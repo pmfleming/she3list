@@ -216,6 +216,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
                 position,
                 asleep,
                 letter: letter.map(Into::into),
+                lit: false,
             };
             Switch::new(data, &none)
         }))
@@ -341,6 +342,7 @@ impl Render for Fields {
                 position: Position::On,
                 asleep,
                 letter: None,
+                lit: false,
             };
             Switch::new(data, &none)
         };

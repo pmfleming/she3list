@@ -28,10 +28,12 @@ impl Chip {
         }
     }
 
-    /// Lit while the key would work right now, such as while Alt is held.
+    /// Lit while Alt is held. Only a key that goes with Alt lights up: a letter by
+    /// itself, or one that says so.
     #[must_use]
     pub fn lit(mut self, lit: bool) -> Self {
-        self.lit = lit;
+        let alone = self.key.chars().count() == 1 && self.key != "↵";
+        self.lit = lit && (alone || self.key.starts_with("Alt"));
         self
     }
 }
@@ -56,17 +58,17 @@ impl RenderOnce for Chip {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(px(3.))
+            .gap(px(1.))
             .h(size::CHIP)
             .min_w(size::CHIP)
-            .px(px(5.))
+            .px(px(if before.is_empty() { 4. } else { 5. }))
             .rounded_full()
             .bg(ground)
             .text(text::CHIP)
             .text_color(ink)
             .whitespace_nowrap()
             .children((!before.is_empty()).then_some(before))
-            .children(enter.then(|| sign(Sign::Enter, px(12.), ink)))
+            .children(enter.then(|| sign(Sign::Enter, px(11.), ink)))
     }
 }
 

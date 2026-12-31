@@ -1,8 +1,9 @@
 //! A line of a page: a sign, a name, and what can be set.
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, px,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
+    Pixels, RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::icons::{Sign, sign};
@@ -54,6 +55,8 @@ pub enum FieldShape {
     /// Something higher than a line. The name stands beside its first part, which
     /// is this high.
     Tall(Pixels),
+    /// A picture that is the whole field, this high: no sign and no name beside it.
+    Whole(Pixels),
 }
 
 /// The data of a field, without its value.
@@ -168,17 +171,20 @@ impl RenderOnce for FieldRow {
                 .rounded(radius::CORNER)
                 .bg(colours.control)
                 .text(text::TEXT)
-                .children(ring.map(|colour| {
-                    // Around the box, so that the text does not move.
-                    div()
-                        .absolute()
-                        .inset(-size::RING)
-                        .rounded(radius::CORNER)
-                        .border_2()
-                        .border_color(colour)
-                }))
+                .children(ring.map(around))
                 .child(div().flex_1().min_w_0().child(self.value))
                 .children(self.end),
+            FieldShape::Whole(height) => div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(height)
+                .child(self.value)
+                // It has no name that could say so.
+                .children(ring.map(|colour| {
+                    let open = marker == Marker::Open;
+                    around(colour).when(open, |it| it.debug_selector(|| format!("open-{id}")))
+                })),
             FieldShape::Bare | FieldShape::Tall(_) => div()
                 .flex()
                 .flex_1()
@@ -198,6 +204,10 @@ impl RenderOnce for FieldRow {
             FieldShape::End => label.flex_1().min_w_0(),
             _ => label.flex_none().w(size::FIELD_NAME),
         };
+        let whole = match shape {
+            FieldShape::Whole(height) => Some(height),
+            _ => None,
+        };
         let line = div()
             .id(("field", id))
             .debug_selector(|| format!("field-{id}"))
@@ -211,8 +221,10 @@ impl RenderOnce for FieldRow {
                 div()
                     .debug_selector(|| format!("marker-{id}"))
                     .absolute()
-                    .left(px(-13.))
-                    .top((band.unwrap_or(size::FIELD) - size::MARKER_HEIGHT) / 2.)
+                    .left(px(if whole.is_some() { -15. } else { -13. }))
+                    .top(
+                        (band.or(whole).unwrap_or(size::FIELD) - size::MARKER_HEIGHT) / 2. + px(2.),
+                    )
                     .w(size::MARKER_WIDTH)
                     .h(size::MARKER_HEIGHT)
                     .rounded_full()
@@ -230,6 +242,7 @@ impl RenderOnce for FieldRow {
                 .items_start()
                 .child(div().flex().items_center().h(band).child(seat))
                 .child(label.child(name).line_height(band)),
+            None if whole.is_some() => line.w_auto().mx(px(-2.)).my(px(6.)),
             None => line
                 .min_h(size::FIELD)
                 .items_center()
@@ -239,6 +252,16 @@ impl RenderOnce for FieldRow {
         self.reporter
             .attach(line.child(value), Part::Field(id, Spot::Whole))
     }
+}
+
+/// A ring around a box, so that what is in it does not move.
+fn around(colour: Rgba) -> Div {
+    div()
+        .absolute()
+        .inset(-size::RING)
+        .rounded(radius::CORNER)
+        .border_2()
+        .border_color(colour)
 }
 
 /// The line through the sign of a field that does not apply.

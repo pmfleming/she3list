@@ -58,14 +58,13 @@ impl RenderOnce for Address {
         for (at, part) in data.parts.iter().enumerate() {
             if at > 0 {
                 let between = if at == 4 { "/" } else { "." };
-                let dot = div().flex_none().text_color(colours.ink_faint);
+                let dot = div().flex_none().w(px(4.7)).text_color(colours.ink_faint);
                 line.push(dot.child(between).into_any_element());
             }
             let shape = div()
                 .id(("part", at))
                 .debug_selector(|| format!("part-{id}-{at}"))
                 .flex()
-                .flex_1()
                 .h(px(32.))
                 .items_center()
                 .justify_center()
@@ -76,6 +75,12 @@ impl RenderOnce for Address {
                     colours.ink
                 })
                 .child(part.clone());
+            // The prefix is shorter than a byte and takes what is left.
+            let shape = if at == 4 {
+                shape.flex_1()
+            } else {
+                shape.flex_none().w(px(72.))
+            };
             let shape = if data.held == Some(at) {
                 shape.bg(colours.chosen)
             } else {
@@ -133,7 +138,7 @@ impl RenderOnce for Address {
                     .flex()
                     .items_center()
                     .h(BAND)
-                    .px(space::SMALL)
+                    .px(space::HAIR)
                     .rounded(radius::CORNER)
                     .bg(colours.control)
                     .text(text::TEXT)

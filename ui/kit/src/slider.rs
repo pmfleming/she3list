@@ -238,13 +238,13 @@ impl RenderOnce for Pair {
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                     let mut x = bounds.left() - bounds.size.height;
                     while x < bounds.right() {
-                        let mut path = PathBuilder::stroke(px(1.5));
+                        let mut path = PathBuilder::stroke(px(2.));
                         path.move_to(point(x, bounds.bottom()));
                         path.line_to(point(x + bounds.size.height, bounds.top()));
                         if let Ok(path) = path.build() {
                             window.paint_path(path, colours.ink_faint);
                         }
-                        x += px(6.);
+                        x += px(8.5);
                     }
                 });
             },

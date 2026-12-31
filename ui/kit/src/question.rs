@@ -59,12 +59,18 @@ impl RenderOnce for Picture {
                 .rounded(radius::CORNER)
                 .bg(ground)
         };
+        // A countdown stands in the middle and has more room.
+        let counts = self.pieces.iter().any(|it| matches!(it, Piece::Left(..)));
         let pieces = self.pieces.into_iter().map(|piece| match piece {
             Piece::Plain(icon) => icon.draw(plain, colours.ink),
             Piece::Tile(icon, hue) => {
                 let ground = mix(hue.rgba(), tokens::mix::HUE_HEAD, colours.view);
+                let inner = match icon {
+                    Icon::Sign(_) => px(28.),
+                    Icon::Art(_) => px(inner),
+                };
                 tile(ground)
-                    .child(icon.draw(px(inner), colours.ink))
+                    .child(icon.draw(inner, colours.ink))
                     .into_any_element()
             }
             Piece::Dead(icon) => tile(colours.control)
@@ -89,13 +95,13 @@ impl RenderOnce for Picture {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(1.))
                     .child(line())
                     .child(sign(Sign::Cross, size_of_cross(), colours.error))
                     .child(line())
                     .into_any_element()
             }
-            Piece::Left(seconds, share) => Ring::new(Some(share), px(72.), px(6.), colours.warn)
+            Piece::Left(seconds, share) => Ring::new(Some(share), px(70.), px(6.), colours.warn)
                 .middle(
                     div()
                         .text(TextSpec {
@@ -114,13 +120,14 @@ impl RenderOnce for Picture {
         div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if counts { 18. } else { 10. }))
+            .min_h(px(if counts { 76. } else { 72. }))
             .children(pieces.collect::<Vec<_>>())
     }
 }
 
 fn size_of_cross() -> gpui::Pixels {
-    px(24.)
+    px(28.)
 }
 
 /// A row of dots: a link that is being made.
@@ -130,15 +137,15 @@ fn dots(colour: Rgba) -> impl IntoElement {
         move |bounds, (), window, _| {
             let mut x = bounds.left() + px(1.);
             while x < bounds.right() {
-                let at = gpui::point(x, bounds.center().y - px(1.25));
-                let dot = gpui::Bounds::new(at, gpui::size(px(2.5), px(2.5)));
-                window.paint_quad(gpui::fill(dot, colour).corner_radii(px(1.25)));
+                let at = gpui::point(x, bounds.center().y - px(1.5));
+                let dot = gpui::Bounds::new(at, gpui::size(px(3.), px(3.)));
+                window.paint_quad(gpui::fill(dot, colour).corner_radii(px(1.5)));
                 x += px(8.);
             }
         },
     )
     .flex_none()
-    .w(px(80.))
+    .w(px(84.))
     .h(px(30.))
 }
 
@@ -229,7 +236,7 @@ impl RenderOnce for Question {
                             .justify_center()
                             .w_full()
                             .h(px(52.))
-                            .mt(space::SMALL)
+                            .mt(px(10.))
                             .mb(px(14.))
                             .text(spec)
                             .stretch(width)

@@ -64,7 +64,7 @@ impl RenderOnce for ReadLine {
             )
             .children(
                 self.locked
-                    .then(|| sign(Sign::Lock, size::SIGN_SMALL, colours.ink_faint)),
+                    .then(|| sign(Sign::Lock, size::SIGN_SMALL, colours.ink_soft)),
             )
             .children(self.end)
     }
@@ -131,7 +131,8 @@ impl RenderOnce for Note {
             .relative()
             .flex_1()
             .min_w_0()
-            .my(px(3.))
+            .mt(px(3.))
+            .mb(px(6.))
             .min_h(px(62.))
             .px(px(17.))
             .py(px(11.))

@@ -42,7 +42,8 @@ pub struct FieldLook {
     pub ticks: Vec<i64>,
     /// The values of several things, while they are not the same.
     pub several: Vec<i64>,
-    /// How high its own picture is, if it draws one, see [`Looks::own`].
+    /// How high its own picture is, if it draws one, see [`Looks::own`]. It has the
+    /// whole line.
     pub height: f32,
 }
 
@@ -80,6 +81,11 @@ pub struct CommandLook {
     pub danger: bool,
     /// It is at work now.
     pub busy: bool,
+    /// It is drawn pressed, or not. The engine does not know of it: what it calls
+    /// holding is a command that it presses and lets go by itself.
+    pub on: Option<bool>,
+    /// It is the switch in the line over the list, and `on` says how it stands.
+    pub switch: bool,
 }
 
 impl From<Sign> for CommandLook {
@@ -88,6 +94,8 @@ impl From<Sign> for CommandLook {
             sign,
             danger: false,
             busy: false,
+            on: None,
+            switch: false,
         }
     }
 }
@@ -265,6 +273,18 @@ pub trait Looks: Host + Texts + 'static {
         SharedString::from(value).into_any_element()
     }
 
+    /// What Enter does, in a word. The name of the command, unless there is a
+    /// shorter one.
+    fn enter(&self, _: &Engine) -> Option<SharedString> {
+        None
+    }
+
+    /// A picture that takes the place of the whole page, for a panel that is
+    /// neither a list nor a page of fields.
+    fn whole(&self, _: &Engine, _: &Reporter, _: &App) -> Option<AnyElement> {
+        None
+    }
+
     /// How many bytes at the beginning of the status line stand out.
     fn strong(&self, _: &Engine, _: &str) -> usize {
         0
@@ -285,6 +305,9 @@ pub trait Looks: Host + Texts + 'static {
     fn copied(&self, _: CommandId) -> Option<String> {
         None
     }
+
+    /// What time it is, before anything happens. In the engine's time.
+    fn clock(&mut self, _now: u64) {}
 
     /// When the panel itself has something to say, in the engine's time.
     fn next_due(&self) -> Option<u64> {

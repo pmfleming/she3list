@@ -60,6 +60,7 @@ lilac = "#b9abc9"
 sand = "#c8b38f"
 teal = "#94bcb8"
 clay = "#cbb397"
+stone = "#8e9099"        # css --n50: a thing nobody knows
 
 # How much of a colour is mixed into the surface under it, in percent.
 [mix]

@@ -1,7 +1,7 @@
 //! A sheet: a panel without a list, whose cards stand in columns.
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    AnyElement, App, Div, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
     Window, div, px,
 };
 
@@ -28,16 +28,11 @@ impl RenderOnce for SheetCard {
             size: px(15.),
             ..text::ROW_LIVE
         };
-        let small = TextSpec {
-            size: px(12.),
-            line: px(16.),
-            ..text::STATUS
-        };
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .gap(space::GAP)
+            .gap(px(10.))
             .p(space::GAP)
             .px(space::PAGE)
             .rounded(radius::CORNER)
@@ -63,11 +58,19 @@ impl RenderOnce for SheetCard {
                     .child(div().text(title).child(self.title)),
             )
             .children(self.content)
-            .children(
-                self.text
-                    .map(|words| div().text(small).text_color(colours.ink_soft).child(words)),
-            )
+            .children(self.text.map(|words| said(words, cx)))
     }
+}
+
+/// The small text of a card, for a card that has it above something.
+pub fn said(words: SharedString, cx: &App) -> Div {
+    let small = TextSpec {
+        size: px(12.),
+        line: px(16.),
+        ..text::STATUS
+    };
+    let ink = palette(cx).ink_soft;
+    div().text(small).text_color(ink).child(words)
 }
 
 /// The sheet: a title over columns of cards.

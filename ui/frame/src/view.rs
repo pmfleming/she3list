@@ -263,6 +263,7 @@ impl<P: Looks> PanelView<P> {
     fn input(&mut self, input: Input, cx: &mut Context<Self>) -> Handled {
         self.pointed_is_old = !matches!(input, Input::Point(_));
         let now = self.now(cx);
+        self.panel.clock(now);
         let mut heard = Heard {
             panel: &mut self.panel,
             effects: Vec::new(),

@@ -165,8 +165,18 @@ impl RenderOnce for Choice {
                 ),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };
-            let glyph = if pictures { px(20.) } else { size::SIGN_SMALL };
-            let shape = shape.children(it.icon.map(|icon| icon.draw(glyph, ink)));
+            let glyph = if pictures { px(22.) } else { size::SIGN_SMALL };
+            let shape = shape.children(it.icon.map(|icon| {
+                let shown = if pictures && pick != Pick::Chosen {
+                    0.8
+                } else {
+                    1.
+                };
+                div()
+                    .flex_none()
+                    .opacity(shown)
+                    .child(icon.draw(glyph, ink))
+            }));
             let shape = if pictures {
                 let tip = Tip {
                     text: it.name.clone(),

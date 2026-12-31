@@ -305,7 +305,7 @@ pub fn lines(_: &mut Window, cx: &mut App) -> AnyElement {
         )
         .child(
             Card::default()
-                .child(log(Sign::Check, Tone::Ok, "09:15", "It runs again"))
+                .child(log(Sign::Check, Tone::Ok, "06:30", "It runs again"))
                 .child(log(Sign::Failed, Tone::Error, "09:12", "It stopped"))
                 .child(log(Sign::Leaf, Tone::Plain, "08:00", "Nothing special")),
         )
@@ -321,6 +321,7 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         position: Position::On,
         asleep: false,
         letter: None,
+        lit: false,
     };
     let tile = Piece::Tile(Art::Speaker.into(), Hue::Steel);
     let ask = |picture, text: &'static str, fields, act| Question {

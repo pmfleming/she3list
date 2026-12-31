@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::theme::{TextStyled as _, palette};
-use crate::tokens::text;
+use crate::tokens::{radius, text};
 
 /// The words of a tooltip.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,15 +23,15 @@ impl Render for Tip {
         div().p(px(4.)).child(
             div()
                 .flex()
-                .gap(px(10.))
+                .gap(px(9.))
                 .px(px(12.))
                 .py(px(6.))
-                .rounded(px(12.))
+                .rounded(radius::CORNER)
                 .bg(colours.tip)
                 .text(text::TIP)
                 .text_color(colours.on_tip)
                 .child(self.text.clone())
-                .children(self.key.clone().map(|key| div().opacity(0.7).child(key))),
+                .children(self.key.clone()),
         )
     }
 }

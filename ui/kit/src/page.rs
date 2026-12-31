@@ -40,13 +40,15 @@ impl RenderOnce for Gauges {
         let colours = palette(cx);
         // Those with a name are smaller, so that both words fit.
         let named = self.0.iter().any(|it| it.name.is_some());
-        let (side, glyph) = if named { (84., 48.) } else { (96., 42.) };
+        let (side, glyph) = if named { (84., 62.) } else { (96., 48.) };
+        let stroke = if named { 6. } else { 8. };
         div()
             .flex()
             .flex_none()
             .justify_around()
+            .px(px(if named { 0. } else { 28. }))
             .h(px(if named { 132. } else { 146. }))
-            .pt(px(if named { 0. } else { 8. }))
+            .pt(px(if named { 2. } else { 8. }))
             .children(self.0.into_iter().map(|it| {
                 let ink = match it.share {
                     Some(_) => colours.ink,
@@ -57,7 +59,7 @@ impl RenderOnce for Gauges {
                     .flex_col()
                     .items_center()
                     .child(
-                        Ring::new(it.share, px(side), px(8.), it.hue.rgba())
+                        Ring::new(it.share, px(side), px(stroke), it.hue.rgba())
                             .middle(art(it.art, px(glyph))),
                     )
                     .child(
@@ -80,7 +82,8 @@ impl RenderOnce for Gauges {
     }
 }
 
-/// The things that are picked, and buttons to pick all or none.
+/// The things that are picked, and buttons to pick all or none. One thing without
+/// buttons is a large picture in the middle.
 #[derive(IntoElement)]
 pub struct Picked {
     /// The first few of them.
@@ -96,30 +99,33 @@ pub struct Picked {
 impl RenderOnce for Picked {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let (reporter, lit) = (self.reporter, self.lit);
+        let big = self.things.len() == 1 && self.buttons.is_empty();
         let things = self.things.into_iter().map(|piece| Picture {
             pieces: vec![piece],
-            big: false,
+            big,
         });
-        div()
+        let line = div()
             .flex()
             .flex_none()
             .items_center()
             .h(px(146.))
             .px(space::HAIR)
             .gap(px(18.))
-            .children(things)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::TIGHT)
-                    .mr(px(-2.))
-                    .children(
-                        (self.buttons.into_iter())
-                            .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
-                    ),
-            )
+            .children(things);
+        if self.buttons.is_empty() {
+            return line.justify_center();
+        }
+        line.child(div().flex_1()).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::TIGHT)
+                .mr(px(-2.))
+                .children(
+                    (self.buttons.into_iter())
+                        .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
+                ),
+        )
     }
 }
 

@@ -33,6 +33,8 @@ pub struct SwitchData {
     pub asleep: bool,
     /// The key that flips it, drawn in the knob.
     pub letter: Option<SharedString>,
+    /// Alt is held, so the letter lights up.
+    pub lit: bool,
 }
 
 /// Draws a [`SwitchData`].
@@ -83,6 +85,11 @@ impl RenderOnce for Switch {
                 colours.accent,
                 colours.view,
             ),
+        };
+        let (knob, ink) = if data.lit && data.letter.is_some() && !data.asleep {
+            (colours.accent_over, colours.on_accent)
+        } else {
+            (knob, ink)
         };
         // A letter needs the large knob.
         let large = on || data.letter.is_some();

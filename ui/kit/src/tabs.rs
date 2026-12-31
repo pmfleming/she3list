@@ -80,6 +80,8 @@ impl RenderOnce for Tabs {
             reporter,
         } = self;
         let count = tabs.len();
+        // The key leads nowhere while there is nowhere else to go.
+        let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
         let tabs = tabs.into_iter().enumerate().map(|(at, tab)| {
             let open = Some(tab.id) == chosen;
             let ink = match () {
@@ -111,12 +113,9 @@ impl RenderOnce for Tabs {
                 .px(space::GAP * 2.)
                 .py(space::SMALL)
                 .rounded(radius::CORNER)
-                .child(
-                    div()
-                        .relative()
-                        .child(sign(tab.sign, size::SIGN_BUTTON, ink))
-                        .children(mark),
-                );
+                .child(div().child(sign(tab.sign, size::SIGN_BUTTON, ink)))
+                .relative()
+                .children(mark);
             let pill = if open {
                 pill.bg(colours.chosen)
                     .debug_selector(|| format!("open-tab-{}", tab.id))
@@ -161,6 +160,10 @@ impl RenderOnce for Tabs {
             .border_t_1()
             .border_color(colours.hairline)
             .children(tabs)
-            .children(key.map(|key| Chip::new(key, colours.ink_soft).lit(lit)))
+            .children(key.map(|key| {
+                div()
+                    .opacity(if leads { 1. } else { 0.35 })
+                    .child(Chip::new(key, colours.ink_soft).lit(lit && leads))
+            }))
     }
 }

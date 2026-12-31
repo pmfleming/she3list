@@ -87,6 +87,15 @@ impl ButtonData {
     }
 }
 
+/// The key with all that is held, for a place where it stands by itself.
+fn whole_key(key: SharedString) -> SharedString {
+    match key.as_ref() {
+        "↵" => "Enter".into(),
+        letter if letter.chars().count() == 1 => format!("Alt {letter}").into(),
+        _ => key,
+    }
+}
+
 /// Draws a [`ButtonData`].
 #[derive(IntoElement)]
 pub struct Button {
@@ -161,10 +170,11 @@ impl RenderOnce for Button {
             Place::Row => (colours.veil_row, colours.veil_row_over, colours.on_chosen),
             Place::Search => (clear, colours.control_over, colours.ink_strong),
             Place::Flat => (clear, colours.veil, colours.ink_soft),
-            _ if data.danger => (colours.control, colours.control_over, colours.error),
+            _ if data.danger => (colours.control, colours.control_over, colours.error_soft),
             _ => (colours.control, colours.control_over, colours.ink),
         };
         let glyph = match place {
+            Place::Cancel | Place::Act => px(28.),
             Place::Main => size::SIGN_PRIMARY,
             Place::Search => px(22.),
             Place::Flat => size::SIGN,
@@ -178,7 +188,7 @@ impl RenderOnce for Button {
         };
         let tip = Tip {
             text: data.asleep.clone().unwrap_or_else(|| data.name.clone()),
-            key: data.key.clone().filter(|_| !asleep),
+            key: data.key.clone().filter(|_| !asleep).map(whole_key),
         };
         let shape = div()
             .id((name, data.id))
@@ -200,19 +210,19 @@ impl RenderOnce for Button {
                 .w(size::PRIMARY_WIDTH)
                 .h(size::PRIMARY_HEIGHT)
                 .rounded_full()
-                .gap(px(14.)),
+                .gap(px(9.)),
             Place::Seat => shape
                 .min_w(size::SEAT_WIDTH)
                 .h(size::SEAT_HEIGHT)
-                .px(px(5.)),
+                .px(px(4.)),
             Place::Shelf => shape.min_w(px(64.)).h(size::SEAT_HEIGHT).px(px(9.)),
             Place::Pick => shape.w(px(92.)).h(size::SEAT_HEIGHT).gap(space::ITEM),
             Place::Flat => shape.h(size::SWITCH_HEIGHT).px(space::ITEM).gap(px(7.)),
             Place::Cancel => shape
                 .w(size::PRIMARY_WIDTH)
                 .h(size::PRIMARY_HEIGHT)
-                .gap(px(14.)),
-            Place::Act => shape.w(px(140.)).h(size::PRIMARY_HEIGHT).gap(px(14.)),
+                .gap(px(9.)),
+            Place::Act => shape.w(px(140.)).h(size::PRIMARY_HEIGHT).gap(px(9.)),
             Place::Row => shape
                 .min_w(size::ROW_ACTION_WIDTH)
                 .h(size::ROW_ACTION_HEIGHT)
@@ -259,9 +269,9 @@ impl RenderOnce for Button {
                 div()
                     .absolute()
                     .right(px(-7.))
-                    .bottom(px(-9.))
-                    .h(size::BADGE + px(2.))
-                    .min_w(px(28.))
+                    .bottom(px(-8.))
+                    .h(size::BADGE)
+                    .min_w(px(26.))
                     .flex()
                     .items_center()
                     .justify_center()

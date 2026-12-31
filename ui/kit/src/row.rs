@@ -178,10 +178,10 @@ impl RenderOnce for Row {
             a: 1.,
             ..colours.card
         };
-        let share = if is_chosen {
-            tokens::mix::HUE_ROW_CHOSEN
+        let (share, under) = if filled {
+            (tokens::mix::HUE_ROW_CHOSEN, colours.chosen)
         } else {
-            tokens::mix::HUE_ROW
+            (tokens::mix::HUE_ROW, ground)
         };
         let tile = div()
             .relative()
@@ -192,7 +192,7 @@ impl RenderOnce for Row {
             .mx(px(-4.))
             .size(size::ROW_TILE)
             .rounded_full()
-            .bg(mix(data.hue.rgba(), share, ground))
+            .bg(mix(data.hue.rgba(), share, under))
             .child(
                 div()
                     .opacity(if data.blocked { 0.35 } else { 1. })
@@ -238,11 +238,15 @@ impl RenderOnce for Row {
                 reporter.attach(shape, Part::Tick(id))
             }));
 
+        let ink = |tone| match tone {
+            Tone::Plain if filled => colours.on_chosen,
+            tone => tone_colour(tone, colours),
+        };
         let words = |words: SharedString, tone| {
             div()
                 .flex_none()
                 .text(text::FACT)
-                .text_color(tone_colour(tone, colours))
+                .text_color(ink(tone))
                 .child(words)
         };
         let fact = match data.fact {
@@ -255,13 +259,13 @@ impl RenderOnce for Row {
                     .flex_none()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(gauge(level, colours))
+                    .child(gauge(level, ink(Tone::Plain)))
                     .child(words(text, Tone::Plain))
                     .into_any_element(),
             ),
             Fact::Count(count) => Some(Badge(count).into_any_element()),
             Fact::Sign(name, tone) => {
-                Some(sign(name, size::SIGN_SMALL, tone_colour(tone, colours)).into_any_element())
+                Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
             }
         };
         let actions = if filled { data.actions } else { Vec::new() };
@@ -339,16 +343,8 @@ impl RenderOnce for Row {
             )
             .children(match chosen {
                 Chosen::No | Chosen::Aside => None,
-                Chosen::Open => Some(
-                    sign(Sign::Left, px(14.), colours.accent_over)
-                        .absolute()
-                        .right(px(17.)),
-                ),
-                Chosen::Closed => Some(
-                    sign(Sign::Right, px(14.), colours.accent_over)
-                        .absolute()
-                        .right(px(19.)),
-                ),
+                Chosen::Open => Some(arrow(true, colours.accent_over).right(px(14.))),
+                Chosen::Closed => Some(arrow(false, colours.accent_over).right(px(17.))),
             })
             .children(data.work.map(|work| {
                 let line = div().absolute().left(px(24.)).right(px(24.)).bottom(px(5.));
@@ -376,26 +372,46 @@ impl RenderOnce for Row {
     }
 }
 
+/// The way to the page, or back from it. Finer than the signs of that name.
+fn arrow(left: bool, colour: Rgba) -> gpui::Div {
+    const REACH: f32 = 6.4;
+    let line = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let tip = if left { -REACH } else { REACH };
+            let mut path = PathBuilder::stroke(px(2.));
+            path.move_to(bounds.center() + point(px(0.), px(-REACH)));
+            path.line_to(bounds.center() + point(px(tip), px(0.)));
+            path.line_to(bounds.center() + point(px(0.), px(REACH)));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    );
+    div().absolute().size(px(14.)).child(line.size_full())
+}
+
 /// A small battery-shaped glyph.
-fn gauge(level: f32, colours: &Palette) -> impl IntoElement + use<> {
+fn gauge(level: f32, ink: Rgba) -> impl IntoElement + use<> {
     div()
         .w(px(22.))
         .h(px(10.))
-        .p(px(2.5))
+        .p(px(1.))
         .rounded_full()
+        .opacity(0.9)
         .border(px(1.5))
-        .border_color(colours.ink_soft)
+        .border_color(ink)
         .child(
             div()
                 .h_full()
                 .w(relative(level.clamp(0.12, 1.)))
                 .rounded_full()
-                .bg(colours.ink_soft),
+                .bg(ink),
         )
 }
 
 /// The line that runs while nobody knows how long it takes.
-pub(crate) fn wave(id: Id, colour: Rgba) -> impl IntoElement {
+pub fn wave(id: Id, colour: Rgba) -> impl IntoElement {
     use gpui::{Animation, AnimationExt as _};
     const LENGTH: f32 = 24.;
     div().h(size::WAVE).with_animation(

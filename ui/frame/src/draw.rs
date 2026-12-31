@@ -76,7 +76,7 @@ impl<P: Looks> PanelView<P> {
     /// A command as a button.
     fn button(&self, command: &Command) -> ButtonData {
         let look = self.panel.command(command.id);
-        let on = command.holding.map(|holding| holding.on);
+        let on = command.holding.map(|holding| holding.on).or(look.on);
         let name = match command.holding {
             Some(holding) if holding.on => holding.name_on.unwrap_or(command.name),
             _ => command.name,
@@ -146,18 +146,17 @@ impl<P: Looks> PanelView<P> {
                     on: Some(self.engine.in_settings()),
                     ..data
                 }),
-                _ => match command.holding {
-                    Some(holding) => {
-                        head.switch = Some(SwitchData {
-                            part: Part::Command(command.id.0),
-                            name: data.name,
-                            position: position(holding.on),
-                            asleep: command.asleep,
-                            letter: data.key,
-                        });
-                    }
-                    None => head.buttons.push(data),
-                },
+                _ if self.panel.command(command.id).switch => {
+                    head.switch = Some(SwitchData {
+                        part: Part::Command(command.id.0),
+                        name: data.name,
+                        position: position(data.on.unwrap_or(false)),
+                        asleep: command.asleep,
+                        letter: data.key,
+                        lit: self.engine.keys_are_lit(),
+                    });
+                }
+                _ => head.buttons.push(data),
             }
         }
         head
@@ -204,6 +203,9 @@ impl<P: Looks> PanelView<P> {
     // ---- The page ----
 
     fn page(&self, reporter: &Reporter, cx: &App) -> AnyElement {
+        if let Some(whole) = self.panel.whole(&self.engine, reporter, cx) {
+            return whole;
+        }
         let look = self.panel.page(&self.engine);
         let lit = self.engine.keys_are_lit();
         let mut claimed: HashSet<u32> = HashSet::new();
@@ -462,6 +464,7 @@ impl<P: Looks> PanelView<P> {
                     },
                     asleep: field.off,
                     letter: None,
+                    lit: false,
                 };
                 (
                     FieldShape::End,
@@ -615,11 +618,23 @@ impl<P: Looks> PanelView<P> {
                     Address::new(data, reporter).into_any_element(),
                 )
             }
-            Control::Words { note, .. } => {
+            Control::Words {
+                note,
+                text: letters,
+                ..
+            } => {
                 let text = self.box_of(field);
                 if *note {
+                    // Lines can be read, but there is no editor for them yet: while it
+                    // is written a note stands on one line.
+                    let content = if editing {
+                        div().children(text)
+                    } else {
+                        let lines = words::string(letters);
+                        div().children(lines.split('\n').map(|line| div().child(line.to_owned())))
+                    };
                     let note = Note {
-                        content: div().children(text).into_any_element(),
+                        content: content.into_any_element(),
                         editing,
                     };
                     return (FieldShape::Tall(px(42.)), note.into_any_element());
@@ -637,10 +652,9 @@ impl<P: Looks> PanelView<P> {
                 let shape = div()
                     .debug_selector(|| format!("shows-{id}-{value}"))
                     .relative()
-                    .flex_1()
-                    .min_w_0()
+                    .size_full()
                     .child(picture);
-                (FieldShape::Tall(px(look.height)), shape.into_any_element())
+                (FieldShape::Whole(px(look.height)), shape.into_any_element())
             }
         }
     }
@@ -696,7 +710,9 @@ impl<P: Looks> PanelView<P> {
             return None;
         }
         let main = self.commands().find(|command| command.primary)?;
-        Some((self.words(main.name), !main.asleep))
+        let word = self.panel.enter(&self.engine);
+        let word = word.unwrap_or_else(|| self.words(main.name));
+        Some((word, !main.asleep))
     }
 
     fn status(&self, window: &Window) -> StatusData {
@@ -717,7 +733,9 @@ impl<P: Looks> PanelView<P> {
             let key = words::key(command.key);
             hints.push((key.into(), self.words(command.name)));
         }
-        hints.extend(line.hints.into_iter().map(|hint| {
+        // Beside the ways out of a failure there is no room for the keys of a field.
+        let own = line.offer.is_none().then_some(line.hints);
+        hints.extend(own.into_iter().flatten().map(|hint| {
             let (key, does) = words::hint(&self.panel, hint);
             (key.into(), does.into())
         }));
@@ -732,7 +750,11 @@ impl<P: Looks> PanelView<P> {
             text: said.into(),
             whole: None,
             fit: None,
-            tone: tone(line.tone),
+            // What the service is at is no news.
+            tone: match tone(line.tone) {
+                KitTone::Busy if line.service => KitTone::Plain,
+                tone => tone,
+            },
             enter: self.enter(),
             hints,
             left: if counts && line.source == Source::Rest {

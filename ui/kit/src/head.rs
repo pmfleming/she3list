@@ -61,8 +61,8 @@ impl RenderOnce for ListHead {
             .min_w_0()
             .items_center()
             .h(size::SEARCH)
-            .pl(space::ROW_GAP)
-            .pr(space::SMALL)
+            .pl(px(13.))
+            .pr(px(5.))
             .gap(px(9.))
             .rounded_full()
             .bg(colours.control)
@@ -72,7 +72,7 @@ impl RenderOnce for ListHead {
             } else {
                 colours.control
             })
-            .child(sign(Sign::Search, size::SIGN_BUTTON, colours.ink_strong))
+            .child(sign(Sign::Search, size::SIGN, colours.ink_strong))
             .child(div().flex_1().min_w_0().child(search))
             .children(inside.into_iter().map(button(Place::Search)));
         div()
@@ -82,7 +82,7 @@ impl RenderOnce for ListHead {
             .items_center()
             .h(size::LIST_HEAD)
             .px(space::ROW_GAP)
-            .gap(px(10.))
+            .gap(px(11.))
             .child(reporter.attach(shape, Part::Search))
             .children(switch.map(|data| Switch::new(data, &reporter)))
             .children(buttons.into_iter().map(button(Place::Head)))
@@ -176,7 +176,7 @@ impl RenderOnce for PageHead {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .mt(space::ITEM)
+            .mt(px(7.))
             .child(
                 div()
                     .text(spec)
@@ -193,6 +193,7 @@ impl RenderOnce for PageHead {
                     .items_center()
                     .gap(px(7.))
                     .text(text::STATUS)
+                    .mt(px(1.))
                     .line_height(px(22.))
                     .text_color(colours.ink_soft)
                     .children(tone.map(|tone| {
@@ -212,6 +213,11 @@ impl RenderOnce for PageHead {
             .flex()
             .flex_col()
             .flex_none()
+            .pb(if self.seats.is_empty() {
+                space::GAP
+            } else {
+                px(0.)
+            })
             .child(
                 div()
                     .flex()
@@ -260,6 +266,8 @@ impl RenderOnce for PageHead {
                     .items_center()
                     .justify_end()
                     .h(size::SEATS)
+                    // They stand beside the lower end of the tile.
+                    .mt(px(-18.))
                     .px(space::PAGE)
                     .gap(space::TIGHT)
                     .children(seats.map(|seat| Button::new(seat, Place::Seat, &reporter).lit(lit)))

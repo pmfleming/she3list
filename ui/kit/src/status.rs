@@ -13,7 +13,7 @@ const GAP: Pixels = space::ROW_GAP;
 /// The room between a key and what it does.
 const KEY_GAP: Pixels = px(5.);
 /// The right edge.
-const EDGE: Pixels = px(16.);
+const EDGE: Pixels = px(15.);
 
 /// How the line sounds. The same tones as `kit-core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -118,7 +118,7 @@ impl RenderOnce for Status {
         let data = self.data;
         let opaque = Rgba {
             a: 1.,
-            ..colours.view
+            ..colours.card
         };
         let (ground, ink) = match data.tone {
             Tone::Error => (
