@@ -273,7 +273,15 @@ impl Writer {
             let connection = opened.connections.pop().ok_or_else(|| {
                 EngineError::Other("the database was opened without connections".into())
             })?;
-            engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+            // Several namespaces in one file have this connection together.
+            let largest = shared
+                .inner()
+                .slots
+                .iter()
+                .map(|slot| slot.registration.write_cache_kib)
+                .max();
+            let cache_kib = largest.unwrap_or(config.read_cache_kib).max(1);
+            engine::configure_writer(&connection, config.busy_wait, cache_kib)?;
             connection
         };
         let file = opened.file;

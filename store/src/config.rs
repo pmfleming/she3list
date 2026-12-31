@@ -12,8 +12,9 @@ use store_logic::{
 pub struct StoreConfig {
     /// A private directory for the database and everything beside it.
     pub directory: PathBuf,
-    /// One file for all namespaces, or one for each. The first process to use
-    /// a directory settles it; one that is set differently is kept out.
+    /// A file for each namespace, which is the default, or one for all of them.
+    /// The first process to use a directory settles it; one that is set
+    /// differently is kept out.
     pub files: Files,
     /// How long a transaction waits for another process to let go of the file.
     /// Must be longer than every namespace's transaction limit, or a slow but
@@ -36,7 +37,10 @@ pub struct StoreConfig {
     pub snapshots_kept: usize,
     /// How often old rows are deleted when nothing is written.
     pub sweep_interval: Duration,
-    pub cache_kib: u32,
+    /// How much of the database each connection that reads keeps in memory.
+    /// There are five for each file. The one that writes has a setting of its
+    /// own, [`Registration::write_cache_kib`].
+    pub read_cache_kib: u32,
     /// Only for tests, where several stores play several processes.
     pub(crate) several_in_one_process: bool,
     pub(crate) faults: Faults,
@@ -56,7 +60,7 @@ impl StoreConfig {
             snapshot_interval: Some(Duration::from_secs(6 * 60 * 60)),
             snapshots_kept: 5,
             sweep_interval: Duration::from_secs(60 * 60),
-            cache_kib: 1024,
+            read_cache_kib: 1024,
             several_in_one_process: false,
             faults: Faults::default(),
         }
@@ -119,9 +123,17 @@ pub struct Registration {
     pub limits: Vec<TableLimit>,
     pub overflow: Overflow,
     pub queue: Limits,
-    /// Limit of one transaction once it has begun. The file's write lock is
-    /// held for no longer than this.
+    /// Limit of one transaction once it has begun, 1 s by default. The file's
+    /// write lock is held for no longer than this. If all namespaces share one
+    /// file, everybody else may have to wait that long, and it must be shorter
+    /// than [`StoreConfig::busy_wait`] of every process.
     pub transaction_limit: Duration,
+    /// How much of the database the connection that writes keeps in memory, 1
+    /// MiB by default. A transaction that changes more than fits becomes slow,
+    /// see [`Registration::large_writes`]. The memory is taken as it is needed.
+    /// Namespaces of one process that share a file share the connection too, and
+    /// the largest of their settings holds.
+    pub write_cache_kib: u32,
     /// Limit of the values one transaction stores, in bytes.
     pub max_transaction_bytes: u64,
 }
@@ -139,8 +151,18 @@ impl Registration {
                 bytes: 32 << 20,
             },
             transaction_limit: Duration::from_secs(1),
+            write_cache_kib: 1024,
             max_transaction_bytes: 32 << 20,
         }
+    }
+
+    /// For a namespace that writes megabytes at once: a cache of 64 MiB for the
+    /// connection that writes, and 4 s for a transaction. The largest that is
+    /// allowed, 32 MiB, then takes less than one second on an idle computer.
+    pub fn large_writes(mut self) -> Self {
+        self.write_cache_kib = 64 << 10;
+        self.transaction_limit = Duration::from_secs(4);
+        self
     }
 
     /// Add the next migration.
@@ -162,8 +184,8 @@ impl Registration {
         if self.identity.is_empty() {
             return Some("the identity is empty".into());
         }
-        if self.transaction_limit.is_zero() || self.queue.jobs == 0 {
-            return Some("a queue or time limit is zero".into());
+        if self.transaction_limit.is_zero() || self.queue.jobs == 0 || self.write_cache_kib == 0 {
+            return Some("a queue, time or cache limit is zero".into());
         }
         let prefix = format!("{}__", self.name);
         for (index, limit) in self.limits.iter().enumerate() {

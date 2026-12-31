@@ -53,11 +53,15 @@ pub fn config(mut config: StoreConfig, mib: usize) -> StoreConfig {
     config
 }
 
-pub fn registration(mib: usize) -> Registration {
+/// `cache_mib` is that of the connection that writes. 0: what the crate sets.
+pub fn registration(mib: usize, cache_mib: usize) -> Registration {
     let mut registration = store_layer::registration(0);
     // Shorter than `busy_wait`, as it must be.
     registration.transaction_limit = limit(mib);
     registration.queue.bytes = 64 << 20;
+    if cache_mib > 0 {
+        registration.write_cache_kib = (cache_mib << 10) as u32;
+    }
     registration
 }
 
@@ -98,7 +102,8 @@ pub fn work(options: &Options, ledger: &mut Ledger) -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let store = Store::start(options.config(), vec![registration(options.large_mib)]);
+        let own = registration(options.large_mib, options.cache_mib);
+        let store = Store::start(options.config(), vec![own]);
         watch(&store, options, "w0");
         let result = write(&store, options, ledger).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
@@ -441,6 +446,7 @@ pub fn drive(options: &Options) -> ExitCode {
     let cleanup = options.case == "cleanup";
     let options = &Options {
         layer: crate::Layer::Store,
+        files: store::Files::Shared,
         directory: options.directory.clone(),
         large_mib: options.large_mib.max(1),
         workers: 1 + survivors,

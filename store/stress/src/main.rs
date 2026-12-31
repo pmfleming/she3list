@@ -64,11 +64,11 @@ enum Restarts {
     Mixed,
 }
 
-const USAGE: &str = "usage: store-stress run [--layer engine|store] [--seconds N] [--workers N] \
+const USAGE: &str = "usage: store-stress run [--layer store|engine] [--seconds N] [--workers N] \
 [--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
-[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--files shared|per-namespace] [--restarts plain|mixed] [--dir PATH]
+[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--files per-namespace|shared] [--restarts plain|mixed] [--dir PATH]
        store-stress large [--case survivor|joiner|cold|cleanup] [--large-mib N] [--rounds N] \
-[--limit SECONDS] [--seed N] [--cache-mib N] [--dir PATH]
+[--limit SECONDS] [--seed N] [--cache-mib N] [--dir PATH], on one file for all
        store-stress alone [--case cold|overlap|twins|snapshot|restore|survivor], a file for each \
 namespace; the rest as for large
        store-stress measure --case writes|starts|idle [--rounds N] [--limit SECONDS] [--dir PATH]";
@@ -85,13 +85,14 @@ impl Options {
                 .unwrap_or(default)
         };
         let unique = format!("store-stress-{}", std::process::id());
+        let layer = match given("--layer").map(String::as_str) {
+            Some("engine") => Layer::Engine,
+            _ => Layer::Store,
+        };
         Self {
             directory: given("--dir")
                 .map_or_else(|| std::env::temp_dir().join(unique), PathBuf::from),
-            layer: match given("--layer").map(String::as_str) {
-                Some("store") => Layer::Store,
-                _ => Layer::Engine,
-            },
+            layer,
             seconds: value("--seconds", 20),
             workers: value("--workers", 8) as usize,
             kill_every_ms: value("--kill-every-ms", 300),
@@ -108,9 +109,11 @@ impl Options {
             rounds: value("--rounds", 20) as usize,
             limit: value("--limit", 150),
             case: given("--case").map_or("cold", String::as_str).to_owned(),
+            // The bare engine is tried on one file only.
             files: match given("--files").map(String::as_str) {
-                Some("per-namespace") => Files::PerNamespace,
-                _ => Files::Shared,
+                Some("shared") => Files::Shared,
+                _ if layer == Layer::Engine => Files::Shared,
+                _ => Files::PerNamespace,
             },
             cache_mib: value("--cache-mib", 0) as usize,
             restarts: match given("--restarts").map(String::as_str) {
@@ -131,9 +134,6 @@ impl Options {
 
     fn config(&self) -> store::StoreConfig {
         let mut config = store_layer::config(&self.data(), self.files);
-        if self.cache_mib > 0 {
-            config.cache_kib = (self.cache_mib << 10) as u32;
-        }
         if self.large_mib > 0 {
             config = large::config(config, self.large_mib);
         }

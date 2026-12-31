@@ -366,3 +366,23 @@ pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
 pub(crate) fn in_transaction(connection: &Connection) -> bool {
     !connection.get_auto_commit()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine takes the cache that is asked for, and each connection its own.
+    #[test]
+    fn a_connection_gets_the_cache_that_is_set() {
+        let root = tempfile::tempdir().expect("directory");
+        let path = root.path().join("a.db");
+        let database = Database::open(&path, Mode::Private).expect("open");
+        let writer = database.connect().expect("connect");
+        let reader = database.connect().expect("connect");
+        configure_writer(&writer, Duration::ZERO, 64 << 10).expect("writer");
+        configure_reader(&reader, Duration::ZERO, 1 << 10).expect("reader");
+        let cache = |connection| integer(connection, "PRAGMA cache_size", &[]);
+        assert_eq!(cache(&writer), Ok(Some(-(64 << 10))));
+        assert_eq!(cache(&reader), Ok(Some(-(1 << 10))));
+    }
+}

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Overflow, ReadOnly, Ready, Registration, Store, StoreConfig, TableLimit, Waiting, Why,
+    Files, Overflow, ReadOnly, Ready, Registration, Store, StoreConfig, TableLimit, Waiting, Why,
     WriteError, sql,
 };
 
@@ -28,7 +28,7 @@ impl Other {
     fn numbered(command: &str, root: &Path, number: i64) -> Self {
         let mut child = Command::new(PROGRAM)
             .arg(command)
-            .args(["--seed", &number.to_string()])
+            .args(["--files", "shared", "--seed", &number.to_string()])
             .arg("--dir")
             .arg(root)
             .stdout(Stdio::piped())
@@ -55,6 +55,7 @@ impl Drop for Other {
 
 fn start(root: &Path) -> Store {
     let mut config = StoreConfig::new(root.join("data"));
+    config.files = Files::Shared;
     config.busy_wait = Duration::from_millis(600);
     config.poll = Duration::from_millis(50);
     config.retry = Duration::from_millis(50);
@@ -299,6 +300,8 @@ fn processes_killed_at_random_lose_nothing() {
     stress(&[
         "--layer",
         "store",
+        "--files",
+        "shared",
         "--seconds",
         "8",
         "--workers",
@@ -318,7 +321,8 @@ fn processes_stopped_at_random_lose_nothing() {
         "--stall-ms",
         "700",
     ];
-    let mut arguments = vec!["--layer", "store", "--seconds", "8", "--workers", "4"];
+    let mut arguments = vec!["--layer", "store", "--files", "shared"];
+    arguments.extend(["--seconds", "8", "--workers", "4"]);
     arguments.extend(stalls);
     stress(&arguments);
 }
@@ -326,7 +330,8 @@ fn processes_stopped_at_random_lose_nothing() {
 #[test]
 fn a_file_damaged_under_running_processes_is_restored() {
     let damage = ["--kill-every-ms", "0", "--damage-at", "4"];
-    let mut arguments = vec!["--layer", "store", "--seconds", "12", "--workers", "4"];
+    let mut arguments = vec!["--layer", "store", "--files", "shared"];
+    arguments.extend(["--seconds", "12", "--workers", "4"]);
     arguments.extend(damage);
     stress(&arguments);
 }
@@ -387,7 +392,7 @@ fn listen(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
 /// What is in the file of `w0`, once nobody has it any more.
 async fn numbers(root: &Path) -> Vec<i64> {
     let mut config = StoreConfig::new(root.join("data"));
-    config.files = store::Files::PerNamespace;
+    config.files = Files::PerNamespace;
     config.snapshot_interval = None;
     let same = Registration::new("w0", "w0", Overflow::Refuse)
         .migration(
