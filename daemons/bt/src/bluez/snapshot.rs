@@ -237,7 +237,7 @@ async fn vendor_readings(
     Option<bt_api::model::FastPairFeatures>,
     Option<NoiseControl>,
 ) {
-    let features = match backend.fast_pair.as_deref() {
+    let features = match backend.providers.fast_pair.as_deref() {
         Some(provider) => {
             let service_data = service_data.as_ref();
             provider
@@ -246,7 +246,7 @@ async fn vendor_readings(
         }
         None => None,
     };
-    let noise_control = match backend.sony.as_deref() {
+    let noise_control = match backend.providers.sony.as_deref() {
         Some(provider) if connected => provider.noise_control(address).await,
         _ => None,
     };
@@ -349,11 +349,11 @@ async fn device_batteries(
     bluez_percentage: Option<u8>,
     backend: &BluezBackend,
 ) -> Vec<Battery> {
-    let mut component_battery = match (connected, backend.fast_pair.as_deref()) {
+    let mut component_battery = match (connected, backend.providers.fast_pair.as_deref()) {
         (true, Some(provider)) => provider.batteries(identity).await,
         _ => Vec::new(),
     };
-    if let (true, Some(provider)) = (connected, backend.maestro.as_deref()) {
+    if let (true, Some(provider)) = (connected, backend.providers.maestro.as_deref()) {
         supplement_components(&mut component_battery, provider.batteries(identity).await);
     }
     if !component_battery.is_empty() {

@@ -38,15 +38,7 @@ impl Drop for Candidate {
     fn drop(&mut self) {
         if !self.installed {
             self.backend.tasks.abort();
-            if let Some(provider) = &self.backend.fast_pair {
-                provider.abort();
-            }
-            if let Some(provider) = &self.backend.sony {
-                provider.abort();
-            }
-            if let Some(provider) = &self.backend.maestro {
-                provider.abort();
-            }
+            self.backend.providers.abort();
         }
     }
 }

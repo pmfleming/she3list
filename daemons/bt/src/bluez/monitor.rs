@@ -331,7 +331,7 @@ async fn reconcile_device(
             .lock()
             .await
             .invalidate(adapter, Some(address));
-        if let Some(provider) = &backend.fast_pair {
+        if let Some(provider) = &backend.providers.fast_pair {
             provider.note_connection_change(address, false).await;
         }
     }
@@ -381,7 +381,7 @@ async fn handle_property(
                     .await
                     .remove(adapter, Some(address));
             }
-            if let Some(provider) = &backend.fast_pair {
+            if let Some(provider) = &backend.providers.fast_pair {
                 provider.note_pairing(adapter, address, paired).await;
             }
         }
@@ -391,7 +391,7 @@ async fn handle_property(
                 .lock()
                 .await
                 .invalidate(adapter, Some(address));
-            if let Some(provider) = &backend.fast_pair {
+            if let Some(provider) = &backend.providers.fast_pair {
                 provider.note_connection_change(address, connected).await;
             }
             tracing::info!(%adapter, %address, connected, "BlueZ device connection changed");

@@ -51,6 +51,36 @@ fn optional_provider<T>(result: Result<T>, name: &str) -> Option<T> {
         .ok()
 }
 
+/// What talks to devices past BlueZ. Their workers hold them, so that they end only when
+/// they are told to: by [`BluezBackend::shutdown`], or by dropping this when a session is
+/// given up before it is whole.
+#[derive(Default)]
+struct Providers {
+    fast_pair: Option<Arc<FastPairBatteryProvider>>,
+    sony: Option<Arc<SonyControlProvider>>,
+    maestro: Option<Arc<MaestroBatteryProvider>>,
+}
+
+impl Providers {
+    fn abort(&self) {
+        if let Some(provider) = &self.fast_pair {
+            provider.abort();
+        }
+        if let Some(provider) = &self.sony {
+            provider.abort();
+        }
+        if let Some(provider) = &self.maestro {
+            provider.abort();
+        }
+    }
+}
+
+impl Drop for Providers {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 /// Live BlueZ session with identity, management policy and observation caches.
 /// Use `RecoveringBackend` when the session must survive BlueZ restarts.
 pub struct BluezBackend {
@@ -63,9 +93,7 @@ pub struct BluezBackend {
     link_signals: Mutex<link_signal::Signals>,
     disconnects: Mutex<disconnect::History>,
     system_bus: zbus::Connection,
-    fast_pair: Option<Arc<FastPairBatteryProvider>>,
-    sony: Option<Arc<SonyControlProvider>>,
-    maestro: Option<Arc<MaestroBatteryProvider>>,
+    providers: Providers,
     management: Arc<ManagementStore>,
     tasks: crate::task::TaskGroup,
     sleeping: tokio::sync::watch::Sender<bool>,
@@ -104,7 +132,8 @@ impl BluezBackend {
                 .backend_context("read stable adapter identity")?;
             identities.register_adapter(&name, &address.to_string());
         }
-        let fast_pair = optional_provider(
+        let mut providers = Providers::default();
+        providers.fast_pair = optional_provider(
             FastPairBatteryProvider::start(
                 session.clone(),
                 Arc::clone(&identities),
@@ -114,18 +143,18 @@ impl BluezBackend {
             .await,
             "Fast Pair component battery",
         );
-        let sony = optional_provider(
+        providers.sony = optional_provider(
             SonyControlProvider::start(session.clone(), changes.clone()).await,
             "Sony headphones control",
         );
-        let maestro = optional_provider(
+        providers.maestro = optional_provider(
             MaestroBatteryProvider::start(session.clone(), changes.clone()).await,
             "Pixel Buds Maestro battery",
         );
         tracing::info!(
-            fast_pair = fast_pair.is_some(),
-            sony = sony.is_some(),
-            maestro = maestro.is_some(),
+            fast_pair = providers.fast_pair.is_some(),
+            sony = providers.sony.is_some(),
+            maestro = providers.maestro.is_some(),
             "BlueZ backend initialized"
         );
         Ok(Self {
@@ -138,9 +167,7 @@ impl BluezBackend {
             link_signals: Mutex::new(link_signal::Signals::default()),
             disconnects: Mutex::new(disconnect::History::default()),
             system_bus,
-            fast_pair,
-            sony,
-            maestro,
+            providers,
             management,
             tasks: crate::task::TaskGroup::default(),
             sleeping: tokio::sync::watch::channel(false).0,
@@ -151,19 +178,19 @@ impl BluezBackend {
         // Close monitoring first so no old lifecycle callback can reconnect.
         self.tasks.shutdown().await;
         self.stop_discovery(None).await;
-        if let Some(provider) = &self.fast_pair {
+        if let Some(provider) = &self.providers.fast_pair {
             provider.shutdown().await;
         }
-        if let Some(provider) = &self.sony {
+        if let Some(provider) = &self.providers.sony {
             provider.shutdown().await;
         }
-        if let Some(provider) = &self.maestro {
+        if let Some(provider) = &self.providers.maestro {
             provider.shutdown().await;
         }
     }
 
     async fn sony_noise_control(&self, address: bluer::Address) -> bool {
-        match &self.sony {
+        match &self.providers.sony {
             Some(provider) => provider.noise_control(address).await.is_some(),
             None => false,
         }

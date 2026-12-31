@@ -95,7 +95,7 @@ impl Effects for DeviceEffects<'_> {
 
     async fn revoke_credentials(&self) -> Result<()> {
         // Revoke before BlueZ removal: persistence failure must leave Forget retryable.
-        if let Some(provider) = &self.backend.fast_pair {
+        if let Some(provider) = &self.backend.providers.fast_pair {
             let provider = std::sync::Arc::clone(provider);
             let key = self.key.to_owned();
             tokio::task::spawn_blocking(move || provider.forget_account_key(&key)).await??;
@@ -105,7 +105,7 @@ impl Effects for DeviceEffects<'_> {
 
     async fn run(&self, operation: &DeviceOperation) -> Result<()> {
         if let DeviceOperation::SetNoiseControl { mode } = operation
-            && let Some(provider) = &self.backend.sony
+            && let Some(provider) = &self.backend.providers.sony
             && provider
                 .noise_control(self.device.address())
                 .await
@@ -150,7 +150,7 @@ impl Effects for DeviceEffects<'_> {
 
 impl DeviceEffects<'_> {
     fn fast_pair(&self) -> Option<&FastPairBatteryProvider> {
-        self.backend.fast_pair.as_deref()
+        self.backend.providers.fast_pair.as_deref()
     }
 
     fn fast_pair_needed(&self) -> Result<&FastPairBatteryProvider> {
