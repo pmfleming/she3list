@@ -108,6 +108,42 @@ fn louder_is_not_quieter_above_100() {
     assert_eq!(level::quieter(3, 5), 0);
 }
 
+/// `audio.level.step`, `fan.hand.keeps`: a level above 100% in the hand.
+#[test]
+fn the_hand_does_not_lower_what_is_above_100_by_itself() {
+    let held = |muted| {
+        let loud = |it: &mut Told| (it.level, it.muted) = (Some(130), Some(muted));
+        let mut m = panel_of(with(room(), "Box", loud));
+        m.take(at(0));
+        m
+    };
+    let mut m = held(false);
+    for far in [false, true] {
+        assert_eq!(
+            key(&mut m, LevelKey::Step { up: true, far }),
+            Turn::nothing()
+        );
+    }
+    assert_eq!(m.grab(at(1), on(100)), Turn::nothing());
+    assert_eq!(m.drag(at(2), on(100)), Turn::nothing());
+    let away = Some(Touch { level: 90, off: 60 });
+    assert_eq!(m.drag(at(3), away), Turn::nothing());
+    assert_eq!(
+        (m.hand.unwrap().level, keep(&mut m)),
+        (130, Turn::nothing())
+    );
+    // From there it only goes down.
+    let mut m = held(false);
+    m.grab(at(1), on(100));
+    assert_eq!(level_of(&m.drag(at(2), on(80))), 80);
+    // What is muted sounds again, as loud as it can be asked for.
+    let (to, muted) = (100, Some(false));
+    assert_eq!(
+        only(&key(&mut held(true), up())).want,
+        Want::Level { to, muted }
+    );
+}
+
 /// `audio.level.typed`
 #[test]
 fn a_typed_level_waits_for_enter() {

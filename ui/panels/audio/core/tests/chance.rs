@@ -755,11 +755,25 @@ proptest! {
             // fan.hand.keeps
             if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
                 && touch.off <= NEAR
-                && !matches!(touch.level, 0 | 100)
-                && i64::from(touch.level).abs_diff(i64::from(hand.level)) < BESIDE as u64
+                && (touch.level != 100 || hand.level >= 100)
+                && (touch.level != 0 || hand.level == 0)
+                && touch.level.abs_diff(level::settable(hand.level)) < BESIDE as u32
             {
                 prop_assert_eq!(m.hand.map(|it| it.level), Some(hand.level));
                 prop_assert_eq!(&turn.asks, &vec![]);
+            }
+            // audio.level.step. From what was typed a step goes from that.
+            let typed = then.hand.is_some_and(|it| it.typed.is_some());
+            let louder = match event {
+                Event::Key(LevelKey::Step { up: true, .. }) => then.hand.map(|it| it.id),
+                Event::Wish(n) if WISHES[*n] == Wish::Louder => then.chosen,
+                _ => None,
+            };
+            let louder = louder.filter(|id| !typed && !then.is_quiet(*id));
+            if let (Some(id), Some(ask)) = (louder, turn.asks.first())
+                && let Want::Level { to, .. } = ask.want
+            {
+                prop_assert!(then.level(id).is_some_and(|it| to > it), "louder made it quieter");
             }
             // fan.hand.reaches
             if let (Event::Drag(Some(touch)), Some(hand)) = (event, m.hand)

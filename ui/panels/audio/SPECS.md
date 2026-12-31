@@ -180,7 +180,7 @@ mute; that of a microphone does not open it. Typing does not change anything bef
 
 Above 100% the sound is amplified and can be distorted. The panel never asks for more than
 100%. If something else has set it, the panel shows the true number, all waves are bright,
-*louder* sleeps, and *quieter* goes to 100%.
+*louder* sleeps, and *quieter* goes to 100%. In the hand, too, it stays as it is until it is made quieter. What is muted above 100% sounds again at 100%.
 
 At 0% nothing is heard, but that is not the same as muted: the switch is on, and the number
 is 0.

@@ -514,7 +514,7 @@ impl Model {
     }
 
     /// Is it an output or a program that is muted?
-    pub(crate) fn is_quiet(&self, id: ThingId) -> bool {
+    pub fn is_quiet(&self, id: ThingId) -> bool {
         self.kind(id) != Some(Kind::Microphone) && self.muted(id) == Some(true)
     }
 
@@ -548,6 +548,9 @@ impl Model {
         };
         let by = |far: bool| if far && self.whole { FAR } else { STEP };
         match key {
+            // Louder than it can be set here: it stays as it is. Only a mute ends.
+            LevelKey::Step { up: true, .. }
+                if hand.typed.is_none() && from >= MOST && !self.is_quiet(hand.id) => {}
             LevelKey::Step { up: true, far } => self.move_to(louder(from, by(far)), turn),
             LevelKey::Step { up: false, far } => self.move_to(quieter(from, by(far)), turn),
             LevelKey::Least => self.move_to(0, turn),
@@ -597,7 +600,8 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return turn;
         }
-        let gap = (touch.level as i64).saturating_sub(hand.level as i64);
+        // Above 100% the last wave is the bright one.
+        let gap = (touch.level as i64).saturating_sub(settable(hand.level) as i64);
         // The first wave and the last one are always meant as such.
         let ends = touch.level == 0 || touch.level >= MOST;
         let keeps = gap == 0 || !ends && gap < BESIDE && gap > BESIDE.saturating_neg();
@@ -625,7 +629,7 @@ impl Model {
             Some(touch) if touch.off <= AWAY => level_beside(touch.level, beside),
             _ => hand.was,
         };
-        if settable(level) != hand.level {
+        if settable(level) != settable(hand.level) {
             if let Some(why) = self.why_not(Wish::Level, hand.id) {
                 turn.say(Word::Why(why));
                 return turn;
