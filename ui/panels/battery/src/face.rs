@@ -24,7 +24,7 @@ use kit::theme::palette;
 use kit::tokens::{Hue, Palette};
 use kit::vessel::Grips;
 use kit::{Art, Cell, Fill, Icon, Sign};
-use kit_core::core::engine::Engine;
+use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, OptionId, StateId, TabId};
@@ -511,10 +511,11 @@ impl Looks for Battery {
             MEASURE => look.danger = stops,
             _ => {}
         }
-        look.hidden = matches!(
-            id,
-            USE | PROTECT | LOCK | SUSPEND | HIBERNATE | STOP | AGAIN | LEAVE | AWAKE_TOO
-        );
+        look.hidden = match id {
+            USE | PROTECT | LOCK | SUSPEND | HIBERNATE | STOP | AGAIN | LEAVE | AWAKE_TOO => true,
+            STOP_HINT | AGAIN_HINT | LEAVE_HINT => !self.is_hinted(id),
+            _ => false,
+        };
         look
     }
 
@@ -744,6 +745,9 @@ impl Looks for Battery {
             narrow: !engine.page_seen(),
             editing: engine.edit().is_some(),
             looks: !engine.search().0.is_empty(),
+            marked: (engine.focus() == Focus::Field && engine.edit().is_none())
+                .then(|| engine.field_id())
+                .flatten(),
         });
     }
 

@@ -65,6 +65,8 @@ pub struct Seen {
     pub editing: bool,
     /// The first word that is looked for.
     pub looks: bool,
+    /// The field with the marker, if none is open.
+    pub marked: Option<FieldId>,
 }
 
 /// The hand on a picture.
@@ -89,6 +91,27 @@ pub enum Pointed {
     App(usize),
 }
 
+/// What only a new drawing can change: `Act::Follow` leaves tabs as they are, and cannot
+/// add a field.
+#[derive(Clone, PartialEq, Default)]
+struct Drawn {
+    fields: Vec<FieldId>,
+    /// With what each is called, whether it sleeps, and its mark.
+    tabs: Vec<(TabId, Label, bool, bool)>,
+}
+
+impl Drawn {
+    fn of(view: &View) -> Self {
+        let tabs = view.tabs.iter();
+        Self {
+            fields: view.fields.iter().map(|it| it.id).collect(),
+            tabs: tabs
+                .map(|it| (it.id, it.name, it.asleep.is_some(), it.marked))
+                .collect(),
+        }
+    }
+}
+
 /// The Battery panel.
 pub struct Battery {
     pub(crate) model: Model,
@@ -106,6 +129,8 @@ pub struct Battery {
     /// The rows as the engine has them, and the words they are found by.
     rows: (Vec<(u32, u32)>, String),
     chosen: Option<Which>,
+    /// What only a new drawing can change, as the engine has it.
+    drawn: Drawn,
     /// The tab that is open on each row, as the engine remembers it.
     tabs: [Sheet; 7],
     /// What the question is about.
@@ -218,6 +243,7 @@ impl Battery {
             source,
             rows: Default::default(),
             chosen: None,
+            drawn: Drawn::default(),
             tabs: [Sheet::First; 7],
             asked: None,
             held: None,
@@ -383,7 +409,7 @@ impl Battery {
     /// button that dims for a second only flickers. A press says why.
     fn why_for_long(&mut self, wish: Wish) -> Option<Label> {
         match self.model.why(wish) {
-            Some(Why::Busy | Why::Saving | Why::Reading) => None,
+            Some(Why::Busy | Why::Saving | Why::Reading | Why::Away) => None,
             _ => self.why(wish),
         }
     }
@@ -513,8 +539,6 @@ impl Battery {
         let rests = [Rest::Lock, Rest::Suspend, Rest::Hibernate];
         let rests = rests.map(|rest| self.why_for_long(Wish::Rest(rest)));
         let protects = self.voice().protects();
-        let counts = self.model.counts().is_some();
-        let bottom = self.model.bottom();
         let page = Place::Page;
         let w = &mut self.words;
         view.commands.extend([
@@ -536,18 +560,34 @@ impl Battery {
             command.direct = true;
         }
         view.commands.extend(hidden);
-        // These only stand in the line at the bottom; the keys are those of the page.
-        let hint = |w: &mut Words, id, key, name| command(w, id, alt(key), Place::Bar, name);
-        match bottom {
-            Bottom::Counts(_) => view.commands.push(hint(w, STOP_HINT, 'c', "cancel")),
-            Bottom::Calibrating(_) => view.commands.push(hint(w, STOP_HINT, 'c', "stop")),
+        self.hints(view);
+    }
+
+    /// Is a command that only stands in the line at the bottom seen there now?
+    pub(crate) fn is_hinted(&self, id: CommandId) -> bool {
+        match self.model.bottom() {
+            Bottom::Counts(_) | Bottom::Calibrating(_) => id == STOP_HINT,
             Bottom::Unknown(_) | Bottom::Refused(_) | Bottom::Stuck(_) => {
-                view.commands.push(hint(w, AGAIN_HINT, 'r', "retry"));
-                view.commands.push(hint(w, LEAVE_HINT, 'z', "drop"));
+                id == AGAIN_HINT || id == LEAVE_HINT
             }
-            _ => {}
+            _ => false,
         }
-        debug_assert!(!counts || view.commands.iter().any(|it| it.id == STOP_HINT));
+    }
+
+    /// The commands of the line at the bottom. They are always there, for the engine takes
+    /// none that comes later. One that is not seen has no key: that is the page's then.
+    fn hints(&mut self, view: &mut View) {
+        let calibrates = matches!(self.model.bottom(), Bottom::Calibrating(_));
+        let stop = if calibrates { "stop" } else { "cancel" };
+        for (id, key, name) in [
+            (STOP_HINT, 'c', stop),
+            (AGAIN_HINT, 'r', "retry"),
+            (LEAVE_HINT, 'z', "drop"),
+        ] {
+            let key = if self.is_hinted(id) { alt(key) } else { Chord::None };
+            let w = &mut self.words;
+            view.commands.push(command(w, id, key, Place::Bar, name));
+        }
     }
 
     /// The page, or what stands in its place.
@@ -693,6 +733,11 @@ impl Battery {
             Which::Mode(_) => self.mode_fields(&mut all),
             Which::Rest(_) => self.sleep_fields(&mut all),
         }
+        // The daemon decides all of them. The engine would keep what was asked for, and
+        // say by itself that it is saved.
+        for field in &mut all {
+            field.acts = true;
+        }
         all
     }
 
@@ -749,26 +794,27 @@ impl Battery {
         let help = self.voice().history();
         let mut moment = self.own(MOMENT, "History", FIRST, help, true);
         moment.does = Some(self.words.label("now"));
-        let known = match self.model.sums() {
-            Sums::Known(sum) => Some(sum.sure),
+        let sure = match self.model.sums() {
+            Sums::Known(sum) => Some(self.voice().sure(sum.sure)),
             _ => None,
         };
-        let sure = known.map(|sure| self.voice().sure(sure));
         let w = &mut self.words;
         let control = pick(w, &RANGES.map(|it| it.1), range, Layout::Line);
         let mut look = field(w, RANGE, "Range", Zone::Tab(FIRST), control)
             .help(w, "Counts only the time it was on");
         look.view_only = true;
         all.extend([look, moment]);
-        let Some(sure) = sure else {
-            return;
-        };
+        // Without a sum there is nothing to choose, and neither is drawn.
+        let none = sure.is_none().then(|| w.label("Nothing to show yet"));
         let control = pick(w, &PERIODS.map(|it| it.1), period, Layout::Line);
         let mut look = field(w, PERIOD, "Period", Zone::Tab(USED), control);
-        look.help = Some(w.keep(sure));
+        look.help = sure.map(|sure| w.keep(sure));
         look.view_only = true;
+        let look = look.off(none);
         let says = w.say("↑ ↓ reads it row by row");
-        let mut apps = self.own(APPS, "Energy by app", USED, says, false);
+        let mut apps = self
+            .own(APPS, "Energy by app", USED, says, false)
+            .off(none);
         apps.does = Some(self.words.label("done"));
         all.extend([look, apps]);
     }
@@ -969,9 +1015,7 @@ impl Battery {
             tab(w, MESSAGES, Chord::F(1), "Messages", None),
         ];
         view.open_tab = Some(GENERAL);
-        if !battery {
-            return;
-        }
+        let bare = (!battery).then(|| w.label("No battery here"));
         let on = Zone::Tab(GENERAL);
         let range = place_of(&RANGES, &range);
         let control = pick(w, &RANGES.map(|it| it.1), range, Layout::Line);
@@ -980,8 +1024,8 @@ impl Battery {
         let control = pick(w, &PERIODS.map(|it| it.1), period, Layout::Line);
         let two = field(w, FIRST_PERIOD, "Energy opens with", on, control);
         view.fields = vec![
-            one.help(w, "What the chart shows first"),
-            two.help(w, "What the list adds up first"),
+            one.help(w, "What the chart shows first").off(bare),
+            two.help(w, "What the list adds up first").off(bare),
         ];
     }
 
@@ -1120,8 +1164,16 @@ impl Battery {
             acts.push(Act::Go(Goto::State(self.state)));
             return acts;
         }
-        acts.push(Act::Homes(self.homes()));
         let view = self.see(self.state);
+        if self.state == home && Drawn::of(&view) != self.drawn {
+            acts.push(Act::Go(Goto::State(home)));
+            // The marker would go back to the list.
+            let marked = self.seen.get().marked;
+            let stays = |id: &FieldId| view.fields.iter().any(|it| it.id == *id && !it.off);
+            acts.extend(marked.filter(stays).map(|id| Act::Edit(id, false)));
+            return acts;
+        }
+        acts.push(Act::Homes(self.homes()));
         let truth = self.truth(&view.fields);
         acts.push(Act::Follow(Box::new(view), true));
         if self.state == NOTHING && (changed || reworded) {
@@ -1579,7 +1631,9 @@ impl Host for Battery {
         }
         self.chosen = (self.home() == MAIN).then_some(self.model.row);
         self.rows = Self::shown(&self.make_rows());
-        self.see(state)
+        let view = self.see(state);
+        self.drawn = Drawn::of(&view);
+        view
     }
 
     fn hear(&mut self, engine: &Engine, effect: &Effect) -> Vec<Act> {
