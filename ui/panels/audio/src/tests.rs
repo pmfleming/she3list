@@ -1056,6 +1056,27 @@ fn a_setting_is_kept_by_the_daemon() {
 }
 
 #[test]
+fn only_call_quality_has_to_do_with_the_microphone() {
+    for (switch, setting, stays) in [
+        (4, Setting::Calls, false),
+        (5, Setting::Pause, true),
+    ] {
+        let mut daemon = Pretend::full();
+        daemon.microphone = Some("buds-mic".into());
+        daemon.of("buds-mic").muted = Some(false);
+        daemon.changed();
+        let mut desk = Desk::before(daemon);
+        let switch = format!("switch-Field({switch}, Whole)");
+        desk.keys("alt-enter").click(&switch).wait(600);
+        assert_eq!(desk.asked(), [(String::new(), Want::Set(setting, false))]);
+        let used = desk.daemon.borrow().microphone.clone();
+        assert_eq!(used.as_deref() == Some("buds-mic"), stays, "{used:?}");
+        let open = desk.look(|it| it.panel().model.is_open());
+        assert_eq!(open, Some(stays));
+    }
+}
+
+#[test]
 fn the_service_goes_away_and_comes_back() {
     let mut desk = Desk::open();
     let told = desk.daemon.borrow().told();

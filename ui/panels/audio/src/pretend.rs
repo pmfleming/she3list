@@ -400,7 +400,8 @@ impl Pretend {
                     Setting::MuteUnplugged => &mut settings.mute_unplugged,
                 }) = Some(*on);
                 let microphone = self.microphone.as_deref().and_then(|it| self.find(it));
-                if microphone.is_some_and(|it| it.pair.is_some()) && !on {
+                let is_headset = microphone.is_some_and(|it| it.pair.is_some());
+                if *setting == Setting::Calls && !on && is_headset {
                     self.things.iter_mut().for_each(shut);
                     self.microphone = self.next(Kind::Microphone);
                 }
