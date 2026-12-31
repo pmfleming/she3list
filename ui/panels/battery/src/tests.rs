@@ -1825,6 +1825,17 @@ fn a_key_for_a_switch_or_a_button_that_news_has_turned_asks_nothing() {
     assert_eq!(desk.says(), "It has changed · nothing done");
 }
 
+/// Once a key does something again, the line does not say any more that nothing was done.
+#[test]
+fn the_line_does_not_say_nothing_done_when_something_is() {
+    let mut desk = Desk::open();
+    desk.change(|it| it.told.battery = None).keys("enter");
+    assert_eq!(desk.says(), "Lock is chosen now · nothing done");
+    desk.wait(2_100).keys("enter");
+    assert_eq!(desk.asked(), [Want::Rest(Rest::Lock)]);
+    assert!(!desk.says().contains("nothing done"), "{}", desk.says());
+}
+
 // ---- At random ----
 
 struct Chance(u64);

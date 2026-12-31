@@ -1463,8 +1463,10 @@ impl Battery {
         let refused = turn.asks.is_empty();
         let mut acts = self.after(vec![turn]);
         if self.model.last != was && !refused {
-            // Whatever was said last is over: the line says what is under way.
+            // Whatever was said last is over, that nothing was done for example: the line says
+            // what is under way. A question that is still open lets only this tone through.
             acts.push(Act::Quiet);
+            acts.push(Act::Say(Said::Own(self.rest), Tone::Why, Some(1)));
         }
         acts
     }
