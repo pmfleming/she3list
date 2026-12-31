@@ -1,7 +1,8 @@
 # Building and testing the daemons
 
 `framework/` and every directory here belong to one Cargo workspace. The
-manifest, lockfile, Rust toolchain pin and Nix flake are at the repository root.
+manifest, lockfile, Rust version and Nix flake are at the repository root. Nix takes
+the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 
 | Directory | Imported from | Production binaries |
 |---|---|---|

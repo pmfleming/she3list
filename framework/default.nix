@@ -2,26 +2,27 @@
 {
   nixpkgs,
   crane,
+  toolchainFor,
   system,
   pkgs,
   root,
 }:
 let
-  toolchain = import ./nix/toolchain.nix pkgs;
+  toolchain = toolchainFor pkgs;
   buildersFor =
     pkgs:
     let
-      craneLib = crane.mkLib pkgs;
+      toolchain = toolchainFor pkgs;
+      craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain.rust);
       workspace = import ./nix/workspace-source.nix { inherit pkgs craneLib root; };
     in
     {
       inherit workspace;
-      buildRustPackage =
-        assert (import ./nix/toolchain.nix pkgs).expected == pkgs.rustc.version;
-        import ./nix/build-rust-package.nix {
-          inherit pkgs craneLib workspace;
-          lockFile = root + "/Cargo.lock";
-        };
+      inherit (toolchain) rustPlatform;
+      buildRustPackage = import ./nix/build-rust-package.nix {
+        inherit pkgs craneLib workspace;
+        lockFile = root + "/Cargo.lock";
+      };
     };
   inherit (buildersFor pkgs) buildRustPackage;
 

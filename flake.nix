@@ -3,8 +3,12 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   # Only bt-daemon uses this: a newer, coherent BlueZ/PipeWire/WirePlumber set.
-  # The Rust toolchain always comes from `nixpkgs`.
   inputs.runtimeNixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # Supplies the Rust release named in rust-toolchain.toml.
+  inputs.rust-overlay = {
+    url = "github:oxalica/rust-overlay";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
   inputs.crane.url = "github:ipetkov/crane/47b6b27ed9a3a9181415e4367d0c30ab2a0e0250";
 
   # Each daemon keeps its own expressions in daemons/<name>/default.nix. An
@@ -19,6 +23,7 @@
       nixpkgs,
       runtimeNixpkgs,
       crane,
+      rust-overlay,
       ...
     }:
     let
@@ -32,10 +37,13 @@
         }
       );
 
+      toolchainFor = import ./framework/nix/toolchain.nix { inherit rust-overlay; };
+
       framework = import ./framework {
         inherit
           nixpkgs
           crane
+          toolchainFor
           system
           pkgs
           root
@@ -93,7 +101,7 @@
       packages.${system} = packages;
 
       lib = lib.mapAttrs (_: daemon: daemon.lib) (lib.filterAttrs (_: daemon: daemon ? lib) daemons) // {
-        toolchain = import ./framework/nix/toolchain.nix;
+        toolchain = toolchainFor;
       };
 
       nixosModules = publish "nixosModules";
@@ -167,7 +175,6 @@
                   pkg-config
                   python3
                   python3Packages.diff-cover
-                  rust-analyzer
                   systemd
                   util-linux
                 ])

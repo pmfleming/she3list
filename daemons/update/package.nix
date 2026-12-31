@@ -1,7 +1,8 @@
 {
   pkgs,
-  # Workspace source builder and lockfile from the root flake.
+  # Workspace source builder, Rust toolchain and lockfile from the root flake.
   workspace,
+  rustPlatform,
   lockFile,
   hostName,
   username,
@@ -24,7 +25,6 @@ let
     "shelllist-update-status"
     "shelllist-update-store"
   ];
-  expectedRust = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain.channel;
   runtimeInputs = with pkgs; [
     coreutils
     git
@@ -67,7 +67,7 @@ let
       notification_owner = notificationOwner;
     }
   );
-  worker = pkgs.rustPlatform.buildRustPackage {
+  worker = rustPlatform.buildRustPackage {
     pname = "update-worker";
     version = "0.3.0";
     outputs = [
@@ -155,7 +155,4 @@ assert lib.assertMsg (builtins.elem notificationOwner [ "legacy" "desktop" ]) "n
 assert lib.assertMsg (
   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
 ) "update-worker supports x86_64-linux (primarily modern Intel/AMD PCs) only";
-assert lib.assertMsg (
-  pkgs.rustc.version == expectedRust && pkgs.cargo.version == expectedRust
-) "update-worker requires the product Rust/Cargo ${expectedRust}; align the host package set";
 worker

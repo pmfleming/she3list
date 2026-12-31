@@ -20,5 +20,8 @@ serde_json = "1"
 tempfile = "3"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

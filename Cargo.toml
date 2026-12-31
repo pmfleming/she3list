@@ -21,18 +21,11 @@ exclude = [
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/pmfleming/she3list"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [workspace.dependencies]
 # Every daemon that stores data uses this one engine. Next planned move: 0.9, once it is released.
 turso = { version = "=0.8.4", default-features = false }
-
-# Inherited by the framework crates. The daemons keep their own lint tables.
-[workspace.lints.rust]
-unsafe_code = "forbid"
-
-[workspace.lints.clippy]
-all = "warn"
 
 [patch.crates-io]
 # Turso's current Tantivy range still selects vulnerable zstd 0.13.

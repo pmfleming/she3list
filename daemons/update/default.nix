@@ -15,7 +15,7 @@
       import ./package.nix (
         args
         // {
-          inherit (buildersFor args.pkgs) workspace;
+          inherit (buildersFor args.pkgs) workspace rustPlatform;
           lockFile = root + "/Cargo.lock";
         }
       );
