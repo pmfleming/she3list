@@ -118,11 +118,11 @@ async fn a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice() -> 
         store.record("app", t + 1000, 1.0, &usage()).await?;
         store.flush(true).await?;
         store.record("app", t + 2000, 1.0, &usage()).await?;
-        let generation = fixture.storage.generation();
+        let opening = fixture.storage.opening().unwrap();
         fixture.faults.once(fault);
         assert!(store.flush(true).await.is_err(), "{fault:?}");
-        assert!(fixture.storage.generation() > generation);
         fixture.ready().await;
+        assert!(fixture.storage.opening().unwrap() > opening);
         store.flush(true).await?;
         store.flush(true).await?;
         let page = store.query_window("app", None, None, None, 10).await?;

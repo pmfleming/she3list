@@ -119,8 +119,9 @@ impl ApplicationService {
 
     /// Read the preferences, if the database may hold others than those in memory. What it holds counts, also when that is less.
     async fn load_stored(&self, read_from: &mut u64) -> Result<(), String> {
-        let generation = self.databases.preferences.generation();
-        if *read_from == generation {
+        let opening = self.databases.preferences.opening();
+        let opening = opening.map_err(|error| reason(&error))?;
+        if *read_from == opening {
             return Ok(());
         }
         let loaded = preferences::load(&self.databases.preferences)
@@ -130,7 +131,7 @@ impl ApplicationService {
         let changed = settings.revision != loaded.revision;
         *settings = Arc::new(loaded);
         drop(settings);
-        *read_from = generation;
+        *read_from = opening;
         if changed {
             // The shell shows defaults until it hears of this.
             self.publish_state().await;

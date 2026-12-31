@@ -122,8 +122,8 @@ pub struct History {
 struct Sending {
     buckets: Vec<Bucket>,
     plan: storage::Plan,
-    /// What the plan was made from, see [`Storage::generation`].
-    generation: u64,
+    /// What the plan was made from, see [`Storage::opening`].
+    opening: u64,
 }
 
 impl History {
@@ -199,7 +199,8 @@ impl History {
     /// in it what was stored when it was made: for another database another one is made.
     async fn save(&mut self) -> anyhow::Result<()> {
         loop {
-            let generation = self.storage.generation();
+            let opening = self.storage.opening();
+            let opening = opening.map_err(|error| unavailable_for_reading(error.into()))?;
             let Some(sending) = &mut self.sending else {
                 if self.finished.is_empty() {
                     return Ok(());
@@ -210,16 +211,16 @@ impl History {
                 self.sending = Some(Sending {
                     buckets: self.finished.drain(..count).collect(),
                     plan,
-                    generation,
+                    opening,
                 });
                 continue;
             };
-            if sending.generation != generation {
+            if sending.opening != opening {
                 if storage::is_stored(&self.storage, &sending.plan).await? {
                     self.sending = None;
                 } else {
                     sending.plan = storage::plan(&self.storage, &sending.buckets).await?;
-                    sending.generation = generation;
+                    sending.opening = opening;
                 }
                 continue;
             }

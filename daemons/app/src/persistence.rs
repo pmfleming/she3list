@@ -5,14 +5,9 @@
 //! The daemon runs with or without it. Whoever wants to read or write asks for it each
 //! time and says what happens when it is not there. What is wrong with it, and a
 //! person's answer, go over the socket as `shelllist_daemon_core::persistence`.
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use shelllist_daemon_core::persistence::{
     Choice, Choose, Part, Persistence, Problem, Question, Recovery, State,
@@ -85,10 +80,6 @@ pub(crate) struct Storage {
     asks: bool,
     store: Option<Store>,
     namespace: Option<Namespace>,
-    /// Goes up when what is in the database may not be what was read from it.
-    generation: AtomicU64,
-    /// Which changes of state [`Self::generation`] has counted.
-    counted: Mutex<Option<watch::Receiver<u64>>>,
     /// How long each write took, for the measurements.
     #[cfg(test)]
     times: Mutex<Vec<Duration>>,
@@ -105,10 +96,8 @@ impl Storage {
         let namespace = store.as_ref().map(|store| store.namespace(name));
         Arc::new(Self {
             asks,
-            counted: Mutex::new(namespace.as_ref().and_then(Namespace::changes)),
             namespace,
             store,
-            generation: AtomicU64::new(1),
             #[cfg(test)]
             times: Mutex::default(),
             #[cfg(test)]
@@ -116,21 +105,11 @@ impl Storage {
         })
     }
 
-    /// Whoever keeps something in memory that is also in the database reads it again
-    /// when this number is another one.
-    ///
-    /// The store can take up another file without being asked, and be ready again before
-    /// anybody looks. But it cannot do so without a change of state, and the receiver keeps
-    /// those. So this counts also what nobody saw, and some changes that brought nothing new.
-    pub(crate) fn generation(&self) -> u64 {
-        let mut counted = self.counted.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(changes) = &mut *counted
-            && changes.has_changed().unwrap_or(false)
-        {
-            changes.mark_unchanged();
-            self.generation.fetch_add(1, Ordering::AcqRel);
-        }
-        self.generation.load(Ordering::Acquire)
+    /// Whoever keeps something in memory that is also in the database reads it again when
+    /// this is another number: the store can take up another file without being asked, and
+    /// be ready again before anybody looks.
+    pub(crate) fn opening(&self) -> Result<u64, Unavailable> {
+        Ok(self.ready()?.opening())
     }
 
     pub(crate) fn ready(&self) -> Result<Ready, Unavailable> {
@@ -166,7 +145,7 @@ impl Storage {
     }
 
     /// Store all of it or nothing. If nobody can say which, the database is opened again
-    /// and [`Self::generation`] has gone up.
+    /// and has another [`Self::opening`].
     pub(crate) async fn write(&self, statements: Vec<Statement>) -> Result<Written, WriteError> {
         let ready = self.ready()?;
         // Whoever stops waiting does not hear of an uncertain write. The next one who asks
@@ -312,11 +291,6 @@ pub(crate) fn reason(error: &Unavailable) -> String {
 }
 
 fn ask(broken: &Broken) -> Question {
-    let offered = [
-        (Request::RestoreSnapshot, Choice::RestoreSnapshot),
-        (Request::StartEmpty, Choice::StartEmpty),
-        (Request::TryAgain, Choice::TryAgain),
-    ];
     Question {
         id: broken.found_ms,
         problem: match broken.problem {
@@ -330,11 +304,17 @@ fn ask(broken: &Broken) -> Question {
         snapshot_ms: broken.snapshot_ms,
         bad_snapshots: broken.bad_snapshots.try_into().unwrap_or(u32::MAX),
         deletes: broken.deletes,
-        choices: offered
-            .into_iter()
-            .filter(|(request, _)| broken.offers(*request))
-            .map(|(_, choice)| choice)
-            .collect(),
+        choices: broken.choices().into_iter().filter_map(offer).collect(),
+    }
+}
+
+/// As it goes over the socket. The preferences are never offered the last one.
+fn offer(request: Request) -> Option<Choice> {
+    match request {
+        Request::RestoreSnapshot => Some(Choice::RestoreSnapshot),
+        Request::StartEmpty => Some(Choice::StartEmpty),
+        Request::TryAgain => Some(Choice::TryAgain),
+        Request::DeleteAndStartEmpty => None,
     }
 }
 

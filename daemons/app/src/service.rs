@@ -87,8 +87,8 @@ pub struct ApplicationService {
     // between acquisitions.
     settings: Arc<RwLock<Arc<SettingsStore>>>,
     /// Held while preferences change in the database, or are read from it. Whoever only
-    /// reads them from memory never waits for it. The number is the generation of the
-    /// database that they were read from, see [`crate::persistence::Storage::generation`].
+    /// reads them from memory never waits for it. The number is the opening of the
+    /// database that they were read from, see [`crate::persistence::Storage::opening`].
     settings_updates: Arc<Mutex<u64>>,
     software: Arc<Mutex<Option<crate::software::Cache>>>,
     // Serializes update-worker runs without blocking readers of the cache.
