@@ -109,6 +109,19 @@ fn first_with_work(has_work: &[bool], from: usize, to: usize) -> Option<usize> {
     "#,
     tier = T4,
 )]
+#[contract(
+    id = "store.queue.nobody_is_passed_twice",
+    promise = "Over any run of turns, nobody who is waiting is passed over more than once by the same other: before a namespace gets a second turn, everyone who had work all the time has had one.",
+    statement = r#"
+        ∀ (w : Nat → Aeneas.Std.Slice Bool) (turn : Nat → Std.Usize) (n a b j : Nat), a < b →
+          (∀ k, a ≤ k → k ≤ b →
+            (w k).val.length = n ∧ (w k).val[j]? = some true ∧
+              queue.next_turn (w k) (turn k) = .ok (some (turn (k + 1)))) →
+          turn (a + 1) = turn (b + 1) →
+            ∃ k, a ≤ k ∧ k ≤ b ∧ (turn (k + 1)).val = j
+    "#,
+    tier = T4,
+)]
 pub fn next_turn(has_work: &[bool], last: usize) -> Option<usize> {
     let count = has_work.len();
     let after = if last < count { last + 1 } else { 0 };
@@ -227,6 +240,36 @@ mod tests {
                             !has_work || served.contains(&index),
                             "{work:?} after {last}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Up to five namespaces, one of which always has work, while the others may
+    /// have some or none at every turn. Every run of turns is followed until that
+    /// one is served; until then nobody else is served twice.
+    #[test]
+    fn nobody_is_passed_over_twice_by_the_same() {
+        for count in 1..=5_usize {
+            for waiting in 0..count {
+                // Who was served last, and who has been since the run began.
+                let mut open: Vec<(usize, usize)> = (0..=count).map(|last| (last, 0)).collect();
+                let mut seen = open.clone();
+                while let Some((last, served)) = open.pop() {
+                    for pattern in 0..1_usize << count {
+                        let has_work = |index| index == waiting || pattern >> index & 1 == 1;
+                        let work: Vec<bool> = (0..count).map(has_work).collect();
+                        let next = next_turn(&work, last).expect("somebody has work");
+                        if next == waiting {
+                            continue;
+                        }
+                        assert_eq!(served >> next & 1, 0, "{count} {waiting} {work:?} {last}");
+                        let after = (next, served | 1 << next);
+                        if !seen.contains(&after) {
+                            seen.push(after);
+                            open.push(after);
+                        }
                     }
                 }
             }
