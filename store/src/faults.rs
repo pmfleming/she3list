@@ -27,6 +27,8 @@ pub enum Fault {
     RecoveryPanicsHalfway,
     /// The process dies in a recovery, after the new file was put in place.
     RecoveryPanicsAtTheEnd,
+    /// It cannot be written down that somebody is asked.
+    Question,
     /// The next transaction fails before it commits.
     Write,
     /// The next commit is stored, but the store hears an error.

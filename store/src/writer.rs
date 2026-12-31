@@ -195,10 +195,18 @@ impl Writer {
                     };
                     (pause, waiting, detail.to_owned())
                 }
-                Err(failure) => {
-                    if let Some(finding) = failure.finding {
-                        self.await_choice(&finding, failure.detail);
-                        continue;
+                Err(mut failure) => {
+                    if let Some(finding) = failure.finding.take() {
+                        let Err(error) = self.note_question() else {
+                            self.await_choice(&finding, failure.detail);
+                            continue;
+                        };
+                        failure.waiting = Waiting::Unavailable;
+                        failure.detail.push_str(
+                            "; nobody is asked what to do yet, because that cannot be written \
+                             down: ",
+                        );
+                        failure.detail.push_str(&error.to_string());
                     }
                     (config.retry, failure.waiting, failure.detail)
                 }
@@ -245,6 +253,24 @@ impl Writer {
         }
     }
 
+    /// Nobody is asked before that is on disk. Otherwise the next start, which
+    /// may come before the answer, would know nothing of the question, and
+    /// replace the database if that is what was laid down. If the question is
+    /// open already, it stays.
+    fn note_question(&self) -> Result<(), EngineError> {
+        let shared = &self.shared;
+        let faults = &shared.config.faults;
+        let noted = faults.fail(Fault::Question);
+        let noted = noted.and_then(|()| Ok(session::note_question(&shared.layout)?));
+        match noted {
+            Err(error) if self.question.is_some() => {
+                tracing::error!(%error, "a restart may replace the database without an answer");
+                Ok(())
+            }
+            noted => noted,
+        }
+    }
+
     /// The database cannot be opened. Say why and what can be done, and go on
     /// without it until somebody has chosen, the file has changed or, if that
     /// may help, some time has passed.
@@ -276,9 +302,6 @@ impl Writer {
         };
         if same.is_none_or(|open| open.broken != broken) {
             tracing::error!(?broken, "the database waits for a choice");
-        }
-        if let Err(error) = session::note_question(&shared.layout) {
-            tracing::error!(%error, "a restart may replace the database without an answer");
         }
         self.question = Some(Question {
             file,

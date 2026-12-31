@@ -595,30 +595,46 @@ async fn a_new_database_that_is_damaged_too_is_not_replaced() {
 
 /// Damage that is met while nobody has been asked starts empty here. But once a
 /// person has been asked, nothing is replaced until he has chosen: not when the
-/// file changes, not when the store looks again by itself, and not at the next
-/// start.
+/// file changes, not when the store looks again by itself, not when the note
+/// about the question is lost while it is open, and not at the next start, which
+/// knows of it only from that note.
 #[tokio::test(flavor = "multi_thread")]
 async fn once_asked_nothing_is_replaced_before_the_answer() {
     for copies in WITHOUT {
-        for next in ["the file changes", "the time to try again", "a new start"] {
+        for next in [
+            "the file changes",
+            "the time to try again",
+            "the note is lost",
+            "a new start",
+        ] {
             let case = format!("{copies:?}, {next}");
             let root = tempfile::tempdir().unwrap();
             with_secret(root.path(), copies).await;
             let main = main_file(root.path());
+            let note = root.path().join("she3list.alpha.asked");
             let faults = Faults::default();
-            (0..3).for_each(|_| faults.once(Fault::CheckPanics));
             let mut config = config(root.path()).with_faults(&faults);
             let long = Duration::from_secs(60);
             match next {
-                "the file changes" => config.retry = long,
-                "the time to try again" => {
-                    (config.retry, config.poll) = (Duration::from_secs(1), long);
-                }
+                "the file changes" | "the note is lost" => config.retry = long,
+                // No look can tell anything as long as the check fails, however
+                // many there are. So the file is damaged for all that count.
+                "the time to try again" => config.poll = long,
                 _ => (config.retry, config.poll) = (long, long),
+            }
+            if next == "the time to try again" {
+                faults.always(Fault::CheckPanics);
+            } else {
+                (0..3).for_each(|_| faults.once(Fault::CheckPanics));
             }
             let mut store = Store::start(config, alpha(copies));
             assert_eq!(broken(&store, "alpha").await.problem, Problem::Unclear);
+            assert!(note.exists(), "{case}");
+            if next == "the note is lost" {
+                std::fs::remove_file(&note).unwrap();
+            }
             damage_file(&main).unwrap();
+            faults.clear();
             let before = std::fs::read(&main).unwrap();
             if next == "a new start" {
                 assert!(store.shutdown(SOON).await);
@@ -1275,4 +1291,35 @@ async fn what_was_deleted_is_not_reported_as_kept() {
         record.deleted && record.moved_aside.is_empty(),
         "{record:?}"
     );
+}
+
+/// Without the note that a person is asked, nothing would protect the file at
+/// the next start. So he is asked only once it is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_asked_before_that_is_written_down() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let faults = Faults::default();
+        faults.always(Fault::CheckPanics);
+        faults.always(Fault::Question);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        let namespace = store.namespace("alpha");
+        until("it says why", || {
+            let why = namespace.ready().err().unwrap();
+            assert_eq!(namespace.broken(), None, "{copies:?}: {why}");
+            why.detail.contains("cannot be written down")
+        })
+        .await;
+        let note = root.path().join("she3list.alpha.asked");
+        assert!(!note.exists());
+        faults.clear();
+        faults.always(Fault::CheckPanics);
+        broken(&store, "alpha").await;
+        assert!(note.exists());
+        faults.clear();
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{copies:?}");
+        assert!(!note.exists());
+    }
 }
