@@ -57,6 +57,10 @@ pub enum FieldShape {
     Tall(Pixels),
     /// A picture that is the whole field, this high: no sign and no name beside it.
     Whole(Pixels),
+    /// The same, but it reaches further out, with room around it for the ring.
+    Wide(Pixels),
+    /// Something under the name, as wide as the card.
+    Under,
 }
 
 /// The data of a field, without its value.
@@ -174,7 +178,7 @@ impl RenderOnce for FieldRow {
                 .children(ring.map(around))
                 .child(div().flex_1().min_w_0().child(self.value))
                 .children(self.end),
-            FieldShape::Whole(height) => div()
+            FieldShape::Whole(height) | FieldShape::Wide(height) => div()
                 .relative()
                 .flex_1()
                 .min_w_0()
@@ -185,7 +189,7 @@ impl RenderOnce for FieldRow {
                     let open = marker == Marker::Open;
                     around(colour).when(open, |it| it.debug_selector(|| format!("open-{id}")))
                 })),
-            FieldShape::Bare | FieldShape::Tall(_) => div()
+            FieldShape::Bare | FieldShape::Tall(_) | FieldShape::Under => div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -205,7 +209,7 @@ impl RenderOnce for FieldRow {
             _ => label.flex_none().w(size::FIELD_NAME),
         };
         let whole = match shape {
-            FieldShape::Whole(height) => Some(height),
+            FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
             _ => None,
         };
         let line = div()
@@ -221,10 +225,19 @@ impl RenderOnce for FieldRow {
                 div()
                     .debug_selector(|| format!("marker-{id}"))
                     .absolute()
-                    .left(px(if whole.is_some() { -15. } else { -13. }))
-                    .top(
-                        (band.or(whole).unwrap_or(size::FIELD) - size::MARKER_HEIGHT) / 2. + px(2.),
-                    )
+                    .left(px(match shape {
+                        FieldShape::Whole(_) => -15.,
+                        FieldShape::Wide(_) => -3.,
+                        _ => -13.,
+                    }))
+                    .top(match shape {
+                        // Beside the line, which is not in the middle.
+                        FieldShape::Wide(_) => px(14.),
+                        _ => {
+                            let high = band.or(whole).unwrap_or(size::FIELD);
+                            (high - size::MARKER_HEIGHT) / 2. + px(2.)
+                        }
+                    })
                     .w(size::MARKER_WIDTH)
                     .h(size::MARKER_HEIGHT)
                     .rounded_full()
@@ -242,6 +255,17 @@ impl RenderOnce for FieldRow {
                 .items_start()
                 .child(div().flex().items_center().h(band).child(seat))
                 .child(label.child(name).line_height(band)),
+            None if shape == FieldShape::Under => {
+                let head = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::GAP)
+                    .h(size::FIELD)
+                    .child(seat)
+                    .child(label.child(name));
+                line.flex_col().gap(px(0.)).mb(space::ITEM).child(head)
+            }
+            None if matches!(shape, FieldShape::Wide(_)) => line.w_auto().mx(px(-10.)).mt(px(7.)),
             None if whole.is_some() => line.w_auto().mx(px(-2.)).my(px(6.)),
             None => line
                 .min_h(size::FIELD)

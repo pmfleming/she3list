@@ -290,6 +290,7 @@ impl Render for Demo {
                 position: position(self.power),
                 asleep: false,
                 letter: Some("W".into()),
+                sign: None,
                 lit: false,
             }),
             buttons: vec![ButtonData::new(32, Sign::Gear, "Settings").key("Alt ↵")],
@@ -328,6 +329,7 @@ impl Render for Demo {
                         position: position(on),
                         asleep: false,
                         letter: None,
+                        sign: None,
                         lit: false,
                     };
                     Switch::new(data, &reporter)

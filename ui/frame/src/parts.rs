@@ -1,4 +1,5 @@
-//! Fields and commands with nothing special about them.
+//! What a panel tells the engine of its fields and commands, in few words. Everything
+//! begins with nothing special about it; [`Told`] and [`Does`] add what is.
 
 use kit_core::core::field::{Choice, Control, Field, Layout, Mark, Wording, Zone};
 use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
@@ -9,19 +10,13 @@ use kit_core::desk::words::letters;
 
 use crate::words::Words;
 
-/// The own way of writing hours, see [`clock`].
-pub(crate) const CLOCK: u32 = 1;
-
-/// Hours, counted on past midnight.
-pub(crate) fn clock(hours: i64) -> String {
-    format!("{:02}:00", hours.rem_euclid(24))
-}
-
-pub(crate) fn alt(letter: char) -> Chord {
+/// A letter with Alt.
+pub fn alt(letter: char) -> Chord {
     Chord::Alt(letter as u32)
 }
 
-pub(crate) fn field(words: &mut Words, id: FieldId, name: &str, zone: Zone, c: Control) -> Field {
+/// A field.
+pub fn field(words: &mut Words, id: FieldId, name: &str, zone: Zone, c: Control) -> Field {
     Field {
         id,
         name: words.label(name),
@@ -56,10 +51,14 @@ pub(crate) fn field(words: &mut Words, id: FieldId, name: &str, zone: Zone, c: C
 }
 
 /// Adds what a field says beside its value.
-pub(crate) trait Told: Sized {
+pub trait Told: Sized {
+    /// What the status line says while it is marked.
     fn help(self, words: &mut Words, help: &str) -> Self;
+    /// What it takes, said while its value is wrong.
     fn rule(self, words: &mut Words, rule: &str) -> Self;
+    /// What stands behind its value.
     fn unit(self, words: &mut Words, unit: &str) -> Self;
+    /// It does not apply, if there is a reason.
     fn off(self, why: Option<Label>) -> Self;
 }
 
@@ -83,11 +82,13 @@ impl Told for Field {
     }
 }
 
-pub(crate) fn switch(on: bool) -> Control {
+/// A switch.
+pub fn switch(on: bool) -> Control {
     Control::Switch { on }
 }
 
-pub(crate) fn pick(words: &mut Words, names: &[&str], chosen: u32, layout: Layout) -> Control {
+/// One of several. They are numbered from 0.
+pub fn pick(words: &mut Words, names: &[&str], chosen: u32, layout: Layout) -> Control {
     let options = (names.iter().enumerate()).map(|(at, name)| Choice {
         id: OptionId(at as u32),
         name: words.label(name),
@@ -100,7 +101,8 @@ pub(crate) fn pick(words: &mut Words, names: &[&str], chosen: u32, layout: Layou
     }
 }
 
-pub(crate) fn slider(value: i64, min: i64, max: i64, step: i64) -> Control {
+/// A value on a line.
+pub fn slider(value: i64, min: i64, max: i64, step: i64) -> Control {
     Control::Slider {
         value,
         min,
@@ -111,7 +113,8 @@ pub(crate) fn slider(value: i64, min: i64, max: i64, step: i64) -> Control {
     }
 }
 
-pub(crate) fn number(value: i64, min: i64, max: i64, step: i64) -> Control {
+/// A number.
+pub fn number(value: i64, min: i64, max: i64, step: i64) -> Control {
     Control::Number {
         value: Some(value),
         min,
@@ -121,7 +124,7 @@ pub(crate) fn number(value: i64, min: i64, max: i64, step: i64) -> Control {
 }
 
 /// A linked pair: its two values, its limits, its least distance and its ruler.
-pub(crate) fn pair(at: (i64, i64), limits: (i64, i64), gap: i64, ruler: &[(i64, i32)]) -> Control {
+pub fn pair(at: (i64, i64), limits: (i64, i64), gap: i64, ruler: &[(i64, i32)]) -> Control {
     let stop = |(value, percent): &(i64, i32)| Stop {
         value: *value,
         percent: *percent,
@@ -137,7 +140,8 @@ pub(crate) fn pair(at: (i64, i64), limits: (i64, i64), gap: i64, ruler: &[(i64, 
     }
 }
 
-pub(crate) fn text(text: &str, note: bool) -> Control {
+/// A text; a `note` has several lines.
+pub fn text(text: &str, note: bool) -> Control {
     let text = letters(text);
     Control::Words {
         chosen: Selection::at(text.len()),
@@ -146,12 +150,14 @@ pub(crate) fn text(text: &str, note: bool) -> Control {
     }
 }
 
-pub(crate) fn command(words: &mut Words, id: CommandId, key: Chord, at: Place, n: &str) -> Command {
+/// A command.
+pub fn command(words: &mut Words, id: CommandId, key: Chord, at: Place, n: &str) -> Command {
     let name = words.label(n);
     named(id, key, at, name)
 }
 
-pub(crate) fn named(id: CommandId, key: Chord, place: Place, name: Label) -> Command {
+/// A command whose name has a label already.
+pub fn named(id: CommandId, key: Chord, place: Place, name: Label) -> Command {
     Command {
         id,
         key,
@@ -172,14 +178,22 @@ pub(crate) fn named(id: CommandId, key: Chord, place: Place, name: Label) -> Com
 }
 
 /// Adds what a command does.
-pub(crate) trait Does: Sized {
+pub trait Does: Sized {
+    /// It is one the engine knows.
     fn role(self, role: Role) -> Self;
+    /// Enter runs it.
     fn main(self) -> Self;
+    /// It leads somewhere.
     fn to(self, goto: Goto) -> Self;
+    /// What is said when it is done.
     fn done(self, says: Label) -> Self;
+    /// It stays pressed until it is pressed again.
     fn holds(self, name_on: Label, done_off: Label) -> Self;
+    /// It cannot be used, if there is a reason.
     fn asleep(self, why: Option<Label>) -> Self;
+    /// Escape runs it too.
     fn on_esc(self) -> Self;
+    /// The space bar runs it too.
     fn on_space(self) -> Self;
 }
 
@@ -223,7 +237,8 @@ impl Does for Command {
     }
 }
 
-pub(crate) fn tab(words: &mut Words, id: TabId, key: Chord, name: &str, why: Option<Label>) -> Tab {
+/// A tab. It sleeps if `why` says so.
+pub fn tab(words: &mut Words, id: TabId, key: Chord, name: &str, why: Option<Label>) -> Tab {
     Tab {
         id,
         name: words.label(name),

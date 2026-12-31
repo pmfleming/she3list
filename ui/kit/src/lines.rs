@@ -1,10 +1,11 @@
 //! Lines of a page that cannot be set: something to read, a message, a note.
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    Styled as _, Window, div, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Styled as _, Window, div, px,
 };
 
+use crate::chip::Chip;
 use crate::choice::ring;
 use crate::icons::{Sign, sign};
 use crate::row::tone_colour;
@@ -142,5 +143,193 @@ impl RenderOnce for Note {
             .line_height(px(18.))
             .child(self.content)
             .children(ring(self.editing, radius::CORNER, colours.accent_over))
+    }
+}
+
+/// Something that is known of a thing: a sign and a few words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    /// What kind of thing it is.
+    pub sign: Sign,
+    /// The words.
+    pub text: SharedString,
+    /// It is never cut. The others share what is left.
+    pub keeps: bool,
+}
+
+/// What is known of a thing, side by side on one line.
+#[derive(IntoElement)]
+pub struct KnownLine(pub Vec<Known>);
+
+impl RenderOnce for KnownLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let parts = self.0.into_iter().map(|known| {
+            let part = div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .child(sign(known.sign, size::SIGN, colours.ink_faint))
+                .child(div().min_w_0().truncate().child(known.text));
+            if known.keeps {
+                part.flex_none()
+            } else {
+                part.flex_initial().min_w(px(64.))
+            }
+        });
+        div()
+            .flex()
+            .flex_none()
+            .w_full()
+            .mt(px(10.))
+            .h(px(24.))
+            .gap(px(22.))
+            .text(text::NAMES)
+            .text_color(colours.ink)
+            .children(parts)
+    }
+}
+
+/// How large figures stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Figures {
+    /// They run.
+    Lit,
+    /// They stand still.
+    #[default]
+    Still,
+    /// Nobody knows them.
+    Unknown,
+    /// They are being chosen.
+    Aimed,
+    /// They were asked for.
+    Asked,
+}
+
+/// A time in large figures, a few words beside it, and buttons at the end.
+#[derive(IntoElement)]
+pub struct ClockLine {
+    /// The time.
+    pub time: SharedString,
+    /// See [`Figures`].
+    pub figures: Figures,
+    /// The words. May be empty.
+    pub note: SharedString,
+    /// The buttons.
+    pub buttons: Vec<AnyElement>,
+}
+
+impl RenderOnce for ClockLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let ink = match self.figures {
+            Figures::Lit => colours.ink,
+            Figures::Still => colours.ink_soft,
+            Figures::Unknown => colours.ink_faint,
+            Figures::Aimed => colours.accent_over,
+            Figures::Asked => colours.selection,
+        };
+        let spec = match self.figures {
+            Figures::Unknown => text::FIGURES_NONE,
+            _ => text::FIGURES,
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .mt(px(7.))
+            .mb(px(10.))
+            .h(text::FIGURES.line)
+            .gap(space::GAP)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| format!("figures-{}", self.time))
+                    .text(spec)
+                    .text_color(ink)
+                    .whitespace_nowrap()
+                    .child(self.time),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_end()
+                    .pb(px(4.))
+                    .text(text::TEXT)
+                    .text_color(colours.ink_soft)
+                    .child(self.note),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .mr(px(-4.))
+                    .gap(space::ITEM)
+                    .children(self.buttons),
+            )
+    }
+}
+
+/// A part of a line that tells what keys do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeyPart {
+    /// A key.
+    Key(SharedString),
+    /// What it does, and whether it can now.
+    Does(Sign, bool),
+}
+
+/// A name, and keys with the signs of what they do.
+#[derive(IntoElement)]
+pub struct KeysLine {
+    /// Its sign.
+    pub sign: Sign,
+    /// Its name.
+    pub name: SharedString,
+    /// The keys.
+    pub parts: Vec<KeyPart>,
+}
+
+impl RenderOnce for KeysLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let parts = self.parts.into_iter().map(|part| match part {
+            KeyPart::Key(key) => Chip::new(key, colours.ink_soft).into_any_element(),
+            KeyPart::Does(name, can) => div()
+                .mr(px(9.))
+                .opacity(if can { 1. } else { 0.3 })
+                .child(sign(name, px(18.), colours.ink))
+                .into_any_element(),
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .min_h(size::FIELD)
+            .gap(space::GAP)
+            .text(text::TEXT)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(size::SEAT_MARK)
+                    .child(sign(self.sign, size::SIGN, colours.ink_soft)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(self.name))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .mr(space::GAP)
+                    .gap(space::SMALL)
+                    .children(parts),
+            )
     }
 }

@@ -26,6 +26,7 @@ use sample::Instead;
 
 use crate::demo::{self, Demo};
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
+use crate::playing;
 
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
@@ -82,6 +83,10 @@ pub fn scenes() -> Vec<Scene> {
         scene("numbers", 620., 620., |_, cx| view(cx, numbers)),
         scene("choices", 620., 520., |_, cx| view(cx, choices)),
         scene("lines", 620., 520., |_, cx| view(cx, lines)),
+        scene("artwork", 1080., 880., |_, cx| view(cx, playing::artwork)),
+        scene("seeks", 590., 770., |_, cx| view(cx, playing::seeks)),
+        scene("clocks", 590., 790., |_, cx| view(cx, playing::clocks)),
+        scene("players", 453., 500., |_, cx| view(cx, playing::players)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),
         scene("stand-ins", 1040., 815., |_, cx| view(cx, stand_ins)),
@@ -167,7 +172,7 @@ pub(crate) fn sheet(cx: &App) -> gpui::Div {
         .text_color(palette(cx).ink)
 }
 
-fn line() -> gpui::Div {
+pub(crate) fn line() -> gpui::Div {
     div().flex().flex_none().items_center().gap(space::GAP)
 }
 
@@ -259,6 +264,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
                 position,
                 asleep,
                 letter: letter.map(Into::into),
+                sign: None,
                 lit: false,
             };
             Switch::new(data, &none)
@@ -385,6 +391,7 @@ impl Render for Fields {
                 position: Position::On,
                 asleep,
                 letter: None,
+                sign: None,
                 lit: false,
             };
             Switch::new(data, &none)

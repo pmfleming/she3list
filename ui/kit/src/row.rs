@@ -28,6 +28,8 @@ pub enum Fact {
     Count(SharedString),
     /// A sign, in the colour of its tone.
     Sign(Sign, Tone),
+    /// A sign and a few words, in the colour of their tone. Heavier unless plain.
+    Told(Sign, SharedString, Tone),
 }
 
 /// What a row does right now.
@@ -37,6 +39,8 @@ pub enum Work {
     Running,
     /// This much is done, 0 to 1.
     Done(f32),
+    /// The same, but it does not go on now.
+    Stands(f32),
 }
 
 /// The data of a row.
@@ -56,6 +60,11 @@ pub struct RowData {
     pub quiet: bool,
     /// It may not be used, and its picture fades more.
     pub blocked: bool,
+    /// It is gone. It is only here because it is the chosen one: a broken ring is
+    /// around its picture.
+    pub gone: bool,
+    /// Signs before the right end that say what else it is.
+    pub marks: Vec<Sign>,
     /// A light at the corner of the tile.
     pub lamp: Option<Tone>,
     /// Whether it is picked, while several rows are being picked.
@@ -79,6 +88,8 @@ impl RowData {
             live: false,
             quiet: false,
             blocked: false,
+            gone: false,
+            marks: Vec::new(),
             lamp: None,
             tick: None,
             fact: Fact::None,
@@ -195,13 +206,23 @@ impl RenderOnce for Row {
             .bg(mix(data.hue.rgba(), share, under))
             .child(
                 div()
-                    .opacity(match (data.blocked, data.quiet) {
-                        (true, _) => 0.35,
-                        (_, true) => 0.62,
+                    .opacity(match (data.blocked, data.gone, data.quiet) {
+                        (true, _, _) => 0.35,
+                        (_, true, _) => 0.55,
+                        (_, _, true) => 0.62,
                         _ => 1.,
                     })
                     .child(data.icon.draw(size::ROW_TILE_ART, colours.ink)),
             )
+            .children(data.gone.then(|| {
+                div()
+                    .absolute()
+                    .inset(px(-3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(colours.warn)
+            }))
             .children(data.lamp.map(|tone| {
                 div()
                     .absolute()
@@ -257,6 +278,13 @@ impl RenderOnce for Row {
         let fact = match data.fact {
             _ if filled && !data.actions.is_empty() => None,
             Fact::None => None,
+            // That it is gone is why it looks as it does.
+            Fact::Text(text, tone) if data.gone => Some(
+                words(text, tone)
+                    .text(text::TEXT)
+                    .font_weight(gpui::FontWeight(620.))
+                    .into_any_element(),
+            ),
             Fact::Text(text, tone) => Some(words(text, tone).into_any_element()),
             Fact::Level(level, text) => Some(
                 div()
@@ -268,6 +296,26 @@ impl RenderOnce for Row {
                     .child(words(text, Tone::Plain))
                     .into_any_element(),
             ),
+            Fact::Told(name, text, tone) => {
+                let ink = match tone {
+                    Tone::Plain => colours.ink_soft,
+                    tone => tone_colour(tone, colours),
+                };
+                let words = words(text, tone).text(text::TEXT).text_color(ink);
+                Some(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::SMALL)
+                        .child(sign(name, size::SIGN_SMALL, ink))
+                        .child(match tone {
+                            Tone::Plain => words,
+                            _ => words.font_weight(gpui::FontWeight(620.)),
+                        })
+                        .into_any_element(),
+                )
+            }
             Fact::Count(count) => Some(Badge(count).into_any_element()),
             Fact::Sign(name, tone) => {
                 Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
@@ -330,13 +378,28 @@ impl RenderOnce for Row {
                     .truncate()
                     .opacity(if data.quiet { 0.62 } else { 1. })
                     .text(if data.live { text::ROW_LIVE } else { text::ROW })
-                    .text_color(if filled {
+                    .text_color(if data.gone {
+                        colours.ink_soft
+                    } else if filled {
                         colours.on_chosen
                     } else {
                         colours.ink
                     })
                     .child(data.name),
             )
+            .children((!data.marks.is_empty()).then(|| {
+                let marks = data.marks.into_iter();
+                let ink = if filled {
+                    colours.on_chosen
+                } else {
+                    colours.ink
+                };
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(space::SMALL)
+                    .children(marks.map(|name| sign(name, px(22.), ink)))
+            }))
             .children(fact)
             .children(
                 (!actions.is_empty())
@@ -350,7 +413,7 @@ impl RenderOnce for Row {
             .children(data.work.map(|work| {
                 let line = div().absolute().left(px(24.)).right(px(24.)).bottom(px(5.));
                 match work {
-                    Work::Done(done) => line.bottom(px(7.)).child(
+                    Work::Done(done) | Work::Stands(done) => line.bottom(px(7.)).child(
                         div()
                             .h(size::PROGRESS)
                             .rounded_full()
@@ -360,7 +423,10 @@ impl RenderOnce for Row {
                                     .h_full()
                                     .rounded_full()
                                     .w(relative(done.clamp(0., 1.)))
-                                    .bg(colours.accent),
+                                    .bg(match work {
+                                        Work::Stands(_) => colours.ink_faint,
+                                        _ => colours.accent,
+                                    }),
                             ),
                     ),
                     Work::Running => line.child(wave(id, colours.accent)),

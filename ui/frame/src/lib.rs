@@ -21,8 +21,10 @@
 
 mod draw;
 pub mod looks;
+pub mod parts;
 pub mod text;
 mod view;
+pub mod words;
 
 pub use looks::Looks;
 pub use view::{FrameEvent, PanelView};

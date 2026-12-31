@@ -6,6 +6,7 @@
 
 pub mod demo;
 mod parts;
+mod playing;
 mod scenes;
 
 pub use scenes::{Scene, Step, scenes, state};

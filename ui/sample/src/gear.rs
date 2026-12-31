@@ -3,7 +3,10 @@
 //! looks is in [`face`].
 
 mod face;
+mod hours;
 
+use frame::parts::*;
+use frame::words::{Instead, Words};
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::Engine;
@@ -20,10 +23,8 @@ use kit_core::core::view::{
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, letters, string};
 
-use crate::Instead;
 use crate::ids::*;
-use crate::parts::*;
-use crate::words::Words;
+use hours::{CLOCK, clock};
 
 /// How long joining a thing takes, in milliseconds.
 const JOINS: u64 = 1300;

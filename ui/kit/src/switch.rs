@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
 };
 
+use crate::icons::{Sign, sign};
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
@@ -33,6 +34,8 @@ pub struct SwitchData {
     pub asleep: bool,
     /// The key that flips it, drawn in the knob.
     pub letter: Option<SharedString>,
+    /// What it is about, drawn beside the knob.
+    pub sign: Option<Sign>,
     /// Alt is held, so the letter lights up.
     pub lit: bool,
 }
@@ -91,6 +94,21 @@ impl RenderOnce for Switch {
         } else {
             (knob, ink)
         };
+        let beside = data.sign.map(|name| {
+            let ink = match data.position {
+                _ if data.asleep => colours.ink_faint,
+                Position::On => colours.on_accent,
+                _ => colours.ink,
+            };
+            let place = div()
+                .absolute()
+                .top(px(5.5))
+                .child(sign(name, px(17.), ink));
+            match data.position {
+                Position::On => place.left(px(4.)),
+                _ => place.right(px(4.)),
+            }
+        });
         // A letter needs the large knob.
         let large = on || data.letter.is_some();
         let (width, height) = match data.position {
@@ -127,6 +145,7 @@ impl RenderOnce for Switch {
             .border_2()
             .border_color(ring)
             .bg(ground)
+            .children(beside)
             .child(
                 div()
                     .debug_selector(|| match data.part {

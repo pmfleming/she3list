@@ -1,0 +1,125 @@
+//! One of several, each drawn as it would look: large tiles with a small picture of
+//! the bar in each of them.
+
+use gpui::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+};
+
+use crate::choice::ring;
+use crate::icons::{Sign, sign};
+use crate::picture::{Cover, round};
+use crate::seam::{Id, Part, Reporter, Spot};
+use crate::theme::{TextStyled as _, palette};
+use crate::tokens::{radius, space, text};
+
+/// A piece as the bar shows it: its picture and the buttons beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// The picture.
+    pub cover: Cover,
+    /// The signs of the buttons, and whether each of them can be pressed.
+    pub buttons: Vec<(Sign, bool)>,
+}
+
+/// One of the tiles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileData {
+    /// Reported as [`Spot::Option`].
+    pub id: Id,
+    /// Its name.
+    pub name: SharedString,
+    /// Its picture.
+    pub strip: Strip,
+    /// It cannot be chosen now. It still reports presses.
+    pub asleep: bool,
+}
+
+/// Draws the tiles of a field.
+#[derive(IntoElement)]
+pub struct Tiles {
+    /// The field they belong to.
+    pub id: Id,
+    /// Its name, for assistive technology.
+    pub name: SharedString,
+    /// The tiles in their order.
+    pub tiles: Vec<TileData>,
+    /// The chosen one.
+    pub chosen: Option<Id>,
+    /// It is being edited.
+    pub editing: bool,
+    /// Who hears of presses.
+    pub reporter: Reporter,
+}
+
+impl RenderOnce for Tiles {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let field = self.id;
+        let tiles = self.tiles.into_iter().map(|tile| {
+            let on = self.chosen == Some(tile.id);
+            let (ground, over, ink) = if on {
+                (colours.chosen, colours.chosen, colours.on_chosen)
+            } else {
+                (colours.control, colours.control_over, colours.ink_soft)
+            };
+            let buttons = tile.strip.buttons.into_iter().map(|(name, can)| {
+                sign(name, px(26.), colours.ink).opacity(if can { 1. } else { 0.3 })
+            });
+            let bar = div()
+                .flex()
+                .items_center()
+                .h(px(48.))
+                .pl(px(6.))
+                .pr(px(12.))
+                .gap(space::SMALL)
+                .rounded_full()
+                .bg(colours.view)
+                .child(round(
+                    &tile.strip.cover,
+                    px(37.),
+                    colours.control,
+                    colours.ink_soft,
+                ))
+                .children(buttons);
+            let shape = div()
+                .id(("tile", field * 100 + tile.id))
+                .debug_selector(|| format!("option-{field}-{}", tile.id))
+                .role(Role::RadioButton)
+                .aria_label(tile.name.clone())
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h(px(128.))
+                .items_center()
+                .justify_center()
+                .gap(space::SMALL)
+                .rounded(radius::CORNER)
+                .bg(ground)
+                .hover(|style| style.bg(over))
+                .opacity(if tile.asleep { 0.45 } else { 1. })
+                .text(text::TEXT)
+                .text_color(ink)
+                .child(bar)
+                .child(tile.name)
+                .children(ring(
+                    on && self.editing,
+                    radius::CORNER,
+                    colours.accent_over,
+                ));
+            self.reporter
+                .attach(shape, Part::Field(field, Spot::Option(tile.id)))
+        });
+        div()
+            .id(("tiles", field))
+            .role(Role::RadioGroup)
+            .aria_label(self.name)
+            .flex()
+            .w_full()
+            .gap(space::ITEM)
+            .children(tiles)
+    }
+}

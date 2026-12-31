@@ -7,18 +7,15 @@
 
 mod gear;
 mod ids;
-mod parts;
 mod sheet;
 mod vents;
-mod words;
-
-use std::collections::HashMap;
 
 use frame::PanelView;
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
 use kit_core::core::input::Act;
 use kit_core::core::view::Goto;
 
+pub use frame::words::Instead;
 pub use gear::Gear;
 pub use ids::*;
 pub use vents::Vents;
@@ -48,10 +45,6 @@ pub const SCENES: [&str; 22] = [
     "alt",
     "sheet",
 ];
-
-/// Words that are said instead of the panel's own. A picture of the same panel in
-/// other words can be compared with it that way.
-pub type Instead = HashMap<String, String>;
 
 /// The panel with a list, in its first state.
 pub fn gear(cx: &mut Context<PanelView<Gear>>) -> PanelView<Gear> {

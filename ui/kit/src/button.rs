@@ -103,6 +103,7 @@ pub struct Button {
     place: Place,
     lit: bool,
     enter: bool,
+    accent: bool,
     width: Option<Pixels>,
     reporter: Reporter,
 }
@@ -115,6 +116,7 @@ impl Button {
             place,
             lit: false,
             enter: false,
+            accent: false,
             width: None,
             reporter: reporter.clone(),
         }
@@ -134,6 +136,13 @@ impl Button {
         self
     }
 
+    /// It stands out among its neighbours.
+    #[must_use]
+    pub fn accent(mut self, accent: bool) -> Self {
+        self.accent = accent;
+        self
+    }
+
     /// Another width than that of its place.
     #[must_use]
     pub fn width(mut self, width: Pixels) -> Self {
@@ -150,6 +159,7 @@ impl RenderOnce for Button {
             place,
             lit,
             enter,
+            accent,
             width,
             reporter,
         } = self;
@@ -163,6 +173,7 @@ impl RenderOnce for Button {
             }
             _ if asleep => (clear, clear, colours.outline),
             _ if on => (colours.chosen, colours.chosen, colours.on_chosen),
+            _ if accent => (colours.accent, colours.accent_over, colours.on_accent),
             Place::Main | Place::Act if data.danger => {
                 (colours.error, colours.error_soft, colours.on_error)
             }
