@@ -327,8 +327,15 @@ async fn large_contents_go_where_the_database_goes() {
         (Copies::OnlyDamaged, None),
         (Copies::Never, None),
     ] {
-        for fault in [None, Some(Fault::RecoveryPanicsHalfway)] {
-            let case = format!("{copies:?} {request:?} {fault:?}");
+        for (wrong, fault) in ["missing", "a bad page"].into_iter().flat_map(|wrong| {
+            [
+                None,
+                Some(Fault::RecoveryPanicsBetweenFiles),
+                Some(Fault::RecoveryPanicsHalfway),
+            ]
+            .map(|fault| (wrong, fault))
+        }) {
+            let case = format!("{copies:?} {request:?} {wrong} {fault:?}");
             let root = tempfile::tempdir().unwrap();
             let own = || {
                 vec![
@@ -353,7 +360,15 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(large(&ready(&store, "alpha").await), ["digest"]);
 
             fault.into_iter().for_each(|fault| faults.once(fault));
-            std::fs::remove_file(main_file(root.path())).unwrap();
+            let main = main_file(root.path());
+            if wrong == "missing" {
+                // The log is left, and the process may die after that.
+                std::fs::remove_file(&main).unwrap();
+            } else {
+                let garbage = root.path().join("garbage");
+                std::fs::write(&garbage, "no database".repeat(1000)).unwrap();
+                std::fs::rename(&garbage, &main).unwrap();
+            }
             if let Some(request) = request {
                 let found = broken(&store, "alpha").await;
                 let done = answer(&store, "alpha", found.found_ms, request).await;
@@ -372,6 +387,15 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(set_aside.iter().filter(moved).count(), kept, "{case}");
             if kept == 1 {
                 let record = store.health().last_recovery.unwrap();
+                // One set with one name, and the report has all of it.
+                let first = record.moved_aside[0].display().to_string();
+                let name = first.trim_end_matches("-wal");
+                let mut reported = record.moved_aside.clone();
+                reported.sort();
+                assert_eq!(reported, set_aside, "{case}");
+                for path in &reported {
+                    assert!(path.display().to_string().starts_with(name), "{case}");
+                }
                 assert!(record.moved_aside.iter().any(|path| moved(&path)), "{case}");
                 // Whoever may keep nothing from now on loses that as well.
                 assert!(store.shutdown(SOON).await);

@@ -13,6 +13,9 @@ pub enum Fault {
     CheckErrs,
     /// The engine panics while the file is opened for use.
     OpenPanics,
+    /// The process dies in a recovery, when one of the old files was moved aside
+    /// or deleted and the others were not.
+    RecoveryPanicsBetweenFiles,
     /// The process dies in a recovery, after the old files were moved aside.
     RecoveryPanicsHalfway,
     /// The process dies in a recovery, after the new file was put in place.

@@ -844,10 +844,7 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     record.chosen = Some(Request::RestoreSnapshot);
     clear_the_place(layout, &mut record, faults)?;
     for path in &picked.damaged {
-        files::move_aside(path, false, |moved| {
-            add_new(&mut record.bad_snapshots, moved);
-            record.keep(layout, false)
-        })?;
+        reject_snapshot(layout, &mut record, path)?;
     }
     record.restored_from_ms = Some(snapshot.taken_ms);
     record.at_ms = files::now_ms();
@@ -886,14 +883,30 @@ fn clear_the_place(
     record.deleted |= layout.copies == Copies::Never;
     record.keep(layout, false)?;
     if layout.copies == Copies::Never {
-        files::delete(&layout.main(), contents_too)?;
+        files::delete(&layout.main(), contents_too, faults)?;
         return faults.fail(Fault::RecoveryPanicsHalfway);
     }
-    files::move_aside(&layout.main(), contents_too, |moved| {
+    files::move_aside(&layout.main(), contents_too, faults, |moved| {
         add_new(&mut record.moved_aside, moved);
         record.keep(layout, false)
     })?;
+    // Whoever began may have been killed before it had said what it moved.
+    for path in files::interrupted_moves(&layout.snapshots(), &layout.snapshot_prefix())? {
+        reject_snapshot(layout, record, &path)?;
+    }
     faults.fail(Fault::RecoveryPanicsHalfway)
+}
+
+/// Move a bad snapshot aside, and say so in the report.
+fn reject_snapshot(
+    layout: &Layout,
+    record: &mut RecoveryRecord,
+    snapshot: &Path,
+) -> io::Result<()> {
+    files::move_aside(snapshot, false, &Faults::default(), |moved| {
+        add_new(&mut record.bad_snapshots, moved);
+        record.keep(layout, false)
+    })
 }
 
 fn add_new(known: &mut Vec<PathBuf>, more: &[PathBuf]) {

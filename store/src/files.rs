@@ -1,5 +1,8 @@
 //! The store's directory: names, safe opening, locks and small records.
-use crate::error::EngineError;
+use crate::{
+    error::EngineError,
+    faults::{Fault, Faults},
+};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write as _},
@@ -324,9 +327,11 @@ fn begin_move(main: &Path) -> io::Result<i64> {
     let begun = read_record(&record)?
         .into_iter()
         .find_map(|(name, value)| (name == "stamp").then(|| value.parse::<i64>().ok())?);
+    // The database itself may have been gone already, so any file will do that
+    // has the name. No other set can have it: it was free when it was chosen.
     if let Some(stamp) = begun
         && !present(main)?
-        && present(&aside(main, stamp, ""))?
+        && !set_aside(main, stamp)?.is_empty()
     {
         let mut free = true;
         for suffix in whole_set().skip(1) {
@@ -345,12 +350,35 @@ fn begin_move(main: &Path) -> io::Result<i64> {
     Ok(stamp)
 }
 
-fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
+/// Whether there was anything to move.
+fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<bool> {
     let source = beside(main, suffix);
-    if present(&source)? {
+    let there = present(&source)?;
+    if there {
         rename_new(&source, &aside(main, stamp, suffix))?;
     }
-    Ok(())
+    Ok(there)
+}
+
+/// Databases in this directory whose names begin with `prefix` and that were
+/// moved aside by a process that was killed before it had said so.
+pub(crate) fn interrupted_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let name = name.to_str().and_then(|name| name.strip_suffix(MOVING));
+        if let Some(name) = name.filter(|name| name.starts_with(prefix)) {
+            let path = directory.join(name);
+            if !present(&path)? {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Rename a database to `<name>.unreadable-<ms>` and its side files to match.
@@ -367,11 +395,14 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
 pub(crate) fn move_aside(
     main: &Path,
     contents_too: bool,
+    faults: &Faults,
     note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
 ) -> io::Result<()> {
     let stamp = begin_move(main)?;
     for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
-        move_one(main, stamp, suffix)?;
+        if move_one(main, stamp, suffix)? {
+            interruption(faults);
+        }
     }
     if let Some(directory) = main.parent() {
         sync_directory(directory)?;
@@ -382,14 +413,25 @@ pub(crate) fn move_aside(
 
 /// Delete a database that may not be kept, and whatever belongs to it. The main
 /// file goes first, for the same reason.
-pub(crate) fn delete(main: &Path, contents_too: bool) -> io::Result<()> {
+pub(crate) fn delete(main: &Path, contents_too: bool, faults: &Faults) -> io::Result<()> {
     for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
-        remove_member(&beside(main, suffix))?;
+        let path = beside(main, suffix);
+        let there = present(&path)?;
+        remove_member(&path)?;
         if let Some(directory) = main.parent() {
             sync_directory(directory)?;
         }
+        if there {
+            interruption(faults);
+        }
     }
     Ok(())
+}
+
+/// Where a process may be killed between two files of a set.
+fn interruption(faults: &Faults) {
+    let fault = Fault::RecoveryPanicsBetweenFiles;
+    assert!(!faults.strikes(fault), "injected fault: {fault:?}");
 }
 
 /// Delete a file that may be missing.
@@ -646,7 +688,7 @@ mod tests {
 
     fn moved(main: &Path) -> io::Result<Vec<PathBuf>> {
         let mut told = Vec::new();
-        move_aside(main, true, |moved| {
+        move_aside(main, true, &Faults::default(), |moved| {
             told.extend_from_slice(moved);
             Ok(())
         })?;
@@ -736,7 +778,7 @@ mod tests {
         fs::write(&main, "main")?;
         fs::write(beside(&main, "-wal"), "log")?;
         let mut first = Vec::new();
-        let unheard = move_aside(&main, true, |moved| {
+        let unheard = move_aside(&main, true, &Faults::default(), |moved| {
             first.extend_from_slice(moved);
             Err(io::Error::other("killed"))
         });
@@ -805,6 +847,30 @@ mod tests {
             1,
             "nothing else is left"
         );
+        Ok(())
+    }
+
+    /// The database itself was gone already, and the process dies between the
+    /// log and the large contents. They stay together all the same.
+    #[test]
+    fn what_is_left_of_a_set_keeps_one_name() -> io::Result<()> {
+        for done in 0..=3 {
+            let root = tempfile::tempdir()?;
+            let main = root.path().join("a.db");
+            fs::write(beside(&main, "-wal"), "log")?;
+            fs::write(beside(&main, "-tshm"), "index")?;
+            fs::create_dir(beside(&main, CONTENTS))?;
+            let stamp = begin_move(&main)?;
+            for suffix in ["-wal", "-tshm", CONTENTS].into_iter().take(done) {
+                move_one(&main, stamp, suffix)?;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            let moved = moved(&main)?;
+            assert_eq!(moved.len(), 3, "after {done}: {moved:?}");
+            let log = moved[0].to_string_lossy().into_owned();
+            let name = log.strip_suffix("-wal").expect("the log");
+            assert_eq!(moved[2], PathBuf::from(format!("{name}{CONTENTS}")));
+        }
         Ok(())
     }
 }

@@ -562,3 +562,30 @@ fn counts(path: &std::path::Path, tables: [&str; 2]) -> [i64; 2] {
         rows[0][0].as_int().unwrap()
     })
 }
+
+/// A process was killed when it had moved a bad snapshot aside and had not yet
+/// said so. The next one says it, whatever is chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_that_was_moved_is_in_the_report() {
+    for request in [Request::RestoreSnapshot, Request::StartEmpty] {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "one").await.unwrap();
+        for _ in 0..2 {
+            store.snapshot().await.result.unwrap();
+        }
+        assert!(store.shutdown(SOON).await);
+        let newest = snapshots(root.path(), "alpha").into_iter().max().unwrap();
+        let beside = |end: &str| PathBuf::from(format!("{}{end}", newest.display()));
+        let (marker, moved) = (beside(".moving"), beside(".unreadable-5"));
+        std::fs::write(&marker, "stamp=5\n").unwrap();
+        std::fs::rename(&newest, &moved).unwrap();
+        std::fs::write(main_file(root.path()), "no database".repeat(1000)).unwrap();
+        let store = start(root.path(), alpha());
+        choose(&store, "alpha", request).await;
+        let record = store.health().last_recovery.unwrap();
+        assert_eq!(record.bad_snapshots, [moved], "{request:?}");
+        assert!(!marker.exists());
+    }
+}
