@@ -1,7 +1,8 @@
 //! The tooltip: what a sign means, its key, or why it sleeps.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 
@@ -37,6 +38,24 @@ impl Render for Tip {
 }
 
 impl Tip {
+    /// The whole of something that is drawn only in part, over the place where it is:
+    /// left, top, width and height in what it lies on.
+    pub fn over(
+        id: impl Into<ElementId>,
+        [x, y, w, h]: [f32; 4],
+        text: SharedString,
+    ) -> AnyElement {
+        let place = div()
+            .id(id)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h));
+        let whole = Self { text, key: None };
+        place.tooltip(whole.build()).into_any_element()
+    }
+
     /// For `StatefulInteractiveElement::tooltip`.
     pub fn build(self) -> impl Fn(&mut Window, &mut App) -> AnyView {
         move |_, cx| cx.new(|_| self.clone()).into()
