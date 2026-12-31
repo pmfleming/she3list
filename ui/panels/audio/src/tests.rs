@@ -1441,8 +1441,17 @@ fn play(quarter: u64) {
                     let to = if still { from } else { to };
                     println!("  pull {field:?} {from:?} to {to:?}");
                     desk.pull(field, from, to, false);
+                    // Onto the output, where letting go would send a program.
+                    let picture = desk.bounds(&format!("track-{}", field.0)).unwrap();
+                    let left = picture::places(picture::About::Output)[1].1[0];
+                    let tile = picture::heart(picture::About::Output) - left;
+                    let tile = picture.origin + point(px(tile), px(from.1));
+                    if field == PLAYS && chance.below(2) == 0 {
+                        desk.drags((tile.x.into(), tile.y.into()));
+                    }
                     // Meanwhile anything can happen.
                     for _ in 0..chance.below(4) {
+                        desk.asked();
                         match chance.below(8) {
                             0 | 1 => news(&mut chance, &mut desk),
                             2 | 6 | 7 => strikes(&mut chance, &mut desk),
@@ -1455,9 +1464,12 @@ fn play(quarter: u64) {
                                 let key = *chance.of(KEYS);
                                 println!("  {key}");
                                 desk.keys(key);
+                                desk.asked();
                             }
                             _ => {}
                         }
+                        let sent = |(_, want): &(String, Want)| matches!(want, Want::Send(_));
+                        assert!(!desk.asked().iter().any(sent), "the hand still holds it");
                         let to = (chance.below(1040) as f32, chance.below(815) as f32);
                         println!("  on to {to:?}");
                         desk.drags(to);
