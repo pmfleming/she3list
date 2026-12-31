@@ -689,7 +689,7 @@ fn a_level_that_was_not_confirmed_says_so_and_can_be_checked() {
     desk.keys("alt-k");
     assert_eq!(desk.asked(), [(String::new(), Want::Read)]);
     desk.wait(1500);
-    assert!(desk.look(|it| it.panel().model.unsure_level.is_none()));
+    assert!(desk.look(|it| it.panel().model.unsure_levels.is_empty()));
 }
 
 // ---- Devices ----

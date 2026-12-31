@@ -195,10 +195,10 @@ pub struct Model {
     pub turning: Option<Turning>,
     /// Everything is being read.
     pub reading: Option<Reading>,
-    /// See [`UnsureGate`].
-    pub unsure_gate: Option<UnsureGate>,
-    /// See [`UnsureLevel`].
-    pub unsure_level: Option<UnsureLevel>,
+    /// See [`UnsureGate`]. One for each microphone at most.
+    pub unsure_gates: Vec<UnsureGate>,
+    /// See [`UnsureLevel`]. One for each thing at most.
+    pub unsure_levels: Vec<UnsureLevel>,
     /// What went last. It is told until something else is done.
     pub went: Option<Went>,
     /// Till then keys do nothing: something has changed by itself.
@@ -319,8 +319,8 @@ impl Model {
             errand: None,
             turning: None,
             reading: None,
-            unsure_gate: None,
-            unsure_level: None,
+            unsure_gates: Vec::new(),
+            unsure_levels: Vec::new(),
             went: None,
             guard: 0,
             shut: 0,

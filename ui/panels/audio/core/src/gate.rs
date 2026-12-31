@@ -41,12 +41,50 @@ pub struct Turning {
 }
 
 impl Model {
+    /// Was it to be opened or shut, and nobody knows whether it was?
+    fn is_gate_unsure(&self, id: ThingId) -> bool {
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                if unsure.id == id {
+                    return true;
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        false
+    }
+
+    /// Nobody knows any more how this microphone stands. It takes nothing away from what
+    /// is in doubt about another one.
+    pub(crate) fn note_unsure_gate(&mut self, id: ThingId, open: bool) {
+        self.forget_unsure_gate(id);
+        self.unsure_gates.push(UnsureGate {
+            id,
+            open,
+            after: self.last_ask,
+        });
+    }
+
+    /// It is known again how it stands.
+    fn forget_unsure_gate(&mut self, id: ThingId) {
+        let mut left = Vec::new();
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                if unsure.id != id {
+                    left.push(*unsure);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        self.unsure_gates = left;
+    }
+
     /// How a microphone stands. Not here is not shut either, but nobody asks.
     pub fn gate(&self, id: ThingId) -> Gate {
-        if let Some(unsure) = self.unsure_gate {
-            if unsure.id == id {
-                return Gate::Unsure;
-            }
+        if self.is_gate_unsure(id) {
+            return Gate::Unsure;
         }
         match self.muted(id) {
             Some(true) => Gate::Shut,
@@ -134,6 +172,12 @@ impl Model {
             turn.say(Word::Why(Why::ShutJustNow));
             return;
         }
+        if let Some(before) = self.turning {
+            // An opening that is on its way may still be done, whatever becomes of this.
+            if before.open {
+                self.note_unsure_gate(before.id, true);
+            }
+        }
         let open = self.gates(Gate::Open);
         let unsure = self.gates(Gate::Unsure);
         let first = match open.get(0) {
@@ -193,11 +237,7 @@ impl Model {
         if self.thing(turning.id).is_none() {
             return;
         }
-        self.unsure_gate = Some(UnsureGate {
-            id: turning.id,
-            open: turning.open,
-            after: self.last_ask,
-        });
+        self.note_unsure_gate(turning.id, turning.open);
         turn.say(Word::GateUnsure(self.name(turning.id), turning.open));
     }
 
@@ -212,7 +252,7 @@ impl Model {
                 turn.say(Word::NothingOpened);
             } else if self.muted(turning.id) == Some(false) {
                 self.turning = None;
-                self.unsure_gate = None;
+                self.forget_unsure_gate(turning.id);
                 let heard = self.listening_to(turning.id).len();
                 turn.say(Word::Opened(self.name(turning.id), heard));
             }
@@ -221,7 +261,7 @@ impl Model {
             // Nor by the answer alone: what was told before it may be older than an opening
             // that nobody has confirmed.
             self.turning = None;
-            self.unsure_gate = None;
+            self.unsure_gates = Vec::new();
             self.shut = self.now.ms.saturating_add(GUARD_MS);
             turn.say(Word::Shut(self.name(turning.id), turning.count));
         }

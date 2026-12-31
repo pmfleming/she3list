@@ -80,6 +80,14 @@ struct Before {
     open: Vec<ThingId>,
 }
 
+/// How a thing was.
+fn was(before: &Before, id: ThingId) -> Option<&Thing> {
+    match place_in(&before.things, id) {
+        Some(at) => before.things.get(at),
+        None => None,
+    }
+}
+
 impl Model {
     /// Time has passed.
     pub fn pass(&mut self, now: Now) -> Turn {
@@ -160,11 +168,7 @@ impl Model {
         self.service = Service::Lost(self.now.ms.saturating_add(LOST_MS));
         if let Some(turning) = self.turning.take() {
             // It may have been done, and may have to be known.
-            self.unsure_gate = Some(crate::model::UnsureGate {
-                id: turning.id,
-                open: turning.open,
-                after: self.last_ask,
-            });
+            self.note_unsure_gate(turning.id, turning.open);
         }
         self.errand = None;
         self.reading = None;
@@ -221,8 +225,8 @@ impl Model {
             self.guard_changes(&before, turn);
         } else {
             // What was not known before may have happened long ago.
-            self.unsure_gate = None;
-            self.unsure_level = None;
+            self.unsure_gates = Vec::new();
+            self.unsure_levels = Vec::new();
             self.went = None;
         }
         if was == Service::Down {
@@ -507,32 +511,38 @@ impl Model {
 
     /// What was not confirmed may have been told now.
     fn look_at_doubts(&mut self, before: &Before) {
-        if let Some(unsure) = self.unsure_gate {
-            let mut knows = self.thing(unsure.id).is_none();
-            if let Some(at) = place_in(&before.things, unsure.id) {
-                if let Some(old) = before.things.get(at) {
-                    let now = self.muted(unsure.id);
+        let mut gates = Vec::new();
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                let now = self.muted(unsure.id);
+                let mut knows = self.thing(unsure.id).is_none();
+                if let Some(old) = was(before, unsure.id) {
                     knows = knows || (now.is_some() && now != old.told.muted);
                 }
-            }
-            if knows {
-                self.unsure_gate = None;
-            }
-        }
-        if let Some(unsure) = self.unsure_level {
-            let mut knows = self.thing(unsure.id).is_none();
-            if let Some(at) = place_in(&before.things, unsure.id) {
-                if let Some(old) = before.things.get(at) {
-                    let now = self.told_level(unsure.id);
-                    knows = knows
-                        || now == Some(unsure.level)
-                        || (now.is_some() && now != known(old.told.level));
+                if !knows {
+                    gates.push(*unsure);
                 }
             }
-            if knows {
-                self.unsure_level = None;
-            }
+            i = i.saturating_add(1);
         }
+        self.unsure_gates = gates;
+        let mut levels = Vec::new();
+        let mut i = 0;
+        while i < self.unsure_levels.len() {
+            if let Some(unsure) = self.unsure_levels.get(i) {
+                let now = self.told_level(unsure.id);
+                let mut knows = self.thing(unsure.id).is_none() || now == Some(unsure.level);
+                if let Some(old) = was(before, unsure.id) {
+                    knows = knows || (now.is_some() && now != known(old.told.level));
+                }
+                if !knows {
+                    levels.push(*unsure);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        self.unsure_levels = levels;
     }
 
     /// Something that was asked has an answer.
@@ -593,33 +603,29 @@ impl Model {
         if !reading.told {
             return;
         }
-        let mut level = None;
-        if let Some(unsure) = self.unsure_level {
-            if is_later(reading.ask, unsure.after) {
-                level = self.unsure_level.take();
+        let levels = std::mem::take(&mut self.unsure_levels);
+        let mut i = 0;
+        while i < levels.len() {
+            if let Some(unsure) = levels.get(i) {
+                if is_later(reading.ask, unsure.after) {
+                    self.say_level(unsure.id, false, turn);
+                } else {
+                    self.unsure_levels.push(*unsure);
+                }
             }
+            i = i.saturating_add(1);
         }
-        let mut gate = None;
-        if let Some(unsure) = self.unsure_gate {
-            if is_later(reading.ask, unsure.after) {
-                gate = self.unsure_gate.take();
+        let gates = std::mem::take(&mut self.unsure_gates);
+        let mut i = 0;
+        while i < gates.len() {
+            if let Some(unsure) = gates.get(i) {
+                if !is_later(reading.ask, unsure.after) {
+                    self.unsure_gates.push(*unsure);
+                } else if let Some(muted) = self.muted(unsure.id) {
+                    turn.say(Word::GateIs(self.name(unsure.id), !muted));
+                }
             }
-        }
-        if let Some(unsure) = level {
-            if let Some(level) = self.told_level(unsure.id) {
-                turn.say(Word::LevelIs {
-                    name: self.name(unsure.id),
-                    level,
-                    muted: self.muted(unsure.id) == Some(true),
-                    microphone: self.kind(unsure.id) == Some(Kind::Microphone),
-                    again: false,
-                });
-            }
-        }
-        if let Some(unsure) = gate {
-            if let Some(muted) = self.muted(unsure.id) {
-                turn.say(Word::GateIs(self.name(unsure.id), !muted));
-            }
+            i = i.saturating_add(1);
         }
     }
 

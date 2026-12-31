@@ -358,6 +358,43 @@ fn an_answer_alone_does_not_make_a_microphone_shut() {
     assert_eq!(m.gate(id), Gate::Shut);
 }
 
+/// `audio.ask.doubt`: a new doubt takes nothing from an older one.
+#[test]
+fn every_doubt_stays_until_it_is_ended() {
+    let hears = |m: &mut Model, ms, turn: &Turn, reply| {
+        m.hear(at(ms), &answer(only(turn).number, reply));
+    };
+    // Shutting follows an opening that nobody has answered yet, and is refused.
+    let mut m = panel();
+    let id = id_of(&m, "Desk");
+    let open = m.wish(at(1), Wish::Gate);
+    let shut = m.wish(at(2), Wish::Gate);
+    hears(&mut m, 3, &open, Reply::Unknown);
+    hears(&mut m, 4, &shut, Reply::Refused);
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+
+    // Another microphone is opened elsewhere, and shutting both is not confirmed.
+    let ear = id_of(&m, "Buds ear");
+    let both = with(room(), "Buds ear", |it| it.muted = Some(false));
+    tell(&mut m, 5, both);
+    let shut = m.wish(at(6), Wish::Gate);
+    hears(&mut m, 7, &shut, Reply::Unknown);
+    assert_eq!((m.gate(id), m.gate(ear)), (Gate::Unsure, Gate::Unsure));
+    tell(&mut m, 8, room());
+    assert_eq!((m.gate(id), m.gate(ear)), (Gate::Unsure, Gate::Shut));
+
+    // Two levels.
+    let mut m = panel();
+    for name in ["Box", "Radio"] {
+        choose(&mut m, name);
+        let turn = m.wish(at(1), Wish::Quieter);
+        hears(&mut m, 2, &turn, Reply::Unknown);
+    }
+    for name in ["Box", "Radio"] {
+        assert!(m.is_level_unsure(id_of(&m, name)), "{name}");
+    }
+}
+
 /// `audio.mic.shut`
 #[test]
 fn every_microphone_can_be_shut_at_any_time() {

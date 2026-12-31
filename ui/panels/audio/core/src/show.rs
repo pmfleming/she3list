@@ -301,10 +301,8 @@ impl Model {
             return End::Gate(self.gate(id));
         }
         let muted = thing.told.muted == Some(true);
-        if let Some(unsure) = self.unsure_level {
-            if unsure.id == id && !muted {
-                return End::Unsure(self.told_level(id));
-            }
+        if self.is_level_unsure(id) && !muted {
+            return End::Unsure(self.told_level(id));
         }
         if thing.told.paused {
             End::Paused
@@ -415,10 +413,10 @@ impl Model {
                 }
             }
         }
-        if let Some(unsure) = self.unsure_gate {
+        if let Some(unsure) = self.unsure_gates.get(0) {
             return Bottom::UnsureGate(unsure.id);
         }
-        if let Some(unsure) = self.unsure_level {
+        if let Some(unsure) = self.unsure_levels.get(0) {
             return Bottom::UnsureLevel(unsure.id, self.told_level(unsure.id));
         }
         if self.things.is_empty() {

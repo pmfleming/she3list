@@ -348,7 +348,7 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
         // audio.mic.known
         if thing.told.kind == Kind::Microphone && m.gate(id) == Gate::Shut {
             prop_assert_eq!(thing.told.muted, Some(true));
-            prop_assert!(m.unsure_gate.is_none_or(|unsure| unsure.id != id));
+            prop_assert!(m.unsure_gates.iter().all(|unsure| unsure.id != id));
         }
     }
     if m.is_open() == Some(false) {

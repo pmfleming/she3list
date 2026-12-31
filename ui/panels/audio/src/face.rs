@@ -245,11 +245,11 @@ impl Audio {
         };
         let marked = model.aim == Some(goal);
         let muted = output.is_some_and(|it| model.muted(it) == Some(true));
-        let unsure = model.unsure_level.filter(|it| Some(it.id) == output);
+        let unsure = output.is_some_and(|it| model.is_level_unsure(it));
         let level = output.and_then(|it| model.level(it));
         let level = match unsure {
-            Some(_) => format!("{}?", Self::percent(level)),
-            None => Self::percent(level).to_string(),
+            true => format!("{}?", Self::percent(level)),
+            false => Self::percent(level).to_string(),
         };
         let pin = (is && goal != Goes::Follows).then_some(Sign::Pin);
         // At rest only what waits, is silent or is not known. With the marker all of it.
@@ -271,7 +271,7 @@ impl Audio {
                 let parts: Vec<_> = parts.into_iter().flatten().collect();
                 Some((pin, parts.join(" · ")))
             }
-            Goes::To(_) => unsure.is_some().then_some((None, level)),
+            Goes::To(_) => unsure.then_some((None, level)),
         };
         let (icon, hue, name) = match goal {
             Goes::Follows => (Sign::Follow.into(), Hue::Steel, word("Follows")),
@@ -293,7 +293,7 @@ impl Audio {
             used: matches!(goal, Goes::To(_)) && output == model.output,
             name: name.into(),
             note: note.map(|(sign, text)| (sign, text.into())),
-            warns: unsure.is_some() && !muted && matches!(goal, Goes::To(_)),
+            warns: unsure && !muted && matches!(goal, Goes::To(_)),
             stand: match () {
                 () if moves && goal == aim => Stand::Marked,
                 () if is => Stand::Chosen,
@@ -415,7 +415,7 @@ impl Audio {
         let muted = thing.told.muted == Some(true);
         let paused = thing.told.paused;
         let hand = model.hand.filter(|it| it.id == thing.id);
-        let unsure = model.unsure_level.is_some_and(|it| it.id == thing.id);
+        let unsure = model.is_level_unsure(thing.id);
         let name = [&self.voice().name(thing.id)[..]];
         FanData {
             id: id.0,
@@ -478,7 +478,7 @@ impl Audio {
         }
         let output = thing.told.kind == Kind::Output;
         let unsure = if output {
-            model.unsure_level.is_some_and(|it| it.id == thing.id)
+            model.is_level_unsure(thing.id)
         } else {
             model.gate(thing.id) == Stands::Unsure
         };
@@ -687,7 +687,7 @@ impl Looks for Audio {
             USE | TAKE | SEND | AGAIN => true,
             // It stands on the picture.
             MUSIC => true,
-            CHECK => model.unsure_gate.is_none() && model.unsure_level.is_none(),
+            CHECK => model.unsure_gates.is_empty() && model.unsure_levels.is_empty(),
             _ => false,
         };
         look

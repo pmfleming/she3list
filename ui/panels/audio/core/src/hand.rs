@@ -200,11 +200,31 @@ impl Model {
 
     /// What was not confirmed of a level is asked for anew.
     fn forget_unsure_level(&mut self, id: ThingId) {
-        if let Some(unsure) = self.unsure_level {
-            if unsure.id == id {
-                self.unsure_level = None;
+        let mut left = Vec::new();
+        let mut i = 0;
+        while i < self.unsure_levels.len() {
+            if let Some(unsure) = self.unsure_levels.get(i) {
+                if unsure.id != id {
+                    left.push(*unsure);
+                }
             }
+            i = i.saturating_add(1);
         }
+        self.unsure_levels = left;
+    }
+
+    /// Was a level of it asked for, and nobody knows whether it holds?
+    pub fn is_level_unsure(&self, id: ThingId) -> bool {
+        let mut i = 0;
+        while i < self.unsure_levels.len() {
+            if let Some(unsure) = self.unsure_levels.get(i) {
+                if unsure.id == id {
+                    return true;
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        false
     }
 
     /// The daemon has answered something that was asked of a level. `false` if it was
@@ -252,7 +272,8 @@ impl Model {
     fn doubt_level(&mut self, wait: &Wait, turn: &mut Turn) {
         self.put_wait(wait.id, None);
         self.drop_hand(wait.id);
-        self.unsure_level = Some(UnsureLevel {
+        self.forget_unsure_level(wait.id);
+        self.unsure_levels.push(UnsureLevel {
             id: wait.id,
             level: wait.level,
             after: self.last_ask,
@@ -322,7 +343,7 @@ impl Model {
     }
 
     /// Says how loud something is now.
-    fn say_level(&self, id: ThingId, again: bool, turn: &mut Turn) {
+    pub(crate) fn say_level(&self, id: ThingId, again: bool, turn: &mut Turn) {
         if let Some(level) = self.told_level(id) {
             let muted = self.muted(id) == Some(true);
             let microphone = self.kind(id) == Some(Kind::Microphone);

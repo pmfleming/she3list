@@ -61,7 +61,7 @@ impl Model {
             Wish::Check => {
                 return if self.reading.is_some() {
                     Some(Why::Reading)
-                } else if self.unsure_gate.is_some() || self.unsure_level.is_some() {
+                } else if !self.unsure_gates.is_empty() || !self.unsure_levels.is_empty() {
                     None
                 } else {
                     Some(Why::NothingUnsure)
@@ -177,10 +177,8 @@ impl Model {
         if !self.whole && (microphone || !is(self.output, id)) {
             return Some(Why::NotYet);
         }
-        if let Some(unsure) = self.unsure_level {
-            if unsure.id == id {
-                return Some(Why::Unsure);
-            }
+        if self.is_level_unsure(id) {
+            return Some(Why::Unsure);
         }
         // To let it sound again is something to do, unless that is on its way.
         let ends = match self.wait(id) {
