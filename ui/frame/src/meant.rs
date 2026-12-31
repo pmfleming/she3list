@@ -150,8 +150,10 @@ impl Aim {
             self.meant = Some(is.clone()).filter(|it| it.meant != Meant::Nothing);
             return;
         };
-        if !meant.is_gone(is) {
+        if meant == is {
             self.lost = None;
+        } else if !meant.is_gone(is) {
+            // Nothing is there by now. If something was lost before that, it still is.
         } else if moved || self.lost.is_none() {
             self.lost = Some(now);
             self.gone = meant.meant;

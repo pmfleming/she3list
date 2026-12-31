@@ -2017,6 +2017,20 @@ fn an_enter_after_another_key_is_meant_for_what_is_gone_too() {
     }
 }
 
+/// A letter goes to the search, and what it finds is not what the next Enter was meant for,
+/// nor is what comes back when the search is empty again.
+#[test]
+fn a_search_does_not_end_what_was_lost() {
+    let mut desk = Desk::open();
+    desk.keys("right").change(|it| it.told.battery = None);
+    // The daemon tells it once more meanwhile.
+    desk.keys("4").change(|_| {});
+    assert_eq!(desk.says(), "Nothing found");
+    desk.keys("enter enter enter").wait(1_000).keys("enter");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Lock is chosen now · nothing done");
+}
+
 /// The question stays, but Enter would ask for something else.
 #[test]
 fn an_enter_for_a_question_that_news_has_rewritten_asks_nothing() {
