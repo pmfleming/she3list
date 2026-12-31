@@ -1,0 +1,16 @@
+[package]
+name = "store-logic"
+description = "The store's decisions as pure functions: no I/O, no async, no run-time dependencies, no panics"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# Attributes that `tv` reads. They are gone after compiling: nothing of this is
+# in the library, and it stays free of run-time dependencies.
+[dependencies]
+tv-contract = { path = "../../lenses/tv/crates/tv-contract" }
+
+[lints]
+workspace = true

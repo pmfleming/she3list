@@ -1,0 +1,127 @@
+# store
+
+The project database: one Turso 0.8.4 file that several processes open through
+this crate. Each service writes its own namespace, may read the others, and keeps
+working when the database does not.
+
+```no_run
+use store::{Overflow, Registration, Store, StoreConfig, TableLimit, WriteError, sql};
+
+# async fn service() -> Result<(), Box<dyn std::error::Error>> {
+// 1. Say what this process writes. A released migration is never edited.
+let notes = Registration::new("notes", "she3list.notes", Overflow::Refuse)
+    .migration(
+        "CREATE TABLE notes__all(
+             id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, body TEXT NOT NULL
+         ) STRICT;",
+    )
+    .limit(TableLimit::KeepNewest {
+        table: "notes__all",
+        order_by: "at_ms",
+        max_rows: 10_000,
+        max_age: None,
+    });
+
+// 2. Start. This returns at once and cannot fail, whatever state the file is in.
+let store = Store::start(StoreConfig::new("/home/me/.local/state/she3list"), vec![notes]);
+let namespace = store.namespace("notes");
+
+// 3. Ask each time. `Err` says why there is no database now; go on without it.
+match namespace.ready() {
+    Ok(ready) => {
+        let insert = "INSERT INTO notes__all(at_ms, body) VALUES (?1, ?2)";
+        match ready.write(vec![sql!(insert, 1_i64, "hello")]).await {
+            Ok(_) => {} // on disk
+            Err(WriteError::Uncertain(_)) => {
+                // It may be stored or not. Reopen, read again, then decide.
+                namespace.reopen();
+            }
+            Err(error) => eprintln!("not stored: {error}"),
+        }
+        for row in ready.query(sql!("SELECT body FROM notes__all")).await? {
+            println!("{:?}", row.text(0));
+        }
+    }
+    Err(unavailable) => eprintln!("{unavailable}"),
+}
+# Ok(()) }
+```
+
+## What a service needs to know
+
+- **Names.** Every table, index and trigger of namespace `notes` is called
+  `notes__...`. Statements that name anything else are refused, as are `PRAGMA`,
+  `ATTACH` and transaction control.
+- **Every table has a limit**: `KeepNewest` deletes old rows in the background,
+  `RefuseBeyond` refuses the write that would exceed it.
+- **Writing.** `write` stores a list of statements together and answers when they
+  are on disk. `submit` queues them and returns; use it for logs, with
+  `Overflow::DropOldest`. `transaction` is for reading before writing. While it is
+  open **nobody else can write, in any process**, so do not wait for anything else
+  inside it; after `transaction_limit` it is rolled back.
+- **Reading another service's data.** `store.reader(ReadOnly { .. })` checks the
+  other namespace's identity and schema version at every read.
+- **States.** `Waiting` comes back by itself. `Disabled` (a failed or unknown
+  newer migration, a foreign namespace) and `Fenced` (an uncertain write) wait for
+  `reopen()`. One namespace's state never affects another's.
+- **Same settings, same version.** All processes use the same directory and the
+  same Turso version. A process with another version is kept out with a message.
+  `busy_wait` must be longer than every `transaction_limit`.
+- **Health.** `store.health()` has each namespace's state and reason, queue depth
+  and counts, the last snapshot, the last recovery and what it lost.
+- **Tests.** The `testing` feature has `TestStore::unavailable` and faults to
+  switch on. Test that the service starts and works without its store.
+
+## What the store does by itself
+
+It takes a verified snapshot every six hours and keeps five. If the database
+cannot be read, all processes close it, one moves it aside, puts back the newest
+snapshot that passes its check, and records what was lost. Before a new Turso
+version first opens the file, it is copied and the copy is verified.
+
+It never repairs, resets or deletes a database. Rejected files stay beside the
+new one as `*.unreadable-<time>` until somebody removes them.
+
+**It never opens, reads, moves or deletes the files of the earlier daemons.** It
+touches only the directory it is given. Do not give it a directory that holds
+one of their databases.
+
+Do not open the live file with `sqlite3` or `tursodb`: they do not know this
+crate's locks. Look at a snapshot instead.
+
+## Building and testing
+
+There is no `cargo` on the path; any shell with Rust 1.95 and a C compiler will do:
+
+```text
+nix develop <daemon-framework> -c cargo test --release -j 4 --workspace
+```
+
+A stress run with real processes, killed at random, judged afterwards:
+
+```text
+cargo run --release -p store-stress -- run --layer store --seconds 60 --workers 9 --kill-every-ms 200
+```
+
+`--layer engine` does the same without this crate, and shows why it has locks of
+its own.
+
+A workspace that includes this crate must repeat the
+`profile.release.package.store-logic` setting from `Cargo.toml`, because Cargo reads
+profiles from the root only. Without overflow checks `store-logic` does not compile,
+and the error names the setting.
+
+## Checking the proofs
+
+The pure core in `logic/` states what it promises in `#[contract]` attributes, proved
+in Lean. With `tv` from `lenses/tv` and the proof repository:
+
+```text
+tv prove            check the proofs again and record the results
+tv status           what is proved, stale, or waiting for approval
+verification/cards.sh    write the review cards of the proofs and tests into the ledger
+```
+
+See [DECISIONS.md](DECISIONS.md) for why it is built this way and how far several
+processes on one file can be trusted, and [SPECS.md](SPECS.md) for an index of the
+contracts.

@@ -1,0 +1,16 @@
+[package]
+name = "frame-codec"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A fixed-size frame header codec, bounded-checked with Kani"
+publish = false
+
+[workspace]
+
+[dependencies]
+tv-contract = { path = "../../crates/tv-contract" }
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

@@ -1,0 +1,236 @@
+//! Several real processes on one database: what only they can show.
+use rustix::process::{Pid, Signal, kill_process};
+use std::{
+    io::{BufRead, BufReader},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use store::{
+    Overflow, ReadOnly, Ready, Registration, Store, StoreConfig, TableLimit, Waiting, Why,
+    WriteError, sql,
+};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_store-stress");
+const SOON: Duration = Duration::from_secs(30);
+
+/// Another process, ended with the test.
+struct Other(Child);
+
+impl Other {
+    /// `hold` begins a write transaction and stays in it; `idle` only has the
+    /// store open.
+    fn start(command: &str, root: &Path) -> Self {
+        let mut child = Command::new(PROGRAM)
+            .arg(command)
+            .arg("--dir")
+            .arg(root)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let output = child.stdout.take().unwrap();
+        BufReader::new(output).read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        Self(child)
+    }
+    fn signal(&self, signal: Signal) {
+        let pid = Pid::from_raw(self.0.id().cast_signed()).unwrap();
+        kill_process(pid, signal).unwrap();
+    }
+}
+
+impl Drop for Other {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start(root: &Path) -> Store {
+    let mut config = StoreConfig::new(root.join("data"));
+    config.busy_wait = Duration::from_millis(600);
+    config.poll = Duration::from_millis(50);
+    config.retry = Duration::from_millis(50);
+    config.open_wait = Duration::from_secs(5);
+    config.snapshot_interval = None;
+    let notes = Registration::new("notes", "notes", Overflow::Refuse)
+        .migration("CREATE TABLE notes__all(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;")
+        .limit(TableLimit::RefuseBeyond {
+            table: "notes__all",
+            max_rows: 1000,
+        });
+    Store::start(config, vec![notes])
+}
+
+async fn ready(store: &Store) -> Ready {
+    store
+        .namespace("notes")
+        .ready_within(SOON)
+        .await
+        .expect("ready")
+}
+
+async fn add(notes: &Ready, body: &str) -> Result<(), WriteError> {
+    let insert = "INSERT INTO notes__all(body) VALUES (?1)";
+    notes.write(vec![sql!(insert, body)]).await.map(drop)
+}
+
+async fn count(notes: &Ready) -> i64 {
+    let rows = notes
+        .query(sql!("SELECT count(*) FROM notes__all"))
+        .await
+        .expect("read");
+    rows[0].integer(0).unwrap()
+}
+
+/// A stopped process that has the write lock costs the others their bounded
+/// wait and no more. They can still read. Its death frees them, and the next
+/// writer cleans up after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_writer_elsewhere_is_waited_for_only_so_long() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path());
+    let notes = ready(&store).await;
+    add(&notes, "before").await.unwrap();
+    let holder = Other::start("hold", root.path());
+    holder.signal(Signal::STOP);
+    for _ in 0..3 {
+        let started = Instant::now();
+        assert_eq!(add(&notes, "during").await, Err(WriteError::FileBusy));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(600), "{waited:?}");
+        assert!(waited < Duration::from_millis(2500), "{waited:?}");
+        assert_eq!(count(&notes).await, 1);
+    }
+    let noted = || std::fs::read(root.path().join("data/she3list.write.lock")).unwrap();
+    drop(holder);
+    assert_eq!(noted(), [1], "the dead writer's note");
+    add(&notes, "after").await.unwrap();
+    assert_eq!(noted(), [0]);
+    assert_eq!(count(&notes).await, 2);
+}
+
+/// Nobody replaces the file while a process that does not answer has it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_waits_for_every_process() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path());
+    add(&ready(&store).await, "kept").await.unwrap();
+    store.snapshot().await.result.unwrap();
+    let idle = Other::start("idle", root.path());
+    idle.signal(Signal::STOP);
+    std::fs::remove_file(root.path().join("data/she3list.db")).unwrap();
+    let started = Instant::now();
+    let unavailable = loop {
+        if let Err(error) = store.namespace("notes").ready()
+            && error.why == Why::Waiting(Waiting::Recovery)
+            && error.detail.contains("every process")
+        {
+            break error;
+        }
+        assert!(started.elapsed() < SOON, "{:?}", store.health());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let health = store.health();
+    assert!(
+        !health.open && health.last_recovery.is_none(),
+        "{unavailable:?} {health:?}"
+    );
+    // Once it runs again it sees the request, closes, and the file comes back.
+    idle.signal(Signal::CONT);
+    assert_eq!(count(&ready(&store).await).await, 1);
+    assert!(
+        store
+            .health()
+            .last_recovery
+            .is_some_and(|last| last.restored_from_ms.is_some())
+    );
+}
+
+/// Another process creates its tables while this one has connections open that
+/// remember the old schema. Nobody may notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_process_may_change_the_schema() {
+    for first in ["read", "write", "transaction"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path());
+        let notes = ready(&store).await;
+        add(&notes, "before").await.unwrap();
+        let wanted = ReadOnly {
+            name: "notes",
+            identity: "notes",
+            versions: 1..=1,
+        };
+        let reader = store.reader(wanted);
+        let read = || reader.query(sql!("SELECT body FROM notes__all"));
+        assert_eq!(read().await.unwrap().len(), 1);
+        drop(Other::start("hold", root.path()));
+        match first {
+            "read" => assert_eq!(read().await.unwrap().len(), 1),
+            "write" => add(&notes, "after").await.unwrap(),
+            _ => {
+                let mut open = notes.transaction().await.unwrap();
+                let count = sql!("SELECT count(*) FROM notes__all");
+                assert_eq!(open.query(count).await.unwrap()[0].integer(0), Some(1));
+                open.commit().await.unwrap();
+            }
+        }
+        assert_eq!(count(&notes).await, if first == "write" { 2 } else { 1 });
+    }
+}
+
+fn stress(arguments: &[&str]) {
+    let root = tempfile::tempdir().unwrap();
+    let output = Command::new(PROGRAM)
+        .arg("run")
+        .arg("--dir")
+        .arg(root.path())
+        .args(arguments)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("RESULT sound"),
+        "{text}"
+    );
+}
+
+/// Short versions of the runs described in DECISIONS.md.
+#[test]
+fn processes_killed_at_random_lose_nothing() {
+    stress(&[
+        "--layer",
+        "store",
+        "--seconds",
+        "8",
+        "--workers",
+        "5",
+        "--kill-every-ms",
+        "400",
+    ]);
+}
+
+#[test]
+fn processes_stopped_at_random_lose_nothing() {
+    let stalls = [
+        "--kill-every-ms",
+        "0",
+        "--stall-every-ms",
+        "800",
+        "--stall-ms",
+        "700",
+    ];
+    let mut arguments = vec!["--layer", "store", "--seconds", "8", "--workers", "4"];
+    arguments.extend(stalls);
+    stress(&arguments);
+}
+
+#[test]
+fn a_file_damaged_under_running_processes_is_restored() {
+    let damage = ["--kill-every-ms", "0", "--damage-at", "4"];
+    let mut arguments = vec!["--layer", "store", "--seconds", "12", "--workers", "4"];
+    arguments.extend(damage);
+    stress(&arguments);
+}

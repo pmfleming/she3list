@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -88,7 +88,7 @@
+ pub fn clamp_selection(sel: Option<usize>, len: usize) -> Option<usize> {
+     match sel {
+         Some(_) if len == 0 => None,
+-        Some(i) if i >= len => Some(len - 1),
++        Some(i) if i > len => Some(len - 1),
+         other => other,
+     }
+ }

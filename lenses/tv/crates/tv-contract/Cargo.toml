@@ -1,0 +1,18 @@
+[package]
+name = "tv-contract"
+description = "The contract attribute of the Testing and Verification lens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.106"
+tv-contract-syntax.workspace = true

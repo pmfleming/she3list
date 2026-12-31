@@ -1,0 +1,187 @@
+//! What a process tells the store at start.
+use crate::{faults::Faults, guard};
+use std::{path::PathBuf, time::Duration};
+use store_logic::queue::{Limits, Overflow};
+
+/// Settings of the whole store. Every process should use the same directory
+/// and the same limits.
+#[derive(Clone, Debug)]
+pub struct StoreConfig {
+    /// A private directory for the database and everything beside it.
+    pub directory: PathBuf,
+    /// How long a transaction waits for another process to let go of the file.
+    /// Must be longer than every namespace's transaction limit, or a slow but
+    /// lawful transaction elsewhere makes this process report failures.
+    pub busy_wait: Duration,
+    /// How long opening waits for another process that is opening, checking or
+    /// recovering the database.
+    pub open_wait: Duration,
+    /// Pause between attempts to open a database that cannot be opened.
+    pub retry: Duration,
+    /// How often to look whether recovery was asked for, whether a namespace
+    /// lock became free, and whether a snapshot or a sweep is due.
+    pub poll: Duration,
+    /// Limit of one read.
+    pub read_limit: Duration,
+    /// Limit of one namespace's migrations.
+    pub migration_limit: Duration,
+    /// `None`: only on request.
+    pub snapshot_interval: Option<Duration>,
+    pub snapshots_kept: usize,
+    /// How often old rows are deleted when nothing is written.
+    pub sweep_interval: Duration,
+    pub cache_kib: u32,
+    pub(crate) faults: Faults,
+}
+
+impl StoreConfig {
+    pub fn new(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+            busy_wait: Duration::from_secs(5),
+            open_wait: Duration::from_secs(30),
+            retry: Duration::from_secs(2),
+            poll: Duration::from_secs(5),
+            read_limit: Duration::from_secs(5),
+            migration_limit: Duration::from_secs(30),
+            snapshot_interval: Some(Duration::from_secs(6 * 60 * 60)),
+            snapshots_kept: 5,
+            sweep_interval: Duration::from_secs(60 * 60),
+            cache_kib: 1024,
+            faults: Faults::default(),
+        }
+    }
+
+    /// Break this store on demand. See [`crate::testing`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_faults(mut self, faults: &Faults) -> Self {
+        self.faults = faults.clone();
+        self
+    }
+}
+
+/// One schema change. Versions count 1, 2, 3, ... without gaps, and a released
+/// migration is never edited.
+#[derive(Clone, Copy, Debug)]
+pub struct Migration {
+    pub version: u32,
+    pub sql: &'static str,
+}
+
+/// How large one table may become. Every table needs exactly one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TableLimit {
+    /// Delete the rows with the smallest `order_by` beyond `max_rows`, and
+    /// those older than `max_age`, for which `order_by` must hold Unix
+    /// milliseconds.
+    KeepNewest {
+        table: &'static str,
+        order_by: &'static str,
+        max_rows: u64,
+        max_age: Option<Duration>,
+    },
+    /// Never delete anything: refuse the write that would exceed the limit.
+    RefuseBeyond { table: &'static str, max_rows: u64 },
+}
+
+impl TableLimit {
+    pub(crate) fn table(&self) -> &'static str {
+        match self {
+            Self::KeepNewest { table, .. } | Self::RefuseBeyond { table, .. } => table,
+        }
+    }
+    pub(crate) fn max_rows(&self) -> u64 {
+        match self {
+            Self::KeepNewest { max_rows, .. } | Self::RefuseBeyond { max_rows, .. } => *max_rows,
+        }
+    }
+}
+
+/// A namespace this process writes.
+#[derive(Clone, Debug)]
+pub struct Registration {
+    /// Lower-case letters and digits. All its tables are named `<name>__...`.
+    pub name: &'static str,
+    /// Never changes. Tells this namespace from another service's of the same
+    /// name.
+    pub identity: &'static str,
+    pub migrations: Vec<Migration>,
+    pub limits: Vec<TableLimit>,
+    pub overflow: Overflow,
+    pub queue: Limits,
+    /// Limit of one transaction once it has begun. The file's write lock is
+    /// held for no longer than this.
+    pub transaction_limit: Duration,
+    /// Limit of the values one transaction stores, in bytes.
+    pub max_transaction_bytes: u64,
+}
+
+impl Registration {
+    pub fn new(name: &'static str, identity: &'static str, overflow: Overflow) -> Self {
+        Self {
+            name,
+            identity,
+            migrations: Vec::new(),
+            limits: Vec::new(),
+            overflow,
+            queue: Limits {
+                jobs: 1024,
+                bytes: 32 << 20,
+            },
+            transaction_limit: Duration::from_secs(1),
+            max_transaction_bytes: 32 << 20,
+        }
+    }
+
+    /// Add the next migration.
+    pub fn migration(mut self, sql: &'static str) -> Self {
+        let version = u32::try_from(self.migrations.len()).map_or(u32::MAX, |count| count + 1);
+        self.migrations.push(Migration { version, sql });
+        self
+    }
+
+    pub fn limit(mut self, limit: TableLimit) -> Self {
+        self.limits.push(limit);
+        self
+    }
+
+    pub(crate) fn fault(&self) -> Option<String> {
+        if !guard::valid_namespace(self.name) {
+            return Some(format!("`{}` cannot be a namespace", self.name));
+        }
+        if self.identity.is_empty() {
+            return Some("the identity is empty".into());
+        }
+        if self.transaction_limit.is_zero() || self.queue.jobs == 0 {
+            return Some("a queue or time limit is zero".into());
+        }
+        let prefix = format!("{}__", self.name);
+        for (index, limit) in self.limits.iter().enumerate() {
+            let table = limit.table();
+            if !table.starts_with(&prefix) || !guard::plain_name(table) {
+                return Some(format!("`{table}` cannot be a table of `{}`", self.name));
+            }
+            if let TableLimit::KeepNewest { order_by, .. } = limit
+                && !guard::plain_name(order_by)
+            {
+                return Some(format!("`{order_by}` cannot be a column"));
+            }
+            if self.limits[..index]
+                .iter()
+                .any(|other| other.table() == table)
+            {
+                return Some(format!("`{table}` has two limits"));
+            }
+        }
+        None
+    }
+}
+
+/// A namespace this process only reads. It may belong to another process.
+#[derive(Clone, Debug)]
+pub struct ReadOnly {
+    pub name: &'static str,
+    pub identity: &'static str,
+    /// The schema versions this reader understands.
+    pub versions: std::ops::RangeInclusive<u32>,
+}
