@@ -422,7 +422,12 @@ impl Desk {
                             (Some((_, Value::Switch(false))), _) if id == RESERVE_ON => {
                                 "a question".into()
                             }
-                            (Some((name, Value::Switch(on))), _) => format!("{name}: {on}"),
+                            // The level is a part of what this one asks for. "Tell me at 80%"
+                            // follows the limits, and asks for the same.
+                            (Some((name, Value::Switch(on))), _) if id == RESERVE_ON => {
+                                format!("{name}: {on}")
+                            }
+                            (Some((_, Value::Switch(on))), _) => format!("{on}"),
                             (_, false) if id == LIMITS => format!("the limits of {pack:?}"),
                             (_, false) => "opens".into(),
                             (_, true) if [MOMENT, APPS].contains(&id) => "is read".into(),
