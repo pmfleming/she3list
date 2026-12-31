@@ -195,7 +195,7 @@ impl Database {
                     db.set_policy(&StorePolicy::default())
                 })?;
             }
-            policy => drop(policy?),
+            policy => policy.map(|_| ())?,
         }
         db.revision()?;
 
