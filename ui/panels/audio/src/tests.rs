@@ -369,7 +369,10 @@ impl Desk {
         self.app.read(|cx| {
             let view = self.view.read(cx);
             let due = view.panel().due();
-            assert!(due.is_none_or(|due| due > view.now(cx)), "{step}: still due");
+            assert!(
+                due.is_none_or(|due| due > view.now(cx)),
+                "{step}: still due"
+            );
         });
         let wrong = self.look(|it| {
             let (engine, panel) = (it.engine(), it.panel());
@@ -652,7 +655,10 @@ fn a_press_after_a_long_rest_waits_for_its_answer() {
     desk.daemon.borrow_mut().reply = None;
     let to = desk.wave(50);
     desk.press(LEVEL, to).wait(4500);
-    assert_eq!((desk.levels(), desk.says()), (vec![50], "Asking for 50%".into()));
+    assert_eq!(
+        (desk.levels(), desk.says()),
+        (vec![50], "Asking for 50%".into())
+    );
     desk.wait(600);
     assert!(desk.says().contains("onfirmed"), "{}", desk.says());
 }
@@ -924,6 +930,20 @@ fn a_pull_ends_with_its_page_or_its_program() {
 }
 
 #[test]
+fn a_pull_does_not_wait_behind_the_settings() {
+    let mut desk = pulled("Burrow");
+    desk.keys("alt-enter").drops((600., 300.)).keys("escape");
+    assert_eq!(
+        desk.open_field(),
+        Some(PLAYS),
+        "the program is still marked"
+    );
+    // Enter goes to its page, as it does without a hand.
+    desk.keys("enter");
+    assert_eq!((desk.asked(), desk.chosen()), (Vec::new(), "Burrow".into()));
+}
+
+#[test]
 fn a_hand_does_not_go_on_with_another_page() {
     let mut daemon = Pretend::morning();
     daemon.plays("burrow");
@@ -1054,10 +1074,7 @@ fn a_setting_is_kept_by_the_daemon() {
 
 #[test]
 fn only_call_quality_has_to_do_with_the_microphone() {
-    for (switch, setting, stays) in [
-        (4, Setting::Calls, false),
-        (5, Setting::Pause, true),
-    ] {
+    for (switch, setting, stays) in [(4, Setting::Calls, false), (5, Setting::Pause, true)] {
         let mut daemon = Pretend::full();
         daemon.microphone = Some("buds-mic".into());
         daemon.of("buds-mic").muted = Some(false);
@@ -1371,7 +1388,11 @@ fn strikes(chance: &mut Chance, desk: &mut Desk) {
     };
     let one = hand.unwrap_or_else(|| page.clone());
     println!("  strikes {what} {page} {one}");
-    let is_program = |it: &Pretend| it.things.iter().any(|it| it.plays && it.key == letters(&one));
+    let is_program = |it: &Pretend| {
+        it.things
+            .iter()
+            .any(|it| it.plays && it.key == letters(&one))
+    };
     desk.change(|it| match what {
         0 => it.goes(&page),
         1 if is_program(it) => it.ends(&one),

@@ -956,11 +956,16 @@ impl Audio {
         let Some(mut pull) = self.pull else {
             return;
         };
-        let seat = items.iter().position(|it| *it == Item::Program(pull.program));
+        let seat = items
+            .iter()
+            .position(|it| *it == Item::Program(pull.program));
         self.pull = seat.map(|seat| {
             // The seats may have moved.
             let (_, window) = self.window();
-            if let Some(at) = seat.checked_sub(window.from).filter(|at| *at < window.shown) {
+            if let Some(at) = seat
+                .checked_sub(window.from)
+                .filter(|at| *at < window.shown)
+            {
                 pull.from = end_of(About::Output, window.shown, at);
             }
             pull
@@ -1444,6 +1449,11 @@ impl Host for Audio {
             (true, false) => self.behind = self.open,
             (false, _) => self.behind = None,
             _ => {}
+        }
+        if self.state != state {
+            // The hand does not go on where it cannot see what it holds. A level or a mark
+            // may wait there, but nothing is pulled when the page comes back.
+            (self.press, self.pull) = (None, None);
         }
         self.state = state;
         // What is open in the new drawing is told again.

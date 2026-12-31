@@ -627,7 +627,9 @@ fn a_mute_comes_back_after_its_level() {
     let today = |level, muted| {
         let mut state = state(vec![output("Box"), microphone("Desk")], "Box", "Desk");
         state.whole = false;
-        with(state, "Box", |it| (it.level, it.muted) = (Some(level), Some(muted)))
+        with(state, "Box", |it| {
+            (it.level, it.muted) = (Some(level), Some(muted))
+        })
     };
     let back = || {
         let mut m = panel_of(today(60, true));

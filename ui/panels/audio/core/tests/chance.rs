@@ -135,11 +135,7 @@ fn a_state() -> impl Strategy<Value = State> {
             }
             things.push(told);
         }
-        let mut state = state(
-            things,
-            outputs[out],
-            microphones[mic],
-        );
+        let mut state = state(things, outputs[out], microphones[mic]);
         let [calls, pause, mute_bluetooth, mute_unplugged] = settings;
         state.settings = Settings {
             calls,
@@ -450,7 +446,10 @@ fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(),
         prop_assert!(before.errand.is_none());
     }
     // audio.keys.guard, for the hand.
-    if matches!(event, Event::Take | Event::Key(_) | Event::Grab(_) | Event::Keep) {
+    if matches!(
+        event,
+        Event::Take | Event::Key(_) | Event::Grab(_) | Event::Keep
+    ) {
         prop_assert!(before.guard <= m.now.ms, "something has just changed");
     }
     match &ask.want {
@@ -513,8 +512,9 @@ fn is_sensible(m: &Model, before: &Model, word: &Word) -> Result<(), TestCaseErr
 /// at 100.
 fn a_loudness() -> impl Strategy<Value = (bool, i64, bool)> {
     let level = prop_oneof![4 => 0..=100i64, 1 => 101..=400i64];
-    (any::<bool>(), level, any::<bool>())
-        .prop_map(|(whole, level, muted)| (whole, if whole { level } else { level.min(100) }, muted))
+    (any::<bool>(), level, any::<bool>()).prop_map(|(whole, level, muted)| {
+        (whole, if whole { level } else { level.min(100) }, muted)
+    })
 }
 
 /// What the hand does with a level.
@@ -685,7 +685,8 @@ impl Truth {
     fn does(&mut self, m: &mut Model, ms: u64, how: Done) -> Turn {
         let ask = self.asked.remove(0);
         if ask.want == Want::Read {
-            self.answers.push((ask.number, Reply::Done, Some(self.open)));
+            self.answers
+                .push((ask.number, Reply::Done, Some(self.open)));
             return m.pass(at(ms));
         }
         // Nor does it say so wrongly while a reading is on its way that the panel has given

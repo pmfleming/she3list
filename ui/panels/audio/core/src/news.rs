@@ -4,8 +4,8 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS, Service, Thing,
-    Went, holds, is, is_later, place_in, with_key, with_some_key,
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
+    Service, Thing, Went, holds, is, is_later, place_in, with_key, with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
 use crate::show::Word;
