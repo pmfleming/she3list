@@ -295,8 +295,9 @@ impl Engine {
     fn fill_fields(&mut self) {
         let owner = self.owner();
         let settings = self.in_settings();
+        let count = self.view.fields.len();
         let mut i = 0;
-        while i < self.view.fields.len() {
+        while i < count {
             self.fill_field(i, owner, settings);
             i = i.saturating_add(1);
         }
@@ -338,8 +339,9 @@ impl Engine {
     /// Sets the commands that hold.
     fn fill_commands(&mut self) {
         let owner = self.owner();
+        let count = self.view.commands.len();
         let mut i = 0;
-        while i < self.view.commands.len() {
+        while i < count {
             self.fill_command(i, owner);
             i = i.saturating_add(1);
         }
@@ -350,13 +352,8 @@ impl Engine {
         let Some(c) = at(&self.view.commands, place) else {
             return;
         };
-        let Some(on) = self.memory.is_pressed(owner, c.id) else {
-            return;
-        };
-        if let Some(c) = self.view.commands.get_mut(place) {
-            if let Some(h) = &mut c.holding {
-                h.on = on;
-            }
+        if let Some(on) = self.memory.is_pressed(owner, c.id) {
+            self.hold_command(place, on);
         }
     }
 

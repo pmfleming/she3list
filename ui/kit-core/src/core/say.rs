@@ -4,7 +4,6 @@
 use super::field::{Address, Field, Mark, Value, Wording};
 use super::ids::{FieldId, Label, OptionId};
 use super::text::{Text, copy};
-
 use super::view::Chord;
 
 /// The colour of a sentence.
@@ -255,7 +254,8 @@ pub enum Offer {
 
 /// Where a sentence comes from. The order is the order of the rule "the bar
 /// speaks in this order".
-#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Source {
     /// Why something was refused.
     Refusal,

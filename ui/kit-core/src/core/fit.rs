@@ -221,7 +221,6 @@ fn may_go(parts: &[Part], count: usize) -> bool {
 fn last_text(ways: &[Way]) -> Text {
     match ways.get(ways.len().saturating_sub(1)) {
         Some(w) => copy(&w.text),
-
         None => Vec::new(),
     }
 }

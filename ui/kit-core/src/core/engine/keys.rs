@@ -30,21 +30,42 @@ impl Engine {
         }
         self.alt_since = None;
         self.pointed = None;
-        let asks = self.asks();
-        // A second Enter meant for the question that has just closed.
-        if !matches!(p.key, Key::Enter) {
-            self.calm_until = 0;
-        } else if !asks && !p.alt && self.now < self.calm_until {
+        if self.is_second_enter(p) {
             return Handled::Used;
         }
-        let narrow_tabs = !asks && self.is_narrow() && self.has_awake_tab();
+        if let Some(handled) = self.key_of_the_panel(p) {
+            return handled;
+        }
+        if let Some(handled) = self.key_of_the_log(p) {
+            return handled;
+        }
+        if let Some(handled) = self.key_of_a_command(p) {
+            return handled;
+        }
+        self.key_at_the_marker(p)
+    }
+
+    /// Is it a second Enter, meant for the question that has just closed? Any
+    /// other key ends that pause.
+    fn is_second_enter(&mut self, p: Press) -> bool {
+        if !matches!(p.key, Key::Enter) {
+            self.calm_until = 0;
+            return false;
+        }
+        !self.asks() && !p.alt && self.now < self.calm_until
+    }
+
+    /// Ctrl and Tab, the key of a tab on the folded page, and Alt with
+    /// anything.
+    fn key_of_the_panel(&mut self, p: Press) -> Option<Handled> {
+        let narrow_tabs = !self.asks() && self.is_narrow() && self.has_awake_tab();
         if matches!(p.key, Key::Tab) && p.ctrl {
             if narrow_tabs {
                 self.open_page_on_tab();
-            } else if !asks {
+            } else if !self.asks() {
                 self.next_tab(!p.shift);
             }
-            return Handled::Used;
+            return Some(Handled::Used);
         }
         if let (true, Key::F(n)) = (narrow_tabs, p.key) {
             if self.folded_tab(Chord::F(n)) {
@@ -53,35 +74,55 @@ impl Engine {
         }
         if p.alt && !p.ctrl {
             self.alt_key(p.key);
-            return Handled::Used;
+            return Some(Handled::Used);
         }
-        if !asks && self.log_is_open() && matches!(p.key, Key::F(1) | Key::Escape | Key::Left) {
+        None
+    }
+
+    /// The keys that close the log.
+    fn key_of_the_log(&mut self, p: Press) -> Option<Handled> {
+        if self.asks() {
+            return None;
+        }
+        if self.log_is_open() && matches!(p.key, Key::F(1) | Key::Escape | Key::Left) {
             self.close_log();
-            return Handled::Used;
+            return Some(Handled::Used);
         }
-        if !asks
-            && matches!(p.key, Key::F(1))
-            && self.in_settings()
+        if matches!(p.key, Key::F(1)) && self.is_on_the_log_tab() {
+            self.settings(None);
+            return Some(Handled::Used);
+        }
+        None
+    }
+
+    /// Do the settings show their log?
+    fn is_on_the_log_tab(&self) -> bool {
+        self.in_settings()
             && self.panel.log_tab.is_some()
             && alike(self.view.open_tab, self.panel.log_tab)
-        {
-            self.settings(None);
-            return Handled::Used;
-        }
+    }
+
+    /// F keys, Del, and Ctrl with a letter.
+    fn key_of_a_command(&mut self, p: Press) -> Option<Handled> {
         if let Some(chord) = self.function_key(p.key) {
-            return match self.find_key(chord) {
+            return Some(match self.find_key(chord) {
                 Some(hit) => {
                     self.run(hit);
                     Handled::Used
                 }
-                None if asks => Handled::Used,
+                None if self.asks() => Handled::Used,
                 None => Handled::ToShell,
-            };
+            });
         }
         if let (true, Key::Char(c)) = (p.ctrl, p.key) {
-            return self.ctrl_key(small(c));
+            return Some(self.ctrl_key(small(c)));
         }
-        if asks {
+        None
+    }
+
+    /// Any other key belongs to what has the marker.
+    fn key_at_the_marker(&mut self, p: Press) -> Handled {
+        if self.asks() {
             return self.question_key(p);
         }
         match self.focus {

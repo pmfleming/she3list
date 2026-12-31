@@ -1,9 +1,8 @@
 //! Time. It comes in as a number and is never asked for.
 
+use super::{ALT_MS, Effect, Engine, Focus, Then, Tone};
 use crate::core::memory::OnItsWay;
 use crate::core::plain::alike;
-
-use super::{ALT_MS, Effect, Engine, Focus, Then, Tone};
 
 /// What is due next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,8 +115,9 @@ impl Engine {
 
     /// Queued saves whose turn it is now no longer wait.
     fn begun(&mut self) {
+        let count = self.memory.busy.len();
         let mut i = 0;
-        while i < self.memory.busy.len() {
+        while i < count {
             self.begin_save(i);
             i = i.saturating_add(1);
         }

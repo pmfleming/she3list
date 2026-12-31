@@ -33,27 +33,31 @@ type Spoke = (Source, Say, Tone);
 impl Engine {
     /// The status bar at this moment.
     pub fn line(&self) -> Line {
-        let said = self.spoke();
-        let wrong = match &said {
-            Some((Source::Wrong, _, _)) => true,
-            _ => false,
-        };
-        let (source, say, tone) = match said {
-            Some(s) => s,
-            None => self.at_rest(),
-        };
+        let (source, say, tone) = self.said_now();
         Line {
+            offer: self.offer_beside(source),
             source,
             say,
             tone,
             service: self.laid.is_some(),
-            offer: if self.shows_offer() && !wrong {
-                self.offer()
-            } else {
-                None
-            },
             hints: self.hints(),
         }
+    }
+
+    /// The sentence with its source and colour.
+    fn said_now(&self) -> Spoke {
+        match self.spoke() {
+            Some(said) => said,
+            None => self.at_rest(),
+        }
+    }
+
+    /// The way out of a failed save, unless a wrong value is spoken of.
+    fn offer_beside(&self, source: Source) -> Option<Offer> {
+        if source == Source::Wrong || !self.shows_offer() {
+            return None;
+        }
+        self.offer()
     }
 
     /// The sentence at rest: the service's, if it lies over this one.

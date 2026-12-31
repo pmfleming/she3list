@@ -50,7 +50,8 @@ pub enum Key {
 }
 
 /// A key with what is held down beside it.
-#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Press {
     /// The key.
     pub key: Key,

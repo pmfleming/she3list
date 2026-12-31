@@ -263,28 +263,34 @@ impl Engine {
     /// A command that does its work where it stands.
     fn act_at_once(&mut self, place: usize) {
         let owner = self.owner();
-        let Some(c) = self.view.commands.get_mut(place) else {
+        let Some(c) = at(&self.view.commands, place) else {
             return;
         };
         let id = c.id;
-        let mut on = None;
-        let mut says = c.done;
-        if let Some(h) = &mut c.holding {
-            h.on = !h.on;
-            on = Some(h.on);
-            if !h.on {
-                says = c.done_off;
-            }
-        }
+        let on = match c.holding {
+            Some(h) => Some(!h.on),
+            None => None,
+        };
         if let Some(on) = on {
+            self.hold_command(place, on);
             self.memory.press(owner, id, on);
         }
+        let says = if is(on, false) { c.done_off } else { c.done };
         if let Some(says) = says {
             self.say(Say::Own(says), Tone::Ok);
         }
         self.todo.push(Then::PointerOff);
         self.todo.push(Then::Answer);
         self.tell(Effect::Command { id, on });
+    }
+
+    /// Draws a command that holds as pressed, or as let go.
+    pub(super) fn hold_command(&mut self, place: usize, on: bool) {
+        if let Some(c) = self.view.commands.get_mut(place) {
+            if let Some(h) = &mut c.holding {
+                h.on = on;
+            }
+        }
     }
 
     /// Shows or hides a secret.

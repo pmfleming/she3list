@@ -4,7 +4,6 @@ use super::field::Value;
 use super::ids::{CommandId, FieldId, KindId, Label, RowId, StateId, TabId};
 use super::plain::alike;
 use super::say::Say;
-
 use super::text::{Selection, Text};
 use super::view::Service;
 
@@ -105,7 +104,6 @@ impl OnItsWay {
 }
 
 /// An open edit that is carried over a question or a redraw.
-
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Carried {
     /// Whose.
