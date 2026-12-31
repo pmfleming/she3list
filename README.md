@@ -116,3 +116,7 @@ Cargo reads these from the root `Cargo.toml` only.
   `daemons/clip/vendor`.
 - **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that
   the lens checks as workspaces of their own.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Other people's parts and their terms: [THIRD-PARTY.md](THIRD-PARTY.md).
