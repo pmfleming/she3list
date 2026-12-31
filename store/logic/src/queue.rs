@@ -111,7 +111,7 @@ fn first_with_work(has_work: &[bool], from: usize, to: usize) -> Option<usize> {
 )]
 #[contract(
     id = "store.queue.nobody_is_passed_twice",
-    promise = "Over any run of turns, nobody who is waiting is passed over more than once by the same other: before a namespace gets a second turn, everyone who had work all the time has had one.",
+    promise = "Over any run of turns, nobody who waits is passed over by more than one turn of each other: before a namespace gets a second turn, everyone who had work all the time has had one.",
     statement = r#"
         ∀ (w : Nat → Aeneas.Std.Slice Bool) (turn : Nat → Std.Usize) (n a b j : Nat), a < b →
           (∀ k, a ≤ k → k ≤ b →
