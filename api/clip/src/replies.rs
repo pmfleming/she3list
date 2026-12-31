@@ -178,7 +178,7 @@ pub struct SettingsReply {
     pub settings: ClipboardSettings,
     pub capture: CaptureState,
     pub retention: RetentionState,
-    /// Why the saved settings were not used, if they were not.
+    /// Why the saved settings were not used, if they were not, and which limits hold then.
     pub load_error: Option<String>,
 }
 

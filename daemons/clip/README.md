@@ -61,10 +61,15 @@ physical-device power-loss or real-login test.
 - Default retention: 1,000 regular entries, 100 favorites, 16 MiB per entry,
   256 MiB total payload. Hard per-entry ceiling: 64 MiB, including capture and
   settings. Byte pressure can evict favorites after regular entries.
-- Fresh/missing preferences default to **paused**. An unreadable or invalid file
-  fails closed without disabling the API: capture stays paused, retention adopts
+- Fresh/missing preferences default to **paused**. The settings file decides about the limits;
+  those stored in the history hold only while there is no readable file. An unreadable or
+  invalid file fails closed without disabling the API: capture stays paused, retention adopts
   the limits the store last enforced (nothing is pruned), `settings.get` reports
-  `load_error`, and the next pause/resume or settings update rewrites the file.
+  `load_error`, and the next pause/resume or settings update rewrites the file. The same
+  holds if the file is missing beside a history that has entries or limits of its own. Only
+  if the history has lost its limits too, the default ones hold: nothing is removed at the
+  start, but the next recorded entry removes all above them, and `load_error` says how many
+  that is.
   Explicitly resume capture through Shelllist. Existing valid pause/private intent
   is respected; no native Ringboard settings are adopted.
 - Pause/private acknowledgement fences in-flight submissions. Resume skips the
@@ -78,17 +83,30 @@ physical-device power-loss or real-login test.
 - **A wipe** makes a new, empty database, and removes the old one with its log, all content
   files, thumbnails, staged pictures and generated images, and every store that `reset-store`
   moved aside. When it has answered, nothing of
-  the history is in a file of the daemon. If something could not be removed, all the rest
-  still is, and it answers with an error. The next start tries again; a generated image
+  the history is in a file of the daemon, unless it says so: if something could not be
+  removed, all the rest still is, the answer is `ok`, and its `warning` names what is left and
+  why. That may be a generated image whose folder others can write to, which has a second
+  name (a hard link), or in whose place there is another file: the daemon removes only what it
+  can prove to be its own. The next start tries again; a generated image
   that is less than a minute old by then goes a minute later. A store that was moved aside
   waits for the next wipe. Only one thing is not found: a generated image whose record is in
   a store that was moved aside. It stays in `Pictures/Screenshots/clipboard-history`.
+  A wipe that answers with an error has removed nothing, unless the error says that the
+  outcome is unknown. Recording goes on after every wipe if it was on before.
+- **A wipe clears the clipboard too**, whichever program owns it: the daemon sets the
+  selection of every seat to nothing, the compositor tells the owner, and the daemon looks
+  whether it is empty. What the daemon held of it in memory is dropped. If it could not be
+  cleared, the `warning` says so. What is copied after the wipe is recorded as ever. Not
+  cleared are the primary selection (the middle mouse button), which the daemon neither
+  records nor sets, and what other programs keep: text already pasted, or a clipboard manager
+  with a history of its own, which may also put it back.
 - **Deleting one or some entries** takes them out of the history and removes their content
   files and thumbnails before the answer. **It does not clean the database file:** the
   engine does not overwrite what it deletes, so their text may stay there, with its preview
   and digest, until something else happens to be written over it. The same goes for what an
   entry said before it was edited, and for what the limits push out. Only a wipe leaves
-  nothing. The answer to a deletion says so, for whoever shows it to the person.
+  nothing. The answers to a deletion, to an edit, and to a change of the limits that
+  removes entries say so, for whoever shows them to the person.
 - **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
   or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
   likes; so do snapshots and backups of the file system. Against that only an encrypted
@@ -97,14 +115,20 @@ physical-device power-loss or real-login test.
 
 ### A damaged history
 
-If the history is found damaged when the daemon starts (an unknown schema, a cut off or
-changed file, or contents without their database), nothing is deleted, replaced or moved, and
+If the history is found damaged when the daemon starts (an unknown schema, a cut off, emptied
+or changed file, or a log or contents without their database; also in the layout of schema 1
+or 2), nothing is deleted, replaced, moved or added, and
 **the daemon runs without a history**: publishing and settings work, nothing is recorded, and
 everything about the history is refused as `history-unavailable` with the reason, also a wipe.
+To switch recording on or to change the limits is refused with it too, and saves nothing.
 `settings.get` has it in `retention.error`, subscribers get `unavailable`, and the log says it
 once. This stays so until the person has decided and the daemon starts again; `reset-store`
 moves the damaged store aside. If the database is only busy, or the disk fails to read or
 write, the daemon ends with an error, and systemd starts it again.
+
+If the storage engine gives up on the history while the daemon runs, no request hangs: each
+is refused with what the engine said, `settings.get` has it, and with the next thing to
+record the daemon ends with an error, so that systemd starts it again.
 
 What only shows later, in a part of the file that no start reads, is an error of the
 request that needs it. An entry whose content file is missing or was cut short stays in the

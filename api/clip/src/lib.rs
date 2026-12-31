@@ -81,6 +81,9 @@
 //! and `settings.update` answers with a [message](replies::UpdatedSettings::message) when the
 //! new limits removed entries.
 //!
+//! A wipe clears the clipboard too. It is `ok` once the history is wiped; if something of it is
+//! left, or the clipboard could not be cleared, `warning` of the operation names it.
+//!
 //! # Changing a message
 //!
 //! The other side may be older: the QML shell reads the same socket, and a daemon can

@@ -9,10 +9,14 @@ checkpoint, and releases ownership. Terminal shutdown failures remain latched.
 
 The worker uses Turso 0.8.4, syscall I/O, FULL synchronous durability and foreign keys. The
 database and sidecars live inside a private owned directory. The nofollow, single-link owner
-lock remains held until the connection closes. An empty main file with no schema objects (a
-crashed first start) is initialized; unknown identities, modified schemas, corrupt
-databases, and contents without a database are refused as damaged and left as they are. The
-daemon then runs without a history.
+lock remains held until the connection closes. A first start makes the whole file
+beside its place and renames it, so an empty main file is new only if there is no log and no
+contents beside it. That is decided from the files, before the engine connects, as the engine
+empties the log of an empty file. Unknown identities, modified schemas, corrupt databases,
+and a log or contents without a database are refused as damaged and left as they are,
+byte for byte, also in layouts 1 and 2. The daemon then runs without a history. A history
+that has only lost its limits gets the default ones, which remove nothing until something is
+recorded.
 For anything else, `export-history` writes an engine-independent JSON Lines
 archive (0600, never overwriting), `reset-store` moves the store aside without
 deleting it (a later wipe does), and `import-history` re-adds an archive under the current retention
@@ -44,10 +48,12 @@ anything is written.
 
 The history is not emptied but replaced. A new file is made beside the old one as
 `history.db-new`, with the policy, the revision and the records of generated files. Renaming it
-to `history.db-ready` is the decision. Before it, everything that `reset-store` moved aside is
-removed; that is `history.db.reset-`, digits, and nothing or a suffix of the store. Then the old file, its log and the contents are
-removed, and the new file gets the name. A start finishes what was decided and removes what
-was not.
+to `history.db-wiped` is the decision, and before it nothing is removed. Then the old file, its
+log, the contents and everything that `reset-store` moved aside are removed; the last is
+`history.db.reset-`, digits, and nothing or a suffix of the store. The new file gets the name.
+A start finishes what was decided and removes what was not. `wipe` returns what it could not
+remove. A first start and the takeover of an older history do the same with `history.db-ready`,
+which is no reason to touch what was moved aside.
 
 ## Deleted rows
 
@@ -124,6 +130,7 @@ schema rejection, normal restart, and abrupt subprocess-exit WAL recovery.
 `cargo test --locked --lib history_store::` additionally tests deterministic queue
 and byte bounds, draining, latched shutdown failures, real-engine constraints and
 query plans, the search, the takeover of an older file, and ambiguous commit/failed rollback
-fencing. `--test turso_wipe` reads the files of the store byte by byte after a wipe, and kills
+fencing. A panic of the engine is caught: the storage thread lives on, but refuses everything
+with what was said. `--test turso_wipe` reads the files of the store byte by byte after a wipe, and kills
 the process in the middle of a wipe, a deletion and the takeover of an older file. `--test turso_facts` holds what is worked around in the
 engine, and fails when that is no longer needed.
