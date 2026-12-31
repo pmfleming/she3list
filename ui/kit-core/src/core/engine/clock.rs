@@ -97,7 +97,7 @@ impl Engine {
         self.now = at;
         match due {
             Due::Begun => self.begun(),
-            Due::Done(i) => self.done(i),
+            Due::Done(i) => self.end_save(i),
             Due::Word => self.word = None,
             Due::Second => {
                 if self.second(time) {
@@ -152,7 +152,7 @@ impl Engine {
 
     /// A save is done. The bar says so, unless a question is open or this
     /// field is being edited again.
-    fn done(&mut self, i: usize) {
+    fn end_save(&mut self, i: usize) {
         let Some(b) = take_out(&mut self.memory.busy, i) else {
             return;
         };

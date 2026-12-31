@@ -1,7 +1,8 @@
 //! The hand: presses, pointing and gestures. One gesture is one edit.
 
 use super::{AWAY_PX, Effect, Engine, FieldId, Focus, Gesture, SPENT_MS, Say, Tone, Value};
-use crate::core::field::{Control, Mark, Zone, moved_pair};
+use crate::core::field::{Choice, Control, Mark, Zone, moved_pair};
+use crate::core::ids::OptionId;
 use crate::core::input::{Grip, Pointed, Spot, Target};
 use crate::core::plain::is;
 use crate::core::ruler::{clamp, even, nearest, place};
@@ -86,24 +87,12 @@ impl Engine {
         match &f.control {
             Control::Switch { .. } => self.flip(place),
             Control::Pick { options, .. } => {
-                let mut chosen = None;
-                if let Spot::Option(option) = spot {
-                    let mut i = 0;
-                    while i < options.len() {
-                        if let Some(o) = options.get(i) {
-                            if o.id == option && !o.asleep {
-                                chosen = Some(option);
-                            }
-                        }
-                        i = i.saturating_add(1);
-                    }
-                }
-                if chosen.is_none() {
+                let Some(option) = option_at(options, spot) else {
                     self.enter_again(place, id);
                     return;
-                }
+                };
                 self.enter(place);
-                self.put(place, Value::Pick(chosen));
+                self.put(place, Value::Pick(Some(option)));
                 self.save_by_hand();
             }
             Control::Number {
@@ -375,6 +364,23 @@ impl Engine {
             None => false,
         }
     }
+}
+
+/// The option under the hand, if it can be chosen.
+fn option_at(options: &[Choice], spot: Spot) -> Option<OptionId> {
+    let Spot::Option(option) = spot else {
+        return None;
+    };
+    let mut i = 0;
+    while i < options.len() {
+        if let Some(o) = options.get(i) {
+            if o.id == option && !o.asleep {
+                return Some(option);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    None
 }
 
 /// How far a value stands from a point on the ruler.

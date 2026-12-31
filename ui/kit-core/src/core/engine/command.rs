@@ -3,7 +3,7 @@
 use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
 use crate::core::field::{Value, Zone, copied};
 use crate::core::ids::CommandId;
-use crate::core::plain::{around, at, is, place_in};
+use crate::core::plain::{around, at, is, opposite, place_in};
 use crate::core::text::Letter;
 use crate::core::view::{Chord, Place, Role};
 
@@ -268,7 +268,7 @@ impl Engine {
         };
         let id = c.id;
         let on = match c.holding {
-            Some(h) => Some(!h.on),
+            Some(h) => Some(opposite(h.on)),
             None => None,
         };
         if let Some(on) = on {

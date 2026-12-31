@@ -23,6 +23,11 @@ pub fn alike<T: PartialEq + Copy>(a: Option<T>, b: Option<T>) -> bool {
     }
 }
 
+/// The other of the two.
+pub fn opposite(b: bool) -> bool {
+    if b { false } else { true }
+}
+
 /// The entry at a place, if there is one.
 pub fn at<T: Copy>(list: &[T], place: usize) -> Option<T> {
     match list.get(place) {
