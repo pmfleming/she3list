@@ -347,6 +347,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
 | `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
 | `fan.level.back` | The place of a level on the fan leads back to that level. | D P |
+| `fan.hand.near` | How far the hand is said to be from a wave is how far it is. Only a strip beside the last wave, and one beside the first, count as on it; the corners beside their ends are empty. | D P |
 | `fan.hand.keeps` | Taking hold beside the bright wave does not move it. | P |
 | `flow.seats.apart` | No two seats touch, and all stay on the picture. | D P |
 

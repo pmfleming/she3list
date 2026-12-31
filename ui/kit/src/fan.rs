@@ -25,6 +25,8 @@ pub const MIDDLE: f32 = 289.;
 const FROM: f32 = 10.;
 /// and so much of the width has no waves.
 const BESIDE: f32 = 24.;
+/// The hand is on the wave of 100% up to so far outside of it: to the edge of the picture.
+const OUTSIDE: f32 = BESIDE - FROM;
 /// Half the height of the wave of 0%, and how much each percent adds.
 const RISE: (f32, f32) = (14., 1.45);
 /// A wave is a piece of a circle this much larger than half its height.
@@ -60,9 +62,27 @@ fn way(width: f32, level: u32) -> Vec<Step> {
     ]
 }
 
+/// How far a place is from a wave itself: from its circle, or from one of its ends for a
+/// place over or under it. The second number says how far it is outside of the circle, for
+/// a place that is beside the wave and to the right of it.
+fn away(width: f32, level: u32, (x, above): Spot) -> (f32, Option<f32>) {
+    let (at, half, radius) = wave(width, level);
+    // The middle of the circle, as seen from the middle of the wave.
+    let (x, end) = (
+        x - at + radius,
+        (radius * radius - half * half).max(0.).sqrt(),
+    );
+    // Between the two lines from there through the ends?
+    if x > 0. && above.abs() * end <= x * half {
+        let out = x.hypot(above) - radius;
+        return (out.abs(), (out >= 0.).then_some(out));
+    }
+    ((x - end).hypot(above.abs() - half), None)
+}
+
 /// The level whose wave is the nearest to a place on the picture, and how many pixels
-/// away it is. Left of all waves it is 0%, and right of them 100%, as if the hand were
-/// on the wave.
+/// away it is. Left of the first wave it is 0%, and a little to the right of the last one
+/// 100%, as if the hand were on the wave. The corners beside its ends are empty.
 pub fn nearest(width: f32, (x, y): Spot) -> (u32, f32) {
     let above = y - MIDDLE;
     if let Some(first) = place(width, 0, above)
@@ -71,21 +91,12 @@ pub fn nearest(width: f32, (x, y): Spot) -> (u32, f32) {
     {
         return (0, 0.);
     }
-    if let Some(last) = place(width, MOST, above)
-        && x >= last
-        && x <= width + 14.
-    {
-        return (MOST, 0.);
+    if let (_, Some(out)) = away(width, MOST, (x, above)) {
+        return (MOST, (out - OUTSIDE).max(0.));
     }
     let mut found = (0, f32::MAX);
     for level in 0..=MOST {
-        let (_, half, _) = wave(width, level);
-        // Over the end of a wave its end is the nearest part of it.
-        let on = above.clamp(-half, half);
-        let Some(at) = place(width, level, on) else {
-            continue;
-        };
-        let off = (x - at).hypot(above - on);
+        let (off, _) = away(width, level, (x, above));
         if off < found.1 {
             found = (level, off);
         }
@@ -348,13 +359,36 @@ mod tests {
             let (_, half, _) = wave(width, level);
             let above = half * share;
             let x = place(width, level, above).unwrap();
+            // No wave meets another one, not even at the ends.
             let (found, off) = nearest(width, (x, MIDDLE + above));
+            prop_assert_eq!(found, level);
             prop_assert!(off < 0.01, "{off}");
-            // Waves meet far from the middle line. There, one beside it is as good.
-            prop_assert!(found.abs_diff(level) <= u32::from(share.abs() > 0.6) * 2 + 1);
-            if share.abs() < 0.3 {
-                prop_assert_eq!(found, level);
-            }
+        }
+
+        /// `fan.hand.near`: how far away the hand is said to be is how far it is from the nearest point of
+        /// all waves, but for the strips beside the first one and the last.
+        #[test]
+        fn a_place_is_as_far_from_the_waves_as_it_looks(
+            width in 150.0..220f32, x in 0.0..260f32, y in 60.0..HEIGHT,
+        ) {
+            let points = (0..=MOST).flat_map(|level| {
+                let (_, half, _) = wave(width, level);
+                (-40..=40).filter_map(move |part| {
+                    let above = half * part as f32 / 40.;
+                    Some((place(width, level, above)?, MIDDLE + above))
+                })
+            });
+            let all = points.map(|(a, b)| (a - x).hypot(b - y));
+            let looks = all.fold(f32::MAX, f32::min);
+            let (level, off) = nearest(width, (x, y));
+            // Between two of the points it is a little nearer.
+            prop_assert!(off <= looks + 0.1, "{off} is more than {looks}");
+            let beside = match level {
+                0 => FROM,
+                MOST => OUTSIDE,
+                _ => 0.,
+            };
+            prop_assert!(off + beside >= looks - 2.5, "{off} is less than {looks}");
         }
 
         /// Along the middle line more to the right is never quieter.
@@ -407,6 +441,16 @@ mod tests {
         assert!(nearest(190., (260., MIDDLE)).1 > 28.);
         assert_eq!(nearest(190., (-5., MIDDLE)), (0, 0.));
         assert_eq!(nearest(190., (189., MIDDLE)), (100, 0.));
+    }
+
+    /// The last wave bends away from the corners on its right.
+    #[test]
+    fn the_corners_beside_the_waves_are_empty() {
+        for y in [130., 448.] {
+            let (_, off) = nearest(190., (185., y));
+            assert!(off > 40., "{off}");
+            assert!(nearest(190., (260., y)).1 > 100.);
+        }
     }
 
     #[test]
