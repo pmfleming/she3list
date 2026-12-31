@@ -1636,10 +1636,17 @@ impl Battery {
 
     /// A field is to have this value.
     fn saved(&mut self, id: FieldId, value: &Value) -> Vec<Act> {
-        if (is_own(id) || id == WARN) && self.is_saving(id) {
+        let waits = if self.model.gone.is_some() {
+            Some("The service is away · Enter again soon")
+        } else if self.is_saving(id) {
+            Some("Still saving · Enter again soon")
+        } else {
+            None
+        };
+        if let Some(why) = waits.filter(|_| is_own(id) || id == WARN) {
             // It stays in the hand. A field that waits (`Field::wait`) would do the same,
             // but the engine keeps that as it was when the field was opened.
-            let why = self.words.say("Still saving · Enter again soon");
+            let why = self.words.say(why);
             let said = self.say(why, Tone::Why);
             return vec![Act::Put(id, value.clone()), Act::Edit(id, true), said];
         }

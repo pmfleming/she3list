@@ -1362,6 +1362,24 @@ fn a_number_that_is_refused_stays_in_the_hand() {
     assert_eq!((desk.edits(), desk.asked()), (None, vec![]));
 }
 
+/// `battery.page.same`: a number that is entered while the service is away for a moment
+/// stays in the hand, and Enter takes it when the service is back.
+#[test]
+fn a_number_stays_in_the_hand_while_the_service_is_away() {
+    for (field, number) in [(LOW, "2 4"), (WARN, "4 0"), (LIMITS, "9 5")] {
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(field).keys("enter").tell(News::Down);
+        desk.keys(number).keys("enter");
+        assert_eq!(desk.says(), "The service is away · Enter again soon");
+        assert_eq!((desk.asked(), desk.edits()), (vec![], Some(field)));
+        let told = desk.look(|it| it.panel().model.is_down());
+        assert!(!told);
+        desk.change(|_| {});
+        desk.keys("enter");
+        assert_eq!((desk.asked().len(), desk.edits()), (1, None), "{number}");
+    }
+}
+
 /// What is not known is no mistake of the owner.
 #[test]
 fn a_level_that_is_not_known_is_not_wrong() {
