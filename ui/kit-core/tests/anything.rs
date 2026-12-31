@@ -912,6 +912,49 @@ fn the_user_keeps_the_marker_in_sight() {
     });
 }
 
+// ---- Escape ----
+
+/// Escape in the list folds an open page away, or else is the shell's.
+#[test]
+fn escape_in_the_list_always_leads_out() {
+    let tried = std::sync::atomic::AtomicU64::new(0);
+    walk(100_000, |before, _, _, _| {
+        let at_rest = before.focus() == Focus::List && !before.asks();
+        let covered = before.in_settings() || before.panel().log == Some(before.state());
+        let own = before.view().commands.iter().any(|c| c.on_esc);
+        if !at_rest || covered || own {
+            return Ok(());
+        }
+        tried.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut e = before.clone();
+        let mut handled = vec![];
+        for _ in 0..2 {
+            let out = e.handle(0, key(Key::Escape));
+            so(out.effects.is_empty(), "Escape told something")?;
+            handled.push(out.handled);
+            if out.handled == Handled::ToShell {
+                break;
+            }
+            so(
+                e.is_shut() && !before.is_shut(),
+                "Escape was used for nothing",
+            )?;
+        }
+        so(handled.last() == Some(&Handled::ToShell), "Escape stays")
+    });
+    assert!(tried.into_inner() > 1000);
+}
+
+fn key(key: Key) -> Input {
+    Input::Key(Press {
+        key,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+    })
+}
+
 // ---- time ----
 
 /// Time arrives in one piece or in two: the engine and what it told are the

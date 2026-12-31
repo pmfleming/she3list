@@ -1,12 +1,12 @@
 //! Where the engine departs from the original `kit.js` because the owner
-//! decided so; `ENGINE.md` names the places. Each test plays the shortest
+//! decided so; `ENGINE.md` names the four places. Each test plays the shortest
 //! case, on a panel made up for it.
 
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Value, Wording, Zone};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
-use kit_core::core::input::{Act, Awaits, Effect, Input, Key, Press, Spot, Target};
+use kit_core::core::input::{Act, Awaits, Effect, Handled, Input, Key, Press, Spot, Target};
 use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
 use kit_core::core::view::{
@@ -512,4 +512,82 @@ fn the_clock_stands_still_while_the_engine_waits() {
     e.handle(700, Input::Drawn(Box::new(counts(2, 2))));
     turn(&mut e, 1001, Input::Tick, &draw);
     assert_eq!(e.seconds_left(), Some(1));
+}
+
+// ---- Escape leads out of the panel ----
+
+fn escape(e: &mut Engine) -> Handled {
+    let out = e.handle(1, key(Key::Escape));
+    assert_eq!((out.effects.len(), out.awaits), (0, Awaits::Nothing));
+    out.handled
+}
+
+/// Escape in the list folds the page away, and is then handed to the shell,
+/// which closes the panel. The original keeps it and does nothing.
+#[test]
+fn escape_in_the_list_leads_out_of_the_panel() {
+    let mut e = start(panel(false, false), &|_| list_and_page());
+    assert!(e.focus() == Focus::List && !e.is_shut());
+    assert_eq!(escape(&mut e), Handled::Used);
+    assert!(e.is_shut());
+    assert_eq!(escape(&mut e), Handled::ToShell);
+    assert!(e.is_shut() && e.focus() == Focus::List);
+
+    // Without a page to fold it goes at once.
+    let alone = |_| View {
+        rows: vec![row(1)],
+        ..empty()
+    };
+    let mut e = start(panel(false, false), &alone);
+    assert_eq!(escape(&mut e), Handled::ToShell);
+
+    // ← only folds; it never leaves the panel.
+    let mut e = start(panel(false, false), &|_| list_and_page());
+    for _ in 0..2 {
+        assert_eq!(e.handle(1, key(Key::Left)).handled, Handled::Used);
+        assert!(e.is_shut());
+    }
+}
+
+/// Escape on a field that only rests goes back to the list first.
+#[test]
+fn escape_on_a_field_goes_to_the_list_first() {
+    let draw = |_| View {
+        fields: vec![words()],
+        ..list_and_page()
+    };
+    let mut e = start(panel(false, false), &draw);
+    turn(&mut e, 1, key(Key::Tab), &draw);
+    assert_eq!(e.focus(), Focus::Field);
+    assert_eq!(escape(&mut e), Handled::Used);
+    assert_eq!((e.focus(), e.is_shut()), (Focus::List, false));
+    assert_eq!(escape(&mut e), Handled::Used);
+    assert_eq!(escape(&mut e), Handled::ToShell);
+}
+
+/// A command marked for Escape still has it.
+#[test]
+fn a_command_marked_for_escape_has_it() {
+    let draw = |_| View {
+        commands: vec![Command {
+            on_esc: true,
+            goto: None,
+            ..leads_to(1)
+        }],
+        ..list_and_page()
+    };
+    let mut e = start(panel(false, false), &draw);
+    for _ in 0..2 {
+        let out = e.handle(1, key(Key::Escape));
+        assert_eq!(out.handled, Handled::Used);
+        assert_eq!(
+            out.effects,
+            [Effect::Command {
+                id: COMMAND,
+                on: None
+            }]
+        );
+        e.handle(1, Input::Answered);
+        assert!(!e.is_shut());
+    }
 }

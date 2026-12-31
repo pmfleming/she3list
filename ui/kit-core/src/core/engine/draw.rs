@@ -407,11 +407,19 @@ impl Engine {
         }
     }
 
+    /// Does this drawing have a page that can be folded away?
+    fn has_folding_page(&self) -> bool {
+        self.view.has_page && (self.view.shape == Shape::Open || self.view.shape == Shape::Narrow)
+    }
+
+    /// Is there an open page that can be folded away?
+    pub(super) fn page_can_fold(&self) -> bool {
+        self.has_folding_page() && !self.shut
+    }
+
     /// Folds the page away, or opens it.
     pub(super) fn fold(&mut self, shut: bool) {
-        let can = self.view.has_page
-            && (self.view.shape == Shape::Open || self.view.shape == Shape::Narrow);
-        if can {
+        if self.has_folding_page() {
             self.memory.shut = Some(shut);
             self.shut = shut;
         }
