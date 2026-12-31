@@ -1,14 +1,19 @@
 use std::{sync::Arc, time::Duration};
 
-use serde_json::{Value, json};
-use shelllist_daemon_core::{
-    ApiError,
-    wire::{EventBody, Gap},
+use clip_api::{
+    STREAMS,
+    events::{Data, HistoryChange},
+    replies::{self, ErrorCode, Reply, Subscribed, Subscription},
+    stream,
 };
+use shelllist_daemon_core::{ApiError as EnvelopeError, wire::Gap};
 use shelllist_daemon_tokio::{BroadcastEvent, EventEmitter, forward_broadcast};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{api, api::ApiService, protocol};
+use crate::{
+    actions::ApiError,
+    api::{ApiService, LifecycleEvent},
+};
 
 use super::{ClipDaemon, emit_event};
 
@@ -28,7 +33,7 @@ struct SubscriptionTask {
     destination: EventEmitter<'static>,
     api_service: Arc<ApiService>,
     history_events: Option<tokio::sync::broadcast::Receiver<HistoryUpdate>>,
-    lifecycle_events: Option<tokio::sync::broadcast::Receiver<api::LifecycleEvent>>,
+    lifecycle_events: Option<tokio::sync::broadcast::Receiver<LifecycleEvent>>,
     id: String,
     streams: Vec<String>,
     requested: RequestedStreams,
@@ -37,13 +42,13 @@ struct SubscriptionTask {
 
 #[derive(Default)]
 struct HistoryState {
-    previous: Option<Value>,
+    previous: Option<HistoryChange>,
     unavailable: bool,
 }
 
 #[derive(Clone)]
 pub(super) enum HistoryUpdate {
-    Changed(Value),
+    Changed(HistoryChange),
     Unavailable(ApiError),
 }
 
@@ -52,17 +57,15 @@ impl RequestedStreams {
         if streams.is_empty()
             || streams
                 .iter()
-                .any(|requested| !protocol::STREAMS.contains(&requested.as_str()))
+                .any(|requested| !STREAMS.contains(&requested.as_str()))
         {
             return None;
         }
         let wants = |target| streams.iter().any(|stream| stream == target);
         Some(Self {
-            history: wants(protocol::stream::HISTORY),
-            current: wants(protocol::stream::CURRENT),
-            lifecycle: wants(protocol::stream::OPERATION)
-                || wants(protocol::stream::CAPTURE)
-                || wants(protocol::stream::SESSION),
+            history: wants(stream::HISTORY),
+            current: wants(stream::CURRENT),
+            lifecycle: wants(stream::OPERATION) || wants(stream::CAPTURE) || wants(stream::SESSION),
         })
     }
 
@@ -87,7 +90,14 @@ impl SubscriptionTask {
         let lifecycle_events = self.lifecycle_events.take();
         let lifecycle = lifecycle_events.map(|events| self.receive_lifecycle(events));
         for stream in &self.streams {
-            emit_event(&self.destination, stream, "subscribed", &self.id, None).await;
+            emit_event(
+                &self.destination,
+                stream,
+                "subscribed",
+                &self.id,
+                Data::Subscribed,
+            )
+            .await;
         }
         tokio::select! {
             () = await_optional(history) => {}
@@ -108,7 +118,7 @@ where
 }
 
 impl HistoryState {
-    fn update(&mut self, result: Result<Value, ApiError>) -> Option<HistoryUpdate> {
+    fn update(&mut self, result: Result<HistoryChange, ApiError>) -> Option<HistoryUpdate> {
         match result {
             Ok(observation) =>
             // Repeated polls need no owned copy; recovery still emits even
@@ -137,14 +147,19 @@ pub(super) async fn start(
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> String {
     let Some(requested) = RequestedStreams::parse(&streams) else {
-        return api::error(
-            "unsupported-stream",
-            "Subscription contains no supported clip-api streams".into(),
+        return replies::error(
+            ErrorCode::UnsupportedStream,
+            "Subscription contains no supported clip-api streams",
         )
         .to_string();
     };
     let id = daemon.subscriptions.next_id("subscription");
-    let response = api::success(json!({ "subscription": { "id": id, "streams": streams } }));
+    let response = replies::success(Reply::Subscribed(Subscribed {
+        subscription: Subscription {
+            id: id.clone(),
+            streams: streams.clone(),
+        },
+    }));
     let task = SubscriptionTask {
         destination,
         api_service: Arc::clone(&daemon.api),
@@ -163,7 +178,7 @@ pub(super) async fn start(
         .subscriptions
         .spawn_until(id.clone(), Some(owner), stop, task.run())
     {
-        return api::error("subscription-unavailable", error.to_string()).to_string();
+        return replies::error(ErrorCode::SubscriptionUnavailable, error.to_string()).to_string();
     }
     tracing::debug!(subscription_id = %id, "clipboard subscription started");
     response.to_string()
@@ -215,7 +230,7 @@ async fn receive_history(
 ) {
     let initial = match api_service.history_observation().await {
         Ok(mut observation) => {
-            observation["reason"] = json!("initial");
+            observation.reason = Some("initial".into());
             HistoryUpdate::Changed(observation)
         }
         Err(error) => HistoryUpdate::Unavailable(error),
@@ -230,9 +245,7 @@ async fn receive_history(
                     emitter,
                     subscription_id,
                     requested,
-                    HistoryUpdate::Changed(json!({
-                        "change": "reset", "reason": "lagged", "skipped": skipped.to_string()
-                    })),
+                    HistoryUpdate::Changed(HistoryChange::lagged(skipped)),
                 )
                 .await;
             }
@@ -242,10 +255,7 @@ async fn receive_history(
 }
 
 impl SubscriptionTask {
-    async fn receive_lifecycle(
-        &self,
-        events: tokio::sync::broadcast::Receiver<api::LifecycleEvent>,
-    ) {
+    async fn receive_lifecycle(&self, events: tokio::sync::broadcast::Receiver<LifecycleEvent>) {
         forward_broadcast(events, move |update| async move {
             match update {
                 BroadcastEvent::Item(update) => self.emit(update).await,
@@ -255,7 +265,7 @@ impl SubscriptionTask {
         .await;
     }
 
-    async fn emit(&self, update: api::LifecycleEvent) {
+    async fn emit(&self, update: LifecycleEvent) {
         if !update.visible_to(Some(&self.owner))
             || !self.streams.iter().any(|stream| stream == update.stream)
         {
@@ -266,7 +276,7 @@ impl SubscriptionTask {
             update.stream,
             &update.event,
             &self.id,
-            Some(EventBody::data(update.data)),
+            update.data,
         )
         .await;
     }
@@ -279,7 +289,7 @@ impl SubscriptionTask {
                 stream,
                 event,
                 &self.id,
-                Some(lag_data(skipped)),
+                Data::Gap(Gap::lagged(skipped)),
             )
             .await;
         }
@@ -289,17 +299,9 @@ impl SubscriptionTask {
 fn lag_event(stream: &str) -> Option<(&str, &'static str)> {
     matches!(
         stream,
-        protocol::stream::OPERATION | protocol::stream::CAPTURE | protocol::stream::SESSION
+        stream::OPERATION | stream::CAPTURE | stream::SESSION
     )
     .then_some((stream, "gap"))
-}
-
-fn lag_data(skipped: u64) -> EventBody {
-    serde_json::to_value(Gap::lagged(skipped))
-        .map(EventBody::data)
-        .unwrap_or_else(|error| {
-            EventBody::error(ApiError::new("serialization-failed", error.to_string()))
-        })
 }
 
 async fn emit_update(
@@ -309,9 +311,10 @@ async fn emit_update(
     update: HistoryUpdate,
 ) {
     let (events, data) = match update {
-        HistoryUpdate::Changed(data) => (("reset", "changed"), EventBody::data(data)),
+        HistoryUpdate::Changed(data) => (("reset", "changed"), Data::History(data)),
         HistoryUpdate::Unavailable(error) => {
-            (("unavailable", "unavailable"), EventBody::error(error))
+            let error = EnvelopeError::new(error.code.as_str(), error.message);
+            (("unavailable", "unavailable"), Data::Unavailable(error))
         }
     };
     emit_requested(emitter, subscription_id, requested, events, data).await;
@@ -322,14 +325,14 @@ async fn emit_requested(
     subscription_id: &str,
     requested: RequestedStreams,
     events: (&str, &str),
-    data: EventBody,
+    data: Data,
 ) {
     for (enabled, stream, event) in [
-        (requested.history, protocol::stream::HISTORY, events.0),
-        (requested.current, protocol::stream::CURRENT, events.1),
+        (requested.history, stream::HISTORY, events.0),
+        (requested.current, stream::CURRENT, events.1),
     ] {
         if enabled {
-            emit_event(emitter, stream, event, subscription_id, Some(data.clone())).await;
+            emit_event(emitter, stream, event, subscription_id, data.clone()).await;
         }
     }
 }
@@ -337,7 +340,8 @@ async fn emit_requested(
 #[cfg(test)]
 mod tests {
     use super::{HistoryState, HistoryUpdate};
-    use shelllist_daemon_core::ApiError;
+    use crate::actions::ApiError;
+    use clip_api::{events::HistoryChange, model::Seal, replies::ErrorCode};
 
     #[test]
     fn history_state_emits_initial_changes_outages_and_recovery_once() {
@@ -345,22 +349,32 @@ mod tests {
         for (token, expected) in [
             (Some(1), "changed:1"),
             (Some(1), "quiet"),
-            (None, "offline"),
+            (None, "backend-unavailable"),
             (None, "quiet"),
             (Some(1), "changed:1"),
             (Some(1), "quiet"),
             (Some(2), "changed:2"),
-            (None, "offline"),
+            (None, "backend-unavailable"),
             (None, "quiet"),
             (Some(2), "changed:2"),
             (Some(2), "quiet"),
         ] {
             let input = token
-                .map(serde_json::Value::from)
-                .ok_or_else(|| ApiError::new("offline", "History unavailable"));
+                .map(|token: u64| {
+                    HistoryChange::observed(
+                        token.to_string(),
+                        Seal {
+                            epoch: "epoch".into(),
+                            revision: token,
+                        },
+                    )
+                })
+                .ok_or_else(|| ApiError::new(ErrorCode::BackendUnavailable, "History unavailable"));
             let actual = state.update(input).map(|update| match update {
-                HistoryUpdate::Changed(value) => format!("changed:{value}"),
-                HistoryUpdate::Unavailable(error) => error.code,
+                HistoryUpdate::Changed(change) => {
+                    format!("changed:{}", change.history_revision.unwrap())
+                }
+                HistoryUpdate::Unavailable(error) => error.code.as_str().into(),
             });
             assert_eq!(actual.as_deref().unwrap_or("quiet"), expected);
         }

@@ -2,19 +2,18 @@ use super::{
     HistoryBackend,
     content::{MAX_THUMBNAIL_BYTES, ResolvedContent, ResolvedImage, read_edited_image},
     operation::{
-        OperationCompletion, OperationControl, private_directory, private_file, runtime_directory,
-        unique_path,
+        OperationCompletion, OperationControl, private_directory, private_file, unique_path,
     },
     run_blocking,
 };
 use crate::{
     backend::{BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error},
-    model::{EntryKind, OperationResult},
+    model::{EntryKind, OperationResult, status},
     selection::{effective_limit, read_path, validate_size},
 };
 use std::{
     borrow::Cow,
-    env, fs,
+    fs,
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
@@ -66,7 +65,7 @@ impl HistoryBackend {
             tracing::warn!(%error, "Published entry could not be marked current");
         }
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "copy",
             "Entry published to the Wayland clipboard",
         ))
@@ -82,7 +81,7 @@ impl HistoryBackend {
     ) -> BackendResult<OperationResult> {
         let (summary, bytes) = selected_image(self, id, expected, max_bytes)?;
         let content = resolved_content(&summary.mime, &bytes, max_bytes);
-        let path = prepare_image_file(&content, &bytes)?;
+        let path = prepare_image_file(self, &content, &bytes)?;
         let created = matches!(path, Cow::Owned(_));
         self.track_image_file(&path, created, &summary.id, content.mime(), &bytes)?;
         if let Err(error) = publish_image_uri(self, &path, max_bytes) {
@@ -90,7 +89,7 @@ impl HistoryBackend {
             return Err(error);
         }
         self.artifact_registry()?.activate_if_generated(&path)?;
-        let mut result = OperationResult::completed(
+        let mut result = crate::model::completed(
             "image-as-file",
             if created {
                 "Image file copied"
@@ -130,7 +129,7 @@ impl HistoryBackend {
             }
             None => return Err(invalid_entry("Only image entries support this action")),
         };
-        let directory = runtime_directory("clip-daemon/edits")?;
+        let directory = self.runtime_directory("clip-daemon/edits")?;
         let input = unique_path(&directory, image_extension(mime));
         let output = unique_path(&directory, "png");
         write_private(&input, &image_bytes)?;
@@ -152,16 +151,13 @@ impl HistoryBackend {
             opaque_id: id.to_owned(),
             expected_revision: selected.summary.revision,
         }])?;
-        Ok(OperationResult::completed(
-            "delete",
-            "Clipboard entry deleted",
-        ))
+        Ok(crate::model::completed("delete", "Clipboard entry deleted"))
     }
     pub(super) fn remove_entries(&self, targets: &[EntryTarget]) -> BackendResult<OperationResult> {
         // The worker validates every target and deletes in one SQL transaction.
         self.store()?.remove_many(targets)?;
         let count = targets.len();
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "delete-many",
             &format!(
                 "{count} clipboard {} deleted",
@@ -178,14 +174,14 @@ impl HistoryBackend {
         let selected = self.selected(id, expected)?;
         self.store()?
             .favorite(id, selected.summary.revision, favorite)?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             if favorite { "favorite" } else { "unfavorite" },
             "Favorite state updated",
         ))
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
         let removed = cleanup_backend(self)?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "cleanup",
             &format!("Clipboard caches cleared; {removed} unreferenced generated files removed"),
         ))
@@ -198,15 +194,12 @@ impl HistoryBackend {
         {
             tracing::warn!(%error, "History wiped; artifact cleanup deferred");
         }
-        Ok(OperationResult::completed(
-            "wipe",
-            "Clipboard history cleared",
-        ))
+        Ok(crate::model::completed("wipe", "Clipboard history cleared"))
     }
 }
 fn cleanup_backend(backend: &HistoryBackend) -> BackendResult<usize> {
-    super::content::clear_cache()?;
-    fs::remove_dir_all(runtime_directory("clip-daemon")?).map_err(operation_error)?;
+    super::content::clear_cache(&backend.config)?;
+    fs::remove_dir_all(backend.runtime_directory("clip-daemon")?).map_err(operation_error)?;
     backend.artifact_registry()?.reconcile()
 }
 async fn run_annotation(
@@ -251,7 +244,7 @@ fn apply_annotation(
         .store()?
         .replace(id, revision, "image/png", &bytes)?;
     let mut completion = OperationCompletion {
-        status: "completed",
+        status: status::COMPLETED,
         message: "Image edit completed",
         warning: None,
     };
@@ -313,13 +306,14 @@ fn publish_entry(
     }
 }
 fn prepare_image_file<'a>(
+    backend: &HistoryBackend,
     content: &'a ResolvedContent<'_>,
     bytes: &[u8],
 ) -> BackendResult<Cow<'a, Path>> {
     match content.image() {
         Some(ResolvedImage::LocalFile(source)) => Ok(Cow::Borrowed(&source.path)),
         Some(ResolvedImage::Inline { mime, .. }) => {
-            let path = unique_path(&image_directory()?, image_extension(mime));
+            let path = unique_path(&image_directory(backend)?, image_extension(mime));
             write_private(&path, bytes)?;
             Ok(Cow::Owned(path))
         }
@@ -333,9 +327,9 @@ fn publish_image_uri(backend: &HistoryBackend, path: &Path, max_bytes: u64) -> B
         .selection
         .publish_file_link(format!("{uri}\r\n").into_bytes(), max_bytes)
 }
-fn image_directory() -> BackendResult<PathBuf> {
-    let home = env::var_os("HOME").ok_or_else(|| operation_error("HOME is unavailable"))?;
-    private_directory(PathBuf::from(home).join("Pictures/Screenshots/clipboard-history"))
+fn image_directory(backend: &HistoryBackend) -> BackendResult<PathBuf> {
+    let directory = backend.config.generated_images.clone();
+    private_directory(directory.ok_or_else(|| operation_error("HOME is unavailable"))?)
 }
 fn write_private(path: &Path, bytes: &[u8]) -> BackendResult<()> {
     let mut file = private_file(path)?;
@@ -391,6 +385,51 @@ mod tests {
         assert_eq!(details.image.unwrap().height, 3);
         assert_eq!(details.files.len(), 1);
         assert_eq!(details.entry.mime, "image/png");
+        store.shutdown().unwrap();
+    }
+
+    #[test]
+    fn files_go_to_the_configured_folders_and_nowhere_without_them() {
+        use crate::{Config, history_store::StorePolicy};
+        let directory = tempfile::tempdir().unwrap();
+        let folder = |name| Some(directory.path().join(name));
+        let config = Config {
+            runtime_dir: folder("run"),
+            history: folder("store/history.db"),
+            cache_dir: folder("cache"),
+            generated_images: folder("images"),
+            ..Config::default()
+        };
+        let backend = super::HistoryBackend::open(&config).unwrap();
+        let store = backend.store().unwrap();
+        let admission = StorePolicy {
+            admission: true,
+            ..Default::default()
+        };
+        store.apply_policy(admission).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 3)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let entry = store.insert("image/png", &png).unwrap();
+        let revision = Some(entry.revision);
+
+        let thumbnail = backend.thumbnail_sync(&entry.id, revision, 64).unwrap();
+        assert!(std::path::Path::new(&thumbnail.path).starts_with(folder("cache").unwrap()));
+        let edit = backend.stage_annotation(&entry.id, revision, 1024).unwrap();
+        assert!(edit.input.starts_with(folder("run").unwrap()));
+        assert_eq!(std::fs::read(&edit.input).unwrap(), png);
+        let content = super::resolved_content("image/png", &png, 1024);
+        let file = super::prepare_image_file(&backend, &content, &png).unwrap();
+        assert!(file.starts_with(folder("images").unwrap()));
+        super::cleanup_backend(&backend).unwrap();
+        assert!(!folder("cache").unwrap().exists() && !edit.input.exists());
+
+        let nowhere = super::HistoryBackend::from_store(store.clone());
+        assert!(nowhere.thumbnail_sync(&entry.id, revision, 64).is_err());
+        assert!(nowhere.stage_annotation(&entry.id, revision, 1024).is_err());
+        assert!(super::prepare_image_file(&nowhere, &content, &png).is_err());
         store.shutdown().unwrap();
     }
 

@@ -1,6 +1,7 @@
 //! Bounded image decoding and semantic file/image interpretation, independent of storage.
 use super::{HistoryBackend, MAX_DETAILS_BYTES};
 use crate::{
+    Config,
     backend::{
         BackendError, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
         invalid_data as invalid_entry,
@@ -13,7 +14,6 @@ use crate::{
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 use std::{
-    env,
     fs::{self, File, Permissions},
     io::{self, BufRead, BufReader, Seek},
     os::unix::fs::PermissionsExt,
@@ -34,7 +34,7 @@ impl HistoryBackend {
         let stored = self.selected(id, expected)?;
         let content = ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
         let edge = edge.clamp(32, 1024);
-        let path = thumbnail_directory()?.join(format!(
+        let path = thumbnail_directory(cache_dir(&self.config)?)?.join(format!(
             "{}-{}-{edge}.png",
             stored.summary.id, stored.summary.revision
         ));
@@ -341,8 +341,8 @@ fn image_dimensions(bytes: &[u8]) -> Option<ImageMetadata> {
         .ok()?;
     Some(ImageMetadata { width, height })
 }
-pub(super) fn clear_cache() -> BackendResult<()> {
-    match fs::remove_dir_all(cache_root()?.join("clip-daemon")) {
+pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
+    match fs::remove_dir_all(cache_dir(config)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(BackendError::unavailable(
@@ -350,8 +350,8 @@ pub(super) fn clear_cache() -> BackendResult<()> {
         )),
     }
 }
-fn thumbnail_directory() -> BackendResult<PathBuf> {
-    let directory = cache_root()?.join("clip-daemon/thumbnails");
+fn thumbnail_directory(cache: &Path) -> BackendResult<PathBuf> {
+    let directory = cache.join("thumbnails");
     fs::create_dir_all(&directory)
         .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))?;
     private_permissions(&directory, 0o700)?;
@@ -390,11 +390,9 @@ fn thumbnail_name(name: &str) -> Option<()> {
     edge.parse::<u32>().ok().map(drop)
 }
 
-fn cache_root() -> BackendResult<PathBuf> {
-    env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
+fn cache_dir(config: &Config) -> BackendResult<&Path> {
+    let directory = config.cache_dir.as_deref();
+    directory.ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
 }
 fn private_permissions(path: &Path, mode: u32) -> BackendResult<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))

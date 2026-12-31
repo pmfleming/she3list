@@ -4,6 +4,7 @@ use crate::{
     fake::{DetailsGate, FakeBackend},
     history::HistoryBackend,
 };
+use serde_json::json;
 
 #[tokio::test]
 async fn quiet_terminal_loss_recovers_by_owned_read_without_restarting_work() {
@@ -70,7 +71,8 @@ async fn quiet_terminal_loss_recovers_by_owned_read_without_restarting_work() {
 
 #[tokio::test]
 async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
-    let summary = protocol::contract_fixture().unwrap()["history_example"]["entries"][0].clone();
+    let summary =
+        clip_api::fixtures::contract_fixture().unwrap()["history_example"]["entries"][0].clone();
     let entry = serde_json::from_value(
         json!({"entry":summary,"text":"test","files":[],"image":null,"preview_truncated":false}),
     )
@@ -85,7 +87,7 @@ async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
     gate.entered.notified().await;
     assert_eq!(
         old["data"]["_history"],
-        api.history_observation().await.unwrap()["_history"]
+        json!(api.history_observation().await.unwrap().seal)
     );
     let queried = api.clone();
     let query =
@@ -103,7 +105,7 @@ async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
     let queried = query.await.unwrap();
     assert_eq!(queried["ok"], true);
     assert_eq!(queried["data"]["history"]["snapshot_revision"], "0");
-    let current = api.history_observation().await.unwrap();
+    let current = json!(api.history_observation().await.unwrap());
     assert_eq!(queried["data"]["_history"], current["_history"]);
     assert_eq!(current["history_revision"], "0"); // content tokens are not counters
     assert!(

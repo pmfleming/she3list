@@ -23,6 +23,7 @@ use tokio::{
 mod native;
 mod payload;
 mod process;
+mod wire_text;
 
 /// Ends a hung test. Every wait below is for an event, not for this time, so it
 /// only has to be longer than the server's own limits: closing a listener may
@@ -40,12 +41,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(backend: Arc<dyn ClipboardBackend>) -> Self {
+        Self::with_settings(backend, crate::settings::SettingsManager::isolated()).await
+    }
+    async fn with_settings(
+        backend: Arc<dyn ClipboardBackend>,
+        settings: crate::settings::SettingsManager,
+    ) -> Self {
         let bus = Bus::new();
         let server = bus.connect().await;
-        let api = Arc::new(ApiService::with_settings(
-            backend,
-            crate::settings::SettingsManager::isolated(),
-        ));
+        let api = Arc::new(ApiService::with_settings(backend, settings));
         let tasks = shelllist_daemon_tokio::TaskGroup::default();
         let (owners, subscriptions) = export(&server, api.clone(), &tasks).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -182,13 +186,13 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     }
     let sub = request(
         &mut a,
-        json!({"id":"sub-a", "op":"subscribe", "streams":crate::protocol::STREAMS}),
+        json!({"id":"sub-a", "op":"subscribe", "streams":clip_api::STREAMS}),
         &mut events,
     )
     .await;
     let peer_sub = request(
         &mut b,
-        json!({"id":"sub-b", "op":"subscribe", "streams":crate::protocol::STREAMS}),
+        json!({"id":"sub-b", "op":"subscribe", "streams":clip_api::STREAMS}),
         &mut events,
     )
     .await;

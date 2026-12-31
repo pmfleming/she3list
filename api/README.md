@@ -3,11 +3,13 @@
 One crate for each daemon with everything that is said on its socket: requests, replies
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows. `app` is the first and
-the pattern for the others.
+the pattern; `clip` is the example for a daemon with large content and with replies that
+are more than one field.
 
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
+| `api/clip` | `clip-api` | `daemons/clip` |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
 also the protocol name in the messages, such as `"protocol":"app-api"`. `api/default.nix`
@@ -37,6 +39,11 @@ policy and example, and makes from them:
   and `read_result::<methods::Revision>(..)`;
 * the registry of JSON schemas, for callers that are not Rust.
 
+The result of a method is the field `response_key` of the reply. When a reply says more
+beside that field, such as `clipboard.history.query`, the declaration says
+`whole_body: true` after `response_key`, and the result is the type of the whole body.
+New methods should not need it.
+
 ## How the daemon is split
 
 * `src/lib.rs` has `run(config, stop)`: the whole daemon, until `stop` is ready or it
@@ -49,6 +56,7 @@ policy and example, and makes from them:
   signals and calls `run`. The signals come **before** `run`: a daemon that answers on the bus
   can be told to stop at once.
 * `tests/session/in_process.rs` starts and stops the daemon without its binary.
+  In `clip` it is `tests/in_process.rs`.
 
 Each daemon is still a process of its own. To put two into one process, look first at
 what belongs to a process and not to a daemon: the environment, signals, logging, and in
@@ -72,6 +80,9 @@ The bytes on the socket must not change. So:
 5. **Read back:** every frozen message goes through its type and must come out the same.
    This finds fields that a type writes but does not read. In the session test, do the
    same with live replies.
+   A refusal of wrong parameters is text too: `serde` puts the name of the type and the
+   number of its fields into it. Freeze a call without fields and one with a list, for
+   each method. A renamed type shows up there and nowhere else.
 6. Split library and binary, and add the test that starts it in-process.
 
 For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.nix`, and in
@@ -113,11 +124,10 @@ Read from the code, not tried. In the order in which to do them:
 | Daemon | How far the protocol is typed | Library | Harder than `app` because |
 |---|---|---|---|
 | `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
-| `clip` | 24 methods as a list of names; the model is typed; `match` on names, replies with `json!`. The registry is **read from** the contract file, so nothing derives it from the code | yes; `run` takes the history as a parameter | Replies of many MB (up to 128 MiB waiting), encoded once on purpose; a round trip through a `Value` would cost. `_history` and `_publication` are added after the reply is made. The registry has to be derived first |
 | `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
 | `update` | Two protocols: 8 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
 | `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time |
 | `bar` | 99 methods. Parameters and results mostly typed in `*_wire.rs`; `audio` already uses the macro; but the rest is dispatched by hand | yes, 14 crates | **Five daemons share one protocol** and one crate, `bar-daemon-core`: one `bar-api` with a module for each, or five crates, is a decision. Each stream belongs to one of the five. The largest by far; best done one module at a time, `audio` first |
 
-Rough size, with `app` as 1: `storage` ½, `clip` 1½, `bt` 1½, `update` 1 to 2 depending on
+Rough size, with `app` as 1: `storage` ½, `bt` 1½, `update` 1 to 2 depending on
 the decision, `nm` 3, `bar` 4 to 5.

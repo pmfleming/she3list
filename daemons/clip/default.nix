@@ -16,7 +16,10 @@ in
     pname = "clip-daemon";
     version = "0.1.0";
     cargoPackages = [ "clip-daemon" ];
-    members = [ "daemons/clip" ];
+    members = [
+      "daemons/clip"
+      "api/clip"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./src
@@ -27,6 +30,7 @@ in
       ./packaging/dbus
       ./tools/turso-contract
       ./vendor
+      ../../api/clip
       # Read by the test that rejects the retired clipboard engine.
       (root + "/flake.nix")
       ./default.nix

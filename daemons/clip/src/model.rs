@@ -1,59 +1,40 @@
+//! What storage and actions work with. What goes to a client is in [`clip_api::model`].
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum EntryKind {
-    Text,
-    Link,
-    Image,
-    Files,
-    Html,
-    Json,
-    Color,
-    Binary,
+pub use clip_api::model::{
+    EntryDetails, EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata,
+    OperationResult, status,
+};
+
+/// Inverse of [`kind_label`].
+pub(crate) fn kind_from_label(label: &str) -> Option<EntryKind> {
+    EntryKind::ALL
+        .into_iter()
+        .find(|kind| kind_label(*kind) == label)
 }
 
-impl EntryKind {
-    const ALL: [Self; 8] = [
-        Self::Text,
-        Self::Link,
-        Self::Image,
-        Self::Files,
-        Self::Html,
-        Self::Json,
-        Self::Color,
-        Self::Binary,
-    ];
-
-    /// Inverse of [`Self::label`], the stored form.
-    pub(crate) fn from_label(label: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.label() == label)
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Text => "Text",
-            Self::Link => "Link",
-            Self::Image => "Image",
-            Self::Files => "Files",
-            Self::Html => "Html",
-            Self::Json => "Json",
-            Self::Color => "Color",
-            Self::Binary => "Binary",
-        }
+/// How a kind is stored, which is not how it is sent.
+pub(crate) fn kind_label(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Text => "Text",
+        EntryKind::Link => "Link",
+        EntryKind::Image => "Image",
+        EntryKind::Files => "Files",
+        EntryKind::Html => "Html",
+        EntryKind::Json => "Json",
+        EntryKind::Color => "Color",
+        EntryKind::Binary => "Binary",
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntrySummary {
-    pub id: String,
-    pub revision: u64,
-    pub kind: EntryKind,
-    pub mime: String,
-    pub byte_size: u64,
-    pub favorite: bool,
-    pub current: bool,
-    pub preview: String,
+/// An operation that is done, under a new id.
+pub(crate) fn completed(action: &str, message: &str) -> OperationResult {
+    OperationResult::with_id(
+        format!("operation-{}", uuid::Uuid::new_v4()),
+        action,
+        status::COMPLETED,
+        message,
+    )
 }
 
 /// Shared history request; storage and native search use the same paging policy.
@@ -85,6 +66,7 @@ pub(crate) fn paginate<T>(
     (page, matched)
 }
 
+/// A page as storage gives it. A client gets a [`clip_api::replies::History`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryPage {
     /// SQL count in the same owner-serialized snapshot as this page.
@@ -95,38 +77,6 @@ pub struct HistoryPage {
     pub entries: Vec<EntrySummary>,
     pub has_more: bool,
     pub next_offset: Option<usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImageMetadata {
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilePreview {
-    pub display_name: String,
-    pub uri: String,
-    pub exists: bool,
-    pub operation: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntryDetails {
-    pub entry: EntrySummary,
-    pub text: Option<String>,
-    pub files: Vec<FilePreview>,
-    pub image: Option<ImageMetadata>,
-    pub preview_truncated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EntryThumbnail {
-    pub entry_id: String,
-    pub revision: u64,
-    pub path: String,
-    pub width: u32,
-    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,50 +93,17 @@ pub struct BackendStatus {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationResult {
-    pub id: String,
-    pub action: String,
-    pub status: String,
-    pub message: String,
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
-}
-
-impl OperationResult {
-    pub fn completed(action: &str, message: &str) -> Self {
-        Self::with_id(
-            format!("operation-{}", uuid::Uuid::new_v4()),
-            action,
-            "completed",
-            message,
-        )
-    }
-
-    pub fn with_id(id: String, action: &str, status: &str, message: &str) -> Self {
-        Self {
-            id,
-            action: action.into(),
-            status: status.into(),
-            message: message.into(),
-            path: None,
-            warning: None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::EntryKind;
+    use super::{EntryKind, kind_from_label, kind_label};
 
     #[test]
     fn stored_kind_labels_round_trip_and_reject_unknown_values() {
         for kind in EntryKind::ALL {
-            assert_eq!(EntryKind::from_label(kind.label()), Some(kind));
+            assert_eq!(kind_from_label(kind_label(kind)), Some(kind));
         }
         for unknown in ["", "text", "Unknown"] {
-            assert_eq!(EntryKind::from_label(unknown), None);
+            assert_eq!(kind_from_label(unknown), None);
         }
     }
 }

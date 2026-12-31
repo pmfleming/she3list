@@ -1,5 +1,6 @@
 //! Clipboard actions backed exclusively by the bounded relational history worker.
 use crate::{
+    Config,
     backend::{
         BackendError, BackendErrorKind, BackendMutation, BackendResult, ClipboardBackend,
         EntryTarget, FileSelection, HistoryQuery, ScreenshotRegion, invalid_data,
@@ -59,6 +60,7 @@ macro_rules! run_backend {
 
 #[derive(Clone, Default)]
 pub struct HistoryBackend {
+    config: Arc<Config>,
     transaction: Arc<Mutex<()>>,
     operation_gate: Arc<tokio::sync::Mutex<()>>,
     closed: Arc<AtomicBool>,
@@ -71,8 +73,12 @@ pub struct HistoryBackend {
 }
 
 impl HistoryBackend {
-    pub fn open() -> BackendResult<Self> {
-        Ok(Self::from_store(HistoryStore::open_default()?))
+    pub fn open(config: &Config) -> BackendResult<Self> {
+        Ok(Self {
+            config: Arc::new(config.clone()),
+            operations: Arc::new(Operations::new(config.image_editor.clone())),
+            ..Self::from_store(HistoryStore::open_configured(config)?)
+        })
     }
 
     fn ensure_running(&self) -> BackendResult<()> {
@@ -96,6 +102,7 @@ impl HistoryBackend {
         .await
     }
 
+    /// Without any folder for files: thumbnails, edits and files of images are refused.
     pub fn from_store(store: HistoryStore) -> Self {
         Self {
             storage: Some(store),
@@ -112,6 +119,7 @@ impl HistoryBackend {
     fn artifact_registry(&self) -> BackendResult<ArtifactRegistry> {
         Ok(ArtifactRegistry::new(
             self.store()?,
+            self.config.generated_images.clone(),
             self.active_artifact.clone(),
         ))
     }
@@ -239,7 +247,7 @@ impl HistoryBackend {
         }
         self.selection.publish(mime, bytes, max_bytes)?;
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish",
             "Content published to the Wayland clipboard",
         ))
@@ -253,7 +261,7 @@ impl HistoryBackend {
         if let Err(error) = self.store().and_then(|store| store.clear_current()) {
             tracing::warn!(%error, "Current entry could not be cleared");
         }
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish-sensitive",
             "Sensitive content copied without history",
         ))
@@ -264,7 +272,7 @@ impl HistoryBackend {
         selection: FileSelection,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        selection.validate().map_err(invalid_data)?;
+        crate::backend::validate_files(&selection).map_err(invalid_data)?;
         let count = selection.paths.len();
         self.selection.publish_files(
             selection.operation.as_str(),
@@ -272,7 +280,7 @@ impl HistoryBackend {
             max_bytes,
         )?;
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish-files",
             &format!(
                 "Mirrored {count} {} to the clipboard",

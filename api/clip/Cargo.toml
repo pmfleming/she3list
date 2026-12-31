@@ -1,0 +1,27 @@
+[package]
+name = "clip-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The messages of the clip daemon's socket, as types"
+repository.workspace = true
+
+# Nothing that runs, waits or opens anything: the shell depends on this crate too.
+# tests/neutral.rs checks it.
+[dependencies]
+schemars = "1.2.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
+
+# GPUI turns this on for every package in one Cargo call. The tests here run with it,
+# those of the daemon without it, and both compare with the same text.
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

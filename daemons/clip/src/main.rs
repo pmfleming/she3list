@@ -6,11 +6,11 @@ use tokio::io::AsyncReadExt;
 use tracing_subscriber::EnvFilter;
 
 use clip_daemon::{
+    Config,
     backend::{ClipboardBackend, MAX_WAYLAND_SELECTION_BYTES},
-    client, daemon,
+    client,
     history::HistoryBackend,
     history_store::HistoryStore,
-    protocol,
 };
 
 #[derive(Debug, Parser)]
@@ -83,7 +83,7 @@ async fn run(command: Command) -> Result<()> {
         Command::Daemon => {
             // Before the history store opens, which can take a while to recover.
             let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
-            daemon::run(open_backend().await?, shutdown).await
+            clip_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
         Command::Client => client::run().await,
         Command::Publish { mime } => publish_stdin(&mime).await,
@@ -114,11 +114,12 @@ async fn run(command: Command) -> Result<()> {
 }
 
 async fn open_backend() -> Result<HistoryBackend> {
-    Ok(tokio::task::spawn_blocking(HistoryBackend::open).await??)
+    let open = || HistoryBackend::open(&Config::from_environment());
+    Ok(tokio::task::spawn_blocking(open).await??)
 }
 
 fn reset_store() -> Result<()> {
-    match HistoryStore::reset(&HistoryStore::default_path()?)? {
+    match HistoryStore::reset(HistoryStore::configured_path(&Config::from_environment())?)? {
         Some(backup) => eprintln!("History store moved to {}", backup.display()),
         None => eprintln!("No history store to reset"),
     }
@@ -127,8 +128,8 @@ fn reset_store() -> Result<()> {
 
 fn print_debug(command: DebugCommand) -> Result<()> {
     let value = match command {
-        DebugCommand::ProtocolRegistry => protocol::registry()?,
-        DebugCommand::ContractFixture => protocol::contract_fixture()?,
+        DebugCommand::ProtocolRegistry => clip_api::registry(),
+        DebugCommand::ContractFixture => clip_api::fixtures::contract_fixture()?,
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
@@ -153,7 +154,7 @@ async fn offline_store(
     work: impl FnOnce(&HistoryStore) -> Result<()> + Send + 'static,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {
-        let store = HistoryStore::open_default()?;
+        let store = HistoryStore::open_configured(&Config::from_environment())?;
         let result = work(&store);
         result.and(store.shutdown().map_err(Into::into))
     })

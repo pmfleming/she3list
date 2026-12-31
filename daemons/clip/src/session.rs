@@ -3,7 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
+use clip_api::replies::Session as SessionView;
+use serde::Deserialize;
 use tokio::{process::Command, sync::Mutex, time::sleep};
 use uuid::Uuid;
 
@@ -13,15 +14,6 @@ const SESSION_TTL: Duration = Duration::from_secs(300);
 const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_millis(200);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const SESSION_TTL_MS: u64 = 300_000;
-
-#[derive(Debug, Serialize)]
-pub struct SessionView {
-    pub id: String,
-    pub target_available: bool,
-    pub paste_mode: &'static str,
-    pub expires_in_ms: u64,
-    pub state: &'static str,
-}
 
 #[derive(Debug)]
 struct Session {
@@ -231,9 +223,10 @@ fn view(id: String, target_available: bool, state: &'static str) -> SessionView 
             "copy-paste"
         } else {
             "copy-only"
-        },
+        }
+        .into(),
         expires_in_ms: SESSION_TTL_MS,
-        state,
+        state: state.into(),
     }
 }
 

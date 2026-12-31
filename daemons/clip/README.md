@@ -9,7 +9,13 @@ This release deliberately starts a new history at
 `${XDG_DATA_HOME:-$HOME/.local/share}/clip-daemon/history/history.db`.
 Old history and favorites are not imported. Production activation is separate:
 see the installation and cutover notes in `docs/installation.md`. `docs/` holds
-local working notes and is not tracked in git.
+local working notes that are not tracked in git, except
+[what a move to the project store takes](docs/move-to-the-project-store.md).
+
+Everything said on the socket is a type in [`api/clip`](../../api/clip/src/lib.rs), which
+also says how large messages get and how a message may change. `clip_daemon::run(config,
+stop)` is the whole daemon; `src/main.rs` is the program around it, and `src/config.rs`
+says which folders it uses.
 
 ## Build and test
 
@@ -63,8 +69,10 @@ physical-device power-loss or real-login test.
   Capture rejects entire sensitive offers, including markers after MIME overflow.
 
 Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
-no automatic destructive reset, schema upgrader, import/export/restore or lossless
-rollback path. Newly committed history must still survive ordinary restarts.
+no automatic destructive reset and no lossless rollback path. A store of schema 1 is
+migrated to 2 when it is opened. `export-history` and `import-history` carry content,
+MIME type and favorites over, but not ids. Newly committed history must
+still survive ordinary restarts.
 
 ## Search and API
 
@@ -96,7 +104,7 @@ clip-daemon debug protocol-registry
 clip-daemon client
 ```
 
-The checked API registry is `test_support/clip-api-v1.json`. Publication preserves
+The checked API registry is `api/clip/test_support/clip-api-v1.json`. Publication preserves
 exact bytes and useful text aliases. Supported actions include copy/paste,
 file copy/cut, thumbnails, favorites, bulk delete, inline edits, screenshots,
 annotation cancellation, image-as-file, safe URL/file opening and confirmed wipe.

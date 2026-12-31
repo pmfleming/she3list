@@ -1,5 +1,7 @@
 //! One observation barrier for token-sealed queries and invalidation baselines.
 //! Content tokens are compared for equality, never sorted as delivery counters.
+use clip_api::replies::ErrorCode;
+
 use crate::actions::ApiError;
 
 #[derive(Default)]
@@ -21,7 +23,7 @@ impl Clock {
     fn advance(&mut self) -> Result<(), ApiError> {
         if self.revision >= 9_007_199_254_740_991 {
             return Err(ApiError::new(
-                "history-unavailable",
+                ErrorCode::HistoryUnavailable,
                 "History observation clock exhausted; restart required",
             ));
         }

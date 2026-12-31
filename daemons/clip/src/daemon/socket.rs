@@ -34,7 +34,7 @@ impl LocalJsonlService for Service {
     ) -> Result<JsonPayload> {
         // Valid JSON by construction; only an out-of-range number can fail.
         let Ok(params) = serde_json::from_str::<Value>(params.get()) else {
-            return Ok(super::api::error("validation-error", "Invalid params JSON".into()).into());
+            return Ok(super::invalid_params().into());
         };
         let daemon = self.0.get().await;
         Ok(daemon
@@ -77,11 +77,12 @@ fn config() -> JsonlSocketConfig {
 }
 pub(super) async fn listen(
     connection: zbus::Connection,
+    runtime_dir: Option<std::path::PathBuf>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+    let runtime = runtime_dir
         .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the clipboard socket"))?;
-    JsonlListener::bind(std::path::Path::new(&runtime), "clip-daemon")
+    JsonlListener::bind(&runtime, "clip-daemon")
         .await?
         .serve(
             Arc::new(Service::new(&connection).await?),

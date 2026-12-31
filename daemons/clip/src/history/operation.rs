@@ -2,7 +2,6 @@
 use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, VecDeque},
-    env,
     fs::{self, File, OpenOptions},
     future::Future,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -20,7 +19,7 @@ use tokio::{
 use crate::{
     backend::{BackendResult, operation_error},
     editor::ImageEditorCommand,
-    model::OperationResult,
+    model::{OperationResult, status},
 };
 
 pub(super) struct Operations {
@@ -31,8 +30,14 @@ pub(super) struct Operations {
 
 impl Default for Operations {
     fn default() -> Self {
+        Self::new(ImageEditorCommand::default())
+    }
+}
+
+impl Operations {
+    pub fn new(editor: ImageEditorCommand) -> Self {
         Self {
-            editor: ImageEditorCommand::configured(),
+            editor,
             active: Mutex::default(),
             events: broadcast::channel(64).0,
         }
@@ -161,8 +166,8 @@ impl Operations {
         A: Future<Output = ()> + Send + 'static,
     {
         let mut active = self.active().inspect_err(|_| remove_files(&files))?;
-        let mut operation = OperationResult::completed(action, message);
-        operation.status = "started".into();
+        let mut operation = crate::model::completed(action, message);
+        operation.status = status::STARTED.into();
         let id = operation.id.clone();
         let control = Arc::new(OperationControl::default());
         let guard = control.clone();
@@ -216,7 +221,9 @@ impl Operations {
                     event.warning = completion.warning;
                     event
                 }
-                Err(error) => OperationResult::with_id(id, action, "failed", &error.to_string()),
+                Err(error) => {
+                    OperationResult::with_id(id, action, status::FAILED, &error.to_string())
+                }
             };
             state.retain(event.clone());
             let _ = self.events.send(event.clone());
@@ -265,7 +272,7 @@ impl Operations {
         let event = OperationResult::with_id(
             id.to_owned(),
             action,
-            "cancelled",
+            status::CANCELLED,
             "Image operation cancelled",
         );
         let mut state = self.active()?;
@@ -302,11 +309,12 @@ impl Operations {
     }
 }
 
-pub(super) fn runtime_directory(child: &str) -> BackendResult<PathBuf> {
-    let root = env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    private_directory(root.join(child))
+impl super::HistoryBackend {
+    pub(super) fn runtime_directory(&self, child: &str) -> BackendResult<PathBuf> {
+        let root = self.config.runtime_dir.as_ref();
+        let root = root.ok_or_else(|| operation_error("XDG_RUNTIME_DIR is unavailable"))?;
+        private_directory(root.join(child))
+    }
 }
 
 pub(super) fn private_directory(path: PathBuf) -> BackendResult<PathBuf> {

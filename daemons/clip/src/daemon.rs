@@ -1,22 +1,22 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use clip_api::{
+    API,
+    events::{Data, Event},
+    replies::{self, Cancelled, ErrorCode, Reply, RequestKind},
+};
+use serde_json::Value;
 use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, SocketSession};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{
-    api::{self, ApiService},
-    backend::ClipboardBackend,
-};
+use crate::{Config, api::ApiService, backend::ClipboardBackend, history::HistoryBackend};
 
 mod owner;
 mod socket;
 mod subscription;
 
-pub const BUS_NAME: &str = "org.laufan.ClipDaemon";
-pub const OBJECT_PATH: &str = "/org/laufan/ClipDaemon";
-pub const INTERFACE: &str = "org.laufan.ClipDaemon2";
+pub use clip_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
 #[derive(Clone)]
 enum Caller {
@@ -41,10 +41,7 @@ impl Caller {
             Self::Dbus(owner) => owners.dispatch(&api, &method, params, owner).await,
             Self::Socket(session) => {
                 if session.is_closed() {
-                    return api::error(
-                        "owner-unavailable",
-                        "Clipboard caller is unavailable".into(),
-                    );
+                    return caller_unavailable();
                 }
                 let response = api
                     .dispatch_owned(&method, params, Some(session.owner().into()))
@@ -87,7 +84,7 @@ impl ClipDaemon {
         Self {
             _workers: workers,
             boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
-                shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
+                API,
                 4,
                 16,
                 shelllist_daemon_core::MAX_JSONL_REQUEST_BYTES,
@@ -108,7 +105,7 @@ impl ClipDaemon {
         let params: Value = match serde_json::from_str(params_json) {
             Ok(value) => value,
             Err(_) => {
-                return api::error("validation-error", "Invalid params JSON".into()).to_string();
+                return invalid_params().to_string();
             }
         };
         let owners = self.owners.clone();
@@ -169,15 +166,14 @@ impl ClipDaemon {
             Err(response) => return response,
         };
         if self.subscriptions.cancel_owned(request_id, owner).await {
-            return api::success(json!({"cancelled":request_id, "kind":"subscription"}))
-                .to_string();
+            return cancelled(request_id, RequestKind::Subscription);
         }
         if self.api.cancel_operation_owned(request_id, owner).await {
-            return api::success(json!({"cancelled":request_id, "kind":"operation"})).to_string();
+            return cancelled(request_id, RequestKind::Operation);
         }
-        api::error(
-            "request-not-found",
-            "No owned cancellable request; an operation may already be committing".into(),
+        replies::error(
+            ErrorCode::RequestNotFound,
+            "No owned cancellable request; an operation may already be committing",
         )
         .to_string()
     }
@@ -192,11 +188,7 @@ impl ClipDaemon {
         #[zbus(header)] header: Header<'_>,
     ) -> String {
         let Some(owner) = header.sender() else {
-            return api::error(
-                "owner-unavailable",
-                "Clipboard caller is unavailable".into(),
-            )
-            .to_string();
+            return caller_unavailable().to_string();
         };
         self.call_owned(method, params_json, Caller::Dbus(owner.to_string()))
             .await
@@ -208,9 +200,9 @@ impl ClipDaemon {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> String {
         let Some(owner) = header.sender().map(|sender| sender.to_owned()) else {
-            return api::error(
-                "subscription-unavailable",
-                "D-Bus caller identity is unavailable".into(),
+            return replies::error(
+                ErrorCode::SubscriptionUnavailable,
+                "D-Bus caller identity is unavailable",
             )
             .to_string();
         };
@@ -253,10 +245,26 @@ impl ClipDaemon {
     -> zbus::Result<()>;
 }
 
+fn cancelled(id: &str, kind: RequestKind) -> String {
+    let cancelled = id.into();
+    replies::success(Reply::Cancelled(Cancelled { cancelled, kind })).to_string()
+}
+
+fn caller_unavailable() -> Value {
+    replies::error(
+        ErrorCode::OwnerUnavailable,
+        "Clipboard caller is unavailable",
+    )
+}
+
+fn invalid_params() -> Value {
+    replies::error(ErrorCode::ValidationError, "Invalid params JSON")
+}
+
 fn outcome_unknown() -> Value {
-    api::error(
-        "outcome-unknown",
-        "Clipboard outcome is unknown; do not replay".into(),
+    replies::error(
+        ErrorCode::OutcomeUnknown,
+        "Clipboard outcome is unknown; do not replay",
     )
 }
 
@@ -265,15 +273,9 @@ async fn emit_event(
     stream: &str,
     event: &str,
     subscription_id: &str,
-    body: Option<shelllist_daemon_core::wire::EventBody>,
+    data: Data,
 ) {
-    let body = body.unwrap_or_else(|| shelllist_daemon_core::wire::EventBody::data(json!({})));
-    let value = json!(body.envelope(
-        shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
-        stream,
-        event,
-        shelllist_daemon_core::Correlation::Subscription(subscription_id),
-    ));
+    let value = Event::new(stream, event, subscription_id, data).into_value();
     // Synchronous enqueue is deliberately fail-closed for socket slow readers.
     let result = match emitter {
         EventEmitter::Socket(session) => session.try_emit(stream, value),
@@ -284,23 +286,28 @@ async fn emit_event(
     }
 }
 
-pub async fn run(
-    backend: crate::history::HistoryBackend,
-    shutdown: shelllist_daemon_tokio::Shutdown,
-) -> Result<()> {
-    let backend = Arc::new(backend);
+/// The whole daemon, from opening the history to closing it, on the session bus and the
+/// socket. Ends in good order once `stop` is ready, and with an error if the history can
+/// no longer be trusted; a restart recovers it.
+///
+/// `stop` is first looked at when the daemon answers, so it must keep a stop from before.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let folders = config.clone();
+    let opened = tokio::task::spawn_blocking(move || HistoryBackend::open(&folders));
+    let backend = Arc::new(opened.await??);
     // Opening/validating storage must finish before capture can be admitted.
     let store_backend = backend.clone();
     let store = tokio::task::spawn_blocking(move || store_backend.store()).await??;
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
     let recovery = capture.recovery_required();
-    let settings = crate::settings::SettingsManager::with_store(capture.clone(), store);
+    let settings =
+        crate::settings::SettingsManager::with_store(config.settings, capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
     // An uncertain capture commit latches capture for this process. Shut down
     // through the normal path and fail, so `Restart=on-failure` brings capture
     // back after startup storage recovery instead of leaving it off until re-login.
-    let result = serve(api, shutdown, async move {
+    let result = serve(api, config.runtime_dir, stop, async move {
         anyhow::anyhow!(
             "{}; restarting to recover clipboard history",
             recovery.await
@@ -317,13 +324,19 @@ pub async fn run(
     result.and(stopped).and(drained)
 }
 pub async fn run_with_capture(
+    config: Config,
     backend: Arc<dyn ClipboardBackend>,
     capture: Arc<dyn crate::capture::CaptureControl>,
-    shutdown: shelllist_daemon_tokio::Shutdown,
+    stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let result = serve(
-        Arc::new(ApiService::with_capture(backend, capture.clone())),
-        shutdown,
+        Arc::new(ApiService::with_capture(
+            backend,
+            config.settings,
+            capture.clone(),
+        )),
+        config.runtime_dir,
+        stop,
         std::future::pending(),
     )
     .await;
@@ -352,11 +365,12 @@ async fn export(
         .context("claim clip-daemon bus name")?;
     Ok((owners, subscriptions))
 }
-/// Serves until a shutdown signal, the socket listener ending, or `failure`,
+/// Serves until `stop`, the socket listener ending, or `failure`,
 /// which ends the service with that error after the normal teardown.
 async fn serve(
     api: Arc<ApiService>,
-    shutdown: shelllist_daemon_tokio::Shutdown,
+    runtime_dir: Option<std::path::PathBuf>,
+    stop: impl Future<Output = ()>,
     failure: impl std::future::Future<Output = anyhow::Error>,
 ) -> Result<()> {
     let tasks = shelllist_daemon_tokio::TaskGroup::default();
@@ -366,9 +380,9 @@ async fn serve(
         .context("start clip-daemon D-Bus service")?;
     let (owners, subscriptions) = export(&connection, api.clone(), &tasks).await?;
     api.initialize().await;
-    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (stop_listener, stopped) = tokio::sync::oneshot::channel();
     let socket_connection = connection.clone();
-    let mut listener = tokio::spawn(socket::listen(socket_connection, async {
+    let mut listener = tokio::spawn(socket::listen(socket_connection, runtime_dir, async {
         let _ = stopped.await;
     }));
     tracing::info!(
@@ -377,7 +391,7 @@ async fn serve(
         "clip-daemon started"
     );
     let (result, ended) = tokio::select! {
-        () = shutdown.wait() => (Ok(()), false),
+        () = stop => (Ok(()), false),
         error = failure => {
             tracing::error!(%error, "clip-daemon is stopping after a capture storage failure");
             (Err(error), false)
@@ -387,7 +401,7 @@ async fn serve(
     // Invalidate capture before waiting for client/resource teardown. This
     // barrier also settles clipboard submissions already accepted by capture.
     let capture_result = api.stop_capture().await.map_err(anyhow::Error::msg);
-    let _ = stop.send(());
+    let _ = stop_listener.send(());
     let socket_result = if ended {
         Ok(())
     } else {

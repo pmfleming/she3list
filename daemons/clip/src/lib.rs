@@ -1,4 +1,6 @@
+//! The clip daemon as a library: [`run`] is the whole daemon, `main.rs` the program around it.
 mod actions;
+mod config;
 #[cfg(test)]
 mod frontend_contract;
 mod history_search;
@@ -18,7 +20,8 @@ pub mod fake;
 pub mod history;
 pub mod history_store;
 pub mod model;
-pub mod protocol;
 pub mod selection;
 pub mod session;
 pub mod settings;
+pub use config::Config;
+pub use daemon::run;

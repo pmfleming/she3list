@@ -5,7 +5,7 @@ use crate::{
     backend::{BackendError, BackendResult, EntryTarget, invalid_data, operation_error},
     classification::{INSPECTION_LIMIT, bounded_preview},
     history::content::ResolvedContent,
-    model::{EntryKind, EntrySummary, HistoryPage, HistoryQuery},
+    model::{EntrySummary, HistoryPage, HistoryQuery, kind_from_label, kind_label},
 };
 use futures_lite::future::block_on;
 use sha2::{Digest, Sha256};
@@ -573,7 +573,7 @@ impl Database {
             None => {
                 let id = format!("entry-{}", uuid::Uuid::new_v4());
                 let content = ResolvedContent::resolve(mime, bytes, MAX_ENTRY_BYTES);
-                self.exec("INSERT INTO entries(id,revision,favorite,recency,mime,byte_size,digest,preview,kind,resolved_mime) VALUES(?1,?2,0,?3,?4,?5,?6,?7,?8,?9)", params![id.as_str(), revision, recency, mime, sql_int(bytes.len()), digest, bounded_preview(bytes, INSPECTION_LIMIT), content.kind().label(), content.mime()])?;
+                self.exec("INSERT INTO entries(id,revision,favorite,recency,mime,byte_size,digest,preview,kind,resolved_mime) VALUES(?1,?2,0,?3,?4,?5,?6,?7,?8,?9)", params![id.as_str(), revision, recency, mime, sql_int(bytes.len()), digest, bounded_preview(bytes, INSPECTION_LIMIT), kind_label(content.kind()), content.mime()])?;
                 self.write_content(&id, bytes, &content)?;
                 id
             }
@@ -691,7 +691,7 @@ impl Database {
             Self::allowed_payload(&policy,bytes)?;
             let revision=db.bump()?;
             let content=ResolvedContent::resolve(mime,bytes,MAX_ENTRY_BYTES);
-            db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?9,echo_source_id=NULL WHERE id=?7 AND revision=?8",params![sql_int(revision),mime,sql_int(bytes.len()),Sha256::digest(bytes).to_vec(),bounded_preview(bytes,INSPECTION_LIMIT),content.kind().label(),id,sql_int(expected),content.mime()])?;
+            db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?9,echo_source_id=NULL WHERE id=?7 AND revision=?8",params![sql_int(revision),mime,sql_int(bytes.len()),Sha256::digest(bytes).to_vec(),bounded_preview(bytes,INSPECTION_LIMIT),kind_label(content.kind()),id,sql_int(expected),content.mime()])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1",[id])?;
             for table in ["payloads", "search_content", "entry_artifacts"] {
                 db.exec(&format!("DELETE FROM {table} WHERE entry_id=?1"), [id])?;
@@ -1029,7 +1029,7 @@ fn decode_summary(row: &Row) -> BackendResult<EntrySummary> {
     Ok(EntrySummary {
         id: text(row, 0)?,
         revision: unsigned(row, 1)?,
-        kind: EntryKind::from_label(&text(row, 2)?)
+        kind: kind_from_label(&text(row, 2)?)
             .ok_or_else(|| invalid_data("Invalid stored entry kind"))?,
         mime: text(row, 3)?,
         byte_size: unsigned(row, 4)?,
