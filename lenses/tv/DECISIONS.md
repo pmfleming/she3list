@@ -120,8 +120,8 @@ ones marked **decided by the owner** are settled.
 33. **Categories come from the mark on the test, or from a naming rule.** The
     paper's list is "such as", so `behaviour` was added for tests that fit no other
     category. Without it, most imported daemon tests would be miscategorised.
-34. **Turso is locked at 0.8.3 throughout**, like the daemons, including the crates
-    that `turso` would otherwise update to 0.8.4.
+34. **The ledger uses the workspace's Turso**, one version for the daemons, the store
+    and the lens. The manifest at the root pins it.
 
 ## Running tests
 

@@ -14,7 +14,6 @@ layer-shell windows on Hyprland.
 | `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the sample panel. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
-| `checks/neighbour` | Stands in for the daemons until they are in the workspace. Then delete it. |
 
 ## How the pieces fit
 
@@ -65,8 +64,8 @@ The shell has no tokio in it. Sockets run on GPUI's executors through `async-net
 and `async-io`, which GPUI's Linux layer uses itself. D-Bus is zbus 6 with its own
 runtime (`default-rt`). `platform::events::listen` brings messages to GPUI's
 thread. `ui/gallery/tests/no_tokio.rs` checks the dependency tree of every crate
-here, so a new crate under `ui/` must be added to its list. It also checks that
-`kit-core` depends on nothing.
+under `ui/`, new ones included. It also checks that `kit-core` depends on nothing,
+and that the daemons and the shell share one version of zbus 6.
 
 The daemons do use tokio, and `cargo build --workspace` merges the features of
 all members. What that does to the shell depends on the crate. Each line was tried
@@ -83,7 +82,8 @@ So three rules for the workspace:
 1. The daemons stay on zbus 6 and do not use zbus 5, ashpd 0.13 or 0.14, or oo7
    0.7 with `tokio`. `no_tokio.rs` fails if a member does.
 2. What is installed is built per package (`cargo build -p …`), so the shell that
-   runs has no tokio in it. `--workspace` is for checking.
+   runs has no tokio in it. The check `ui-beside-daemons` runs the D-Bus tests with
+   the features of both merged.
 3. The shell's zbus keeps `default-rt`: without tokio, it is the only runtime zbus
    has.
 
@@ -101,11 +101,13 @@ are the sample panel; with the keyboard they can be used, not only looked at.
 ## Tests
 
 ```sh
-./dev cargo test --workspace                     # everything without a compositor
+# Everything without a compositor:
+./dev cargo test -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
-nix flake check                                  # format, clippy and the tests, as packages
+# Format, clippy and the tests, as packages:
+nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons}
 ```
 
 The flake builds the dependencies by themselves and keeps them. The first
@@ -125,7 +127,7 @@ The flake builds the dependencies by themselves and keeps them. The first
   with `ui/gallery/pictures`. After a change that is meant to be seen:
   `GALLERY_KEEP=1 ./dev cargo test -p gallery --test screenshots`, then look at the
   pictures that changed before you commit them. A new Mesa may move a few pixels.
-  `nix flake check` has no fonts but ours, so it also finds a character that
+  The check `ui-tests` has no fonts but ours, so it also finds a character that
   Roboto Flex lacks.
 - **The design's own pictures** cannot be here: its pages were drawn with real data.
   Whoever has them can compare. `tests/reference.rs` describes the folder.
@@ -237,9 +239,9 @@ The project follows upstream. `Cargo.toml` has ordinary requirements; `Cargo.loc
 and `flake.lock` record what was built.
 
 ```sh
-nix flake update                   # the newest stable Rust, Hyprland tools, Mesa
+nix flake update                   # the newest Rust overlay, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
-./dev cargo test --workspace --no-fail-fast
+./dev cargo test --no-fail-fast -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run
@@ -247,6 +249,8 @@ nix develop .#nested -c ui/nested/run
 
 For a new GPUI release with breaking changes, raise `gpui` and `gpui_platform` in
 the top `Cargo.toml` first, and `rust-version` with the Rust version GPUI asks for.
+The compiler itself is named in `rust-toolchain.toml`. Both updates also move the
+daemons, so run their tests too.
 
 What a failure means:
 
@@ -258,7 +262,7 @@ What a failure means:
 | `parity` | The way of an event from GPUI to the engine changed, or what is drawn after it. |
 | `screenshots` | Something looks different. Compare the pictures in `target/tmp/gallery`. |
 | `no_tokio` | A dependency brought tokio in. |
-| `bus` with `--workspace` only | A daemon's features reached the shell's zbus. |
+| `bus` in `ui-beside-daemons` only | A daemon's features reached the shell's zbus. |
 | Nested tests | Keyboard, monitors or input methods behave differently, or Hyprland does. |
 
 ### What the next GPUI will change

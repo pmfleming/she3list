@@ -214,10 +214,10 @@ A broken tool leaves its output in a temporary folder, and the message names it.
 
 ## Building and testing
 
-There is no Rust toolchain on the path; Nix provides the pinned one.
+There is no Rust toolchain on the path; the development shell of the repository has it.
 
 ```sh
-nix develop /path/to/daemon-framework -c cargo test --workspace
+nix develop -c cargo test -p tv -p tv-contract -p tv-contract-syntax -p tv-ledger -p tv-policy
 ```
 
 The tests need `ssh-keygen`. They build small workspaces in temporary directories.
@@ -227,7 +227,7 @@ gate, and one must-fail case for each thing that can go wrong, take several minu
 They run only when asked for:
 
 ```sh
-nix develop /path/to/daemon-framework -c \
+nix develop -c \
     cargo test -p tv --test suite proofs -- --ignored --nocapture --test-threads 4
 ```
 

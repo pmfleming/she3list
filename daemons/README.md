@@ -1,6 +1,7 @@
 # Building and testing the daemons
 
-`framework/` and every directory here belong to one Cargo workspace. The
+`framework/` and every directory here belong to one Cargo workspace, together with
+the store, the user interface and the lens (see the [root README](../README.md)). The
 manifest, lockfile, Rust version and Nix flake are at the repository root. Nix takes
 the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 

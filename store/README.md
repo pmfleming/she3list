@@ -91,10 +91,10 @@ crate's locks. Look at a snapshot instead.
 
 ## Building and testing
 
-There is no `cargo` on the path; any shell with Rust 1.95 and a C compiler will do:
+There is no `cargo` on the path; the development shell of the repository has it:
 
 ```text
-nix develop <daemon-framework> -c cargo test --release -j 4 --workspace
+nix develop -c cargo test --release -p store -p store-logic -p store-stress
 ```
 
 A stress run with real processes, killed at random, judged afterwards:
@@ -106,10 +106,9 @@ cargo run --release -p store-stress -- run --layer store --seconds 60 --workers 
 `--layer engine` does the same without this crate, and shows why it has locks of
 its own.
 
-A workspace that includes this crate must repeat the
-`profile.release.package.store-logic` setting from `Cargo.toml`, because Cargo reads
-profiles from the root only. Without overflow checks `store-logic` does not compile,
-and the error names the setting.
+The root manifest turns overflow checks on for `store-logic`, because Cargo reads
+profiles from there only. Without them it does not compile, and the error names the
+setting.
 
 ## Checking the proofs
 

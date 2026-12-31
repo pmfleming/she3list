@@ -1,0 +1,90 @@
+# she3list
+
+A desktop shell for Hyprland: a GPUI user interface, the daemons behind it, and
+the tools that check them. One Cargo workspace, one lock file, one Nix flake. MIT.
+
+| Folder | What it is | Read first |
+|---|---|---|
+| `framework/` | What the daemons share: protocol, D-Bus transport, Hyprland client, search. | |
+| `daemons/` | One folder for each daemon: `app`, `bar`, `bt`, `clip`, `nm`, `storage`, `update`. | [daemons/README.md](daemons/README.md) |
+| `store/` | The project database as a crate: one Turso file, shared by several processes. | [store/README.md](store/README.md) |
+| `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
+| `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
+| `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
+
+## Two rules
+
+**Name the package.** Cargo merges the features of all packages in one call. With
+`--workspace` a daemon can get features that only another one asked for, and the
+shell gets the daemons' tokio. Everything that is installed is built with `-p`.
+
+**No tokio under `ui/`.** The daemons use it, the shell does not. A test checks every
+crate there, new ones too.
+
+## Build and test
+
+`cargo` comes from Nix. The daemons, the store and the lens use the default shell; the
+user interface has its own, and `./dev` runs a command in it.
+
+```sh
+# Framework
+nix develop -c cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio \
+    -p shelllist-hyprland -p shelllist-search -p shelllist-local-build
+
+# Daemons
+nix develop -c cargo build --release --locked -p storage-daemon
+nix develop -c cargo test --locked -p storage-daemon    # or app-, bt-, clip-daemon
+nix develop -c sh -c 'cd daemons/nm && cargo test --locked'    # one test at a time
+nix develop -c cargo test --locked -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store
+nix develop -c cargo test --locked -p 'bar-*'
+
+# Store: optimised, because the engine is very slow otherwise
+nix develop -c cargo test --release --locked -p store -p store-logic -p store-stress
+
+# User interface
+./dev cargo test --locked -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
+./dev cargo build --locked -p gallery --bins --examples
+./dev cargo build --locked -p shell
+nix develop .#nested -c ui/nested/run    # in a hidden Hyprland, apart from the desktop
+
+# Lens
+nix develop -c cargo test --locked -p tv -p tv-contract -p tv-contract-syntax -p tv-ledger -p tv-policy
+nix develop -c cargo build --locked -p tv
+```
+
+As packages, with tests in a sandbox:
+
+```sh
+nix build .#shell .#gallery
+nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
+nix build .#checks.x86_64-linux.framework
+nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons}
+```
+
+`nix flake check` does all of that and also boots the `nm-*` virtual machines.
+
+## Proofs
+
+The proof tools (Lean, Aeneas, Kani) are a flake of their own in
+`lenses/tv/toolchain`, because they are large and have their own pins; `tv` builds
+them when it needs them. The proofs live in a repository of their own.
+
+```sh
+export TV_LEDGER=… TV_PROOFS=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
+nix develop -c target/debug/tv scan
+nix develop -c target/debug/tv prove
+nix develop -c target/debug/tv gate
+```
+
+## Settings that belong to the whole workspace
+
+Cargo reads these from the root `Cargo.toml` only.
+
+- **Profiles.** The daemons are built with Cargo's defaults, so every setting names
+  one package that no daemon uses. `kit-core` and `store-logic` stop at a number that
+  overflows, in every profile, because their proofs assume it.
+- **Turso** is pinned there once, for everybody, with two patched crates from
+  `daemons/clip/vendor`.
+- **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that
+  the lens checks as workspaces of their own.
