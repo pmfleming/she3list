@@ -27,6 +27,8 @@ font name. The file is byte for byte the one nixpkgs packages as `roboto-flex`
 
 The files `RobotoFlex-400.ttf` to `RobotoFlex-650.ttf` are fixed weights cut from it
 by `font/instances.sh`, because GPUI ignores the weights inside a variable font.
+`RobotoFlex-530-large.ttf` has the letters as the font draws them for a size of 116
+pixels, for figures as large as a clock.
 
 ### Icons
 
@@ -41,9 +43,10 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 | `enter` | Drawn for this repository, under its licence. Roboto Flex has no such character. |
 | `playing` | `play`, filled. |
 | `back30`, `on30`, `bar`, `film`, `book`, `sound`, `blip`, `disc`, `aim`, `go`, `sound-to`, `dead`; the pictures `film`, `podcast`, `book` | Drawn for this repository for the Media panel, under its licence. They were not part of the comparison. |
+| The signs `turn`, `to-now`, `compass`, `find-again`, `sky`, `snow`, `feels`, `wind`, `rain`, `lowest`; the pictures `sun`, `moon` and all that begin with `sky-` | Drawn in the design of the Time and weather panel. They were not part of the comparison. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin not established: every icon in the last line of the table.** The likely origin is
+**Origin not established: every icon in the last two lines of the table.** The likely origin is
 that they were drawn for this design, because its rules ask for that, but no
 record says so. The owner should confirm it before the repository is published.
 Material Symbols was not compared: its icons are filled outlines, not strokes, so

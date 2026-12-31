@@ -57,5 +57,7 @@ pub(crate) fn load_font(cx: &App) -> Result<()> {
         font!("620-84"),
         font!("620-76"),
         font!("620-70"),
+        // As large as a clock.
+        font!("530-large"),
     ])
 }
