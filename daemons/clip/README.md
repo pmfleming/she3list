@@ -82,7 +82,8 @@ physical-device power-loss or real-login test.
 - **Deleting an entry** removes its row and its content file before the answer. Its bytes in
   the database file are overwritten with zeros afterwards: a second after the last of
   several deletions, five seconds after the first at the latest. If the daemon is killed
-  before that, it does so at the next start. The same goes for the old text of an edited
+  before that, or another program has the database open just then, it does so after the next
+  deletion or at the next start. The same goes for the old text of an edited
   entry. What the limits push out is overwritten with the next deletion or when the daemon
   stops.
 - The overwriting can be turned off with `CLIP_DAEMON_LEAVE_DELETED_BYTES=1`. Then the text

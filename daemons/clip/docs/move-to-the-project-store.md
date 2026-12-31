@@ -149,7 +149,8 @@ changes. So today:
   log and all content files. It takes 0.1 to 0.3 s for 100,000 entries.
 * **Deleting some** is answered when the rows are gone, and a second later `erase.rs`
   overwrites the free bytes of the database file with zeros. For that it checkpoints, closes the
-  database, holds the only lock on the file, and opens it again. That takes 0.18 s for the
+  database, takes the engine's lock on the file itself, looks whether anyone was at it in
+  between, and opens it again. That takes 0.18 s for the
   full history in memory and 0.3 to 0.5 s on a busy disk, and every other question waits
   for it. It can be turned off, and whether it stays is with the owner.
 
@@ -162,7 +163,8 @@ exclusively held for a moment. In detail:
 
 * no connection of the namespace is open, for reading or writing, in any process, and new
   ones wait;
-* the log has been written into the file completely and is empty;
+* the log has been written into the file completely and is empty, and nobody was between that
+  and the lock;
 * a function of the daemon, or better the store itself, gets the open file and the root
   pages of all tables and indexes, `rootpage` in `sqlite_schema`;
 * then the database is opened again, and not through anything the engine kept in memory,

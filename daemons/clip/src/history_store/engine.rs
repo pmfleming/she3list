@@ -1,11 +1,12 @@
 //! The open database file: the engine's connection, and statements on it.
 use super::{
+    erase::HEADER,
     files::{open_private, private_file, protect_sidecars},
     schema::SCHEMA,
 };
 use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
 use futures_lite::future::block_on;
-use std::{collections::HashSet, fs::File, path::Path};
+use std::{collections::HashSet, fs::File, os::unix::fs::FileExt, path::Path};
 use turso::{Connection, IntoParams, Row};
 
 pub(super) const APP_ID: i64 = 0x434c_4950;
@@ -141,6 +142,13 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// The header of the file itself, whatever the log holds.
+    pub fn header(&self) -> BackendResult<[u8; HEADER]> {
+        let mut header = [0; HEADER];
+        let read = self.file.read_exact_at(&mut header, 0);
+        read.map_err(operation_error).map(|()| header)
     }
 
     /// The first pages of all tables and indexes but the schema itself.

@@ -14,8 +14,15 @@
 //!   of it was accounted for,
 //! - no row can come in between the walk and the writing: one thread does all work on the
 //!   database, it has closed the engine for this, the store's lock keeps other stores out,
-//!   and [`alone`] refuses if anyone else has a lock on the file or this process still has
-//!   it open.
+//!   and [`alone`] takes the lock that this engine and SQLite have for as long as they use
+//!   a database. Whatever was done before that lock is seen, see [`as_it_was`].
+//!
+//! Someone who reads the file without that lock, as a copying program does, is not noticed.
+//! Such a reader sees every row, and zeros where bytes were free: no byte of a row or of a
+//! page in use is ever written to, not even with what it is. Only who still follows an older
+//! state of the file, whose rows are deleted by now, finds zeros in their place; the engine's
+//! own writing does the same to them. Someone who writes without any lock would damage the
+//! file at any time, with or without this.
 //!
 //! The person who deletes does not wait for it: see [`Schedule`].
 //!
@@ -23,7 +30,7 @@
 use super::{
     database::Database,
     engine::Engine,
-    files::{SIDECARS, exists_unfollowed, sidecar},
+    files::{SIDECARS, sidecar},
 };
 use crate::backend::{BackendError, BackendResult, operation_error};
 use rustix::fs::{FlockOperation, fcntl_lock};
@@ -32,6 +39,7 @@ use std::{
     io::{self, Error, ErrorKind},
     ops::Range,
     os::unix::fs::{FileExt, MetadataExt},
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -60,6 +68,9 @@ pub(super) struct Schedule {
     /// The first and the last deletion that wait for it.
     wanted: Option<(Instant, Instant)>,
     done: Erasures,
+    /// What someone else does with the file just when nobody has the lock.
+    #[cfg(test)]
+    meanwhile: Option<Box<dyn FnOnce(&Path) + Send>>,
 }
 impl Schedule {
     fn want(&mut self, now: Instant) {
@@ -131,21 +142,22 @@ impl Database {
     }
     fn erase_file(&mut self) -> BackendResult<u64> {
         let engine = self.engine()?;
-        let roots = engine.roots()?;
         engine.checkpoint()?;
+        let (roots, header) = (engine.roots()?, engine.header()?);
         // The engine has pages in its memory and would write their old bytes again.
         let Some(engine) = self.engine.take() else {
             return Err(BackendError::unavailable("History database is closed"));
         };
         let erased = engine.close().and_then(|file| {
-            for log in SIDECARS.map(|suffix| sidecar(&self.path, suffix)) {
-                if exists_unfollowed(&log)?
-                    && fs::symlink_metadata(&log).map_err(operation_error)?.len() > 0
-                {
-                    return Err(operation_error("the log is not empty"));
-                }
+            #[cfg(test)]
+            if let Some(meanwhile) = self.schedule.meanwhile.take() {
+                meanwhile(&self.path);
             }
-            erase_free_space(&file, &roots).map_err(operation_error)
+            let free = alone(&file)
+                .and_then(|()| as_it_was(&file, &self.path, &header))
+                .and_then(|()| Walk::over(&file, &roots))
+                .map_err(operation_error)?;
+            overwrite(&file, &free.garbage).map_err(operation_error)
         });
         let start = Instant::now();
         self.engine = loop {
@@ -168,7 +180,7 @@ impl Database {
 
 /// The only size of a page that the engine is asked for here.
 const PAGE: usize = 4096;
-const HEADER: usize = 100;
+pub(super) const HEADER: usize = 100;
 /// The numbers of the header that say how to read the file, as this daemon's files have
 /// them: size of a page; version for writing and reading; bytes kept free in each page; how
 /// much of a long value is in its row; then, each of four bytes, the version of the schema,
@@ -235,12 +247,31 @@ fn alone(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Erase the free space of the closed and checkpointed database `file`. `roots` are the
-/// root pages of its tables and indexes. Returns how many bytes were overwritten.
-fn erase_free_space(file: &File, roots: &[u32]) -> io::Result<u64> {
-    alone(file)?;
-    let walk = Walk::over(file, roots)?;
-    overwrite(file, &walk.garbage)
+/// Refuse if anything happened to the closed database since the engine gave its roots and
+/// this `header`: between its lock and that of [`alone`], anyone could have the file. A new
+/// version of the schema is in the header, so the roots are still right. What has only
+/// changed rows and left no log is no harm, as the walk reads the file that is there now.
+fn as_it_was(file: &File, path: &Path, header: &[u8; HEADER]) -> io::Result<()> {
+    let mut now = [0; HEADER];
+    file.read_exact_at(&mut now, 0)?;
+    if now != *header {
+        return Err(unknown("someone else has written to it"));
+    }
+    // Not by opening it: to close it again would give up the lock.
+    let (this, named) = (file.metadata()?, fs::symlink_metadata(path)?);
+    if (this.dev(), this.ino(), this.nlink()) != (named.dev(), named.ino(), 1) {
+        return Err(unknown("it is not the only one of its name"));
+    }
+    for suffix in SIDECARS {
+        match fs::symlink_metadata(sidecar(path, suffix)) {
+            Ok(side) if side.len() > 0 => {
+                return Err(unknown(&format!("there is something in its {suffix}")));
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn overwrite(file: &File, garbage: &[Range<u64>]) -> io::Result<u64> {
@@ -503,8 +534,15 @@ fn local(payload: usize, table: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        backend::EntryTarget,
+        history_store::{
+            StorePolicy,
+            prepared::{Body, Prepared},
+        },
+    };
     use futures_lite::future::block_on;
-    use std::{collections::BTreeMap, path::Path};
+    use std::collections::BTreeMap;
     use turso::{Connection, params};
 
     /// A made-up sequence that is the same in every run.
@@ -551,6 +589,12 @@ mod tests {
             let roots = numbers(&connection, roots).await;
             roots.into_iter().map(|root| root as u32).collect()
         })
+    }
+
+    /// What the erasing does to a closed file that nobody else has touched.
+    fn erase_free_space(file: &File, roots: &[u32]) -> io::Result<u64> {
+        alone(file)?;
+        overwrite(file, &Walk::over(file, roots)?.garbage)
     }
 
     /// What the database has to hold: by its number, the text of a row and the length of
@@ -663,6 +707,12 @@ mod tests {
             assert_eq!(erase_free_space(&open(&path), &roots).unwrap(), 0);
             let done = fs::read(&path).unwrap();
             assert_holds(&path, &model);
+            // Nobody can see anything else change, whether they have a lock or not.
+            let mut expected = before.clone();
+            for range in &garbage {
+                expected[range.start as usize..range.end as usize].fill(0);
+            }
+            assert!(done == expected);
 
             for part in done.split(|byte| b"<[".contains(byte)).skip(1) {
                 // A number that a page boundary cuts is not one.
@@ -810,6 +860,77 @@ mod tests {
         assert!(database.is_ok());
         fs::write(path.with_extension("held"), "").unwrap();
         thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A history with one entry, and what one deletion left in its file.
+    fn with_garbage(path: &Path) -> Database {
+        let mut db = Database::open(path).unwrap();
+        let policy = StorePolicy {
+            admission: true,
+            ..StorePolicy::default()
+        };
+        db.apply_policy(policy).unwrap();
+        let [_, gone] = ["made-up kept", "made-up gone"].map(|text| {
+            let new = Prepared::new("text/plain", text.as_bytes());
+            db.insert(&new, Body::Row(text.into())).unwrap()
+        });
+        db.remove_many(&[EntryTarget {
+            opaque_id: gone.id,
+            expected_revision: gone.revision,
+        }])
+        .unwrap();
+        db
+    }
+    fn has_garbage(path: &Path) -> bool {
+        let bytes = fs::read(path).unwrap();
+        bytes.windows(12).any(|it| it == b"made-up gone")
+    }
+
+    /// For a moment nobody has the lock: the engine is closed, and the erasing has not
+    /// begun.
+    #[test]
+    fn what_someone_does_just_before_the_lock_is_seen() {
+        fn renewed(path: &Path) {
+            let copy = path.with_extension("copy");
+            fs::copy(path, &copy).unwrap();
+            fs::rename(copy, path).unwrap();
+        }
+        fn linked(path: &Path) {
+            fs::hard_link(path, path.with_extension("link")).unwrap();
+        }
+        fn written(path: &Path, sql: &str) {
+            block_on(async {
+                let database = turso::Builder::new_local(path.to_str().unwrap());
+                let connection = database.build().await.unwrap().connect().unwrap();
+                connection.execute(sql, ()).await.unwrap();
+            });
+            assert!(fs::metadata(sidecar(path, "-wal")).unwrap().len() > 0);
+        }
+        let acts: [(&str, fn(&Path)); 7] = [
+            ("a row", |it| {
+                written(it, "UPDATE store_meta SET sequence=sequence+1");
+            }),
+            ("a table", |it| written(it, "CREATE TABLE more(n)")),
+            ("another file", renewed),
+            ("a second name", linked),
+            ("-shm", |it| fs::write(sidecar(it, "-shm"), "x").unwrap()),
+            ("-tshm", |it| fs::write(sidecar(it, "-tshm"), "x").unwrap()),
+            ("-journal", |it| {
+                fs::write(sidecar(it, "-journal"), "x").unwrap();
+            }),
+        ];
+        let mut unseen = Vec::new();
+        for (what, act) in acts {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().canonicalize().unwrap().join("history.db");
+            let mut db = with_garbage(&path);
+            db.schedule.meanwhile = Some(Box::new(act));
+            db.erase();
+            if db.schedule.done.refused != 1 || !has_garbage(&path) {
+                unseen.push(what);
+            }
+        }
+        assert!(unseen.is_empty(), "{unseen:?}");
     }
 
     #[test]

@@ -53,7 +53,10 @@ The engine leaves the bytes of a deleted row in the file. `erase.rs` overwrites 
 closed file, a moment after the deletion was answered. Its head says why that cannot hurt a
 row and why it may be killed at any byte. It refuses to touch a file with anything it does not
 know, which is logged and counted in `HistoryStore::erasures`, and the person who deleted
-never sees an error from it. While it runs, the storage thread does nothing else: a paste or a
+never sees an error from it. It also refuses when the file, its log or the lock show that
+anyone else was at it since the engine was closed. A program that only reads the file and
+takes no lock, such as `cp`, cannot be noticed; it finds all rows as they are, and zeros where
+nothing is. While it runs, the storage thread does nothing else: a paste or a
 page that comes in the middle waits for the end, up to about half a second with 100,000
 entries.
 

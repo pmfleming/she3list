@@ -9,8 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// What the engine keeps beside the database file.
-pub(super) const SIDECARS: [&str; 2] = ["-wal", "-shm"];
+/// What this engine and SQLite may keep beside the database file. Of these, the daemon's own
+/// engine writes only the first.
+pub(super) const SIDECARS: [&str; 4] = ["-wal", "-shm", "-tshm", "-journal"];
 
 pub(super) fn private_file(path: &Path, create_new: bool) -> BackendResult<File> {
     let file = OpenOptions::new()
