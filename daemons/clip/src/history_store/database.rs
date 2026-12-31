@@ -831,9 +831,7 @@ impl Database {
         engine.close()?;
         let replaced = replacement::decide(&self.path).and_then(|()| {
             self.engine = None;
-            replacement::finish(&self.path)?;
-            self.engine = Some(Engine::reopen(&self.path)?);
-            Ok(())
+            replacement::finish(&self.path)
         });
         if replaced.is_err() {
             self.blocked = true;
@@ -844,7 +842,22 @@ impl Database {
         self.held = Held::default();
         self.current = None;
         self.doomed.clear();
-        self.contents.sweep(&HashSet::new()).map(drop)
+        // From here on the history is wiped, whatever else fails.
+        let swept = self.contents.sweep(&HashSet::new()).map(drop);
+        match Engine::reopen(&self.path) {
+            Ok(engine) => self.engine = Some(engine),
+            Err(error) => {
+                self.blocked = true;
+                return Err(BackendError::uncertain(format!(
+                    "The history is wiped, but the new one cannot be opened; restart required: {error}"
+                )));
+            }
+        }
+        swept.map_err(|error| {
+            operation_error(format!(
+                "The history is wiped, but a file with a content of it is left: {error}"
+            ))
+        })
     }
     /// Delete the entries that `which` selects, and doom their files. Row by row: for a
     /// list or a subquery the engine reads the whole table.

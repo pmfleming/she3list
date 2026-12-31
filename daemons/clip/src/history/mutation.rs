@@ -236,14 +236,14 @@ impl HistoryBackend {
         self.searches().last.clear();
         let wiped = self.store()?.wipe();
         self.searches().last.clear();
-        wiped?;
-        // The history is gone for good, but these files have parts of it too. What cannot be
-        // removed now is tried again at the next start.
-        cleanup(self, ArtifactRegistry::clear_all).map_err(|error| {
+        // These files have parts of the history too, so they go whatever became of the store.
+        // What cannot be removed now is tried again at the next start.
+        let cleaned = cleanup(self, ArtifactRegistry::clear_all).map_err(|error| {
             operation_error(format!(
                 "The history is wiped, but files made from it are left: {error}"
             ))
-        })?;
+        });
+        wiped.and(cleaned)?;
         Ok(crate::model::completed("wipe", "Clipboard history cleared"))
     }
 }
@@ -701,7 +701,12 @@ mod tests {
     /// Whatever cannot be removed, everything else is.
     #[test]
     fn a_wipe_and_a_start_clean_every_place_even_if_one_fails() {
-        for broken in ["cache", "run/clip-daemon", "images"] {
+        for broken in [
+            "cache",
+            "run/clip-daemon",
+            "images",
+            "store/history.db-contents",
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let backend = made_up(directory.path());
             let store = backend.store().unwrap();
@@ -726,8 +731,10 @@ mod tests {
                 ("run/clip-daemon", staged),
                 ("images", image),
             ];
-            // What stands in the way: a file where a folder should be, or a folder that
-            // nobody may change.
+            let large = "made-up ".repeat(20_000);
+            store.insert("text/plain", large.as_bytes()).unwrap();
+            // What stands in the way: a file where a folder should be, a folder that nobody
+            // may change, or a folder where a content file was.
             let place = directory.path().join(broken);
             let may = |mode| {
                 use std::os::unix::fs::PermissionsExt;
@@ -735,12 +742,16 @@ mod tests {
             };
             if broken == "images" {
                 may(0o500);
+            } else if broken == "store/history.db-contents" {
+                let content = files_in(place.clone()).remove(0);
+                std::fs::remove_file(&content).unwrap();
+                std::fs::create_dir(&content).unwrap();
             } else {
                 std::fs::rename(&place, place.with_extension("aside")).unwrap();
                 std::fs::write(&place, b"not a folder").unwrap();
             }
             let error = backend.wipe_entries().unwrap_err().to_string();
-            assert!(error.contains("files made from it are left"), "{error}");
+            assert!(error.contains("The history is wiped, but"), "{error}");
             for (name, file) in &places {
                 assert_eq!(
                     file.exists(),
