@@ -19,7 +19,7 @@ Nothing is read from the files of earlier versions.
 - An index by time on both, for the age limits: 24 hours for resources, 7 days for energy.
 
 In memory are the bucket that is not finished and a minute of energy for each application,
-and the finished ones of the last five minutes while nobody watches (see below). They are
+and the finished ones of the last five or six minutes while nobody watches (see below). They are
 stored in one transaction, or in several of 512 rows after a long gap. A bucket that was stored half, by a restart or a
 correction of the clock, is read, merged and written as a whole.
 
@@ -42,7 +42,7 @@ things.
 | The figures of every application are read | once a minute | every 2 s |
 | A point of the history is about | 1 minute | 15 s |
 | The energy of an application is kept for | each minute | each minute |
-| It is written to disk | before it is 5 minutes old, or before a question about the past is answered | when it is finished |
+| It is written to disk | when it is 5 to 6 minutes old, or before a question about the past is answered | when it is finished |
 
 A question (`applications.query`, `history` or `energyOverview`) and a launch also make the
 daemon read every 2 s, for 15 s, so that the live values are fresh. They do not change what
@@ -53,7 +53,9 @@ Distances between points are therefore uneven, and every point says how long it 
 point never crosses a full minute. So when the rate changes there is no gap and no second
 point for the same time, and what a piece of a minute is never becomes coarser later.
 Summaries weigh by duration, sums are split by it, and a page counts points and not time.
-Energy goes to its minute at either rate, so the sums are the same.
+Energy goes to its minute at either rate, so the sum over the whole time is the same. Only that
+is tested: a question whose window cuts through a reading can differ at the two rates, by the
+energy of one reading at each end, which is a minute's at most.
 
 ### What it costs
 

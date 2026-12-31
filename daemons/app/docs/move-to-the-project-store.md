@@ -47,6 +47,12 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 They have nothing to do with each other: each is opened, checked, closed and replaced by
 itself, one that is away refuses only what needs it, and each counts its openings.
 
+The daemon starts a `Store` for each of the two, although the store's own document says one
+for a process. To the files it makes no difference: one `Store` with both namespaces would also
+have a writer, a lock and a check for each file. With two, everything that a `Storage` asks or
+is told is about one file, its last recovery for example, and a test can break one and leave
+the other. What must not be are two stores on the same file, and the store refuses that.
+
 * **The preferences** have snapshots, and a damaged or missing file waits for the person.
   This is the only question there is.
 * **The history** is registered with `Copies::Never`. It is on disk so that the graphs
@@ -177,11 +183,15 @@ The start and everything about launching work: `applications.query`, `refresh`, 
 in all its forms, `operation.status`, the events, and `applications.catalog`, put together
 in memory with the reason in `error`.
 
-Refused with a reason, never answered as if it were empty: `applications.settings.update`
-for a category or a workspace, `applications.history` and `applications.energyOverview`
-(`daemon-unavailable`). Starting an application at login is a file in the user's
-configuration and does not need the database. Measuring goes on, and nothing is recorded:
-the history has a gap there.
+Refused with a reason, never answered as if it were empty:
+
+* `applications.history` and `applications.energyOverview` with `daemon-unavailable`;
+* `applications.settings.update` for a category or a workspace with `validation-error`. That
+  code says too little, but this method answered every refusal with it before the move too, so
+  it stays. The message begins with `preferences unavailable`.
+
+Starting an application at login is a file in the user's configuration and does not need the
+database. Measuring goes on, and nothing is recorded: the history has a gap there.
 
 ## Tests that hold this
 
@@ -194,7 +204,7 @@ the history has a gap there.
 | An error that passes | `…::a_history_that_passing_errors_kept_away_is_not_given_up` |
 | A history that another version of the engine wrote | `…::a_history_of_another_engine_is_away_and_stays` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
-| The two rates: no gap, no second point, the same sums | `history::rate_tests` |
+| The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
@@ -241,8 +251,8 @@ whose names begin the same, and starts it.
 - **Recording less often** (17:28): "the application resource data may be being recorded too
   often - reduce it in the background & increase it when the panel is visible". How, and what
   it saves, is in [history storage](history-storage.md#how-often).
-- **A cache of 64 MiB for the writing connection,** for the large rewrites of the
-  catalogue and of the history after a stall.
+- **A cache of 64 MiB for the writing connection,** for the large writes of the history
+  after a stall. When this was decided the list of programs was stored too.
 - **The list of installed programs is not stored** (17:22): "Drop them." The daemon wrote it
   at every start and never read it back. It keeps what a scan cannot find again, the
   preferences and the usage history. Both name an application by its desktop id, which

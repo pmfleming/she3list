@@ -26,7 +26,7 @@ const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600
 
 /// What the person chose. A released migration is never edited: add another. The first one
 /// was rewritten once, when the list of programs went out of it, because it had never been
-/// on `main` and had never run outside of tests. Since the merge that is not allowed.
+/// on `main` and had never run outside of tests. Once it is on `main` nobody may do that again.
 fn preferences() -> Registration {
     Registration::new("app", "she3list.app", Overflow::Refuse)
         .migration(include_str!("persistence/preferences-1.sql"))
@@ -68,6 +68,9 @@ pub(crate) struct Databases {
 
 impl Databases {
     /// Never waits and never fails. Without a configuration there are no databases.
+    ///
+    /// A store for each file: they are the same either way, with a writer and a lock of
+    /// their own, and what one of these says is about one file.
     pub(crate) fn start(config: Option<StoreConfig>) -> Self {
         Self::apart(config.clone(), config)
     }
