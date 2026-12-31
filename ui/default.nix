@@ -69,12 +69,12 @@ let
     );
 
   tested =
-    pname: cargoPackages: cargoTestFlags:
+    pname: cargoPackages: testTargets:
     buildRustPackage (
       common
       // testEnv
       // {
-        inherit pname cargoPackages cargoTestFlags;
+        inherit pname cargoPackages testTargets;
         # Only this profile optimises GPUI and nothing else.
         CARGO_PROFILE = "dev";
         nativeCheckInputs = [ pkgs.dbus ];

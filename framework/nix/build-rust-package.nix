@@ -26,7 +26,10 @@ let
   cargoExtraArgs = "--locked --offline";
   cargoBuildExtraArgs = lib.escapeShellArgs (packageFlags ++ (args.cargoBuildFlags or [ ]));
   testFlags = packageFlags ++ (args.cargoTestFlags or [ ]);
-  cargoTestExtraArgs = lib.escapeShellArgs (testFlags ++ [ "--" ] ++ (args.checkFlags or [ ]));
+  # `testTargets` picks files from tests/, which the stubs of the dependency layer lack.
+  cargoTestExtraArgs = lib.escapeShellArgs (
+    testFlags ++ (args.testTargets or [ ]) ++ [ "--" ] ++ (args.checkFlags or [ ])
+  );
   cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = lockFile; };
   common =
     builtins.removeAttrs args [
@@ -36,6 +39,7 @@ let
       "cargoBuildFlags"
       "cargoTestFlags"
       "checkFlags"
+      "testTargets"
       "passthru"
     ]
     // {
