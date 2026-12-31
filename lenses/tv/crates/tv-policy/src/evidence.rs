@@ -54,25 +54,12 @@ impl FromStr for Evidence {
     }
 }
 
-/// The evidence a tier requires. Each tier includes the ones below it.
+/// The evidence a tier requires. A tier stands on its own: a higher tier makes
+/// the lower ones unnecessary, so a proved item needs no test.
 ///
-/// T0 is a property of a whole crate, not of one item, so it adds nothing here;
-/// an item that claims only T0 has no evidence that could be checked, and the
-/// gate rejects it.
-pub const fn required_evidence(tier: Tier) -> &'static [Evidence] {
-    use Evidence::{BoundedChecked, DesignChecked, KernelChecked, ModelTested, Tested};
-    match tier {
-        Tier::T0 => &[],
-        Tier::T1 => &[Tested],
-        Tier::T2 => &[Tested, ModelTested],
-        Tier::T3 => &[Tested, ModelTested, BoundedChecked],
-        Tier::T4 => &[Tested, ModelTested, BoundedChecked, KernelChecked],
-        Tier::D => &[DesignChecked],
-    }
-}
-
-/// The evidence that gives a tier its name.
-pub const fn defining_evidence(tier: Tier) -> Option<Evidence> {
+/// T0 is a property of a whole crate, not of one item, so an item that claims
+/// only T0 has no evidence that could be checked, and the gate rejects it.
+pub const fn required_evidence(tier: Tier) -> Option<Evidence> {
     match tier {
         Tier::T0 => None,
         Tier::T1 => Some(Evidence::Tested),
@@ -106,6 +93,30 @@ pub struct Record {
     pub passed: bool,
     /// Axioms the proof used; empty for anything but a kernel check.
     pub axioms: Vec<String>,
+    /// Hand-written models that the statement rests on.
+    pub models: Vec<TrustedModel>,
+}
+
+/// A hand-written Lean model of a library function that Aeneas does not know.
+/// It is trusted, not proved, so it counts only while a person's signature
+/// covers exactly this text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TrustedModel {
+    /// Lean's name for the function, such as `alloc.vec.Vec.pop`.
+    pub name: String,
+    /// Digest of the [model document](crate::documents::model).
+    pub hash: StatementHash,
+}
+
+/// The models that no valid signature covers.
+pub fn unapproved_models<'a>(
+    models: &'a [TrustedModel],
+    approvals: &[ApprovalFact],
+) -> Vec<&'a TrustedModel> {
+    models
+        .iter()
+        .filter(|model| !approved(model.hash, approvals))
+        .collect()
 }
 
 /// Lean's three standard axioms. `sorry`, `native_decide` and custom axioms
@@ -206,10 +217,24 @@ pub fn evidence_state(current: &Hashes, evidence: Evidence, records: &[Record]) 
 
 /// The paper's definition of "proved": a signed approval for the current
 /// statement hash, and a passing kernel check for the current code, statement
-/// and toolchain hashes. Any stale hash means unproved.
+/// and toolchain hashes. Any stale hash means unproved. A proof about a
+/// hand-written model also needs the signature on that model.
 pub fn is_proved(current: &Hashes, approvals: &[ApprovalFact], records: &[Record]) -> bool {
     approved(current.statement, approvals)
         && evidence_state(current, Evidence::KernelChecked, records) == EvidenceState::Current
+        && unapproved_models(&current_models(current, records), approvals).is_empty()
+}
+
+/// The hand-written models that the records for the current hashes rest on.
+pub fn current_models(current: &Hashes, records: &[Record]) -> Vec<TrustedModel> {
+    let mut models: Vec<TrustedModel> = records
+        .iter()
+        .filter(|record| record.hashes == *current)
+        .flat_map(|record| record.models.iter().cloned())
+        .collect();
+    models.sort();
+    models.dedup();
+    models
 }
 
 /// The one word shown for an item, from the paper's vocabulary.
@@ -272,6 +297,7 @@ mod tests {
             hashes,
             passed,
             axioms: axioms.iter().map(|a| (*a).to_owned()).collect(),
+            models: vec![],
         }
     }
 
@@ -363,18 +389,36 @@ mod tests {
     }
 
     #[test]
-    fn tiers_include_the_ones_below() {
-        let ladder = [Tier::T0, Tier::T1, Tier::T2, Tier::T3, Tier::T4];
-        for pair in ladder.windows(2) {
-            let (low, high) = (required_evidence(pair[0]), required_evidence(pair[1]));
-            assert!(low.iter().all(|e| high.contains(e)) && low.len() < high.len());
-        }
-        for tier in Tier::ALL {
-            assert_eq!(
-                defining_evidence(tier),
-                required_evidence(tier).last().copied()
-            );
-        }
+    fn a_tier_needs_its_own_evidence_and_no_other() {
+        let evidence: Vec<_> = Tier::ALL
+            .into_iter()
+            .filter_map(required_evidence)
+            .collect();
+        assert_eq!(evidence, Evidence::ALL);
+        assert_eq!(required_evidence(Tier::T0), None);
+        assert_eq!(required_evidence(Tier::T4), Some(Evidence::KernelChecked));
+    }
+
+    #[test]
+    fn a_proof_on_a_model_needs_the_signed_model() {
+        let now = hashes(1, 1, 1);
+        let mut record = kernel(now, true, &[]);
+        record.models.push(TrustedModel {
+            name: "alloc.vec.Vec.pop".into(),
+            hash: hashes(9, 0, 0).statement,
+        });
+        let proved =
+            |approvals: &[ApprovalFact]| is_proved(&now, approvals, std::slice::from_ref(&record));
+        assert!(proved(&[approval(1, true), approval(9, true)]));
+        assert!(!proved(&[approval(1, true)]), "unsigned model");
+        assert!(
+            !proved(&[approval(1, true), approval(9, false)]),
+            "bad signature"
+        );
+        assert!(
+            !proved(&[approval(1, true), approval(8, true)]),
+            "changed model"
+        );
     }
 
     #[test]

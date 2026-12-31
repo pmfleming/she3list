@@ -11,13 +11,17 @@ pub mod evidence;
 pub mod fields;
 pub mod gate;
 pub mod hash;
+pub mod lean;
 pub mod tier;
+pub mod verdict;
 
 pub use category::{Category, TestKind, categorise};
 pub use evidence::{
-    ApprovalFact, Evidence, EvidenceState, Hashes, Record, Standing, approved, axioms_are_standard,
-    evidence_state, is_proved, required_evidence, standing,
+    ApprovalFact, Evidence, EvidenceState, Hashes, Record, Standing, TrustedModel, approved,
+    axioms_are_standard, current_models, evidence_state, is_proved, required_evidence, standing,
+    unapproved_models,
 };
 pub use gate::{Blocker, Rerun, RerunResult, item_blockers, unretired_removals};
 pub use hash::{CodeHash, ContentHash, Digest, ParseHashError, StatementHash, ToolchainHash};
 pub use tier::Tier;
+pub use verdict::{Verdict, verdict};

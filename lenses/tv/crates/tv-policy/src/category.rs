@@ -41,7 +41,7 @@ named_enum! {
         RoundTrip = "round_trip",
         Conformance = "conformance",
         SpecificationSanity = "specification_sanity",
-        /// The expected result for chosen inputs; the category of last resort.
+        /// The expected result; the category of last resort.
         Behaviour = "behaviour",
     }
 }
@@ -71,13 +71,13 @@ impl TestKind {
     }
 }
 
-/// Suggests a category for a test that declares none. It always answers, so no
-/// test is left without a category; a reviewer confirms or corrects it.
-pub fn categorise(test_name: &str, kind: TestKind) -> Category {
-    if kind.compares_with_a_model() {
+/// Suggests a category for a test, harness or proof that declares none, from the
+/// words in its name. It always answers, so nothing is left without a category; a reviewer confirms or corrects it.
+pub fn categorise(name: &str, kind: Option<TestKind>) -> Category {
+    if kind.is_some_and(TestKind::compares_with_a_model) {
         return Category::Conformance;
     }
-    let function = test_name.rsplit("::").next().unwrap_or(test_name);
+    let function = name.rsplit("::").next().unwrap_or(name);
     let words: Vec<String> = function
         .split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -117,10 +117,14 @@ mod tests {
             ("panic::opens_file", Category::Behaviour),
             ("", Category::Behaviour),
         ] {
-            assert_eq!(categorise(name, TestKind::Unit), expected, "{name}");
+            assert_eq!(categorise(name, Some(TestKind::Unit)), expected, "{name}");
         }
         assert_eq!(
-            categorise("x", TestKind::Differential),
+            categorise("undo.never_panics", None),
+            Category::PanicFreedom
+        );
+        assert_eq!(
+            categorise("x", Some(TestKind::Differential)),
             Category::Conformance
         );
     }

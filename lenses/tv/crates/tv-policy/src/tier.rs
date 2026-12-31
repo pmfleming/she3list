@@ -3,8 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// The tier an item claims. T0 to T4 form a ladder in which each tier includes
-/// the ones below it; `D` is outside the ladder.
+/// The tier an item claims. T0 to T4 are ordered by strength, and a higher tier
+/// makes the lower ones unnecessary; `D` is outside that order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tier {
     /// Crate-wide baseline: no unsafe code, panic lints, overflow checks, audit.

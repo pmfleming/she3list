@@ -44,15 +44,16 @@ pub fn check_statement(statement: &str) -> Result<(), &'static str> {
     }
 }
 
-/// A path below the crate's directory, for a statement held in a sibling file.
-pub fn check_statement_file(path: &str) -> Result<(), &'static str> {
+/// A path below the crate's directory, for a statement or for definitions held in
+/// a sibling file.
+pub fn check_file(path: &str) -> Result<(), &'static str> {
     let inside = !path.is_empty()
         && !path.contains('\\')
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
     if inside {
         Ok(())
     } else {
-        Err("`statement_file` must be a relative path below the crate's directory, without `..`")
+        Err("the file must be a relative path below the crate's directory, without `..`")
     }
 }
 
@@ -90,9 +91,9 @@ mod tests {
 
     #[test]
     fn statement_files_stay_in_the_crate() {
-        assert!(check_statement_file("specs/focus.lean").is_ok());
+        assert!(check_file("specs/focus.lean").is_ok());
         for bad in ["", "/etc/x", "../x", "a/../../x", "a//b", "./a", "a\\b"] {
-            assert!(check_statement_file(bad).is_err(), "{bad:?}");
+            assert!(check_file(bad).is_err(), "{bad:?}");
         }
     }
 }
