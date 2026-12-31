@@ -194,7 +194,8 @@ of seven days; four applications and "Other". ↑ ↓ read one by one, also thos
 
 **Health.** What the battery holds of what it held when new, its cycles, maker and
 model, the kernel's name and the serial number. Two packs have two smaller pictures. More
-than 100% is drawn as full and keeps its number.
+than 100% is drawn as full and keeps its number. If no pack is told, the page says "Not
+available".
 
 **Power mode**, on the three modes. A lying battery from full to empty, coloured by the
 mode that is on at each charge; the last 30% have more than half of the width. Over it

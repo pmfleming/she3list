@@ -194,7 +194,15 @@ impl Battery {
                 ],
                 sums => return self.no_sums(&sums),
             },
-            (Sheet::Health, _) => Vec::new(),
+            (Sheet::Health, _) => {
+                let battery = self.model.battery.as_ref();
+                if battery.is_none_or(|it| it.packs.is_empty()) {
+                    let piece = Piece::Large(Sign::Cell, Hue::Stone);
+                    let says = self.words.show("Not available");
+                    return vec![Block::Nothing(vec![piece], Some(says))];
+                }
+                Vec::new()
+            }
             (_, Which::Battery) => {
                 vec![
                     only(RANGE, history::RANGE_AT),

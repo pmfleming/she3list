@@ -11,7 +11,8 @@ use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
 use battery_core::seam::{
     Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
 };
-use frame::PanelView;
+use frame::looks;
+use frame::{Looks as _, PanelView};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -1036,6 +1037,9 @@ fn a_battery_without_packs_is_not_known_but_there() {
     desk.keys("right f9")
         .change(|it| it.battery().packs.clear());
     assert_eq!(desk.says(), "Its health is not known");
+    // The page says so too, and is not left empty.
+    let page = desk.look(|it| it.panel().page(it.engine()).blocks);
+    assert!(matches!(&page[..], [looks::Block::Nothing(_, Some(says))] if says == "Not available"));
     desk.keys("f7");
     assert_eq!(desk.says(), "No charge limits on this battery");
     desk.keys("alt-b");
