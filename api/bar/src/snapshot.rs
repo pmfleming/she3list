@@ -8,6 +8,7 @@ use crate::{
     Published,
     activity::{ActivityState, location::TimezoneState},
     events,
+    notifications::{active::NotificationActiveState, settings::NotificationState},
     power::{
         battery::BatteryState,
         profile::PowerProfileState,
@@ -71,6 +72,8 @@ states! {
     Battery(BatteryState) in battery, stream::BATTERY;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     Media(MediaState) in media, stream::MEDIA;
+    NotificationActive(NotificationActiveState) in notification_active, stream::NOTIFICATION_ACTIVE;
+    Notifications(NotificationState) in notifications, stream::NOTIFICATIONS;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     PowerProfile(PowerProfileState) in power_profile, stream::POWER_PROFILE, schema;
     PowerSleep(PowerSleepState) in power_sleep, stream::POWER_SLEEP;

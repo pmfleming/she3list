@@ -10,7 +10,6 @@ pub(crate) mod display_wire;
 mod notification_fixtures;
 pub(crate) mod notification_wire;
 mod query_fixtures;
-pub(crate) mod query_wire;
 mod read_fixtures;
 pub(crate) mod read_wire;
 mod session_control_fixtures;
@@ -85,13 +84,17 @@ impl Refusal {
             message: message.into(),
         }
     }
+
+    pub(crate) fn reply(self) -> Value {
+        bar_api::replies::error(self.code, self.message)
+    }
 }
 
 /// The answer to a method that `bar-api` declares.
 pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
     match result {
         Ok(reply) => bar_api::replies::success(reply),
-        Err(refusal) => bar_api::replies::error(refusal.code, refusal.message),
+        Err(refusal) => refusal.reply(),
     }
 }
 
@@ -373,25 +376,25 @@ pub fn registry() -> Value {
             { "name": "displayLayout.preview", "params": { "baseline": "snapshot-baseline-token", "outputs": [{ "name": "eDP-1", "mode": "1920x1200@60", "x": 0, "y": 0, "scale": 1.25, "transform": 0, "enabled": true, "mirror_of": "" }] }, "result": "display_policy" },
             { "name": "displayLayout.confirm", "params": { "id": "preview-id" }, "result": "display_policy" },
             { "name": "displayLayout.revert", "params": { "id": "preview-id" }, "result": "display_policy" },
-            { "name": "notifications.togglePanel", "params": {}, "result": "operation" },
-            { "name": "notifications.toggleDnd", "params": {}, "result": "operation" },
-            { "name": "notifications.setDnd", "params": { "enabled": true, "until_unix_ms": 1768467500000_u64 }, "result": "notifications" },
-            { "name": "notifications.setAppPolicy", "params": { "app_key": "desktop:org.signal.Signal", "policy": { "silent": true, "until_unix_ms": null, "group_similar": true, "bypass_dnd": false } }, "result": "notifications" },
-            { "name": "notifications.prepareDelete", "params": { "app_key": "desktop:org.signal.Signal", "selected": null }, "result": "delete_confirmation" },
-            { "name": "notifications.delete", "params": { "token": "confirmation-token", "cancel": false }, "result": "deleted" },
-            { "name": "notifications.list", "params": { "before_history_id": null, "limit": 50 }, "result": "notification_history" },
-            { "name": "notifications.queryCenter", "params": { "view": "apps", "query": "", "offset": 0, "epoch": null, "revision": null, "app_anchor": null, "app_key": null, "page": 1, "page_anchor": null, "selected": null, "group_key": null, "period_groups": false, "period_day": null }, "result": "notification_center" },
-            { "name": "notifications.queryHistory", "params": { "query": "", "cursor": null, "anchor": null, "limit": 50 }, "result": "notification_page" },
-            { "name": "notifications.dismiss", "params": { "id": 1 }, "result": "operation" },
-            { "name": "notifications.snoozeSharing", "params": { "generation": 1, "minutes": 15 }, "result": "notifications (0 minutes means until sharing ends)" },
-            { "name": "notifications.contextAction", "params": { "id": 1, "created_unix_ms": 1, "updated_unix_ms": 1, "key": "copy-code" }, "result": "copied (true only after clipboard ownership acknowledgement)" },
-            { "name": "notifications.setSettings", "params": { "countdown": true, "code_expiry_seconds": 0, "history_days": 30 }, "result": "notifications (optional field patch; persisted before acknowledgement)" },
-            { "name": "notifications.setReading", "params": { "monitor": "DP-1", "reading": true }, "result": "reading (renewable 3-second lease)" },
-            { "name": "notifications.clear", "params": {}, "result": "operation" },
-            { "name": "notifications.clearGroup", "params": { "group_key": "calendar" }, "result": "operation" },
-            { "name": "notifications.snooze", "params": { "id": 1, "until_unix_ms": 1768467500000_u64 }, "result": "operation" },
-            { "name": "notifications.invokeAction", "params": { "id": 1, "action_key": "default", "activation_token": null }, "result": "operation" },
-            { "name": "notifications.reply", "params": { "id": 1, "text": "Reply" }, "result": "operation" },
+            method_entry("notifications.togglePanel"),
+            method_entry("notifications.toggleDnd"),
+            method_entry("notifications.setDnd"),
+            method_entry("notifications.setAppPolicy"),
+            method_entry("notifications.prepareDelete"),
+            method_entry("notifications.delete"),
+            method_entry("notifications.list"),
+            method_entry("notifications.queryCenter"),
+            method_entry("notifications.queryHistory"),
+            method_entry("notifications.dismiss"),
+            method_entry("notifications.snoozeSharing"),
+            method_entry("notifications.contextAction"),
+            method_entry("notifications.setSettings"),
+            method_entry("notifications.setReading"),
+            method_entry("notifications.clear"),
+            method_entry("notifications.clearGroup"),
+            method_entry("notifications.snooze"),
+            method_entry("notifications.invokeAction"),
+            method_entry("notifications.reply"),
             { "name": "updates.refresh", "params": {}, "result": "updates" },
             { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
             { "name": "updates.getOverview", "params": {}, "result": "overview" },
@@ -670,7 +673,7 @@ fn generated_contract_fixture() -> Value {
             page.records
                 .iter()
                 .map(|r| {
-                    crate::activity::notifications::center::Preview::from_active(
+                    crate::activity::notifications::center::Candidate::from_active(
                         &r.notification,
                         "",
                     )

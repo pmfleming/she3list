@@ -9,7 +9,7 @@ use bar_api::{
     API, Call, ClientMessage, ClientRequest, ServerMessage, Snapshot, State, WireError, activity,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
-    method_entry, methods,
+    method_entry, methods, notifications,
     power::{battery, operations, profile, sleep},
     read_body, read_result,
     replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
@@ -134,6 +134,25 @@ typed!(
     activity::MarkDays,
     activity::ReadReceipt,
     activity::ReadSchedule,
+    notifications::TogglePanel,
+    notifications::ToggleDnd,
+    notifications::SetDnd,
+    notifications::SetAppPolicy,
+    notifications::PrepareDelete,
+    notifications::Delete,
+    notifications::List,
+    notifications::QueryCenter,
+    notifications::QueryHistory,
+    notifications::Dismiss,
+    notifications::SnoozeSharing,
+    notifications::ContextAction,
+    notifications::SetSettings,
+    notifications::SetReading,
+    notifications::Clear,
+    notifications::ClearGroup,
+    notifications::Snooze,
+    notifications::InvokeAction,
+    notifications::SendReply,
     battery::BatteryHistory,
     battery::SetThresholds,
     battery::SetProtection,
@@ -169,8 +188,6 @@ const LATER_STREAMS: &[&str] = &[
     stream::WORKAREA,
     stream::COMPOSITOR,
     stream::DISPLAY_POLICY,
-    stream::NOTIFICATIONS,
-    stream::NOTIFICATION_ACTIVE,
     stream::UPDATES,
 ];
 
@@ -324,8 +341,9 @@ fn the_lines_of_the_socket_have_messages_inside() -> Result<(), WireError> {
 
 const NEWER: &str = "from_a_newer_daemon";
 /// The keys in these are data.
-const MAPS: &[&str] = &["metadata_sources", "days"];
-/// These are closed, see `activity::location::Place` and `activity::agenda`.
+const MAPS: &[&str] = &["metadata_sources", "days", "app_policies"];
+/// These are closed, see `activity::location::Place`, `activity::agenda` and
+/// `notifications::settings`.
 const CLOSED: &[&str] = &[
     "place",
     "effective_place",
@@ -334,6 +352,7 @@ const CLOSED: &[&str] = &[
     "policy",
     "capabilities",
     "item",
+    "settings",
 ];
 
 /// Adds a field to every object, as a newer daemon may.
@@ -408,7 +427,14 @@ fn the_example_of_every_method_is_a_call() {
         };
     }
     examples!(
-        snapshot, status, activity, battery, operations, profile, sleep
+        snapshot,
+        status,
+        activity,
+        notifications,
+        battery,
+        operations,
+        profile,
+        sleep
     );
 }
 

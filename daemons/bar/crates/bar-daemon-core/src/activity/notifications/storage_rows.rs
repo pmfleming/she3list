@@ -4,6 +4,7 @@ use super::super::{
     model::{NotificationAction, NotificationHints},
 };
 use super::*;
+use bar_api::notifications::center::{Preview, PreviewHints};
 
 const CONTENT_COLUMNS: &str = "session_id,app_key,app_name,app_icon,identity_icon,summary,body,urgency,category,desktop_entry,image_path,sound_name,sound_file,resident,suppress_sound,image_data_present,created_unix_ms,updated_unix_ms,expires_unix_ms,group_key,source_monitor,snoozed_until_unix_ms,dnd_bypass,search_text";
 
@@ -125,19 +126,19 @@ impl NotificationStore {
                     .await?;
             }
         }
-        let p = Preview::from_active(n, "");
+        let p = Candidate::from_active(n, "");
         self.connection
             .execute(
                 "INSERT INTO notification_previews VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![
                     id,
-                    p.app_name,
-                    p.app_icon,
-                    p.identity_icon,
-                    p.hints.desktop_entry,
-                    p.hints.image_path,
-                    p.summary,
-                    p.body,
+                    p.preview.app_name,
+                    p.preview.app_icon,
+                    p.preview.identity_icon,
+                    p.preview.hints.desktop_entry,
+                    p.preview.hints.image_path,
+                    p.preview.summary,
+                    p.preview.body,
                     p.group_key,
                     p.repeat_key.as_ref().map(|key| key.2.clone()),
                     p.repeat_key.as_ref().map(|key| i64::from(key.3))
@@ -174,7 +175,7 @@ impl NotificationStore {
         )?)
     }
 
-    pub(super) async fn read_candidates(&self, query: &str) -> Result<Vec<Preview>> {
+    pub(super) async fn read_candidates(&self, query: &str) -> Result<Vec<Candidate>> {
         self.healthy()?;
         // Select the scope BEFORE joining/filtering. Search does not reach older
         // rows, and empty search never transfers normalized full bodies.
@@ -218,22 +219,24 @@ impl NotificationStore {
                     ))
                 })
                 .transpose()?;
-            previews.push(Preview {
+            previews.push(Candidate {
                 history_id: Some(row.get(0)?),
-                id: u32::try_from(row.get::<i64>(1)?)?,
-                created_unix_ms: unsigned(&row, 2)?,
-                app_key: row.get(3)?,
-                app_name: row.get(4)?,
-                app_icon: row.get(5)?,
-                identity_icon: row.get(6)?,
-                hints: center::PreviewHints {
-                    desktop_entry: row.get(7)?,
-                    image_path: row.get(8)?,
+                preview: Preview {
+                    id: u32::try_from(row.get::<i64>(1)?)?,
+                    created_unix_ms: unsigned(&row, 2)?,
+                    app_key: row.get(3)?,
+                    app_name: row.get(4)?,
+                    app_icon: row.get(5)?,
+                    identity_icon: row.get(6)?,
+                    hints: PreviewHints {
+                        desktop_entry: row.get(7)?,
+                        image_path: row.get(8)?,
+                    },
+                    summary,
+                    body,
+                    closed_unix_ms: optional_unsigned(&row, 11)?,
+                    snoozed_until_unix_ms: optional_unsigned(&row, 12)?,
                 },
-                summary,
-                body,
-                closed_unix_ms: optional_unsigned(&row, 11)?,
-                snoozed_until_unix_ms: optional_unsigned(&row, 12)?,
                 group_key: row.get(13)?,
                 repeat_key,
                 matches: boolean(&row, 16)?,

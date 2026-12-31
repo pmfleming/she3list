@@ -57,12 +57,15 @@
 //! # Changing a message
 //!
 //! The rules are those of `app-api`: a message may get more without a new version, and
-//! readers let pass what they do not know. Three things are different here:
+//! readers let pass what they do not know. Four things are different here:
 //!
 //! * A field of a **state** needs `#[serde(default)]` even inside the daemon, which reads
 //!   its own state back when a monitor failed.
 //! * An enum of a state is closed. Another value of it needs a new version, because an
 //!   older caller cannot read the whole state then.
+//! * Some types are closed, with `deny_unknown_fields`, because they are also parameters or
+//!   saved: places, the agenda, the policy of sleep, the settings of notifications. An
+//!   older caller cannot read them with another field. A theme can only get colours.
 //! * Refusals of wrong parameters name the type (`expected struct MediaRequest`). So the
 //!   types of parameters keep their names, however they look.
 //!
@@ -81,6 +84,7 @@ pub mod activity;
 pub mod component;
 pub mod events;
 pub mod fixtures;
+pub mod notifications;
 pub mod params;
 pub mod power;
 pub mod publication;
@@ -141,6 +145,7 @@ modules!(
     snapshot,
     status,
     activity,
+    notifications,
     power::battery,
     power::operations,
     power::profile,

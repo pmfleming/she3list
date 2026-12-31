@@ -71,6 +71,21 @@ codes! {
     TodoCreateFailed = "todo-create-failed",
     TodoCompleteFailed = "todo-complete-failed",
     TodoDeleteFailed = "todo-delete-failed",
+    /// Another program has the notifications.
+    NativeNotificationsRequired = "native-notifications-required",
+    NotificationNotFound = "notification-not-found",
+    NotificationActionNotFound = "notification-action-not-found",
+    NotificationOperationFailed = "notification-operation-failed",
+    NotificationPolicyFailed = "notification-policy-failed",
+    NotificationSnoozeFailed = "notification-snooze-failed",
+    NotificationDeleteFailed = "notification-delete-failed",
+    NotificationHistoryFailed = "notification-history-failed",
+    HistoryQueryInvalid = "history-query-invalid",
+    /// Something came or went since the page before. Begin again.
+    HistoryCursorStale = "history-cursor-stale",
+    /// Try again.
+    HistoryBusy = "history-busy",
+    HistoryUnavailable = "history-unavailable",
 }
 
 impl ErrorCode {

@@ -1,10 +1,11 @@
 //! Offline mutation examples use live DTOs, serializers and store publication.
 //! No notification server, application signal forwarding or persistence is started.
-use super::{notification_wire::*, read_wire};
+use super::{Refusal, answer, notification_wire::*, read_wire};
 use crate::{
-    activity::notifications::{model::*, policy::AppPolicy},
+    activity::notifications::{model::*, policy::AppPolicy, rules::*},
     state::StateStore,
 };
+use bar_api::{notifications::*, replies::ErrorCode};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
@@ -18,8 +19,8 @@ fn rejected<T: DeserializeOwned>(method: &str) -> Option<Value> {
             .expect("invalid request"),
     )
 }
-fn failed(code: ErrorCode) -> Value {
-    code.reply("Notification operation unavailable")
+fn unavailable(code: ErrorCode) -> Refusal {
+    Refusal::new(code, "Notification operation unavailable")
 }
 
 pub(super) async fn fixture() -> Value {
@@ -114,13 +115,13 @@ pub(super) async fn fixture() -> Value {
             "togglePanel" => (
                 json!({}),
                 Reply::Operation(Operation::TogglePanel),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 None,
             ),
             "toggleDnd" => (
                 json!({}),
                 Reply::Operation(Operation::ToggleDnd { enabled: true }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 None,
             ),
             "setDnd" => (
@@ -129,9 +130,9 @@ pub(super) async fn fixture() -> Value {
                     until_unix_ms: None,
                 }),
                 Reply::Notifications {
-                    notifications: &dnd,
+                    notifications: dnd.clone(),
                 },
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 rejected::<DndRequest>(&method),
             ),
             "setAppPolicy" => (
@@ -140,9 +141,9 @@ pub(super) async fn fixture() -> Value {
                     policy: policy.clone(),
                 }),
                 Reply::Notifications {
-                    notifications: &policies,
+                    notifications: policies.clone(),
                 },
-                failed(ErrorCode::PolicyFailed),
+                unavailable(ErrorCode::NotificationPolicyFailed),
                 rejected::<PolicyRequest>(&method),
             ),
             "prepareDelete" => (
@@ -151,9 +152,9 @@ pub(super) async fn fixture() -> Value {
                     selected: None,
                 }),
                 Reply::DeleteConfirmation {
-                    delete_confirmation: &challenge,
+                    delete_confirmation: challenge.clone(),
                 },
-                failed(ErrorCode::DeleteFailed),
+                unavailable(ErrorCode::NotificationDeleteFailed),
                 rejected::<DeleteScope>(&method),
             ),
             "delete" => (
@@ -161,10 +162,11 @@ pub(super) async fn fixture() -> Value {
                     token: challenge.token.clone(),
                     cancel: false,
                 }),
-                Reply::Deleted { deleted: 1 },
-                delete_error(anyhow::anyhow!(
-                    "Delete confirmation expired; request a new confirmation"
-                )),
+                Reply::Deletion(Deletion::Deleted { deleted: 1 }),
+                Refusal::new(
+                    ErrorCode::NotificationDeleteFailed,
+                    "Delete confirmation expired; request a new confirmation",
+                ),
                 rejected::<DeleteRequest>(&method),
             ),
             "cancelDelete" => (
@@ -172,20 +174,20 @@ pub(super) async fn fixture() -> Value {
                     token: challenge.token.clone(),
                     cancel: true,
                 }),
-                Reply::Cancelled { cancelled: true },
-                ErrorCode::NativeRequired.reply("native notifications are disabled"),
+                Reply::Deletion(Deletion::Cancelled { cancelled: true }),
+                native_required(),
                 rejected::<DeleteRequest>(&method),
             ),
             "dismiss" => (
                 value(NotificationRequest { id: 1 }),
                 Reply::Operation(Operation::Dismiss { id: 1 }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 rejected::<NotificationRequest>(&method),
             ),
             "clear" => (
                 json!({}),
                 Reply::Operation(Operation::Clear { closed: 1 }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 None,
             ),
             "clearGroup" => (
@@ -196,7 +198,7 @@ pub(super) async fn fixture() -> Value {
                     group_key: record.group_key.clone(),
                     closed: 1,
                 }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 rejected::<GroupRequest>(&method),
             ),
             "snooze" => (
@@ -208,7 +210,7 @@ pub(super) async fn fixture() -> Value {
                     id: 1,
                     until_unix_ms: until,
                 }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 rejected::<SnoozeRequest>(&method),
             ),
             "invokeAction" => (
@@ -221,7 +223,7 @@ pub(super) async fn fixture() -> Value {
                     id: 1,
                     action_key: "open".into(),
                 }),
-                failed(ErrorCode::OperationFailed),
+                unavailable(ErrorCode::NotificationOperationFailed),
                 rejected::<ActionRequest>(&method),
             ),
             "reply" => (
@@ -237,16 +239,11 @@ pub(super) async fn fixture() -> Value {
         };
         let stale = match key {
             "dismiss" | "reply" => Some(not_found(1)),
-            "snooze" => Some(
-                ErrorCode::SnoozeFailed
-                    .reply("notification is unavailable or duration has elapsed"),
-            ),
-            "invokeAction" => {
-                Some(ErrorCode::ActionNotFound.reply("notification or action is unavailable"))
-            }
+            "snooze" => Some(not_snoozed()),
+            "invokeAction" => Some(no_action()),
             _ => None,
         };
-        replies.insert(key.into(), json!({"method": method, "params": params, "success": super::success(body.body()), "failed": error, "rejected": rejected, "stale": stale}));
+        replies.insert(key.into(), json!({"method": method, "params": params, "success": answer(Ok(body)), "failed": error.reply(), "rejected": rejected, "stale": stale.map(Refusal::reply)}));
     }
     let mut changes = store.subscribe();
     store.update_notifications(dnd).await;
