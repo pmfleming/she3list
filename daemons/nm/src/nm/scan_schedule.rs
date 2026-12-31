@@ -240,7 +240,7 @@ pub(super) fn is_transient_scan_rejection(error: &anyhow::Error) -> bool {
 }
 
 /// Reads CLOCK_BOOTTIME milliseconds the way NetworkManager stamps `LastScan`.
-pub(super) fn boottime_ms() -> Option<i64> {
+pub(crate) fn boottime_ms() -> Option<i64> {
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
     let seconds: f64 = uptime.split_whitespace().next()?.parse().ok()?;
     Some((seconds * 1000.0) as i64)

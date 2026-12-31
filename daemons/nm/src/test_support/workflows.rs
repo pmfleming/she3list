@@ -50,6 +50,12 @@ pub(crate) struct State {
     pub(crate) updates: usize,
     pub(crate) secret_probes: usize,
     pub(crate) connectivity_checks: usize,
+    /// `Some(true)` ends a requested scan at once, `Some(false)` never. Without it
+    /// this NetworkManager cannot scan.
+    pub(crate) scans: Option<bool>,
+    last_scan: i64,
+    /// The connection leads to a sign-in page instead of the internet.
+    pub(crate) captive: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
 }
 
@@ -138,6 +144,9 @@ impl FakeNm {
             updates: 0,
             secret_probes: 0,
             connectivity_checks: 0,
+            scans: None,
+            last_scan: -1,
+            captive: false,
             cancellation: Arc::new(AtomicBool::new(false)),
         }));
         let server = peer.server.object_server();
@@ -146,6 +155,7 @@ impl FakeNm {
         server.at(PROFILE, Profile(state.clone()))?;
         server.at(DEVICE, Device(state.clone()))?;
         server.at(DEVICE, Wireless(state.clone()))?;
+        server.at(DEVICE, Statistics)?;
         server.at(AP1, AccessPoint(5180, "00:11:22:33:44:55", state.clone()))?;
         server.at(AP2, AccessPoint(2412, "00:11:22:33:44:66", state.clone()))?;
         server.at(ACTIVE, Active(state.clone()))?;
@@ -232,12 +242,33 @@ impl Manager {
     }
     fn check_connectivity(&self) -> u32 {
         self.0.lock().unwrap().connectivity_checks += 1;
-        4
+        if self.0.lock().unwrap().captive { 2 } else { 4 }
     }
     #[zbus(property)]
     fn connectivity(&self) -> u32 {
         // Internet reachability may still be unknown when the link is ready.
-        0
+        if self.0.lock().unwrap().captive { 2 } else { 0 }
+    }
+    #[zbus(property)]
+    fn version(&self) -> &str {
+        "1.56.0"
+    }
+    #[zbus(property)]
+    fn connectivity_check_uri(&self) -> &str {
+        if self.0.lock().unwrap().captive {
+            "http://192.0.2.1/check"
+        } else {
+            ""
+        }
+    }
+    #[zbus(property)]
+    fn primary_connection(&self) -> OwnedObjectPath {
+        let state = self.0.lock().unwrap();
+        path(if state.captive && state.current.is_some() {
+            ACTIVE
+        } else {
+            "/"
+        })
     }
     #[zbus(property)]
     fn wireless_enabled(&self) -> bool {
@@ -345,6 +376,31 @@ impl Settings {
 struct Profile(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl Profile {
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn version_id(&self) -> u64 {
+        self.0.lock().unwrap().updates as u64 + 1
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn unsaved(&self) -> bool {
+        false
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn flags(&self) -> u32 {
+        0
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn filename(&self) -> &str {
+        "/etc/NetworkManager/system-connections/example"
+    }
+    fn update2(
+        &self,
+        settings: ConnectionSettings,
+        _flags: u32,
+        _args: HashMap<String, OwnedVariant>,
+    ) -> HashMap<String, OwnedVariant> {
+        self.update(settings);
+        HashMap::new()
+    }
     fn get_settings(&self) -> ConnectionSettings {
         self.0.lock().unwrap().settings.clone()
     }
@@ -417,6 +473,26 @@ impl Wireless {
     fn get_access_points(&self) -> Vec<OwnedObjectPath> {
         vec![path(AP1), path(AP2)]
     }
+    async fn request_scan(
+        &self,
+        _options: HashMap<String, OwnedVariant>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        {
+            let mut state = self.0.lock().unwrap();
+            match state.scans {
+                Some(true) => state.last_scan = crate::nm::boottime_ms().unwrap_or(1),
+                Some(false) => {}
+                None => return Err(zbus::fdo::Error::UnknownMethod("RequestScan".into())),
+            }
+        }
+        self.last_scan_changed(&emitter).await?;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn last_scan(&self) -> i64 {
+        self.0.lock().unwrap().last_scan
+    }
     #[zbus(property)]
     fn wireless_capabilities(&self) -> u32 {
         0x640
@@ -436,6 +512,24 @@ impl Wireless {
         } else {
             path("/")
         }
+    }
+}
+struct Statistics;
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Statistics")]
+impl Statistics {
+    #[zbus(property)]
+    fn refresh_rate_ms(&self) -> u32 {
+        0
+    }
+    #[zbus(property)]
+    fn set_refresh_rate_ms(&self, _rate: u32) {}
+    #[zbus(property)]
+    fn rx_bytes(&self) -> u64 {
+        4_294_967_296
+    }
+    #[zbus(property)]
+    fn tx_bytes(&self) -> u64 {
+        1_073_741_824
     }
 }
 struct AccessPoint(u32, &'static str, Arc<Mutex<State>>);
@@ -503,10 +597,10 @@ struct Vpn(Arc<Mutex<State>>);
 impl Vpn {
     #[zbus(property(emits_changed_signal = "false"))]
     fn vpn_state(&self) -> u32 {
-        if self.0.lock().unwrap().active_state() == 2 {
-            5
-        } else {
-            6
+        match self.0.lock().unwrap().active_state() {
+            2 => 5,
+            1 => 3,
+            _ => 6,
         }
     }
 }
