@@ -413,8 +413,8 @@ impl Model {
                 }
             }
         }
-        if let Some(unsure) = self.unsure_gates.get(0) {
-            return Bottom::UnsureGate(unsure.id);
+        if let Some(id) = self.first_in_doubt() {
+            return Bottom::UnsureGate(id);
         }
         if let Some(unsure) = self.unsure_levels.get(0) {
             return Bottom::UnsureLevel(unsure.id, self.told_level(unsure.id));

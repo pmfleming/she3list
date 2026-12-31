@@ -3,10 +3,11 @@
 //! What was not told is never called shut. Shutting is about every microphone and is
 //! possible whenever one is open or may be; opening is about the one in use only.
 
-use crate::model::{ANSWER_MS, Doing, GUARD_MS, Model, SHOW_MS, UnsureGate, is};
+use crate::model::{ANSWER_MS, Adrift, Doing, GUARD_MS, Model, SHOW_MS, UnsureGate, is, is_later};
 use crate::news::Turn;
 use crate::seam::{Kind, Reply, ThingId, Want};
 use crate::show::{Why, Word};
+use crate::text::{Text, copy, same};
 
 /// How a microphone stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,29 +42,158 @@ pub struct Turning {
 }
 
 impl Model {
-    /// Was it to be opened or shut, and nobody knows whether it was?
-    fn is_gate_unsure(&self, id: ThingId) -> bool {
+    /// It was to be opened or shut, and nobody knows whether it was.
+    fn unsure_gate(&self, id: ThingId) -> Option<UnsureGate> {
         let mut i = 0;
         while i < self.unsure_gates.len() {
             if let Some(unsure) = self.unsure_gates.get(i) {
                 if unsure.id == id {
-                    return true;
+                    return Some(*unsure);
                 }
             }
             i = i.saturating_add(1);
         }
-        false
+        None
+    }
+
+    /// The first microphone that is in doubt because of what was asked of it.
+    pub fn first_in_doubt(&self) -> Option<ThingId> {
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                if self.gate(unsure.id) == Gate::Unsure {
+                    return Some(unsure.id);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
     }
 
     /// Nobody knows any more how this microphone stands. It takes nothing away from what
-    /// is in doubt about another one.
-    pub(crate) fn note_unsure_gate(&mut self, id: ThingId, open: bool) {
-        self.forget_unsure_gate(id);
-        self.unsure_gates.push(UnsureGate {
-            id,
-            open,
+    /// is in doubt about another one, nor from an opening.
+    fn note_unsure_gate(&mut self, new: UnsureGate) {
+        let mut new = new;
+        if let Some(old) = self.unsure_gate(new.id) {
+            if is_later(old.after, new.after) {
+                new.after = old.after;
+            }
+            // Whatever becomes of shutting, it may have been opened, or may still be.
+            if old.open && (!new.open || old.ask.is_some()) {
+                (new.open, new.ask) = (true, old.ask);
+            }
+        }
+        self.forget_unsure_gate(new.id);
+        self.unsure_gates.push(new);
+    }
+
+    /// Nobody will hear what becomes of this, or it was answered and is not shown.
+    pub(crate) fn note_unsure_turning(&mut self, turning: Turning) {
+        self.note_unsure_gate(UnsureGate {
+            id: turning.id,
+            open: turning.open,
+            ask: if turning.said {
+                None
+            } else {
+                Some(turning.ask)
+            },
             after: self.last_ask,
         });
+    }
+
+    /// The microphones have changed. An opening that has no answer yet may still be done:
+    /// with today's daemon to whichever is in use by then, else to the one it was asked
+    /// for, which may have come back.
+    pub(crate) fn note_who_may_open(&mut self) {
+        let Some(id) = self.microphone else {
+            return;
+        };
+        let mut found = None;
+        if let (Some(adrift), Some(thing)) = (&self.adrift, self.thing(id)) {
+            if !self.whole || same(&adrift.key, &thing.told.key) {
+                found = Some((adrift.ask, adrift.after));
+            }
+        }
+        if !self.whole {
+            let mut i = 0;
+            while i < self.unsure_gates.len() {
+                if let Some(unsure) = self.unsure_gates.get(i) {
+                    if let (true, Some(ask)) = (unsure.open, unsure.ask) {
+                        found = Some((ask, unsure.after));
+                    }
+                }
+                i = i.saturating_add(1);
+            }
+            if let Some(turning) = self.turning {
+                if turning.open && !turning.said && turning.id != id {
+                    found = Some((turning.ask, turning.ask));
+                }
+            }
+        }
+        if let Some((ask, after)) = found {
+            self.note_unsure_gate(UnsureGate {
+                id,
+                open: true,
+                ask: Some(ask),
+                after,
+            });
+        }
+    }
+
+    /// The daemon has answered something that nobody waits for any more. `false` if that
+    /// is not about a microphone.
+    pub(crate) fn hear_late(&mut self, ask: u32, reply: Reply) -> bool {
+        let mut found = false;
+        if let Some(adrift) = &self.adrift {
+            found = adrift.ask == ask;
+        }
+        if found && reply != Reply::Unknown {
+            self.adrift = None;
+        }
+        let gates = std::mem::take(&mut self.unsure_gates);
+        let mut i = 0;
+        while i < gates.len() {
+            if let Some(unsure) = gates.get(i) {
+                let about = unsure.ask == Some(ask);
+                found = found || about;
+                let new = match reply {
+                    Reply::Refused if about => None,
+                    // It is told as open already.
+                    Reply::Done if about && unsure.open && self.muted(unsure.id) == Some(false) => {
+                        None
+                    }
+                    Reply::Done if about => Some(UnsureGate {
+                        ask: None,
+                        ..*unsure
+                    }),
+                    _ => Some(*unsure),
+                };
+                if let Some(new) = new {
+                    self.unsure_gates.push(new);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        found
+    }
+
+    /// The microphone that is being opened has gone. `true` if there was one.
+    pub(crate) fn let_opening_go(&mut self, key: &Text) -> bool {
+        let Some(turning) = self.turning else {
+            return false;
+        };
+        if !turning.open || self.thing(turning.id).is_some() {
+            return false;
+        }
+        self.turning = None;
+        if !turning.said {
+            self.adrift = Some(Adrift {
+                key: copy(key),
+                ask: turning.ask,
+                after: turning.ask,
+            });
+        }
+        true
     }
 
     /// Those that were to be opened.
@@ -106,16 +236,16 @@ impl Model {
 
     /// How a microphone stands. Not here is not shut either, but nobody asks.
     pub fn gate(&self, id: ThingId) -> Gate {
-        if self.is_gate_unsure(id) {
-            return Gate::Unsure;
-        }
-        if self.is_opening(id) && self.muted(id) != Some(false) {
-            return Gate::Unsure;
-        }
+        let unsure = self.unsure_gate(id);
         match self.muted(id) {
-            Some(true) => Gate::Shut,
-            Some(false) => Gate::Open,
             None => Gate::Unsure,
+            Some(true) if unsure.is_some() || self.is_opening(id) => Gate::Unsure,
+            Some(true) => Gate::Shut,
+            // What was to be opened, and is told as open, is open.
+            Some(false) => match unsure {
+                Some(unsure) if !unsure.open => Gate::Unsure,
+                _ => Gate::Open,
+            },
         }
     }
 
@@ -212,7 +342,7 @@ impl Model {
         if let Some(before) = self.turning {
             // An opening that is on its way may still be done, whatever becomes of this.
             if before.open {
-                self.note_unsure_gate(before.id, true);
+                self.note_unsure_turning(before);
             }
         }
         let first = match self.first_to_shut() {
@@ -244,6 +374,7 @@ impl Model {
         let Some(turning) = self.turning else {
             return;
         };
+        self.hear_late(turning.ask, reply);
         match reply {
             Reply::Done => {
                 self.turning = Some(Turning {
@@ -255,7 +386,11 @@ impl Model {
             }
             Reply::Refused => {
                 self.turning = None;
-                turn.say(Word::GateRefused(self.name(turning.id), turning.open));
+                turn.say(if turning.open && !is(self.microphone, turning.id) {
+                    Word::NothingOpened
+                } else {
+                    Word::GateRefused(self.name(turning.id), turning.open)
+                });
             }
             Reply::Unknown => self.doubt_gate(turn),
         }
@@ -269,7 +404,7 @@ impl Model {
         if self.thing(turning.id).is_none() {
             return;
         }
-        self.note_unsure_gate(turning.id, turning.open);
+        self.note_unsure_turning(turning);
         turn.say(Word::GateUnsure(self.name(turning.id), turning.open));
     }
 
@@ -279,10 +414,9 @@ impl Model {
             return;
         };
         if turning.open {
-            if !is(self.microphone, turning.id) {
-                self.turning = None;
-                turn.say(Word::NothingOpened);
-            } else if self.muted(turning.id) == Some(false) {
+            // Not before the answer: if somebody else has opened it, the request is still on
+            // its way, and opens it again after it was shut.
+            if turning.said && self.muted(turning.id) == Some(false) {
                 self.turning = None;
                 self.forget_unsure_gate(turning.id);
                 let heard = self.listening_to(turning.id).len();
@@ -294,6 +428,7 @@ impl Model {
             // that nobody has confirmed.
             self.turning = None;
             self.unsure_gates = Vec::new();
+            self.adrift = None;
             self.shut = self.now.ms.saturating_add(GUARD_MS);
             turn.say(Word::Shut(self.name(turning.id), turning.count));
         }

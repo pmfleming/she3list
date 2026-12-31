@@ -4,7 +4,7 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
+    Adrift, Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
     Service, Thing, Went, holds, is, is_later, place_in, with_key, with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
@@ -168,7 +168,7 @@ impl Model {
         self.service = Service::Lost(self.now.ms.saturating_add(LOST_MS));
         if let Some(turning) = self.turning.take() {
             // It may have been done, and may have to be known.
-            self.note_unsure_gate(turning.id, turning.open);
+            self.note_unsure_turning(turning);
         }
         self.errand = None;
         self.reading = None;
@@ -217,15 +217,20 @@ impl Model {
         self.output = with_some_key(&self.things, Kind::Output, &state.output);
         self.microphone = with_some_key(&self.things, Kind::Microphone, &state.microphone);
         self.sort();
+        if !known_before {
+            // What was not known before may have happened long ago. But an opening may
+            // still come: the request outlives the connection.
+            self.unsure_gates = self.openings_in_doubt();
+            self.unsure_levels = Vec::new();
+        }
+        let stops = self.let_go_of_openings(&before);
+        self.look_at_doubts(&before);
+        self.note_who_may_open();
         if known_before {
             self.note_what_went(&before);
             self.note_what_came(&before, turn);
             self.guard_changes(&before, turn);
         } else {
-            // What was not known before may have happened long ago. But an opening may
-            // still come: the request outlives the connection.
-            self.unsure_gates = self.openings_in_doubt();
-            self.unsure_levels = Vec::new();
             self.went = None;
         }
         if was == Service::Down {
@@ -233,11 +238,16 @@ impl Model {
         }
         self.let_go_of_gone(&before);
         self.choose_after(&before);
-        self.look_at_doubts(&before);
         self.look_at_errand(turn);
         self.note_told_of_levels(&before);
         self.look_at_levels(turn);
         self.look_at_gate(turn);
+        if stops {
+            turn.say(match self.first_in_doubt() {
+                Some(id) => Word::GateUnsure(self.name(id), true),
+                None => Word::NothingOpened,
+            });
+        }
     }
 
     /// Something is told of a level that was asked for.
@@ -267,7 +277,8 @@ impl Model {
         };
         let mut old = false;
         if let Some(reading) = self.reading {
-            old = !self.unsure_gates.is_empty() && !is_later(reading.ask, turning.ask);
+            let doubts = !self.unsure_gates.is_empty() || self.adrift.is_some();
+            old = doubts && !is_later(reading.ask, turning.ask);
         }
         self.turning = Some(crate::gate::Turning {
             told: turning.told || !old,
@@ -370,7 +381,7 @@ impl Model {
                 };
                 if is_new && new.told.kind != Kind::Program && headset.is_none() {
                     let shut = match self.pair(new) {
-                        Some(id) => self.muted(id) == Some(true),
+                        Some(id) => self.gate(id) == Gate::Shut,
                         None => false,
                     };
                     turn.say(Word::Came(copy(&new.told.name), shut));
@@ -418,9 +429,11 @@ impl Model {
                             if self.turning.is_none() && asked.is_none() {
                                 let name = copy(&new.told.name);
                                 match new.told.muted {
-                                    Some(true) => turn.say(Word::ShutElsewhere(name)),
+                                    Some(true) if self.gate(new.id) == Gate::Shut => {
+                                        turn.say(Word::ShutElsewhere(name));
+                                    }
                                     Some(false) => turn.say(Word::OpenedElsewhere(name)),
-                                    None => {}
+                                    _ => {}
                                 }
                             }
                         } else if changed && silent && !is(muting, new.id) && !own {
@@ -596,6 +609,34 @@ impl Model {
         self.choose_quietly(next);
     }
 
+    /// Of the microphones that were to be opened, those that have gone. `true` if one of
+    /// them was still being opened.
+    fn let_go_of_openings(&mut self, before: &Before) -> bool {
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                let gone = self.thing(unsure.id).is_none();
+                if let (true, true, Some(ask), Some(old)) =
+                    (gone, unsure.open, unsure.ask, was(before, unsure.id))
+                {
+                    self.adrift = Some(Adrift {
+                        key: copy(&old.told.key),
+                        ask,
+                        after: unsure.after,
+                    });
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let Some(turning) = self.turning else {
+            return false;
+        };
+        match was(before, turning.id) {
+            Some(old) => self.let_opening_go(&old.told.key),
+            None => false,
+        }
+    }
+
     /// What was not confirmed may have been told now.
     fn look_at_doubts(&mut self, before: &Before) {
         let mut gates = Vec::new();
@@ -604,7 +645,11 @@ impl Model {
             if let Some(unsure) = self.unsure_gates.get(i) {
                 let now = self.muted(unsure.id);
                 let mut knows = self.thing(unsure.id).is_none();
-                if let Some(old) = was(before, unsure.id) {
+                if unsure.open {
+                    // Only that it is open shows it done, and only after the answer: until
+                    // then it may be done at any moment.
+                    knows = knows || (unsure.ask.is_none() && now == Some(false));
+                } else if let Some(old) = was(before, unsure.id) {
                     // That it is told again after nobody knew it is no change.
                     let known = now.is_some() && old.told.muted.is_some();
                     knows = knows || (known && now != old.told.muted);
@@ -654,6 +699,9 @@ impl Model {
                 return;
             }
         }
+        if self.hear_late(ask, reply) {
+            return;
+        }
         if self.hear_wait(ask, reply, turn) {
             return;
         }
@@ -695,14 +743,22 @@ impl Model {
         // First of all what is known of the microphones: of a level it is said how its
         // microphone stands.
         let mut read = Turn::nothing();
+        if let Some(adrift) = &self.adrift {
+            if is_later(reading.ask, adrift.after) {
+                self.adrift = None;
+            }
+        }
         let gates = std::mem::take(&mut self.unsure_gates);
         let mut i = 0;
         while i < gates.len() {
             if let Some(unsure) = gates.get(i) {
                 if !is_later(reading.ask, unsure.after) {
                     self.unsure_gates.push(*unsure);
-                } else if let Some(muted) = self.muted(unsure.id) {
-                    read.say(Word::GateIs(self.name(unsure.id), !muted));
+                } else {
+                    let gate = self.gate(unsure.id);
+                    if gate != Gate::Unsure {
+                        read.say(Word::GateIs(self.name(unsure.id), gate == Gate::Open));
+                    }
                 }
             }
             i = i.saturating_add(1);

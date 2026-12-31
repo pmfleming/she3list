@@ -615,18 +615,102 @@ fn only_the_switch_opens_a_microphone() {
     let turn = tell(&mut m, 3, open);
     assert!(matches!(said(&turn), Some(Word::Opened(_, 1))));
 
-    // It is another one by now: nothing is said to be open.
+    // It is another one by now: nothing is said to be open, and nothing is said at all
+    // before the answer.
+    let (mut m, open) = overtaken(true);
+    assert!(m.turning.is_some());
+    let turn = m.hear(at(3), &answer(only(&open).number, Reply::Refused));
+    assert_eq!(turn.says, vec![Word::NothingOpened]);
+    assert_eq!(m.is_open(), Some(false));
+}
+
+/// A microphone was to be opened, and before the answer another one is in use.
+fn overtaken(whole: bool) -> (Model, Turn) {
+    let mut state = room();
+    state.whole = whole;
+    let mut m = panel_of(state.clone());
+    let open = m.wish(at(1), Wish::Gate);
+    state.microphone = Some(text("key Buds ear"));
+    let turn = tell(&mut m, 2, state);
+    assert_eq!(turn.says, vec![]);
+    (m, open)
+}
+
+/// `audio.mic.known`: today's daemon opens whichever microphone is in use when it comes to
+/// the request, and a request without an answer can still come at any moment.
+#[test]
+fn an_opening_may_hit_the_microphone_that_is_in_use_by_then() {
+    let gates = |m: &Model| ["Desk", "Buds ear"].map(|name| m.gate(id_of(m, name)));
+    let both = [Gate::Unsure, Gate::Unsure];
+    // One that is whole opens the one it was asked for, or none.
+    let (m, _) = overtaken(true);
+    assert_eq!(gates(&m), [Gate::Unsure, Gate::Shut]);
+    let (m, open) = overtaken(false);
+    assert_eq!(gates(&m), both);
+    let hears = |reply| {
+        let mut m = m.clone();
+        m.hear(at(3), &answer(only(&open).number, reply));
+        m
+    };
+    assert_eq!(gates(&hears(Reply::Refused)), [Gate::Shut; 2]);
+    assert_eq!(gates(&hears(Reply::Unknown)), both);
+    // It was done, but to which of them is seen only when one is told as open.
+    let mut m = hears(Reply::Done);
+    assert_eq!(gates(&m), both);
+    let mut state = with(room(), "Buds ear", |it| it.muted = Some(false));
+    (state.whole, state.microphone) = (false, Some(text("key Buds ear")));
+    tell(&mut m, 4, state);
+    assert_eq!(gates(&m), [Gate::Unsure, Gate::Open]);
+
+    // The answer comes after the panel has given up.
+    for reply in [Reply::Refused, Reply::Done] {
+        let mut m = panel();
+        let open = m.wish(at(1), Wish::Gate);
+        m.pass(at(1 + ANSWER_MS));
+        assert_eq!(gates(&m)[0], Gate::Unsure);
+        m.hear(at(6000), &answer(only(&open).number, reply));
+        let left = if reply == Reply::Done {
+            Gate::Unsure
+        } else {
+            Gate::Shut
+        };
+        assert_eq!(gates(&m)[0], left);
+    }
+    // Somebody else opens it and shuts it again, and only then the request comes.
     let mut m = panel();
     m.wish(at(1), Wish::Gate);
-    let turn = tell(
-        &mut m,
-        2,
-        State {
-            microphone: Some(text("key Buds ear")),
-            ..room()
-        },
-    );
-    assert_eq!(said(&turn), Some(&Word::NothingOpened));
+    tell(&mut m, 2, with(room(), "Desk", |it| it.muted = Some(false)));
+    assert_eq!(gates(&m)[0], Gate::Open);
+    tell(&mut m, 3, room());
+    assert_eq!(gates(&m)[0], Gate::Unsure);
+}
+
+/// `audio.mic.known`: the microphone goes while it is being opened.
+#[test]
+fn an_opening_waits_for_a_microphone_that_went() {
+    let gone = || without(room(), &["Desk"]);
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    let turn = tell(&mut m, 2, gone());
+    assert_eq!((said(&turn), m.turning), (Some(&Word::NothingOpened), None));
+    assert_eq!(m.is_open(), Some(false));
+    tell(&mut m, 3, room());
+    assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
+
+    // Today's daemon opens the one that is in use instead.
+    let mut m = panel_of(State {
+        whole: false,
+        ..room()
+    });
+    m.wish(at(1), Wish::Gate);
+    let mut state = State {
+        whole: false,
+        ..gone()
+    };
+    state.microphone = Some(text("key Buds ear"));
+    let turn = tell(&mut m, 2, state);
+    let word = Word::GateUnsure(text("Buds ear"), true);
+    assert_eq!((said(&turn), m.is_open()), (Some(&word), None));
 }
 
 /// `audio.mic.again`

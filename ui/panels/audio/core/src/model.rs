@@ -108,8 +108,23 @@ pub struct UnsureGate {
     pub id: ThingId,
     /// It was to be opened.
     pub open: bool,
+    /// The number of the request while it has no answer: then it may still be done, at any
+    /// moment.
+    pub ask: Option<u32>,
     /// The number of the last request when that became so. Only a reading that was asked
     /// for later says how it is.
+    pub after: u32,
+}
+
+/// A microphone was to be opened, but went before there was an answer. If it comes back, or
+/// if the daemon opens whichever is in use, that may still be done.
+#[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
+pub struct Adrift {
+    /// The key of the microphone.
+    pub key: Text,
+    /// The number of the request.
+    pub ask: u32,
+    /// As in [`UnsureGate`].
     pub after: u32,
 }
 
@@ -197,6 +212,8 @@ pub struct Model {
     pub reading: Option<Reading>,
     /// See [`UnsureGate`]. One for each microphone at most.
     pub unsure_gates: Vec<UnsureGate>,
+    /// See [`Adrift`]. The last one.
+    pub adrift: Option<Adrift>,
     /// See [`UnsureLevel`]. One for each thing at most.
     pub unsure_levels: Vec<UnsureLevel>,
     /// What went last. It is told until something else is done.
@@ -320,6 +337,7 @@ impl Model {
             turning: None,
             reading: None,
             unsure_gates: Vec::new(),
+            adrift: None,
             unsure_levels: Vec::new(),
             went: None,
             guard: 0,

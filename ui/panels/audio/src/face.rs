@@ -687,7 +687,7 @@ impl Looks for Audio {
             USE | TAKE | SEND | AGAIN => true,
             // It stands on the picture.
             MUSIC => true,
-            CHECK => model.unsure_gates.is_empty() && model.unsure_levels.is_empty(),
+            CHECK => model.first_in_doubt().is_none() && model.unsure_levels.is_empty(),
             _ => false,
         };
         look

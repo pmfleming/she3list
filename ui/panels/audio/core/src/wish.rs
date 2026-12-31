@@ -64,7 +64,7 @@ impl Model {
             Wish::Check => {
                 return if self.reading.is_some() {
                     Some(Why::Reading)
-                } else if !self.unsure_gates.is_empty() || !self.unsure_levels.is_empty() {
+                } else if self.first_in_doubt().is_some() || !self.unsure_levels.is_empty() {
                     None
                 } else {
                     Some(Why::NothingUnsure)

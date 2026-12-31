@@ -266,7 +266,7 @@ the programs.
 
 ### What it asks
 
-Each request has a number; the answer comes back with it. After the answer the panel waits
+Each request has a number; the answer comes back with it. The daemon does them in the order in which they were asked: once a later one is done, an earlier one is over. After the answer the panel waits
 until a message shows the change.
 
 | The panel asks | In the core | The daemon's method | What is missing |
@@ -276,7 +276,7 @@ until a message shows the change.
 | Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. To bring back a level that was muted takes a second request after this one. |
 | Mute an output or a program | `Want::Mute` | `audio.setMuted {muted}` | Only of the output in use. |
 | Shut every microphone | `Want::Shut` | `audio.setInputMuted {muted: true}` | It shuts only the one in use. **Another one that is open stays open.** It must answer *done* only when they are shut: a message that comes after the request is taken for the proof, and if none comes within 2 s the panel says that a microphone may be open. |
-| Open the one in use | `Want::Open` | `audio.setInputMuted {muted: false}` | It should name the microphone, so that a change in between cannot open another one. |
+| Open the one in use | `Want::Open` | `audio.setInputMuted {muted: false}` | It should name the microphone, and refuse if that is not in use any more. As it is, a change in between opens another one: until the answer the panel shows both as perhaps open. |
 | Use another output | `Want::Use` | **missing** | Sets the default output. |
 | Use another microphone | `Want::Use` | **missing** | In one step: mute the new one, set it as the default, mute the one before. A microphone must not be open for a moment in between. |
 | Send a program | `Want::Send` | **missing** | Sets or clears `target.object` of the stream. |
@@ -342,7 +342,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
 | `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
-| `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until the daemon tells a change of it, or everything was read again. A reading that was asked for before does not count. | |
+| `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until the daemon tells a change of it, or everything was read again. A reading that was asked for before does not count. A microphone that was to be opened is in doubt until it is told as open, or read: the request may still come, also after the connection was lost, and also to another microphone. | |
 | `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. The hand on the waves and F5 are no exception; once the daemon is certainly gone F5 asks again. | P |
 | `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so, nor does the hand on the waves; only shutting a microphone works. | P |
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
