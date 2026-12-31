@@ -5,6 +5,7 @@ use std::{
     io::{self, Write as _},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use store_logic::recovery::Copies;
@@ -549,34 +550,44 @@ pub(crate) fn noted(path: &Path) -> io::Result<bool> {
 
 /// Write a small record so that readers see the old one or the new one.
 pub(crate) fn write_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
-    let temporary = draft_record(path, lines)?;
-    fs::rename(&temporary, path)?;
-    path.parent().map_or(Ok(()), sync_directory)
+    place_record(path, lines, |draft| fs::rename(draft, path))
 }
 
 /// Write a record that nobody has written yet. Whoever is first decides.
 pub(crate) fn write_first_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
-    let temporary = draft_record(path, lines)?;
-    match rename_new(&temporary, path) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => fs::remove_file(&temporary),
-        Err(error) => Err(error),
-        Ok(()) => path.parent().map_or(Ok(()), sync_directory),
+    match place_record(path, lines, |draft| rename_new(draft, path)) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
     }
 }
 
-fn draft_record(path: &Path, lines: &[(&str, String)]) -> io::Result<PathBuf> {
-    let temporary = beside(path, &format!(".{}.tmp", std::process::id()));
-    // Our own leftover of an interrupted write.
-    match fs::remove_file(&temporary) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+/// Write a record under a name that nobody else has, also no other thread of
+/// this process, and then give it its own.
+fn place_record(
+    path: &Path,
+    lines: &[(&str, String)],
+    place: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let draft = beside(path, &format!(".{}-{number}.tmp", std::process::id()));
+    // Left by a process that was killed and had the same number.
+    remove(&draft)?;
+    let placed = write_lines(&draft, lines).and_then(|()| place(&draft));
+    if placed.is_err() {
+        // The first error is the one that says what is wrong.
+        let _ = remove(&draft);
     }
-    let mut file = private_file(&temporary, Create::New)?;
+    placed?;
+    path.parent().map_or(Ok(()), sync_directory)
+}
+
+fn write_lines(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
+    let mut file = private_file(path, Create::New)?;
     for (name, value) in lines {
         writeln!(file, "{name}={}", value.replace('\n', " "))?;
     }
-    file.sync_all()?;
-    Ok(temporary)
+    file.sync_all()
 }
 
 pub(crate) fn read_record(path: &Path) -> Vec<(String, String)> {
@@ -750,6 +761,41 @@ mod tests {
         assert!(Lock::exclusive(&path)?.is_none());
         drop((first, second));
         assert!(Lock::exclusive(&path)?.is_some());
+        Ok(())
+    }
+
+    /// A service's thread and the writer may leave the same note at once.
+    #[test]
+    fn a_record_is_written_whole_by_several_threads() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("note");
+        let work = |thread: usize| {
+            let lines: Vec<_> = (0..20 * (thread + 1))
+                .map(|_| ("thread", thread.to_string()))
+                .collect();
+            for _ in 0..200 {
+                write_record(&path, &lines)?;
+                let found = read_record(&path);
+                let first = found.first().map_or("", |(_, value)| value.as_str());
+                let thread: usize = first.parse().expect("a whole line");
+                assert_eq!(found.len(), 20 * (thread + 1));
+            }
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|thread| scope.spawn(move || work(thread)))
+                .collect();
+            let ended = threads
+                .into_iter()
+                .map(|thread| thread.join().expect("no panic"));
+            ended.collect::<io::Result<()>>()
+        })?;
+        assert_eq!(
+            fs::read_dir(root.path())?.count(),
+            1,
+            "nothing else is left"
+        );
         Ok(())
     }
 }
