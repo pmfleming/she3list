@@ -635,7 +635,7 @@ mod tests {
         entry = replaced.entry.entry;
         // The second file goes, although the first still cannot.
         backend.remove_entry(&entry.id, None).unwrap_err();
-        assert_eq!(files_in(contents.clone()), [stuck.clone()]);
+        assert_eq!(files_in(contents.clone()), std::slice::from_ref(&stuck));
         std::fs::remove_dir(&stuck).unwrap();
         std::fs::write(&stuck, b"made-up").unwrap();
         store.insert("text/plain", b"made-up").unwrap();

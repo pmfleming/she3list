@@ -61,6 +61,9 @@ pub struct Erasures {
     pub bytes: u64,
 }
 
+#[cfg(test)]
+type Act = Box<dyn FnOnce(&Path) + Send>;
+
 /// When to erase. The answer to a deletion does not wait for it.
 #[derive(Default)]
 pub(super) struct Schedule {
@@ -70,7 +73,7 @@ pub(super) struct Schedule {
     done: Erasures,
     /// What someone else does with the file just when nobody has the lock.
     #[cfg(test)]
-    meanwhile: Option<Box<dyn FnOnce(&Path) + Send>>,
+    meanwhile: Option<Act>,
 }
 impl Schedule {
     fn want(&mut self, now: Instant) {
@@ -940,7 +943,8 @@ mod tests {
             });
             assert!(fs::metadata(sidecar(path, "-wal")).unwrap().len() > 0);
         }
-        let acts: [(&str, fn(&Path)); 7] = [
+        type Named = (&'static str, fn(&Path));
+        let acts: [Named; 7] = [
             ("a row", |it| {
                 written(it, "UPDATE store_meta SET sequence=sequence+1");
             }),
