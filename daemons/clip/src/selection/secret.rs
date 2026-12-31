@@ -42,7 +42,7 @@ impl Drop for Admission {
 pub(super) fn publish(text: Vec<u8>, seconds: u16) -> Result<(), String> {
     super::validate_sensitive(&text, seconds)?;
     OWNERS
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             (n < 16).then_some(n + 1)
         })
         .map_err(|_| "Too many sensitive clipboard owners")?;

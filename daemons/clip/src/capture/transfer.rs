@@ -27,7 +27,7 @@ pub(super) struct Reservation {
 impl Budget {
     pub fn reserve(self: &Arc<Self>, bytes: u64) -> Option<Reservation> {
         self.0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
                 used.checked_add(bytes).filter(|next| *next <= TOTAL_BYTES)
             })
             .ok()
