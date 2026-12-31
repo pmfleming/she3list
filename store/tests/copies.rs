@@ -421,6 +421,8 @@ async fn large_contents_go_where_the_database_goes() {
         (Copies::Snapshots, Some(Request::StartEmpty)),
         (Copies::OnlyDamaged, None),
         (Copies::Never, None),
+        (Copies::AskEachTime, Some(Request::StartEmpty)),
+        (Copies::AskEachTime, Some(Request::DeleteAndStartEmpty)),
     ] {
         for (wrong, fault) in ["missing", "a bad page"].into_iter().flat_map(|wrong| {
             [
@@ -478,7 +480,8 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(bodies(&handle, "alpha").await, expected, "{case}");
             let set_aside = store.health().set_aside;
             let moved = |path: &&PathBuf| path.join("digest").exists();
-            let kept = usize::from(!restored && copies != Copies::Never);
+            let deleted = copies == Copies::Never || request == Some(Request::DeleteAndStartEmpty);
+            let kept = usize::from(!restored && !deleted);
             assert_eq!(set_aside.iter().filter(moved).count(), kept, "{case}");
             if kept == 1 {
                 let record = store.health().last_recovery.unwrap();
