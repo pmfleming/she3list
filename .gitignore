@@ -1,6 +1,16 @@
+# Build output
 /target/
 **/target/
 /result
 /result-*
+/lenses/tv/toolchain/result
+/lenses/tv/toolchain/result-*
 *.profraw
 .direnv/
+# A local verification ledger
+/.tv/
+# Pictures that the user interface's tests keep
+/shots-out/
+# The owner's notes
+/plan/
+/research/
