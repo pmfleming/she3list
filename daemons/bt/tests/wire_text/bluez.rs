@@ -40,6 +40,25 @@ pub struct Radio {
     pub connects: Arc<Mutex<Connects>>,
     /// Where the daemon's pairing agent is: the name of its connection and its path.
     pub agent: Arc<Mutex<Option<(String, OwnedObjectPath)>>>,
+    pub held: Held,
+}
+
+/// The methods that are not answered for now, by name.
+#[derive(Clone, Default)]
+pub struct Held(Arc<tokio::sync::watch::Sender<Vec<&'static str>>>);
+
+#[allow(dead_code)] // Only the in-process test holds any.
+impl Held {
+    pub fn hold(&self, method: &'static str) {
+        self.0.send_modify(|held| held.push(method));
+    }
+    pub fn release(&self) {
+        self.0.send_replace(Vec::new());
+    }
+    pub async fn pass(&self, method: &str) {
+        let mut held = self.0.subscribe();
+        let _ = held.wait_for(|held| !held.contains(&method)).await;
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,8 +81,9 @@ impl AgentManager {
 }
 
 pub struct Adapter {
+    held: Held,
     address: &'static str,
-    alias: String,
+    alias: Mutex<String>,
     powered: bool,
     discoverable: bool,
     pairable: bool,
@@ -82,6 +102,7 @@ impl Adapter {
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
+        self.held.pass("StartDiscovery").await;
         if !self.deaf {
             *lock(&self.discovering) = true;
             self.discovering_changed(&emitter).await?;
@@ -109,12 +130,13 @@ impl Adapter {
         "public"
     }
     #[zbus(property)]
-    fn alias(&self) -> &str {
-        &self.alias
+    fn alias(&self) -> String {
+        lock(&self.alias).clone()
     }
     #[zbus(property)]
-    fn set_alias(&mut self, value: String) {
-        self.alias = value;
+    async fn set_alias(&self, value: String) {
+        self.held.pass("Alias").await;
+        *lock(&self.alias) = value;
     }
     #[zbus(property)]
     fn powered(&self) -> bool {
@@ -357,9 +379,14 @@ pub fn device(adapter: &str, last: &str) -> String {
 }
 
 pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
+    serve(bus.builder(), radio).await
+}
+
+pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connection {
     let adapter = |address, alias: &str, powered| Adapter {
+        held: radio.held.clone(),
         address,
-        alias: alias.into(),
+        alias: Mutex::new(alias.into()),
         powered,
         discoverable: false,
         pairable: true,
@@ -371,8 +398,7 @@ pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
     let lantern = device(STUDY, "01");
     let mut attic = adapter("02:00:00:00:00:A1", "Attic", false);
     attic.deaf = true;
-    bus.builder()
-        .serve_at("/", fdo::ObjectManager)
+    bus.serve_at("/", fdo::ObjectManager)
         .serve_at("/org/bluez", AgentManager(radio.clone()))
         .serve_at(STUDY, adapter("02:00:00:00:00:A0", "Study", true))
         .serve_at(ATTIC, attic)

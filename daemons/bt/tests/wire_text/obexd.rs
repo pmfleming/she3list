@@ -17,23 +17,41 @@ pub enum Error {
     Failed(String),
 }
 
+/// What the daemon asked for, and what gets no answer for now.
+#[derive(Clone, Default)]
+pub struct Desk {
+    pub asked: std::sync::Arc<Mutex<Vec<&'static str>>>,
+    pub held: super::bluez::Held,
+}
+
+impl Desk {
+    async fn ask(&self, method: &'static str) {
+        self.asked.lock().unwrap().push(method);
+        self.held.pass(method).await;
+    }
+}
+
 struct Obexd {
     transfers: u32,
+    desk: Desk,
 }
 
 #[zbus::interface(name = "org.bluez.obex.Client1")]
 impl Obexd {
-    fn create_session(
+    async fn create_session(
         &self,
         destination: &str,
         _args: HashMap<String, OwnedVariant>,
     ) -> Result<OwnedObjectPath, Error> {
+        self.desk.ask("CreateSession").await;
         if destination.ends_with("04") {
             return Err(Error::Failed("made up".into()));
         }
         Ok(SESSION.try_into().unwrap())
     }
-    fn remove_session(&self, _session: OwnedObjectPath) {}
+    async fn remove_session(&self, _session: OwnedObjectPath) {
+        self.desk.ask("RemoveSession").await;
+    }
 }
 
 struct AgentManager;
@@ -57,7 +75,7 @@ impl Session {
     }
 }
 
-struct Push;
+struct Push(Desk);
 
 #[zbus::interface(name = "org.bluez.obex.ObjectPush1")]
 impl Push {
@@ -66,6 +84,7 @@ impl Push {
         _path: &str,
         #[zbus(object_server)] server: &zbus::ObjectServer,
     ) -> Result<(OwnedObjectPath, HashMap<String, OwnedVariant>), Error> {
+        self.0.ask("SendFile").await;
         let obexd = server.interface::<_, Obexd>(ROOT).await?;
         let number = {
             let mut obexd = obexd.get_mut().await;
@@ -73,7 +92,8 @@ impl Push {
             obexd.transfers
         };
         let path = transfer(number);
-        server.at(path.as_str(), Transfer::new(1000)).await?;
+        let transfer = Transfer::new(1000, &self.0);
+        server.at(path.as_str(), transfer).await?;
         let status = OwnedVariant::try_from(Variant::from("queued")).unwrap();
         let properties = [("Status", status), ("Size", OwnedVariant::from(1000_u64))];
         Ok((
@@ -89,13 +109,15 @@ pub fn transfer(number: u32) -> String {
 }
 
 pub struct Transfer {
+    desk: Desk,
     size: u64,
     now: Mutex<(String, u64)>,
 }
 
 impl Transfer {
-    pub fn new(size: u64) -> Self {
+    fn new(size: u64, desk: &Desk) -> Self {
         Self {
+            desk: desk.clone(),
             size,
             now: Mutex::new(("queued".into(), 0)),
         }
@@ -104,7 +126,9 @@ impl Transfer {
 
 #[zbus::interface(name = "org.bluez.obex.Transfer1")]
 impl Transfer {
-    fn cancel(&self) {}
+    async fn cancel(&self) {
+        self.desk.ask("Cancel").await;
+    }
     #[zbus(property)]
     fn status(&self) -> String {
         self.now.lock().unwrap().0.clone()
@@ -158,15 +182,22 @@ async fn changed(emitter: &SignalEmitter<'_>, status: &str, transferred: u64) {
 }
 
 pub async fn start(bus: &Bus) -> Connection {
-    bus.builder()
-        .serve_at(ROOT, Obexd { transfers: 0 })
+    serve(bus.builder(), &Desk::default()).await
+}
+
+pub async fn serve(bus: zbus::connection::Builder<'_>, desk: &Desk) -> Connection {
+    let obexd = Obexd {
+        transfers: 0,
+        desk: desk.clone(),
+    };
+    bus.serve_at(ROOT, obexd)
         .serve_at(ROOT, AgentManager)
         .serve_at(SESSION, Session)
-        .serve_at(SESSION, Push)
-        .serve_at(transfer(101), Transfer::new(2048))
-        .serve_at(transfer(102), Transfer::new(2048))
-        .serve_at(transfer(103), Transfer::new(2048))
-        .serve_at(transfer(104), Transfer::new(2048))
+        .serve_at(SESSION, Push(desk.clone()))
+        .serve_at(transfer(101), Transfer::new(2048, desk))
+        .serve_at(transfer(102), Transfer::new(2048, desk))
+        .serve_at(transfer(103), Transfer::new(2048, desk))
+        .serve_at(transfer(104), Transfer::new(2048, desk))
         .build()
         .await
         .unwrap()

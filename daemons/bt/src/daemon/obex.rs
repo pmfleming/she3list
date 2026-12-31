@@ -4,6 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use bt_api::{
@@ -18,8 +19,11 @@ use crate::{
     api::{self, Answer},
     backend::BluetoothBackend,
     obex,
-    task::TaskGroup,
+    task::{Finishing, Stopping},
 };
+
+/// How long the end of the daemon waits for obexd to end the transfers that still run.
+const STOP_LIMIT: Duration = Duration::from_secs(1);
 
 pub(super) const AGENT_PATH: &str = obex::AGENT_PATH;
 pub(super) struct ObexCoordinator {
@@ -29,28 +33,26 @@ pub(super) struct ObexCoordinator {
 }
 
 impl ObexCoordinator {
-    pub(super) fn new(backend: Arc<dyn BluetoothBackend>, config: &Config) -> Arc<Self> {
+    pub(super) fn new(
+        backend: Arc<dyn BluetoothBackend>,
+        config: &Config,
+        stopping: Stopping,
+    ) -> Arc<Self> {
         let (events, _) = broadcast::channel(32);
-        let tasks = Arc::<TaskGroup>::default();
         Arc::new(Self {
-            outgoing: OutgoingTransfers::new(
-                Arc::clone(&backend),
-                events.clone(),
-                Arc::clone(&tasks),
-            ),
+            outgoing: OutgoingTransfers::new(Arc::clone(&backend), events.clone()),
             incoming: obex::IncomingBroker::new(
                 backend,
                 events,
                 config.download_dir.clone(),
-                tasks,
+                stopping,
             ),
             receives_files: config.receives_files,
         })
     }
 
-    /// Ends the transfers that still run, and the watch over obexd.
     pub(super) async fn shutdown(&self) {
-        // They share one group of tasks.
+        self.outgoing.shutdown().await;
         self.incoming.shutdown().await;
     }
 
@@ -129,22 +131,29 @@ pub(super) struct OutgoingTransfers {
     sequence: AtomicU64,
     pub(super) events: broadcast::Sender<ObexEvent>,
     cancellations: Arc<Mutex<HashMap<String, OutgoingCancellation>>>,
-    tasks: Arc<TaskGroup>,
+    tasks: Finishing,
 }
 
 impl OutgoingTransfers {
     pub(super) fn new(
         backend: Arc<dyn BluetoothBackend>,
         events: broadcast::Sender<ObexEvent>,
-        tasks: Arc<TaskGroup>,
     ) -> Self {
         Self {
             backend,
             sequence: AtomicU64::new(1),
             events,
             cancellations: Arc::new(Mutex::new(HashMap::new())),
-            tasks,
+            tasks: Finishing::default(),
         }
+    }
+
+    /// Cancels the transfers that still run, and lets them remove their sessions.
+    async fn shutdown(&self) {
+        for (_, cancellation) in self.cancellations.lock().await.drain() {
+            let _ = cancellation.sender.send(());
+        }
+        self.tasks.finish(STOP_LIMIT).await;
     }
 
     pub(super) async fn start_owned(
@@ -190,7 +199,7 @@ impl OutgoingTransfers {
         let cancellations = Arc::clone(&self.cancellations);
         let task_id = request_id;
         let receipt = queued.clone();
-        self.tasks.spawn("outgoing-obex-transfer", async move {
+        self.tasks.spawn(async move {
             let result = crate::task::catch(
                 "outgoing OBEX transfer",
                 transfer.run(cancel_receiver, |update| {
@@ -248,7 +257,6 @@ mod tests {
         let transfers = OutgoingTransfers::new(
             crate::daemon::tests::test_backend(false, false, Arc::default()),
             broadcast::channel(1).0,
-            Arc::default(),
         );
         let mut receivers = Vec::new();
         for (id, owner) in [

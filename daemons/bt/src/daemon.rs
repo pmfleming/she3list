@@ -9,7 +9,10 @@ use shelllist_daemon_tokio::OwnedTaskRegistry;
 use tokio::sync::{Mutex, broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{Config, backend::BluetoothBackend, bluez::RecoveringBackend, pairing::PairingBroker};
+use crate::{
+    Config, backend::BluetoothBackend, bluez::RecoveringBackend, pairing::PairingBroker,
+    task::Stopping,
+};
 
 mod audio;
 mod fixture;
@@ -47,6 +50,7 @@ pub struct BluetoothDaemon {
     snapshots: watch::Sender<Published<SharedSnapshot>>,
     audio_snapshots: watch::Sender<Published<SharedAudio>>,
     obex: Arc<ObexCoordinator>,
+    stopping: Stopping,
 }
 
 impl BluetoothDaemon {
@@ -139,10 +143,9 @@ impl BluetoothDaemon {
             };
         tracing::info!(%method, "D-Bus request received");
         let owner = header.sender().map(|sender| sender.as_str());
-        let response = self
-            .answer_text(method, params_json, owner, Some(connection))
-            .await;
-        admitted.encode(&response)
+        let response = self.answer_text(method, params_json, owner, Some(connection));
+        let response = self.stopping.unless(response).await;
+        response.map_or_else(String::new, |response| admitted.encode(&response))
     }
 
     async fn subscribe(
@@ -161,7 +164,9 @@ impl BluetoothDaemon {
         let Some(sender) = header.sender().map(|sender| sender.to_owned()) else {
             return refused(nameless()).to_string();
         };
-        admitted.encoded(subscription::start(self, streams, sender, emitter).await)
+        let response = subscription::start(self, streams, sender, emitter);
+        let response = self.stopping.unless(response).await;
+        response.map_or_else(String::new, |response| admitted.encoded(response))
     }
 
     async fn cancel(&self, request_id: &str, #[zbus(header)] header: Header<'_>) -> String {
@@ -173,7 +178,9 @@ impl BluetoothDaemon {
             Err(response) => return response,
         };
         let owner = header.sender().map(ToString::to_string);
-        admitted.encoded(self.cancel_owned(request_id, owner.as_deref()).await)
+        let response = self.cancel_owned(request_id, owner.as_deref());
+        let response = self.stopping.unless(response).await;
+        response.map_or_else(String::new, |response| admitted.encoded(response))
     }
 
     #[zbus(signal)]
@@ -202,7 +209,8 @@ async fn serve(
     let (audio_events, _) = broadcast::channel(32);
     let operations = OperationCoordinator::new(Arc::clone(&backend));
     let scans = ScanCoordinator::new(Arc::clone(&backend));
-    let obex = ObexCoordinator::new(Arc::clone(&backend), config);
+    let stopping = Stopping::default();
+    let obex = ObexCoordinator::new(Arc::clone(&backend), config, stopping.clone());
     let audio_monitor = audio::Monitor::start(audio_events.clone())?;
     let mut audio_changes = audio_events.subscribe();
     let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
@@ -224,6 +232,7 @@ async fn serve(
                 snapshots: snapshots.clone(),
                 audio_snapshots: audio_snapshots.clone(),
                 obex: Arc::clone(&obex),
+                stopping: stopping.clone(),
             },
         )
         .serve_at(obex::AGENT_PATH, obex.agent())
@@ -277,13 +286,17 @@ async fn serve(
                 .and_then(|result| result),
         );
     }
-    subscriptions.shutdown().await;
-    tasks.shutdown().await;
-    obex.shutdown().await;
+    // First nobody can ask for more, and the calls that are still being answered end. They
+    // get no answer, as when the process ends. Only then the rest: a call must not find one
+    // half of the daemon without the other.
     // Not dropped but closed: what is exported on it holds it too, and with it the name.
     if let Err(error) = connection.close().await {
         tracing::warn!(%error, "could not close the session bus connection");
     }
+    stopping.stop().await;
+    subscriptions.shutdown().await;
+    tasks.shutdown().await;
+    obex.shutdown().await;
     operations.shutdown().await;
     scans.shutdown().await;
     audio_monitor.stop().await;

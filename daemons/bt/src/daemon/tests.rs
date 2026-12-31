@@ -176,7 +176,11 @@ fn daemon(
     let receiver = operations.subscribe();
     let scans = ScanCoordinator::new(Arc::clone(&backend));
     let scan_receiver = scans.subscribe();
-    let obex = ObexCoordinator::new(Arc::clone(&backend), &crate::Config::default());
+    let obex = ObexCoordinator::new(
+        Arc::clone(&backend),
+        &crate::Config::default(),
+        Default::default(),
+    );
     let (snapshots, _) = watch::channel(super::Published::new(SharedSnapshot::Available(
         Arc::new(Snapshot::default()),
     )));
@@ -194,6 +198,7 @@ fn daemon(
             snapshots,
             audio_snapshots,
             obex,
+            stopping: Default::default(),
         },
         receiver,
         scan_receiver,

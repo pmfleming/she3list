@@ -1,9 +1,86 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+    time::Duration,
+};
+
+use tokio::{
+    sync::watch,
+    task::{JoinError, JoinSet},
 };
 
 pub(crate) use shelllist_daemon_tokio::{TaskGroup, catch_task as catch, spawn_named as spawn};
+
+/// Whether the daemon stops. What it does for a caller at that moment ends there, as it
+/// would with the process.
+#[derive(Clone, Default)]
+pub(crate) struct Stopping(Arc<watch::Sender<bool>>);
+
+impl Stopping {
+    /// Does `work`, or as much of it as is done when the daemon stops.
+    pub(crate) async fn unless<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut stopping = self.0.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => None,
+            done = work => Some(done),
+        }
+    }
+
+    /// Returns when all work has ended. More of it does not begin.
+    pub(crate) async fn stop(&self) {
+        self.0.send_replace(true);
+        self.0.closed().await;
+    }
+}
+
+/// Tasks that end by themselves, and get the time to do so when the daemon stops.
+#[derive(Default)]
+pub(crate) struct Finishing(Mutex<Tasks>);
+
+#[derive(Default)]
+struct Tasks {
+    closed: bool,
+    running: JoinSet<()>,
+}
+
+impl Finishing {
+    fn tasks(&self) -> MutexGuard<'_, Tasks> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks();
+        while let Some(ended) = tasks.running.try_join_next() {
+            report(ended);
+        }
+        if !tasks.closed {
+            tasks.running.spawn(task);
+        }
+    }
+
+    /// Waits for the tasks that run, and ends those that need longer than `limit`.
+    pub(crate) async fn finish(&self, limit: Duration) {
+        let mut running = {
+            let mut tasks = self.tasks();
+            tasks.closed = true;
+            std::mem::take(&mut tasks.running)
+        };
+        let finished = async {
+            while let Some(ended) = running.join_next().await {
+                report(ended);
+            }
+        };
+        let _ = tokio::time::timeout(limit, finished).await;
+        running.shutdown().await;
+    }
+}
+
+fn report(ended: Result<(), JoinError>) {
+    if let Err(error) = ended {
+        tracing::error!(%error, "background task did not finish");
+    }
+}
 
 /// Device serialization also covers resume policy and native audio operations.
 pub(crate) fn device_gate(key: &str) -> Arc<tokio::sync::Mutex<()>> {

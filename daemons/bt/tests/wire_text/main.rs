@@ -1311,6 +1311,7 @@ async fn every_message_keeps_its_exact_text_on_the_socket() {
     let radio = Radio {
         connects: Arc::new(Mutex::new(Connects::Well)),
         agent: Arc::default(),
+        held: Default::default(),
     };
     let bluez = bluez::start(&bus, &radio).await;
     let obexd = obexd::start(&bus).await;

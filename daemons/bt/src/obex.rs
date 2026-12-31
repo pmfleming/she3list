@@ -20,7 +20,7 @@ use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::P
 
 use crate::{
     backend::{BluetoothBackend, ObexRemote},
-    task::TaskGroup,
+    task::{Stopping, TaskGroup},
 };
 
 mod authorization;
@@ -189,22 +189,24 @@ pub struct IncomingBroker {
     pending: StdMutex<HashMap<String, oneshot::Sender<AuthorizationDecision>>>,
     cancellations: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     download_dir: Option<PathBuf>,
-    tasks: Arc<TaskGroup>,
+    /// The watch over obexd and the transfers that were accepted.
+    tasks: TaskGroup,
+    stopping: Stopping,
 }
 
 impl IncomingBroker {
-    /// `tasks` holds the watch over obexd and the transfers that were accepted.
     pub fn new(
         backend: Arc<dyn BluetoothBackend>,
         events: broadcast::Sender<ObexEvent>,
         download_dir: Option<PathBuf>,
-        tasks: Arc<TaskGroup>,
+        stopping: Stopping,
     ) -> Arc<Self> {
         Arc::new(Self {
             backend,
             events,
             download_dir,
-            tasks,
+            tasks: TaskGroup::default(),
+            stopping,
             sequence: AtomicU64::new(1),
             available: AtomicBool::new(false),
             connection: StdMutex::default(),
@@ -221,7 +223,8 @@ impl IncomingBroker {
         self.connection().get_or_insert(connection);
     }
 
-    /// Ends the watch over obexd and the transfers that still run.
+    /// Ends the watch over obexd, and over the files that are coming in. These come in all
+    /// the same: obexd was told where to put them.
     pub(crate) async fn shutdown(&self) {
         self.tasks.shutdown().await;
         let connection = self.connection().take();
@@ -480,7 +483,12 @@ impl ObexAgent {
         &self,
         transfer: OwnedObjectPath,
     ) -> std::result::Result<String, ObexAgentError> {
-        self.broker.authorize(transfer).await
+        let answer = self.broker.authorize(transfer);
+        self.broker
+            .stopping
+            .unless(answer)
+            .await
+            .unwrap_or_else(|| Err(ObexAgentError::Canceled("bt-daemon has stopped".into())))
     }
 
     async fn cancel(&self) {
@@ -509,8 +517,8 @@ pub async fn register_agent(
 
 /// Monitor obexd ownership and restore an explicitly enabled agent after restarts.
 pub fn monitor_agent_owner(connection: zbus::Connection, broker: Arc<IncomingBroker>) {
-    let tasks = Arc::clone(&broker.tasks);
-    tasks.spawn("obex-agent-owner", async move {
+    let watched = Arc::clone(&broker);
+    watched.tasks.spawn("obex-agent-owner", async move {
         loop {
             let result = watch_agent_owner(&connection, &broker).await;
             broker.available.store(false, Ordering::Relaxed);
