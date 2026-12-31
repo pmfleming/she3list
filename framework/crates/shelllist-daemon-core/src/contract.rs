@@ -83,56 +83,6 @@ pub enum CallError {
     Params(serde_json::Error),
 }
 
-/// The table of methods that both macros below declare. Not for direct use.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! declare_method_table {
-    ($($variant:ident {
-        name: $name:literal, params: $params:ty, result: $result:ty,
-        response_key: $key:literal, $(policy: $policy:expr,)? $(stream: $stream:expr,)?
-        example: $example:expr, $(pagination: $pagination:expr,)? $(registry: $registry:expr,)?
-    })+) => {
-        pub const METHODS: &[&str] = &[$($name),+];
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Method { $($variant),+ }
-        impl Method {
-            pub const ALL: &[Self] = &[$(Self::$variant),+];
-            #[deny(unreachable_patterns)]
-            pub fn parse(name: &str) -> Option<Self> {
-                match name { $($name => Some(Self::$variant),)+ _ => None }
-            }
-            pub const fn name(self) -> &'static str {
-                match self { $(Self::$variant => $name),+ }
-            }
-            pub const fn response_key(self) -> &'static str {
-                match self { $(Self::$variant => $key),+ }
-            }
-            /// `None`: the daemon sets no deadline and no limits for this method.
-            pub const fn policy(self) -> Option<$crate::MethodPolicy> {
-                match self { $(Self::$variant => $crate::declared!($($policy)?)),+ }
-            }
-            /// The stream that tells when the result of this method changed.
-            pub const fn stream(self) -> Option<&'static str> {
-                match self { $(Self::$variant => $crate::declared!($($stream)?)),+ }
-            }
-            /// Parameters that the daemon can read.
-            pub fn example(self) -> serde_json::Value {
-                match self { $(Self::$variant => {
-                    let params: $params = $example;
-                    serde_json::json!(params)
-                }),+ }
-            }
-            pub fn registry_entry(self) -> serde_json::Value {
-                let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
-                    self, $params, $result, [$($registry)?] [$($pagination)?]
-                )),+ };
-                entry["name"] = serde_json::json!(self.name());
-                entry
-            }
-        }
-    };
-}
-
 /// Not for direct use.
 #[doc(hidden)]
 #[macro_export]
@@ -197,11 +147,44 @@ macro_rules! declare_api {
             $(registry: $registry:expr,)?
         })+
     ) => {
-        $crate::declare_method_table! { $($variant {
-            name: $name, params: $params, result: $result, response_key: $key,
-            $(policy: $policy,)? $(stream: $stream,)? example: $example,
-            $(pagination: $pagination,)? $(registry: $registry,)?
-        })+ }
+        pub const METHODS: &[&str] = &[$($name),+];
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Method { $($variant),+ }
+        impl Method {
+            pub const ALL: &[Self] = &[$(Self::$variant),+];
+            #[deny(unreachable_patterns)]
+            pub fn parse(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$variant),)+ _ => None }
+            }
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
+            }
+            pub const fn response_key(self) -> &'static str {
+                match self { $(Self::$variant => $key),+ }
+            }
+            /// `None`: the daemon sets no deadline and no limits for this method.
+            pub const fn policy(self) -> Option<$crate::MethodPolicy> {
+                match self { $(Self::$variant => $crate::declared!($($policy)?)),+ }
+            }
+            /// The stream that tells when the result of this method changed.
+            pub const fn stream(self) -> Option<&'static str> {
+                match self { $(Self::$variant => $crate::declared!($($stream)?)),+ }
+            }
+            /// Parameters that the daemon can read.
+            pub fn example(self) -> serde_json::Value {
+                match self { $(Self::$variant => {
+                    let params: $params = $example;
+                    serde_json::json!(params)
+                }),+ }
+            }
+            pub fn registry_entry(self) -> serde_json::Value {
+                let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
+                    self, $params, $result, [$($registry)?] [$($pagination)?]
+                )),+ };
+                entry["name"] = serde_json::json!(self.name());
+                entry
+            }
+        }
         /// A call that was read: the method and its parameters.
         #[derive(Debug)]
         pub enum Request { $($variant($params)),+ }
@@ -246,77 +229,27 @@ macro_rules! declare_api {
     };
 }
 
-/// One declaration links wire name, live parameter/result types, policy, handler,
-/// registry and fixture reply constructor. Domain errors and validation stay local.
-///
-/// For a daemon without an `api` crate; the others use [`declare_api`].
-#[macro_export]
-macro_rules! declare_methods {
-    (
-        api: $api:ty, error: $error:ty, reply: $reply:ty,
-        decode: $decode:path, unsupported: $unsupported:expr;
-        $($variant:ident {
-            name: $name:literal,
-            params: $params:ty,
-            result: $result:ty,
-            handler: $handler:ident,
-            reply: $build:expr,
-            response_key: $key:literal,
-            policy: $policy:expr,
-            stream: $stream:expr,
-            example: $example:expr,
-            $(pagination: $pagination:expr,)?
-        })+
-    ) => {
-        $crate::declare_method_table! { $($variant {
-            name: $name, params: $params, result: $result, response_key: $key,
-            policy: $policy, stream: $stream, example: $example,
-            $(pagination: $pagination,)?
-        })+ }
-        pub(crate) enum Request { $($variant($params)),+ }
-        impl Request {
-            pub(crate) fn decode(name: &str, params: serde_json::Value) -> Result<Self, $error> {
-                let method = Method::parse(name).ok_or_else(|| ($unsupported)(name))?;
-                match method { $(Method::$variant => $decode(params).map(Self::$variant)),+ }
-            }
-            pub(crate) async fn dispatch(self, api: &$api, owner: Option<String>) -> Result<$reply, $error> {
-                match self { $(Self::$variant(params) => {
-                    let result: Result<$result, $error> = api.$handler(params, owner).await;
-                    result.map($variant::reply)
-                }),+ }
-            }
-        }
-        $(pub(crate) struct $variant;
-        impl $variant {
-            pub(crate) fn reply(value: $result) -> $reply { ($build)(value) }
-        })+
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::{CallError, ExecutionMode, MethodPolicy, Sensitivity, method_schemas};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    #[derive(Default, Serialize, Deserialize, JsonSchema)]
+    #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct Params {
+    pub struct Params {
         #[serde(default)]
         count: u32,
     }
-    pub(crate) struct Api;
-    impl Api {
-        async fn count(&self, params: Params, _owner: Option<String>) -> Result<u32, String> {
+    struct Api;
+    impl Handler for Api {
+        type Error = String;
+        async fn count(&self, params: Params, _: Option<String>) -> Result<u32, String> {
             Ok(params.count)
         }
     }
-    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-        serde_json::from_value(value).map_err(|error| error.to_string())
-    }
-    declare_methods! {
-        api: Api, error: String, reply: Value,
-        decode: decode, unsupported: |name| format!("Unsupported method: {name}");
+    declare_api! {
+        reply: Value;
         Count {
             name: "test.count",
             params: Params,
