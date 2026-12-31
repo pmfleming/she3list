@@ -17,6 +17,9 @@ Each verified crate has one folder:
 files back, so editing them changes nothing. Commit them with the code they were made
 from.
 
+After a merge that changes `store/logic` or `ui/kit-core`, run `tv prove` and commit what
+it writes here, also when a contract then shows as not proved.
+
 [`approvals/`](approvals/README.md) holds the approvals that the owner has signed.
 
 ## Check a crate
