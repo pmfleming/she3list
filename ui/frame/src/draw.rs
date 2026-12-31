@@ -157,7 +157,11 @@ impl<P: Looks> PanelView<P> {
                     head.switch = Some(SwitchData {
                         part: Part::Command(command.id.0),
                         name: data.name,
-                        position: data.on.map_or(Position::Unknown, position),
+                        position: match data.on {
+                            Some(on) => position(on),
+                            None if command.asleep => Position::Unknown,
+                            None => Position::Doubt,
+                        },
                         asleep: command.asleep,
                         letter: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
