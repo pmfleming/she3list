@@ -23,6 +23,7 @@
     }:
     let
       system = "x86_64-linux";
+      inherit (nixpkgs) lib;
       pkgs = import nixpkgs {
         inherit system;
         overlays = [ rust-overlay.overlays.default ];
@@ -68,7 +69,9 @@
       };
       aeneasPkgs = aeneas.packages.${system};
 
-      rust = pkgs.rust-bin.stable."1.95.0".minimal;
+      # The version that the whole workspace is built with.
+      rust =
+        pkgs.rust-bin.stable.${(lib.importTOML ../../../rust-toolchain.toml).toolchain.channel}.minimal;
       tv = pkgs.callPackage ./nix/tv.nix {
         inherit rust;
         rustPlatform = pkgs.makeRustPlatform {
@@ -97,7 +100,12 @@
         inherit lean kani tv;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
-        inherit (scripts) lean-check kani-check selftest probe;
+        inherit (scripts)
+          lean-check
+          kani-check
+          selftest
+          probe
+          ;
       };
 
       # For writing proofs by hand; the checks do not use it.
