@@ -124,6 +124,7 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         6 => (0..104u32, 0..60_000u32)
             .prop_map(|(target, seconds)| Outlook::Ends { target, seconds }).boxed(),
         4 => (0..60_000u32).prop_map(|seconds| Outlook::Ends { target: 0, seconds }).boxed(),
+        2 => (0..200u32).prop_map(|seconds| Outlook::Ends { target: 0, seconds }).boxed(),
         1 => Just(Outlook::Ends { target: 0, seconds: u32::MAX }).boxed(),
         1 => Just(Outlook::Estimating).boxed(),
         1 => Just(Outlook::Nothing).boxed(),
@@ -505,7 +506,7 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             prop_assert!(down, "not on the way: {ahead:?}");
         }
         for (i, one) in ahead.iter().enumerate() {
-            prop_assert!(one.at >= m.now.utc);
+            prop_assert!(one.at > m.now.utc);
             prop_assert_eq!(one.mile == Mile::End, i + 1 == ahead.len());
             // battery.end.plugged, battery.levels.off
             if one.mile != Mile::End {

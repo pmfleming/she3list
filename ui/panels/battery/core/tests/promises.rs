@@ -1070,3 +1070,24 @@ fn it_does_not_hibernate_after_more_than_seven_days() {
     };
     assert_eq!(idle.battery, days(720, 9_360));
 }
+
+/// `battery.end.levels`
+#[test]
+fn what_is_due_by_now_does_not_come() {
+    let ends = |seconds, percent| {
+        told_with(|b| {
+            b.percent = percent;
+            b.outlook = Outlook::Ends { target: 0, seconds };
+        })
+    };
+    assert!(panel_of(ends(0, 1)).ahead().is_empty());
+    // 22% now, and low after 6 of 66 seconds.
+    let mut m = panel_of(ends(66, 22));
+    assert_eq!(m.ahead()[0].mile, Mile::Low);
+    m.pass(after(6_000));
+    assert_eq!(m.ahead()[0].mile, Mile::Critical);
+    assert_eq!((m.reaches(20), m.reaches(10).is_some()), (None, true));
+    m.pass(after(90_000));
+    assert!(!m.is_old() && m.ahead().is_empty());
+    assert_eq!(m.left(), Some(0));
+}

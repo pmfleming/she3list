@@ -235,7 +235,7 @@ impl Model {
         }
     }
 
-    /// When a charge on the way is reached.
+    /// When a charge on the way is reached. `None` if that should have been by now.
     pub fn reaches(&self, percent: u32) -> Option<i64> {
         let (Some(battery), Some((target, at))) = (&self.battery, self.end()) else {
             return None;
@@ -247,7 +247,12 @@ impl Model {
         }
         let way = at.saturating_sub(battery.read);
         let part = share(way, here.saturating_sub(from), to.saturating_sub(from));
-        Some(battery.read.saturating_add(part))
+        let when = battery.read.saturating_add(part);
+        if when > self.now.utc {
+            Some(when)
+        } else {
+            None
+        }
     }
 
     /// Which level the charge is at. When plugged in, none.
@@ -304,13 +309,15 @@ impl Model {
         self.guard(&reserve) == Guard::Spared && !battery.plugged && battery.percent <= reserve.at
     }
 
-    /// What is passed on the way, the next first. The end is the last.
+    /// What is passed on the way, the next first. The end is the last. What should have been
+    /// passed by now does not come any more, although no reading has shown it yet; when that
+    /// is the end, nothing comes.
     pub fn ahead(&self) -> Vec<Ahead> {
         let mut all: Vec<Ahead> = Vec::new();
         let (Some(battery), Some((target, at))) = (&self.battery, self.end()) else {
             return all;
         };
-        if target == battery.percent {
+        if target == battery.percent || at <= self.now.utc {
             return all;
         }
         // Plugged in, the levels do nothing.
@@ -334,7 +341,7 @@ impl Model {
         all.push(Ahead {
             mile: Mile::End,
             percent: target,
-            at: within(at, self.now.utc, i64::MAX),
+            at,
             vain: false,
         });
         all
@@ -351,7 +358,7 @@ impl Model {
         let new = Ahead {
             mile,
             percent,
-            at: within(at, self.now.utc, i64::MAX),
+            at,
             vain,
         };
         // Those at a higher charge come before it.

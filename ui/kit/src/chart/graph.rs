@@ -215,9 +215,10 @@ impl ChartData {
         let along = Scale::new(self.across, (ground.left, ground.right));
         let ahead = self.present.as_ref().and_then(|it| it.ahead.as_ref());
         // Its end has a dot, which stays clear of the margin.
-        let way = ahead.map(|ahead| {
+        let way = ahead.filter(|ahead| ahead.end.0 > self.across.1);
+        let way = way.map(|ahead| {
             let each = f64::from(ground.right - ground.left) / (self.across.1 - self.across.0);
-            let long = (ahead.end.0 - self.across.1).max(0.);
+            let long = ahead.end.0 - self.across.1;
             Way::new(
                 (self.across.1, ground.right),
                 (room.ahead - 14.).max(1.),

@@ -29,7 +29,7 @@ pub struct Mile {
     pub vain: bool,
 }
 
-/// The way from now on, a straight one.
+/// The way from now on, a straight one. One that does not end after now is not drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ahead {
     /// Where it ends.
@@ -148,6 +148,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::chart::{ChartData, Margins, Present};
 
     proptest! {
         /// `chart.ahead.ends`
@@ -164,6 +165,38 @@ mod tests {
             prop_assert!(way.broken || (f64::from(way.width) - long * each).abs() < 0.01);
             let part = way.at(long * after);
             prop_assert!(part >= now - 0.01 && part <= end + 0.01);
+        }
+
+        /// `chart.ahead.ends`, on a chart: also what comes at once, or should have come.
+        #[test]
+        fn a_chart_shows_what_comes_after_now_or_nothing(
+            width in 400.0..1200f32, ahead in 80.0..200f32,
+            was in 1.0..200f64, now in -5.0..5f64,
+            long in prop_oneof![Just(0.), -2.0..0f64, 0.0..0.01f64, 0.0..400f64],
+            part in 0.0..1f64,
+        ) {
+            let margins = Margins { left: 44., top: 24., right: 44., foot: 38., ahead };
+            let chart = ChartData {
+                across: (now - was, now),
+                up: Some((0., 100.)),
+                margins: Some(margins),
+                present: Some(Present {
+                    name: "Now".into(),
+                    last: (now, 40.),
+                    ahead: Some(Ahead { end: (now + long, 0.), name: "End".into(), miles: Vec::new() }),
+                }),
+                ..ChartData::default()
+            };
+            let plan = chart.plan((width, 400.));
+            let x = |at| plan.x(at);
+            prop_assert_eq!(x(now), plan.ground.right);
+            prop_assert_eq!(plan.way.is_some(), now + long > now);
+            if plan.way.is_some() {
+                let end = x(now + long);
+                prop_assert!(end >= plan.ground.right + LEAST - 0.01, "{end}");
+                prop_assert!(end <= plan.ground.right + ahead - 14. + 0.01);
+                prop_assert!((plan.ground.right..=end).contains(&x(now + long * part)));
+            }
         }
 
         /// `chart.ahead.apart`
