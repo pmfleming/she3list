@@ -2,7 +2,6 @@ use super::{
     ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy,
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unsigned},
-    erase::erase_free_space,
     files::{
         Owner, SIDECARS, exists_unfollowed, open_private, protect_sidecars, secure_directory,
         sidecar,
@@ -40,8 +39,6 @@ struct Held {
     regular: u64,
     favorites: u64,
     bytes: u64,
-    /// The file may still have bytes of content that is gone; see [`super::erase`].
-    residue: bool,
 }
 impl Held {
     fn of(&mut self, favorite: bool) -> &mut u64 {
@@ -139,14 +136,6 @@ impl Database {
         db.current = db.newest()?;
         db.policy()?;
         db.revision()?;
-        if db.held.residue
-            && let Err(error) = db.erase()
-        {
-            if db.blocked {
-                return Err(error);
-            }
-            tracing::warn!(%error, "Deleted clipboard content is not erased yet");
-        }
         protect_sidecars(path)?;
         Ok(db)
     }
@@ -155,10 +144,7 @@ impl Database {
         self.contents.clone()
     }
     fn count(&mut self) -> BackendResult<()> {
-        let mut held = Held {
-            residue: self.scalar("SELECT residue FROM store_meta WHERE id=1", ())? != 0,
-            ..Held::default()
-        };
+        let mut held = Held::default();
         for row in self.rows(
             "SELECT favorite,count(*),coalesce(sum(byte_size),0) FROM entries GROUP BY favorite",
             (),
@@ -748,7 +734,6 @@ impl Database {
             db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1", [id])?;
             db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?7,searchable=?8,file=NULL,echo_source_id=NULL WHERE id=?9", params![sql_int(revision), new.mime.as_str(), sql_int(new.size), new.digest.as_slice(), new.preview.as_str(), new.kind, new.resolved_mime.as_str(), i64::from(new.searchable), id])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1", [id])?;
-            db.leave_residue()?;
             db.write_content(id, new, &body)?;
             db.held.bytes = db.held.bytes - old.byte_size + new.size as u64;
             db.retain(&policy, Some(id))?;
@@ -788,7 +773,7 @@ impl Database {
             db.retain(&policy, Some(id))
         })
     }
-    /// Delete entries at the user's wish. Afterwards nothing of them is in any file.
+    /// Delete entries at the user's wish.
     pub(super) fn remove_many(&mut self, targets: &[EntryTarget]) -> BackendResult<()> {
         if targets.is_empty() {
             return Ok(());
@@ -815,7 +800,12 @@ impl Database {
             }
             db.bump().map(drop)
         })?;
-        self.erase()
+        if self.doomed.is_empty() {
+            return Ok(());
+        }
+        Err(operation_error(
+            "The entries are deleted, but a content file could not be removed; this is tried again",
+        ))
     }
     /// Delete everything but the policy, the revision and the records of generated files.
     ///
@@ -856,40 +846,6 @@ impl Database {
         self.doomed.clear();
         self.contents.sweep(&HashSet::new()).map(drop)
     }
-    /// Overwrite what deleted rows left in the database file, and in its log.
-    fn erase(&mut self) -> BackendResult<()> {
-        let unfinished = |_| {
-            operation_error(
-                "The entries are deleted, but not yet erased from the disk; this is tried again at the next start",
-            )
-        };
-        self.contents.remove(&self.doomed).map_err(unfinished)?;
-        self.doomed.clear();
-        let roots = self.engine()?.roots()?;
-        self.engine()?.checkpoint().map_err(unfinished)?;
-        // The engine keeps pages in memory and would write their old bytes again.
-        let Some(engine) = self.engine.take() else {
-            return Err(BackendError::unavailable("History database is closed"));
-        };
-        let erased = engine
-            .close()
-            .and_then(|file| erase_free_space(&file, &roots).map_err(operation_error));
-        match Engine::reopen(&self.path) {
-            Ok(engine) => self.engine = Some(engine),
-            Err(_) => {
-                self.blocked = true;
-                return Err(BackendError::uncertain(
-                    "History could not be opened again after deleting; restart required",
-                ));
-            }
-        }
-        erased
-            .inspect_err(|error| tracing::warn!(%error, "Deleted content is not erased"))
-            .map_err(unfinished)?;
-        self.write("UPDATE store_meta SET residue=0 WHERE id=1", ())?;
-        self.held.residue = false;
-        Ok(())
-    }
     /// Delete the entries that `which` selects, and doom their files. Row by row: for a
     /// list or a subquery the engine reads the whole table.
     fn delete(&mut self, which: &str, params: impl IntoParams) -> BackendResult<()> {
@@ -900,19 +856,11 @@ impl Database {
         if rows.is_empty() {
             return Ok(());
         }
-        self.leave_residue()?;
         for row in &rows {
             self.exec("DELETE FROM entries WHERE n=?1", [integer(row, 0)?])?;
             *self.held.of(integer(row, 1)? != 0) -= 1;
             self.held.bytes -= unsigned::<u64>(row, 2)?;
             self.doomed.extend(optional(row, 3)?);
-        }
-        Ok(())
-    }
-    fn leave_residue(&mut self) -> BackendResult<()> {
-        if !self.held.residue {
-            self.exec("UPDATE store_meta SET residue=1 WHERE id=1", ())?;
-            self.held.residue = true;
         }
         Ok(())
     }
@@ -1231,7 +1179,6 @@ mod tests {
         assert!(!db.blocked && db.doomed.is_empty());
         assert_eq!(db.revision().unwrap(), revision);
         assert_eq!((db.held.regular, db.held.bytes), (held.regular, held.bytes));
-        assert!(!db.held.residue);
         assert_eq!(bytes(&db, &small.id), b"small");
         assert_eq!(bytes(&db, &large.id), text.as_bytes());
         db.shutdown().unwrap();

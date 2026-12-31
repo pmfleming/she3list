@@ -3,7 +3,6 @@ mod archive;
 mod contents;
 mod database;
 mod engine;
-mod erase;
 mod files;
 mod prepared;
 mod replacement;
