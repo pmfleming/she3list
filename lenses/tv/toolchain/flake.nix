@@ -70,6 +70,7 @@
 
       rust = pkgs.rust-bin.stable."1.95.0".minimal;
       tv = pkgs.callPackage ./nix/tv.nix {
+        inherit rust;
         rustPlatform = pkgs.makeRustPlatform {
           cargo = rust;
           rustc = rust;
@@ -77,7 +78,7 @@
       };
 
       scripts = pkgs.callPackage ./nix/scripts.nix {
-        inherit lean kani tv rust;
+        inherit lean kani tv;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
         workspace = pkgs.callPackage ./nix/workspace.nix { aeneas-lean = aeneasLean; };

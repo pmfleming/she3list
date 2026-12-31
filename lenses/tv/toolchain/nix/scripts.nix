@@ -24,7 +24,6 @@
   workspace,
   kani,
   tv,
-  rust,
   versions, # attrset recorded in every result
   flakeLock,
 }:
@@ -105,11 +104,10 @@ let
 in
 {
   inherit lean-check kani-check probe;
-  # The two checks bring their own tools; `tv` asks Cargo about the samples.
+  # The three commands bring their own tools.
   selftest = script "selftest" { } [
     lean-check
     kani-check
     tv
-    rust
   ];
 }

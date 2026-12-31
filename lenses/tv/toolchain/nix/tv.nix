@@ -3,7 +3,8 @@
 {
   lib,
   rustPlatform,
-  openssh,
+  makeWrapper,
+  rust,
 }:
 rustPlatform.buildRustPackage {
   pname = "tv";
@@ -20,6 +21,9 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [ "-p" "tv" ];
   # It only writes requests here, so a quick build matters more than speed.
   buildType = "debug";
+  # It asks Cargo about the workspace. A Cargo on the caller's path comes first.
+  nativeBuildInputs = [ makeWrapper ];
+  postInstall = "wrapProgram $out/bin/tv --suffix PATH : ${rust}/bin";
   # The tests start Cargo and Nix, which a build sandbox does not have.
   doCheck = false;
 }
