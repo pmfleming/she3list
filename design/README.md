@@ -44,9 +44,10 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 | `playing` | `play`, filled. |
 | `back30`, `on30`, `bar`, `film`, `book`, `sound`, `blip`, `disc`, `aim`, `go`, `sound-to`, `dead`; the pictures `film`, `podcast`, `book` | Drawn for this repository for the Media panel, under its licence. They were not part of the comparison. |
 | The signs `turn`, `to-now`, `compass`, `find-again`, `sky`, `snow`, `feels`, `wind`, `rain`, `lowest`; the pictures `sun`, `moon` and all that begin with `sky-` | Drawn in the design of the Time and weather panel. They were not part of the comparison. |
+| The signs `mic-off`, `here`, `use-mic`, `way`, `level`, `quieter`, `louder`, `mixer`, `music-back`, `ear`, `follow`, `no-sound`; the pictures `mic`, `bud-mic`, `monitor`, `jack`, `cards`, `speech`, `bell` | Drawn in the design of the Audio panel. They were not part of the comparison. Its pictures of programs that look like the marks of companies were left out: a program is shown by what it does. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin of the icons in the last two lines of the table:** the owner confirmed on
+**Origin of the icons in the last three lines of the table:** the owner confirmed on
 31 December 2026 that they were drawn for this design. They are published under
 this repository's licence. Material Symbols was not compared: its icons are filled
 outlines, not strokes, so the method does not apply.
