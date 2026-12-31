@@ -806,6 +806,7 @@ async fn asked_each_time() {
             assert!(record.deleted && record.moved_aside.is_empty(), "{case}");
             assert!(health.set_aside.is_empty() && all.is_empty(), "{all:?}");
         } else {
+            assert!(!record.deleted, "{case}");
             assert_eq!(record.moved_aside, health.set_aside, "{case}");
             let kept = usize::from(["a bad page", "only the log"].contains(&wrong));
             assert_eq!(all.len(), kept, "{case}: {all:?}");
@@ -1245,4 +1246,33 @@ async fn what_the_person_was_told_is_what_is_done() {
             }
         }
     }
+}
+
+/// The other way round: the damaged file is deleted already when the new one
+/// cannot be made, and now the person would rather have kept it. The report does
+/// not say that it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_deleted_is_not_reported_as_kept() {
+    let copies = Copies::AskEachTime;
+    let root = tempfile::tempdir().unwrap();
+    with_secret(root.path(), copies).await;
+    damage_file(&main_file(root.path())).unwrap();
+    let obstacle = root.path().join("she3list.alpha.db.new");
+    std::fs::create_dir(&obstacle).unwrap();
+    let mut config = config(root.path());
+    (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+    let store = Store::start(config, alpha(copies));
+    let found = broken(&store, "alpha").await;
+    let request = Request::DeleteAndStartEmpty;
+    let failed = answer(&store, "alpha", found.found_ms, request).await;
+    assert!(matches!(failed, Err(NotDone::StillBroken(_))), "{failed:?}");
+    assert_eq!(holding(root.path(), SECRET), [] as [PathBuf; 0]);
+    std::fs::remove_dir(&obstacle).unwrap();
+    choose(&store, "alpha", Request::StartEmpty).await;
+    let record = store.health().last_recovery.unwrap();
+    assert_eq!(record.chosen, Some(Request::StartEmpty));
+    assert!(
+        record.deleted && record.moved_aside.is_empty(),
+        "{record:?}"
+    );
 }

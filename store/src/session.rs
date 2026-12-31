@@ -39,8 +39,10 @@ pub struct RecoveryRecord {
     pub reason: String,
     /// The rejected files, unchanged, under their new names.
     pub moved_aside: Vec<PathBuf>,
-    /// They were deleted instead, because the namespace may keep nothing or
-    /// because a person has chosen that.
+    /// The database was deleted, because the namespace may keep nothing or
+    /// because a person has chosen that. Never set if it was kept. If something
+    /// is in `moved_aside` as well, that is what was still there when the person
+    /// chose to keep it after all.
     pub deleted: bool,
     /// What a person asked for: to restore a snapshot or one of the two ways to
     /// start empty. `None`: nobody was asked.
@@ -195,6 +197,17 @@ impl Report {
         }
         Self::finish(layout)?;
         Ok(None)
+    }
+
+    /// Whether what was begun has deleted the old database already. That one goes
+    /// first, so as long as it is there, nothing has been deleted.
+    fn has_deleted(&self, layout: &Layout) -> io::Result<bool> {
+        let was_there = matches!(self.about, Some(Some(_)));
+        let mut kept = self.record.moved_aside.iter();
+        Ok(self.record.deleted
+            && was_there
+            && !files::present(&layout.main())?
+            && !kept.any(|path| files::is_database_aside(path)))
     }
 
     /// The person wants to look again instead of what he had chosen before, and
@@ -1064,12 +1077,19 @@ fn clear_the_place(
     // The rows of a snapshot may name some of them.
     let contents_too = report.record.chosen != Some(Request::RestoreSnapshot);
     let delete = deletes_now(report.told, layout.copies, report.record.chosen);
-    report.record.deleted |= delete;
+    // Some of them may have been deleted before the person changed his mind, or
+    // moved by somebody who was killed before he could say so.
+    let mut aside = files::only_present(&report.record.moved_aside)?;
+    add_new(&mut aside, &files::half_moved(&layout.main())?);
+    report.record.moved_aside = aside;
+    let done = report.has_deleted(layout)?;
+    let there =
+        !report.record.moved_aside.is_empty() || files::anything(&layout.main(), contents_too)?;
+    report.record.deleted = done || (delete && there);
     report.keep(layout)?;
     faults.fail(Fault::RecoveryPanicsAtTheStart)?;
     if delete {
         files::delete(&layout.main(), contents_too, faults)?;
-        files::delete_half_moved(&layout.main())?;
         for path in &report.record.moved_aside {
             files::remove_member(path)?;
         }

@@ -358,6 +358,23 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(Into::into)
 }
 
+pub(crate) fn only_present(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for path in paths {
+        if present(path)? {
+            found.push(path.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether anything is there of a database and of what belongs to it.
+pub(crate) fn anything(main: &Path, contents_too: bool) -> io::Result<bool> {
+    let suffixes = whole_set().filter(|suffix| contents_too || *suffix != CONTENTS);
+    let all: Vec<_> = suffixes.map(|suffix| beside(main, suffix)).collect();
+    Ok(!only_present(&all)?.is_empty())
+}
+
 /// The new name of one file of a set: that of the database, then the suffix.
 /// The engine finds a log by the name of its database, so a set only opens
 /// together if it is renamed together.
@@ -371,6 +388,14 @@ fn set_aside_from(name: &str) -> Option<&str> {
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let known = digits > 0 && whole_set().any(|suffix| suffix == &rest[digits..]);
     known.then_some(main)
+}
+
+/// Whether this is the database itself of a set that was moved aside, and not
+/// what belongs to it.
+pub(crate) fn is_database_aside(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let stamp = name.and_then(|name| Some(name.rsplit_once(SET_ASIDE)?.1));
+    stamp.is_some_and(|stamp| stamp.bytes().all(|digit| digit.is_ascii_digit()))
 }
 
 /// Whether the store itself has given this name to something that it moved
@@ -514,15 +539,10 @@ pub(crate) fn delete(main: &Path, contents_too: bool, faults: &Faults) -> io::Re
     Ok(())
 }
 
-/// Delete what a move that was not finished has moved. Its name was free when it
-/// was chosen, so nothing else has it.
-pub(crate) fn delete_half_moved(main: &Path) -> io::Result<()> {
-    if let Some(stamp) = begun_move(main)? {
-        for path in set_aside(main, stamp)? {
-            remove_member(&path)?;
-        }
-    }
-    Ok(())
+/// What a move that was not finished has moved. Its name was free when it was
+/// chosen, so nothing else has it.
+pub(crate) fn half_moved(main: &Path) -> io::Result<Vec<PathBuf>> {
+    begun_move(main)?.map_or(Ok(Vec::new()), |stamp| set_aside(main, stamp))
 }
 
 /// Where a process may be killed between two files of a set.
