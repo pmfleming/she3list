@@ -1,6 +1,8 @@
 //! A file for each namespace. First the tests about behaviour that both
 //! layouts must pass, then what only this one does.
 #![allow(clippy::duplicate_mod)] // `common` belongs to each of them.
+#[path = "choice.rs"]
+mod choice;
 #[path = "engine.rs"]
 mod engine;
 #[path = "namespaces.rs"]
@@ -19,7 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Files, Overflow, ReadError, ReadOnly, State, Store, Waiting, Why, sql,
+    Files, NotDone, Overflow, Problem, ReadError, ReadOnly, Request, State, Store, Waiting, Why,
+    sql,
     testing::{Fault, Faults, damage_file, quick_config},
 };
 use turso::core::{Database, DatabaseOpts, OpenOptions, SqliteDialect, UnixIO};
@@ -98,7 +101,7 @@ async fn one_owner_and_a_clear_answer_for_the_second() {
         .unwrap();
     // It keeps the file while it closes and opens it again.
     for round in 0..5 {
-        owner.request_recovery("a look").unwrap();
+        owner.request_check("a look").unwrap();
         until("it is looked at", || !owner.health().open).await;
         add(&ready(&owner, "alpha").await, "alpha", &format!("r{round}"))
             .await
@@ -181,7 +184,13 @@ async fn a_lost_file_concerns_its_namespace_alone() {
             .await
             .expect("beta is not disturbed");
         assert_eq!(store.namespace("beta").state(), Some(State::Ok));
+        assert_eq!(store.namespace("beta").broken(), None);
         changes += 1;
+        if let Some(found) = store.namespace("alpha").broken() {
+            answer(&store, "alpha", found.found_ms, Request::RestoreSnapshot)
+                .await
+                .unwrap();
+        }
     }
     assert!(changes > 0);
     let handle = ready(&store, "alpha").await;
@@ -204,9 +213,38 @@ async fn a_lost_file_concerns_its_namespace_alone() {
     assert_eq!(std::fs::metadata(file("beta")).unwrap().ino(), before);
     // And then it has neither a file nor a sound snapshot.
     std::fs::remove_file(file("alpha")).unwrap();
-    let handle = ready(&store, "alpha").await;
+    let found = broken(&store, "alpha").await;
+    assert_eq!((found.problem, found.snapshot_ms), (Problem::Missing, None));
+    let handle = choose(&store, "alpha", Request::StartEmpty).await;
     assert!(bodies(&handle, "alpha").await.is_empty());
     assert_eq!(bodies(&other, "beta").await.len(), changes + 2);
+}
+
+/// While one process waits for a choice, the file is still its own: a second
+/// copy of the service has nothing to choose, and is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_is_asked() {
+    let root = tempfile::tempdir().unwrap();
+    let first = start(root.path(), alpha());
+    let handle = ready(&first, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    std::fs::remove_file(main_file(root.path(), "alpha")).unwrap();
+    let found = broken(&first, "alpha").await;
+    let second = start(root.path(), alpha());
+    until("it is refused", || {
+        second.namespace("alpha").state() == Some(State::Waiting(Waiting::OwnedElsewhere))
+    })
+    .await;
+    assert_eq!(second.namespace("alpha").broken(), None);
+    let asked = second.namespace("alpha");
+    let refused = asked.recover(found.found_ms, Request::StartEmpty).await;
+    let Err(NotDone::Unavailable(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(why.why, Why::Waiting(Waiting::OwnedElsewhere));
+    assert_eq!(broken(&first, "alpha").await, found);
+    let handle = choose(&first, "alpha", Request::StartEmpty).await;
+    assert!(bodies(&handle, "alpha").await.is_empty());
 }
 
 /// Each file has its own snapshots, at its own interval and up to its own
@@ -364,7 +402,10 @@ async fn the_two_layouts_do_not_mix() {
             assert!(second.shutdown(SOON).await);
             assert_eq!(list(), before);
             let third = with(files);
-            let handle = ready(&third, "alpha").await;
+            let handle = match only_snapshots {
+                true => choose(&third, "alpha", Request::RestoreSnapshot).await,
+                false => ready(&third, "alpha").await,
+            };
             assert_eq!(bodies(&handle, "alpha").await, ["one"]);
         }
     }

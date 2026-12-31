@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use store::Files;
+use store::{Files, Store};
 use turso::core::{Connection, Value};
 
 /// What a file must contain.
@@ -46,7 +46,10 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     if options.layer == Layer::Store {
         // The store must be gone before the bare engine opens the file: that
         // one knows nothing of the store's locks.
-        let recovery = store_layer::with_store(options.config(), Vec::new(), |store| {
+        // With a namespace, because only that can answer for a damaged file.
+        let namespaces = vec![store_layer::registration(0)];
+        let recovery = store_layer::with_store(options.config(), namespaces, |store| {
+            wait_for(store);
             store.health().last_recovery
         });
         match (damaged_at, recovery) {
@@ -84,6 +87,13 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     problems
 }
 
+fn wait_for(store: &Store) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !store.health().open && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Every worker has a file of its own, and only damage to that one may have
 /// cost it anything.
 fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) {
@@ -91,11 +101,8 @@ fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) 
     let namespaces = (0..options.workers)
         .map(store_layer::registration)
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(60);
     let files = store_layer::with_store(config, namespaces, |store| {
-        while !store.health().open && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(store);
         store.health().files
     });
     for (worker, file) in files.iter().enumerate() {

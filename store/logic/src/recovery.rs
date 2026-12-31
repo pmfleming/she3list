@@ -19,8 +19,11 @@ pub enum Session {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainFile {
-    /// Neither the database nor a leftover of it.
+    /// Neither the database nor any sign that there ever was one.
     Absent,
+    /// The database is not there, but there was one: a record about it, a
+    /// snapshot of it or a recovery that has begun is left.
+    Gone,
     /// Side files without a database, or a database of no bytes.
     Remains,
     Present,
@@ -32,8 +35,27 @@ pub enum Check {
     Sound,
     /// The engine or the integrity check rejected the contents.
     Unreadable,
+    /// It fails every time, and nobody can tell whether the file is at fault.
+    Unclear,
     /// Written by a newer version of this crate.
     Newer,
+}
+
+/// What a person has chosen for a database that cannot be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Nothing,
+    Restore,
+    Empty,
+}
+
+/// What the owner of the data has laid down for the case of damage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Damage {
+    /// Nothing is replaced until a person has chosen.
+    Ask,
+    /// There are no copies to go back to: start empty.
+    StartEmpty,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,34 +64,74 @@ pub enum Action {
     CheckFile,
     /// Open it. `clear_marker` when a check has just proved the file sound.
     Open { clear_marker: bool },
-    /// No database and none to restore: start an empty one, unless a snapshot
-    /// exists, which is then restored.
-    RestoreOrCreate,
-    /// Move the file aside, then restore the newest good snapshot.
-    MoveAsideAndRestore,
+    /// The first start: make an empty database.
+    Create,
+    /// Set aside what is left, and put the newest good snapshot in its place.
+    Restore,
+    /// Set aside what is left, and make an empty database.
+    StartEmpty,
+    /// Leave everything as it is, and go on without a database until a person
+    /// has chosen.
+    AwaitChoice,
     /// Make sure the marker exists, let go of both locks and try later.
     StandBack,
     /// Leave everything where it is and report it.
     LeaveAlone,
 }
 
+/// What to do about a database that is damaged or gone, by a process that is
+/// alone with it.
+fn replacement(chosen: Chosen, damage: Damage) -> Action {
+    match (chosen, damage) {
+        (Chosen::Restore, _) => Action::Restore,
+        (Chosen::Empty, _) => Action::StartEmpty,
+        (Chosen::Nothing, Damage::StartEmpty) => Action::StartEmpty,
+        (Chosen::Nothing, Damage::Ask) => Action::AwaitChoice,
+    }
+}
+
 #[contract(
     id = "store.recovery.only_alone_replaces",
-    promise = "The database file is moved or replaced only by a process that has proved that nobody else has it open.",
+    promise = "The database file is made, moved or replaced only by a process that has proved that nobody else has it open.",
     statement = r#"
         ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
-            (a : recovery.Action),
-          recovery.open_action s m f c = .ok a → recovery.replaces_file a = .ok true → s = .Exclusive
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+            s = .Exclusive
     "#,
     tier = T4,
 )]
 #[contract(
     id = "store.recovery.only_unreadable_is_replaced",
-    promise = "A database that is there is replaced only after a check has found it unreadable.",
+    promise = "A database that is there is replaced only after a check has found it unreadable, or if a check could not tell and a person has chosen to replace it. A sound or newer one never is, whatever was chosen.",
     statement = r#"
-        ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (a : recovery.Action),
-          recovery.open_action s m .Present c = .ok a → recovery.replaces_file a = .ok true →
-            c = .Unreadable
+        ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok true →
+            c = .Unreadable ∨ (c = .Unclear ∧ w ≠ .Nothing)
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.nothing_replaced_unasked",
+    promise = "While nobody has chosen, a database that was there is not replaced, unless its owner has laid down that damage starts empty.",
+    statement = r#"
+        ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (a : recovery.Action),
+          recovery.open_action s m f c .Nothing .Ask = .ok a → recovery.replaces_file a = .ok true →
+            a = .Create ∧ f = .Absent
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.done_as_chosen",
+    promise = "A snapshot is restored only if that was chosen, and an empty database takes the place of an earlier one only if that was chosen, or if nothing was and its owner has laid it down.",
+    statement = r#"
+        ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage),
+          (recovery.open_action s m f c w d = .ok .Restore → w = .Restore) ∧
+            (recovery.open_action s m f c w d = .ok .StartEmpty →
+              w = .Empty ∨ (w = .Nothing ∧ d = .StartEmpty))
     "#,
     tier = T4,
 )]
@@ -77,8 +139,8 @@ pub enum Action {
     id = "store.recovery.nobody_joins",
     promise = "Once recovery was asked for, nobody joins the processes that still have the file open.",
     statement = r#"
-        ∀ (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Shared true f c = .ok .StandBack
+        ∀ (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage),
+          recovery.open_action .Shared true f c w d = .ok .StandBack
     "#,
     tier = T4,
 )]
@@ -86,12 +148,21 @@ pub enum Action {
     id = "store.recovery.first_opens_checked",
     promise = "The first process to open the file does so only after a complete check.",
     statement = r#"
-        ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Exclusive m f c = .ok (.Open b) → f = .Present ∧ c = .Sound ∧ b = m
+        ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage),
+          recovery.open_action .Exclusive m f c w d = .ok (.Open b) →
+            f = .Present ∧ c = .Sound ∧ b = m
     "#,
     tier = T4,
 )]
-pub fn open_action(session: Session, marker: bool, file: MainFile, check: Check) -> Action {
+pub fn open_action(
+    session: Session,
+    marker: bool,
+    file: MainFile,
+    check: Check,
+    chosen: Chosen,
+    damage: Damage,
+) -> Action {
     match session {
         Session::Shared => match (marker, file) {
             (false, MainFile::Present) => Action::Open {
@@ -100,23 +171,107 @@ pub fn open_action(session: Session, marker: bool, file: MainFile, check: Check)
             _ => Action::StandBack,
         },
         Session::Exclusive => match (file, check) {
-            (MainFile::Absent, _) => Action::RestoreOrCreate,
-            (MainFile::Remains, _) => Action::MoveAsideAndRestore,
+            (MainFile::Absent, _) => Action::Create,
+            (MainFile::Gone, _) => replacement(chosen, damage),
+            (MainFile::Remains, _) => replacement(chosen, damage),
             (MainFile::Present, Check::NotDone) => Action::CheckFile,
             (MainFile::Present, Check::Sound) => Action::Open {
                 clear_marker: marker,
             },
-            (MainFile::Present, Check::Unreadable) => Action::MoveAsideAndRestore,
+            (MainFile::Present, Check::Unreadable) => replacement(chosen, damage),
+            // Perhaps nothing is wrong with it, so only a person may give it up.
+            (MainFile::Present, Check::Unclear) => replacement(chosen, Damage::Ask),
             (MainFile::Present, Check::Newer) => Action::LeaveAlone,
         },
     }
 }
 
-/// Whether an action changes or replaces the database file.
+/// Whether an action puts a database in place, and moves away what was there.
 pub fn replaces_file(action: Action) -> bool {
     match action {
-        Action::RestoreOrCreate | Action::MoveAsideAndRestore => true,
-        Action::CheckFile | Action::Open { .. } | Action::StandBack | Action::LeaveAlone => false,
+        Action::Create | Action::Restore | Action::StartEmpty => true,
+        Action::CheckFile
+        | Action::Open { .. }
+        | Action::AwaitChoice
+        | Action::StandBack
+        | Action::LeaveAlone => false,
+    }
+}
+
+/// What a person can ask for while a database cannot be opened. To wait is to
+/// ask for nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Put the last good snapshot in the place of the database.
+    RestoreSnapshot,
+    /// Begin with an empty database.
+    StartEmpty,
+    /// Look at the database again. Nothing is replaced.
+    TryAgain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Do it.
+    Accept,
+    /// Nothing waits for a choice.
+    NotBroken,
+    /// The question that was answered is not the one that is open.
+    Outdated,
+    /// An earlier request is being carried out.
+    AlreadyAsked,
+    /// There is no good snapshot to restore.
+    NoSnapshot,
+}
+
+/// Whether to carry out a request. `open` names the question that is waiting for
+/// an answer, `about` the one that the person saw.
+#[contract(
+    id = "store.recovery.only_the_open_question",
+    promise = "A request is carried out exactly if it answers the question that is open, no other one is being carried out, and there is a good snapshot if it asks for one.",
+    statement = r#"
+        ∀ (o : Option Std.I64) (a : Std.I64) (snapshot busy : Bool) (r : recovery.Request),
+          recovery.consider o a snapshot busy r = .ok .Accept ↔
+            o = some a ∧ busy = false ∧ (r = .RestoreSnapshot → snapshot = true)
+    "#,
+    tier = T4,
+)]
+pub fn consider(
+    open: Option<i64>,
+    about: i64,
+    snapshot: bool,
+    busy: bool,
+    request: Request,
+) -> Answer {
+    if busy {
+        return Answer::AlreadyAsked;
+    }
+    match open {
+        None => Answer::NotBroken,
+        Some(waiting) => {
+            if waiting != about {
+                return Answer::Outdated;
+            }
+            match request {
+                Request::RestoreSnapshot => {
+                    if snapshot {
+                        Answer::Accept
+                    } else {
+                        Answer::NoSnapshot
+                    }
+                }
+                Request::StartEmpty | Request::TryAgain => Answer::Accept,
+            }
+        }
+    }
+}
+
+/// What a request means for the file.
+pub fn chosen_by(request: Request) -> Chosen {
+    match request {
+        Request::RestoreSnapshot => Chosen::Restore,
+        Request::StartEmpty => Chosen::Empty,
+        Request::TryAgain => Chosen::Nothing,
     }
 }
 
@@ -161,7 +316,9 @@ pub fn engine_rule(session: Session, file: MainFile, same_version: bool) -> Engi
         (_, _, true) => EngineRule::Go,
         (Session::Shared, _, false) => EngineRule::Refuse,
         (Session::Exclusive, MainFile::Present, false) => EngineRule::SnapshotFirst,
-        (Session::Exclusive, MainFile::Absent | MainFile::Remains, false) => EngineRule::Go,
+        (Session::Exclusive, MainFile::Absent | MainFile::Gone | MainFile::Remains, false) => {
+            EngineRule::Go
+        }
     }
 }
 
@@ -197,39 +354,109 @@ mod tests {
     use super::*;
     use alloc::{collections::BTreeSet, vec::Vec};
 
-    const FILES: [MainFile; 3] = [MainFile::Absent, MainFile::Remains, MainFile::Present];
-    const CHECKS: [Check; 4] = [
+    const FILES: [MainFile; 4] = [
+        MainFile::Absent,
+        MainFile::Gone,
+        MainFile::Remains,
+        MainFile::Present,
+    ];
+    const CHECKS: [Check; 5] = [
         Check::NotDone,
         Check::Sound,
         Check::Unreadable,
+        Check::Unclear,
         Check::Newer,
     ];
+    const CHOICES: [Chosen; 3] = [Chosen::Nothing, Chosen::Restore, Chosen::Empty];
 
-    #[test]
-    fn only_an_exclusive_session_replaces_the_file() {
+    /// Every case: session, marker, file, check, choice, rule and the action.
+    type Case = (Session, bool, MainFile, Check, Chosen, Damage, Action);
+
+    fn cases() -> Vec<Case> {
+        let mut all = Vec::new();
         for session in [Session::Exclusive, Session::Shared] {
             for marker in [false, true] {
                 for file in FILES {
                     for check in CHECKS {
-                        let action = open_action(session, marker, file, check);
-                        if replaces_file(action) {
-                            assert_eq!(session, Session::Exclusive);
-                            assert!(check != Check::Sound || file != MainFile::Present);
-                            assert!(check != Check::Newer || file != MainFile::Present);
-                        }
-                        // A marked file is opened only after a check proved it.
-                        if marker
-                            && action
-                                == (Action::Open {
-                                    clear_marker: false,
-                                })
-                        {
-                            panic!("{session:?} {file:?} {check:?}");
+                        for chosen in CHOICES {
+                            for damage in [Damage::Ask, Damage::StartEmpty] {
+                                let action =
+                                    open_action(session, marker, file, check, chosen, damage);
+                                all.push((session, marker, file, check, chosen, damage, action));
+                            }
                         }
                     }
                 }
             }
         }
+        all
+    }
+
+    #[test]
+    fn only_an_exclusive_session_replaces_the_file() {
+        assert_eq!(cases().len(), 480);
+        for (session, marker, file, check, chosen, _, action) in cases() {
+            if replaces_file(action) {
+                assert_eq!(session, Session::Exclusive);
+                if file == MainFile::Present {
+                    assert!(matches!(check, Check::Unreadable | Check::Unclear));
+                    assert!(check == Check::Unreadable || chosen != Chosen::Nothing);
+                }
+            }
+            // A marked file is opened only after a check proved it.
+            let unproved = Action::Open {
+                clear_marker: false,
+            };
+            assert!(
+                !marker || action != unproved,
+                "{session:?} {file:?} {check:?}"
+            );
+        }
+    }
+
+    /// Without a choice nothing that was there is replaced, unless the owner
+    /// said so. With one, exactly that is done, and only where it is needed.
+    #[test]
+    fn a_choice_is_waited_for_and_obeyed() {
+        for (session, _, file, check, chosen, damage, action) in cases() {
+            let lost = match file {
+                MainFile::Absent => false,
+                MainFile::Gone | MainFile::Remains => true,
+                MainFile::Present => matches!(check, Check::Unreadable | Check::Unclear),
+            };
+            if session == Session::Shared || !lost {
+                assert_ne!(action, Action::AwaitChoice);
+                assert!(!matches!(action, Action::Restore | Action::StartEmpty));
+                continue;
+            }
+            let proved = file != MainFile::Present || check == Check::Unreadable;
+            let expected = match chosen {
+                Chosen::Restore => Action::Restore,
+                Chosen::Empty => Action::StartEmpty,
+                Chosen::Nothing if damage == Damage::StartEmpty && proved => Action::StartEmpty,
+                Chosen::Nothing => Action::AwaitChoice,
+            };
+            assert_eq!(action, expected, "{file:?} {check:?} {chosen:?} {damage:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_answers_the_question_that_is_open() {
+        use Request::{RestoreSnapshot, StartEmpty, TryAgain};
+        for request in [RestoreSnapshot, StartEmpty, TryAgain] {
+            assert_eq!(consider(Some(7), 7, true, false, request), Answer::Accept);
+            assert_eq!(consider(Some(8), 7, true, false, request), Answer::Outdated);
+            assert_eq!(consider(None, 7, true, false, request), Answer::NotBroken);
+            assert_eq!(
+                consider(Some(7), 7, true, true, request),
+                Answer::AlreadyAsked
+            );
+            let without = consider(Some(7), 7, false, false, request);
+            assert_eq!(without == Answer::NoSnapshot, request == RestoreSnapshot);
+        }
+        assert_eq!(chosen_by(TryAgain), Chosen::Nothing);
+        assert_eq!(chosen_by(RestoreSnapshot), Chosen::Restore);
+        assert_eq!(chosen_by(StartEmpty), Chosen::Empty);
     }
 
     /// A process in the model. The program counter follows the store's code.
@@ -244,16 +471,40 @@ mod tests {
         Replacing,
         /// Holds the session lock shared.
         Using,
+        /// Holds nothing, and waits until its person has chosen.
+        Waiting,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     struct World {
         at: [At; 3],
+        /// Whose person has chosen to replace the file.
+        chosen: [bool; 3],
         marker: bool,
         damaged: bool,
+        /// A replacement has begun: written down, and the old file moved away.
+        begun: bool,
     }
 
-    fn successors(world: &World) -> Vec<World> {
+    const START: World = World {
+        at: [At::Away; 3],
+        chosen: [false; 3],
+        marker: false,
+        damaged: false,
+        begun: false,
+    };
+
+    /// The state of the file and what a check of it says.
+    fn seen(world: &World) -> (MainFile, Check) {
+        match (world.begun, world.damaged) {
+            (true, _) => (MainFile::Gone, Check::NotDone),
+            (false, true) => (MainFile::Present, Check::Unreadable),
+            (false, false) => (MainFile::Present, Check::Sound),
+        }
+    }
+
+    /// `people`: whether anybody ever chooses.
+    fn successors(world: &World, people: bool) -> Vec<World> {
         let mut result = Vec::new();
         for me in 0..3 {
             let others = |state: &[At]| {
@@ -263,20 +514,27 @@ mod tests {
                     .enumerate()
                     .any(|(index, at)| index != me && state.contains(at))
             };
-            let mut go = |at: At, marker: bool, damaged: bool| {
+            let mut go = |at: At, change: &dyn Fn(&mut World)| {
                 let mut next = world.clone();
                 next.at[me] = at;
-                next.marker = marker;
-                next.damaged = damaged;
+                change(&mut next);
                 result.push(next);
             };
-            // Dying releases every lock, wherever the process was.
-            go(At::Away, world.marker, world.damaged);
+            // Dying releases every lock, wherever the process was, and forgets
+            // the choice, unless the replacement had begun.
+            go(At::Away, &|next| next.chosen[me] = false);
             match world.at[me] {
                 At::Away => {
                     if !others(&[At::Gate, At::Alone, At::Replacing]) {
-                        go(At::Gate, world.marker, world.damaged);
+                        go(At::Gate, &|_| {});
                     }
+                }
+                At::Waiting => {
+                    if people {
+                        go(At::Away, &|next| next.chosen[me] = true);
+                    }
+                    // Tries again, or saw that the file is another one.
+                    go(At::Away, &|_| {});
                 }
                 At::Gate => {
                     let session = if others(&[At::Using, At::Alone, At::Replacing]) {
@@ -284,38 +542,53 @@ mod tests {
                     } else {
                         Session::Exclusive
                     };
-                    match open_action(session, world.marker, MainFile::Present, Check::NotDone) {
-                        Action::Open { .. } => go(At::Using, world.marker, world.damaged),
-                        Action::StandBack => go(At::Away, true, world.damaged),
-                        Action::CheckFile => go(At::Alone, world.marker, world.damaged),
+                    let action = open_action(
+                        session,
+                        world.marker,
+                        MainFile::Present,
+                        Check::NotDone,
+                        Chosen::Nothing,
+                        Damage::Ask,
+                    );
+                    match action {
+                        // The file is sound or in use, so the choice is void.
+                        Action::Open { .. } => go(At::Using, &|next| next.chosen[me] = false),
+                        Action::StandBack => go(At::Away, &|next| next.marker = true),
+                        Action::CheckFile => go(At::Alone, &|_| {}),
                         other => panic!("{other:?}"),
                     }
                 }
                 At::Alone => {
-                    let check = if world.damaged {
-                        Check::Unreadable
+                    let chosen = if world.chosen[me] || world.begun {
+                        Chosen::Restore
                     } else {
-                        Check::Sound
+                        Chosen::Nothing
                     };
-                    match open_action(Session::Exclusive, world.marker, MainFile::Present, check) {
-                        Action::Open { clear_marker } => {
-                            go(At::Using, world.marker && !clear_marker, world.damaged);
-                        }
-                        action if replaces_file(action) => {
-                            go(At::Replacing, world.marker, world.damaged)
-                        }
+                    let (file, check) = seen(world);
+                    let session = Session::Exclusive;
+                    match open_action(session, world.marker, file, check, chosen, Damage::Ask) {
+                        Action::Open { clear_marker } => go(At::Using, &|next| {
+                            next.marker &= !clear_marker;
+                            next.chosen[me] = false;
+                        }),
+                        Action::Restore => go(At::Replacing, &|next| next.begun = true),
+                        Action::AwaitChoice => go(At::Waiting, &|_| {}),
                         other => panic!("{other:?}"),
                     }
                 }
-                At::Replacing => go(At::Alone, world.marker, false),
+                At::Replacing => go(At::Alone, &|next| {
+                    next.damaged = false;
+                    next.begun = false;
+                    next.chosen[me] = false;
+                }),
                 At::Using => {
                     // The file goes bad, or this process notices that it has.
-                    go(At::Using, world.marker, true);
+                    go(At::Using, &|next| next.damaged = true);
                     if world.damaged {
-                        go(At::Away, true, true);
+                        go(At::Away, &|next| next.marker = true);
                     }
                     if must_leave(world.marker, false) {
-                        go(At::Away, world.marker, world.damaged);
+                        go(At::Away, &|_| {});
                     }
                 }
             }
@@ -323,50 +596,76 @@ mod tests {
         result
     }
 
+    fn reachable(start: &World, people: bool) -> BTreeSet<World> {
+        let mut seen = BTreeSet::from([start.clone()]);
+        let mut queue = Vec::from([start.clone()]);
+        while let Some(world) = queue.pop() {
+            for next in successors(&world, people) {
+                if seen.insert(next.clone()) {
+                    queue.push(next);
+                }
+            }
+        }
+        seen
+    }
+
     /// Explore every interleaving of three processes that open, use, die, meet
-    /// corruption and recover.
+    /// corruption, ask, are answered and recover.
     #[test]
     fn nobody_uses_the_file_while_it_is_replaced() {
-        let start = World {
-            at: [At::Away; 3],
-            marker: false,
-            damaged: false,
-        };
-        let mut seen = BTreeSet::from([start.clone()]);
-        let mut queue = Vec::from([start]);
-        while let Some(world) = queue.pop() {
+        let seen = reachable(&START, true);
+        for world in &seen {
             let count = |at: At| world.at.iter().filter(|other| **other == at).count();
             let alone = count(At::Alone) + count(At::Replacing);
             assert!(
                 alone == 0 || (alone == 1 && count(At::Using) == 0),
                 "{world:?}"
             );
-            for next in successors(&world) {
-                if seen.insert(next.clone()) {
-                    queue.push(next);
-                }
-            }
+            // Nobody uses a file whose replacement was cut off.
+            assert!(!world.begun || count(At::Using) == 0, "{world:?}");
         }
-        assert!(seen.len() > 50, "{}", seen.len());
+        assert!(seen.len() > 200, "{}", seen.len());
         // Recovery is reachable, and so is a clean shared state after it.
         assert!(seen.iter().any(|world| world.at.contains(&At::Replacing)));
         // From every state there is a way back to a sound, unmarked, open file.
-        for world in &seen {
-            let mut reached = BTreeSet::from([world.clone()]);
-            let mut queue = Vec::from([world.clone()]);
-            let mut healed = false;
-            while let Some(world) = queue.pop() {
-                if !world.damaged && !world.marker && world.at.contains(&At::Using) {
-                    healed = true;
-                    break;
-                }
-                for next in successors(&world) {
-                    if reached.insert(next.clone()) {
-                        queue.push(next);
-                    }
-                }
+        // Going backwards from the good states finds all that lead there.
+        let good = |world: &World| {
+            !world.damaged && !world.marker && !world.begun && world.at.contains(&At::Using)
+        };
+        let mut healed: BTreeSet<World> =
+            seen.iter().filter(|world| good(world)).cloned().collect();
+        loop {
+            let more: Vec<World> = seen
+                .iter()
+                .filter(|world| !healed.contains(*world))
+                .filter(|world| {
+                    let next = successors(world, true);
+                    next.iter().any(|next| healed.contains(next))
+                })
+                .cloned()
+                .collect();
+            if more.is_empty() {
+                break;
             }
-            assert!(healed, "stuck: {world:?}");
+            healed.extend(more);
+        }
+        let stuck = seen.iter().find(|world| !healed.contains(*world));
+        assert!(stuck.is_none(), "stuck: {stuck:?}");
+    }
+
+    /// If nobody chooses, a damaged file stays what and where it is, whatever
+    /// the processes do.
+    #[test]
+    fn without_a_choice_a_damaged_file_stays() {
+        let start = World {
+            damaged: true,
+            ..START
+        };
+        let seen = reachable(&start, false);
+        assert!(seen.iter().any(|world| world.at == [At::Waiting; 3]));
+        for world in seen {
+            assert!(world.damaged && !world.begun, "{world:?}");
+            assert!(!world.at.contains(&At::Replacing) && !world.at.contains(&At::Using));
         }
     }
 

@@ -1,5 +1,6 @@
 //! What an operator, or a panel, can see.
 use crate::{
+    choice::Broken,
     engine, files,
     session::RecoveryRecord,
     shared::{Counts, Shared},
@@ -27,6 +28,8 @@ pub struct FileHealth {
     /// This process has it open.
     pub open: bool,
     pub detail: String,
+    /// It cannot be opened, and somebody has to choose what to do.
+    pub broken: Option<Broken>,
     /// The latest attempt of any process.
     pub last_snapshot: Option<SnapshotRecord>,
     /// The latest recovery by any process, and what it lost.
@@ -58,14 +61,15 @@ pub struct StoreHealth {
 }
 
 fn of_file(shared: &Shared) -> FileHealth {
-    let (open, detail) = {
+    let (open, detail, broken) = {
         let inner = shared.inner();
-        (inner.open, inner.detail.clone())
+        (inner.open, inner.detail.clone(), inner.broken.clone())
     };
     FileHealth {
         path: shared.layout.main(),
         open,
         detail,
+        broken,
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
     }

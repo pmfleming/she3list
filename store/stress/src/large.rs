@@ -105,6 +105,7 @@ pub fn work(options: &Options, ledger: &mut Ledger) -> Result<(), String> {
         let own = registration(options.large_mib, options.cache_mib);
         let store = Store::start(options.config(), vec![own]);
         watch(&store, options, "w0");
+        tokio::spawn(store_layer::attend(store.namespace("w0"), options.seed));
         let result = write(&store, options, ledger).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
         result?;

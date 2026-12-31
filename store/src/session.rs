@@ -5,12 +5,13 @@
 //! `store_logic::recovery` decides; this module looks and acts. Its test
 //! explores every interleaving of three processes that follow these steps.
 use crate::{
+    choice::Problem,
     config::StoreConfig,
     container, directory,
     engine::{self, Connection, Database, Mode},
     error::EngineError,
     faults::{Fault, Faults},
-    files::{self, Create, Layout, Lock, SIDE_FILES, beside},
+    files::{self, Create, Layout, Lock, Mark, SIDE_FILES, beside},
     live::{CONNECTIONS, locked},
     snapshots,
 };
@@ -24,7 +25,10 @@ use std::{
 };
 use store_logic::{
     lifecycle::Waiting,
-    recovery::{Action, Check, EngineRule, MainFile, Session, engine_rule, open_action},
+    recovery::{
+        Action, Check, Chosen, Damage, EngineRule, MainFile, Request, Session, chosen_by,
+        engine_rule, open_action,
+    },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
 
@@ -35,11 +39,13 @@ pub struct RecoveryRecord {
     pub reason: String,
     /// The rejected files, unchanged, under their new names.
     pub moved_aside: Vec<PathBuf>,
-    /// When the restored snapshot was taken. `None`: nothing could be restored
-    /// and the database started empty.
+    /// What a person asked for: to restore a snapshot or to start empty. `None`:
+    /// nobody was asked.
+    pub chosen: Option<Request>,
+    /// When the restored snapshot was taken. `None`: the database started empty.
     pub restored_from_ms: Option<i64>,
     /// When the rejected database was last written, if it was there at all.
-    /// Everything written after `restored_from_ms` and up to this time is lost.
+    /// Everything written from `restored_from_ms` up to this time is lost.
     pub last_write_ms: Option<i64>,
     /// Snapshots that failed their check and were moved aside as well.
     pub bad_snapshots: Vec<PathBuf>,
@@ -48,8 +54,24 @@ pub struct RecoveryRecord {
 /// In the report of a recovery that has begun: from now on, a database that is
 /// there is the new one.
 const PLACING: &str = "placing";
+const CHOSEN: [(Request, &str); 2] = [
+    (Request::RestoreSnapshot, "restore"),
+    (Request::StartEmpty, "empty"),
+];
 
 impl RecoveryRecord {
+    /// The report of a recovery that begins now, or goes on after the process
+    /// that began it was killed.
+    fn begin(layout: &Layout, reason: &str) -> Self {
+        let mut record = Self::read_from(&layout.recovering()).unwrap_or_else(|| Self {
+            reason: reason.to_owned(),
+            ..Self::default()
+        });
+        record.at_ms = files::now_ms();
+        record.last_write_ms = record.last_write_ms.max(last_write_ms(layout));
+        record
+    }
+
     /// Keep the report of a recovery that has not ended yet. If the process is
     /// killed, the next one still knows what was lost and what was moved.
     fn keep(&self, layout: &Layout, placing: bool) -> io::Result<()> {
@@ -60,6 +82,10 @@ impl RecoveryRecord {
         if placing {
             lines.push((PLACING, "1".into()));
         }
+        let chosen = CHOSEN
+            .iter()
+            .find(|(chosen, _)| Some(*chosen) == self.chosen);
+        lines.extend(chosen.map(|(_, name)| ("chosen", (*name).into())));
         lines.extend(
             self.restored_from_ms
                 .map(|ms| ("restored_from_ms", ms.to_string())),
@@ -84,6 +110,7 @@ impl RecoveryRecord {
         if !files::present(&begun)? {
             return Ok(());
         }
+        files::forget_move(&layout.main())?;
         let placed = |(name, _): &(String, String)| name == PLACING;
         if files::read_record(&begun).iter().any(placed) {
             fs::rename(&begun, layout.last_recovery())?;
@@ -105,6 +132,10 @@ impl RecoveryRecord {
             match name.as_str() {
                 "at_ms" => record.at_ms = value.parse().ok()?,
                 "reason" => record.reason = value,
+                "chosen" => {
+                    let known = CHOSEN.iter().find(|(_, name)| *name == value);
+                    record.chosen = known.map(|(chosen, _)| *chosen);
+                }
                 "restored_from_ms" => record.restored_from_ms = value.parse().ok(),
                 "last_write_ms" => record.last_write_ms = value.parse().ok(),
                 "moved_aside" => record.moved_aside.push(value.into()),
@@ -203,7 +234,32 @@ pub(crate) struct NotOpened {
     pub(crate) detail: String,
     /// This process has asked everybody to close the file for a check.
     pub(crate) alarmed: bool,
+    /// Set if somebody has to choose what to do.
+    pub(crate) finding: Option<Finding>,
 }
+
+/// Why a database cannot be opened, before anybody has looked at its snapshots.
+pub(crate) struct Finding {
+    pub(crate) problem: Problem,
+    /// The file that was judged.
+    pub(crate) mark: Option<Mark>,
+    pub(crate) last_write_ms: Option<i64>,
+    /// It may pass by itself, so it is worth trying again without a request.
+    pub(crate) passing: bool,
+}
+
+/// What the person has chosen, if anybody has.
+#[derive(Clone, Copy)]
+pub(crate) struct Wish {
+    pub(crate) chosen: Chosen,
+    /// The file that the person was asked about. For another one it is void.
+    pub(crate) about: Option<(u64, u64)>,
+    /// Its owner keeps finding damage in this file that no check confirms.
+    pub(crate) distrusted: bool,
+}
+
+pub(crate) const DISTRUSTED: &str =
+    "this process keeps finding damage that a check does not confirm";
 
 impl NotOpened {
     pub(crate) fn new(waiting: Waiting, detail: impl Into<String>) -> Self {
@@ -211,6 +267,7 @@ impl NotOpened {
             waiting,
             detail: detail.into(),
             alarmed: false,
+            finding: None,
         }
     }
 }
@@ -288,7 +345,16 @@ const UNFINISHED: &str = "a writer was killed; waiting until a process that has 
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
 
-fn look(main: &Path) -> io::Result<MainFile> {
+/// Whether there was a database once. Its engine is written down whenever it is
+/// opened, and nothing deletes that.
+fn leaves_traces(layout: &Layout) -> io::Result<bool> {
+    Ok(files::present(&layout.engine())?
+        || files::present(&layout.recovering())?
+        || !snapshots::list(layout)?.is_empty())
+}
+
+fn look(layout: &Layout) -> io::Result<MainFile> {
+    let main = &layout.main();
     if files::present(main)? {
         let log = beside(main, "-wal");
         let empty = private_length(main)? == 0;
@@ -304,7 +370,19 @@ fn look(main: &Path) -> io::Result<MainFile> {
             return Ok(MainFile::Remains);
         }
     }
-    Ok(MainFile::Absent)
+    Ok(if leaves_traces(layout)? {
+        MainFile::Gone
+    } else {
+        MainFile::Absent
+    })
+}
+
+fn last_write_ms(layout: &Layout) -> Option<i64> {
+    let written = [layout.main(), layout.log()];
+    written
+        .iter()
+        .filter_map(|path| files::modified_ms(path))
+        .max()
 }
 
 fn private_length(path: &Path) -> io::Result<u64> {
@@ -374,12 +452,13 @@ pub(crate) fn enter(config: &StoreConfig, layout: &Layout) -> Result<(), NotOpen
     directory::agree(layout)
 }
 
-/// Open the database, and before that check it, restore it or make it if this
-/// process is alone with it. Of a file that belongs to one namespace the caller
-/// has the owner's lock.
+/// Open the database, and before that check it if this process is alone with it.
+/// If it is damaged or gone, do what was chosen, or say what the choice is. Of a
+/// file that belongs to one namespace the caller has the owner's lock.
 pub(crate) fn open(
     config: &StoreConfig,
     layout: &Layout,
+    wish: Wish,
     stopping: impl Fn() -> bool,
 ) -> Result<Opened, NotOpened> {
     let mut only = Only::one(config, layout)?;
@@ -392,31 +471,94 @@ pub(crate) fn open(
         Some(together) if together.exclusive.is_none() => Session::Shared,
         _ => Session::Exclusive,
     };
+    let alone = session == Session::Exclusive;
     let main = layout.main();
-    meet_engine(layout, session, version)?;
-    let (mut check, mut why) = (Check::NotDone, String::new());
-    // One round to check, one to recover, one to check the result, one to open.
-    for _ in 0..6 {
+    let begun = RecoveryRecord::read_from(&layout.recovering()).filter(|_| alone);
+    // A replacement that was begun is finished, unless the person has chosen
+    // something else since.
+    let unfinished = begun.as_ref().and_then(|begun| begun.chosen);
+    let mut chosen = match (wish.chosen, unfinished) {
+        (Chosen::Restore | Chosen::Empty, _)
+            if wish.about == Mark::of(&main).map(|mark| mark.identity) =>
+        {
+            wish.chosen
+        }
+        (_, Some(request)) => chosen_by(request),
+        (_, None) => Chosen::Nothing,
+    };
+    let mut distrusted = wish.distrusted;
+    let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
+    let mut why = String::new();
+    if let Some(unread) = meet_engine(layout, session, version)? {
+        (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
+    }
+    let mut refusals = 0;
+    let ask = |problem, passing, why: String| NotOpened {
+        finding: Some(Finding {
+            problem,
+            mark: Mark::of(&main),
+            last_write_ms: RecoveryRecord::read_from(&layout.recovering())
+                .and_then(|begun| begun.last_write_ms)
+                .max(last_write_ms(layout)),
+            passing,
+        }),
+        ..NotOpened::new(Waiting::Choice, why)
+    };
+    // Check, open, check again, open again, replace, check the result, open that.
+    for _ in 0..10 {
         let marker = marked(layout);
-        let file = look(&main)?;
-        match open_action(session, marker, file, check) {
+        let file = look(layout)?;
+        match file {
+            MainFile::Gone => {
+                problem = Problem::Missing;
+                why = match &begun {
+                    Some(begun) => format!(
+                        "{}; it was moved aside, and nothing has taken its place yet",
+                        begun.reason
+                    ),
+                    None => "the database is missing".into(),
+                };
+            }
+            MainFile::Remains if files::present(&main)? => {
+                problem = Problem::Damaged;
+                why = "the database is a file of no bytes".into();
+            }
+            MainFile::Remains => {
+                problem = Problem::Missing;
+                why = "the database is missing, and only its side files are left".into();
+            }
+            MainFile::Absent | MainFile::Present => {}
+        }
+        let action = open_action(session, marker, file, check, chosen, Damage::Ask);
+        match action {
             Action::CheckFile => {
                 let started = Instant::now();
                 match insist(|| check_main(layout, &config.faults)) {
+                    Ok(()) if distrusted => {
+                        (check, problem) = (Check::Unclear, Problem::Unclear);
+                        why = DISTRUSTED.into();
+                    }
                     Ok(()) => check = Check::Sound,
                     Err(EngineError::Unreadable(message)) => {
-                        (check, why) = (Check::Unreadable, message);
+                        (check, problem, why) = (Check::Unreadable, Problem::Damaged, message);
                     }
                     Err(EngineError::Other(message)) if message == container::NEWER => {
                         check = Check::Newer;
                     }
-                    // Not the file's fault, or not provably so: touch nothing.
-                    Err(error) => return Err(error.into()),
+                    // Somebody else is in the way. That will pass.
+                    Err(
+                        error
+                        @ (EngineError::Busy | EngineError::TimedOut | EngineError::Locked(_)),
+                    ) => return Err(error.into()),
+                    // Not provably the file's fault, so only a person may give it up.
+                    Err(error) => {
+                        (check, problem, why) =
+                            (Check::Unclear, Problem::Unclear, error.to_string());
+                    }
                 }
                 tracing::info!(?check, took = ?started.elapsed(), "database checked");
             }
             Action::Open { clear_marker } => {
-                let alone = session == Session::Exclusive;
                 if alone {
                     RecoveryRecord::finish(layout)?;
                 }
@@ -459,9 +601,15 @@ pub(crate) fn open(
                     }
                     Err(error) => match (session, error.alarm()) {
                         // The check has just found the file sound, so this
-                        // alone cannot condemn it. Check again.
+                        // alone cannot condemn it. Check again, once.
                         (Session::Exclusive, Some(reason)) => {
-                            (check, why) = (Check::NotDone, reason);
+                            refusals += 1;
+                            check = if refusals == 1 {
+                                Check::NotDone
+                            } else {
+                                Check::Unclear
+                            };
+                            (problem, why) = (Problem::Unclear, reason);
                         }
                         (Session::Shared, Some(reason)) => {
                             raise_marker(layout, &reason)?;
@@ -474,18 +622,33 @@ pub(crate) fn open(
                     },
                 }
             }
-            Action::RestoreOrCreate | Action::MoveAsideAndRestore => {
-                if why.is_empty() {
-                    why = match file {
-                        MainFile::Absent => "the database is missing".into(),
-                        _ => "the database is empty or only its side files are left".into(),
-                    };
+            Action::Create => container::create(layout)?,
+            Action::Restore | Action::StartEmpty => {
+                let done = match action {
+                    Action::Restore => restore(layout, &why, &config.faults),
+                    _ => start_empty(layout, &why, &config.faults),
+                };
+                // The disk is full, for example. It goes on as soon as that is
+                // over, and meanwhile the person can choose something else.
+                let done = done.map_err(|error| {
+                    let why = format!("{why}; the recovery could not be finished: {error}");
+                    ask(problem, true, why)
+                })?;
+                // It was for the file that is gone now, and is not repeated.
+                chosen = Chosen::Nothing;
+                if done {
+                    (check, distrusted, refusals) = (Check::NotDone, false, 0);
                 }
-                recover(layout, &why, &config.faults)?;
-                check = Check::NotDone;
+            }
+            Action::AwaitChoice => {
+                return Err(ask(
+                    problem,
+                    problem == Problem::Unclear && !distrusted,
+                    why,
+                ));
             }
             Action::StandBack => {
-                let reason = "recovery waits until every process has closed the database";
+                let reason = "a check waits until every process has closed the database";
                 raise_marker(layout, "the database is missing")?;
                 return Err(stand_back(reason));
             }
@@ -502,33 +665,37 @@ pub(crate) fn open(
 
 /// Keep engine versions apart. Everyone who shares the file runs the same one,
 /// and a file another version wrote is copied, and the copy verified, before
-/// this one touches it.
-fn meet_engine(layout: &Layout, session: Session, version: &str) -> Result<(), NotOpened> {
+/// this one touches it. The answer says why this version cannot read the file, if
+/// that is so. Damage, or a version that does not understand the other? Nobody
+/// knows, so only a person may give the file up.
+fn meet_engine(
+    layout: &Layout,
+    session: Session,
+    version: &str,
+) -> Result<Option<String>, NotOpened> {
     let recorded = files::read_record(&layout.engine())
         .into_iter()
         .find(|(name, _)| name == "version")
         .map_or_else(|| "of unknown version".into(), |(_, value)| value);
-    let refuse = |detail: String| NotOpened::new(Waiting::OtherEngine, detail);
-    match engine_rule(session, look(&layout.main())?, recorded == version) {
-        EngineRule::Go => Ok(()),
-        EngineRule::Refuse => Err(refuse(format!(
-            "the processes that have the database open use Turso {recorded} and this one uses \
-             Turso {version}; restart them with the same version"
-        ))),
+    match engine_rule(session, look(layout)?, recorded == version) {
+        EngineRule::Go => Ok(None),
+        EngineRule::Refuse => Err(NotOpened::new(
+            Waiting::OtherEngine,
+            format!(
+                "the processes that have the database open use Turso {recorded} and this one uses \
+                 Turso {version}; restart them with the same version"
+            ),
+        )),
         EngineRule::SnapshotFirst => match snapshots::before_upgrade(layout, version) {
             Ok(path) => {
                 tracing::info!(from = recorded, to = version, copy = %path.display(), "new engine");
-                Ok(())
+                Ok(None)
             }
-            // Asked to recover, so this version may judge the file after all.
-            Err(EngineError::Unreadable(_)) if marked(layout) => Ok(()),
-            // Damage, or a version that cannot read what the other wrote?
-            // Nobody knows, so nothing is moved or replaced.
-            Err(EngineError::Unreadable(message)) => Err(refuse(format!(
-                "Turso {version} cannot read the database that Turso {recorded} wrote \
-                 ({message}); go back to that version, or ask for a recovery"
+            Err(EngineError::Other(message)) if message == container::NEWER => Ok(None),
+            Err(error) if error.alarm().is_some() => Ok(Some(format!(
+                "Turso {version} cannot read the database that Turso {recorded} wrote ({error}); \
+                 going back to that version may help"
             ))),
-            Err(EngineError::Other(message)) if message == container::NEWER => Ok(()),
             Err(error) => Err(NotOpened::new(
                 Waiting::Unavailable,
                 format!("no snapshot before the change to Turso {version}: {error}"),
@@ -579,36 +746,18 @@ fn check_main(layout: &Layout, faults: &Faults) -> Result<(), EngineError> {
     engine::integrity(&database.connect()?, None)
 }
 
-/// Move what is left aside and put the newest sound snapshot in its place, or
-/// an empty database if there is none. Runs only under the exclusive session
-/// lock or that of the only namespace, with every handle of this process closed.
-///
-/// The process may be killed at any moment. The next one then begins again,
-/// and goes on with the report of this one.
-fn recover(layout: &Layout, reason: &str, faults: &Faults) -> Result<(), EngineError> {
-    let main = layout.main();
-    let last_write_ms = [main.clone(), beside(&main, "-wal")]
-        .iter()
-        .filter_map(|path| files::modified_ms(path))
-        .max();
-    let found = snapshots::list(layout)?;
-    let begun = RecoveryRecord::read_from(&layout.recovering());
-    let first_start = begun.is_none() && found.is_empty() && look(&main)? == MainFile::Absent;
-    let mut record = begun.unwrap_or_else(|| RecoveryRecord {
-        reason: reason.to_owned(),
-        ..RecoveryRecord::default()
-    });
-    record.at_ms = files::now_ms();
-    record.last_write_ms = record.last_write_ms.max(last_write_ms);
-    let keep = |record: &RecoveryRecord, placing| match first_start {
-        // Not a recovery, so there is nothing to report.
-        true => Ok(()),
-        false => record.keep(layout, placing),
-    };
-    keep(&record, false)?;
-    record.moved_aside.extend(files::move_aside(&main)?);
-    keep(&record, false)?;
-    faults.fail(Fault::RecoveryPanicsHalfway)?;
+/// The newest snapshot that passes its check, and those that were found damaged
+/// on the way there. This only looks.
+#[derive(Default)]
+pub(crate) struct Picked {
+    pub(crate) good: Option<snapshots::Found>,
+    pub(crate) damaged: Vec<PathBuf>,
+    /// How many of them all are no use, for whatever reason.
+    pub(crate) bad: usize,
+}
+
+pub(crate) fn pick(layout: &Layout) -> Result<Picked, EngineError> {
+    let mut found = snapshots::list(layout)?;
     let mut candidates: Vec<Snapshot> = found
         .iter()
         .map(|snapshot| Snapshot {
@@ -616,41 +765,116 @@ fn recover(layout: &Layout, reason: &str, faults: &Faults) -> Result<(), EngineE
             verdict: Verdict::Unchecked,
         })
         .collect();
-    let restored = loop {
+    let mut picked = Picked::default();
+    loop {
         match choose(&candidates) {
             Choice::Check(index) => {
-                candidates[index].verdict = match insist(|| snapshots::verify(&found[index].path)) {
+                let path = &found[index].path;
+                candidates[index].verdict = match insist(|| snapshots::verify(path)) {
                     Ok(()) => Verdict::Good,
                     Err(EngineError::Unreadable(message)) => {
-                        tracing::error!(path = %found[index].path.display(), %message, "bad snapshot");
-                        let moved = files::move_aside(&found[index].path)?;
-                        record.bad_snapshots.extend(moved);
-                        keep(&record, false)?;
+                        tracing::error!(path = %path.display(), %message, "bad snapshot");
+                        picked.damaged.push(path.clone());
+                        Verdict::Bad
+                    }
+                    // Of no use to this program, but perhaps sound.
+                    Err(EngineError::Panicked(message)) => {
+                        tracing::error!(path = %path.display(), %message, "unusable snapshot");
                         Verdict::Bad
                     }
                     Err(EngineError::Other(message)) if message == container::NEWER => Verdict::Bad,
-                    // Unable to tell. Leave the database absent and try again
-                    // later, rather than fall back to an older snapshot.
+                    // Unable to tell. Try again later, rather than fall back to
+                    // an older one.
                     Err(error) => return Err(error),
                 };
+                picked.bad += usize::from(candidates[index].verdict == Verdict::Bad);
             }
-            Choice::Restore(index) => break Some(index),
-            Choice::NoneUsable => break None,
+            Choice::Restore(index) => {
+                picked.good = Some(found.swap_remove(index));
+                return Ok(picked);
+            }
+            Choice::NoneUsable => return Ok(picked),
         }
+    }
+}
+
+/// Put the newest good snapshot in the place of the database, and move aside
+/// what is left of that. Only a process that is alone may do this, with every
+/// handle of its own closed. `false`: there is no good snapshot, and nothing was
+/// touched.
+///
+/// The process may be killed at any moment. The next one finds what was chosen
+/// and the report of this one, and begins again.
+fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, EngineError> {
+    let mut record = RecoveryRecord::begin(layout, reason);
+    let picked = pick(layout)?;
+    let Some(snapshot) = picked.good else {
+        if files::present(&layout.recovering())? {
+            // Begun, and impossible to finish: so somebody has to choose again.
+            // What was moved has to be in the report all the same.
+            record.chosen = None;
+            record.keep(layout, false)?;
+        }
+        return Ok(false);
     };
-    record.restored_from_ms = restored.map(|index| found[index].taken_ms);
+    record.chosen = Some(Request::RestoreSnapshot);
+    clear_the_place(layout, &mut record, faults)?;
+    for path in &picked.damaged {
+        files::move_aside(path, |moved| {
+            add_new(&mut record.bad_snapshots, moved);
+            record.keep(layout, false)
+        })?;
+    }
+    record.restored_from_ms = Some(snapshot.taken_ms);
     record.at_ms = files::now_ms();
-    keep(&record, true)?;
-    match restored {
-        Some(index) => put_in_place(layout, &found[index].path)?,
-        None => container::create(layout)?,
+    record.keep(layout, true)?;
+    put_in_place(layout, &snapshot.path)?;
+    conclude(layout, &record, faults)
+}
+
+/// The same with an empty database. The snapshots stay.
+fn start_empty(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, EngineError> {
+    let mut record = RecoveryRecord::begin(layout, reason);
+    record.chosen = Some(Request::StartEmpty);
+    clear_the_place(layout, &mut record, faults)?;
+    record.restored_from_ms = None;
+    record.at_ms = files::now_ms();
+    record.keep(layout, true)?;
+    container::create(layout)?;
+    conclude(layout, &record, faults)
+}
+
+/// Write down what will be done, and move away what is there.
+fn clear_the_place(
+    layout: &Layout,
+    record: &mut RecoveryRecord,
+    faults: &Faults,
+) -> Result<(), EngineError> {
+    record.keep(layout, false)?;
+    files::move_aside(&layout.main(), |moved| {
+        add_new(&mut record.moved_aside, moved);
+        record.keep(layout, false)
+    })?;
+    faults.fail(Fault::RecoveryPanicsHalfway)
+}
+
+fn add_new(known: &mut Vec<PathBuf>, more: &[PathBuf]) {
+    for path in more {
+        if !known.contains(path) {
+            known.push(path.clone());
+        }
     }
+}
+
+fn conclude(
+    layout: &Layout,
+    record: &RecoveryRecord,
+    faults: &Faults,
+) -> Result<bool, EngineError> {
     faults.fail(Fault::RecoveryPanicsAtTheEnd)?;
-    if !first_start {
-        tracing::error!(?record, "the database was recovered");
-        RecoveryRecord::finish(layout)?;
-    }
-    Ok(())
+    tracing::warn!(?record, "the database was replaced");
+    RecoveryRecord::finish(layout)?;
+    Ok(true)
 }
 
 /// Copy a snapshot beside the database, and give it the name only when it is

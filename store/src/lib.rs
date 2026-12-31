@@ -7,6 +7,7 @@
 //! other processes; `turns` keeps those apart; `writer` is the one thread that
 //! writes to a file; `handle` is what a service holds.
 
+mod choice;
 mod config;
 mod container;
 mod directory;
@@ -28,6 +29,7 @@ pub mod testing;
 mod turns;
 mod writer;
 
+pub use choice::{Broken, NotDone, Problem};
 pub use config::{Migration, ReadOnly, Registration, StoreConfig, TableLimit};
 pub use error::{ReadError, Unavailable, Why, WriteError};
 pub use handle::{Namespace, Reader, Ready, Transaction};
@@ -40,6 +42,7 @@ pub use store_logic::{
     directory::Files,
     lifecycle::{Refusal, State, Trouble, Waiting},
     queue::{Limits, Overflow},
+    recovery::Request,
 };
 pub use turso::Value;
 
@@ -166,9 +169,10 @@ impl Store {
     }
 
     /// Ask every process to close the database, so that the first one to have
-    /// it alone checks it and, if it is damaged, restores a snapshot. If every
-    /// namespace has a file of its own, this is about those of this process.
-    pub fn request_recovery(&self, reason: &str) -> std::io::Result<()> {
+    /// it alone checks it. A sound one is opened again. A damaged one waits for a
+    /// person's choice, see [`Namespace::broken`]. If every namespace has a file
+    /// of its own, this is about those of this process.
+    pub fn request_check(&self, reason: &str) -> std::io::Result<()> {
         for shared in self.parts.iter() {
             session::raise_marker(&shared.layout, reason)?;
             shared.attend(|_| {});

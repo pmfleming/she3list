@@ -16,7 +16,7 @@ use std::{
     process::{Child, Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
-use store::{Files, Store};
+use store::{Files, Request, Store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
@@ -221,6 +221,7 @@ fn main() -> ExitCode {
         Some("hold") => hold(&options),
         Some("idle") => idle(&options),
         Some("commit") => commit(&options),
+        Some("choose") => choose(&options),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -276,6 +277,16 @@ fn hold(options: &Options) -> ExitCode {
 /// Commit one transaction, numbered by the seed. For the tests.
 fn commit(options: &Options) -> ExitCode {
     store_layer::commit(&options.data(), options.files, options.seed as i64);
+    ExitCode::SUCCESS
+}
+
+/// Answer for a database that cannot be opened. For the tests.
+fn choose(options: &Options) -> ExitCode {
+    let request = match options.case.as_str() {
+        "empty" => Request::StartEmpty,
+        _ => Request::RestoreSnapshot,
+    };
+    store_layer::choose(&options.data(), options.files, request);
     ExitCode::SUCCESS
 }
 
@@ -435,7 +446,7 @@ fn drive(options: &Options) -> ExitCode {
                 // after a second, do what a user would do.
                 Some((_, last)) if !asked && last.elapsed() < Duration::from_secs(3) => {
                     asked = true;
-                    println!("nobody met the damage; recovery is requested");
+                    println!("nobody met the damage; a check is requested");
                     let namespaces = match options.files {
                         Files::Shared => Vec::new(),
                         // Kept out by the owner, but it can ask.
@@ -443,7 +454,7 @@ fn drive(options: &Options) -> ExitCode {
                     };
                     store_layer::with_store(options.config(), namespaces, |store| {
                         store
-                            .request_recovery("asked for by the stress test")
+                            .request_check("asked for by the stress test")
                             .expect("request");
                     });
                 }

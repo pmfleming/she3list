@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Files, Limits, Overflow, ReadError, ReadOnly, Reader, Ready, Registration, Row, Statement,
-    Store, StoreConfig, TableLimit, Waiting, Why, WriteError, sql,
+    Files, Limits, Namespace, Overflow, Problem, ReadError, ReadOnly, Reader, Ready, Registration,
+    Request, Row, Statement, Store, StoreConfig, TableLimit, Waiting, Why, WriteError, sql,
 };
 
 /// How long a write may wait for the file before it is reported.
@@ -54,6 +54,50 @@ pub fn registration(worker: usize) -> Registration {
         bytes: 16 << 20,
     };
     registration
+}
+
+/// Play the person who sees that a database cannot be opened: hesitate now and
+/// then, press the button twice, and take the snapshot if there is one. A file
+/// that nobody found damaged is not given up.
+pub async fn attend(namespace: Namespace, seed: u64) {
+    let mut rng = Rng::new(seed);
+    loop {
+        if let Some(found) = namespace.broken()
+            && matches!(found.problem, Problem::Missing | Problem::Damaged)
+        {
+            if rng.below(4) == 0 {
+                let _ = namespace.recover(found.found_ms, Request::TryAgain).await;
+            }
+            let request = match found.snapshot_ms {
+                Some(_) => Request::RestoreSnapshot,
+                None => Request::StartEmpty,
+            };
+            let press = || namespace.recover(found.found_ms, request);
+            let _ = tokio::join!(press(), press());
+        }
+        tokio::time::sleep(Duration::from_millis(1 + rng.below(10))).await;
+    }
+}
+
+/// Answer every question with the same request, say when the database is open,
+/// and keep the store until killed.
+pub fn choose(directory: &Path, files: Files, request: Request) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut config = config(directory, files);
+        config.snapshot_interval = None;
+        config.poll = Duration::from_millis(20);
+        let store = Store::start(config, vec![registration(0)]);
+        let namespace = store.namespace("w0");
+        while namespace.ready().is_err() {
+            if let Some(found) = namespace.broken() {
+                let _ = namespace.recover(found.found_ms, request).await;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        println!("ready");
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    });
 }
 
 /// Wait until this process has its namespace, and return the number of its next
@@ -107,6 +151,8 @@ pub fn work(
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
         let store = Store::start(config, vec![registration(settings.worker)]);
+        let own = store.namespace(&format!("w{}", settings.worker));
+        tokio::spawn(attend(own, settings.seed));
         let result = write(&store, ledger, settings, damaged).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
         result?;
@@ -342,18 +388,24 @@ pub fn commit(directory: &Path, files: Files, tx: i64) {
     });
 }
 
-/// Start a store, use it, and end it completely.
+/// Start a store, with somebody to answer for its namespaces, use it, and end
+/// it completely.
 pub fn with_store<T>(
     config: StoreConfig,
     namespaces: Vec<Registration>,
     body: impl FnOnce(&Store) -> T,
 ) -> T {
-    let store = Store::start(config, namespaces);
-    let result = body(&store);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_time()
         .build()
         .expect("runtime");
+    let names: Vec<_> = namespaces.iter().map(|one| one.name).collect();
+    let store = Store::start(config, namespaces);
+    for name in names {
+        runtime.spawn(attend(store.namespace(name), 1));
+    }
+    let result = body(&store);
     assert!(
         runtime.block_on(store.shutdown(Duration::from_secs(30))),
         "the store did not end"

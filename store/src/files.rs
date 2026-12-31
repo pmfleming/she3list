@@ -142,6 +142,27 @@ pub(crate) fn length(path: &Path) -> u64 {
     fs::symlink_metadata(path).map_or(0, |meta| meta.len())
 }
 
+/// Which file has a name, and how it looks. Enough to notice that it was
+/// replaced or changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    pub(crate) identity: (u64, u64),
+    length: u64,
+    modified: (i64, i64),
+}
+
+impl Mark {
+    /// `None` if there is nothing.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some(Self {
+            identity: (meta.dev(), meta.ino()),
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
+}
+
 fn unsafe_file(path: &Path, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -318,7 +339,13 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
 /// goes first: if this is interrupted, side files without a database are
 /// recognised and follow it the next time, while a database without its log
 /// would open and silently miss its last writes.
-pub(crate) fn move_aside(main: &Path) -> io::Result<Vec<PathBuf>> {
+///
+/// `note` is told the new names while it is still written down that a move is
+/// under way. If it is interrupted, the next one is told them again.
+pub(crate) fn move_aside(
+    main: &Path,
+    note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
+) -> io::Result<()> {
     let stamp = begin_move(main)?;
     for suffix in std::iter::once("").chain(SIDE_FILES) {
         move_one(main, stamp, suffix)?;
@@ -326,8 +353,17 @@ pub(crate) fn move_aside(main: &Path) -> io::Result<Vec<PathBuf>> {
     if let Some(directory) = main.parent() {
         sync_directory(directory)?;
     }
-    fs::remove_file(beside(main, MOVING))?;
-    set_aside(main, stamp)
+    note(&set_aside(main, stamp)?)?;
+    fs::remove_file(beside(main, MOVING))
+}
+
+/// A move that was not finished will not be: there is a database again. What
+/// comes later must not get the name of that set.
+pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
+    match fs::remove_file(beside(main, MOVING)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// An advisory lock on a file, let go when dropped.
@@ -517,13 +553,22 @@ mod tests {
         Ok(())
     }
 
+    fn moved(main: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut told = Vec::new();
+        move_aside(main, |moved| {
+            told.extend_from_slice(moved);
+            Ok(())
+        })?;
+        Ok(told)
+    }
+
     #[test]
     fn moving_aside_keeps_every_byte_and_replaces_nothing() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let main = root.path().join("a.db");
         fs::write(&main, "main")?;
         fs::write(beside(&main, "-wal"), "log")?;
-        let moved = move_aside(&main)?;
+        let moved = moved(&main)?;
         assert_eq!(moved.len(), 2);
         assert_eq!(fs::read_to_string(&moved[0])?, "main");
         assert_eq!(fs::read_to_string(&moved[1])?, "log");
@@ -553,7 +598,7 @@ mod tests {
             for stamp in now..now + 2000 {
                 fs::write(aside(&main, stamp, taken), "older")?;
             }
-            let moved = move_aside(&main)?;
+            let moved = moved(&main)?;
             assert_eq!(moved.len(), 2, "{taken}: {moved:?}");
             assert_eq!(fs::read_to_string(&moved[0])?, "main");
             assert_eq!(fs::read_to_string(beside(&moved[0], "-wal"))?, "log");
@@ -580,7 +625,7 @@ mod tests {
             for suffix in ["", "-wal", "-shm", "-tshm"].into_iter().take(done) {
                 move_one(&main, stamp, suffix)?;
             }
-            let moved = move_aside(&main)?;
+            let moved = moved(&main)?;
             assert_eq!(moved.len(), 4, "after {done}: {moved:?}");
             for (path, suffix) in moved.iter().zip(["", "-wal", "-shm", "-tshm"]) {
                 assert_eq!(*path, beside(&moved[0], suffix));
@@ -592,15 +637,32 @@ mod tests {
         Ok(())
     }
 
+    /// Everything has moved, but whoever wanted to know the names is gone.
+    #[test]
+    fn the_names_are_told_until_they_were_heard() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let main = root.path().join("a.db");
+        fs::write(&main, "main")?;
+        fs::write(beside(&main, "-wal"), "log")?;
+        let mut first = Vec::new();
+        let unheard = move_aside(&main, |moved| {
+            first.extend_from_slice(moved);
+            Err(io::Error::other("killed"))
+        });
+        assert!(unheard.is_err() && !present(&main)?);
+        assert_eq!((moved(&main)?, moved(&main)?), (first, Vec::new()));
+        Ok(())
+    }
+
     /// The name of a finished move is not given to files that came later.
     #[test]
     fn a_later_log_does_not_join_an_earlier_set() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let main = root.path().join("a.db");
         fs::write(&main, "first")?;
-        let first = move_aside(&main)?;
+        let first = moved(&main)?;
         fs::write(beside(&main, "-wal"), "of another database")?;
-        let second = move_aside(&main)?;
+        let second = moved(&main)?;
         assert_eq!((first.len(), second.len()), (1, 1));
         assert!(!present(&beside(&first[0], "-wal"))?);
         Ok(())
