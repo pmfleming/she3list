@@ -526,8 +526,46 @@ mod tests {
         assert!(logs.read(everything()).is_err(), "it has ended");
     }
 
+    /// A record that is logged while somebody reads a full log does not wait for the end of
+    /// the reading.
     #[test]
-    fn reading_a_full_log_loses_no_record() {
+    fn between_two_steps_of_a_reading_the_queue_is_written() {
+        let directory = Directory::new();
+        block_on(async { fill(&LogStore::open(&directory.database()).await.unwrap()).await });
+        let fallback = directory.0.join("fallback.log");
+        let (layer, guard) = store_layer(directory.database(), fallback).unwrap();
+        let step = |reading| {
+            let (reply, answer) = sync_channel(1);
+            let until = Instant::now() + super::READ_WAIT;
+            let ask = Ask {
+                reading,
+                until,
+                reply,
+            };
+            guard.sender.send(Message::Read(ask)).unwrap();
+            answer
+        };
+        let all = LogsParams {
+            contains: Some("no such text".into()),
+            after: Some(0),
+            ..everything()
+        };
+        let answer = step(Reading::new(all.try_into().unwrap()));
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            tracing::info!("new");
+        });
+        let mut reading = answer.recv().unwrap().unwrap();
+        assert!(!reading.is_done(), "one step for the whole log");
+        while !reading.is_done() {
+            reading = step(reading).recv().unwrap().unwrap();
+        }
+        assert_eq!(reading.into_page().newest, MAX_ROWS + 1);
+    }
+
+    /// The records come no faster than the writer can take them; see the test above for why
+    /// a long reading does not hold it up.
+    #[test]
+    fn a_full_log_is_read_in_time_while_many_records_come() {
         let directory = Directory::new();
         block_on(async { fill(&LogStore::open(&directory.database()).await.unwrap()).await });
         let fallback = directory.0.join("fallback.log");
