@@ -27,6 +27,8 @@ use crate::{
 use super::BluezBackend;
 
 mod owner;
+#[cfg(test)]
+mod tests;
 
 // A candidate owns workers before publication. Cancellation while registering
 // its agent or restoring startup policy must not leave Arc-owned workers alive.
@@ -128,7 +130,9 @@ impl RecoveringBackend {
     }
 
     /// Ends the watch over BlueZ and everything that runs for it.
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self, pairing: &PairingBroker) -> Result<()> {
+        // First: BlueZ still hears that nobody will confirm.
+        pairing.shutdown().await;
         self.recovery.shutdown().await;
         self.available.store(false, Ordering::Release);
         let stopped = tokio::time::timeout(STOP_LIMIT, self.stop_generation()).await;
@@ -144,6 +148,8 @@ impl RecoveringBackend {
             }
             self.agent.lock().await.take();
         }
+        // Last: until here something may have been learned.
+        self.identities.flush().await
     }
 
     fn invalidate(&self, pairing: &PairingBroker) {

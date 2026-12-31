@@ -57,14 +57,10 @@ async fn whole(config: Config, stop: impl Future<Output = ()>) -> (Result<()>, u
         Ok(backend) => backend,
         Err(error) => return (Err(error), 0),
     };
-    let identities = backend.identity_registry();
-    let pairing = PairingBroker::new(identities.clone());
+    let pairing = PairingBroker::new(backend.identity_registry());
     backend.start_recovery(pairing.clone());
     let result = serve(backend.clone(), pairing.clone(), &config, stop).await;
-    let saved = identities.flush().await;
-    // Before the backend: BlueZ still hears that nobody will confirm.
-    pairing.shutdown().await;
-    backend.shutdown().await;
+    let saved = backend.shutdown(&pairing).await;
     (result.and(saved), backend.sessions())
 }
 
