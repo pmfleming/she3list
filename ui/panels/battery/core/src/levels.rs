@@ -95,9 +95,10 @@ pub fn level_within(line: Line, at: u32, levels: &Levels) -> u32 {
     }
 }
 
-/// The nearest number resume can have for this stop.
+/// The nearest number resume can have for this stop. Whatever was typed for stop, it stays
+/// below 100.
 pub fn resume_within(at: u32, stop: u32) -> u32 {
-    between(at, 0, stop.saturating_sub(1))
+    between(at, 0, between(stop.saturating_sub(1), 0, 99))
 }
 
 /// The nearest number stop can have for this resume. For a resume of 100, which cannot be,

@@ -1226,3 +1226,20 @@ fn a_hibernating_level_that_cannot_be_set_is_not_held() {
         assert!(m.draft.is_some());
     }
 }
+
+/// `battery.limits.valid`: no step leads to a number that cannot be.
+#[test]
+fn resume_stays_below_a_hundred_whatever_stop_is() {
+    let mut m = panel();
+    m.hold_line(Line::Stop);
+    typed(&mut m, "500");
+    m.key(Key::Left, false);
+    for _ in 0..12 {
+        m.key(Key::Up, true);
+    }
+    let Some(Draft::Limits(draft)) = m.draft else {
+        panic!("limits")
+    };
+    assert_eq!((draft.resume, draft.stop), (Some(99), Some(500)));
+    assert_eq!(m.rule(), Some(Rule::Stop));
+}
