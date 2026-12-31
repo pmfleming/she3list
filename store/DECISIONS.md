@@ -343,10 +343,10 @@ report of the loss with it. The report is now begun before anything is moved
 
 | | A file for each | One file |
 |---|---|---|
-| Runs, kills | 16 runs, 1,590 | 4 runs, 420 |
+| Runs, kills | 18 runs, 1,905 | 5 runs, 564 |
 | ... of those while a snapshot was made, and while the database was replaced | 108 and 30 | not aimed at |
-| Runs in which the live file was damaged | 2, and 106 times in the runs of `restore` | 1 |
-| Transactions confirmed, in the 10 runs that counted them | 332,984 in 7 runs | 12,546 in 3 runs |
+| Runs in which the live file was damaged | 3, and 106 times in the runs of `restore` | 1 |
+| Transactions confirmed, in the 13 runs that counted them | 586,622 in 9 runs | 30,345 in 4 runs |
 | **Confirmed but missing without a report, torn, or never committed** | **0** | **0** |
 
 The workers play the person: they hesitate now and then, answer twice at the same time, and
