@@ -51,8 +51,8 @@ fn flow(told: Option<i64>) -> Option<i64> {
     }
 }
 
-/// An energy that can be.
-fn energy(told: Option<i64>) -> Option<i64> {
+/// An amount that can be: more than nothing.
+fn amount(told: Option<i64>) -> Option<i64> {
     match told {
         Some(energy) if energy > 0 => Some(energy),
         _ => None,
@@ -69,8 +69,8 @@ fn believe_pack(pack: &mut Pack) {
             pack.energy = None;
         }
     }
-    pack.full = energy(pack.full);
-    pack.new = energy(pack.new);
+    pack.full = amount(pack.full);
+    pack.new = amount(pack.new);
     if let Some(mut limits) = pack.limits {
         if limits.stop > 100 || limits.resume >= limits.stop {
             pack.limits = None;
@@ -90,6 +90,7 @@ fn believe_pack(pack: &mut Pack) {
 fn believe(battery: &mut Battery, now: i64) {
     battery.percent = between(battery.percent, 0, 100);
     battery.flow = flow(battery.flow);
+    battery.strongest = amount(flow(battery.strongest));
     if let Outlook::Ends { target, seconds } = battery.outlook {
         if target > 100 || seconds > FORECAST {
             battery.outlook = Outlook::Nothing;

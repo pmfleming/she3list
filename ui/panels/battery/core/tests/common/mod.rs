@@ -75,6 +75,7 @@ pub fn battery() -> Battery {
         percent: 68,
         plugged: false,
         flow: Some(-12_000),
+        strongest: Some(43_000),
         outlook: Outlook::Ends {
             target: 0,
             seconds: 170 * 60,

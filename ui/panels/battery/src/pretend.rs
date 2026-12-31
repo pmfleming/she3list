@@ -27,6 +27,8 @@ const EVERY: u64 = 60_000;
 /// How much a charger gives, and a computer takes, in milliwatts.
 const GIVES: i64 = 31_000;
 const TAKES: i64 = -12_400;
+/// The strongest flow it has ever had.
+const STRONGEST: i64 = 43_800;
 /// Ten past four on a Tuesday in March, one hour ahead of UTC.
 const BEGINS: i64 = 1_773_760_200_000;
 const AHEAD: i32 = 60;
@@ -193,6 +195,7 @@ impl Pretend {
             percent: 68,
             plugged: false,
             flow: Some(TAKES),
+            strongest: Some(STRONGEST),
             outlook: Outlook::Nothing,
             read: BEGINS,
             newest: BEGINS,
@@ -704,6 +707,11 @@ impl Pretend {
             battery.newest = self.points.last().map_or(0, |it| it.at);
             let estimating = battery.outlook == Outlook::Estimating;
             battery.read = began;
+            if let Some(strongest) = &mut battery.strongest {
+                let flows = self.points.iter().map(|it| it.flow);
+                let flows = flows.chain([battery.flow]).flatten();
+                *strongest = flows.map(i64::abs).fold(*strongest, i64::max);
+            }
             for pack in &mut battery.packs {
                 pack.energy = pack.full.map(|it| it * i64::from(battery.percent) / 100);
             }
@@ -724,6 +732,7 @@ impl Pretend {
             "charge" => battery.percent = numbers(value, ' ')[0],
             "plugged" => battery.plugged = true,
             "flow" => battery.flow = Some(numbers(value, ' ')[0]),
+            "no-strongest" => battery.strongest = None,
             "estimating" => battery.outlook = Outlook::Estimating,
             "holds" => {
                 let (full, new) = two(value);

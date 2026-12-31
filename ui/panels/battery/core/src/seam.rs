@@ -148,6 +148,9 @@ pub struct Battery {
     pub plugged: bool,
     /// Milliwatts, more than 0 for what goes in. `None` if nobody knows.
     pub flow: Option<i64>,
+    /// The strongest flow there ever was, in or out, in milliwatts and never less than 0.
+    /// The charger and the battery decide it. `None` if nobody has told it.
+    pub strongest: Option<i64>,
     /// What comes.
     pub outlook: Outlook,
     /// When all this was read, in milliseconds since 1970.

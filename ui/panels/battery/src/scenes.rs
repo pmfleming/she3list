@@ -242,8 +242,9 @@ const WEEK: &str = week!("minutes");
 const WEEK_OF_SECONDS: &str = week!("seconds=20");
 
 /// What the design does not have.
-const OTHERS: [Scene; 11] = [
+const OTHERS: [Scene; 12] = [
     ("pastunknown", BATTERY, Sheet::First, "no-history"),
+    ("strongestunknown", BATTERY, Sheet::First, "no-strongest"),
     // Seven days in use as the daemon keeps them: a point each minute of the last day, and
     // one each quarter of an hour before it.
     ("pastweek", BATTERY, Sheet::First, WEEK),

@@ -17,8 +17,11 @@ pub const GAP: i64 = 1_200_000;
 const EACH: i64 = 15_i64.saturating_mul(MINUTE);
 /// The axis is at least so long.
 pub const LEAST: i64 = HOUR;
-/// The flow that the bars reach the edge with, in milliwatts.
+/// The flow that the bars reach the edge with if nobody has told the strongest one, in
+/// milliwatts.
 pub const STRONG: i64 = 60_000;
+/// That edge is at a full number of these.
+const ROUND: i64 = 10_000;
 
 /// How much of the history is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,8 +136,8 @@ impl Flows {
     }
 }
 
-/// The longer one of the two.
-fn longer(a: i64, b: i64) -> i64 {
+/// The one of the two that is more.
+fn more_of(a: i64, b: i64) -> i64 {
     if a > b { a } else { b }
 }
 
@@ -428,11 +431,11 @@ impl Model {
         let mut time = MINUTE;
         if place > 0 {
             if let Some(before) = self.reading(all, place.saturating_sub(1)) {
-                time = longer(time, point.used.saturating_sub(before.used));
+                time = more_of(time, point.used.saturating_sub(before.used));
             }
         }
         if let Some(after) = self.reading(all, place.saturating_add(1)) {
-            time = longer(time, after.used.saturating_sub(point.used));
+            time = more_of(time, after.used.saturating_sub(point.used));
         }
         within(time, MINUTE, EACH)
     }
@@ -460,18 +463,25 @@ impl Model {
         }
     }
 
-    /// The flow at the edge of the picture: 60 W, or 120 W if there was more.
+    /// The flow at the edge of the picture: the strongest that there ever was, rounded up to
+    /// full tens of watts. It is the same in every range, for it does not ask which one is
+    /// shown. A daemon that has not told it, or less than there was, leaves no bar cut off.
     pub fn measure(&self) -> i64 {
+        let mut most = STRONG;
+        if let Some(battery) = &self.battery {
+            if let Some(strongest) = battery.strongest {
+                most = strongest;
+            }
+        }
         let all = self.readings();
-        let mut i = self.first_of(&all);
+        let mut i = 0;
         while let Some(point) = self.reading(&all, i) {
             let flow = point.flow.unwrap_or(0);
-            if flow > STRONG || flow < 0_i64.saturating_sub(STRONG) {
-                return STRONG.saturating_mul(2);
-            }
+            most = more_of(most, more_of(flow, 0_i64.saturating_sub(flow)));
             i = i.saturating_add(1);
         }
-        STRONG
+        let up = most.saturating_add(ROUND).saturating_sub(1);
+        up.div_euclid(ROUND).saturating_mul(ROUND)
     }
 
     /// Where a moment stands on the axis. One at which the computer was off stands where it

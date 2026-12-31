@@ -299,9 +299,35 @@ fn a_bar_is_what_flowed() {
     // twelve minutes, and 20 W for five.
     let mean = (40_000 * 12 + 20_000 * 5) / 17;
     assert_eq!(bars, [90_000, mean, -30_000]);
-    assert_eq!(m.measure(), 120_000);
-    past(&mut m, vec![point(60, 50, 40_000), point(50, 50, 60_000)]);
-    assert_eq!(m.measure(), 60_000);
+}
+
+/// `battery.past.measure`
+#[test]
+fn a_bar_means_the_same_in_every_view() {
+    let ranges = [Range::Hours, Range::Day, Range::Week];
+    let measure = |strongest, points: Vec<Point>| {
+        let mut m = panel_of(told_with(|it| it.strongest = strongest));
+        past(&mut m, points);
+        let all = ranges.map(|range| {
+            m.look_back(range);
+            m.measure()
+        });
+        assert!(all[0] == all[1] && all[1] == all[2], "{all:?}");
+        all[0]
+    };
+    // The strongest one was two days ago.
+    let points = || vec![point(48 * 60, 50, -43_100), point(50, 50, 20_000)];
+    assert_eq!(measure(Some(43_100), points()), 50_000);
+    assert_eq!(measure(Some(50_000), points()), 50_000);
+    assert_eq!(measure(Some(96_500), points()), 100_000);
+    assert_eq!(measure(Some(8_000), Vec::new()), 10_000);
+    // Nobody has told it, or something that cannot be.
+    for none in [None, Some(0), Some(-5), Some(2_000_000)] {
+        assert_eq!(measure(none, points()), 60_000);
+    }
+    // No bar is cut off by a daemon that is wrong.
+    assert_eq!(measure(None, vec![point(60, 50, -88_000)]), 90_000);
+    assert_eq!(measure(Some(20_000), points()), 50_000);
 }
 
 #[test]

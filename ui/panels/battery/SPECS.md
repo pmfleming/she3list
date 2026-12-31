@@ -92,6 +92,7 @@ These are not states of the design, but have a picture as well (`scenes::MORE`):
 | `pastweek` | Seven days of use as the daemon will keep them: a point each minute of the last day and one each quarter of an hour before, a little over 2,000 in all. |
 | `pastminutes` | The last six hours of the same, with their 360 points. |
 | `pastthinned` | A point each 20 seconds of a whole week, 30,000 in all, thinned. It must look like `pastweek`. |
+| `strongestunknown` | The daemon has not told the strongest flow: the axis ends at ±60 W. |
 | `overdue` | It should have been empty by now, and no reading has said so yet: no way ahead is drawn. |
 | `levelunknown` | At which charge it hibernates is not known: "–", and it cannot be set. |
 | `nopacks`, `nopacklevels` | Nobody has told a pack, on *Health* and on *Levels*. |
@@ -167,7 +168,9 @@ that set it sleep.
 
 **History.** One picture of one time axis: the charge is a line, from 0 to 100% of the
 height; the flow is a row of bars from the middle, upwards for in and downwards for out,
-±60 W, or ±120 W if there was more. The axis has only the time in which the computer was
+up to the strongest flow that this computer has ever had, rounded up to full tens of
+watts. The charger and the battery decide it, so a bar means the same in every range and on
+every day, and the axis says how much it is. The axis has only the time in which the computer was
 on. What changed while it was off is an upright line. Over it stand the time, the charge
 and the flow at one point, and a choice of 6 hours, 24 hours or 7 days.
 
@@ -274,6 +277,7 @@ these out.
 | Charge | `Battery::percent` | `percentage` | Whole per cent. |
 | Plugged in | `Battery::plugged` | `plugged` | |
 | Flow | `Battery::flow` | `power_watts`, `power_available`, `charging`, `state` | Milliwatts, plus for in. The daemon sends the amount without a direction; it goes out if `state` is `discharging`. `None` if `power_available` is `false`, or if it is plugged in, not charging and not discharging and the amount is not 0. |
+| The strongest flow ever | `Battery::strongest` | **missing** | Milliwatts without a direction, the most there ever was in or out: `power_max_watts`. The daemon has to keep it for good, for its history has only seven days. Until it is told the axis ends at ±60 W, and further out if a point of the history is stronger. |
 | The end of the way | `Battery::outlook` | `forecast.status`, `.target`, `.seconds` | `valid` is `Ends`, `estimating` is `Estimating`, all others are `Nothing`. |
 | **When it was read** | `Battery::read` | **missing** | The daemon sends a message only when something changed. A battery that stands still cannot be told from one that is not read any more. It needs `read_unix_ms`, and to send it at least once a minute. Until then the state `stale` cannot be shown. |
 | The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_full_design_wh` can each be missing. `energy_full_wh` of the whole is not told, and the panel does not add it up: each pack has its own. |
@@ -419,6 +423,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.past.off` | Time in which the computer was off has no width. | P |
 | `battery.past.walk` | Every point, and every level ahead, can be walked to, and no step leaves them. | P |
 | `battery.past.mean` | A bar is the mean over time. It is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |
+| `battery.past.measure` | A bar means the same in every range, and none is cut off. | P |
 | `battery.limits.valid` | No limits are asked for but 0 ≤ resume < stop ≤ 100. | P |
 | `battery.limits.holds` | Until the battery has taken new limits, the old ones are told as those that hold. | |
 | `battery.limits.pack` | With several packs a limit is only asked for the one that is shown. What is in the hand belongs to its pack and goes with it, and the line says so. | P |

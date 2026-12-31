@@ -151,36 +151,41 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         1 => Just(Outlook::Estimating).boxed(),
         1 => Just(Outlook::Nothing).boxed(),
     ];
-    let flow = prop_oneof![
-        12 => -90_000..90_000i64,
-        1 => Just(i64::MIN),
-        1 => Just(i64::MAX),
-        1 => 900_000..1_100_000i64,
-        2 => Just(0i64),
-    ];
+    let flow = || {
+        prop_oneof![
+            12 => -90_000..90_000i64,
+            1 => Just(i64::MIN),
+            1 => Just(i64::MAX),
+            1 => 900_000..1_100_000i64,
+            2 => Just(0i64),
+        ]
+    };
     (
         0..104u32,
         any::<bool>(),
-        some(flow),
+        (some(flow()), some(flow())),
         outlook,
         (-400_000..5_000i64, 0..3i64),
         packs,
         (some_level(), some_level(), any::<bool>()),
     )
         .prop_map(
-            |(percent, plugged, flow, outlook, (read, newest), packs, levels)| Battery {
-                percent,
-                plugged,
-                flow,
-                outlook,
-                read: START + read,
-                newest: START + newest,
-                packs,
-                levels: Levels {
-                    low: levels.0,
-                    critical: levels.1,
-                    full: levels.2,
-                },
+            |(percent, plugged, (flow, strongest), outlook, (read, newest), packs, levels)| {
+                Battery {
+                    percent,
+                    plugged,
+                    flow,
+                    strongest,
+                    outlook,
+                    read: START + read,
+                    newest: START + newest,
+                    packs,
+                    levels: Levels {
+                        low: levels.0,
+                        critical: levels.1,
+                        full: levels.2,
+                    },
+                }
             },
         )
 }
@@ -713,8 +718,11 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             _ => 0,
         })
         .collect();
-    let strong = flows.iter().any(|flow| flow.abs() > 60_000);
-    prop_assert_eq!(m.measure(), if strong { 120_000 } else { 60_000 });
+    // battery.past.measure
+    let measure = m.measure();
+    let told = m.battery.as_ref().and_then(|it| it.strongest);
+    prop_assert!(measure % 10_000 == 0 && measure >= told.unwrap_or(60_000));
+    prop_assert!(flows.iter().all(|flow| flow.abs() <= measure));
     let (most, least) = (flows.iter().max().copied(), flows.iter().min().copied());
     for bar in m.bars() {
         prop_assert!(bar.flow != 0 && bar.from > bar.to && bar.to >= 0 && bar.from <= width);
