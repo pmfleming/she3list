@@ -1257,6 +1257,46 @@ fn empty_sockets_have_no_places_of_their_own() {
     assert_eq!(look(&m), []);
 }
 
+/// `audio.list.most`: a microphone that is open, or may be, is kept before those that are
+/// shut.
+#[test]
+fn open_microphones_are_kept_first() {
+    let many = || {
+        let mut state = room();
+        for n in 0..60 {
+            state.things.push(microphone(&format!("Microphone {n}")));
+        }
+        state.things.push(listener("Talk", "Microphone 53"));
+        state
+    };
+    let stands = |state, muted| with(state, "Microphone 53", |it| it.muted = muted);
+    let mut m = panel_of(many());
+    assert_eq!(
+        (m.all(Kind::Microphone).len(), m.is_open()),
+        (40, Some(false))
+    );
+    for (muted, gate) in [(Some(false), Gate::Open), (None, Gate::Unsure)] {
+        let turn = tell(&mut m, 1, stands(many(), muted));
+        assert_eq!(turn.says, vec![], "it is not new, it has only got a row");
+        let (id, talk) = (id_of(&m, "Microphone 53"), id_of(&m, "Talk"));
+        assert_eq!(m.gate(id), gate);
+        assert_eq!(m.hears(m.thing(talk).unwrap()), Some(id));
+        assert_eq!((m.all(Kind::Microphone).len(), m.rest.open), (40, 0));
+    }
+    // It was to be opened, and nobody knows whether it was.
+    let used = |name: &str| State {
+        microphone: Some(text(&format!("key {name}"))),
+        ..many()
+    };
+    let mut m = panel_of(used("Microphone 53"));
+    let open = m.wish(at(1), Wish::Gate);
+    for ms in [2, 3] {
+        tell(&mut m, ms, used("Desk"));
+        assert_eq!(m.gate(id_of(&m, "Microphone 53")), Gate::Unsure);
+        m.hear(at(ms), &answer(only(&open).number, Reply::Unknown));
+    }
+}
+
 /// `audio.list.order`
 #[test]
 fn what_is_in_use_stands_first() {

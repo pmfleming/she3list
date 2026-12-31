@@ -91,6 +91,8 @@ fn copy_told(told: &Told) -> Told {
 enum Standing {
     /// The device in use.
     Used,
+    /// A microphone that is open, or may be.
+    Open,
     /// Any other.
     Any,
     /// A socket that says that it is empty.
@@ -98,10 +100,10 @@ enum Standing {
 }
 
 /// So many there are.
-const STANDINGS: usize = 3;
+const STANDINGS: usize = 4;
 
-/// See [`Standing`].
-fn standing(state: &State, told: &Told) -> Standing {
+/// See [`Standing`]. `doubts`: the keys of the microphones that may open.
+fn standing(state: &State, doubts: &[Text], told: &Told) -> Standing {
     let used = match told.kind {
         Kind::Output => is_key(&state.output, &told.key),
         Kind::Microphone => is_key(&state.microphone, &told.key),
@@ -109,11 +111,28 @@ fn standing(state: &State, told: &Told) -> Standing {
     };
     if used {
         Standing::Used
+    } else if told.kind == Kind::Microphone && (told.muted != Some(true) || has(doubts, &told.key))
+    {
+        Standing::Open
     } else if told.empty && told.kind != Kind::Program {
         Standing::Empty
     } else {
         Standing::Any
     }
+}
+
+/// Is this text among these?
+fn has(texts: &[Text], text: &Text) -> bool {
+    let mut i = 0;
+    while i < texts.len() {
+        if let Some(one) = texts.get(i) {
+            if same(one, text) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
 }
 
 /// So many of a kind can be kept of this standing: those before it are there already.
@@ -136,6 +155,8 @@ struct Before {
     microphone: Option<ThingId>,
     /// Those that were open.
     open: Vec<ThingId>,
+    /// What was not kept.
+    rest: Rest,
 }
 
 impl Before {
@@ -269,6 +290,7 @@ impl Model {
         self.note_told_of_gates();
         let before = Before {
             open: self.gates(Gate::Open),
+            rest: self.rest,
             output: self.output,
             microphone: self.microphone,
             things: std::mem::take(&mut self.things),
@@ -314,13 +336,14 @@ impl Model {
     /// Keeps the things that were told. If there are too many of a kind, those with the
     /// lowest [`Standing`] go first, and of those the last ones. They are only counted.
     fn take_in(&mut self, state: &State, before: &Before) {
+        let doubts = self.may_open(&before.things);
         self.rest = Rest::nothing();
         // So many there are of each standing, and so many of them are kept.
         let mut there = [Rest::nothing(); STANDINGS];
         let mut i = 0;
         while i < state.things.len() {
             if let Some(told) = state.things.get(i) {
-                if let Some(there) = there.get_mut(standing(state, told) as usize) {
+                if let Some(there) = there.get_mut(standing(state, &doubts, told) as usize) {
                     if told.key.len() <= LONGEST_KEY {
                         there.count(told);
                     }
@@ -332,7 +355,7 @@ impl Model {
         let mut i = 0;
         while i < state.things.len() {
             if let Some(told) = state.things.get(i) {
-                let standing = standing(state, told) as usize;
+                let standing = standing(state, &doubts, told) as usize;
                 let room = room(&there, standing, told.kind);
                 let used = standing == Standing::Used as usize;
                 if let Some(kept) = kept.get_mut(standing) {
@@ -487,7 +510,10 @@ impl Model {
                     Kind::Microphone => self.pair(new),
                     _ => None,
                 };
+                // If some had no row before, it may be one of those.
+                let is_new = is_new && before.rest.of(new.told.kind) == 0;
                 let comes = is_new && !new.told.empty && new.told.kind != Kind::Program;
+
                 if comes && headset.is_none() {
                     let shut = match self.pair(new) {
                         Some(id) => self.gate(id) == Gate::Shut,

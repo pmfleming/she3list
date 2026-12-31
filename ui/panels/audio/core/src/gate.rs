@@ -4,7 +4,7 @@
 //! possible whenever one is open or may be; opening is about the one in use only.
 
 use crate::model::{
-    ANSWER_MS, Adrift, Doing, GUARD_MS, Model, NOBODY, SHOW_MS, UnsureGate, is, is_later,
+    ANSWER_MS, Adrift, Doing, GUARD_MS, Model, NOBODY, SHOW_MS, Thing, UnsureGate, is, is_later,
 };
 use crate::news::Turn;
 use crate::seam::{Kind, Reply, ThingId, Want};
@@ -240,6 +240,29 @@ impl Model {
                 if unsure.open {
                     out.push(*unsure);
                 }
+            }
+            i = i.saturating_add(1);
+        }
+        out
+    }
+
+    /// The keys of the microphones that may open at any moment, though they are told as
+    /// shut. `things`: those that were there when that began.
+    pub(crate) fn may_open(&self, things: &[Thing]) -> Vec<Text> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < things.len() {
+            if let Some(thing) = things.get(i) {
+                if self.unsure_gate(thing.id).is_some() || self.is_opening(thing.id) {
+                    out.push(copy(&thing.told.key));
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let mut i = 0;
+        while i < self.adrift.len() {
+            if let Some(adrift) = self.adrift.get(i) {
+                out.push(copy(&adrift.key));
             }
             i = i.saturating_add(1);
         }
