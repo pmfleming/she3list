@@ -14,7 +14,7 @@ use audio_core::gate::Gate;
 use audio_core::hand::{LevelKey, Touch};
 use audio_core::level;
 use audio_core::model::{
-    ANSWER_MS, Doing, GUARD_MS, Goes, LONGEST_KEY, LOST_MS, Model, SHOW_MS, Service,
+    ANSWER_MS, Doing, GUARD_MS, Goes, LONGEST_KEY, LOST_MS, Model, SHOW_MS, Service, Thing,
 };
 use audio_core::news::Turn;
 use audio_core::seam::*;
@@ -1217,6 +1217,44 @@ fn no_more_is_kept_than_can_be_shown() {
     state.things[1].key = text(&"k".repeat(LONGEST_KEY + 1));
     let m = panel_of(state);
     assert_eq!((m.all(Kind::Output).len(), m.rest.outputs), (2, 1));
+}
+
+/// `audio.list.most`: 40 of a kind are 40 of all of it, empty sockets too. Those go first.
+#[test]
+fn empty_sockets_have_no_places_of_their_own() {
+    let mut state = room();
+    for n in 0..60 {
+        for (one, what) in [
+            (output(&format!("Jack {n}")), output(&format!("Output {n}"))),
+            (
+                microphone(&format!("Line {n}")),
+                microphone(&format!("Microphone {n}")),
+            ),
+        ] {
+            state.things.push(empty(one));
+            state.things.push(what);
+        }
+    }
+    // What is in use is kept, also if that is an empty socket behind all others.
+    state.things.push(empty(output("Last")));
+    state.output = Some(text("key Last"));
+    let mut m = panel_of(state.clone());
+    let look = |m: &Model| {
+        for (kind, all) in [(Kind::Output, 124), (Kind::Microphone, 122)] {
+            assert_eq!((m.all(kind).len(), m.rest.of(kind)), (40, all - 40));
+        }
+        let empty = |it: &&Thing| it.told.empty;
+        m.things
+            .iter()
+            .filter(empty)
+            .map(|it| it.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(look(&m), [m.output.unwrap()]);
+    // Without any device in use there are no fewer.
+    (state.output, state.microphone) = (None, None);
+    tell(&mut m, 1, state);
+    assert_eq!(look(&m), []);
 }
 
 /// `audio.list.order`

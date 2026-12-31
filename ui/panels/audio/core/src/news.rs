@@ -86,6 +86,49 @@ fn copy_told(told: &Told) -> Told {
     }
 }
 
+/// Who is kept if there is too much of a kind. The first ones before the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// The device in use.
+    Used,
+    /// Any other.
+    Any,
+    /// A socket that says that it is empty.
+    Empty,
+}
+
+/// So many there are.
+const STANDINGS: usize = 3;
+
+/// See [`Standing`].
+fn standing(state: &State, told: &Told) -> Standing {
+    let used = match told.kind {
+        Kind::Output => is_key(&state.output, &told.key),
+        Kind::Microphone => is_key(&state.microphone, &told.key),
+        Kind::Program => false,
+    };
+    if used {
+        Standing::Used
+    } else if told.empty && told.kind != Kind::Program {
+        Standing::Empty
+    } else {
+        Standing::Any
+    }
+}
+
+/// So many of a kind can be kept of this standing: those before it are there already.
+fn room(there: &[Rest; STANDINGS], standing: usize, kind: Kind) -> usize {
+    let mut room = most(kind);
+    let mut i = 0;
+    while i < standing {
+        if let Some(there) = there.get(i) {
+            room = room.saturating_sub(there.of(kind));
+        }
+        i = i.saturating_add(1);
+    }
+    room
+}
+
 /// What was there before the daemon told of now.
 struct Before {
     things: Vec<Thing>,
@@ -268,43 +311,45 @@ impl Model {
         }
     }
 
-    /// Keeps the things that were told: the devices in use wherever they stand, and of the
-    /// others the first ones. The rest is only counted.
+    /// Keeps the things that were told. If there are too many of a kind, those with the
+    /// lowest [`Standing`] go first, and of those the last ones. They are only counted.
     fn take_in(&mut self, state: &State, before: &Before) {
         self.rest = Rest::nothing();
-        let mut kept = Rest::nothing();
-        let mut empty = Rest::nothing();
+        // So many there are of each standing, and so many of them are kept.
+        let mut there = [Rest::nothing(); STANDINGS];
         let mut i = 0;
         while i < state.things.len() {
             if let Some(told) = state.things.get(i) {
-                let used = match told.kind {
-                    Kind::Output => is_key(&state.output, &told.key),
-                    Kind::Microphone => is_key(&state.microphone, &told.key),
-                    Kind::Program => false,
-                };
-                // One place is for the device in use.
-                let mut room = most(told.kind);
-                if told.kind != Kind::Program {
-                    room = room.saturating_sub(1);
+                if let Some(there) = there.get_mut(standing(state, told) as usize) {
+                    if told.key.len() <= LONGEST_KEY {
+                        there.count(told);
+                    }
                 }
-                // An empty socket takes nobody's place.
-                let kept = if told.empty { &mut empty } else { &mut kept };
-                let full = !used && kept.of(told.kind) >= room;
-                if full || told.key.len() > LONGEST_KEY {
-                    self.rest.count(told);
-                } else if with_key(&self.things, told.kind, &told.key).is_none() {
-                    let id = match before.still(told, used) {
-                        Some(id) => id,
-                        None => {
-                            self.last_thing = self.last_thing.saturating_add(1);
-                            ThingId(self.last_thing)
-                        }
-                    };
-                    self.things.push(Thing {
-                        id,
-                        told: copy_told(told),
-                    });
-                    if !used {
+            }
+            i = i.saturating_add(1);
+        }
+        let mut kept = [Rest::nothing(); STANDINGS];
+        let mut i = 0;
+        while i < state.things.len() {
+            if let Some(told) = state.things.get(i) {
+                let standing = standing(state, told) as usize;
+                let room = room(&there, standing, told.kind);
+                let used = standing == Standing::Used as usize;
+                if let Some(kept) = kept.get_mut(standing) {
+                    if told.key.len() > LONGEST_KEY || kept.of(told.kind) >= room {
+                        self.rest.count(told);
+                    } else if with_key(&self.things, told.kind, &told.key).is_none() {
+                        let id = match before.still(told, used) {
+                            Some(id) => id,
+                            None => {
+                                self.last_thing = self.last_thing.saturating_add(1);
+                                ThingId(self.last_thing)
+                            }
+                        };
+                        self.things.push(Thing {
+                            id,
+                            told: copy_told(told),
+                        });
                         kept.count(told);
                     }
                 }
