@@ -26,6 +26,10 @@ const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favo
 const ARTIFACT_COLUMNS: &str =
     "a.path,a.source_entry_id,a.image_identity,a.created_at,a.device,a.inode,a.owner";
 const CONTENTS: &str = "-contents";
+/// Not in any order: asked for one, the engine reads the whole history in that order
+/// instead of using the index of the digests.
+const ALIKE: &str =
+    "SELECT n,id,file,recency FROM entries WHERE digest=?1 AND mime=?2 AND byte_size=?3";
 /// A search takes the storage thread for this much at a time.
 const TEXT_BYTES: u64 = 1024 * 1024;
 const TEXT_TIME: Duration = Duration::from_millis(8);
@@ -188,7 +192,7 @@ impl Database {
             );
             self.transaction(|db| {
                 for n in lost {
-                    db.delete("n=?1", || [n])?;
+                    db.delete("n=?1", [n])?;
                 }
                 db.bump().map(drop)
             })?;
@@ -302,7 +306,7 @@ impl Database {
             }
             db.set_policy(&policy)?;
             if policy.max_entry_bytes < before.max_entry_bytes {
-                db.delete("byte_size>?1", || [sql_int(policy.max_entry_bytes)])?;
+                db.delete("byte_size>?1", [sql_int(policy.max_entry_bytes)])?;
             }
             db.retain(&policy, None)?;
             db.bump().map(drop)
@@ -560,13 +564,19 @@ impl Database {
     }
     /// Entries with the digest, type and size of `new`, newest first. The bytes decide.
     fn alike(&self, new: &Prepared) -> BackendResult<Vec<(i64, String, Option<String>)>> {
-        self.rows(
-            "SELECT n,id,file FROM entries WHERE digest=?1 AND mime=?2 AND byte_size=?3 ORDER BY recency DESC",
-            params![new.digest.as_slice(), new.mime.as_str(), sql_int(new.size)],
-        )?
-        .iter()
-        .map(|row| Ok((integer(row, 0)?, text(row, 1)?, optional(row, 2)?)))
-        .collect()
+        let mut alike = self
+            .rows(
+                ALIKE,
+                params![new.digest.as_slice(), new.mime.as_str(), sql_int(new.size)],
+            )?
+            .iter()
+            .map(|row| {
+                let entry = (integer(row, 0)?, text(row, 1)?, optional(row, 2)?);
+                Ok((integer(row, 3)?, entry))
+            })
+            .collect::<BackendResult<Vec<_>>>()?;
+        alike.sort_unstable_by_key(|(recency, _)| std::cmp::Reverse(*recency));
+        Ok(alike.into_iter().map(|(_, entry)| entry).collect())
     }
     fn duplicate(&self, new: &Prepared, body: &Body) -> BackendResult<Option<String>> {
         for (n, id, file) in self.alike(new)? {
@@ -800,9 +810,8 @@ impl Database {
             if stale {
                 return Err(BackendError::stale("Clipboard entry revision changed"));
             }
-            let numbers: Vec<_> = numbers.iter().map(i64::to_string).collect();
-            for some in numbers.chunks(500) {
-                db.delete(&format!("n IN ({})", some.join(",")), || ())?;
+            for n in numbers {
+                db.delete("n=?1", [n])?;
             }
             db.bump().map(drop)
         })?;
@@ -881,27 +890,24 @@ impl Database {
         self.held.residue = false;
         Ok(())
     }
-    /// Delete the entries that match and doom their files. Returns how many there were.
-    fn delete<P: IntoParams>(
-        &mut self,
-        condition: &str,
-        params: impl Fn() -> P,
-    ) -> BackendResult<usize> {
+    /// Delete the entries that `which` selects, and doom their files. Row by row: for a
+    /// list or a subquery the engine reads the whole table.
+    fn delete(&mut self, which: &str, params: impl IntoParams) -> BackendResult<()> {
         let rows = self.rows(
-            &format!("SELECT favorite,byte_size,file FROM entries WHERE {condition}"),
-            params(),
+            &format!("SELECT n,favorite,byte_size,file FROM entries WHERE {which}"),
+            params,
         )?;
         if rows.is_empty() {
-            return Ok(0);
+            return Ok(());
         }
         self.leave_residue()?;
         for row in &rows {
-            *self.held.of(integer(row, 0)? != 0) -= 1;
-            self.held.bytes -= unsigned::<u64>(row, 1)?;
-            self.doomed.extend(optional(row, 2)?);
+            self.exec("DELETE FROM entries WHERE n=?1", [integer(row, 0)?])?;
+            *self.held.of(integer(row, 1)? != 0) -= 1;
+            self.held.bytes -= unsigned::<u64>(row, 2)?;
+            self.doomed.extend(optional(row, 3)?);
         }
-        self.exec(&format!("DELETE FROM entries WHERE {condition}"), params())?;
-        Ok(rows.len())
+        Ok(())
     }
     fn leave_residue(&mut self) -> BackendResult<()> {
         if !self.held.residue {
@@ -919,8 +925,8 @@ impl Database {
             let excess = self.held.of(favorite).saturating_sub(u64::from(limit));
             if excess > 0 {
                 self.delete(
-                    "n IN (SELECT n FROM entries WHERE favorite=?1 AND id<>?2 ORDER BY recency LIMIT ?3)",
-                    || params![i64::from(favorite), protected, sql_int(excess)],
+                    "favorite=?1 AND id<>?2 ORDER BY recency LIMIT ?3",
+                    params![i64::from(favorite), protected, sql_int(excess)],
                 )?;
             }
             if *self.held.of(favorite) > u64::from(limit) {
@@ -943,9 +949,10 @@ impl Database {
                     excess -= size;
                 }
                 let Some(last) = last else { break };
-                self.delete("favorite=?1 AND id<>?2 AND recency<=?3", || {
-                    params![i64::from(favorite), protected, last]
-                })?;
+                self.delete(
+                    "favorite=?1 AND id<>?2 AND recency<=?3",
+                    params![i64::from(favorite), protected, last],
+                )?;
             }
         }
         if self.held.bytes > policy.max_total_bytes {
@@ -1216,7 +1223,7 @@ mod tests {
         let large = insert(&mut db, text.as_bytes()).unwrap();
         let (revision, held) = (db.revision().unwrap(), db.held);
         let result: BackendResult<()> = db.transaction(|db| {
-            db.delete("byte_size>0", || ())?;
+            db.delete("byte_size>0", ())?;
             db.bump()?;
             Err(invalid_data("injected failure after the deletion"))
         });
@@ -1384,10 +1391,7 @@ mod tests {
                 "entries_favorite_order",
                 "SELECT n FROM entries WHERE favorite=?1 AND id<>'x' ORDER BY recency LIMIT 10",
             ),
-            (
-                "entries_dedup",
-                "SELECT n FROM entries WHERE digest=x'00' AND mime='x' AND byte_size=?1",
-            ),
+            ("entries_dedup", ALIKE),
         ] {
             let plan: Vec<String> = db
                 .rows(&format!("EXPLAIN QUERY PLAN {query}"), [0])
