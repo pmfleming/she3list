@@ -209,6 +209,10 @@ impl ApplicationService {
                 service.stop.subscribe(),
             )),
             tokio::spawn(until_shutdown(
+                Arc::clone(&service.databases.history).begin_empty_unasked(),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(until_shutdown(
                 service_units::track(Arc::downgrade(service)),
                 service.stop.subscribe(),
             )),

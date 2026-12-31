@@ -7,7 +7,7 @@ use crate::{
     model::ResourceUsage,
     persistence::{
         Databases,
-        testing::{Fault, Faults, LONG, config},
+        testing::{Fault, Faults, Fixture, LONG, config},
     },
     rates::Rate,
     software::Cache,
@@ -60,7 +60,14 @@ impl Daemon {
             super::persistence::track(Arc::downgrade(&service)),
             service.stop.subscribe(),
         ));
-        service.background_tasks.lock().unwrap().push(caretaker);
+        let history = Arc::clone(&service.databases.history);
+        let unasked = tokio::spawn(super::until_shutdown(
+            history.begin_empty_unasked(),
+            service.stop.subscribe(),
+        ));
+        let mut tasks = service.background_tasks.lock().unwrap();
+        tasks.extend([caretaker, unasked]);
+        drop(tasks);
         Self {
             api: ApiService::new(Arc::clone(&service)),
             service,
@@ -727,5 +734,94 @@ async fn a_history_that_cannot_be_opened_is_named_and_refuses_no_preference() {
     assert_eq!(daemon.until(State::Ready).await, Persistence::ready(None));
     daemon.record().await;
     assert_eq!(daemon.points().await, Ok(1));
+    daemon.stop().await;
+}
+
+/// Beyond plain damage the store asks a person, and remembers over a restart that it has.
+/// Nobody is bothered with that about the usage: the daemon answers.
+#[tokio::test]
+async fn the_daemon_answers_a_question_about_the_history_itself() {
+    let directory = used(true).await;
+    let faults = Faults::default();
+    (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+    let mut unsure = config(directory.path()).with_faults(&faults);
+    unsure.retry = Duration::from_secs(60);
+    // A daemon that was ended before it could answer.
+    let earlier = Fixture::history(unsure, directory);
+    let mut changes = earlier.storage.changes().unwrap();
+    let asked = async {
+        while !earlier.storage.is_asked_about() {
+            changes.changed().await.unwrap();
+        }
+    };
+    within(asked).await;
+    let directory = earlier.close().await;
+    assert_eq!(files(directory.path(), "apphistory.asked").len(), 1);
+    break_history(directory.path());
+
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let mut told = daemon.service.subscribe_persistence();
+    let replaced = |now: &Persistence| {
+        assert!(now.question.is_none(), "{now:?}");
+        assert!(now.state != State::Broken, "{now:?}");
+        let part = now.parts.first();
+        part.is_some_and(|it| it.state == State::Ready && it.last_recovery.is_some())
+    };
+    let now = within(told.wait_for(replaced)).await.unwrap().clone();
+    let recovery = now.parts[0].last_recovery.clone().unwrap();
+    assert_eq!(recovery.kept, [""; 0], "the old file is deleted");
+    assert_eq!(files(daemon.directory.path(), "apphistory.asked").len(), 0);
+    assert_eq!(daemon.points().await, Ok(0));
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(daemon.category().await, "browser");
+    daemon.stop().await;
+}
+
+/// On a disk that damages every file one empty database does not follow the other. The
+/// history is away and the rest works, and it comes back when the disk is sound.
+#[tokio::test]
+async fn a_history_that_is_damaged_every_time_is_not_replaced_all_the_time() {
+    let history = Faults::default();
+    let directory = used(true).await;
+    history.always(Fault::CheckErrs);
+    let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+    let mut told = daemon.service.subscribe_persistence();
+    let replacements = daemon.service.databases.history.clone();
+    let mut found = Vec::new();
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        let last = replacements.state().last_recovery.map(|it| it.at_ms);
+        if last.is_some() && found.last() != Some(&last) {
+            found.push(last);
+        }
+        assert!(told.borrow_and_update().question.is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!((1..=5).contains(&found.len()), "{found:?}");
+    daemon.runs_without_a_history().await;
+    daemon.set_category("text").await.unwrap();
+    let part = daemon.service.persistence().parts[0].clone();
+    assert!(part.state == State::Without && part.retrying, "{part:?}");
+    history.clear();
+    daemon.until(State::Ready).await;
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.stop().await;
+}
+
+/// It answers for the history only: the preferences wait for the person.
+#[tokio::test]
+async fn the_daemon_never_answers_for_the_preferences() {
+    let directory = used(true).await;
+    break_file(directory.path(), Problem::Damaged);
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let question = daemon.until(State::Broken).await.question.unwrap();
+    let storage = Arc::clone(&daemon.service.databases.preferences);
+    within(storage.begin_empty_unasked()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let now = daemon.service.persistence();
+    assert_eq!(now.state, State::Broken);
+    assert_eq!(now.question.unwrap().id, question.id);
     daemon.stop().await;
 }

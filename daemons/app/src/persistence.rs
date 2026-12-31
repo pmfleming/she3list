@@ -19,6 +19,8 @@ use store::{
 use tokio::sync::watch;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Between two empty databases that nobody was asked about.
+const EMPTY_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
 /// What the person chose. A released migration is never edited: add another.
 fn preferences() -> Registration {
@@ -208,6 +210,8 @@ impl Storage {
                 _ => reason(&error),
             },
             retrying: match (&broken, error.why) {
+                // The daemon answers itself, see [`Self::begin_empty_unasked`].
+                (Some(_), _) if !self.asks => true,
                 (Some(broken), _) => broken.problem == store::Problem::Unclear,
                 (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
             },
@@ -258,6 +262,36 @@ impl Storage {
             Choice::TryAgain => Request::TryAgain,
         };
         namespace.recover(answer.question, request).await
+    }
+
+    /// Answer for the person, for data that is worthless after a few days: whatever is
+    /// wrong with the file, it is deleted and the database begins empty. The store does the
+    /// same by itself for damage, but asks if the engine cannot read a file that may be
+    /// sound, and if the new file is damaged as well. Never returns while there is a store.
+    pub(crate) async fn begin_empty_unasked(self: Arc<Self>) {
+        let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
+            return;
+        };
+        if self.asks {
+            return;
+        }
+        loop {
+            changes.borrow_and_update();
+            let Some(broken) = namespace.broken() else {
+                if changes.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let why = &broken.detail;
+            tracing::warn!(%why, "a database is given up without a question and begins empty");
+            let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
+            if let Err(error) = begun.await {
+                tracing::warn!(%error, "the database did not begin empty");
+            }
+            // On a broken disk the next one is no better.
+            tokio::time::sleep(EMPTY_AGAIN).await;
+        }
     }
 
     /// Finish what is queued and close the database.
@@ -352,6 +386,10 @@ pub(crate) mod testing {
     }
 
     impl Storage {
+        pub(crate) fn is_asked_about(&self) -> bool {
+            self.namespace.as_ref().unwrap().broken().is_some()
+        }
+
         pub(crate) fn counts(&self) -> store::Counts {
             self.store.as_ref().unwrap().health().namespaces[0].counts
         }
