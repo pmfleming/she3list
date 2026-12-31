@@ -5,10 +5,12 @@ use gpui::{
     px,
 };
 
+use crate::icons::{Sign, sign};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{mix, size, text};
 
-/// The key that presses the button it stands in, such as `Alt D`.
+/// The key that presses the button it stands in, such as `Alt D`. A `↵` is drawn:
+/// the font has none, and another font would look different on every machine.
 #[derive(IntoElement)]
 pub struct Chip {
     key: SharedString,
@@ -42,10 +44,16 @@ impl RenderOnce for Chip {
         } else {
             (self.ink.opacity(mix::CHIP), self.ink)
         };
+        let (before, enter) = match self.key.strip_suffix('↵') {
+            Some(before) => (before.trim_end().to_owned().into(), true),
+            None => (self.key.clone(), false),
+        };
         div()
             .flex()
             .flex_none()
+            .items_center()
             .justify_center()
+            .gap(px(3.))
             .h(size::CHIP)
             .min_w(size::CHIP)
             .px(px(5.))
@@ -54,7 +62,8 @@ impl RenderOnce for Chip {
             .text(text::CHIP)
             .text_color(ink)
             .whitespace_nowrap()
-            .child(self.key)
+            .children((!before.is_empty()).then_some(before))
+            .children(enter.then(|| sign(Sign::Enter, px(12.), ink)))
     }
 }
 

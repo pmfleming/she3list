@@ -213,7 +213,7 @@ impl RenderOnce for Button {
                     .bg(colours.accent_over)
                     .text(text::CHIP)
                     .text_color(colours.on_accent)
-                    .child("↵")
+                    .child(sign(Sign::Enter, px(12.), colours.on_accent))
             }))
             .tooltip(tip.build());
         reporter.attach(shape, Part::Command(data.id))

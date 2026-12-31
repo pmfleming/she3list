@@ -90,6 +90,8 @@ The flake builds the dependencies by themselves and keeps them. The first
   with `ui/gallery/pictures`. After a change that is meant to be seen:
   `GALLERY_KEEP=1 ./dev cargo test -p gallery --test screenshots`, then look at the
   pictures that changed before you commit them. A new Mesa may move a few pixels.
+  `nix flake check` has no fonts but ours, so it also finds a character that
+  Roboto Flex lacks.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
   two, `STAND=path` tests another build. The driver that types refuses to run

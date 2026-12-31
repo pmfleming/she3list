@@ -3,7 +3,7 @@
 | Path | What it is |
 |---|---|
 | `tokens.toml` | Colours, type, spacing, corners, elevation, motion and sizes. The only source: `ui/kit/build.rs` generates `kit::tokens` from it. |
-| `icons/sign/` | Line signs on a 24-unit grid (`left` and `right`: 12), stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
+| `icons/sign/` | Line signs on a 24-unit grid (`left`, `right` and `enter`: 12), stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
 | `icons/art/` | Flat coloured pictures on a 32-unit grid, for things. Drawn as they are. |
 | `font/` | Roboto Flex and its licence. |
 
@@ -38,9 +38,10 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 | Icons | Finding |
 |---|---|
 | `arrow`, `cross`, `up`, `down`, `plus`, `minus` | The same lines as Lucide (ISC licence) and Tabler (MIT licence). They are two or three straight strokes each. |
+| `enter` | Drawn for this repository, under its licence. Roboto Flex has no such character. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin not established: every icon except those six.** The likely origin is
+**Origin not established: every icon except those seven.** The likely origin is
 that they were drawn for this design, because its rules ask for that, but no
 record says so. The owner should confirm it before the repository is published.
 Material Symbols was not compared: its icons are filled outlines, not strokes, so
