@@ -49,6 +49,7 @@ impl MethodExt for Method {
                 ErrorOperation::SecretOperation
             }
             Self::DiscoveryServices => ErrorOperation::Discovery,
+            Self::DaemonLogs => ErrorOperation::Logs,
         }
     }
 }

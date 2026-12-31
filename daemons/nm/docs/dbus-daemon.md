@@ -75,6 +75,7 @@ signal Event(s stream, s event_json)
 | `wifi.secret.provide` | `{"request_id":"...","values":{"psk":"..."},"save":false,"cancel":false}` (`SecretProvide`) | `result` | `wifi.secret` | Answers a pending SecretAgent request. |
 | `discovery.services` | `{"service_type":"_googlecast._tcp","name":null,"interface_index":null,"family":"any"}` (`DiscoveryServices`) | `discovery` | `—` | Browses or resolves one local DNS-SD service type through systemd-resolved. |
 | `operation.status` | `{"request_id":"connect-1"}` (`RequestStatus`) | `result` | `—` | Reports whether an owner-scoped operation is running and replays a cached Wi-Fi connect terminal event when available. |
+| `daemon.logs` | `{"since_ms":null,"level":"debug","contains":null,"after":null,"before":null,"limit":100}` (`Logs`) | `logs` | `—` | Reads one page of the log that this daemon keeps: the newest records, or those before or after one of them. |
 
 ### Stream registry
 

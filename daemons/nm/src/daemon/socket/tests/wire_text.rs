@@ -9,7 +9,7 @@
 //!
 //! The file has a part for each test here, below a line with its name.
 //! `NM_WIRE_RECORD=<directory>` writes what was sent there instead of comparing it.
-use super::{Context, Outcome, Result, Rig, Value, isolated, json, until};
+use super::{Context, FakeNm, Outcome, Result, Rig, TestBus, Value, isolated, json, until};
 use crate::protocol::Method;
 use crate::test_support::workflows::DEVICE;
 use nm_api::{fixtures::FROZEN_TEXT as FROZEN, registry::STREAMS};
@@ -899,6 +899,79 @@ fn emit<B: serde::Serialize + zbus::zvariant::DynamicType>(
     Ok(tokio::runtime::Handle::current().block_on(sent)?)
 }
 
+/// A log of three records, and a daemon that logs into a file.
+fn logs(sent: &mut Sent) -> Result<()> {
+    use crate::log_store::{LogStore, Record, tests::Directory};
+    let directory = Directory::new();
+    let record = |timestamp_ms, level, message: &str, fields: Value| Record {
+        timestamp_ms,
+        run_ms: 1_762_000_000_000,
+        level,
+        target: "nm_daemon::connect".into(),
+        message: message.into(),
+        fields: fields.to_string(),
+    };
+    let written = [
+        record(
+            1_762_000_000_100,
+            3,
+            "Wi-Fi connection started",
+            json!({"ssid":"Example"}),
+        ),
+        record(1_762_000_000_200, 5, "poll", json!({})),
+        record(
+            1_762_000_000_300,
+            1,
+            "x",
+            json!({"text":"y".repeat(65_536)}),
+        ),
+    ];
+    let runtime = tokio::runtime::Handle::current();
+    runtime.block_on(async {
+        let mut store = LogStore::open(&directory.database()).await?;
+        store.append(&written, 1_762_000_000_300).await
+    })?;
+    let fallback = directory.0.join("fallback.log");
+    let (_, guard) = crate::logging::store_layer(directory.database(), fallback)?;
+
+    let mut fake = FakeNm::new([], false)?;
+    fake.nm.configure(|config| config.logs = Some(guard.logs()));
+    let rig = Rig::on(TestBus::new()?, fake)?;
+    let mut daemon = Recorder::new(&rig)?;
+    for (note, params) in [
+        ("newest", json!({})),
+        ("everything", json!({"level":"trace", "limit":500})),
+        ("page", json!({"limit":1})),
+        ("before", json!({"before":3, "limit":1})),
+        ("after", json!({"after":1, "level":"trace", "limit":1})),
+        (
+            "since",
+            json!({"since_ms":1_762_000_000_300_i64, "level":"error"}),
+        ),
+        ("contains", json!({"contains":"EXAMPLE"})),
+        ("nothing", json!({"contains":"no such text"})),
+        ("limit of 0", json!({"limit":0})),
+        ("limit of 501", json!({"limit":501})),
+        ("after and before", json!({"after":1, "before":3})),
+        ("unknown level", json!({"level":"fatal"})),
+    ] {
+        daemon.call(&format!("daemon.logs {note}"), params)?;
+    }
+    sent.append(&mut daemon.sent);
+    drop(daemon);
+    rig.finish()?;
+
+    let mut fake = FakeNm::new([], false)?;
+    fake.nm
+        .configure(|config| config.log_file = Some("/tmp/nm-daemon.log".into()));
+    let rig = Rig::on(TestBus::new()?, fake)?;
+    let mut daemon = Recorder::new(&rig)?;
+    daemon.call("daemon.logs in a file", json!({}))?;
+    sent.append(&mut daemon.sent);
+    drop(daemon);
+    rig.finish()
+}
+
 /// NetworkManager is gone.
 fn absence(sent: &mut Sent) -> Result<()> {
     let rig = Rig::new([])?;
@@ -952,6 +1025,7 @@ parts! {
     vpn_text: vpn,
     secret_text: secrets,
     absence_text: absence,
+    logs_text: logs,
     refusal_text: refusals::record,
 }
 

@@ -363,5 +363,52 @@ words! {
         SecretProvide = "secret-provide",
         DiscoveryServices = "discovery-services",
         RequestStatus = "request-status",
+        Logs = "logs",
+    }
+
+    /// How much a record of the log matters, the most first.
+    LogLevel {
+        Error = "error",
+        Warn = "warn",
+        Info = "info",
+        Debug = "debug",
+        Trace = "trace",
+    }
+}
+
+/// The most records of a page.
+pub const MAX_LOG_RECORDS: u32 = 500;
+
+/// Without `after` and `before`: the newest records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogsParams {
+    /// Milliseconds since 1970. Only records of this time and later.
+    pub since_ms: Option<i64>,
+    /// This level and those that matter more.
+    pub level: LogLevel,
+    /// Only records with this text in the target, message or fields. Case is ignored.
+    pub contains: Option<String>,
+    /// Only records after the one with this id, the oldest of them first: to follow the
+    /// log, call again with the last id.
+    pub after: Option<i64>,
+    /// Only records before the one with this id: to go back, call again with the first
+    /// id. Not together with `after`.
+    pub before: Option<i64>,
+    /// 1 to [`MAX_LOG_RECORDS`]. The page may have fewer although there are more, because the
+    /// daemon also keeps it below 1 MiB.
+    pub limit: u32,
+}
+
+impl Default for LogsParams {
+    fn default() -> Self {
+        Self {
+            since_ms: None,
+            level: LogLevel::Debug,
+            contains: None,
+            after: None,
+            before: None,
+            limit: 100,
+        }
     }
 }

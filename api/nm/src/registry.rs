@@ -206,6 +206,11 @@ pub fn text(method: Method) -> MethodText {
             r#"{"request_id":"connect-1"}"#,
             "Reports whether an owner-scoped operation is running and replays a cached Wi-Fi connect terminal event when available.",
         ),
+        Method::DaemonLogs => (
+            ParameterKind::Logs,
+            r#"{"since_ms":null,"level":"debug","contains":null,"after":null,"before":null,"limit":100}"#,
+            "Reads one page of the log that this daemon keeps: the newest records, or those before or after one of them.",
+        ),
     };
     MethodText {
         parameters,

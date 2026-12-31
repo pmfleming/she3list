@@ -9,13 +9,13 @@ use nm_api::model;
 use nm_api::params::{
     ActivateProfileParams, BandSetParams, BandStatusParams, ClaimParams, CompleteParams,
     ConnectTargetParams, DeactivateParams, DiscoveryServicesParams, EmptyParams,
-    HotspotStartParams, NetworksParams, PrepareParams, ProfileOperationParams, QrConnectParams,
-    QrPayloadParams, RequestStatusParams, ScanParams, SecretCapabilitiesParams,
+    HotspotStartParams, LogsParams, NetworksParams, PrepareParams, ProfileOperationParams,
+    QrConnectParams, QrPayloadParams, RequestStatusParams, ScanParams, SecretCapabilitiesParams,
     SecretProvideParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams,
     VpnSelectParams,
 };
 use nm_api::replies::{
-    NetworksReply, PortalClaimed, PortalCompleted, PortalDecision, ProfileReply, QrImage,
+    LogPage, NetworksReply, PortalClaimed, PortalCompleted, PortalDecision, ProfileReply, QrImage,
     RequestStatus, SecretCapabilities, SecretProvided, Started, StatisticsStarted, StatusReading,
     WifiQr,
 };
@@ -334,6 +334,14 @@ impl Handler for Calls<'_> {
         _: Option<String>,
     ) -> Result<model::DiscoverySnapshot> {
         daemon_methods::discover_services(self.runtime, params)
+    }
+
+    async fn daemon_logs(&self, params: LogsParams, _: Option<String>) -> Result<LogPage> {
+        let config = self.runtime.config();
+        match &config.logs {
+            Some(logs) => logs.read(params),
+            None => Err(crate::logging::no_logs(config.log_file.as_deref())),
+        }
     }
 
     async fn operation_status(

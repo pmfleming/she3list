@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use futures::executor::block_on;
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
@@ -20,16 +20,23 @@ use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::log_store::{LogStore, Record};
+use nm_api::params::LogsParams;
+use nm_api::replies::LogPage;
+
+use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
+use crate::log_store::{LogStore, Query, Record};
 
 /// Records waiting for the writer. Logging never blocks the daemon: beyond this
 /// they are counted and dropped.
 const QUEUE: usize = 4096;
 const BATCH: usize = 512;
 const BATCH_WAIT: Duration = Duration::from_secs(1);
+/// For a page of the log. A busy disk can take a while.
+const READ_WAIT: Duration = Duration::from_secs(20);
 
 enum Message {
     Record(Record),
+    Read(Query, SyncSender<Result<LogPage>>),
     Stop,
 }
 
@@ -48,7 +55,50 @@ impl Drop for LogGuard {
     }
 }
 
-struct StoreLayer {
+impl LogGuard {
+    /// To read what is written.
+    pub fn logs(&self) -> Logs {
+        Logs(self.sender.clone())
+    }
+}
+
+/// Reads the log through the one thread that owns its database.
+#[derive(Clone, Debug)]
+pub struct Logs(SyncSender<Message>);
+
+impl Logs {
+    /// Waits for the page, which also has what was logged just before.
+    pub(crate) fn read(&self, params: LogsParams) -> Result<LogPage> {
+        let query = Query::try_from(params)?;
+        let (reply, page) = sync_channel(1);
+        self.0
+            .send(Message::Read(query, reply))
+            .map_err(|_| anyhow!("the log has ended"))?;
+        page.recv_timeout(READ_WAIT)
+            .context("wait for the log database")?
+    }
+}
+
+/// Why there is no log to read: it goes into a text file, or nobody keeps one.
+pub(crate) fn no_logs(file: Option<&Path>) -> anyhow::Error {
+    let message = match file {
+        Some(file) => format!("This daemon writes its log to {}", file.display()),
+        None => "This daemon keeps no log".to_owned(),
+    };
+    let error = DomainError::new(
+        ErrorCode::NotFound,
+        ErrorOperation::Logs,
+        ErrorSource::Internal,
+        message,
+    );
+    match file {
+        Some(file) => error.with_detail("file", file.display().to_string()),
+        None => error,
+    }
+    .into()
+}
+
+pub(crate) struct StoreLayer {
     sender: SyncSender<Message>,
     dropped: Arc<AtomicU64>,
     run_ms: i64,
@@ -145,6 +195,13 @@ impl Sink {
         Self::File(open_default_log_file(fallback).ok())
     }
 
+    fn read(&self, query: &Query, fallback: &Path) -> Result<LogPage> {
+        match self {
+            Self::Store(store) => block_on(store.read(query)),
+            Self::File(_) => Err(no_logs(Some(fallback))),
+        }
+    }
+
     fn write(&mut self, records: &[Record], database: &Path, fallback: &Path) {
         if let Self::Store(store) = self {
             match block_on(store.append(records, now_ms())) {
@@ -171,6 +228,7 @@ fn write_records(
     let mut stopping = false;
     while !stopping {
         let mut batch = Vec::new();
+        let mut asked = None;
         let mut deadline = None;
         loop {
             // Sleep until something happens, then briefly collect what follows.
@@ -183,6 +241,10 @@ fn write_records(
             };
             match message {
                 Ok(Message::Record(record)) => batch.push(record),
+                Ok(Message::Read(query, reply)) => {
+                    asked = Some((query, reply));
+                    break;
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => {
                     stopping = true;
@@ -208,6 +270,9 @@ fn write_records(
         if !batch.is_empty() {
             sink.write(&batch, database, fallback);
         }
+        if let Some((query, reply)) = asked {
+            let _ = reply.send(sink.read(&query, fallback));
+        }
     }
     if let Sink::Store(store) = sink
         && let Err(error) = block_on(store.checkpoint())
@@ -216,7 +281,8 @@ fn write_records(
     }
 }
 
-fn store_layer(database: PathBuf, fallback: PathBuf) -> Result<(StoreLayer, LogGuard)> {
+/// The database is opened by the writer, which reads for others too.
+pub(crate) fn store_layer(database: PathBuf, fallback: PathBuf) -> Result<(StoreLayer, LogGuard)> {
     let (sender, receiver) = sync_channel(QUEUE);
     let dropped = Arc::new(AtomicU64::new(0));
     let run_ms = now_ms();
@@ -389,14 +455,35 @@ fn format_timestamp(timestamp_ms: i64) -> String {
 mod tests {
     use super::{BATCH, format_record, format_timestamp, store_layer};
     use crate::log_store::tests::{Directory, everything};
-    use crate::log_store::{LogReader, Record};
+    use crate::log_store::{LogStore, Record};
     use futures::executor::block_on;
+    use nm_api::params::LogLevel;
+    use nm_api::replies::LogRecord;
     use tracing_subscriber::layer::SubscriberExt;
 
-    fn stored(directory: &Directory) -> Vec<Record> {
-        let reader = block_on(LogReader::open(&directory.database())).unwrap();
-        let rows = block_on(reader.read(&everything(), 0)).unwrap();
-        rows.into_iter().map(|(_, record)| record).collect()
+    fn stored(directory: &Directory) -> Vec<LogRecord> {
+        let store = block_on(LogStore::open(&directory.database())).unwrap();
+        let mut query = everything();
+        query.after = Some(0);
+        let page = block_on(store.read(&query.try_into().unwrap())).unwrap();
+        page.records
+    }
+
+    #[test]
+    fn a_page_has_what_was_logged_just_before() {
+        let directory = Directory::new();
+        let fallback = directory.0.join("fallback.log");
+        let (layer, guard) = store_layer(directory.database(), fallback).unwrap();
+        let logs = guard.logs();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            for expected in 1..4 {
+                tracing::info!("said");
+                let page = logs.read(everything()).unwrap();
+                assert_eq!(page.records.len(), expected);
+            }
+        });
+        drop(guard);
+        assert!(logs.read(everything()).is_err(), "it has ended");
     }
 
     #[test]
@@ -414,13 +501,15 @@ mod tests {
         drop(guard);
 
         let records = stored(&directory);
-        assert_eq!(records.len(), BATCH + 1);
+        // A page has fewer than were written.
+        assert_eq!(records.len(), 500);
+        const { assert!(BATCH > 500) };
         let first = &records[0];
         assert_eq!(first.message, "slow link");
-        assert_eq!(first.level, 2);
+        assert_eq!(first.level, LogLevel::Warn);
         assert_eq!(first.target, module_path!());
         assert_eq!(
-            first.fields,
+            first.fields.to_string(),
             r#"{"elapsed_ms":12,"full":false,"ssid":"Cafe"}"#
         );
         assert!(!directory.0.join("fallback.log").exists());
@@ -435,6 +524,8 @@ mod tests {
         let (layer, guard) = store_layer(directory.database(), fallback.clone()).unwrap();
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || tracing::info!(count = 3, "kept"));
+        let refused = guard.logs().read(everything()).unwrap_err().to_string();
+        assert!(refused.ends_with("fallback.log"), "{refused}");
         drop(guard);
         let text = std::fs::read_to_string(fallback).unwrap();
         assert!(text.trim_end().ends_with("kept count=3"), "{text}");

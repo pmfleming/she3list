@@ -48,6 +48,7 @@ mod generated {
 }
 mod log_store;
 pub mod logging;
+mod logs_command;
 mod model;
 mod network_credentials;
 mod networkmanager_compatibility;

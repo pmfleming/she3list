@@ -15,8 +15,8 @@ use nm_api::{
     registry::{self, STREAMS, Stream},
     replies::{Cancelled, QrImage, RequestStatus, Subscribed, success},
 };
-use shelllist_daemon_core::CallError;
 use serde_json::{Value, json};
+use shelllist_daemon_core::CallError;
 
 /// Without this, the tests below would prove nothing about the order of the keys.
 #[test]
@@ -36,7 +36,7 @@ macro_rules! for_method {
             VpnConnect VpnDisconnect WifiQrParse WifiQrRender WifiQrConnect WifiNetworks
             WifiBandStatus WifiBandSet WifiSaved WifiScan WifiConnectTarget WifiDisconnect
             WifiProfileOperation WifiSecretCapabilities WifiSecretProvide DiscoveryServices
-            OperationStatus)
+            OperationStatus DaemonLogs)
     };
     (@ $method:expr, $call:ident: $($name:ident)*) => {
         match $method { $(Method::$name => $call!($name),)* }
@@ -137,7 +137,7 @@ fn every_method_and_every_event_is_among_them() {
 /// Adds a field to every object, as a newer daemon may. Not where the keys are data, and a
 /// reader keeps all of them.
 fn extend(value: &mut Value) {
-    const FREE: &[&str] = &["details", "event", "values"];
+    const FREE: &[&str] = &["details", "event", "fields", "values"];
     match value {
         Value::Object(map) => {
             map.iter_mut()

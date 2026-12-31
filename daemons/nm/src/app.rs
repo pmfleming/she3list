@@ -124,7 +124,11 @@ fn run_wifi_command(command: WifiCommand) -> Result<()> {
 
 fn run_debug_command(command: DebugCommand) -> Result<()> {
     match command {
-        DebugCommand::Logs(options) => crate::log_store::print(&options),
+        DebugCommand::Logs(options) => crate::logs_command::print(
+            &crate::Config::from_environment(),
+            &options,
+            &mut std::io::stdout().lock(),
+        ),
         DebugCommand::Diagnose { json } => with_nm(|nm| crate::diagnose::print_diagnosis(nm, json)),
         DebugCommand::ContractFixture => crate::contract::print_shelllist_contract_fixture(),
         DebugCommand::ContractFixtures => crate::contract::print_method_contract_fixtures(),

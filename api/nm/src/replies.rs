@@ -9,7 +9,7 @@ use crate::{
         NetworkEntry, NetworkSnapshotMetadata, WepKeyType, WifiProfileDetails, WifiProfileSecret,
         WifiSharePayload, WifiStatus,
     },
-    params::{PortalMode, PortalOutcome},
+    params::{LogLevel, PortalMode, PortalOutcome},
     quiet::quiet,
     registry::Stream,
     words::words,
@@ -351,6 +351,32 @@ pub struct ForgetProfileFailure {
     pub id: String,
     pub path: String,
     pub message: String,
+}
+
+/// A page of the daemon's log, oldest record first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogPage {
+    pub records: Vec<LogRecord>,
+    /// There are more records in the direction that was asked for: before the first one
+    /// here, or after the last one when the call had `after`.
+    pub more: bool,
+}
+
+/// It may name networks, access points and pages. It has no secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogRecord {
+    /// Grows with every record. `before` and `after` of a call name one.
+    pub id: i64,
+    pub timestamp_ms: i64,
+    /// When the daemon that wrote it started, which tells restarts apart.
+    pub run_ms: i64,
+    pub level: LogLevel,
+    /// The module that said it.
+    pub target: String,
+    pub message: String,
+    pub fields: Value,
+    /// The record is too long for a page: `message` is cut, or `fields` left out.
+    pub cut: bool,
 }
 
 /// To a subscription.

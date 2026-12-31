@@ -12,7 +12,31 @@ nm-daemon debug logs --follow
 nm-daemon debug logs --json                  # one object per line, for jq
 ```
 
-Reading works while the daemon runs and after it has stopped. Times are UTC.
+The command asks the running daemon, over its socket. **With the daemon stopped there are no
+logs to see:** the command says `nm-daemon is not running` and ends with status 1. Nobody
+opens the database beside the daemon. `--follow` ends when the daemon stops. Times are UTC.
+
+## Reading as a program
+
+The method `daemon.logs` gives one page, oldest record first:
+
+```json
+{"op":"call","id":"1","method":"daemon.logs","params":{"level":"warn","limit":100}}
+```
+
+```json
+{"logs":{"more":true,"records":[{"id":812,"timestamp_ms":1762000000300,"run_ms":1762000000000,
+  "level":"warn","target":"nm_daemon::connect","message":"…","fields":{"ssid":"Example"},"cut":false}]}}
+```
+
+- Without a cursor it has the newest records. `before` with the first `id` of a page gives the
+  one before it. `after` with the last `id` gives what came since, which is how to follow.
+- `more` says whether there are others in that direction. Go by it and not by the number of
+  records: a page has at most 500 and stays below 1 MiB.
+- A record of more than 64 KiB comes without its `fields` and with the first 8 KiB of its
+  `message`, and `cut` is true.
+- `since_ms`, `level` and `contains` choose, as the options of the command do.
+- A daemon that logs into a text file refuses with `not-found` and names the file.
 
 ## Data
 
@@ -26,7 +50,8 @@ points and probe URLs, never secrets: redact them before sharing.
 
 ## Writing
 
-One thread owns the database. It sleeps until something is logged and writes in
+One thread owns the database, and reads it for `daemon.logs` too, so a page has what was
+logged just before. It sleeps until something is logged and writes in
 batches of up to a second, so an unclean exit can lose the last second. Logging
 never blocks the daemon: if the queue fills, records are dropped and counted in
 a warning.

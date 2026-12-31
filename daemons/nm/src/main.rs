@@ -23,6 +23,7 @@ async fn start(cli: Cli) -> Result<()> {
     }
     // Before the log database opens, which is the first start-up work.
     let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
-    let _log = logging::init(cli.verbose, &config, true)?;
+    let log = logging::init(cli.verbose, &config, true)?;
+    config.logs = log.as_ref().map(logging::LogGuard::logs);
     nm_daemon::run(config, shutdown.wait()).await
 }

@@ -50,6 +50,7 @@ words! {
         Status = "status",
         Connectivity = "connectivity",
         Discovery = "discovery",
+        Logs = "logs",
         Inventory = "inventory",
         Statistics = "statistics",
         HotspotOperation = "hotspot-operation",

@@ -468,6 +468,7 @@ fn codes(sent: &mut Sent) {
         O::Status,
         O::Connectivity,
         O::Discovery,
+        O::Logs,
         O::Inventory,
         O::Statistics,
         O::HotspotOperation,

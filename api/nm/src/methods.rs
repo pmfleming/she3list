@@ -17,15 +17,15 @@ use crate::{
     params::{
         ActivateProfileParams, BandSetParams, BandStatusParams, ClaimParams, CompleteParams,
         ConnectTargetParams, DeactivateParams, DiscoveryServicesParams, EmptyParams,
-        HotspotStartParams, NetworksParams, PrepareParams, ProfileOperationParams, QrConnectParams,
-        QrPayloadParams, RequestStatusParams, ScanParams, SecretCapabilitiesParams,
-        SecretProvideParams, SetEnabledParams, StatisticsWatchParams, VpnConnectParams,
-        VpnSelectParams,
+        HotspotStartParams, LogsParams, NetworksParams, PrepareParams, ProfileOperationParams,
+        QrConnectParams, QrPayloadParams, RequestStatusParams, ScanParams,
+        SecretCapabilitiesParams, SecretProvideParams, SetEnabledParams, StatisticsWatchParams,
+        VpnConnectParams, VpnSelectParams,
     },
     registry::{Stream, entry, example},
     replies::{
-        NetworksReply, PortalClaimed, PortalCompleted, PortalDecision, ProfileReply, QrImage,
-        RequestStatus, SecretCapabilities, SecretProvided, Started, StatisticsStarted,
+        LogPage, NetworksReply, PortalClaimed, PortalCompleted, PortalDecision, ProfileReply,
+        QrImage, RequestStatus, SecretCapabilities, SecretProvided, Started, StatisticsStarted,
         StatusReading, WifiQr,
     },
 };
@@ -269,5 +269,11 @@ shelllist_daemon_core::declare_api! {
         result: RequestStatus, handler: operation_status,
         reply: |it| one("result", &it), response_key: "result",
         example: example(Method::OperationStatus), registry: entry(Method::OperationStatus),
+    }
+    DaemonLogs {
+        name: "daemon.logs", params: LogsParams, params_optional: true,
+        result: LogPage, handler: daemon_logs,
+        reply: |it| one("logs", &it), response_key: "logs",
+        example: example(Method::DaemonLogs), registry: entry(Method::DaemonLogs),
     }
 }

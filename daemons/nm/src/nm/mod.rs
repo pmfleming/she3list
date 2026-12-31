@@ -179,6 +179,11 @@ impl Nm {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn configure(&mut self, change: impl FnOnce(&mut crate::Config)) {
+        change(Arc::make_mut(&mut self.config));
+    }
+
     pub(crate) fn config(&self) -> &crate::Config {
         &self.config
     }

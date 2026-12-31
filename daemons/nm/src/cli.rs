@@ -4,6 +4,7 @@ use clap::{
     ArgAction, Args, Parser, Subcommand,
     builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
 };
+use nm_api::params::LogLevel;
 use serde::de::DeserializeOwned;
 
 use crate::model::{Bssid, HotspotSecurity, InterfaceName, NmObjectPath, WepKeyType, WifiBand};
@@ -30,6 +31,10 @@ fn hotspot_security() -> impl TypedValueParser<Value = HotspotSecurity> {
 
 fn wifi_band() -> impl TypedValueParser<Value = WifiBand> {
     word(["auto", "2.4", "5", "6"])
+}
+
+fn log_level() -> impl TypedValueParser<Value = LogLevel> {
+    word(["error", "warn", "info", "debug", "trace"])
 }
 
 fn wep_key_type() -> impl TypedValueParser<Value = WepKeyType> {
@@ -238,7 +243,7 @@ pub enum DebugCommand {
     ContractFixtures,
     /// Print the canonical D-Bus method and stream registry.
     ProtocolRegistry,
-    /// Print what the daemon stored in its log database, oldest first.
+    /// Ask the running daemon for its log, oldest record first.
     Logs(LogsOptions),
 }
 
@@ -248,7 +253,7 @@ pub struct LogsOptions {
     #[arg(long, value_name = "MINUTES")]
     pub since: Option<u32>,
     /// This level and anything more severe.
-    #[arg(long, value_enum, default_value_t = LogLevel::Debug)]
+    #[arg(long, value_parser = log_level(), default_value = "debug")]
     pub level: LogLevel,
     /// Only records whose source, message or fields contain this text, ignoring case.
     #[arg(long, value_name = "TEXT")]
@@ -256,22 +261,12 @@ pub struct LogsOptions {
     /// At most this many of the newest matches.
     #[arg(long, default_value_t = 500)]
     pub limit: u32,
-    /// Keep printing new records until interrupted.
+    /// Keep printing new records until interrupted, or until the daemon stops.
     #[arg(long)]
     pub follow: bool,
     /// One JSON object per line.
     #[arg(long)]
     pub json: bool,
-}
-
-/// In the order the log database numbers them.
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub enum LogLevel {
-    Error = 1,
-    Warn,
-    Info,
-    Debug,
-    Trace,
 }
 
 #[derive(Clone, Args)]

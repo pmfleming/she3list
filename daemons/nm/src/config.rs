@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::logging::Logs;
 use shelllist_daemon_core::{XdgRoot, resolve_xdg_path, resolve_xdg_root};
 
 const FOLDER: &str = "nm-daemon";
@@ -27,6 +28,9 @@ pub struct Config {
     pub user: Option<String>,
     /// A text file for the log, instead of the database.
     pub log_file: Option<PathBuf>,
+    /// The log that `daemon.logs` reads: of the [`LogGuard`](crate::logging::LogGuard) of this
+    /// process, whoever set up its logging. The environment does not have it.
+    pub logs: Option<Logs>,
 }
 
 impl Config {
@@ -51,6 +55,7 @@ impl Config {
                 .into_iter()
                 .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty())),
             log_file: env::var_os("NM_DAEMON_LOG_FILE").map(PathBuf::from),
+            logs: None,
             runtime_dir,
             cache_dir,
         }
