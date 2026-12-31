@@ -36,6 +36,8 @@ pub enum Piece {
     Left(u32, f32),
     /// More of the same: `+2`.
     More(SharedString),
+    /// A picture with words under it.
+    Named(Icon, SharedString),
 }
 
 /// Draws the parts side by side. `big` is for the middle of a page.
@@ -71,7 +73,7 @@ impl RenderOnce for Picture {
                 let ground = mix(hue.rgba(), tokens::mix::HUE_HEAD, colours.view);
                 let inner = match icon {
                     Icon::Sign(_) => px(28.),
-                    Icon::Art(_) => px(inner),
+                    _ => px(inner),
                 };
                 tile(ground)
                     .child(icon.draw(inner, colours.ink))
@@ -123,6 +125,20 @@ impl RenderOnce for Picture {
                 .text(text::ROW_LIVE)
                 .text_color(colours.ink_soft)
                 .child(words)
+                .into_any_element(),
+            Piece::Named(icon, words) => div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .child(icon.draw(px(84.), colours.ink))
+                .child(
+                    div()
+                        .text(text::ROW_LIVE)
+                        .text_color(colours.ink)
+                        .child(words),
+                )
                 .into_any_element(),
         });
         div()

@@ -33,12 +33,16 @@ pub struct FieldLook {
     pub sign: Sign,
     /// Its options are pictures; only the chosen one has its name beside them.
     pub pictures: bool,
+    /// The same as wide as there is room and so high, without that name.
+    pub signs: Option<u16>,
     /// How many lines of a long list are seen.
     pub lines: usize,
     /// Its text stands in the middle, as a short code does.
     pub centred: bool,
     /// Said while its text is empty.
     pub placeholder: SharedString,
+    /// How wide the place of its name is, for a page whose names are longer than most.
+    pub name: Option<f32>,
     /// Up to here a linked pair cannot go.
     pub forbidden: Option<i64>,
     /// Figures under a linked pair while it is edited.
@@ -64,9 +68,11 @@ impl Default for FieldLook {
         Self {
             sign: Sign::Tag,
             pictures: false,
+            signs: None,
             lines: 3,
             centred: false,
             placeholder: SharedString::default(),
+            name: None,
             forbidden: None,
             ticks: Vec::new(),
             several: Vec::new(),
@@ -110,7 +116,7 @@ pub struct CommandLook {
     pub hidden: bool,
     /// It stands out among its neighbours: Enter runs it now.
     pub accent: bool,
-    /// What stands on it in the place of its key.
+    /// What stands on it in the place of its key; nothing at all if it is empty.
     pub chip: Option<&'static str>,
     /// It looks as if it could not be used, although a press on it is taken: the panel
     /// answers that itself.
@@ -239,6 +245,30 @@ pub enum Line {
     },
 }
 
+/// How a field stands on a [`Block::Board`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stands {
+    /// As a line of a card does, with its sign and its name.
+    Line,
+    /// Only what can be set. The ground says what it is.
+    Only,
+    /// It is a picture of the panel's own, see [`Looks::own`], drawn over the whole
+    /// board, for several fields that share one picture. The marker is at this place.
+    Free(f32, f32),
+}
+
+/// A field on a [`Block::Board`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The field. Left out while the engine does not show it.
+    pub field: FieldId,
+    /// Its left, its top, its width and its height. Of one that is [`Stands::Free`]
+    /// this is what has to be seen when the marker comes to it.
+    pub at: [f32; 4],
+    /// How it stands there.
+    pub stands: Stands,
+}
+
 /// A part of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -258,6 +288,9 @@ pub enum Block {
     Picture(FieldId),
     /// The page is a picture that nothing can be done with, see [`Looks::still`].
     Still,
+    /// Fields at places of their own, on a picture this high, see [`Looks::ground`]. It
+    /// is scrolled if there is less room.
+    Board(f32, Vec<Placed>),
 }
 
 /// What a page shows. The fields and the commands on it are the engine's.
@@ -346,6 +379,12 @@ pub trait Looks: Host + Texts + 'static {
         None
     }
 
+    /// How much is left of a countdown that the panel counts by itself, 0 to 1, for a
+    /// status line with the engine's `told`.
+    fn left(&self) -> Option<f32> {
+        None
+    }
+
     /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
     /// can be dragged on has [`Reporter::track`] laid over it.
     fn own(&self, _: &Engine, field: &Field, _: &Reporter, _: &App) -> AnyElement {
@@ -358,6 +397,12 @@ pub trait Looks: Host + Texts + 'static {
 
     /// The picture of a page with [`Block::Still`].
     fn still(&self, _: &Engine, _: &App) -> AnyElement {
+        gpui::Empty.into_any_element()
+    }
+
+    /// What lies under the fields of a page with [`Block::Board`]: the cards, the words
+    /// and the pictures.
+    fn ground(&self, _: &Engine, _: &Reporter, _: &App) -> AnyElement {
         gpui::Empty.into_any_element()
     }
 

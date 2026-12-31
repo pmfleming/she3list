@@ -7,6 +7,9 @@
 //! GALLERY_KEEP=1 ./dev cargo test -p gallery --test screenshots
 //! ```
 //!
+//! `GALLERY_ONLY=charts,state-media` draws only the scenes whose names begin so, for
+//! while one works on them.
+//!
 //! The development shell selects Mesa's software Vulkan driver, so the pictures
 //! do not depend on the graphics card.
 
@@ -79,7 +82,13 @@ fn look_as_they_did(part: usize) {
     std::fs::create_dir_all(&pictures).unwrap();
 
     let mut wrong = Vec::new();
-    for scene in scenes().into_iter().skip(part).step_by(PARTS) {
+    let only = std::env::var("GALLERY_ONLY").ok();
+    let wanted = |name: &str| match &only {
+        Some(only) => only.split(',').any(|begins| name.starts_with(begins)),
+        None => true,
+    };
+    let scenes = scenes().into_iter().filter(|it| wanted(&it.name));
+    for scene in scenes.skip(part).step_by(PARTS) {
         let picture = headless::draw(&scene);
         let file = format!("{}.png", scene.name);
         if keep {

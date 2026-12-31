@@ -1,0 +1,803 @@
+//! The promises marked P in `../../SPECS.md`, section 4, on random events: daemons that
+//! say anything at all, keys at any moment, and any time between them.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+mod common;
+
+use battery_core::charge::{Mile, Zone};
+use battery_core::clock::{HOUR, MINUTE};
+use battery_core::draft::{Draft, Key};
+use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, span, total};
+use battery_core::levels::{Line, levels_fit, reserve_fits};
+use battery_core::model::{ANSWER_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
+use battery_core::news::Turn;
+use battery_core::past::{Range, Spot, ago_of, span_of};
+use battery_core::seam::*;
+use battery_core::show::{Bottom, Failure, Wish, Word, health};
+use battery_core::used::{Sums, sum};
+use common::*;
+use proptest::prelude::*;
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+enum Event {
+    News(News),
+    /// The daemon does what one of the last requests asked, and tells it.
+    Does(u32),
+    Answer(u32, Reply),
+    Past(u32, Vec<Point>),
+    Used(u32, Used),
+    Wish(Wish),
+    Key(Key, bool),
+    Line(Line),
+    Handle(bool, Hand),
+    Moment,
+    App,
+    Drag(u32),
+    Point(usize),
+    PutBack,
+    LetGo,
+    Save,
+    Turn(usize, Page),
+    Pack(u32),
+    Range(Range),
+    Since(Period),
+    Open(bool),
+    Wait,
+    /// The clock on the wall is set by so many minutes.
+    Set(i64),
+}
+
+fn some<T: std::fmt::Debug + Clone + 'static>(
+    value: impl Strategy<Value = T> + 'static,
+) -> BoxedStrategy<Option<T>> {
+    proptest::option::weighted(0.85, value).boxed()
+}
+
+fn one<T: std::fmt::Debug + Clone + 'static>(of: &[T]) -> impl Strategy<Value = T> + use<T> {
+    proptest::sample::select(of.to_vec())
+}
+
+fn some_mode() -> impl Strategy<Value = Mode> {
+    one(&[Mode::Saver, Mode::Balanced, Mode::Performance])
+}
+
+fn some_rest() -> impl Strategy<Value = Rest> {
+    one(&[Rest::Lock, Rest::Suspend, Rest::Hibernate])
+}
+
+fn some_limits() -> impl Strategy<Value = Limits> {
+    let holds = proptest::option::weighted(0.2, (0..90u32, 40..105u32));
+    (any::<bool>(), 0..90u32, 60..104u32, holds).prop_map(|(on, resume, stop, holds)| Limits {
+        on,
+        resume,
+        stop,
+        holds,
+    })
+}
+
+fn some_pack(id: u32) -> impl Strategy<Value = Pack> {
+    (
+        some(-10..60_000i64),
+        some(-10..60_000i64),
+        some(0..70_000i64),
+        some(some_limits()),
+        (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
+        proptest::option::weighted(0.1, one(&[Phase::Draining, Phase::Charging])),
+    )
+        .prop_map(move |(energy, full, new, limits, flags, calibrates)| Pack {
+            energy,
+            full,
+            new,
+            limits,
+            once: flags.0 && flags.1,
+            paused: flags.0 && flags.2,
+            may_pause: flags.1 || flags.3,
+            may_calibrate: flags.2 || flags.3,
+            calibrates,
+            ..pack(id)
+        })
+}
+
+fn some_level() -> impl Strategy<Value = Level> {
+    let does =
+        prop_oneof![1 => Just(Does::Keep).boxed(), 2 => some_mode().prop_map(Does::Use).boxed()];
+    (any::<bool>(), 0..105u32, does).prop_map(|(on, at, does)| Level { on, at, does })
+}
+
+/// A battery is never without a part.
+fn some_battery() -> impl Strategy<Value = Battery> {
+    let packs = prop_oneof![
+        3 => some_pack(0).prop_map(|p| vec![p]).boxed(),
+        1 => (some_pack(0), some_pack(7)).prop_map(|(a, b)| vec![a, b]).boxed(),
+    ];
+    let outlook = prop_oneof![
+        6 => (0..104u32, 0..60_000u32)
+            .prop_map(|(target, seconds)| Outlook::Ends { target, seconds }).boxed(),
+        4 => (0..60_000u32).prop_map(|seconds| Outlook::Ends { target: 0, seconds }).boxed(),
+        1 => Just(Outlook::Ends { target: 0, seconds: u32::MAX }).boxed(),
+        1 => Just(Outlook::Estimating).boxed(),
+        1 => Just(Outlook::Nothing).boxed(),
+    ];
+    let flow = prop_oneof![6 => -90_000..90_000i64, 1 => Just(i64::MIN), 1 => Just(0i64)];
+    (
+        0..104u32,
+        any::<bool>(),
+        some(flow),
+        outlook,
+        (-400_000..5_000i64, 0..3i64),
+        packs,
+        (some_level(), some_level(), any::<bool>()),
+    )
+        .prop_map(
+            |(percent, plugged, flow, outlook, (read, newest), packs, levels)| Battery {
+                percent,
+                plugged,
+                flow,
+                outlook,
+                read: START + read,
+                newest: START + newest,
+                packs,
+                levels: Levels {
+                    low: levels.0,
+                    critical: levels.1,
+                    full: levels.2,
+                },
+            },
+        )
+}
+
+fn some_told() -> impl Strategy<Value = Told> {
+    let some_modes = (
+        some_mode(),
+        some_mode(),
+        any::<bool>(),
+        proptest::bool::weighted(0.2),
+        proptest::option::weighted(0.2, some_mode()),
+    )
+        .prop_map(|(on, picked, follows, stuck, held)| Modes {
+            on,
+            picked,
+            follows,
+            stuck,
+            held: held.map(|mode| Hold {
+                app: text("Lantern"),
+                mode,
+            }),
+            ..modes()
+        });
+    let can = || one(&[Can::Yes, Can::Yes, Can::Asks, Can::No]);
+    let some_sleep = (
+        (can(), can()),
+        proptest::bool::weighted(0.2),
+        proptest::bool::weighted(0.2),
+        proptest::option::weighted(0.15, some_rest()),
+        (any::<bool>(), 0..25u32, 0..400u32),
+        proptest::option::weighted(0.25, prop_oneof![9 => 0..90u32, 1 => Just(u32::MAX)]),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(can, awake, blocked, doing, reserve, counts, spared)| Sleep {
+                suspend: can.0,
+                hibernate: can.1,
+                awake,
+                block: blocked.then(|| Block {
+                    app: text("Paper Boat"),
+                    why: text("Copying"),
+                }),
+                doing,
+                password: false,
+                reserve: Reserve {
+                    on: reserve.0,
+                    at: reserve.1,
+                    warn: reserve.2,
+                },
+                counts,
+                spared,
+            },
+        );
+    let some_idle =
+        (some_span(), some_span(), any::<bool>()).prop_map(|(battery, plugged, same)| Idle {
+            same,
+            battery,
+            plugged,
+            lid: Lid::Both,
+        });
+    (
+        some(some_battery()),
+        some(some_modes),
+        some_sleep,
+        some(some_idle),
+        any::<bool>(),
+    )
+        .prop_map(|(battery, modes, sleep, idle, dozes)| Told {
+            battery,
+            modes,
+            sleep,
+            idle,
+            dozes,
+        })
+}
+
+fn some_span() -> impl Strategy<Value = Span> {
+    let minutes = || prop_oneof![one(&STEPS), Just(0u32), 1..11_000u32];
+    (minutes(), minutes()).prop_map(|(suspend, more)| Span { suspend, more })
+}
+
+fn some_past() -> impl Strategy<Value = Vec<Point>> {
+    let point = (
+        1..90i64,
+        0..104u32,
+        some(-90_000..90_000i64),
+        proptest::bool::weighted(0.85),
+        0..600i64,
+    );
+    (proptest::collection::vec(point, 0..60), 0..3_000i64).prop_map(|(points, end)| {
+        let mut at = START - end * MINUTE;
+        let mut used = 9_000 * HOUR;
+        let mut all: Vec<Point> = Vec::new();
+        let mut follows = true;
+        for (minutes, percent, flow, next, off) in points {
+            all.push(Point {
+                at,
+                used,
+                percent,
+                flow,
+                follows,
+            });
+            // Backwards: what follows is the later one.
+            all.last_mut().unwrap().follows = next;
+            used -= if next { minutes * MINUTE } else { 0 };
+            at -= minutes * MINUTE + if next { 0 } else { off * MINUTE };
+            follows = true;
+        }
+        all.reverse();
+        all
+    })
+}
+
+fn some_used() -> impl Strategy<Value = Used> {
+    let apps = proptest::collection::vec(-5..9_000i64, 0..9);
+    prop_oneof![
+        6 => (0..40_000i64, apps).prop_map(|(total, apps)| Used::Apps {
+            total,
+            sure: Sure::Medium,
+            apps: apps.iter().map(|energy| App { name: text("Tidewater"), energy: *energy }).collect(),
+        }),
+        1 => Just(Used::Adding),
+        1 => Just(Used::Failed),
+    ]
+}
+
+fn some_wish() -> impl Strategy<Value = Wish> {
+    let levels = (some_level(), some_level()).prop_map(|(low, critical)| Levels {
+        low,
+        critical,
+        full: true,
+    });
+    let reserve = (any::<bool>(), 0..25u32, 0..400u32);
+    let idle = (some_span(), some_span()).prop_map(|(battery, plugged)| Idle {
+        battery,
+        plugged,
+        ..idle()
+    });
+    let tune = one(&[Tune::Adaptive, Tune::Trickle, Tune::Screen, Tune::Graphics]);
+    let plain = one(&[
+        Wish::Protect,
+        Wish::Once,
+        Wish::Pause,
+        Wish::Calibrate,
+        Wish::Stop,
+        Wish::Follow,
+        Wish::Awake,
+        Wish::Read,
+        Wish::Again,
+        Wish::Drop,
+    ]);
+    prop_oneof![
+        8 => plain,
+        2 => (0..101u32, 0..102u32).prop_map(|(a, b)| Wish::Limits(a, b)),
+        2 => some_mode().prop_map(Wish::Mode),
+        2 => some_rest().prop_map(Wish::Rest),
+        1 => (tune, any::<bool>()).prop_map(|(tune, on)| Wish::Tune(tune, on)),
+        1 => levels.prop_map(Wish::Levels),
+        1 => reserve.prop_map(|(on, at, warn)| Wish::Reserve(Reserve { on, at, warn })),
+        1 => idle.prop_map(Wish::Idle),
+    ]
+}
+
+fn some_key() -> impl Strategy<Value = Key> {
+    prop_oneof![
+        6 => one(&[Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::Back]),
+        2 => (0..10u32).prop_map(Key::Digit),
+    ]
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    let lines = [
+        Line::Stop,
+        Line::Resume,
+        Line::Low,
+        Line::Critical,
+        Line::Hibernate,
+    ];
+    let hands = [Hand::Suspend, Hand::Hibernate];
+    let pages = [Page::First, Page::Levels, Page::Used, Page::Health];
+    let replies = [Reply::Done, Reply::Done, Reply::Refused, Reply::Unknown];
+    prop_oneof![
+        5 => some_told().prop_map(|told| Event::News(News::Told(told))),
+        6 => (0..4u32).prop_map(Event::Does),
+        1 => Just(Event::News(News::Down)),
+        4 => (0..4u32, one(&replies)).prop_map(|(n, reply)| Event::Answer(n, reply)),
+        3 => (0..4u32, some_past()).prop_map(|(n, points)| Event::Past(n, points)),
+        2 => (0..4u32, some_used()).prop_map(|(n, used)| Event::Used(n, used)),
+        10 => some_wish().prop_map(Event::Wish),
+        10 => (some_key(), any::<bool>()).prop_map(|(key, big)| Event::Key(key, big)),
+        2 => one(&lines).prop_map(Event::Line),
+        2 => (any::<bool>(), one(&hands)).prop_map(|(plugged, hand)| Event::Handle(plugged, hand)),
+        2 => Just(Event::Moment),
+        1 => Just(Event::App),
+        3 => (0..900u32).prop_map(Event::Drag),
+        1 => (0..80usize).prop_map(Event::Point),
+        1 => Just(Event::PutBack),
+        1 => Just(Event::LetGo),
+        3 => Just(Event::Save),
+        3 => (0..7usize, one(&pages)).prop_map(|(row, page)| Event::Turn(row, page)),
+        1 => one(&[0u32, 7]).prop_map(Event::Pack),
+        1 => one(&[Range::Hours, Range::Day, Range::Week]).prop_map(Event::Range),
+        1 => one(&[Period::Charge, Period::Week]).prop_map(Event::Since),
+        1 => proptest::bool::weighted(0.8).prop_map(Event::Open),
+        2 => Just(Event::Wait),
+        1 => (-3_000..3_000i64).prop_map(Event::Set),
+    ]
+}
+
+fn events() -> impl Strategy<Value = Vec<(u64, Event)>> {
+    let wait = prop_oneof![3 => 0..900u64, 2 => 900..70_000u64, 1 => Just(400_000u64)];
+    proptest::collection::vec((wait, event()), 1..60)
+}
+
+/// Everything that was told last, as a daemon would tell it again.
+fn as_told(m: &Model) -> Told {
+    let mut battery = m.battery.clone();
+    if let Some(battery) = &mut battery {
+        battery.read = m.now.utc;
+    }
+    Told {
+        battery,
+        modes: m.modes.clone(),
+        sleep: m.sleep.clone().unwrap_or_else(sleep),
+        idle: m.idle,
+        dozes: m.acts,
+    }
+}
+
+fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
+    let back = |m: &Model, back: u32| m.last.wrapping_sub(back);
+    match event {
+        Event::News(news) => return m.hear(now, news.clone()),
+        Event::Does(n) => {
+            let ask = back(m, *n);
+            let mut told = as_told(m);
+            if let Some(errand) = m.errands.iter().find(|e| e.ask.number == ask) {
+                done(&mut told, &errand.ask.want);
+            }
+            return m.hear(now, News::Told(told));
+        }
+        Event::Answer(n, reply) => return m.hear(now, answer(back(m, *n), *reply)),
+        Event::Past(n, points) => {
+            let ask = m.errand(Kind::Past).map_or(back(m, *n), |e| e.ask.number);
+            let points = points.clone();
+            return m.hear(now, News::Past { ask, points });
+        }
+        Event::Used(n, used) => {
+            let ask = m.errand(Kind::Used).map_or(back(m, *n), |e| e.ask.number);
+            let used = used.clone();
+            return m.hear(now, News::Used { ask, used });
+        }
+        Event::Wish(wish) => return m.wish(now, *wish),
+        Event::Open(true) => return m.open(now),
+        Event::Turn(row, page) => {
+            let rows = m.rows();
+            let row = rows[row % rows.len()];
+            let mut there = m.clone();
+            there.row = row;
+            let page = if there.has_page(*page) {
+                *page
+            } else {
+                Page::First
+            };
+            return m.turn_to(now, row, page);
+        }
+        Event::Save => {
+            let mut turn = m.pass(now);
+            if let Some(want) = m.draft_want() {
+                let wish = match want {
+                    Want::Limits(_, resume, stop) => Wish::Limits(resume, stop),
+                    Want::Levels(levels) => Wish::Levels(levels),
+                    Want::Reserve(reserve) => Wish::Reserve(reserve),
+                    Want::Idle(idle) => Wish::Idle(idle),
+                    other => panic!("a draft asks for {other:?}"),
+                };
+                let saved = m.wish(now, wish);
+                turn.asks.extend(saved.asks);
+                turn.says = saved.says;
+                m.let_go();
+            }
+            return turn;
+        }
+        _ => {}
+    }
+    let turn = m.pass(now);
+    match event {
+        Event::Key(key, big) => {
+            m.key(*key, *big);
+        }
+        Event::Line(line) => m.hold_line(*line),
+        Event::Handle(plugged, hand) => m.hold_idle(*plugged, *hand),
+        Event::Moment => m.hold_moment(),
+        Event::App => m.hold_app(),
+        Event::Drag(to) => {
+            m.drag_line(*to);
+            m.drag_idle(*to);
+        }
+        Event::Point(place) => {
+            m.point_at_moment(*place);
+            m.point_at_app(*place);
+        }
+        Event::PutBack => m.put_back(),
+        Event::LetGo => m.let_go(),
+        Event::Pack(id) => m.show_pack(PackId(*id)),
+        Event::Range(range) => m.look_back(*range),
+        Event::Since(period) => m.since(*period),
+        Event::Open(_) => m.shut(),
+        _ => {}
+    }
+    turn
+}
+
+/// The way ahead, and what is past.
+fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
+    let ahead = m.ahead();
+    if let Some(battery) = &m.battery {
+        // battery.end.old
+        if m.is_old() {
+            prop_assert!(ahead.is_empty() && m.left().is_none());
+        }
+        // battery.end.levels
+        for pair in ahead.windows(2) {
+            prop_assert!(pair[0].at <= pair[1].at, "out of order: {ahead:?}");
+            let down = pair[0].percent >= pair[1].percent;
+            prop_assert!(down, "not on the way: {ahead:?}");
+        }
+        for (i, one) in ahead.iter().enumerate() {
+            prop_assert!(one.at >= m.now.utc);
+            prop_assert_eq!(one.mile == Mile::End, i + 1 == ahead.len());
+            // battery.end.plugged, battery.levels.off
+            if one.mile != Mile::End {
+                prop_assert!(!battery.plugged && one.percent < battery.percent);
+                let levels = m.levels().unwrap();
+                let on = match one.mile {
+                    Mile::Low => levels.low.on,
+                    Mile::Critical => levels.critical.on,
+                    _ => m.reserve().unwrap().on,
+                };
+                prop_assert!(on, "a level that is off is passed");
+            }
+        }
+        // battery.known.absurd
+        prop_assert!(battery.percent <= 100 && battery.read <= m.now.utc.max(battery.read));
+        prop_assert!(battery.flow.is_none_or(|flow| flow.abs() <= 1_000_000));
+        for pack in &battery.packs {
+            prop_assert!(health(pack).is_none_or(|health| health >= 0));
+            prop_assert!(
+                pack.limits
+                    .is_none_or(|l| l.resume < l.stop && l.stop <= 100)
+            );
+        }
+    }
+    // battery.past.window, battery.past.off
+    let spots = m.spots();
+    let width = m.width();
+    prop_assert!((HOUR..=span_of(m.range)).contains(&width));
+    prop_assert!(
+        spots
+            .iter()
+            .all(|spot| (0..=span_of(m.range)).contains(&ago_of(spot)))
+    );
+    prop_assert!(
+        spots
+            .windows(2)
+            .all(|pair| ago_of(&pair[0]) >= ago_of(&pair[1]))
+    );
+    for (i, spot) in spots.iter().enumerate() {
+        if let Spot::Off { ago, from, to, .. } = spot {
+            prop_assert!(from < to && i > 0);
+            prop_assert_eq!(*ago, ago_of(&spots[i + 1]));
+        }
+    }
+    prop_assert!(
+        m.line()
+            .iter()
+            .all(|(ago, percent)| *ago <= span_of(m.range) && (0..=10_000).contains(percent))
+    );
+    // battery.past.mean
+    let flows: Vec<i64> = spots
+        .iter()
+        .map(|spot| match spot {
+            Spot::Point { flow, .. } => flow.unwrap_or(0),
+            _ => 0,
+        })
+        .collect();
+    let (most, least) = (flows.iter().max().copied(), flows.iter().min().copied());
+    for bar in m.bars() {
+        prop_assert!(bar.flow != 0 && bar.from > bar.to && bar.to >= 0 && bar.from <= width);
+        prop_assert!(bar.flow <= most.unwrap_or(0).max(0) && bar.flow >= least.unwrap_or(0).min(0));
+        prop_assert!(bar.flow.abs() <= m.measure().max(1_000_000));
+    }
+    for tick in m.ticks() {
+        prop_assert!((0..=span_of(m.range)).contains(&tick.ago));
+        prop_assert_eq!(
+            (tick.at + i64::from(m.now.offset) * MINUTE).rem_euclid(HOUR),
+            0
+        );
+    }
+    Ok(())
+}
+
+/// What must be true at any moment.
+fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
+    times_are_true(m)?;
+    // battery.ask.one
+    for (i, a) in m.errands.iter().enumerate() {
+        let others = &m.errands[i + 1..];
+        prop_assert!(
+            others
+                .iter()
+                .all(|b| kind(&a.ask.want) != kind(&b.ask.want))
+        );
+        // battery.ask.end
+        match a.until {
+            Some(until) => {
+                prop_assert!(until > m.now.ms && until <= m.now.ms + WORK_MS.max(ANSWER_MS));
+                prop_assert!(!a.said || until <= m.now.ms + SHOW_MS);
+            }
+            None => {
+                prop_assert!(matches!(a.ask.want, Want::Rest(rest) if m.resting() == Some(rest)))
+            }
+        }
+    }
+    // battery.ask.truth: what a message shows is not under way any more.
+    if let Some(Failure::Asked(trouble)) = m.failure() {
+        prop_assert!(!m.is_busy(kind(&trouble.want)));
+    }
+    // battery.limits.holds
+    if let (Some(told), Some(shown)) = (m.limits_told(), m.limits()) {
+        let shows_told = shown.resume == told.resume && shown.stop == told.stop;
+        let keeps = told.holds.unwrap_or((told.resume, told.stop));
+        prop_assert_eq!(
+            m.keeps(),
+            Some(if told.on {
+                keeps
+            } else {
+                (shown.resume, shown.stop)
+            })
+        );
+        prop_assert!(shows_told || !told.on || shown.holds.is_some());
+    }
+    // battery.levels.off
+    let levels = m.levels();
+    match m.level() {
+        Zone::Low => prop_assert!(levels.unwrap().low.on),
+        Zone::Critical => prop_assert!(levels.unwrap().critical.on),
+        Zone::Normal => {}
+    }
+    // The chosen row and the pack exist.
+    prop_assert!(m.rows().contains(&m.row) && m.has_page(m.page));
+    prop_assert_eq!(m.this().is_some(), m.battery.is_some());
+    // battery.count.daemon
+    prop_assert!(!m.is_down() || m.errands.iter().all(|e| e.ask.want == Want::Read));
+    prop_assert_eq!(m.is_down(), m.bottom() == Bottom::Down);
+    // battery.past.walk
+    if let Some(Draft::Moment(place)) = m.draft {
+        prop_assert!(place < m.places().max(1));
+    }
+    if let (Some(Draft::App(place)), Sums::Known(sum)) = (m.draft, m.sums()) {
+        prop_assert!(place < sum.lines.len());
+    }
+    // battery.clock.quiet
+    let mut later = m.clone();
+    let turn = later.pass(m.now);
+    prop_assert!(turn.says.is_none());
+    prop_assert!(later.due().is_none_or(|due| due > m.now.ms));
+    let mut again = later.clone();
+    let turn = again.pass(m.now);
+    prop_assert!(turn.asks.is_empty() && again == later);
+    Ok(())
+}
+
+/// What may be asked for.
+fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
+    match want {
+        // battery.limits.valid, battery.limits.pack
+        Want::Limits(id, resume, stop) => {
+            prop_assert!(resume < stop && *stop <= 100);
+            prop_assert!(m.pack_of(*id).unwrap().limits.is_some());
+        }
+        Want::Protect(id, _) | Want::Once(id) => {
+            prop_assert!(m.pack_of(*id).unwrap().limits.is_some());
+        }
+        // battery.levels.valid
+        Want::Levels(levels) => prop_assert!(levels_fit(levels)),
+        Want::Reserve(reserve) => prop_assert!(reserve_fits(reserve)),
+        // battery.idle.valid
+        Want::Idle(idle) => {
+            for span in [idle.battery, idle.plugged] {
+                prop_assert!(i64::from(span.suspend) <= MOST && i64::from(span.more) <= MOST);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4000))]
+
+    #[test]
+    fn whatever_happens_the_record_makes_sense(events in events()) {
+        let mut m = Model::new(Range::Hours, Period::Week);
+        m.open(start());
+        let (mut ms, mut set) = (0, 0);
+        for (wait, event) in &events {
+            ms += wait;
+            if let Event::Set(by) = event {
+                set += by * MINUTE;
+            }
+            let now = after(ms);
+            let now = Now { utc: now.utc + set, ..now };
+            let mut before = m.clone();
+            let turn = run(&mut m, now, event);
+            is_consistent(&m).map_err(|e| {
+                TestCaseError::fail(format!("after {event:?}: {e}"))
+            })?;
+            let own = |want: &Want| matches!(want, Want::Past | Want::Used(_));
+            for ask in &turn.asks {
+                may_be_asked(&m, &ask.want)?;
+                // battery.count.daemon, battery.draft.leaves, battery.ask.unknown
+                prop_assert!(own(&ask.want) || matches!(event, Event::Wish(_) | Event::Save),
+                    "{event:?} asks for {ask:?}");
+                // battery.down.quiet
+                prop_assert!(!m.is_down() || ask.want == Want::Read);
+            }
+            before.pass(now);
+            // battery.count.still
+            if let (Some(was), Some(is)) = (before.counts(), m.counts()) {
+                prop_assert!(is <= was);
+            }
+            // battery.end.stands
+            if let (Some(was), Some(is)) = (&before.battery, &m.battery)
+                && was == is && !m.is_old() && !before.is_old() {
+                prop_assert_eq!(before.end(), m.end());
+            }
+            if let Event::Wish(wish) = event {
+                let asked: Vec<Want> = turn.asks.iter().map(|ask| ask.want)
+                    .filter(|want| !own(want)).collect();
+                // battery.ask.offered
+                match before.why(*wish) {
+                    Some(why) => {
+                        prop_assert_eq!(turn.says, Some(Word::Why(why)));
+                        prop_assert!(asked.is_empty());
+                    }
+                    // battery.ask.again
+                    None => match (wish, before.failure()) {
+                        (Wish::Drop, Some(Failure::Asked(_))) => {
+                            prop_assert!(asked.is_empty() && m.trouble.is_none());
+                        }
+                        (Wish::Again, Some(Failure::Asked(trouble))) => {
+                            prop_assert_eq!(asked, vec![trouble.want]);
+                        }
+                        _ => prop_assert_eq!(asked.len(), 1),
+                    },
+                }
+            }
+            // battery.ask.truth
+            if let Some(Word::Done(want)) = turn.says {
+                prop_assert!(matches!(event, Event::News(_) | Event::Does(_) | Event::Answer(..)));
+                prop_assert!(!m.is_busy(kind(&want)));
+            }
+            // battery.draft.leaves
+            if matches!(event, Event::PutBack) {
+                prop_assert!(!m.is_changed());
+            }
+        }
+    }
+
+    /// `battery.idle.back`, `battery.idle.valid`
+    #[test]
+    fn a_handle_goes_out_and_back(
+        suspend in 0..800i64,
+        more in 0..800i64,
+        way in proptest::collection::vec(0..900i64, 0..8),
+        first in any::<bool>(),
+    ) {
+        let from = Pair { suspend, more };
+        let hand = if first { Hand::Suspend } else { Hand::Hibernate };
+        for to in way {
+            let pair = moved(from, hand, to);
+            let times = span(pair).unwrap();
+            prop_assert!(total(pair) == 0 || total(pair) > i64::from(times.suspend));
+            if hand == Hand::Hibernate {
+                prop_assert_eq!(pair.suspend, suspend);
+            } else if suspend > 0 && more > 0 && pair.suspend > 0 {
+                prop_assert_eq!(total(pair), suspend + more, "the other one stands");
+            }
+        }
+        let home = match hand {
+            Hand::Suspend => suspend,
+            Hand::Hibernate if suspend > 0 => total(from),
+            Hand::Hibernate => more,
+        };
+        prop_assert_eq!(moved(from, hand, home), from);
+    }
+
+    /// `battery.used.sum`
+    #[test]
+    fn the_energy_adds_up(total in 0..50_000i64, apps in proptest::collection::vec(0..9_000i64, 0..12)) {
+        let apps: Vec<App> = apps.iter().map(|e| App { name: text("x"), energy: *e }).collect();
+        let sum = sum(total, Sure::Low, &apps);
+        let of = |lines: &[battery_core::used::Line]| lines.iter().map(|l| l.energy).sum::<i64>();
+        prop_assert_eq!(of(&sum.lines[..sum.rows]), sum.total);
+        if sum.lines.len() > sum.rows {
+            prop_assert_eq!(of(&sum.lines[sum.rows..]), sum.lines[sum.rows - 1].energy);
+        }
+        prop_assert!(sum.total >= total && sum.rows <= 5);
+    }
+
+    /// `battery.count.cancel`
+    #[test]
+    fn a_countdown_can_always_be_cancelled(told in some_told(), seconds in 1..300u32) {
+        let mut m = panel();
+        let told = Told { sleep: Sleep { counts: Some(seconds), ..told.sleep }, ..told };
+        m.hear(start(), News::Told(told));
+        for (row, page) in everywhere(&m) {
+            let mut m = m.clone();
+            m.turn_to(start(), row, page);
+            prop_assert_eq!(m.bottom(), Bottom::Counts(seconds));
+            for wish in [Wish::Calibrate, Wish::Stop] {
+                let turn = m.clone().wish(start(), wish);
+                prop_assert!(turn.asks.iter().any(|ask| ask.want == Want::Spare));
+            }
+        }
+    }
+}
+
+/// `battery.ask.end`: a daemon that says nothing at all.
+#[test]
+fn nothing_is_under_way_for_ever() {
+    let mut m = panel_of(plugged());
+    for wish in [
+        Wish::Protect,
+        Wish::Awake,
+        Wish::Read,
+        Wish::Mode(Mode::Saver),
+    ] {
+        assert_eq!(m.wish(start(), wish).asks.len(), 1);
+    }
+    let mut calls = 0;
+    while !m.errands.is_empty() {
+        let ms = m.due().unwrap() - start().ms;
+        m.pass(after(ms));
+        calls += 1;
+        assert!(calls < 20, "it wakes too often");
+    }
+    assert!(m.now.ms <= start().ms + WORK_MS);
+    assert_eq!(m.row, Row::Battery);
+}

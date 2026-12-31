@@ -1,0 +1,181 @@
+//! What is left of each battery: how much of what it held when it was new.
+
+use battery_core::seam::Pack;
+use battery_core::show::health;
+use kit::chart::{From, Letters, Mark, Paint, Pen, Wide};
+use kit::theme::mix;
+use kit::tokens::{Hue, Palette};
+use kit::vessel::{HOLLOW, ON_CHARGE, hatched, number};
+use kit_core::desk::words::string;
+
+use crate::board::{GAP, HIGH, Spot, WIDE, tile, words};
+use crate::said::Voice;
+use crate::sleep::fitting;
+
+/// The measures of a picture.
+struct Size {
+    /// The left side of the case.
+    left: f32,
+    wide: f32,
+    high: f32,
+    round: f32,
+    /// The cap: its left side from the middle, and its width.
+    cap: (f32, f32),
+    /// The number, its unit, and how far under the line it stands, or over it.
+    number: (f32, f32, f32, f32),
+    /// From here on it stands over the line.
+    room: f32,
+    /// Where the words begin, and how much room they have.
+    words: (f32, f32),
+}
+
+const LARGE: Size = Size {
+    left: 59.,
+    wide: 168.,
+    high: 430.,
+    round: 24.,
+    cap: (28., 56.),
+    number: (40., 20., 64., 20.),
+    room: 80.,
+    words: (275., 220.),
+};
+const SMALL: Size = Size {
+    left: 87.,
+    wide: 112.,
+    high: 190.,
+    round: 16.,
+    cap: (20., 40.),
+    number: (28., 16., 44., 14.),
+    room: 56.,
+    words: (247., 220.),
+};
+
+/// The tiles, one for each battery.
+pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> Vec<Mark> {
+    let Some(battery) = &voice.model.battery else {
+        return Vec::new();
+    };
+    let count = battery.packs.len().max(1);
+    let high = (HIGH - GAP * (count - 1) as f32) / count as f32;
+    let size = if count == 1 { &LARGE } else { &SMALL };
+    let mut marks = Vec::new();
+    for (at, pack) in battery.packs.iter().enumerate() {
+        let area = [0., (high + GAP) * at as f32, WIDE, high];
+        marks.push(tile(area, colours));
+        marks.extend(one(voice, pack, area, size, colours, wide));
+    }
+    marks
+}
+
+fn one(
+    voice: Voice,
+    pack: &Pack,
+    [_, top, _, tall]: Spot,
+    size: &Size,
+    colours: &Palette,
+    wide: Wide,
+) -> Vec<Mark> {
+    let whole = size.high + 28.;
+    let y = top + (tall - whole) / 2. + 24.;
+    let holds = health(pack);
+    let share = holds.unwrap_or(0).clamp(0, 100) as f32;
+    let cut = y + (100. - share) / 100. * size.high;
+    let middle = size.left + size.wide / 2.;
+    let inside = [size.left + 4., y, size.wide - 8., size.high];
+    let round = size.round - 4.;
+    let flat = |ink| Paint::Flat(ink);
+    let (cap, across) = size.cap;
+    let cap = [middle - cap, y - 18., across, 22.];
+    let case = [size.left, y - 4., size.wide, size.high + 8.];
+    let mut marks = vec![
+        Mark::Box(cap, 7., flat(colours.outline)),
+        Mark::Box(case, size.round, flat(colours.control_over)),
+        Mark::Box(inside, round, flat(HOLLOW)),
+    ];
+    if holds.is_some() {
+        let green = mix(Hue::Sage.rgba(), 0.82, HOLLOW);
+        marks.push(Mark::Within(
+            cut,
+            y + size.high,
+            vec![Mark::Box(inside, round, flat(green))],
+        ));
+        if share < 100. {
+            marks.push(hatched(inside, round, cut, colours.outline));
+            let line = vec![(size.left, cut), (size.left + size.wide, cut)];
+            marks.push(Mark::Line(line, Pen::new(2.5, colours.ink)));
+        }
+    }
+    let (large, small, under, over) = size.number;
+    let low = holds.is_none() || cut + size.room > y + size.high;
+    let place = match holds {
+        None => y + size.high / 2.,
+        Some(_) if low => cut - over,
+        Some(_) => cut + under,
+    };
+    let ink = if low { colours.ink } else { ON_CHARGE };
+    let letters = (Letters::new(large, 650.), Letters::new(small, 650.));
+    match holds {
+        Some(holds) => {
+            let text = holds.to_string().into();
+            marks.extend(number((middle, place), text, letters, ink, wide));
+        }
+        None => marks.push(words((middle, place), From::Middle, "–", letters.0, ink)),
+    }
+    marks.extend(facts(voice, pack, top + tall / 2., size, colours, wide));
+    marks
+}
+
+/// What is known of it in words, beside its picture.
+fn facts(
+    voice: Voice,
+    pack: &Pack,
+    middle: f32,
+    size: &Size,
+    colours: &Palette,
+    wide: Wide,
+) -> Vec<Mark> {
+    let several = voice.model.has_several();
+    let key = string(&pack.key);
+    let serial = string(&pack.serial);
+    let serial = match (serial.is_empty(), several) {
+        (true, true) => String::new(),
+        (true, false) => key.clone(),
+        (_, true) => serial,
+        (_, false) => voice.fill("{} · serial {}", &[&key, &serial]),
+    };
+    let amount = voice.fill(
+        "{} / {} Wh",
+        &[&voice.energy(pack.full), &voice.energy(pack.new)],
+    );
+    let cycles = match pack.cycles {
+        Some(1) => voice.say("1 cycle"),
+        Some(cycles) => voice.fill("{} cycles", &[&cycles.to_string()]),
+        None => voice.say("Cycles not known"),
+    };
+    let (soft, ink) = (colours.ink_soft, colours.ink);
+    // The words, how they look, how high their line is, and the space over it.
+    let mut lines = vec![
+        (amount, Letters::new(22., 620.), 30., 0., ink),
+        (cycles, Letters::new(17., 500.), 26., 6., ink),
+        (string(&pack.maker), Letters::new(14., 400.), 20., 16., soft),
+        (serial, Letters::new(14., 400.), 20., 6., soft),
+    ];
+    if several {
+        lines[0].3 = 6.;
+        lines.insert(0, (key, Letters::new(16., 500.), 24., 0., soft));
+    }
+    lines.retain(|it| !it.0.is_empty());
+    let high: f32 = lines.iter().map(|it| it.2 + it.3).sum();
+    let (at, room) = size.words;
+    let mut y = middle - high / 2.;
+    let mut marks = Vec::new();
+    for (text, letters, line, over, ink) in lines {
+        y += over;
+        let text = fitting(text, room, &|text| wide(text, letters));
+        // The line the letters stand on is a third of their size under the middle.
+        let foot = y + line / 2. + letters.size * 0.36;
+        marks.push(words((at, foot), From::Start, text, letters, ink));
+        y += line;
+    }
+    marks
+}

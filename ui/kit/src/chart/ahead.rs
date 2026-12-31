@@ -1,0 +1,197 @@
+//! What comes after the last value: a place called now, room after it, and the way the
+//! value is expected to go.
+//!
+//! What comes keeps the measure of what was, so that the same change looks as steep on
+//! both sides. When it would then end outside its room, or so near that it cannot be told
+//! from now, it has a measure of its own; the axis is broken there to say so.
+
+use gpui::{Rgba, SharedString};
+
+use super::drawing::Spot;
+use super::graph::Plan;
+use crate::icons::Sign;
+
+/// What comes ends at least this far after now, or the measure is another one.
+const LEAST: f32 = 40.;
+/// Signs stand this far apart.
+const APART: f32 = 22.;
+
+/// Something on the way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mile {
+    /// Where on the way it is.
+    pub at: (f64, f64),
+    /// What stands for it.
+    pub sign: Sign,
+    /// Its colour.
+    pub ink: Rgba,
+    /// It will be passed, but nothing happens there.
+    pub vain: bool,
+}
+
+/// The way from now on, a straight one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ahead {
+    /// Where it ends.
+    pub end: (f64, f64),
+    /// The words under its end.
+    pub name: SharedString,
+    /// What lies on it, in any order.
+    pub miles: Vec<Mile>,
+}
+
+/// How far what comes reaches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Way {
+    /// Now, as it was given, and in pixels.
+    pub now: (f64, f32),
+    /// From now to the end, in pixels.
+    pub width: f32,
+    /// From now to the end, as it was given.
+    pub long: f64,
+    /// It has a measure of its own.
+    pub broken: bool,
+}
+
+impl Way {
+    /// A way of `long` after now into `room` pixels. What was has so many pixels for
+    /// each 1.
+    pub fn new(now: (f64, f32), room: f32, long: f64, each: f64) -> Self {
+        let same = (long * each) as f32;
+        let broken = !(LEAST.min(room)..=room).contains(&same);
+        Self {
+            now,
+            width: if broken { room } else { same },
+            long,
+            broken,
+        }
+    }
+
+    /// Where a moment is. What is beyond the end is at the end.
+    pub fn at(&self, moment: f64) -> f32 {
+        let after = moment - self.now.0;
+        let share = if self.long > 0. {
+            (after / self.long).clamp(0., 1.)
+        } else {
+            1.
+        };
+        self.now.1 + share as f32 * self.width
+    }
+}
+
+/// Where a mile is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// Its dot on the way.
+    pub dot: Spot,
+    /// The middle of its sign.
+    pub sign: Spot,
+}
+
+impl Place {
+    /// Its sign had to go so far from its dot that a thread leads there.
+    pub fn threaded(&self) -> bool {
+        self.dot.1 - self.sign.1 > 14.
+    }
+
+    /// How far a place is from its dot or its sign, whichever is nearer.
+    pub fn far(&self, (x, y): Spot) -> f32 {
+        let to = |(a, b): Spot| (a - x).hypot(b - y);
+        to(self.dot).min(to(self.sign))
+    }
+}
+
+/// Where the signs of the miles stand: clear of the way, which rises by `slope` for each
+/// pixel to the right, over `foot`, and clear of each other. In the order of the miles.
+pub fn places(dots: &[Spot], slope: f32, foot: f32) -> Vec<Place> {
+    let mut order: Vec<usize> = (0..dots.len()).collect();
+    order.sort_by(|a, b| dots[*b].1.total_cmp(&dots[*a].1));
+    let mut limit = foot - 18.;
+    let mut places: Vec<_> = (dots.iter())
+        .map(|dot| Place {
+            dot: *dot,
+            sign: *dot,
+        })
+        .collect();
+    for at in order {
+        let (x, y) = dots[at];
+        // On a way that falls steeply the sign beside the dot is over the line already.
+        let high = (y + 9. * slope - 13.).min(y).min(limit);
+        limit = high - APART;
+        places[at].sign = (x + 19., high);
+    }
+    places
+}
+
+impl Plan {
+    /// Where a moment is: before now on the measure of what was, after it on the way.
+    pub fn x(&self, at: f64) -> f32 {
+        match self.way {
+            Some(way) if at > way.now.0 => way.at(at),
+            _ => self.along.at(at),
+        }
+    }
+
+    /// Where the miles of what comes are. Now the value is so high.
+    pub fn miles(&self, now: f64, ahead: &Ahead) -> Vec<Place> {
+        let dot = |(x, y): (f64, f64)| (self.x(x), self.up.at(y));
+        let dots: Vec<_> = ahead.miles.iter().map(|mile| dot(mile.at)).collect();
+        let (x, y) = (self.ground.right, self.up.at(now));
+        let (to, end) = dot(ahead.end);
+        let slope = if to > x { (end - y) / (to - x) } else { 9. };
+        places(&dots, slope, self.ground.bottom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        /// `chart.ahead.ends`
+        #[test]
+        fn what_comes_ends_in_its_room_and_clear_of_now(
+            now in 100.0..900f32, room in 60.0..300f32,
+            long in 1.0..1e9f64, each in 1e-9..1f64,
+            after in 0.0..2f64,
+        ) {
+            let way = Way::new((0., now), room, long, each);
+            let end = way.at(long);
+            prop_assert!(end <= now + room + 0.01 && end >= now + LEAST - 0.01);
+            // The same measure as before now, unless it says that it has another.
+            prop_assert!(way.broken || (f64::from(way.width) - long * each).abs() < 0.01);
+            let part = way.at(long * after);
+            prop_assert!(part >= now - 0.01 && part <= end + 0.01);
+        }
+
+        /// `chart.ahead.apart`
+        #[test]
+        fn no_two_signs_of_what_comes_touch(
+            dots in proptest::collection::vec((400.0..480f32, 14.0..514f32), 0..5),
+            slope in -9.0..20f32,
+        ) {
+            let places = places(&dots, slope, 514.);
+            for (at, place) in places.iter().enumerate() {
+                prop_assert_eq!(place.dot, dots[at]);
+                prop_assert!(place.sign.1 <= place.dot.1);
+                prop_assert!(place.sign.1 <= 514. - 18.);
+                for other in &places[at + 1..] {
+                    prop_assert!((place.sign.1 - other.sign.1).abs() >= APART - 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_way_that_fits_keeps_the_measure() {
+        let way = |long| Way::new((7., 388.), 80., long, 30.);
+        let near = way(2.);
+        assert_eq!((near.width, near.broken), (60., false));
+        assert_eq!(near.at(8.), 418.);
+        // Too near, and too far.
+        assert!(way(1.).broken);
+        assert!(way(5.).broken);
+    }
+}
