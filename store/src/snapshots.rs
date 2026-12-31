@@ -96,27 +96,19 @@ pub(crate) fn take(
     closing: impl Fn() -> bool,
     faults: &Faults,
 ) -> Option<Taken> {
-    let attempted_ms = files::now_ms();
-    let lock = match files::private_directory(&layout.snapshots())
-        .and_then(|()| Lock::exclusive(&layout.snapshot_lock()))
-    {
-        Ok(Some(lock)) => lock,
+    let (lock, attempted_ms) = match turn(layout, only_if_due, files::now_ms) {
+        Ok(Some(turn)) => turn,
         Ok(None) => return None,
         Err(error) => {
             return Some(Taken {
                 record: SnapshotRecord {
-                    attempted_ms,
+                    attempted_ms: files::now_ms(),
                     result: Err(error.to_string()),
                 },
                 damaged: None,
             });
         }
     };
-    if only_if_due
-        .is_some_and(|interval| !store_logic::due(newest_ms(layout), attempted_ms, interval))
-    {
-        return None;
-    }
     let made = kept_if_good(layout, make(layout, connection, keep, faults));
     drop(lock);
     let damaged = made.as_ref().err().and_then(EngineError::alarm);
@@ -135,6 +127,24 @@ pub(crate) fn take(
         Err(error) => tracing::error!(%error, "database snapshot failed"),
     }
     Some(Taken { record, damaged })
+}
+
+/// The lock, and since when it is ours, if nobody else has it and a snapshot is
+/// due.
+fn turn(
+    layout: &Layout,
+    only_if_due: Option<i64>,
+    now_ms: impl Fn() -> i64,
+) -> io::Result<Option<(Lock, i64)>> {
+    files::private_directory(&layout.snapshots())?;
+    let Some(lock) = Lock::exclusive(&layout.snapshot_lock())? else {
+        return Ok(None);
+    };
+    // Not before: a snapshot that somebody else has taken since then would look
+    // as if it were from the future, and another one would be due at once.
+    let now = now_ms();
+    let due = |interval| store_logic::due(newest_ms(layout), now, interval);
+    Ok(only_if_due.is_none_or(due).then_some((lock, now)))
 }
 
 fn make(
@@ -310,4 +320,37 @@ pub(crate) fn last(layout: &Layout) -> Option<SnapshotRecord> {
         attempted_ms: attempted_ms?,
         result: result?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another process takes a snapshot just when this one has looked at the
+    /// clock. That one was not taken in the future, which would make the next
+    /// one due at once.
+    #[test]
+    fn a_snapshot_of_somebody_else_counts_from_the_first_moment() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: Copies::Snapshots,
+            with_contents: false,
+        };
+        files::private_directory(&layout.snapshots())?;
+        let clock = || {
+            let now = files::now_ms();
+            // Nobody can while this one has the lock.
+            if let Ok(Some(_lock)) = Lock::exclusive(&layout.snapshot_lock()) {
+                let name = format!("{}{:013}.db", layout.snapshot_prefix(), now + 1);
+                fs::write(layout.snapshots().join(name), "").expect("a snapshot");
+            }
+            now
+        };
+        let ours = turn(&layout, Some(3_600_000), clock)?.is_some();
+        let theirs = list(&layout)?.len();
+        assert_eq!(usize::from(ours) + theirs, 1, "one of the two is enough");
+        Ok(())
+    }
 }
