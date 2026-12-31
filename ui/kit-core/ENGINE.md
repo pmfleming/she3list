@@ -176,7 +176,12 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 - **Drawing**: marks, rails, gliding selection, tips, icons. The engine says what is so; the view draws it.
 - **The text box**: caret movement and character input. The engine is told the new text and the chosen part.
 - **Replacing a name in old sentences** (`renamed`). The engine keeps references, not finished sentences, so every sentence is made when it is shown. DESIGN asks for this under "For the QML build".
-- **Timers**: the engine is told the time. It never asks for it.
+- **Timers**: the engine is told the time. It never asks for it. Time passes only by `Input::Tick`; before any other input at a later moment the caller sends a tick (`desk::drive` does). `Engine::next_due` says when the next tick matters.
+- **Answers**: after an effect for which `Effect::needs_answer` is true, the engine waits for `Input::Answered`. Until then the panel may send `Input::Act`s of its own. In `kit.js` this is a function call that returns.
+- **Drawings**: after `Effect::Show` the engine waits for `Input::Drawn` with the new `View`.
+- **Texts**: the core knows sentences as facts (`Say`) and names as numbers (`Label`). `desk::words` makes English of them. Only a search, the names it is compared with, and the text in a text box are real texts in the core, as lists of code points. The caller folds case and accents before it hands them over.
+- **A setting that hides rows** (`Act::Rows`), and what each row leads to after the record has changed (`Act::Homes`): the panel says so, the engine cannot see the record.
+- **Measuring**: `fit::ways` gives the ways to write a sentence, best first; the caller takes the first that fits.
 
 ## 14. Questions
 
@@ -184,7 +189,7 @@ Disagreements between the engine and the written design, and places where the en
 
 | # | What | What the crate does |
 |---|---|---|
-| Q1 | **A changed draft can be lost without a word.** Edit a number, then click a switch: the draft is gone and "Sleep unchanged" is never seen, because `flip` clears the message `leave` has just made. DESIGN: "Never throw a draft away without a word." Run: confirmed. | Follows `kit.js` on screen, and reports `DraftLost` to the panel. |
+| Q1 | **A changed draft can be lost without a word.** Edit a number, then click a switch: the draft is gone and "Name unchanged" is never seen, because `flip` clears the message `leave` has just made. DESIGN: "Never throw a draft away without a word." Run: confirmed. | Follows `kit.js` on screen, and reports `DraftLost` to the panel. |
 | Q2 | **A refused value disappears.** Type 99 where 60 is the most, press Enter (refused, the 99 stays), go to another row and back: the old value stands there and nothing was said. Run: confirmed. | As Q1. |
 | Q3 | An open edit that cannot be resumed because the panel now shows another thing is dropped silently when the panel itself caused the change (`show`). | As Q1. |
 | Q4 | Esc with the caret in an empty search is passed on to the shell. STATE records a wish for the real build: close the page first, then the panel. The drawings do not do it. Run: confirmed. | Follows `kit.js`: the key is handed to the shell. |
@@ -193,6 +198,25 @@ Disagreements between the engine and the written design, and places where the en
 | Q7 | Backspace on a one-digit negative number leaves "-", which the engine takes for valid, because it compares "not a number" with the limits. No drawn field has a negative limit. | The field is empty and therefore invalid. |
 | Q8 | Tab in the search goes to the list when it has rows, not to a field. The key table in DESIGN does not mention it. Run: confirmed. | Follows `kit.js`. |
 | Q9 | DESIGN's order of the bar does not name refusals, or holding bars. `kit.js` puts refusals first. | Follows `kit.js`. |
-| Q10 | A panel can fold its page while a field on it is being edited. The marker is then out of sight and keys still change the field. The random checks of round 19 call this a fault. Run: confirmed. | See SPECS, FOCUS: only user input is covered by the promise. |
+| Q10 | A panel can fold its page while a field on it is being edited, open a field that is out of sight, or change the tab under an open question. The marker is then out of sight and keys still change the field. The random checks of round 19 call this a fault. Run: confirmed. | Follows `kit.js`. In SPECS only the input of the user is covered by the promise that the marker is in sight. |
 | Q11 | The engine looks for a mark `ask` on messages that nothing in the kit ever sets. | Left out. |
 | Q12 | A slider pulled away and let go reports "discard" twice. | Reported once. |
+| Q13 | A settings change that hides the selected row while the marker is on a field leaves `kit.js` with its marker on "field" and no field. | The marker goes to the list. |
+| Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Follows `kit.js`, and reports `DraftLost`. |
+| Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
+| Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | Follows `kit.js`. |
+| Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
+| Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. This is the one place where the crate deliberately does something else on the screen. |
+| Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
+| Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
+
+### Small differences without a rule behind them
+
+- While a panel takes one save after another and the same field is saved twice, `kit.js` ends the look of "queued" at the time of the first save. The crate ends it when the second begins.
+- For 80 ms after a gesture the crate, like `kit.js`, takes any press for the browser's own click. It cannot tell a new one.
+- With Ctrl+Shift+Tab and no open tab, both go to the last but one.
+- `kit.js` compares distances on an uneven ruler with floating-point numbers. The crate uses whole millionths of a percent. On five made-up rulers and 28,770 points they chose differently in 102 cases, always between two values that are equally near.
+- Widths of letters are whole percentages, where `kit.js` has the same numbers as decimals.
+- The field in which a word must be typed before a dangerous command wakes (`guard`, `data-word`) has no counterpart in the crate. No panel and no check in the design uses it. A panel that wants it can listen to `Changed` and answer with `Act::Sleep`. In `kit.js` such a field is also opened without choosing its text; that part would be missing.
+- `nolog` only leaves the log button out of a bar. In the crate the panel simply does not list that command.
+- STATE.md says `test3.js` has 44 checks. It prints 45.
