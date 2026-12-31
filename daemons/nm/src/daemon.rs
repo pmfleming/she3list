@@ -13,6 +13,8 @@ use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH, Stream};
 use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
 mod socket;
+#[cfg(test)]
+mod stop_tests;
 
 pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Result<()> {
     let tokio = tokio::runtime::Handle::current();
@@ -22,56 +24,87 @@ pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Re
             .context("join NetworkManager runtime initialization")??;
     let interface =
         NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
-    let requests = Arc::clone(&interface.requests);
-    let controls = Arc::clone(&interface.controls);
-    let connection = zbus::connection::Builder::session()
-        .name(DBUS_BUS_NAME)
-        .serve_at(DBUS_OBJECT_PATH, interface)
-        .build()
-        .await
-        .context("start nm-daemon D-Bus service")?;
+    let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
+    let served = async {
+        let connection = zbus::connection::Builder::session()
+            .name(DBUS_BUS_NAME)
+            .serve_at(DBUS_OBJECT_PATH, interface)
+            .build()
+            .await
+            .context("start nm-daemon D-Bus service")?;
+        let system = runtime.network_manager_connection();
+        let agent = crate::daemon_secret::export_secret_agent(system.inner(), &runtime);
+        serve(connection, &runtime, agent, shutdown.wait()).await
+    }
+    .await;
+    served.and(release(runtime, lanes).await)
+}
+
+/// Serves until `stop` or the end of the socket listener. Every way out also ends
+/// the watches and closes the connection; the first error is the one returned.
+async fn serve(
+    connection: zbus::Connection,
+    runtime: &Arc<DaemonRuntime>,
+    export_agent: impl Future<Output = Result<()>>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let owner_watch = tokio::spawn(watch_client_disconnects(
         connection.clone(),
-        Arc::clone(&runtime),
+        Arc::clone(runtime),
     ));
-    crate::daemon_secret::export_secret_agent(
-        runtime.network_manager_connection().inner(),
-        &runtime,
-    )
-    .await?;
-    let nm_watch = tokio::spawn(crate::daemon_secret::watch_network_manager(Arc::clone(
-        &runtime,
-    )));
-    log_daemon_started();
+    let result = match export_agent.await {
+        Ok(()) => {
+            let nm_watch = tokio::spawn(crate::daemon_secret::watch_network_manager(Arc::clone(
+                runtime,
+            )));
+            log_daemon_started();
+            let result = listen_until(&connection, stop).await;
+            nm_watch.abort();
+            let _ = nm_watch.await;
+            result
+        }
+        Err(error) => Err(error),
+    };
+    owner_watch.abort();
+    result.and(disconnect(connection).await)
+}
+
+async fn listen_until(connection: &zbus::Connection, stop: impl Future<Output = ()>) -> Result<()> {
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
     let mut socket_task = tokio::spawn(socket::listen(connection.clone(), async {
         let _ = stopped.await;
     }));
-    let (mut result, joined) = tokio::select! {
-        () = shutdown.wait() => (Ok(()), false),
-        result = &mut socket_task => (result.context("join NM socket listener").and_then(|result| result), true),
-    };
-    let _ = socket_stop.send(());
-    if !joined {
-        result = result.and(
-            socket_task
-                .await
-                .context("join NM socket shutdown")
-                .and_then(|result| result),
-        );
+    tokio::select! {
+        () = stop => {}
+        result = &mut socket_task => {
+            return result.context("join NM socket listener").and_then(|result| result);
+        }
     }
-    owner_watch.abort();
-    nm_watch.abort();
-    let _ = nm_watch.await;
-    connection
+    let _ = socket_stop.send(());
+    socket_task
+        .await
+        .context("join NM socket shutdown")
+        .and_then(|result| result)
+}
+
+async fn disconnect(connection: zbus::Connection) -> Result<()> {
+    let removed = connection
         .object_server()
         .remove::<NmDaemonInterface, _>(DBUS_OBJECT_PATH)
         .await
-        .context("remove nm-daemon D-Bus object")?;
-    connection
+        .context("remove nm-daemon D-Bus object");
+    let closed = connection
         .close()
         .await
-        .context("close nm-daemon session D-Bus connection")?;
+        .context("close nm-daemon session D-Bus connection");
+    removed.and(closed)
+}
+
+/// Drains accepted requests, then the runtime they ran on.
+async fn release(
+    runtime: Arc<DaemonRuntime>,
+    [requests, controls]: [Arc<shelllist_daemon_tokio::BlockingLane>; 2],
+) -> Result<()> {
     tokio::join!(
         requests.shutdown(std::time::Duration::from_secs(5)),
         controls.shutdown(std::time::Duration::from_secs(5)),
@@ -79,8 +112,7 @@ pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Re
     runtime.shutdown().await;
     tokio::task::spawn_blocking(move || drop(runtime))
         .await
-        .context("join NetworkManager runtime disposal")?;
-    result
+        .context("join NetworkManager runtime disposal")
 }
 
 fn log_daemon_started() {

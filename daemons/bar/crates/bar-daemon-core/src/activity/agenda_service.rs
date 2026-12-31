@@ -12,13 +12,16 @@ impl ActivityService {
     pub(crate) async fn shutdown(&self) -> Result<()> {
         let _guard = self.todo_guard.lock().await;
         let store = self.data.read().await.agenda_store.clone();
-        if let Some(store) = store {
-            store.shutdown().await?;
-        }
-        if let Some(store) = &self.location_store {
-            store.shutdown().await?;
-        }
-        Ok(())
+        // A failure of one store must not leave the other open.
+        let agenda = match store {
+            Some(store) => store.shutdown().await,
+            None => Ok(()),
+        };
+        let locations = match &self.location_store {
+            Some(store) => store.shutdown().await,
+            None => Ok(()),
+        };
+        agenda.and(locations)
     }
     #[cfg(test)]
     pub(crate) async fn data_snapshot_for_test(&self) -> Snapshot {
@@ -460,5 +463,33 @@ impl ActivityService {
             .await?;
         self.accept_agenda(result).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_agenda_store_does_not_leave_the_locations_open() {
+        let root = tempfile::tempdir().unwrap();
+        let activity = ActivityService::with_paths(
+            crate::state::StateStore::default(),
+            root.path().join("config.json"),
+            root.path().join("todos.json"),
+        )
+        .await;
+        let agenda = activity.data.read().await.agenda_store.clone().unwrap();
+        // Its worker has ended, so the next request to it fails.
+        agenda.shutdown().await.unwrap();
+        assert_eq!(
+            activity.shutdown().await.unwrap_err().to_string(),
+            "agenda worker closed"
+        );
+        let locations = activity.location_store.as_ref().unwrap();
+        assert_eq!(
+            locations.shutdown().await.unwrap_err().to_string(),
+            "location store worker closed"
+        );
     }
 }
