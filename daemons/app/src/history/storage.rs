@@ -141,7 +141,7 @@ impl super::database::Database {
         if let Some(previous) = self.point(id, point.timestamp_ms).await? {
             point = aggregate::PendingPoint::merge_finished(&previous, point);
         }
-        point.resources.metric_availability = crate::projection::MetricAvailability::empty();
+        point.resources.metric_availability = crate::model::MetricAvailability::empty();
         // This shape depends only on the fixed schema, never on row values.
         static UPSERT: LazyLock<String> = LazyLock::new(|| {
             let names = summary::sql_column_names();

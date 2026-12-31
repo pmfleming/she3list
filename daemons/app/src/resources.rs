@@ -8,7 +8,7 @@ use shelllist_daemon_tokio::ResumeDetector;
 
 use crate::{
     metrics::{add_counter, available_label, finite_nonnegative, rate, rounded},
-    model::{EnergyUsage, NetworkUsage, ResourceUsage},
+    model::{Acquisition, EnergyUsage, NetworkUsage, NormalizeCpu, ResourceUsage, WithRates},
     process::{Identity as ProcessIdentity, descendants},
 };
 

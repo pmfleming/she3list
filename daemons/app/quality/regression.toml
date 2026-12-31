@@ -2,7 +2,7 @@ project_name = "app-daemon"
 project_root = ".."
 output_dir = "target/quality-regression"
 # Include non-Rust fixtures that affect executable contract tests.
-fingerprint_inputs = ["test_support"]
+fingerprint_inputs = ["../../api/app/test_support"]
 
 [rust]
 identity_resolution = "auto"

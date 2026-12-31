@@ -1,5 +1,8 @@
 //! Rust-only routing and durable launch receipts. Recovery never starts a process.
-use crate::{model::OperationResult, settings::ApplicationSettings};
+use crate::{
+    model::{OperationResult, status},
+    settings::ApplicationSettings,
+};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -125,7 +128,7 @@ impl Record {
 }
 
 fn settled(result: &OperationResult) -> bool {
-    !matches!(result.status.as_str(), "accepted" | "running")
+    !matches!(result.status.as_str(), status::ACCEPTED | status::RUNNING)
 }
 
 /// Settled records stay as long as `RecentResults` keeps operation status:
@@ -187,13 +190,21 @@ impl Journal {
 /// report an operation that never ran. Unlike a permanent poison flag, one
 /// transient write failure (a full runtime directory, an interrupted rename)
 /// no longer disables durable launches until the compositor session restarts.
-#[derive(Default)]
 pub(super) struct LaunchJournal {
+    runtime_dir: Option<PathBuf>,
     loaded: Option<(PathBuf, Journal)>,
     dirty: bool,
 }
 
 impl LaunchJournal {
+    pub(super) fn in_directory(runtime_dir: Option<PathBuf>) -> Self {
+        Self {
+            runtime_dir,
+            loaded: None,
+            dirty: false,
+        }
+    }
+
     fn load(&mut self) -> Result<&mut Journal> {
         let loaded = match self.loaded.take() {
             Some(loaded) => loaded,
@@ -203,9 +214,9 @@ impl LaunchJournal {
                     .instance_signature()?
                     .context("compositor session required")?
                     .to_owned();
-                let root =
-                    std::env::var_os("XDG_RUNTIME_DIR").context("runtime directory required")?;
-                let path = PathBuf::from(root)
+                let root = self.runtime_dir.as_ref();
+                let path = root
+                    .context("runtime directory required")?
                     .join("app-daemon")
                     .join(format!("launches-{session}.json"));
                 let journal = Journal::read(&path, &session)?;
@@ -350,7 +361,7 @@ impl LaunchJournal {
             .values()
             // A completed launch can also have lost its final release reply.
             // Fresh admissions may race startup recovery; leave those alone.
-            .filter(|r| !matches!(r.result.status.as_str(), "accepted" | "running"))
+            .filter(|r| !matches!(r.result.status.as_str(), status::ACCEPTED | status::RUNNING))
             .filter_map(|r| r.reservation.clone())
             .collect();
         self.save().await?;
@@ -396,6 +407,7 @@ mod tests {
     fn journal(path: PathBuf) -> LaunchJournal {
         let loaded = Journal::read(&path, "test-session").unwrap();
         LaunchJournal {
+            runtime_dir: None,
             loaded: Some((path, loaded)),
             dirty: false,
         }

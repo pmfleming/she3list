@@ -144,7 +144,13 @@ fn energy_confidence(
     })
 }
 
-impl crate::model::MetricSummary {
+trait Statistics {
+    fn with_total(self, name: &str) -> Self;
+    #[cfg(test)]
+    fn observe(&mut self, value: (bool, f64, f64), weight: u64, window_ms: u64);
+}
+
+impl Statistics for MetricSummary {
     fn with_total(mut self, name: &str) -> Self {
         let (divisor, unit) = match name {
             "average_power_watts" => (3600.0, "mWh"),

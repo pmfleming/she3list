@@ -1,11 +1,14 @@
-//! Typed app-api v1 reply bodies. The transport envelope remains unchanged.
-use serde::Serialize;
+//! What the daemon answers: the body of a reply, or why it refused.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use shelllist_daemon_core::ApiError;
 
+use crate::API;
 use crate::model::{
     ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
 };
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
     Catalog {
@@ -32,16 +35,11 @@ pub enum Reply {
     OperationStatus {
         operation_status: OperationResult,
     },
-    Subscription {
-        subscription: Subscription,
-    },
-    Cancelled {
-        cancelled: String,
-        kind: RequestKind,
-    },
+    Subscribed(Subscribed),
+    Cancelled(Cancelled),
 }
 
-#[derive(Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
     pub target_id: String,
     pub category: String,
@@ -50,19 +48,21 @@ pub struct Settings {
     pub autostart: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Subscription {
     pub id: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestKind {
     Subscription,
     Operation,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Why the daemon refused. The framework around it adds codes of its own, such as
+/// `request-too-large`, `rejected-before-dispatch` and `outcome-unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     ValidationError,
     DaemonUnavailable,
@@ -98,4 +98,38 @@ impl ErrorCode {
             Self::SubscriptionUnavailable => "subscription-unavailable",
         }
     }
+
+    /// `None` for a code of the framework, or of a newer daemon.
+    pub fn parse(code: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|it| it.as_str() == code)
+    }
+}
+
+/// The answer to a cancelled subscription or operation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cancelled {
+    pub cancelled: String,
+    pub kind: RequestKind,
+}
+
+/// The answer to a subscription.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Subscribed {
+    pub subscription: Subscription,
+}
+
+/// A reply as it is sent, with sorted keys.
+pub fn success(reply: Reply) -> Value {
+    shelllist_daemon_core::success(
+        API,
+        serde_json::to_value(reply).expect("serializable app-api reply"),
+    )
+}
+
+/// A refusal as it is sent.
+pub fn error(code: ErrorCode, message: impl Into<String>) -> Value {
+    shelllist_daemon_core::error(
+        API,
+        ApiError::new(code.as_str(), message).with_retryable(false),
+    )
 }

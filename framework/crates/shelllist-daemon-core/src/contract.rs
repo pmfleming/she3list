@@ -66,26 +66,31 @@ pub fn method_schemas<P: JsonSchema, R: JsonSchema>() -> Value {
     })
 }
 
-/// One declaration links wire name, live parameter/result types, policy, handler,
-/// registry and fixture reply constructor. Domain errors and validation stay local.
+/// One method as types, for whoever calls it: its name on the wire, what it takes,
+/// what it gives, and the field of the reply's `data` that holds it.
+pub trait Call {
+    const NAME: &'static str;
+    const RESPONSE_KEY: &'static str;
+    type Params;
+    type Result;
+}
+
+/// Why a call could not be read. The daemon answers with its own error code.
+#[derive(Debug)]
+pub enum CallError {
+    UnknownMethod,
+    Params(serde_json::Error),
+}
+
+/// The table of methods that both macros below declare. Not for direct use.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! declare_methods {
-    (
-        api: $api:ty, error: $error:ty, reply: $reply:ty,
-        decode: $decode:path, unsupported: $unsupported:expr;
-        $($variant:ident {
-            name: $name:literal,
-            params: $params:ty,
-            result: $result:ty,
-            handler: $handler:ident,
-            reply: $build:expr,
-            response_key: $key:literal,
-            policy: $policy:expr,
-            stream: $stream:expr,
-            example: $example:expr,
-            $(pagination: $pagination:expr,)?
-        })+
-    ) => {
+macro_rules! declare_method_table {
+    ($($variant:ident {
+        name: $name:literal, params: $params:ty, result: $result:ty,
+        response_key: $key:literal, policy: $policy:expr, stream: $stream:expr,
+        example: $example:expr, $(pagination: $pagination:expr,)?
+    })+) => {
         pub const METHODS: &[&str] = &[$($name),+];
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Method { $($variant),+ }
@@ -118,6 +123,109 @@ macro_rules! declare_methods {
                 }),+ }
             }
         }
+    };
+}
+
+/// Declares the methods of a daemon in its `api` crate: names, types, policies,
+/// examples and the registry. The daemon implements the `Handler` trait this makes,
+/// one function for each method, so a method without a handler or with other types
+/// does not compile. A caller uses the unit struct of a method through [`Call`].
+///
+/// A handler also gets the identity of the connection that asks, given by the
+/// server and never read from the message.
+#[macro_export]
+macro_rules! declare_api {
+    (
+        reply: $reply:ty;
+        $($variant:ident {
+            name: $name:literal,
+            params: $params:ty,
+            result: $result:ty,
+            handler: $handler:ident,
+            reply: $build:expr,
+            response_key: $key:literal,
+            policy: $policy:expr,
+            stream: $stream:expr,
+            example: $example:expr,
+            $(pagination: $pagination:expr,)?
+        })+
+    ) => {
+        $crate::declare_method_table! { $($variant {
+            name: $name, params: $params, result: $result, response_key: $key,
+            policy: $policy, stream: $stream, example: $example,
+            $(pagination: $pagination,)?
+        })+ }
+        /// A call that was read: the method and its parameters.
+        #[derive(Debug)]
+        pub enum Request { $($variant($params)),+ }
+        impl Request {
+            pub fn decode(name: &str, params: serde_json::Value) -> Result<Self, $crate::CallError> {
+                match Method::parse(name).ok_or($crate::CallError::UnknownMethod)? {
+                    $(Method::$variant => serde_json::from_value(params)
+                        .map(Self::$variant)
+                        .map_err($crate::CallError::Params)),+
+                }
+            }
+            pub async fn dispatch<H: Handler>(
+                self,
+                handler: &H,
+                owner: Option<String>,
+            ) -> Result<$reply, H::Error> {
+                match self {
+                    $(Self::$variant(params) => handler.$handler(params, owner).await.map($variant::reply)),+
+                }
+            }
+        }
+        /// What the daemon does for each method.
+        pub trait Handler: Sync {
+            type Error;
+            $(fn $handler(
+                &self,
+                params: $params,
+                owner: Option<String>,
+            ) -> impl ::core::future::Future<Output = Result<$result, Self::Error>> + Send;)+
+        }
+        $(#[derive(Debug, Clone, Copy)]
+        pub struct $variant;
+        impl $variant {
+            pub fn reply(value: $result) -> $reply { ($build)(value) }
+        }
+        impl $crate::Call for $variant {
+            const NAME: &'static str = $name;
+            const RESPONSE_KEY: &'static str = $key;
+            type Params = $params;
+            type Result = $result;
+        })+
+    };
+}
+
+/// One declaration links wire name, live parameter/result types, policy, handler,
+/// registry and fixture reply constructor. Domain errors and validation stay local.
+///
+/// For a daemon without an `api` crate; the others use [`declare_api`].
+#[macro_export]
+macro_rules! declare_methods {
+    (
+        api: $api:ty, error: $error:ty, reply: $reply:ty,
+        decode: $decode:path, unsupported: $unsupported:expr;
+        $($variant:ident {
+            name: $name:literal,
+            params: $params:ty,
+            result: $result:ty,
+            handler: $handler:ident,
+            reply: $build:expr,
+            response_key: $key:literal,
+            policy: $policy:expr,
+            stream: $stream:expr,
+            example: $example:expr,
+            $(pagination: $pagination:expr,)?
+        })+
+    ) => {
+        $crate::declare_method_table! { $($variant {
+            name: $name, params: $params, result: $result, response_key: $key,
+            policy: $policy, stream: $stream, example: $example,
+            $(pagination: $pagination,)?
+        })+ }
         pub(crate) enum Request { $($variant($params)),+ }
         impl Request {
             pub(crate) fn decode(name: &str, params: serde_json::Value) -> Result<Self, $error> {
@@ -194,7 +302,7 @@ mod tests {
         assert!(Request::decode("missing", json!({})).is_err());
         assert!(Request::decode("test.count", json!({"count":"wrong"})).is_err());
         let request = Request::decode("test.count", json!({"count":4})).unwrap();
-        let mut future = Box::pin(request.dispatch(&Api, None));
+        let mut future = std::pin::pin!(request.dispatch(&Api, None));
         assert_eq!(
             future
                 .as_mut()

@@ -6,16 +6,20 @@ use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, directed_emitter};
 use tokio::sync::broadcast;
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
+use app_api::{
+    API, BUS_NAME, INTERFACE, OBJECT_PATH,
+    events::{Event, SubscribedData},
+    methods::Method,
+    replies::{self, Cancelled, ErrorCode, Reply, RequestKind, Subscribed, Subscription},
+    stream,
+};
+
 use crate::{
-    api::{self, ApiService, BUS_NAME, OBJECT_PATH},
-    protocol::{
-        self,
-        replies::{ErrorCode, Reply, RequestKind, Subscription},
-    },
+    Config,
+    api::{ApiService, unsupported_method},
     service::{ApplicationService, StateRevision},
 };
 
-pub(crate) mod events;
 mod socket;
 
 pub struct AppDaemon {
@@ -27,12 +31,8 @@ pub struct AppDaemon {
 
 impl AppDaemon {
     async fn call_owned(&self, method: &str, params_json: &str, owner: Option<String>) -> String {
-        let Some(declared) = protocol::methods::Method::parse(method) else {
-            return api::error(
-                ErrorCode::UnsupportedMethod,
-                format!("Unsupported app-api method: {method}"),
-            )
-            .to_string();
+        let Some(declared) = Method::parse(method) else {
+            return unsupported_method(method).to_string();
         };
         let admitted = match self.boundary.call_policy(
             owner.as_deref(),
@@ -46,7 +46,7 @@ impl AppDaemon {
         let params: Value = match serde_json::from_str(params_json) {
             Ok(value) => value,
             Err(error) => {
-                return api::error(
+                return replies::error(
                     ErrorCode::ValidationError,
                     format!("invalid params JSON: {error}"),
                 )
@@ -74,13 +74,13 @@ impl AppDaemon {
         let _permit = match self.applications.request_permit().await {
             Ok(permit) => permit,
             Err(error) => {
-                return api::error(ErrorCode::DaemonUnavailable, error.to_string()).to_string();
+                return replies::error(ErrorCode::DaemonUnavailable, error.to_string()).to_string();
             }
         };
         let selected = match selected_streams(&streams) {
             Ok(selected) => selected,
             Err(stream) => {
-                return api::error(
+                return replies::error(
                     ErrorCode::UnsupportedStream,
                     format!("Unsupported app-api stream: {stream}"),
                 )
@@ -104,11 +104,12 @@ impl AppDaemon {
             .subscriptions
             .spawn_until(id.clone(), owner, stop, events)
         {
-            return api::error(ErrorCode::SubscriptionUnavailable, error.to_string()).to_string();
+            return replies::error(ErrorCode::SubscriptionUnavailable, error.to_string())
+                .to_string();
         }
-        api::success(Reply::Subscription {
+        replies::success(Reply::Subscribed(Subscribed {
             subscription: Subscription { id },
-        })
+        }))
         .to_string()
     }
 
@@ -118,10 +119,10 @@ impl AppDaemon {
             Err(response) => return response,
         };
         if self.subscriptions.cancel_owned(request_id, owner).await {
-            return api::success(Reply::Cancelled {
+            return replies::success(Reply::Cancelled(Cancelled {
                 cancelled: request_id.into(),
                 kind: RequestKind::Subscription,
-            })
+            }))
             .to_string();
         }
         if self
@@ -130,13 +131,13 @@ impl AppDaemon {
             .await
             .is_some()
         {
-            return api::success(Reply::Cancelled {
+            return replies::success(Reply::Cancelled(Cancelled {
                 cancelled: request_id.into(),
                 kind: RequestKind::Operation,
-            })
+            }))
             .to_string();
         }
-        api::error(
+        replies::error(
             ErrorCode::RequestNotFound,
             format!("No active request named {request_id}"),
         )
@@ -197,23 +198,15 @@ impl AppDaemon {
 fn selected_streams(streams: &[String]) -> Result<(bool, bool, bool, bool), &str> {
     if let Some(stream) = streams
         .iter()
-        .find(|stream| !protocol::STREAMS.contains(&stream.as_str()))
+        .find(|stream| !app_api::STREAMS.contains(&stream.as_str()))
     {
         return Err(stream);
     }
     Ok((
-        streams
-            .iter()
-            .any(|value| value == protocol::stream::APPLICATIONS),
-        streams
-            .iter()
-            .any(|value| value == protocol::stream::WINDOWS),
-        streams
-            .iter()
-            .any(|value| value == protocol::stream::OPERATION),
-        streams
-            .iter()
-            .any(|value| value == protocol::stream::CATALOG),
+        streams.iter().any(|value| value == stream::APPLICATIONS),
+        streams.iter().any(|value| value == stream::WINDOWS),
+        streams.iter().any(|value| value == stream::OPERATION),
+        streams.iter().any(|value| value == stream::CATALOG),
     ))
 }
 
@@ -228,15 +221,15 @@ async fn forward_events(
 ) {
     let mut previous = applications.revisions().await;
     for (stream, enabled) in [
-        (protocol::stream::APPLICATIONS, selected.0),
-        (protocol::stream::WINDOWS, selected.1),
-        (protocol::stream::OPERATION, selected.2),
-        (protocol::stream::CATALOG, selected.3),
+        (stream::APPLICATIONS, selected.0),
+        (stream::WINDOWS, selected.1),
+        (stream::OPERATION, selected.2),
+        (stream::CATALOG, selected.3),
     ] {
         if enabled {
-            events::emit(
+            emit(
                 &emitter,
-                events::subscribed(stream, &subscription_id, previous),
+                Event::subscribed(stream, &subscription_id, revisions(previous)),
             )
             .await;
         }
@@ -250,9 +243,9 @@ async fn forward_events(
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
                 for (stream, revision) in revision_changes(selected, previous, current) {
-                    events::emit(
+                    emit(
                         &emitter,
-                        events::changed(stream, &subscription_id, revision),
+                        Event::changed(stream, &subscription_id, revision),
                     )
                     .await;
                 }
@@ -263,17 +256,33 @@ async fn forward_events(
                     Ok(operation) => {
                         // Subscription visibility follows the same ownership gate as status.
                         if applications.operation_status_owned(&operation.id, owner.as_deref()).await.is_some() {
-                            events::emit(&emitter, events::operation(&subscription_id, &operation)).await;
+                            emit(&emitter, Event::operation(&subscription_id, &operation)).await;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(count)) => {
                         tracing::warn!(count, "application operation subscriber lagged");
-                        events::emit(&emitter, events::operation_gap(&subscription_id, count)).await;
+                        emit(&emitter, Event::operation_gap(&subscription_id, count)).await;
                     }
                     Err(broadcast::error::RecvError::Closed) => return,
                 }
             }
         }
+    }
+}
+
+fn revisions(state: StateRevision) -> SubscribedData {
+    SubscribedData {
+        catalog_revision: state.catalog,
+        window_revision: state.windows,
+        settings_revision: state.settings,
+        runtime_revision: state.runtime,
+    }
+}
+
+async fn emit(emitter: &EventEmitter<'_>, event: Event<'_>) {
+    let stream = event.stream.clone().into_owned();
+    if let Err(error) = emitter.emit(INTERFACE, &stream, event.into_value()).await {
+        tracing::warn!(%stream, %error, "app-api event could not be emitted");
     }
 }
 
@@ -286,7 +295,7 @@ fn revision_changes(
         (
             selected.3
                 && (current.catalog != previous.catalog || current.settings != previous.settings),
-            protocol::stream::CATALOG,
+            stream::CATALOG,
             current.catalog ^ current.settings,
         ),
         (
@@ -294,12 +303,12 @@ fn revision_changes(
                 && (current.catalog != previous.catalog
                     || current.settings != previous.settings
                     || current.runtime != previous.runtime),
-            protocol::stream::APPLICATIONS,
+            stream::APPLICATIONS,
             current.catalog ^ current.settings ^ current.runtime,
         ),
         (
             selected.1 && current.windows != previous.windows,
-            protocol::stream::WINDOWS,
+            stream::WINDOWS,
             current.windows,
         ),
     ]
@@ -307,21 +316,19 @@ fn revision_changes(
     .filter_map(|(changed, stream, revision)| changed.then_some((stream, revision)))
 }
 
-pub async fn run() -> Result<()> {
-    // Register before publishing D-Bus readiness. A client may request shutdown
-    // while launch recovery is still running; retain that signal for cleanup
-    // instead of allowing the default SIGTERM action to kill the process.
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("listen for SIGTERM")?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .context("listen for SIGINT")?;
-    let applications = ApplicationService::new().await?;
+/// Runs until `stop` is ready and everything is put away, or until it fails: the bus or
+/// the socket cannot be had, or the compositor session is gone.
+///
+/// It answers on the bus before old launches are recovered, so `stop` must already be
+/// watching when it is passed in. Only one can run in a process: the connection to the
+/// compositor belongs to the process.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let runtime_dir = config.runtime_dir.clone();
+    let applications = ApplicationService::new(config).await?;
     let shutdown_applications = Arc::clone(&applications);
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let daemon = AppDaemon {
-        boundary: shelllist_daemon_tokio::ServiceBoundary::new(
-            shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
-        ),
+        boundary: shelllist_daemon_tokio::ServiceBoundary::new(API),
         api: Arc::new(ApiService::new(Arc::clone(&applications))),
         applications,
         subscriptions: Arc::clone(&subscriptions),
@@ -338,17 +345,16 @@ pub async fn run() -> Result<()> {
         object_path = OBJECT_PATH,
         "app-daemon started"
     );
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let mut listener = tokio::spawn(socket::listen(connection.clone(), async {
-        let _ = stopped.await;
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let mut listener = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
+        let _ = closed.await;
     }));
     let (mut result, joined) = tokio::select! {
-        _ = terminate.recv() => (Ok(()), false),
-        _ = interrupt.recv() => (Ok(()), false),
+        () = stop => (Ok(()), false),
         error = shutdown_applications.compositor_failure() => (Err(error), false),
         result = &mut listener => (result.context("join app socket listener").and_then(|r| r), true),
     };
-    let _ = stop.send(());
+    let _ = close.send(());
     if !joined {
         result = result.and(
             listener

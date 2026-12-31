@@ -50,7 +50,7 @@ impl<T> Event<T> {
 
 impl<T: Serialize> Event<T> {
     pub fn into_value(self) -> serde_json::Result<Value> {
-        serde_json::to_value(self)
+        serde_json::to_value(self).map(crate::envelope::sorted)
     }
 }
 

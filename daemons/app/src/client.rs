@@ -1,15 +1,7 @@
 use anyhow::Result;
+use app_api::{ENDPOINT, model::status, stream};
 use serde_json::Value;
-use shelllist_daemon_core::DaemonEndpoint;
 use shelllist_daemon_tokio::{CorrelationPolicy, JsonlClientConfig, run_jsonl_client};
-
-use crate::{
-    api::{BUS_NAME, INTERFACE, OBJECT_PATH},
-    protocol,
-};
-
-const ENDPOINT: DaemonEndpoint =
-    DaemonEndpoint::new("app-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AppCorrelation;
@@ -23,12 +15,12 @@ impl CorrelationPolicy for AppCorrelation {
                 response
                     .pointer("/data/operation/status")
                     .and_then(Value::as_str)
-                    == Some("accepted")
+                    == Some(status::ACCEPTED)
             })
     }
 
     fn event_id(&self, stream: &str, event: &Value) -> Option<String> {
-        if stream == protocol::stream::OPERATION {
+        if stream == stream::OPERATION {
             event
                 .pointer("/data/operation/id")
                 .or_else(|| event.get("subscription_id"))
@@ -40,11 +32,11 @@ impl CorrelationPolicy for AppCorrelation {
     }
 
     fn is_terminal(&self, stream: &str, event: &Value) -> bool {
-        stream == protocol::stream::OPERATION
-            && matches!(
-                event.get("event").and_then(Value::as_str),
-                Some("completed" | "failed" | "cancelled")
-            )
+        stream == stream::OPERATION
+            && event
+                .get("event")
+                .and_then(Value::as_str)
+                .is_some_and(status::is_terminal)
     }
 }
 
@@ -62,7 +54,7 @@ pub async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{AppCorrelation, CorrelationPolicy};
-    use crate::protocol::stream::OPERATION;
+    use app_api::stream::OPERATION;
     use serde_json::json;
 
     #[test]

@@ -1,7 +1,7 @@
 use super::HistoryStore;
 use crate::model::{
-    ComputeUsage, EnergyUsage, HistoricalResourceUsage, NetworkUsage, ResourceMeasurement,
-    ResourceUsage, StorageUsage,
+    Acquisition, ComputeUsage, EnergyUsage, HistoricalResourceUsage, NetworkUsage,
+    ResourceMeasurement, ResourceUsage, StorageUsage,
 };
 
 #[test]

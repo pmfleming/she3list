@@ -1,0 +1,123 @@
+# api
+
+One crate for each daemon with everything that is said on its socket: requests, replies
+and events as Rust types. The daemon writes with them and its callers read with them, so
+a change on one side does not compile until the other follows. `app` is the first and
+the pattern for the others.
+
+| Folder | Crate | Daemon |
+|---|---|---|
+| `api/app` | `app-api` | `daemons/app` |
+
+The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
+also the protocol name in the messages, such as `"protocol":"app-api"`. `api/default.nix`
+finds the folders by itself and makes a check of each.
+
+## What goes in
+
+**In:** the parameters, results and event data; the method names with their policies and
+examples; the names of the socket, streams, error codes and states; the rules for
+changing a message (the crate documentation has them, see `api/app/src/lib.rs`); the
+frozen contract in `test_support/`.
+
+**Not in:** a runtime (`tokio`), a bus (`zbus`), files, databases, or anything that does
+work. Calculations on a type stay in the daemon as an extension trait
+(`daemons/app/src/model.rs`), so the type itself has only data. `serde`, `serde_json`,
+`schemars` and `shelllist-daemon-core` are enough; the user interface has them anyway.
+
+A line on the socket is an envelope that is the same for all daemons. That part is in
+`shelllist-daemon-core`: `ClientMessage`, `ServerMessage`, `read_result`.
+
+**One declaration for each method.** `declare_api!` takes name, parameters, result,
+policy and example, and makes from them:
+
+* the trait `Handler`, which the daemon implements; a missing method does not compile;
+* `Request::decode` and `dispatch`, for the daemon;
+* a type for each method, for callers: `ClientMessage::call::<methods::Revision>(..)`
+  and `read_result::<methods::Revision>(..)`;
+* the registry of JSON schemas, for callers that are not Rust.
+
+## How the daemon is split
+
+* `src/lib.rs` has `run(config, stop)`: the whole daemon, until `stop` is ready or it
+  fails. A test or another program can call it.
+* `src/config.rs` has `Config`: the paths and programs of this daemon.
+  `Config::from_environment()` is the only place that reads them from the environment.
+  What describes the session (bus, compositor, `PATH`) is the same for all daemons and
+  is not in there.
+* `src/main.rs` reads the arguments, sets up logging and the runtime, listens for
+  signals and calls `run`. The signals come **before** `run`: a daemon that answers on the bus
+  can be told to stop at once.
+* `tests/session/in_process.rs` starts and stops the daemon without its binary.
+
+Each daemon is still a process of its own. To put two into one process, look first at
+what belongs to a process and not to a daemon: the environment, signals, logging, and in
+`app` the connection to Hyprland, whose loss ends `run` with an error.
+
+## How to move a daemon
+
+The bytes on the socket must not change. So:
+
+1. **Freeze first, with the old code.** Write a test that makes one message of every
+   kind (each reply, event and refusal, with all fields filled) and compares the
+   exact text with a file. Record the file, commit it. Comparing `Value`s is not enough:
+   that does not see the order of the keys or how a number is written.
+   Keep the output of the old binary's `debug` commands too.
+2. **Move the types** with `git mv`, do not write new ones. The names of the types and
+   their comments are in the JSON schemas and so in the contract.
+3. **Let the daemon use them** for everything it reads and writes.
+4. **Compare:** the frozen text from the new crate and from the daemon, the old contract
+   file, and the `debug` output byte by byte. No expected file changes. `git show --stat`
+   must list them as moved with 0 lines changed.
+5. **Read back:** every frozen message goes through its type and must come out the same.
+   This finds fields that a type writes but does not read. In the session test, do the
+   same with live replies.
+6. Split library and binary, and add the test that starts it in-process.
+
+For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.nix`, and in
+`ui/default.nix` once the user interface uses the crate.
+
+## The order of the keys
+
+On the wire, keys are sorted, because a `serde_json::Value` sorts them. GPUI switches on
+`preserve_order` of `serde_json`, and then it does not. Cargo gives a feature to all
+packages in one call, so the same crate could write another text in the user interface.
+
+* Envelopes and events are sorted explicitly in `shelllist-daemon-core`. A daemon that
+  builds JSON around it (`json!(..).to_string()`) is not covered.
+* The tests of an api crate switch the feature **on** (a dev-dependency), and one
+  test fails if it is off. The tests of the daemon run **without** it. Both compare the
+  same frozen file.
+* Therefore never test both in one call: `cargo test -p app-api -p app-daemon` gives the
+  feature to the daemon too, and proves less.
+* A type written directly with `serde_json::to_string` has its fields as declared, with
+  or without the feature. That is not what goes on the wire.
+
+## Tests
+
+```sh
+nix develop -c cargo test --locked -p app-api       # one call
+nix develop -c cargo test --locked -p app-daemon    # and another
+nix build .#checks.x86_64-linux.app-api .#app-daemon
+```
+
+In the crate (`tests/`): the exact text, the round trip, a message with fields from a
+newer daemon, the example of every method, and `neutral.rs`, which reads `cargo tree` and
+fails when a runtime or a bus appears. In the daemon: the frozen text again, and the
+session tests over the real socket.
+
+## The other daemons
+
+Read from the code, not tried. In the order in which to do them:
+
+| Daemon | How far the protocol is typed | Library | Harder than `app` because |
+|---|---|---|---|
+| `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
+| `clip` | 24 methods as a list of names; the model is typed; `match` on names, replies with `json!`. The registry is **read from** the contract file, so nothing derives it from the code | yes; `run` takes the history as a parameter | Replies of many MB (up to 128 MiB waiting), encoded once on purpose; a round trip through a `Value` would cost. `_history` and `_publication` are added after the reply is made. The registry has to be derived first |
+| `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
+| `update` | Two protocols: 8 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
+| `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time |
+| `bar` | 99 methods. Parameters and results mostly typed in `*_wire.rs`; `audio` already uses the macro; but the rest is dispatched by hand | yes, 14 crates | **Five daemons share one protocol** and one crate, `bar-daemon-core`: one `bar-api` with a module for each, or five crates, is a decision. Each stream belongs to one of the five. The largest by far; best done one module at a time, `audio` first |
+
+Rough size, with `app` as 1: `storage` ½, `clip` 1½, `bt` 1½, `update` 1 to 2 depending on
+the decision, `nm` 3, `bar` 4 to 5.

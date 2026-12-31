@@ -1,7 +1,8 @@
 use std::io::IsTerminal;
 
-use anyhow::Result;
-use app_daemon::{client, daemon, protocol};
+use anyhow::{Context, Result};
+use app_api::fixtures;
+use app_daemon::{Config, client};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -45,18 +46,33 @@ async fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().command {
-        Command::Daemon => daemon::run().await,
+        Command::Daemon => app_daemon::run(Config::from_environment(), stop_signal()?).await,
         Command::Client => client::run().await,
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::ProtocolRegistry => protocol::registry()?,
-                DebugCommand::ContractFixture => protocol::contract_fixture()?,
-                DebugCommand::ResourceContractFixture => protocol::resource_contract_fixture()?,
-                DebugCommand::EventContractFixture => protocol::event_contract_fixture(),
-                DebugCommand::ReplyContractFixture => protocol::reply_contract_fixture(),
+                DebugCommand::ProtocolRegistry => app_api::registry(),
+                DebugCommand::ContractFixture => fixtures::contract_fixture()?,
+                DebugCommand::ResourceContractFixture => fixtures::resource_contract_fixture()?,
+                DebugCommand::EventContractFixture => fixtures::event_contract_fixture(),
+                DebugCommand::ReplyContractFixture => fixtures::reply_contract_fixture(),
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(())
         }
     }
+}
+
+/// SIGTERM or SIGINT. Both are listened for from this call on, before the daemon answers
+/// on the bus. A client may ask for the end while old launches are still being recovered;
+/// the signal is kept for a clean shutdown, where the default would kill the process.
+fn stop_signal() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
+    let mut interrupt = signal(SignalKind::interrupt()).context("listen for SIGINT")?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
 }

@@ -5,52 +5,23 @@ use std::{
 
 use anyhow::Context;
 
-use serde::{Deserialize, Serialize};
-
 use tokio::time;
 
 use crate::{
     catalog::Catalog,
     hyprland::{self, Client, Snapshot},
     launch::{self, LaunchReceipt},
-    model::{OperationResult, PlacementStatus, WorkspacePlacement},
+    model::{OperationResult, PlacementStatus, WorkspacePlacement, status},
 };
 
-use super::identity::{resolve_target, target_window};
+use super::{
+    ApplicationAction, ExecuteParams,
+    identity::{resolve_target, target_window},
+};
 use crate::ownership::Snapshot as OwnershipSnapshot;
 use shelllist_daemon_core::workspace_wire::LaunchTarget;
 
 mod close;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ApplicationAction {
-    Activate,
-    Launch,
-    FocusWindow,
-    Close,
-    CloseWindow,
-    MoveToWorkspace,
-    DesktopAction,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct ExecuteParams {
-    pub target_id: String,
-    pub action: ApplicationAction,
-    #[serde(default)]
-    pub window_id: Option<String>,
-    #[serde(default)]
-    pub desktop_action_id: Option<String>,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-    #[serde(default)]
-    pub workspace_id: Option<String>,
-    #[serde(default)]
-    pub launch_target: shelllist_daemon_core::workspace_wire::LaunchTarget,
-    #[serde(default)]
-    pub request_id: Option<String>,
-}
 
 // Preparation borrows a consistent settings view before admission. No launcher
 // or compositor effects run until this value has been registered as an operation.
@@ -142,25 +113,6 @@ pub(super) fn temporary_workspaces_enabled() -> bool {
     std::env::var("SHELLLIST_TEMPORARY_WORKSPACES").as_deref() != Ok("0")
 }
 
-impl ApplicationAction {
-    /// Whether this action may start the application.
-    pub(super) const fn launches(self) -> bool {
-        matches!(self, Self::Activate | Self::Launch | Self::DesktopAction)
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Activate => "activate",
-            Self::Launch => "launch",
-            Self::FocusWindow => "focus-window",
-            Self::Close => "close",
-            Self::CloseWindow => "close-window",
-            Self::MoveToWorkspace => "move-to-workspace",
-            Self::DesktopAction => "desktop-action",
-        }
-    }
-}
-
 pub(super) struct ActionOutcome {
     message: String,
     launch: Option<LaunchReceipt>,
@@ -215,7 +167,7 @@ impl ActionOutcome {
             message: format!("{verb} {}", display_name(catalog, target_id)),
             launch: None,
             close: None,
-            status: "completed",
+            status: status::COMPLETED,
         }
     }
 }
@@ -234,7 +186,7 @@ impl LaunchProgress<'_> {
         let progress = operation_result(
             self.operation_id.into(),
             params,
-            "running",
+            status::RUNNING,
             "Launch handed off; waiting for window placement".into(),
             Some(receipt),
         );
@@ -492,7 +444,7 @@ impl ActionOutcome {
                         placement.status = PlacementStatus::Failed;
                         placement.reason = Some(error.to_string());
                     }
-                    _ => outcome.status = "failed", // No placement, or placement succeeded but focus failed.
+                    _ => outcome.status = status::FAILED, // No placement, or placement succeeded but focus failed.
                 }
                 outcome.message.push_str(&format!(
                     "; placement/focus failed: {error}. The app has already started."
@@ -707,7 +659,7 @@ async fn close_application(
             let mut result = operation_result(
                 progress.operation_id.into(),
                 params,
-                "running",
+                status::RUNNING,
                 "Close requested; observing targeted windows".into(),
                 None,
             );
@@ -727,7 +679,7 @@ async fn close_application(
         _ => "Close outcome unknown; check windows before trying again".into(),
     };
     if let Some(error) = &close.dispatch_error {
-        outcome.status = "failed";
+        outcome.status = status::FAILED;
         outcome.message.push_str(&format!(
             ". Some close requests could not be dispatched: {error}"
         ));

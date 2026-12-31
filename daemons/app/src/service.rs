@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
+use anyhow::Context as _;
 use tokio::{
     sync::{Mutex, Notify, RwLock, Semaphore, broadcast, watch},
     time,
@@ -16,6 +16,7 @@ use tokio::{
 
 use crate::{
     catalog::Catalog,
+    config::Config,
     history::{History, now_milliseconds},
     hyprland::Snapshot,
     model::{
@@ -41,9 +42,11 @@ mod watcher;
 mod workspaces;
 use operations::OperationRegistry;
 
-pub use action::{ApplicationAction, ExecuteParams};
+pub use app_api::params::{
+    ApplicationAction, EnergyOverviewParams, ExecuteParams, QueryParams, ResourceHistoryParams,
+    UpdateSettingsParams,
+};
 use identity::{group_windows, resolve_target};
-pub use query::QueryParams;
 use query::{combined_revision, page, target_revision};
 
 #[derive(Debug)]
@@ -100,19 +103,20 @@ pub struct ApplicationService {
 }
 
 impl ApplicationService {
-    pub async fn new() -> anyhow::Result<Arc<Self>> {
+    pub async fn new(config: Config) -> anyhow::Result<Arc<Self>> {
         // Unreadable persisted state degrades its feature; the launcher starts.
-        let history = tokio::task::spawn_blocking(History::open_default).await?;
-        let (cache, settings, catalog) = tokio::task::spawn_blocking(|| {
-            let worker = std::env::var_os("APP_DAEMON_UPDATE_WORKER")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| "/run/current-system/sw/bin/update-worker".into());
-            let (cache, settings) = open_software_catalog(software_catalog_path(), worker);
+        let path = config.resource_history;
+        let history = tokio::task::spawn_blocking(move || History::open(path.as_deref())).await?;
+        let (path, worker) = (config.software_catalog, config.update_worker);
+        let (cache, settings, catalog) = tokio::task::spawn_blocking(move || {
+            let path = path.context("application catalog state directory unavailable");
+            let (cache, settings) = open_software_catalog(path, worker);
             (cache, settings, Catalog::load())
         })
         .await?;
         Ok(Self::build_with_catalog(
             true,
+            config.runtime_dir,
             history,
             Some(cache),
             settings,
@@ -137,6 +141,7 @@ impl ApplicationService {
     fn build_with_history(trackers: bool, history: HistoryStore) -> Arc<Self> {
         Self::build_with_catalog(
             trackers,
+            None,
             history.into(),
             None,
             SettingsStore::default(),
@@ -145,6 +150,7 @@ impl ApplicationService {
     }
     fn build_with_catalog(
         trackers: bool,
+        runtime_dir: Option<std::path::PathBuf>,
         history: History,
         software: Option<crate::software::Cache>,
         settings: SettingsStore,
@@ -170,7 +176,7 @@ impl ApplicationService {
             state_changes,
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
-            launch_journal: Mutex::new(workspaces::LaunchJournal::default()),
+            launch_journal: Mutex::new(workspaces::LaunchJournal::in_directory(runtime_dir)),
             launch_locks: StdMutex::new(HashMap::new()),
             resource_sampling: StdMutex::new(ResourceSamplingPolicy::default()),
             resource_demand_changed: Notify::new(),
@@ -630,15 +636,6 @@ impl ApplicationService {
     }
 }
 
-fn software_catalog_path() -> anyhow::Result<std::path::PathBuf> {
-    shelllist_daemon_core::resolve_xdg_path(
-        shelllist_daemon_core::XdgRoot::State,
-        "app-daemon",
-        std::path::Path::new("software-catalog-turso-v1.db"),
-    )
-    .ok_or_else(|| anyhow::anyhow!("application catalog state directory unavailable"))
-}
-
 /// Open the software catalog store, or compose it in memory for this run.
 fn open_software_catalog(
     path: anyhow::Result<std::path::PathBuf>,
@@ -857,57 +854,6 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
     if changed {
         service.publish_state().await;
     }
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct UpdateSettingsParams {
-    pub target_id: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "category_patch"
-    )]
-    pub category: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_workspace: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autostart: Option<bool>,
-}
-
-fn category_patch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct ResourceHistoryParams {
-    pub target_id: String,
-    #[serde(default)]
-    pub since_ms: Option<u64>,
-    /// Freeze the selected window across pages and its statistical summary.
-    #[serde(default)]
-    pub until_ms: Option<u64>,
-    /// Opaque cursor returned as `next_cursor` by the previous page.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default = "default_history_limit")]
-    pub limit: usize,
-}
-
-const fn default_history_limit() -> usize {
-    1_000
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct EnergyOverviewParams {
-    pub since_ms: u64,
-    #[serde(default = "default_energy_limit")]
-    pub limit: usize,
-}
-
-const fn default_energy_limit() -> usize {
-    20
 }
 
 #[cfg(test)]

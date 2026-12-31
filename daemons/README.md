@@ -7,6 +7,7 @@ the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 
 | Directory | Imported from | Production binaries |
 |---|---|---|
+| `../api` | new | none: the messages of the sockets, see [its README](../api/README.md) |
 | `../framework` | `daemon-framework` | `shelllist-protocol-js`, `local-build` (tools) |
 | `app` | `app-daemon` | `app-daemon` |
 | `bar` | `bar-daemon` | five session daemons, `bar-battery-helper`, `bar-location-daemon` |

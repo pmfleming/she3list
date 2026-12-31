@@ -33,6 +33,7 @@ rec {
       fileset = fileset.unions [
         (root + "/Cargo.toml")
         (root + "/Cargo.lock")
+        (manifests "api")
         (manifests "framework")
         (fileset.difference (manifests "daemons") vendor)
         (manifests "store")
