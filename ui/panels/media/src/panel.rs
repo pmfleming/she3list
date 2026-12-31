@@ -294,7 +294,12 @@ impl Media {
         }
     }
 
+    /// The rows there are, those that nothing finds included. None while the list has
+    /// something else in their place.
     fn make_rows(&self) -> Vec<Row> {
+        if !matches!(self.home(), MAIN | HIDDEN) {
+            return Vec::new();
+        }
         let mut rows: Vec<_> = self
             .model
             .players
@@ -330,10 +335,10 @@ impl Media {
         let home = self.home();
         let settings = state == PREFS;
         let bare = state == NOTHING || home != MAIN;
-        let rows = match (state, home) {
-            (NOTHING, _) | (_, NEW | DOWN | EMPTY) => Vec::new(),
-            // Hidden ones are there too: the search finds them.
-            _ => self.make_rows(),
+        let rows = if state == NOTHING {
+            Vec::new()
+        } else {
+            self.make_rows()
         };
         let mut view = View {
             // The panel opens as a list; the page is one key away.
@@ -718,6 +723,13 @@ impl Media {
         let rows = self.make_rows();
         let shown = Self::shown(&rows);
         let changed = shown != self.rows;
+        if self.chosen != self.model.chosen
+            && let Some(id) = self.model.chosen
+        {
+            // Else the engine would go on showing the row that was chosen before, also
+            // when the settings hide it now.
+            acts.push(Act::Keep(RowId(id.0)));
+        }
         if !stays {
             if self.state != home || self.chosen != self.model.chosen {
                 acts.push(Act::Show(home));
@@ -726,7 +738,7 @@ impl Media {
             if changed && matches!(home, MAIN | HIDDEN) {
                 acts.push(Act::Rows(rows));
             }
-        } else if self.state == PREFS && changed && matches!(home, MAIN | HIDDEN) {
+        } else if self.state == PREFS && changed {
             acts.push(Act::Rows(rows));
         }
         self.rows = shown;
@@ -1014,7 +1026,27 @@ impl Host for Media {
             Effect::Row(RowId(id)) => {
                 self.model.choose(PlayerId(*id));
                 self.from = None;
+                if self.aims {
+                    // It waited behind the settings, and the same row was pressed.
+                    self.aims = false;
+                    self.model.drop_aim();
+                }
+            }
+            // The settings were left for the search: what waited behind them is over.
+            Effect::IsShown { now, .. }
+                if self.aims && *now != PREFS && engine.edit().is_none() =>
+            {
                 self.aims = false;
+                self.from = None;
+                self.model.drop_aim();
+                let mut acts = vec![Act::Forget];
+                acts.extend(self.redrawn());
+                return acts;
+            }
+            // Words that were typed while there were no rows are only told now.
+            Effect::IsShown { now: MAIN, .. } => {
+                let shown = engine.view().rows.iter().filter(|row| !row.hidden);
+                return self.sifted(engine, shown.count());
             }
             Effect::Command { id, .. } => return self.run(*id, engine.view().open_tab),
             Effect::LookAgain => {

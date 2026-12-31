@@ -16,6 +16,8 @@ mod pretend;
 mod said;
 mod scenes;
 mod source;
+#[cfg(test)]
+mod tests;
 
 use frame::PanelView;
 use gpui::Context;

@@ -15,5 +15,8 @@ kit = { path = "../../kit" }
 kit-core = { path = "../../kit-core" }
 media-core = { path = "core" }
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
