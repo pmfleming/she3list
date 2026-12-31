@@ -345,7 +345,7 @@ pub fn consider(
 /// What a request means for the file.
 #[contract(
     id = "store.recovery.trying_again_replaces_nothing",
-    promise = "Whoever asks to try again gets nothing replaced, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made.",
+    promise = "Whoever asks to try again gets nothing replaced, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made, and a replacement that has already removed the database is finished.",
     statement = r#"
         ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
           ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
