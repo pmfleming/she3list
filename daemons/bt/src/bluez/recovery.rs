@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -63,7 +63,10 @@ pub struct RecoveringBackend {
     agent: Mutex<Option<AgentHandle>>,
     available: AtomicBool,
     recovery: crate::task::TaskGroup,
-    sessions: AtomicUsize,
+    /// Those that were begun, and those that were there.
+    begun: AtomicUsize,
+    opened: AtomicUsize,
+    generations: std::sync::Mutex<Vec<Weak<BluezBackend>>>,
 }
 
 impl RecoveringBackend {
@@ -79,13 +82,25 @@ impl RecoveringBackend {
             agent: Mutex::new(None),
             available: AtomicBool::new(false),
             recovery: crate::task::TaskGroup::default(),
-            sessions: AtomicUsize::new(0),
+            begun: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+            generations: Default::default(),
         }))
     }
 
-    /// How many sessions with BlueZ were begun so far.
-    pub(crate) fn sessions(&self) -> usize {
-        self.sessions.load(Ordering::Relaxed)
+    /// How many sessions with BlueZ were there so far, and how many were given up before.
+    pub(crate) fn sessions(&self) -> (usize, usize) {
+        let opened = self.opened.load(Ordering::Relaxed);
+        (opened, self.begun.load(Ordering::Relaxed) - opened)
+    }
+
+    fn known_generations(&self) -> std::sync::MutexGuard<'_, Vec<Weak<BluezBackend>>> {
+        self.generations.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What was made of these sessions, and may still be there.
+    pub(crate) fn generations(&self) -> Vec<Weak<BluezBackend>> {
+        std::mem::take(&mut *self.known_generations())
     }
 
     pub fn identity_registry(&self) -> Arc<DeviceIdentityRegistry> {
@@ -258,8 +273,9 @@ impl RecoveringBackend {
 
     async fn replacement(&self, pairing: &Arc<PairingBroker>) -> Result<(Candidate, AgentHandle)> {
         // Before it is there: one that is given up halfway counts too.
-        self.sessions.fetch_add(1, Ordering::Relaxed);
+        self.begun.fetch_add(1, Ordering::Relaxed);
         let session = super::open_session().await?;
+        self.opened.fetch_add(1, Ordering::Relaxed);
         let replacement = Candidate {
             backend: Arc::new(
                 BluezBackend::with_state(
@@ -272,6 +288,11 @@ impl RecoveringBackend {
             ),
             installed: false,
         };
+        {
+            let mut generations = self.known_generations();
+            generations.retain(|it| it.strong_count() > 0);
+            generations.push(Arc::downgrade(&replacement.backend));
+        }
         let agent = replacement
             .backend
             .register_agent(pairing.agent())

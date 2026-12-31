@@ -1,5 +1,10 @@
 //! The whole daemon, on threads of its own.
-use std::{pin::Pin, time::Duration};
+use std::{
+    any::Any,
+    pin::Pin,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -63,7 +68,7 @@ async fn bounded<D>(
     stop: impl Future<Output = ()>,
 ) -> Result<()>
 where
-    D: Future<Output = (Result<()>, usize)> + Send + 'static,
+    D: Future<Output = (Result<()>, Left)> + Send + 'static,
 {
     let threads = Threads::start()?;
     let (ask, asked) = oneshot::channel::<()>();
@@ -79,26 +84,56 @@ where
     let limit = Instant::now() + limits.all;
     let ended = within(limits.daemon, "the daemon", &mut daemon).await;
     daemon.abort();
-    let sessions = match &ended {
-        Some(Ok((_, sessions))) => *sessions,
-        _ => 0,
+    let (ended, left) = match ended {
+        Some(Ok((result, left))) => (Some(Ok(result)), left),
+        Some(Err(error)) => (Some(Err(error)), Left::default()),
+        None => (None, Left::default()),
     };
-    threads.end(sessions * LEFT_BY_BLUER, limit).await;
+    threads.end(&left, limit).await;
+    for (what, held) in &left.objects {
+        if held.strong_count() > 0 {
+            tracing::warn!("something has outlived the stop of bt-daemon: {what}");
+        }
+    }
     let ended = ended.context("bt-daemon was broken off before it had ended")?;
-    ended.context("bt-daemon broke down")?.0
+    ended.context("bt-daemon broke down")?
 }
 
-/// Returns, with the result, how many sessions with BlueZ were begun.
-async fn whole(config: Config, stop: Stop) -> (Result<()>, usize) {
+/// What to look for when the daemon has ended: there is nothing of it then.
+#[derive(Default)]
+pub(super) struct Left {
+    /// Sessions with BlueZ that were there, and those that were given up while they began.
+    opened: usize,
+    given_up: usize,
+    /// Everything else of the daemon hangs on these.
+    objects: Vec<(&'static str, Weak<dyn Any + Send + Sync>)>,
+}
+
+impl Left {
+    pub(super) fn watch<T: Send + Sync + 'static>(&mut self, what: &'static str, it: &Arc<T>) {
+        let it: Weak<T> = Arc::downgrade(it);
+        self.objects.push((what, it));
+    }
+}
+
+async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
+    let mut left = Left::default();
     let backend = match RecoveringBackend::load(&config) {
         Ok(backend) => backend,
-        Err(error) => return (Err(error), 0),
+        Err(error) => return (Err(error), left),
     };
     let pairing = PairingBroker::new(backend.identity_registry());
+    left.watch("the backend", &backend);
+    left.watch("the pairing broker", &pairing);
+    left.watch("the known devices", &backend.identity_registry());
     backend.start_recovery(pairing.clone());
-    let result = serve(backend.clone(), pairing.clone(), &config, stop).await;
+    let result = serve(backend.clone(), pairing.clone(), &config, stop, &mut left).await;
     let saved = backend.shutdown(&pairing).await;
-    (result.and(saved), backend.sessions())
+    (left.opened, left.given_up) = backend.sessions();
+    for generation in backend.generations() {
+        left.objects.push(("a session with BlueZ", generation));
+    }
+    (result.and(saved), left)
 }
 
 struct Threads(Option<Runtime>);
@@ -119,17 +154,23 @@ impl Threads {
             .expect("the threads run until they are ended")
     }
 
-    /// Waits until no more than `expected` tasks are left, and then ends every
+    /// Waits until no more tasks are left than `bluer` keeps, and then ends every
     /// thread, until `limit`.
-    async fn end(mut self, expected: usize, limit: Instant) {
+    async fn end(mut self, daemon: &Left, limit: Instant) {
+        let expected = daemon.opened * LEFT_BY_BLUER;
+        let most = expected + daemon.given_up * LEFT_BY_BLUER;
         let metrics = self.runtime().metrics();
         let settled = Instant::now() + TASKS_LIMIT;
-        while metrics.num_alive_tasks() > expected && Instant::now() < settled {
+        while metrics.num_alive_tasks() > most && Instant::now() < settled {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let left = metrics.num_alive_tasks();
-        if left > expected {
-            tracing::warn!(left, expected, "tasks have outlived the stop of bt-daemon");
+        if left > most {
+            tracing::warn!(left, most, "tasks have outlived the stop of bt-daemon");
+        } else if left != expected {
+            // Of a session that was given up. In a test that has none, `bluer` is another
+            // one, and could hide a task of the daemon.
+            tracing::debug!(left, expected, "not the tasks that bluer keeps");
         }
         let Some(runtime) = self.0.take() else { return };
         let ended = tokio::task::spawn_blocking(move || {

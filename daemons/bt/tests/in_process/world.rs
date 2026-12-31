@@ -31,6 +31,14 @@ const INSIDE: &str = "BT_DAEMON_TEST_IN_PROCESS";
 /// Nobody answers there, unless a test does.
 const PIPEWIRE: &str = "pipewire";
 const DOOR: &str = "door";
+/// How the daemon says that it did not end as it should. The last one is about tasks that
+/// may belong to `bluer`.
+const SAID: [&str; 4] = [
+    "outlived",
+    "did not answer",
+    "did not end",
+    "not the tasks that bluer keeps",
+];
 /// Ends a hung test; nothing waits for this long.
 pub const DEADLINE: Duration = Duration::from_secs(60);
 /// Longer than any answer needs, shorter than the minute that a person has for one.
@@ -142,7 +150,7 @@ impl World {
         let writer = log.clone();
         tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
+            .with_env_filter("warn,bt_daemon::daemon::run=debug")
             .with_writer(move || writer.clone())
             .init();
         Self {
@@ -186,6 +194,7 @@ impl World {
         until("the threads of the test", named).await;
         Baseline {
             threads: threads(),
+            files: files(),
             connections: self.connections().await,
         }
     }
@@ -205,27 +214,53 @@ impl World {
     /// Asserts, as soon as `run` has returned, that nothing of the daemon is left, and that
     /// it ended by itself: the daemon says so in its log if it had to break something off.
     pub async fn nothing_is_left(&self, baseline: &Baseline) {
-        self.has_no_trace(baseline).await;
-        let log = self.log.text();
-        for broken_off in ["outlived", "did not answer"] {
-            assert!(!log.contains(broken_off), "{log}");
-        }
+        self.only_that_was_broken_off(baseline, &[]).await;
     }
 
-    pub async fn has_no_trace(&self, baseline: &Baseline) {
+    /// The same after a start that did not get far: a session with BlueZ may have begun, and
+    /// nobody knows what `bluer` keeps of such a one.
+    pub async fn nothing_is_left_of_a_start(&self, baseline: &Baseline) {
+        self.was_broken_off(&[], &SAID[..3]);
+        self.has_no_trace(baseline).await;
+    }
+
+    /// The same as [`Self::nothing_is_left`], but this alone did not end by itself.
+    pub async fn only_that_was_broken_off(&self, baseline: &Baseline, what: &[&str]) {
+        self.was_broken_off(what, &SAID);
+        self.has_no_trace(baseline).await;
+    }
+
+    fn was_broken_off(&self, what: &[&str], signs: &[&str]) {
+        let log = std::mem::take(&mut *self.log.0.lock().unwrap());
+        let log = String::from_utf8(log).unwrap();
+        let mut said: Vec<_> = log
+            .lines()
+            .filter(|line| signs.iter().any(|it| line.contains(it)))
+            .collect();
+        for what in what {
+            let before = said.len();
+            said.retain(|line| !line.contains(what));
+            assert!(said.len() < before, "{what}: {log}");
+        }
+        assert!(said.is_empty(), "{log}");
+    }
+
+    async fn has_no_trace(&self, baseline: &Baseline) {
         assert_eq!(threads(), baseline.threads, "not the threads from before");
         assert!(!self.home.join("bt-daemon.sock").exists());
-        // The daemon has closed them. The bus notices when it comes to it.
+        // The daemon has closed them. The bus notices when it comes to it, and so do those
+        // of the test who have the other end of a socket.
         let since = Instant::now();
         loop {
-            let connections = self.connections().await;
-            if connections == baseline.connections {
+            let (connections, files) = (self.connections().await, files());
+            if connections == baseline.connections && files == baseline.files {
                 return;
             }
             assert!(
                 since.elapsed() < SOON,
-                "on the bus: {connections:?}, before {:?}",
-                baseline.connections
+                "on the bus: {connections:?}, before {:?}; {files} files, before {}",
+                baseline.connections,
+                baseline.files
             );
             sleep(Duration::from_millis(5)).await;
         }
@@ -389,7 +424,8 @@ impl Door {
                 let bus = bus.clone();
                 inside.spawn(async move {
                     if !leads_to_the_bus {
-                        std::future::pending::<()>().await;
+                        let _ = tokio::io::copy(&mut visitor, &mut tokio::io::sink()).await;
+                        return;
                     }
                     let mut bus = UnixStream::connect(bus).await.unwrap();
                     let _ = tokio::io::copy_bidirectional(&mut visitor, &mut bus).await;
@@ -418,12 +454,18 @@ pub struct Guests {
 }
 
 pub struct Baseline {
-    pub threads: Vec<String>,
-    pub connections: Vec<String>,
+    threads: Vec<String>,
+    files: usize,
+    connections: Vec<String>,
+}
+
+/// How many files and sockets this process has open.
+fn files() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
 }
 
 /// The names of all threads of this process.
-pub fn threads() -> Vec<String> {
+fn threads() -> Vec<String> {
     // Linux lists a thread for a moment after it was joined.
     const EXITING: u32 = 4;
     let mut names = Vec::new();
@@ -468,12 +510,6 @@ pub async fn end_of(run: std::thread::JoinHandle<anyhow::Result<()>>) -> anyhow:
 #[derive(Clone, Default)]
 pub struct Log(Arc<Mutex<Vec<u8>>>);
 
-impl Log {
-    pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
 impl std::io::Write for Log {
     fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend(text);
@@ -490,10 +526,12 @@ pub struct Daemon {
     pub run: std::thread::JoinHandle<anyhow::Result<()>>,
     pub caller: BufReader<UnixStream>,
     pub snapshot: Arc<Snapshot>,
+    before: Baseline,
 }
 
 impl Daemon {
     pub async fn start(world: &World) -> Self {
+        let before = world.baseline().await;
         let (stop, stopped) = oneshot::channel();
         let run = run(world.config.clone(), async {
             let _ = stopped.await;
@@ -518,6 +556,7 @@ impl Daemon {
             run,
             caller,
             snapshot,
+            before,
         }
     }
 
@@ -556,10 +595,18 @@ impl Daemon {
         }
     }
 
-    /// Returns when `run` has. How long that takes is up to the disk too, for the last file.
-    pub async fn stop(self) {
+    /// Returns when `run` has, and asserts that nothing is left. How long the stop takes is
+    /// up to the disk too, for the last file.
+    pub async fn stop(self, world: &World) {
+        let before = self.ended().await;
+        world.nothing_is_left(&before).await;
+    }
+
+    /// Returns when `run` has.
+    pub async fn ended(self) -> Baseline {
         self.stop.send(()).unwrap();
         end_of(self.run).await.unwrap();
+        self.before
     }
 }
 

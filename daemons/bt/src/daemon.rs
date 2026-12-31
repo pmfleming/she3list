@@ -242,6 +242,7 @@ async fn serve(
     pairing: Arc<PairingBroker>,
     config: &Config,
     mut stop: run::Stop,
+    left: &mut run::Left,
 ) -> Result<()> {
     let mut changes = backend.subscribe_changes();
     let (snapshots, _) = watch::channel(Published::new(SharedSnapshot::Loading));
@@ -256,6 +257,11 @@ async fn serve(
     let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let tasks = Arc::new(shelllist_daemon_tokio::TaskGroup::default());
+    left.watch("the files", &obex);
+    left.watch("the files that come in", &obex.incoming);
+    left.watch("the operations", &operations);
+    left.watch("the subscriptions", &subscriptions);
+    left.watch("the tasks", &tasks);
     let daemon = BluetoothDaemon {
         boundary: shelllist_daemon_tokio::ServiceBoundary::new(API),
         backend: Arc::clone(&backend),

@@ -65,7 +65,7 @@ fn bug_the_reason_of_a_failed_transfer_is_lost_on_the_socket() {
             .await;
             let reply = line(caller).await;
             assert_eq!(reply["kind"], "response", "{reply}");
-            daemon.stop().await;
+            daemon.stop(&world).await;
         },
     );
 }

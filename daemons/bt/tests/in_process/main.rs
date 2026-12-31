@@ -53,14 +53,13 @@ fn the_library_runs_and_stops_without_the_binary() {
                     world.holders(),
                     [world.agent(), world.agent(), world.agent()]
                 );
-                daemon.stop().await;
-                world.nothing_is_left(&baseline).await;
+                daemon.stop(&world).await;
                 assert!(world.holders().is_empty());
             }
             // A stop from before the start is not lost, and there is no start then.
             let stopped = run(world.config.clone(), std::future::ready(()));
             end_of(stopped).await.unwrap();
-            world.nothing_is_left(&baseline).await;
+            world.nothing_is_left_of_a_start(&baseline).await;
         },
     );
 }
@@ -70,18 +69,15 @@ fn the_library_runs_and_stops_without_the_binary() {
 #[test]
 fn a_silent_pipewire_keeps_no_thread() {
     alone("a_silent_pipewire_keeps_no_thread", async |world| {
-        let baseline = world.baseline().await;
         let mut guests = world.silent_pipewire();
         let daemon = Daemon::start(&world).await;
         guests.wait_for(|it| it.now == 2).await.unwrap();
-        daemon.stop().await;
-        world.nothing_is_left(&baseline).await;
+        daemon.stop(&world).await;
 
         let daemon = Daemon::start(&world).await;
         guests.wait_for(|it| it.now == 2).await.unwrap();
         guests.wait_for(|it| it.now == 1).await.unwrap();
-        daemon.stop().await;
-        world.nothing_is_left(&baseline).await;
+        daemon.stop(&world).await;
     });
 }
 
@@ -91,8 +87,8 @@ fn a_silent_pipewire_keeps_no_thread() {
 #[test]
 fn a_start_that_fails_leaves_nothing() {
     alone("a_start_that_fails_leaves_nothing", async |world| {
-        let baseline = world.baseline().await;
         let guests = world.silent_pipewire();
+        let baseline = world.baseline().await;
         // For good: by default a name goes to the next who asks for it.
         let keep = RequestNameFlags::DO_NOT_QUEUE;
         let taken = world.stranger.request_name_with_flags(BUS_NAME, keep);
@@ -101,7 +97,7 @@ fn a_start_that_fails_leaves_nothing() {
             let failed = run(world.config.clone(), std::future::pending());
             let error = format!("{:#}", end_of(failed).await.unwrap_err());
             assert!(error.contains("start bt-daemon D-Bus service"), "{error}");
-            world.nothing_is_left(&baseline).await;
+            world.nothing_is_left_of_a_start(&baseline).await;
         }
         // They come in one after the other: before this one there was nobody.
         let first = world.enters_pipewire().await;
@@ -109,8 +105,7 @@ fn a_start_that_fails_leaves_nothing() {
         assert_eq!(guests.borrow().ever, 1);
         drop(first);
         world.stranger.release_name(BUS_NAME).await.unwrap();
-        Daemon::start(&world).await.stop().await;
-        world.nothing_is_left(&baseline).await;
+        Daemon::start(&world).await.stop(&world).await;
     });
 }
 
@@ -118,8 +113,8 @@ fn a_start_that_fails_leaves_nothing() {
 #[test]
 fn a_silent_bus_does_not_hold_up_a_stop() {
     alone_behind_a_door("a_silent_bus_does_not_hold_up_a_stop", async |world| {
-        let baseline = world.baseline().await;
         let mut door = Door::new(&world, false);
+        let baseline = world.baseline().await;
         let (stop, stopped) = oneshot::channel::<()>();
         let run = run(world.config.clone(), async {
             let _ = stopped.await;
@@ -127,7 +122,7 @@ fn a_silent_bus_does_not_hold_up_a_stop() {
         door.is_knocked_at().await;
         stop.send(()).unwrap();
         end_of(run).await.unwrap();
-        world.nothing_is_left(&baseline).await;
+        world.nothing_is_left_of_a_start(&baseline).await;
     });
 }
 
@@ -135,12 +130,12 @@ fn a_silent_bus_does_not_hold_up_a_stop() {
 #[test]
 fn a_start_on_a_silent_bus_fails() {
     alone_behind_a_door("a_start_on_a_silent_bus_fails", async |world| {
-        let baseline = world.baseline().await;
         let _door = Door::new(&world, false);
+        let baseline = world.baseline().await;
         let failed = run(world.config.clone(), std::future::pending());
         let error = format!("{:#}", end_of(failed).await.unwrap_err());
         assert!(error.contains("start bt-daemon D-Bus service"), "{error}");
-        world.nothing_is_left(&baseline).await;
+        world.nothing_is_left_of_a_start(&baseline).await;
     });
 }
 
@@ -154,6 +149,7 @@ fn a_daemon_without_its_bus_ends() {
         let daemon = Daemon::start(&world).await;
         door.shut().await;
         let error = end_of(daemon.run).await.unwrap_err().to_string();
+        drop(daemon.caller);
         assert_eq!(error, "the connection to the session bus is lost");
         world.nothing_is_left(&baseline).await;
     });
@@ -172,7 +168,7 @@ fn a_silent_obexd_does_not_hold_up_a_stop() {
         world.is_held("RegisterAgent").await;
         stop.send(()).unwrap();
         end_of(run).await.unwrap();
-        world.nothing_is_left(&baseline).await;
+        world.nothing_is_left_of_a_start(&baseline).await;
     });
 }
 
@@ -196,7 +192,7 @@ fn a_silent_obexd_does_not_hold_up_the_start() {
         let answered = world.desk.held.answered.lock().unwrap().clone();
         let registered = answered.iter().filter(|it| *it == "RegisterAgent");
         assert_eq!(registered.count(), 1);
-        daemon.stop().await;
+        daemon.stop(&world).await;
     });
 }
 
@@ -213,7 +209,7 @@ fn a_file_is_not_sent_after_the_daemon_has_stopped() {
             let reply = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
             world.is_held("CreateSession").await;
             world.desk.held.answer_later("CreateSession");
-            daemon.stop().await;
+            daemon.stop(&world).await;
             let reply = timeout(SOON, reply).await.expect("no end of the call");
             assert!(reply.unwrap().is_err(), "it was answered");
             sleep(Duration::from_millis(500)).await;
@@ -236,7 +232,7 @@ fn a_file_of_the_socket_is_not_sent_after_the_daemon_has_stopped() {
             tell(&mut daemon.caller, &request).await;
             world.is_held("CreateSession").await;
             world.desk.held.answer_later("CreateSession");
-            daemon.stop().await;
+            daemon.stop(&world).await;
             sleep(Duration::from_millis(500)).await;
             assert_eq!(world.asked(), ["CreateSession"]);
         },
@@ -252,7 +248,7 @@ fn a_file_on_its_way_is_cancelled_at_a_stop() {
         let sent = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
         assert!(sent.await.unwrap().unwrap().contains(r#""ok":true"#));
         obexd::advance(&world.obexd, 1, "active", 500).await;
-        daemon.stop().await;
+        daemon.stop(&world).await;
         let asked = world.asked();
         assert_eq!(
             asked,
@@ -266,7 +262,6 @@ fn a_file_on_its_way_is_cancelled_at_a_stop() {
 #[test]
 fn a_search_has_ended_when_the_daemon_has() {
     alone("a_search_has_ended_when_the_daemon_has", async |world| {
-        let baseline = world.baseline().await;
         let daemon = Daemon::start(&world).await;
         let search = ScanParams::Start {
             adapter_key: Some(daemon.study()),
@@ -276,10 +271,9 @@ fn a_search_has_ended_when_the_daemon_has() {
         assert!(reply.unwrap().contains(r#""ok":true"#));
         world.radio.held.hold("StopDiscovery");
         world.radio.held.answer_later("StopDiscovery");
-        daemon.stop().await;
+        daemon.stop(&world).await;
         let answered = world.radio.held.answered.lock().unwrap().clone();
         assert!(answered.iter().any(|it| it == "StopDiscovery"));
-        world.nothing_is_left(&baseline).await;
     });
 }
 
@@ -307,7 +301,9 @@ fn a_daemon_that_stops_answers_nobody() {
             "only at the end"
         );
         end_of(daemon.run).await.unwrap();
-        world.has_no_trace(&baseline).await;
+        drop(daemon.caller);
+        let slow = ["what callers have left did not end"];
+        world.only_that_was_broken_off(&baseline, &slow).await;
     });
 }
 
@@ -317,7 +313,6 @@ fn a_search_that_does_not_begin_does_not_hold_up_a_stop() {
     alone(
         "a_search_that_does_not_begin_does_not_hold_up_a_stop",
         async |world| {
-            let baseline = world.baseline().await;
             let daemon = Daemon::start(&world).await;
             world.radio.held.hold("StartDiscovery");
             let search = ScanParams::Start {
@@ -326,9 +321,8 @@ fn a_search_that_does_not_begin_does_not_hold_up_a_stop() {
             };
             let reply = world.ask_on_the_bus::<Scan>(&search);
             world.is_held("StartDiscovery").await;
-            daemon.stop().await;
+            daemon.stop(&world).await;
             assert!(reply.await.unwrap().is_err(), "it was answered");
-            world.nothing_is_left(&baseline).await;
         },
     );
 }
@@ -340,7 +334,6 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
     alone(
         "what_bluez_does_not_answer_does_not_hold_up_the_next_daemon",
         async |world| {
-            let baseline = world.baseline().await;
             let mut daemon = Daemon::start(&world).await;
             for method in ["Alias", "StopDiscovery", "UnregisterProfile"] {
                 world.radio.held.hold(method);
@@ -361,8 +354,10 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
             let request = ClientMessage::call::<UpdateAdapter>("2", &first, None).unwrap();
             tell(&mut daemon.caller, &request).await;
             world.is_held("Alias").await;
-            daemon.stop().await;
-            world.has_no_trace(&baseline).await;
+            let before = daemon.ended().await;
+            // What bluer has asked for and still waits for.
+            let slow = ["tasks have outlived the stop of bt-daemon left=7 most=2"];
+            world.only_that_was_broken_off(&before, &slow).await;
 
             world.radio.held.forget();
             let mut next = Daemon::start(&world).await;
@@ -373,7 +368,7 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
             let reply = ask::<UpdateAdapter>(&mut next.caller, &second);
             let reply = timeout(SOON, reply).await.expect("the adapter is taken");
             assert_eq!(reply.unwrap().snapshot.unwrap().adapters[0].alias, "Cellar");
-            next.stop().await;
+            next.stop(&world).await;
         },
     );
 }
@@ -404,7 +399,7 @@ fn a_patch_does_not_go_on_while_the_daemon_stops() {
             tell(&mut daemon.caller, &request).await;
             world.is_held("Alias").await;
             world.radio.held.answer_later("Alias");
-            daemon.stop().await;
+            daemon.stop(&world).await;
             assert_eq!(world.setting("Alias").await, "Loft".into());
             assert_eq!(world.setting("DiscoverableTimeout").await, 180_u32.into());
         },
@@ -416,7 +411,6 @@ fn a_patch_does_not_go_on_while_the_daemon_stops() {
 #[test]
 fn a_prompt_is_cancelled_at_a_stop() {
     alone("a_prompt_is_cancelled_at_a_stop", async |world| {
-        let baseline = world.baseline().await;
         let mut daemon = Daemon::start(&world).await;
         let prompt = world.asks_to_confirm();
         until("the prompt", async || {
@@ -424,8 +418,7 @@ fn a_prompt_is_cancelled_at_a_stop() {
             asked.unwrap().pairing.active.len() == 1
         })
         .await;
-        daemon.stop().await;
-        world.nothing_is_left(&baseline).await;
+        daemon.stop(&world).await;
         let answer = timeout(SOON, prompt).await.expect("no end of the prompt");
         let answer = answer.unwrap().unwrap_err().to_string();
         assert!(answer.contains("org.bluez.Error.Canceled"), "{answer}");
@@ -440,7 +433,6 @@ fn a_stop_in_the_middle_of_everything_leaves_nothing() {
     alone(
         "a_stop_in_the_middle_of_everything_leaves_nothing",
         async |world| {
-            let baseline = world.baseline().await;
             for _ in 0..2 {
                 let mut daemon = Daemon::start(&world).await;
                 let file = daemon.a_file(&world);
@@ -456,7 +448,7 @@ fn a_stop_in_the_middle_of_everything_leaves_nothing() {
                         wait_for_services: Param::default(),
                     },
                 };
-                let _subscriber = daemon.subscriber(&world).await;
+                let subscriber = daemon.subscriber(&world).await;
                 let caller = &mut daemon.caller;
                 ask::<Scan>(caller, &search).await.unwrap();
                 ask::<OperateDevice>(caller, &connection).await.unwrap();
@@ -480,8 +472,9 @@ fn a_stop_in_the_middle_of_everything_leaves_nothing() {
                 tell(caller, &request).await;
                 world.is_held("Cancel").await;
 
-                daemon.stop().await;
-                world.nothing_is_left(&baseline).await;
+                let before = daemon.ended().await;
+                drop(subscriber);
+                world.nothing_is_left(&before).await;
                 assert_eq!(world.downloads(), 0);
                 for answer in [prompt, offer] {
                     let answer = timeout(SOON, answer).await.expect("no end");
@@ -524,7 +517,7 @@ fn the_radio_switch_is_that_of_the_config() {
             assert_eq!(switch(false).await, [0, 0, 0, 0, 2, 3, 1, 0]);
             std::fs::write(radio.join("soft"), "1\n").unwrap();
             assert_eq!(switch(true).await, [0, 0, 0, 0, 2, 3, 0, 0]);
-            daemon.stop().await;
+            daemon.stop(&world).await;
         },
     );
 }
@@ -573,14 +566,14 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
             for method in ["Disconnect", "Powered"] {
                 world.is_held(method).await;
             }
-            daemon.stop().await;
+            daemon.stop(&world).await;
             world.radio.held.release();
 
             assert_eq!(world.remembered()["connected_device_keys"], json!([]));
             let next = Daemon::start(&world).await;
             let adapters = &mut next.snapshot.adapters.iter();
             assert!(!adapters.find(|it| it.key == study).unwrap().powered);
-            next.stop().await;
+            next.stop(&world).await;
         },
     );
 }
@@ -590,13 +583,11 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
 #[test]
 fn an_offered_file_leaves_nothing_at_a_stop() {
     alone("an_offered_file_leaves_nothing_at_a_stop", async |world| {
-        let baseline = world.baseline().await;
         let daemon = Daemon::start(&world).await;
         let offer = world.offers_a_file();
         until("the place for the file", async || world.downloads() == 1).await;
-        daemon.stop().await;
+        daemon.stop(&world).await;
         assert_eq!(world.downloads(), 0);
-        world.nothing_is_left(&baseline).await;
         let answer = timeout(SOON, offer).await.expect("no end of the offer");
         assert!(answer.unwrap().is_err(), "it was accepted");
     });
