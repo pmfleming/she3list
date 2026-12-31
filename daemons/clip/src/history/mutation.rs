@@ -725,8 +725,13 @@ mod tests {
         registry
             .register(&image, &entry.id, "image/png", &png)
             .unwrap();
+        // Someone else has the database open for a moment too, which is not the end either.
+        let held = store.held_by_another();
         let grace = std::time::Duration::from_secs(1);
         let janitor = tokio::spawn(backend.clone().maintain(grace));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!janitor.is_finished());
+        drop(held);
         let start = std::time::Instant::now();
         while image.exists() {
             assert!(start.elapsed().as_secs() < 60);

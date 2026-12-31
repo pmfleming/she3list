@@ -240,8 +240,13 @@ impl HistoryBackend {
         loop {
             match run_backend!(self, reconcile_artifacts(grace)) {
                 Ok(_) => {}
-                Err(error) if error.kind == BackendErrorKind::Unavailable => return,
-                Err(error) => tracing::warn!(%error, "Generated-file reconciliation failed"),
+                Err(_) if store.is_closed() => return,
+                Err(error) => {
+                    tracing::warn!(%error, "Generated-file reconciliation failed");
+                    if error.kind == BackendErrorKind::Unavailable {
+                        again = Some(later());
+                    }
+                }
             }
             tokio::select! {
                 changed = changes.changed() => {

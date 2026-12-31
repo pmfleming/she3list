@@ -513,6 +513,20 @@ impl HistoryStore {
     pub fn shutdown(&self) -> BackendResult<()> {
         self.inner.shutdown()
     }
+    /// Whether it was shut down. Any other failure may pass.
+    pub fn is_closed(&self) -> bool {
+        let state = self.inner.submission.lock();
+        state.is_ok_and(|state| state.sender.is_none())
+    }
+    /// Another process has the database open, until the answer is dropped.
+    #[cfg(test)]
+    pub(crate) fn held_by_another(&self) -> impl Send + use<> {
+        let closed = self.call(|db| {
+            db.engine = None;
+            Ok(db.path.clone())
+        });
+        erase::Holder::of(&closed.unwrap())
+    }
     pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<()> {
         self.call_mut(move |db| db.apply_policy(policy))
     }
