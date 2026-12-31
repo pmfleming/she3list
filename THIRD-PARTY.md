@@ -29,6 +29,12 @@ The Hypridle and Satty patches carry no notice of their own.
 | `design/icons/sign`: `arrow`, `cross`, `up`, `down`, `plus`, `minus` | The same lines as in Lucide and Tabler; see [design/README.md](design/README.md) | ISC and MIT |
 | `daemons/clip/vendor` | `tantivy-sstable` 0.7.0 and `turso_core` 0.8.4, both changed | MIT, licence files inside |
 
+The two files in `ui/platform/protocols` are compiled into the shell. Their notice asks
+that the source keeps the copyright line, the conditions and the disclaimer, which it
+does, and that a program handed out in binary form comes with the same text in its
+documentation. The packages `shell` and `gallery` do not install that text yet.
+`bar-daemon` installs its two protocol files under `share/licenses/bar-daemon`.
+
 ## Data built into programs
 
 | Data | Where | Licence |
