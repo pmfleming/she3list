@@ -7,7 +7,7 @@ pub mod words;
 use std::collections::VecDeque;
 
 use crate::core::engine::Engine;
-use crate::core::ids::StateId;
+use crate::core::ids::{CommandId, FieldId, StateId};
 use crate::core::input::{Act, Awaits, Effect, Handled, Input};
 use crate::core::view::View;
 
@@ -34,9 +34,45 @@ pub fn drive<H: Host>(engine: &mut Engine, host: &mut H, now: u64, input: Input)
 /// Draws the first state.
 pub fn begin<H: Host>(engine: &mut Engine, host: &mut H, now: u64) {
     if let Awaits::Drawing(state) = engine.awaits() {
-        let view = host.draw(state);
-        give(engine, host, now, Input::Drawn(Box::new(view)));
+        let input = drawn(host, state);
+        give(engine, host, now, input);
     }
+}
+
+/// The names that two fields of a drawing share, or two commands. A drawing
+/// must have none: the engine finds things by their names, and three of its
+/// contracts take the names to differ.
+pub fn repeated(view: &View) -> (Vec<FieldId>, Vec<CommandId>) {
+    let fields = view.fields.iter().map(|f| f.id);
+    let commands = view.commands.iter().map(|c| c.id);
+    (twice(fields), twice(commands))
+}
+
+/// The names that come up more than once.
+fn twice<T: Copy + PartialEq>(names: impl Iterator<Item = T>) -> Vec<T> {
+    let (mut seen, mut twice) = (Vec::new(), Vec::new());
+    for name in names {
+        if !seen.contains(&name) {
+            seen.push(name);
+        } else if !twice.contains(&name) {
+            twice.push(name);
+        }
+    }
+    twice
+}
+
+/// The panel's drawing, for the engine. A build with debug assertions, as every
+/// test is, stops at one that gives a name twice.
+fn drawn<H: Host>(host: &mut H, state: StateId) -> Input {
+    let view = host.draw(state);
+    if cfg!(debug_assertions) {
+        let (fields, commands) = repeated(&view);
+        assert!(
+            fields.is_empty() && commands.is_empty(),
+            "the drawing of {state:?} gives a name twice: {fields:?} {commands:?}"
+        );
+    }
+    Input::Drawn(Box::new(view))
 }
 
 /// One input with all that follows.
@@ -62,7 +98,7 @@ fn give<H: Host>(engine: &mut Engine, host: &mut H, now: u64, input: Input) -> H
             }
         }
         next = match out.awaits {
-            Awaits::Drawing(state) => Some(Input::Drawn(Box::new(host.draw(state)))),
+            Awaits::Drawing(state) => Some(drawn(host, state)),
             Awaits::Answer => match answers.last_mut().and_then(VecDeque::pop_front) {
                 Some(act) => Some(Input::Act(act)),
                 None => {

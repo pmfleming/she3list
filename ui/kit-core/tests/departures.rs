@@ -13,6 +13,7 @@ use kit_core::core::view::{
     Bar, Chord, Command, Countdown, Goto, Homes, Look, Panel, Place, Question, Role, SearchBox,
     Shape, StateFacts, View,
 };
+use kit_core::desk::{Host, begin, repeated};
 
 const NAME: Label = Label(0);
 const FIELD: FieldId = FieldId(5);
@@ -590,4 +591,39 @@ fn a_command_marked_for_escape_has_it() {
         e.handle(1, Input::Answered);
         assert!(!e.is_shut());
     }
+}
+
+// ---- names in a drawing ----
+
+/// Two fields, or two commands, with one name are found, and a build for tests
+/// stops at the drawing.
+#[test]
+fn a_name_stands_once_in_a_drawing() {
+    let other = |id| Field {
+        id: FieldId(id),
+        ..words()
+    };
+    let mut view = empty();
+    view.fields = vec![other(1), other(2), other(3)];
+    view.commands = vec![leads_to(1)];
+    assert_eq!(repeated(&view), (vec![], vec![]));
+    view.fields = vec![other(1), other(2), other(1), other(1)];
+    view.commands = vec![leads_to(1), leads_to(2)];
+    assert_eq!(repeated(&view), (vec![FieldId(1)], vec![COMMAND]));
+
+    struct Draws(View);
+    impl Host for Draws {
+        fn draw(&mut self, _: StateId) -> View {
+            self.0.clone()
+        }
+        fn hear(&mut self, _: &Engine, _: &Effect) -> Vec<Act> {
+            vec![]
+        }
+    }
+    let mut e = Engine::new(panel(false, false));
+    let begun = std::panic::AssertUnwindSafe(|| begin(&mut e, &mut Draws(view), 0));
+    assert_eq!(
+        std::panic::catch_unwind(begun).is_err(),
+        cfg!(debug_assertions)
+    );
 }
