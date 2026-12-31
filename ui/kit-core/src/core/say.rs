@@ -26,8 +26,7 @@ pub enum Tone {
 }
 
 /// The value of a field, ready to be put into words.
-#[derive(PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Spoken {
     /// Nothing to say.
     Nothing,
@@ -216,8 +215,7 @@ pub struct Word {
 }
 
 /// What Enter does on a field.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum EnterDoes {
     /// Opens it.
     Edits,

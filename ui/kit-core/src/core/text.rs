@@ -119,8 +119,8 @@ pub fn joined(mut text: Text, more: &[Letter]) -> Text {
 
 /// The chosen part of a text box. `start` is never after `end`; `backward`
 /// tells which of the two the caret is at.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Selection {
     /// First chosen character.
     pub start: usize,

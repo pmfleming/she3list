@@ -6,8 +6,7 @@ use super::text::{Letter, SPACE, Text, index_of, is_space, same, stands_at};
 use super::view::Goto;
 
 /// One row of the list. All texts are in lower case already.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Row {
     /// Its name in the panel's record.
     pub id: RowId,

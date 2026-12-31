@@ -4,8 +4,8 @@
 use super::plain::{times, times_wide};
 
 /// One fixed place on an uneven ruler.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Stop {
     /// The value.
     pub value: i64,

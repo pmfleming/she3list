@@ -10,8 +10,8 @@ use super::text::{Letter, Selection, Text};
 use super::view::{Goto, Homes, View};
 
 /// A key.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Key {
     /// A character, the space among them.
     Char(Letter),
@@ -65,8 +65,7 @@ pub struct Press {
 }
 
 /// Where on a field the hand has pressed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Spot {
     /// Anywhere.
     Whole,

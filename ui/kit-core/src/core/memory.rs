@@ -106,8 +106,7 @@ impl OnItsWay {
 
 /// An open edit that is carried over a question or a redraw.
 
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Carried {
     /// Whose.
     pub owner: Owner,
@@ -132,8 +131,7 @@ pub struct Carried {
 }
 
 /// Where the marker was.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum WasAt {
     /// In the search.
     Search,

@@ -6,8 +6,7 @@ use super::ruler::{Stop, clamp};
 use super::text::{Selection, Text, copy, same};
 
 /// One option of a choice.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Choice {
     /// Its name in the panel's record.
     pub id: OptionId,
@@ -18,8 +17,8 @@ pub struct Choice {
 }
 
 /// How a choice is laid out. This decides which arrows it answers to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Layout {
     /// One line of options.
     Line,
@@ -30,8 +29,8 @@ pub enum Layout {
 }
 
 /// The two marks of a linked pair.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Mark {
     /// The lower one.
     Lower,
@@ -44,8 +43,8 @@ pub enum Mark {
 pub type Address = [Option<u32>; 5];
 
 /// How the bar writes the value of a field.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Wording {
     /// What stands after the number ("%", " min").
     pub unit: Label,
@@ -56,8 +55,7 @@ pub struct Wording {
 }
 
 /// What a field is made of, with its present value.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub enum Control {
     /// On or off.
     Switch {
@@ -788,8 +786,7 @@ pub enum Zone {
 }
 
 /// What is wrong after a save that failed.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Failed {
     /// What the bar says; `None` for "Name not saved".
     pub says: Option<Label>,
@@ -800,8 +797,7 @@ pub struct Failed {
 }
 
 /// One editable setting, as it is drawn.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Field {
     /// Its name in the panel's record.
     pub id: FieldId,

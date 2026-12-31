@@ -30,8 +30,8 @@ pub enum Chord {
 }
 
 /// Where a command leads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Goto {
     /// To this state.
     State(StateId),
@@ -76,8 +76,8 @@ pub enum Role {
 }
 
 /// A command that stays pressed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Holding {
     /// Is it pressed?
     pub on: bool,
@@ -86,8 +86,8 @@ pub struct Holding {
 }
 
 /// One button.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Command {
     /// Its name in the panel's record.
     pub id: CommandId,
@@ -122,8 +122,8 @@ pub struct Command {
 }
 
 /// One tab of the page.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Tab {
     /// Its name in the panel's record.
     pub id: TabId,
@@ -140,8 +140,8 @@ pub struct Tab {
 }
 
 /// A question over the panel.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Question {
     /// Its one sentence.
     pub says: Label,
@@ -152,8 +152,8 @@ pub struct Question {
 }
 
 /// A countdown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Countdown {
     /// Seconds from now.
     pub seconds: u32,
@@ -162,8 +162,8 @@ pub struct Countdown {
 }
 
 /// F5 as the bar has it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Look {
     /// It cannot be used now.
     pub asleep: bool,
@@ -174,8 +174,8 @@ pub struct Look {
 }
 
 /// The status bar as the panel draws it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Bar {
     /// The sentence when there is nothing else to say.
     pub says: Label,
@@ -197,8 +197,8 @@ pub struct Bar {
 }
 
 /// The shape of a drawing.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug, Clone, Copy))]
 pub enum Shape {
     /// List and page.
     Open,
@@ -211,8 +211,7 @@ pub enum Shape {
 }
 
 /// The search box as it is drawn.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct SearchBox {
     /// It cannot be used now.
     pub asleep: bool,
@@ -221,8 +220,7 @@ pub struct SearchBox {
 }
 
 /// Where the panel is at home, which may change with its record.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Homes {
     /// Where the settings lead back to; `None` for where they were opened.
     pub after_settings: Option<StateId>,
@@ -268,8 +266,8 @@ pub struct View {
 }
 
 /// What the daemon behind the panel has to say.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Service {
     /// The sentence.
     pub says: Label,
