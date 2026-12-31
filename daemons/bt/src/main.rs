@@ -10,7 +10,6 @@ use bt_daemon::{
     bluez::{BluezBackend, RecoveringBackend},
     client, daemon,
     pairing::PairingBroker,
-    protocol,
 };
 
 #[derive(Debug, Parser)]
@@ -83,15 +82,13 @@ async fn run() -> Result<()> {
             let backend: Arc<dyn BluetoothBackend> = bluez;
             println!(
                 "{}",
-                serde_json::to_string_pretty(
-                    &api::dispatch(backend, "bluetooth.snapshot", serde_json::json!({})).await
-                )?
+                serde_json::to_string_pretty(&api::probe(&*backend).await)?
             );
             Ok(())
         }
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::ProtocolRegistry => protocol::registry(),
+                DebugCommand::ProtocolRegistry => bt_api::registry(),
                 DebugCommand::ContractFixture => daemon::contract_fixture()?,
                 DebugCommand::AudioProbe => serde_json::to_value(audio::probe()?)?,
             };

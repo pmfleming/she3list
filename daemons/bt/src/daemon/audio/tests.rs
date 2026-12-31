@@ -1,17 +1,23 @@
-use super::{device_snapshot, select_default};
+use super::select_default;
 use crate::{
     audio::{self, AudioDevice, AudioEndpoint, AudioProfile},
     identity::DeviceIdentityRegistry,
     pairing::PairingBroker,
 };
-use serde_json::json;
+use bt_api::replies::{ErrorCode, ProfileOutcome};
+use serde_json::{Value, json};
+
+/// What a caller sees of a device.
+fn device_snapshot(pairing: &PairingBroker, device: AudioDevice) -> Option<Value> {
+    super::device_snapshot(pairing, device).map(|device| json!(device))
+}
 
 fn device() -> AudioDevice {
     let sink = AudioEndpoint {
         pipewire_id: 20,
         serial: Some(200),
         name: "private-pipewire-node".into(),
-        kind: audio::EndpointKind::Sink,
+        kind: bt_api::audio::EndpointKind::Sink,
         state: "running".into(),
         is_default: true,
         codec: Some("aac".into()),
@@ -113,12 +119,6 @@ fn snapshots_expose_only_resolvable_opaque_devices_and_endpoint_readiness() {
 
 #[test]
 fn applied_profiles_report_effect_persistence_and_refresh_failures_independently() {
-    assert!(
-        super::PROFILE
-            .request(&json!({"device_key": "peer", "profile_key": "selection", "remember": true}))
-            .unwrap()
-            .2
-    );
     for (apply_ok, persist_ok) in [(false, true), (true, false), (true, true)] {
         let mut persisted = false;
         let result = super::apply_then_remember(
@@ -138,28 +138,24 @@ fn applied_profiles_report_effect_persistence_and_refresh_failures_independently
             continue;
         };
         assert_eq!(error.as_deref(), (!persist_ok).then_some("disk full"));
-        for snapshot in [
-            crate::api::success(json!({"audio_devices": []})),
-            crate::api::error("audio-unavailable", "offline".into()),
+        for seen in [
+            Ok(Vec::new()),
+            Err(ErrorCode::AudioUnavailable.error("offline")),
         ] {
+            let unasked = super::applied(seen.clone(), false, None, None);
             assert_eq!(
-                super::applied_response(snapshot.clone(), false, None, None),
-                snapshot
+                unasked.map(|reply| reply.audio_devices),
+                seen.clone().map(Some).map_err(Into::into)
             );
-            let response = super::applied_response(snapshot.clone(), true, error.clone(), None);
-            assert_eq!(response["ok"], true);
-            assert_eq!(
-                response["data"]["profile_outcome"],
-                json!({
-                    "applied": true, "remembered": persist_ok, "persistence_error": error
-                })
-            );
-            if snapshot["ok"] == true {
-                assert_eq!(response["data"]["audio_devices"], json!([]));
-                assert!(response["data"].get("refresh_error").is_none());
-            } else {
-                assert_eq!(response["data"]["refresh_error"], snapshot["error"]);
-            }
+            let reply = super::applied(seen.clone(), true, error.clone(), None).unwrap();
+            let outcome = ProfileOutcome {
+                applied: true,
+                remembered: persist_ok,
+                persistence_error: error.clone(),
+            };
+            assert_eq!(reply.profile_outcome, Some(outcome));
+            assert_eq!(reply.audio_devices, seen.clone().ok());
+            assert_eq!(reply.refresh_error, seen.err());
         }
     }
 }

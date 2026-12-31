@@ -1,6 +1,7 @@
 //! In-process adapter to the exact object exported on D-Bus. No proxy/bus call.
-use super::{BluetoothDaemon, OBJECT_PATH, subscription};
+use super::{BluetoothDaemon, subscription};
 use anyhow::Result;
+use bt_api::{OBJECT_PATH, SOCKET};
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
 };
@@ -36,19 +37,9 @@ impl TextJsonlService for Service {
             Ok(admitted) => admitted,
             Err(response) => return Ok(response),
         };
-        let params = match serde_json::from_str(params_json) {
-            Ok(params) => params,
-            Err(error) => {
-                let response =
-                    crate::api::error("validation-error", format!("invalid params JSON: {error}"));
-                crate::api::log_response(method, &response);
-                return Ok(response.to_string());
-            }
-        };
         let response = daemon
-            .dispatch_call(method, params, Some(session.owner()), None)
+            .answer_text(method, params_json, Some(session.owner()), None)
             .await;
-        crate::api::log_response(method, &response);
         Ok(admitted.encode(&response))
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<String> {
@@ -83,7 +74,7 @@ pub(super) async fn listen(
 ) -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the Bluetooth socket"))?;
-    let listener = JsonlListener::bind(std::path::Path::new(&runtime), "bt-daemon").await?;
+    let listener = JsonlListener::bind(std::path::Path::new(&runtime), SOCKET).await?;
     listener
         .serve(
             Arc::new(Service::new(&connection).await?),

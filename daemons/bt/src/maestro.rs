@@ -14,10 +14,9 @@ use tokio::{
     sync::{RwLock, broadcast},
 };
 
-use crate::{
-    model::Battery,
-    vendor_channel::{self, Channels},
-};
+use bt_api::model::Battery;
+
+use crate::vendor_channel::{self, Channels};
 
 mod protocol;
 use protocol::{Batteries, FrameDecoder, Reading, Update};

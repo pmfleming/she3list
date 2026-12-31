@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use bt_api::audio::EndpointKind;
 use pipewire as pw;
 use pw::{
     device::Device,
@@ -25,7 +26,7 @@ mod route;
 mod wait;
 use profile::parse_profile;
 pub use profile::set_profile;
-pub use route::{DefaultRouteOutcome, set_default_node};
+pub use route::set_default_node;
 use wait::Completion;
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -754,25 +755,6 @@ fn common_codec(endpoints: &[AudioEndpoint]) -> Option<&str> {
     let mut codecs = endpoints.iter().filter_map(|node| node.codec.as_deref());
     let first = codecs.next()?;
     codecs.all(|codec| codec == first).then_some(first)
-}
-
-/// Logical input/output direction; internal transport nodes are not selectable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub enum EndpointKind {
-    Sink,
-    Source,
-}
-
-impl EndpointKind {
-    /// Stable API name for endpoint keys and snapshots.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sink => "sink",
-            Self::Source => "source",
-        }
-    }
 }
 
 fn endpoint_kind(media_class: Option<&str>) -> Option<EndpointKind> {

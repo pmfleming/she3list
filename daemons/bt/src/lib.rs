@@ -3,7 +3,7 @@
 //! Backends expose testable operations independently of the service transport.
 //! Hardware operations require BlueZ/PipeWire; protocol metadata is available offline.
 #![recursion_limit = "256"]
-/// Versioned response envelopes and backend request validation.
+/// The answers to requests of the backend.
 pub mod api;
 /// PipeWire Bluetooth profiles, endpoints and change monitoring.
 pub mod audio;
@@ -22,13 +22,10 @@ mod frontend_contract;
 mod identity;
 mod maestro;
 mod management;
-/// Serialized snapshots, device capabilities and presentation metadata.
-pub mod model;
 mod obex;
 /// Pairing-agent prompts, responses and cancellation.
 pub mod pairing;
-/// Stable method, stream and schema registry for bt-api clients.
-pub mod protocol;
+mod presentation;
 mod rfkill;
 /// Capability-scoped connected-link RSSI broker; deployed as a separate service.
 pub mod rssi_helper;

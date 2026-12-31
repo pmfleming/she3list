@@ -79,7 +79,7 @@ impl Catalog {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Advertisement {
     pub model_id: [u8; 3],
-    pub capabilities: Option<crate::model::FastPairAdvertisementCapabilities>,
+    pub capabilities: Option<bt_api::model::FastPairAdvertisementCapabilities>,
 }
 
 /// Parse legacy Model ID data or GFPS 3.3.1 LE Audio Sharing data.
@@ -110,7 +110,7 @@ pub(super) fn advertisement(data: &[u8]) -> Option<Advertisement> {
             0 | 2 => return None,
             7 => model_id.replace(value.try_into().ok()?).is_some(),
             8 => capabilities
-                .replace(crate::model::FastPairAdvertisementCapabilities {
+                .replace(bt_api::model::FastPairAdvertisementCapabilities {
                     le_audio_sharing: value[0] & 2 != 0,
                     factory_new: value[0] & 1 != 0,
                 })

@@ -9,9 +9,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use bt_api::{
+    ApiError,
+    replies::{ErrorCode, ObexCapabilities},
+    requests::{ObexEvent, event},
+};
 use futures::StreamExt;
-use serde::Serialize;
-use serde_json::Value as JsonValue;
 use tokio::sync::{Mutex, broadcast, oneshot};
 use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::PropertiesProxy};
 
@@ -32,78 +35,58 @@ const SESSION_INTERFACE: &str = "org.bluez.obex.Session1";
 pub const AGENT_PATH: &str = "/org/laufan/BluetoothDaemon/ObexAgent";
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Serialize)]
-/// Transfer features currently available from obexd and the local authorization agent.
-pub struct ObexCapabilities {
-    pub available: bool,
-    pub outgoing_object_push: bool,
-    pub incoming_authorization: bool,
-    pub transfer_progress: bool,
-    pub cancellation: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-/// Transfer progress or authorization event correlated by request and opaque device IDs.
-pub struct ObexEvent {
-    pub event: String,
-    pub request_id: String,
-    pub direction: String,
-    pub device_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_name: Option<String>,
-    pub file_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    pub status: String,
-    pub transferred: u64,
-    pub size: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<JsonValue>,
-}
-
-impl ObexEvent {
-    pub(crate) fn outgoing(request_id: &str, device_key: &str, file_name: &str, size: u64) -> Self {
-        Self {
-            event: "queued".into(),
-            request_id: request_id.into(),
-            direction: "outgoing".into(),
-            device_key: device_key.into(),
-            device_name: None,
-            file_name: file_name.into(),
-            media_type: None,
-            status: "queued".into(),
-            transferred: 0,
-            size,
-            timeout_ms: None,
-            error: None,
-        }
-    }
-
-    fn updated(&self, update: &TransferUpdate) -> Self {
-        let mut event = self.clone();
-        lifecycle_event(&update.status).clone_into(&mut event.event);
-        event.status.clone_from(&update.status);
-        event.transferred = update.transferred;
-        event.size = update.size;
-        event
-    }
-
-    pub(crate) fn publish(&self, update: &TransferUpdate, events: &broadcast::Sender<Self>) {
-        tracing::debug!(request_id = %self.request_id, status = %update.status, transferred = update.transferred, size = update.size, "OBEX transfer status changed");
-        let _ = events.send(self.updated(update));
-    }
-
-    pub(crate) fn failed(mut self, error: JsonValue) -> Self {
-        self.event = "failed".into();
-        self.status = "error".into();
-        self.error = Some(error);
-        self
+/// The first event of a file that is sent, on which the later ones build.
+pub(crate) fn outgoing(
+    request_id: &str,
+    device_key: &str,
+    file_name: &str,
+    size: u64,
+) -> ObexEvent {
+    ObexEvent {
+        event: event::QUEUED.into(),
+        request_id: request_id.into(),
+        direction: "outgoing".into(),
+        device_key: device_key.into(),
+        device_name: None,
+        file_name: file_name.into(),
+        media_type: None,
+        status: "queued".into(),
+        transferred: 0,
+        size,
+        timeout_ms: None,
+        error: None,
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+fn updated(event: &ObexEvent, update: &TransferUpdate) -> ObexEvent {
+    ObexEvent {
+        event: lifecycle_event(&update.status).into(),
+        status: update.status.clone(),
+        transferred: update.transferred,
+        size: update.size,
+        ..event.clone()
+    }
+}
+
+pub(crate) fn publish(
+    event: &ObexEvent,
+    update: &TransferUpdate,
+    events: &broadcast::Sender<ObexEvent>,
+) {
+    tracing::debug!(request_id = %event.request_id, status = %update.status, transferred = update.transferred, size = update.size, "OBEX transfer status changed");
+    let _ = events.send(updated(event, update));
+}
+
+pub(crate) fn failed(event: ObexEvent, error: ApiError) -> ObexEvent {
+    ObexEvent {
+        event: event::FAILED.into(),
+        status: "error".into(),
+        error: Some(error),
+        ..event
+    }
+}
+
+#[derive(Debug, Clone)]
 /// Latest obexd transfer state; byte counts accumulate across property updates.
 pub struct TransferUpdate {
     pub status: String,
@@ -174,7 +157,7 @@ struct IncomingAuthorization {
 }
 
 impl IncomingAuthorization {
-    fn event(&self, event: &str, status: &str, timeout_ms: Option<u64>) -> ObexEvent {
+    fn event(&self, event: &'static str, status: &str, timeout_ms: Option<u64>) -> ObexEvent {
         ObexEvent {
             event: event.into(),
             request_id: self.request_id.clone(),
@@ -345,7 +328,7 @@ impl IncomingBroker {
             .insert(authorization.request_id.clone(), sender);
         tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, file_name = %authorization.file_name, size = authorization.details.size, "incoming OBEX authorization requested");
         let requested = authorization.event(
-            "authorization-requested",
+            event::AUTHORIZATION_REQUESTED,
             "awaiting-authorization",
             Some(AUTHORIZATION_TIMEOUT.as_millis() as u64),
         );
@@ -371,7 +354,7 @@ impl IncomingBroker {
                     .remove(&authorization.request_id);
                 let _ = self
                     .events
-                    .send(authorization.event("cancelled", "cancelled", None));
+                    .send(authorization.event(event::CANCELLED, "cancelled", None));
                 Err(ObexAgentError::Canceled(
                     "incoming transfer authorization timed out".into(),
                 ))
@@ -386,7 +369,7 @@ impl IncomingBroker {
     ) -> ObexAgentError {
         let _ = self
             .events
-            .send(authorization.event("cancelled", "cancelled", None));
+            .send(authorization.event(event::CANCELLED, "cancelled", None));
         error
     }
 
@@ -399,7 +382,7 @@ impl IncomingBroker {
         let events = self.events.clone();
         let cancellations = Arc::clone(&self.cancellations);
         let task_id = authorization.request_id.clone();
-        let event = authorization.event("queued", "queued", None);
+        let event = authorization.event(event::QUEUED, "queued", None);
         let destination = authorization
             .destination
             .path
@@ -418,7 +401,7 @@ impl IncomingBroker {
                         size: event.size,
                     },
                     cancel_receiver,
-                    |update| event.publish(update, &events),
+                    |update| publish(&event, update, &events),
                 )
                 .await
                 .context("monitor incoming OBEX transfer")
@@ -426,11 +409,8 @@ impl IncomingBroker {
             .await;
             cancellations.lock().await.remove(&task_id);
             if let Err(error) = result {
-                let error = serde_json::json!({
-                    "code": "obex-transfer-failed",
-                    "message": format!("{error:#}"),
-                });
-                let _ = events.send(event.failed(error));
+                let error = ErrorCode::ObexTransferFailed.error(format!("{error:#}"));
+                let _ = events.send(failed(event, error));
             }
         });
         destination
@@ -577,6 +557,7 @@ pub async fn probe(incoming_authorization: bool) -> Result<ObexCapabilities> {
         incoming_authorization,
         transfer_progress: true,
         cancellation: true,
+        reason: None,
     })
 }
 
@@ -794,11 +775,11 @@ async fn monitor_transfer(
 
 pub(crate) fn lifecycle_event(status: &str) -> &'static str {
     match status {
-        "complete" => "completed",
-        "cancelled" => "cancelled",
-        "error" => "failed",
-        "queued" => "queued",
-        _ => "progress",
+        "complete" => event::COMPLETED,
+        "cancelled" => event::CANCELLED,
+        "error" => event::FAILED,
+        "queued" => event::QUEUED,
+        _ => event::PROGRESS,
     }
 }
 
@@ -916,7 +897,7 @@ mod tests {
 
     #[test]
     fn refreshed_and_incremental_transfer_states_publish_consistent_events() {
-        use super::{HashMap, ObexEvent, OwnedVariant, TransferUpdate, Variant, broadcast};
+        use super::{HashMap, OwnedVariant, TransferUpdate, Variant, broadcast};
         let mut current = TransferUpdate {
             status: "queued".into(),
             transferred: 0,
@@ -926,7 +907,7 @@ mod tests {
             ("Status".into(), Variant::from("active").try_into().unwrap()),
             ("Size".into(), OwnedVariant::from(100_u64)),
         ]));
-        let event = ObexEvent::outgoing("request", "peer", "file", 1);
+        let event = super::outgoing("request", "peer", "file", 1);
         let (events, mut received) = broadcast::channel(1);
         for (status, expected, terminal) in [
             ("active", "progress", false),
@@ -939,10 +920,10 @@ mod tests {
                 ("Transferred", Variant::from(42_u64)),
             ]));
             assert_eq!(current.terminal(), terminal);
-            event.publish(&current, &events);
+            super::publish(&event, &current, &events);
             let published = received.try_recv().unwrap();
             assert_eq!(
-                (published.event.as_str(), published.status.as_str()),
+                (&*published.event, published.status.as_str()),
                 (expected, status)
             );
             assert_eq!((published.transferred, published.size), (42, 100));

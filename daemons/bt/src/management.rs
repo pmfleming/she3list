@@ -4,61 +4,17 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, anyhow, bail};
+use bt_api::{
+    model::{DevicePolicy, ManagementPolicy},
+    params::{DevicePolicyChange, LaunchState, ManagementChange, Param},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
 use crate::state;
 
-const POLICY_VERSION: u8 = 1;
 const RUNTIME_VERSION: u8 = 1;
 const DEVICE_POLICY_VERSION: u8 = 1;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// Persistent global Bluetooth startup and reconnect defaults.
-pub struct ManagementPolicy {
-    #[serde(default = "default_policy_version")]
-    pub version: u8,
-    #[serde(default = "default_launch_state")]
-    pub launch_state: String,
-    #[serde(default = "default_true")]
-    pub reconnect_on_resume: bool,
-    #[serde(default = "default_true")]
-    pub trust_after_pair: bool,
-    #[serde(default)]
-    pub preferred_adapter_key: String,
-    #[serde(default)]
-    pub show_blocked_devices: bool,
-    #[serde(default)]
-    pub show_recent_devices: bool,
-}
-
-impl Default for ManagementPolicy {
-    fn default() -> Self {
-        Self {
-            version: POLICY_VERSION,
-            launch_state: default_launch_state(),
-            reconnect_on_resume: true,
-            trust_after_pair: true,
-            preferred_adapter_key: String::new(),
-            show_blocked_devices: false,
-            show_recent_devices: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-/// Effective per-device policy after applying overrides to global defaults.
-#[cfg_attr(test, derive(Deserialize))]
-pub struct DevicePolicy {
-    pub reconnect_on_resume: bool,
-    pub trust_after_pair: bool,
-    pub power_on_connect: bool,
-    pub wait_for_services: bool,
-    pub fast_pair_controls_enabled: bool,
-    pub audio_route_on_connect: String,
-    pub preferred_audio_profile_key: Option<String>,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct DevicePolicyOverrides {
@@ -156,7 +112,7 @@ impl ManagementStore {
     ) -> Result<Self> {
         let policy: ManagementPolicy =
             load_state(policy_path.as_deref(), "Bluetooth management policy")?;
-        if policy.version != POLICY_VERSION {
+        if policy.version != ManagementPolicy::VERSION {
             bail!(
                 "unsupported Bluetooth management policy version {}",
                 policy.version
@@ -192,13 +148,13 @@ impl ManagementStore {
         self.policy_lock().clone()
     }
 
-    pub fn update(&self, values: &Value) -> Result<ManagementPolicy> {
-        let object = values
-            .as_object()
-            .context("management update must be an object")?;
+    /// # Errors
+    /// Why the change that came is refused, or that it could not be saved.
+    pub fn update(&self, change: &Param<ManagementChange>) -> Result<ManagementPolicy> {
+        let change = change.get().map_err(refused)?;
         let mut policy = self.policy_lock();
         let mut updated = policy.clone();
-        updated.apply(object)?;
+        apply(&mut updated, change);
         self.persist_policy(&updated)?;
         *policy = updated.clone();
         Ok(updated)
@@ -213,17 +169,21 @@ impl ManagementStore {
             .effective(&global)
     }
 
-    pub fn update_device_policy(&self, device_key: &str, values: &Value) -> Result<DevicePolicy> {
-        let object = values
-            .as_object()
-            .context("device policy update must be an object")?;
+    /// # Errors
+    /// Why the change that came is refused, or that it could not be saved.
+    pub fn update_device_policy(
+        &self,
+        device_key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<DevicePolicy> {
+        let change = change.get().map_err(refused)?;
         let mut policies = self.device_policy_lock();
         let mut updated = policies
             .devices
             .get(device_key)
             .cloned()
             .unwrap_or_default();
-        updated.apply(object)?;
+        updated.apply(change);
         self.persist_device_change(
             &mut policies,
             device_key,
@@ -306,35 +266,35 @@ impl ManagementStore {
     }
 }
 
-impl ManagementPolicy {
-    fn apply(&mut self, object: &serde_json::Map<String, Value>) -> Result<()> {
-        for (name, value) in object {
-            let target = match name.as_str() {
-                "launch_state" => {
-                    let value = value.as_str().context("launch_state must be a string")?;
-                    validate_launch_state(value)?;
-                    self.launch_state = value.into();
-                    continue;
-                }
-                "preferred_adapter_key" => {
-                    self.preferred_adapter_key = value
-                        .as_str()
-                        .context("preferred_adapter_key must be a string")?
-                        .into();
-                    continue;
-                }
-                "reconnect_on_resume" => &mut self.reconnect_on_resume,
-                "trust_after_pair" => &mut self.trust_after_pair,
-                "show_blocked_devices" => &mut self.show_blocked_devices,
-                "show_recent_devices" => &mut self.show_recent_devices,
-                _ => bail!("unsupported management setting '{name}'"),
-            };
-            *target = value
-                .as_bool()
-                .with_context(|| format!("{name} must be a boolean"))?;
+fn apply(policy: &mut ManagementPolicy, change: &ManagementChange) {
+    fn set<T: Clone>(target: &mut T, value: Option<&T>) {
+        if let Some(value) = value {
+            target.clone_from(value);
         }
-        Ok(())
     }
+    if let Some(state) = change.launch_state {
+        policy.launch_state = state.as_str().into();
+    }
+    set(
+        &mut policy.preferred_adapter_key,
+        change.preferred_adapter_key.as_ref(),
+    );
+    set(
+        &mut policy.reconnect_on_resume,
+        change.reconnect_on_resume.as_ref(),
+    );
+    set(
+        &mut policy.trust_after_pair,
+        change.trust_after_pair.as_ref(),
+    );
+    set(
+        &mut policy.show_blocked_devices,
+        change.show_blocked_devices.as_ref(),
+    );
+    set(
+        &mut policy.show_recent_devices,
+        change.show_recent_devices.as_ref(),
+    );
 }
 
 impl DevicePolicyOverrides {
@@ -355,47 +315,31 @@ impl DevicePolicyOverrides {
         }
     }
 
-    fn apply(&mut self, object: &serde_json::Map<String, Value>) -> Result<()> {
-        for (name, value) in object {
-            let target = match name.as_str() {
-                "audio_route_on_connect" => {
-                    self.audio_route_on_connect = optional_value(
-                        value,
-                        name,
-                        |value| {
-                            value
-                                .as_str()
-                                .filter(|value| ["keep", "switch"].contains(value))
-                                .map(str::to_owned)
-                        },
-                        "keep, switch, or null",
-                    )?;
-                    continue;
-                }
-                "preferred_audio_profile_key" => {
-                    self.preferred_audio_profile_key = optional_value(
-                        value,
-                        name,
-                        |value| {
-                            value
-                                .as_str()
-                                .filter(|value| !value.is_empty())
-                                .map(str::to_owned)
-                        },
-                        "a non-empty string or null",
-                    )?;
-                    continue;
-                }
-                "reconnect_on_resume" => &mut self.reconnect_on_resume,
-                "trust_after_pair" => &mut self.trust_after_pair,
-                "power_on_connect" => &mut self.power_on_connect,
-                "wait_for_services" => &mut self.wait_for_services,
-                "fast_pair_controls_enabled" => &mut self.fast_pair_controls_enabled,
-                _ => bail!("unsupported per-device management setting '{name}'"),
-            };
-            *target = optional_value(value, name, Value::as_bool, "a boolean or null")?;
+    fn apply(&mut self, change: &DevicePolicyChange) {
+        fn set<T: Clone>(target: &mut Option<T>, value: Option<&Option<T>>) {
+            if let Some(value) = value {
+                target.clone_from(value);
+            }
         }
-        Ok(())
+        if let Some(route) = change.audio_route_on_connect {
+            self.audio_route_on_connect = route.map(|route| route.as_str().into());
+        }
+        set(
+            &mut self.preferred_audio_profile_key,
+            change.preferred_audio_profile_key.as_ref(),
+        );
+        for (target, value) in [
+            (&mut self.reconnect_on_resume, change.reconnect_on_resume),
+            (&mut self.trust_after_pair, change.trust_after_pair),
+            (&mut self.power_on_connect, change.power_on_connect),
+            (&mut self.wait_for_services, change.wait_for_services),
+            (
+                &mut self.fast_pair_controls_enabled,
+                change.fast_pair_controls_enabled,
+            ),
+        ] {
+            set(target, value.as_ref());
+        }
     }
 }
 
@@ -428,49 +372,40 @@ fn load_state<T: DeserializeOwned + Default>(
         .map(|value| value.flatten().unwrap_or_default())
 }
 
-fn optional_value<T>(
-    value: &Value,
-    name: &str,
-    parse: impl FnOnce(&Value) -> Option<T>,
-    expected: &str,
-) -> Result<Option<T>> {
-    match value {
-        Value::Null => Ok(None),
-        value => parse(value)
-            .map(Some)
-            .with_context(|| format!("{name} must be {expected}")),
-    }
+fn refused(text: &str) -> anyhow::Error {
+    anyhow!(text.to_owned())
 }
 
 fn validate_launch_state(value: &str) -> Result<()> {
-    if ["remember", "enable", "disable"].contains(&value) {
-        Ok(())
-    } else {
+    if LaunchState::parse(value).is_none() {
         bail!("launch_state must be remember, enable, or disable")
     }
+    Ok(())
 }
 
-const fn default_policy_version() -> u8 {
-    POLICY_VERSION
-}
 const fn default_runtime_version() -> u8 {
     RUNTIME_VERSION
 }
 const fn default_device_policy_version() -> u8 {
     DEVICE_POLICY_VERSION
 }
-fn default_launch_state() -> String {
-    "remember".into()
-}
-const fn default_true() -> bool {
-    true
-}
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use bt_api::params::{DevicePolicyChange, DevicePolicyUpdate, ManagementChange, Param};
+    use serde_json::{Value, json};
 
     use super::ManagementStore;
+
+    fn all(change: Value) -> Param<ManagementChange> {
+        serde_json::from_value(change).unwrap()
+    }
+
+    fn one(mut change: Value) -> Param<DevicePolicyChange> {
+        change["key"] = json!("peer");
+        let update: DevicePolicyUpdate = serde_json::from_value(change).unwrap();
+        update.changes
+    }
 
     #[test]
     fn policy_updates_validate_persist_reset_and_roll_back_failed_saves() {
@@ -482,7 +417,7 @@ mod tests {
             json!({"unknown": true}),
             json!({"launch_state": "disable", "reconnect_on_resume": "yes"}),
         ] {
-            assert!(store.update(&invalid).is_err());
+            assert!(store.update(&all(invalid)).is_err());
             assert_eq!(store.policy(), super::ManagementPolicy::default());
         }
         let defaults = store.device_policy("peer");
@@ -496,7 +431,7 @@ mod tests {
             ("preferred_audio_profile_key", json!("profile"), json!("")),
         ] {
             let policy = store
-                .update_device_policy("peer", &json!({name: value}))
+                .update_device_policy("peer", &one(json!({name: value})))
                 .unwrap();
             assert_eq!(serde_json::to_value(&policy).unwrap()[name], value);
             store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
@@ -504,13 +439,13 @@ mod tests {
             assert_eq!(store.device_policy("other"), defaults);
             assert!(
                 store
-                    .update_device_policy("peer", &json!({name: invalid}))
+                    .update_device_policy("peer", &one(json!({name: invalid})))
                     .is_err()
             );
             assert_eq!(store.device_policy("peer"), policy);
             assert_eq!(
                 store
-                    .update_device_policy("peer", &json!({name: null}))
+                    .update_device_policy("peer", &one(json!({name: null})))
                     .unwrap(),
                 defaults
             );
@@ -519,29 +454,29 @@ mod tests {
             store
                 .update_device_policy(
                     "peer",
-                    &json!({"audio_route_on_connect": "switch", "unknown": true})
+                    &one(json!({"audio_route_on_connect": "switch", "unknown": true}))
                 )
                 .is_err()
         );
         assert_eq!(store.device_policy("peer"), defaults);
         let policy = store
-            .update_device_policy("peer", &json!({"trust_after_pair": false}))
+            .update_device_policy("peer", &one(json!({"trust_after_pair": false})))
             .unwrap();
         store
-            .update_device_policy("other", &json!({"trust_after_pair": false}))
+            .update_device_policy("other", &one(json!({"trust_after_pair": false})))
             .unwrap();
         // Failed updates and Forget must both leave the saved and live policy retryable.
         store.device_policy_path = Some(path.join("blocked.json"));
         for key in ["peer", "new"] {
             assert!(
                 store
-                    .update_device_policy(key, &json!({"fast_pair_controls_enabled": false}))
+                    .update_device_policy(key, &one(json!({"fast_pair_controls_enabled": false})))
                     .is_err()
             );
         }
         assert!(
             store
-                .update_device_policy("peer", &json!({"trust_after_pair": null}))
+                .update_device_policy("peer", &one(json!({"trust_after_pair": null})))
                 .is_err()
         );
         store.forget_device_policy("peer");
@@ -560,7 +495,9 @@ mod tests {
         assert_eq!(saved.device_policy("peer"), defaults);
         assert_eq!(saved.device_policy("other"), policy);
         let global = store
-            .update(&json!({"launch_state": "disable", "preferred_adapter_key": "adapter-opaque"}))
+            .update(&all(
+                json!({"launch_state": "disable", "preferred_adapter_key": "adapter-opaque"}),
+            ))
             .unwrap();
         assert_eq!(global.launch_state, "disable");
         assert_eq!(store.policy().preferred_adapter_key, "adapter-opaque");

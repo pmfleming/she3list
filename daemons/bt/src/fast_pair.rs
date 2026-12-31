@@ -24,10 +24,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{
-    identity::DeviceIdentityRegistry,
-    model::{Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl},
-};
+use bt_api::model::{Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl};
+
+use crate::identity::DeviceIdentityRegistry;
 
 mod audio_switch;
 mod capabilities;
@@ -82,7 +81,7 @@ struct RuntimeReport {
     ble_address: Option<Address>,
     multipoint: Option<FastPairMultipoint>,
     noise_control: Option<FastPairNoiseControl>,
-    last_switch: Option<crate::model::FastPairSwitchEvent>,
+    last_switch: Option<bt_api::model::FastPairSwitchEvent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

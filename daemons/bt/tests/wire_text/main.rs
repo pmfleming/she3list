@@ -2,14 +2,14 @@
 //!
 //! The contract tests compare JSON values, which does not show the order of the keys.
 //! This one runs the daemon's program on a private bus with a made-up BlueZ and obexd,
-//! and compares every message with `test_support/wire-v2.txt`: a name, a tab and the
+//! and compares every message with `bt_api::fixtures::FROZEN_TEXT`: a name, a tab and the
 //! text. Only what differs from run to run is replaced, see [`Transcript::steady`].
 //!
 //! `BT_WIRE_RECORD=<file>` writes what was sent instead of comparing it.
 //!
 //! Never switched here: the power of all adapters at once. That also writes to
 //! `/dev/rfkill`, which is the radio of the machine that runs the test. For the same
-//! reason no operation powers an adapter on. `src/daemon/tests/socket/wire_text.rs` has
+//! reason no operation powers an adapter on. `src/daemon/tests/forced.rs` has
 //! these, and what no caller can bring about.
 use std::{
     collections::VecDeque,
@@ -36,7 +36,7 @@ mod test_bus;
 use bluez::{Connects, Error, Radio};
 use test_bus::{Bus, Process};
 
-const FROZEN: &str = include_str!("../../test_support/wire-v2.txt");
+const FROZEN: &str = bt_api::fixtures::FROZEN_TEXT;
 
 /// The messages in the order in which they were asked for.
 #[derive(Default)]

@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::model::RadioState;
+use bt_api::model::RadioState;
 
 const RFKILL_TYPE_BLUETOOTH: u8 = 2;
 const RFKILL_OP_CHANGE_ALL: u8 = 3;

@@ -6,22 +6,27 @@
 //! types. Nothing here may be recorded again without changing the wire.
 use std::sync::Arc;
 
+use bt_api::{
+    audio::{DefaultRouteOutcome, Device},
+    events::Event,
+    fixtures::FROZEN_FORCED_TEXT,
+    model::Snapshot,
+    replies::{ErrorCode, Refusal, answer, refused},
+    stream,
+};
 use serde_json::{Value, json};
-use shelllist_daemon_core::Correlation;
-use shelllist_daemon_core::wire::EventBody;
 use shelllist_daemon_tokio::BroadcastEvent;
 
-use super::{TestBackend, adapter::Effects, daemon};
-use crate::{
-    audio::DefaultRouteOutcome,
-    daemon::{
-        AUDIO_STREAM, BluetoothDaemon, CHANGED_STREAM, OBEX_STREAM, OPERATION_STREAM,
-        PAIRING_STREAM, Published, SCAN_STREAM, SharedSnapshot, audio, subscription,
-    },
-    model::{Snapshot, audio_wire},
+use super::{
+    TestBackend,
+    adapter::{Effects, update},
+    daemon,
+};
+use crate::daemon::{
+    BluetoothDaemon, Published, SharedSnapshot, audio, nameless,
+    subscription::{self, Named, SharedAudio},
 };
 
-const FROZEN: &str = include_str!("../../../test_support/wire-forced-v2.txt");
 const EPOCH: &str = "00000000-0000-4000-8000-000000000001";
 const EPOCH_BEFORE: &str = "00000000-0000-4000-8000-000000000002";
 
@@ -38,7 +43,7 @@ impl Transcript {
             std::fs::write(path, self.0.join("\n") + "\n").unwrap();
             return;
         }
-        let frozen = FROZEN.lines().collect::<Vec<_>>();
+        let frozen = FROZEN_FORCED_TEXT.lines().collect::<Vec<_>>();
         for (message, frozen) in self.0.iter().zip(&frozen) {
             assert_eq!(message, frozen);
         }
@@ -46,11 +51,8 @@ impl Transcript {
     }
 }
 
-fn event(stream: &str, (name, body): (&str, EventBody)) -> Value {
-    let correlation = Correlation::Subscription("subscription-1");
-    body.envelope(crate::protocol::IDENTITY, stream, name, correlation)
-        .into_value()
-        .unwrap()
+fn event(stream: &str, (name, data): Named) -> Value {
+    Event::new(stream, &name, "subscription-1", data).into_value()
 }
 
 /// A daemon state at a fixed place, so that the text holds no random epoch.
@@ -231,7 +233,7 @@ fn every_reason() -> Snapshot {
     }))
 }
 
-fn audio_devices() -> Vec<audio_wire::Device> {
+fn audio_devices() -> Vec<Device> {
     serde_json::from_value(json!([
         {
             "device_key": "device-buds", "active_profile_key": "audio-profile-high",
@@ -272,25 +274,18 @@ fn audio_devices() -> Vec<audio_wire::Device> {
     .unwrap()
 }
 
-fn heard() -> Value {
-    crate::api::success(json!({ "audio_devices": audio_devices() }))
+fn heard() -> SharedAudio {
+    Ok(audio_devices())
 }
 
-fn unheard() -> Value {
-    crate::api::error("audio-unavailable", "connect to PipeWire: gone".into())
-}
-
-fn loading_audio() -> Value {
-    crate::api::error(
-        "snapshot-loading",
-        "Bluetooth audio snapshot is loading".to_string(),
-    )
+fn unheard() -> SharedAudio {
+    Err(ErrorCode::AudioUnavailable.error("connect to PipeWire: gone"))
 }
 
 async fn snapshots(kept: &mut Transcript) {
     let (daemon, _, _) = daemon(true);
     let full = Arc::new(every_field());
-    let (before, stream) = (Some(EPOCH_BEFORE), CHANGED_STREAM);
+    let (before, stream) = (Some(EPOCH_BEFORE), stream::CHANGED);
     for (name, value) in [
         ("every field", SharedSnapshot::Available(Arc::clone(&full))),
         (
@@ -306,7 +301,7 @@ async fn snapshots(kept: &mut Transcript) {
     daemon.snapshots.send_replace(next.clone());
     let reply = call(&daemon, "bluetooth.snapshot", json!({})).await;
     kept.keep("reply bluetooth.snapshot after an epoch", &reply);
-    let changed = event(stream, subscription::snapshot_fields(next, "changed"));
+    let changed = event(stream, subscription::snapshot_event(next, "changed"));
     kept.keep("event bluetooth.changed changed after an epoch", &changed);
 
     daemon
@@ -314,7 +309,7 @@ async fn snapshots(kept: &mut Transcript) {
         .send_replace(state(SharedSnapshot::Loading));
     let reply = call(&daemon, "bluetooth.snapshot", json!({})).await;
     kept.keep("error bluetooth.snapshot loading", &reply);
-    let loading = subscription::snapshot_fields(state(SharedSnapshot::Loading), "subscribed");
+    let loading = subscription::snapshot_event(state(SharedSnapshot::Loading), "subscribed");
     kept.keep("event bluetooth.changed loading", &event(stream, loading));
 }
 
@@ -322,7 +317,10 @@ async fn sound(kept: &mut Transcript) {
     let (daemon, _, _) = daemon(true);
     for (name, value) in [
         ("reply bluetooth.audio.snapshot", heard()),
-        ("error bluetooth.audio.snapshot loading", loading_audio()),
+        (
+            "error bluetooth.audio.snapshot loading",
+            subscription::audio_loading(),
+        ),
     ] {
         daemon.audio_snapshots.send_replace(state(value));
         let reply = call(&daemon, "bluetooth.audio.snapshot", json!({})).await;
@@ -331,11 +329,15 @@ async fn sound(kept: &mut Transcript) {
     for (name, value, phase) in [
         ("subscribed", heard(), "subscribed"),
         ("changed", heard(), "changed"),
-        ("unavailable loading", loading_audio(), "subscribed"),
+        (
+            "unavailable loading",
+            subscription::audio_loading(),
+            "subscribed",
+        ),
     ] {
         let sent = event(
-            AUDIO_STREAM,
-            subscription::audio_fields(state(value), phase),
+            stream::AUDIO,
+            subscription::audio_event(state(value), phase),
         );
         kept.keep(&format!("event bluetooth.audio.changed {name}"), &sent);
     }
@@ -369,7 +371,7 @@ async fn sound(kept: &mut Transcript) {
             route(true, false),
         ),
     ] {
-        let reply = audio::applied_response(seen, remember, error, route);
+        let reply = answer(audio::applied(seen, remember, error, route).map(Into::into));
         let kind = if reply["ok"] == true {
             "reply"
         } else {
@@ -381,49 +383,35 @@ async fn sound(kept: &mut Transcript) {
         ("setProfile", audio::PROFILE),
         ("setDefault", audio::DEFAULT),
     ] {
-        let refusal = crate::api::error(
-            change.unavailable_code,
-            change.unavailable_message.to_string(),
-        );
+        let (code, message) = change.unavailable;
+        let refusal = refused(Refusal::new(code, message));
         kept.keep(
             &format!("error bluetooth.audio.{method} unavailable"),
             &refusal,
         );
     }
-    let refusal = crate::api::error("audio-operation-failed", "set the profile: refused".into());
+    let refusal = refused(Refusal::new(
+        ErrorCode::AudioOperationFailed,
+        "set the profile: refused",
+    ));
     kept.keep("error bluetooth.audio.setProfile failed", &refusal);
 }
 
 fn gaps(kept: &mut Transcript) {
-    fn gap<T: serde::Serialize>(name: fn(&T) -> &str) -> (String, EventBody) {
-        let lagged = BroadcastEvent::Lagged(7);
-        let (event, body) = subscription::broadcast_fields(&lagged, name);
-        (event.to_owned(), body)
-    }
-    for (stream, (name, body)) in [
-        (
-            PAIRING_STREAM,
-            gap::<crate::pairing::PairingEvent>(|event| &event.event),
-        ),
-        (
-            OPERATION_STREAM,
-            gap::<super::OperationEvent>(|event| event.event),
-        ),
-        (SCAN_STREAM, gap::<super::ScanEvent>(|event| &event.event)),
-        (
-            OBEX_STREAM,
-            gap::<crate::obex::ObexEvent>(|event| &event.event),
-        ),
+    for stream in [
+        stream::PAIRING,
+        stream::OPERATION,
+        stream::SCAN,
+        stream::OBEX,
     ] {
-        kept.keep(
-            &format!("event {stream} gap"),
-            &event(stream, (&name, body)),
-        );
+        let lagged = BroadcastEvent::<()>::Lagged(7);
+        let gap = subscription::broadcast_event(lagged, |()| None).unwrap();
+        kept.keep(&format!("event {stream} gap"), &event(stream, gap));
     }
 }
 
 async fn adapters(kept: &mut Transcript) {
-    let update = json!({"key": "adapter-study", "changes": {"alias": "Study"}});
+    let patch = json!({"key": "adapter-study", "changes": {"alias": "Study"}});
     for (name, panics) in [
         ("reply bluetooth.adapter.update without a snapshot", false),
         ("error bluetooth.adapter.update without an outcome", true),
@@ -436,8 +424,7 @@ async fn adapters(kept: &mut Transcript) {
             scanning: Arc::default(),
             adapter: Some(Arc::new(effects)),
         });
-        let mut reply =
-            crate::api::dispatch(backend, "bluetooth.adapter.update", update.clone()).await;
+        let mut reply = update(backend, patch.clone()).await;
         if let Some(message) = reply["error"]["message"].as_str() {
             // The runtime numbers its tasks; everything else is the daemon's.
             let (before, after) = message.split_once(": task ").unwrap();
@@ -465,11 +452,9 @@ async fn stages(kept: &mut Transcript) {
     let receipt = call(&daemon, "bluetooth.device.operation", params).await;
     let id = receipt["data"]["operation"]["request_id"].as_str().unwrap();
     loop {
-        let update = events.recv().await.unwrap();
-        let (name, stage) = (update.event, update.stage);
-        let update = BroadcastEvent::Item(update);
-        let fields = subscription::broadcast_fields(&update, |event| event.event);
-        let text = event(OPERATION_STREAM, fields).to_string();
+        let update = events.recv().await.unwrap().event;
+        let (name, stage) = (update.event.clone(), update.stage.clone());
+        let text = event(stream::OPERATION, subscription::operation_event(update)).to_string();
         let message = serde_json::from_str(&text.replace(id, "operation-1")).unwrap();
         if name == "completed" {
             break;
@@ -499,14 +484,11 @@ async fn full(kept: &mut Transcript) {
             "too late",
             shelllist_daemon_tokio::TaskAdmissionError::Closed.to_string(),
         ),
-        (
-            "nameless",
-            "D-Bus caller identity is unavailable".to_string(),
-        ),
     ] {
-        let refusal = crate::api::error("subscription-unavailable", message);
-        kept.keep(&format!("error subscribe {name}"), &refusal);
+        let refusal = Refusal::new(ErrorCode::SubscriptionUnavailable, message);
+        kept.keep(&format!("error subscribe {name}"), &refused(refusal));
     }
+    kept.keep("error subscribe nameless", &refused(nameless()));
 
     // Nobody can end an incoming transfer but a caller the daemon does not know.
     daemon.obex.incoming.pretend_active("obex-incoming-1").await;
@@ -522,9 +504,8 @@ async fn pairing(kept: &mut Transcript) {
     let key = daemon.pairing.device_key("hci0", bluer::Address::any());
     tokio::time::sleep(std::time::Duration::from_secs(61)).await;
     for name in ["requested", "cancelled too late"] {
-        let update = BroadcastEvent::Item(events.recv().await.unwrap());
-        let fields = subscription::broadcast_fields(&update, |event| &event.event);
-        let text = event(PAIRING_STREAM, fields).to_string();
+        let update = events.recv().await.unwrap();
+        let text = event(stream::PAIRING, subscription::pairing_event(update)).to_string();
         let message = serde_json::from_str(&text.replace(&key, "device-lantern")).unwrap();
         kept.keep(&format!("event pairing.request {name}"), &message);
     }

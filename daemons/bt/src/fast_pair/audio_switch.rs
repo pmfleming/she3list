@@ -1,7 +1,7 @@
 //! Google Audio Switch Message Stream notifications. Full advertisement-driven
 //! Audio Switch seeker policy is not advertised: Shelllist does not implement it.
-use crate::model::FastPairSwitchEvent;
 use anyhow::{Result, ensure};
+use bt_api::model::FastPairSwitchEvent;
 
 /// Decode and timestamp a received notification, without advertising seeker support.
 pub(super) fn notification(payload: &[u8]) -> Result<FastPairSwitchEvent> {
@@ -22,7 +22,7 @@ pub(super) fn notification(payload: &[u8]) -> Result<FastPairSwitchEvent> {
     };
     // This is a remote-controlled display string, not markup, a shell argument,
     // or a trustworthy identity. Strip controls/bidi formatting and bound it.
-    let name = crate::model::remote_text(std::str::from_utf8(&payload[2..])?, 128);
+    let name = crate::presentation::remote_text(std::str::from_utf8(&payload[2..])?, 128);
     Ok(FastPairSwitchEvent {
         reason: reason.into(),
         target: target.into(),

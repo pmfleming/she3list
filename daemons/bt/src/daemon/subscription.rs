@@ -1,11 +1,18 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use serde::Serialize;
-use serde_json::{Value, json};
-use shelllist_daemon_core::{
+use bt_api::{
     ApiError,
-    wire::{EventBody, Gap, GapReason},
+    audio::Device,
+    events::{self, AudioData, Data, Event, StateData},
+    model::Snapshot,
+    replies::{
+        AudioReply, ErrorCode, Refusal, StateReply, Subscribed, Subscription, answer, refused,
+    },
+    requests::{ObexEvent, OperationEvent, PairingEvent, ScanEvent},
+    stream,
 };
+use serde_json::{Value, json};
+use shelllist_daemon_core::wire::Gap;
 use shelllist_daemon_tokio::{BroadcastEvent, WatchPhase, forward_broadcast, forward_watch};
 use tokio::{
     sync::{broadcast, watch},
@@ -13,12 +20,8 @@ use tokio::{
 };
 use zbus::{names::UniqueName, object_server::SignalEmitter};
 
-use crate::{api, model::Snapshot, protocol};
-
-use super::{
-    AUDIO_STREAM, BluetoothDaemon, CHANGED_STREAM, INTERFACE, OBEX_STREAM, OPERATION_STREAM,
-    PAIRING_STREAM, SCAN_STREAM, published::Published,
-};
+use super::{BluetoothDaemon, operation::Update, published::Published};
+use crate::api::Answer;
 
 /// One captured state feeds both request responses and subscription events.
 #[derive(Clone, PartialEq)]
@@ -27,6 +30,9 @@ pub(super) enum SharedSnapshot {
     Available(Arc<Snapshot>),
     Unavailable(Arc<String>),
 }
+
+/// The sound of the devices, or why nobody knows it now.
+pub(super) type SharedAudio = Result<Vec<Device>, ApiError>;
 
 impl From<anyhow::Result<Snapshot>> for SharedSnapshot {
     fn from(result: anyhow::Result<Snapshot>) -> Self {
@@ -37,29 +43,46 @@ impl From<anyhow::Result<Snapshot>> for SharedSnapshot {
     }
 }
 
-impl SharedSnapshot {
-    pub(super) fn response(&self) -> Value {
-        match self {
-            Self::Loading => api::error("snapshot-loading", "Bluetooth snapshot is loading".into()),
-            Self::Available(snapshot) => api::success(json!({ "snapshot": snapshot })),
-            Self::Unavailable(error) => api::error("bluez-unavailable", error.to_string()),
-        }
-    }
+pub(super) fn audio_loading() -> SharedAudio {
+    Err(ErrorCode::SnapshotLoading.error("Bluetooth audio snapshot is loading"))
 }
 
 impl Published<SharedSnapshot> {
-    pub(super) fn response(&self) -> Value {
-        self.stamp(self.value.response())
+    pub(super) fn answer(&self) -> Answer<StateReply> {
+        let state = self.watermark.clone();
+        let error = match &self.value {
+            SharedSnapshot::Available(snapshot) => {
+                return Ok(StateReply {
+                    snapshot: Arc::clone(snapshot),
+                    state,
+                });
+            }
+            SharedSnapshot::Loading => {
+                ErrorCode::SnapshotLoading.error("Bluetooth snapshot is loading")
+            }
+            SharedSnapshot::Unavailable(error) => ErrorCode::BluezUnavailable.error(error.as_str()),
+        };
+        Err(Refusal {
+            error,
+            state: Some(Box::new(state)),
+        })
     }
 }
 
-fn valid_streams(streams: &[String]) -> bool {
-    !streams.is_empty()
-        && streams.iter().all(|requested| {
-            protocol::STREAMS
-                .iter()
-                .any(|(supported, _)| requested == supported)
-        })
+impl Published<SharedAudio> {
+    pub(super) fn answer(&self) -> Answer<AudioReply> {
+        let state = self.watermark.clone();
+        match self.value.clone() {
+            Ok(audio_devices) => Ok(AudioReply {
+                audio_devices,
+                state,
+            }),
+            Err(error) => Err(Refusal {
+                error,
+                state: Some(Box::new(state)),
+            }),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -108,15 +131,16 @@ async fn start_target(
     signal_emitter: Target,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> String {
-    if !valid_streams(&streams) {
+    let known = |stream: &String| bt_api::STREAMS.contains(&stream.as_str());
+    if streams.is_empty() || !streams.iter().all(known) {
         tracing::warn!(
             ?streams,
             "subscription rejected because it contains unsupported streams"
         );
-        return api::error(
-            "unsupported-stream",
-            "Subscriptions require bluetooth.changed, pairing.request, bluetooth.operation, bluetooth.scan, bluetooth.audio.changed, and/or bluetooth.obex.transfer".to_string(),
-        )
+        return refused(Refusal::new(
+            ErrorCode::UnsupportedStream,
+            "Subscriptions require bluetooth.changed, pairing.request, bluetooth.operation, bluetooth.scan, bluetooth.audio.changed, and/or bluetooth.obex.transfer",
+        ))
         .to_string();
     }
 
@@ -130,287 +154,224 @@ async fn start_target(
     let obex_events = daemon.obex.subscribe();
 
     tracing::info!(%subscription_id, %owner, ?streams, "subscription started");
-    let response =
-        api::success(json!({ "subscription": { "id": id, "streams": streams } })).to_string();
+    let reply = Subscribed {
+        subscription: Subscription {
+            id: id.clone(),
+            streams: streams.clone(),
+        },
+    };
     let operation_owner = owner.clone();
     let events = async move {
         let wants = |target| streams.iter().any(|stream| stream == target);
         let mut forwarders = JoinSet::new();
         macro_rules! forward {
-            ($stream:expr, $receiver:expr) => {
-                forward!($stream, $receiver, forward_events, |event| &event.event);
-            };
-            ($stream:expr, $receiver:expr, $forward:ident, $fields:expr) => {
+            ($stream:expr, $forward:ident($receiver:expr, $($read:expr),+)) => {
                 if wants($stream) {
-                    forwarders.spawn($forward(
-                        $receiver,
-                        signal_emitter.clone(),
-                        subscription_id.clone(),
-                        $stream,
-                        $fields,
-                    ));
+                    let subscriber = Subscriber {
+                        target: signal_emitter.clone(),
+                        id: subscription_id.clone(),
+                        stream: $stream,
+                    };
+                    forwarders.spawn($forward(subscriber, $receiver, $($read),+));
                 }
             };
         }
+        forward!(stream::CHANGED, forward_state(snapshots, snapshot_event));
+        forward!(stream::AUDIO, forward_state(audio_snapshots, audio_event));
         forward!(
-            CHANGED_STREAM,
-            snapshots,
-            forward_snapshots,
-            snapshot_fields
+            stream::PAIRING,
+            forward_events(pairing_events, |event| Some(pairing_event(event)))
         );
         forward!(
-            AUDIO_STREAM,
-            audio_snapshots,
-            forward_snapshots,
-            audio_fields
+            stream::OPERATION,
+            forward_events(operation_events, move |update: Update| {
+                let own = update.visible_to(Some(&operation_owner));
+                own.then(|| operation_event(update.event))
+            })
         );
-        forward!(PAIRING_STREAM, pairing_events);
-        if wants(OPERATION_STREAM) {
-            forwarders.spawn(forward_events_filtered(
-                operation_events,
-                signal_emitter.clone(),
-                subscription_id.clone(),
-                OPERATION_STREAM,
-                |event| event.event,
-                move |event| event.visible_to(Some(&operation_owner)),
-            ));
-        }
-        forward!(SCAN_STREAM, scan_events);
-        forward!(OBEX_STREAM, obex_events);
+        forward!(
+            stream::SCAN,
+            forward_events(scan_events, |event| Some(scan_event(event)))
+        );
+        forward!(
+            stream::OBEX,
+            forward_events(obex_events, |event| Some(obex_event(event)))
+        );
         if let Some(Err(error)) = forwarders.join_next().await {
             tracing::error!(%subscription_id, %error, "subscription forwarder task failed");
         }
         forwarders.abort_all();
         tracing::info!(%subscription_id, "subscription ended");
     };
-    if let Err(error) = daemon
+    let started = daemon
         .subscriptions
-        .spawn_until(id, Some(owner), stop, events)
-    {
-        return api::error("subscription-unavailable", error.to_string()).to_string();
+        .spawn_until(id, Some(owner), stop, events);
+    let unavailable = |error: shelllist_daemon_tokio::TaskAdmissionError| {
+        Refusal::new(ErrorCode::SubscriptionUnavailable, error.to_string())
+    };
+    answer(started.map(|()| reply.into()).map_err(unavailable)).to_string()
+}
+
+/// The name of an event, and what it carries.
+pub(super) type Named = (Cow<'static, str>, Data);
+
+// An event about a request also has its name in the record of the request.
+pub(super) fn pairing_event(event: PairingEvent) -> Named {
+    (event.event.clone(), Data::Pairing(event))
+}
+
+pub(super) fn operation_event(event: OperationEvent) -> Named {
+    (event.event.clone(), Data::Operation(event))
+}
+
+pub(super) fn scan_event(event: ScanEvent) -> Named {
+    (event.event.clone(), Data::Scan(event))
+}
+
+pub(super) fn obex_event(event: ObexEvent) -> Named {
+    (event.event.clone(), Data::Obex(event))
+}
+
+/// `name` is `subscribed` or `changed`; a state that is none has a name of its own.
+pub(super) fn snapshot_event(state: Published<SharedSnapshot>, name: &'static str) -> Named {
+    if let SharedSnapshot::Loading = state.value {
+        return (events::LOADING.into(), Data::Loading(state.watermark));
     }
-    response
-}
-
-async fn forward_events<T>(
-    receiver: broadcast::Receiver<T>,
-    emitter: Target,
-    subscription_id: String,
-    stream: &'static str,
-    event_name: fn(&T) -> &str,
-) where
-    T: Clone + Send + Serialize + 'static,
-{
-    forward_events_filtered(
-        receiver,
-        emitter,
-        subscription_id,
-        stream,
-        event_name,
-        |_| true,
-    )
-    .await;
-}
-
-async fn forward_events_filtered<T>(
-    receiver: broadcast::Receiver<T>,
-    emitter: Target,
-    subscription_id: String,
-    stream: &'static str,
-    event_name: fn(&T) -> &str,
-    visible: impl Fn(&T) -> bool + Send + Sync + 'static,
-) where
-    T: Clone + Send + Serialize + 'static,
-{
-    let emitter = &emitter;
-    let visible = &visible;
-    let subscription_id = subscription_id.as_str();
-    forward_broadcast(receiver, move |update| async move {
-        if let BroadcastEvent::Item(event) = &update
-            && !visible(event)
-        {
-            return;
+    match state.answer() {
+        Ok(StateReply { snapshot, state }) => {
+            (name.into(), Data::Snapshot(StateData { snapshot, state }))
         }
-        // Broadcast lag is explicit loss, not a sequence after owner filtering.
-        if let BroadcastEvent::Lagged(skipped) = &update {
-            tracing::warn!(%subscription_id, %stream, skipped, "subscription events were dropped");
-        }
-        let (event, fields) = broadcast_fields(&update, event_name);
-        emit_event(emitter, stream, subscription_id, event, fields).await;
-    })
-    .await;
-    tracing::warn!(%subscription_id, %stream, "subscription event source closed");
-}
-
-pub(super) fn broadcast_fields<T: Serialize>(
-    update: &BroadcastEvent<T>,
-    event_name: fn(&T) -> &str,
-) -> (&str, EventBody) {
-    match update {
-        BroadcastEvent::Item(event) => match serde_json::to_value(event) {
-            Ok(data) => (event_name(event), EventBody::data(data)),
-            Err(error) => {
-                tracing::warn!(%error, event = event_name(event), "subscription event serialization failed; requesting recovery");
-                gap_fields(Gap {
-                    reason: GapReason::SourceReset,
-                    dropped_events: "1".into(),
-                })
-            }
-        },
-        BroadcastEvent::Lagged(skipped) => gap_fields(Gap::lagged(*skipped)),
-    }
-}
-
-fn gap_fields(gap: Gap) -> (&'static str, EventBody) {
-    ("gap", EventBody::data(json!(gap)))
-}
-
-async fn forward_snapshots<T: Clone>(
-    receiver: watch::Receiver<T>,
-    emitter: Target,
-    subscription_id: String,
-    stream: &'static str,
-    fields: fn(T, &'static str) -> (&'static str, EventBody),
-) {
-    forward_watch(receiver, |snapshot, phase| {
-        let (event, payload) = fields(snapshot, watch_event(phase));
-        emit_event(&emitter, stream, &subscription_id, event, payload)
-    })
-    .await;
-}
-
-pub(super) fn snapshot_fields(
-    state: Published<SharedSnapshot>,
-    event: &'static str,
-) -> (&'static str, EventBody) {
-    let watermark = state.watermark();
-    let (event, mut body) = match state.value {
-        SharedSnapshot::Loading => ("loading", EventBody::data(json!({"status": "loading"}))),
-        SharedSnapshot::Available(snapshot) => {
-            (event, EventBody::data(json!({"snapshot": snapshot})))
-        }
-        SharedSnapshot::Unavailable(error) => (
-            "unavailable",
-            EventBody::error(ApiError::new("bluez-unavailable", error.as_str())),
+        Err(refusal) => (
+            events::UNAVAILABLE.into(),
+            Data::Unavailable(state.watermark, refusal.error),
         ),
-    };
-    body.data["state"] = watermark;
-    (event, body)
+    }
 }
 
-pub(super) fn audio_fields(
-    state: Published<Value>,
-    event: &'static str,
-) -> (&'static str, EventBody) {
-    let mut envelope = state.response();
-    let (event, mut body) = if envelope["ok"].as_bool() == Some(true) {
-        let devices = envelope
-            .pointer_mut("/data/audio_devices")
-            .map(Value::take)
-            .unwrap_or_default();
-        (event, EventBody::data(json!({"audio_devices": devices})))
-    } else {
-        let error = serde_json::from_value(
-            envelope
-                .get_mut("error")
-                .map(Value::take)
-                .unwrap_or(Value::Null),
-        )
-        .unwrap_or_else(|_| ApiError::new("audio-unavailable", "Invalid audio response"));
-        ("unavailable", EventBody::error(error))
-    };
-    body.data["state"] = envelope["data"]["state"].take();
-    (event, body)
+pub(super) fn audio_event(state: Published<SharedAudio>, name: &'static str) -> Named {
+    let watermark = state.watermark;
+    match state.value {
+        Ok(audio_devices) => {
+            let data = AudioData {
+                audio_devices,
+                state: watermark,
+            };
+            (name.into(), Data::Audio(data))
+        }
+        Err(error) => (
+            events::UNAVAILABLE.into(),
+            Data::Unavailable(watermark, error),
+        ),
+    }
+}
+
+/// `None` is an event that this subscriber is not told.
+pub(super) fn broadcast_event<T>(
+    update: BroadcastEvent<T>,
+    read: impl Fn(T) -> Option<Named>,
+) -> Option<Named> {
+    match update {
+        BroadcastEvent::Item(event) => read(event),
+        // Explicit loss, not a sequence after owner filtering.
+        BroadcastEvent::Lagged(skipped) => {
+            Some((events::GAP.into(), Data::Gap(Gap::lagged(skipped))))
+        }
+    }
+}
+
+async fn forward_events<T: Clone>(
+    subscriber: Subscriber,
+    receiver: broadcast::Receiver<T>,
+    read: impl Fn(T) -> Option<Named>,
+) {
+    let (read, to) = (&read, &subscriber);
+    forward_broadcast(receiver, move |update| async move {
+        if let BroadcastEvent::Lagged(skipped) = &update {
+            tracing::warn!(subscription_id = %to.id, stream = to.stream, skipped, "subscription events were dropped");
+        }
+        if let Some(event) = broadcast_event(update, read) {
+            to.tell(event).await;
+        }
+    })
+    .await;
+    tracing::warn!(subscription_id = %subscriber.id, stream = subscriber.stream, "subscription event source closed");
+}
+
+async fn forward_state<T: Clone>(
+    subscriber: Subscriber,
+    receiver: watch::Receiver<T>,
+    read: fn(T, &'static str) -> Named,
+) {
+    forward_watch(receiver, |state, phase| {
+        let name = match phase {
+            WatchPhase::Initial => events::SUBSCRIBED,
+            WatchPhase::Changed => events::CHANGED,
+        };
+        subscriber.tell(read(state, name))
+    })
+    .await;
+}
+
+/// One stream of one subscription.
+struct Subscriber {
+    target: Target,
+    id: String,
+    stream: &'static str,
+}
+
+impl Subscriber {
+    async fn tell(&self, (name, data): Named) {
+        let event = Event::new(self.stream, &name, &self.id, data);
+        let result: anyhow::Result<()> = match &self.target {
+            Target::Bus(emitter) => {
+                BluetoothDaemon::event(emitter, self.stream, &event.into_bus_text())
+                    .await
+                    .map_err(Into::into)
+            }
+            Target::Socket(session) => session.emit(self.stream, event.into_value()).await,
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, stream = self.stream, subscription_id = %self.id, "could not emit subscription event");
+        }
+    }
 }
 
 /// Offline witnesses use the same captured state and serializers as both ingress paths.
 /// Only generated epoch identities are normalized; no alternate fixture wire model.
-pub(super) fn snapshot_ordering_fixture() -> anyhow::Result<Value> {
-    fn envelope(stream: &str, (name, body): (&str, EventBody)) -> anyhow::Result<Value> {
-        let correlation = shelllist_daemon_core::Correlation::Subscription("ordering-subscription");
-        Ok(body
-            .envelope(protocol::IDENTITY, stream, name, correlation)
-            .into_value()?)
+pub(super) fn snapshot_ordering_fixture() -> Value {
+    fn event(stream: &str, (name, data): Named) -> Value {
+        Event::new(stream, &name, "ordering-subscription", data).into_value()
     }
     let (sender, _) = watch::channel(Published::new(SharedSnapshot::Loading));
     let mut records = serde_json::Map::new();
-    let mut capture = |event: &str, read: &str| -> anyhow::Result<()> {
-        let state = sender.borrow().clone();
-        records.insert(read.into(), state.response());
-        records.insert(
-            event.into(),
-            envelope(CHANGED_STREAM, snapshot_fields(state, "changed"))?,
-        );
-        Ok(())
+    let mut capture = |name: &str, read: &str| {
+        let mut state = sender.borrow().clone();
+        state.watermark.epoch = "fixture-radio".into();
+        records.insert(read.into(), answer(state.answer().map(Into::into)));
+        let told = event(stream::CHANGED, snapshot_event(state, events::CHANGED));
+        records.insert(name.into(), told);
     };
-    capture("loading", "loading_read")?;
+    capture("loading", "loading_read");
     Published::update(
         &sender,
         SharedSnapshot::Available(Arc::new(Snapshot::default())),
     );
-    capture("baseline", "old_read")?;
+    capture("baseline", "old_read");
     let mut next = Snapshot::default();
     next.radio.powered = true;
     Published::update(&sender, SharedSnapshot::Available(Arc::new(next)));
-    capture("changed", "latest_read")?;
+    capture("changed", "latest_read");
     Published::update(
         &sender,
         SharedSnapshot::Unavailable(Arc::new("Unavailable".into())),
     );
-    capture("unavailable", "unavailable_read")?;
-    let audio = Published::new(api::success(json!({"audio_devices": []})));
-    records.insert("audio_read".into(), audio.response());
+    capture("unavailable", "unavailable_read");
+    let mut audio: Published<SharedAudio> = Published::new(Ok(Vec::new()));
+    audio.watermark.epoch = "fixture-audio".into();
+    records.insert("audio_read".into(), answer(audio.answer().map(Into::into)));
     records.insert(
         "audio_event".into(),
-        envelope(AUDIO_STREAM, audio_fields(audio, "subscribed"))?,
+        event(stream::AUDIO, audio_event(audio, events::SUBSCRIBED)),
     );
-    for (name, record) in &mut records {
-        record["data"]["state"]["epoch"] = json!(if name.starts_with("audio_") {
-            "fixture-audio"
-        } else {
-            "fixture-radio"
-        });
-    }
-    Ok(Value::Object(records))
-}
-
-async fn emit_event(
-    emitter: &Target,
-    stream: &str,
-    subscription_id: &str,
-    event: &str,
-    fields: EventBody,
-) {
-    let identity = protocol::IDENTITY;
-    let correlation = shelllist_daemon_core::Correlation::Subscription(subscription_id);
-    let result: anyhow::Result<()> = match emitter {
-        Target::Bus(emitter) => shelllist_daemon_tokio::emit_event_body(
-            emitter,
-            INTERFACE,
-            identity,
-            stream,
-            event,
-            correlation,
-            fields,
-        )
-        .await
-        .map_err(Into::into),
-        Target::Socket(session) => match fields
-            .envelope(identity, stream, event, correlation)
-            .into_value()
-        {
-            Ok(value) => session.emit(stream, value).await,
-            Err(error) => Err(error.into()),
-        },
-    };
-    if let Err(error) = result {
-        tracing::warn!(%error, %stream, %subscription_id, "could not emit subscription event");
-    }
-}
-
-fn watch_event(phase: WatchPhase) -> &'static str {
-    match phase {
-        WatchPhase::Initial => "subscribed",
-        WatchPhase::Changed => "changed",
-    }
+    json!(records)
 }

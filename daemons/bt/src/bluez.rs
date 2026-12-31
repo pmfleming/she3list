@@ -7,23 +7,25 @@ use bluer::{
     agent::{Agent, AgentHandle},
 };
 use futures::StreamExt;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex, broadcast},
     task::JoinHandle,
 };
 
+use bt_api::{
+    model::{DevicePolicy, Snapshot},
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+};
+
 use crate::{
     backend::{
-        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
-        ObexTarget, OperationProgress, Params,
+        BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress, needed,
     },
     fast_pair::FastPairBatteryProvider,
     identity::DeviceIdentityRegistry,
     maestro::MaestroBatteryProvider,
-    management::{DevicePolicy, ManagementStore},
-    model::Snapshot,
+    management::ManagementStore,
     rfkill,
     sony::SonyControlProvider,
 };
@@ -303,15 +305,12 @@ impl BluezBackend {
             }
             let progress: OperationProgress =
                 Arc::new(|stage| tracing::debug!(stage, "Bluetooth reconnect progress"));
-            match self
-                .device_operation(
-                    device_key,
-                    DeviceOperation::Connect,
-                    &serde_json::json!({"power_on": false}),
-                    progress,
-                )
-                .await
-            {
+            let connect = DeviceOperation::Connect {
+                power_on: Some(false).into(),
+                trust: Param::default(),
+                wait_for_services: Param::default(),
+            };
+            match self.device_operation(device_key, &connect, progress).await {
                 Ok(_) => return Ok(()),
                 Err(error) if attempt < 2 => {
                     tracing::debug!(%error, %device_key, attempt, "Bluetooth reconnection will retry")
@@ -335,7 +334,7 @@ impl BluezBackend {
             return Err(BackendErrorKind::Rejected
                 .error("Bluetooth adapter is powered off and power_on is disabled"));
         }
-        progress("powering-on");
+        progress(bt_api::requests::stage::POWERING_ON);
         let before = self.snapshot().await?;
         if before.radio.hard_blocked {
             return Err(BackendErrorKind::Rejected
@@ -524,50 +523,43 @@ impl BluetoothBackend for BluezBackend {
     async fn adapter_operation(
         &self,
         adapter_key: &str,
-        operation: AdapterOperation,
-        params: &Value,
+        operation: &AdapterOperation,
     ) -> Result<()> {
         tracing::info!(%adapter_key, %operation, "Bluetooth adapter operation started");
         let adapter = self.find_adapter(adapter_key).await?;
         let result = match operation {
-            AdapterOperation::SetAlias => {
-                adapter
-                    .set_alias(params.require_string("alias")?.to_string())
-                    .await
+            AdapterOperation::SetAlias { alias } => adapter.set_alias(needed(alias)?.clone()).await,
+            AdapterOperation::SetDiscoverable { discoverable } => {
+                adapter.set_discoverable(*needed(discoverable)?).await
             }
-            AdapterOperation::SetDiscoverable => {
-                adapter
-                    .set_discoverable(params.require_bool("discoverable")?)
-                    .await
+            AdapterOperation::SetPairable { pairable } => {
+                adapter.set_pairable(*needed(pairable)?).await
             }
-            AdapterOperation::SetPairable => {
-                adapter.set_pairable(params.require_bool("pairable")?).await
+            AdapterOperation::SetDiscoverableTimeout { timeout } => {
+                adapter.set_discoverable_timeout(*needed(timeout)?).await
             }
-            AdapterOperation::SetDiscoverableTimeout => {
-                adapter
-                    .set_discoverable_timeout(params.require_u32("timeout")?)
-                    .await
-            }
-            AdapterOperation::SetPairableTimeout => {
-                adapter
-                    .set_pairable_timeout(params.require_u32("timeout")?)
-                    .await
+            AdapterOperation::SetPairableTimeout { timeout } => {
+                adapter.set_pairable_timeout(*needed(timeout)?).await
             }
         };
         result.backend_context(&format!("{operation} on adapter {adapter_key}"))
     }
 
-    async fn update_management(&self, params: &Value) -> Result<Snapshot> {
-        self.management.update(params)?;
+    async fn update_management(&self, change: &Param<ManagementChange>) -> Result<Snapshot> {
+        self.management.update(change)?;
         let _ = self.changes.send(());
         self.snapshot().await
     }
 
-    async fn update_device_policy(&self, device_key: &str, params: &Value) -> Result<Snapshot> {
+    async fn update_device_policy(
+        &self,
+        device_key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<Snapshot> {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
         self.find_device(device_key).await?;
-        self.management.update_device_policy(device_key, params)?;
+        self.management.update_device_policy(device_key, change)?;
         let _ = self.changes.send(());
         self.snapshot().await
     }
@@ -575,9 +567,11 @@ impl BluetoothBackend for BluezBackend {
     fn remember_audio_profile(&self, device_key: &str, profile_key: &str) -> Result<()> {
         self.management.update_device_policy(
             device_key,
-            &serde_json::json!({
-                "preferred_audio_profile_key": profile_key
-            }),
+            &DevicePolicyChange {
+                preferred_audio_profile_key: Some(Some(profile_key.into())),
+                ..DevicePolicyChange::default()
+            }
+            .into(),
         )?;
         let _ = self.changes.send(());
         Ok(())
@@ -613,8 +607,7 @@ impl BluetoothBackend for BluezBackend {
     async fn device_operation(
         &self,
         device_key: &str,
-        operation: DeviceOperation,
-        params: &Value,
+        operation: &DeviceOperation,
         progress: OperationProgress,
     ) -> Result<Snapshot> {
         tracing::info!(%device_key, %operation, "Bluetooth device operation started");
@@ -623,33 +616,36 @@ impl BluetoothBackend for BluezBackend {
         let (adapter, device) = self.find_device(device_key).await?;
         let policy = self.management.device_policy(device_key);
         // Sony noise control is a separate vendor channel, not a Fast Pair control.
-        if !(operation == DeviceOperation::SetNoiseControl
+        if !(matches!(operation, DeviceOperation::SetNoiseControl { .. })
             && self.sony_noise_control(device.address()).await)
         {
             validate_fast_pair_control_policy(operation, &policy)?;
         }
-        let plan = operations::Plan::new(operation, params, &policy)?;
+        let plan = operations::Plan::new(operation, &policy)?;
         operations::DeviceEffects {
             backend: self,
             key: device_key,
             adapter: &adapter,
             device: &device,
-            params,
             policy: &policy,
             progress: &progress,
         }
         .execute(plan)
         .await?;
-        if operation == DeviceOperation::ProvisionFastPair && !policy.fast_pair_controls_enabled {
+        if matches!(operation, DeviceOperation::ProvisionFastPair { .. })
+            && !policy.fast_pair_controls_enabled
+        {
             self.management.update_device_policy(
                 device_key,
-                &serde_json::json!({
-                    "fast_pair_controls_enabled": true
-                }),
+                &DevicePolicyChange {
+                    fast_pair_controls_enabled: Some(Some(true)),
+                    ..DevicePolicyChange::default()
+                }
+                .into(),
             )?;
             let _ = self.changes.send(());
         }
-        if operation == DeviceOperation::Remove {
+        if matches!(operation, DeviceOperation::Remove {}) {
             self.device_cache.lock().await.remove(device_key);
             self.identities.forget_presentation(device_key);
             self.management.forget_device_policy(device_key);
@@ -661,13 +657,13 @@ impl BluetoothBackend for BluezBackend {
 }
 
 fn validate_fast_pair_control_policy(
-    operation: DeviceOperation,
+    operation: &DeviceOperation,
     policy: &DevicePolicy,
 ) -> Result<()> {
     if !policy.fast_pair_controls_enabled
         && matches!(
             operation,
-            DeviceOperation::SetMultipoint | DeviceOperation::SetNoiseControl
+            DeviceOperation::SetMultipoint { .. } | DeviceOperation::SetNoiseControl { .. }
         )
     {
         bail!("Fast Pair controls are disabled for this device");
@@ -873,7 +869,7 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             | bluer::ErrorKind::InvalidName(_) => BackendErrorKind::InvalidInput,
             _ => BackendErrorKind::OperationFailed,
         };
-        tracing::warn!(%operation, code = kind.code(), %error, "BlueZ operation failed");
+        tracing::warn!(%operation, code = kind.code().as_str(), %error, "BlueZ operation failed");
         kind.error(format!("{operation}: {error}"))
     })
 }

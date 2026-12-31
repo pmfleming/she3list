@@ -9,18 +9,17 @@ use std::{
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bluer::agent::AgentHandle;
+use bt_api::{
+    model::Snapshot,
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+};
 use futures::StreamExt;
-use serde_json::Value;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::{
-    backend::{
-        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
-        ObexTarget, OperationProgress,
-    },
+    backend::{BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
     identity::DeviceIdentityRegistry,
     management::ManagementStore,
-    model::Snapshot,
     pairing::PairingBroker,
 };
 
@@ -264,10 +263,10 @@ impl_recovering_backend! {
     fn snapshot() -> Snapshot;
     fn set_powered(adapter_key: Option<&str>, powered: bool) -> Snapshot;
     fn set_scanning(adapter_key: Option<&str>, enabled: bool) -> Snapshot;
-    fn adapter_operation(adapter_key: &str, operation: AdapterOperation, params: &Value) -> ();
-    fn update_management(params: &Value) -> Snapshot;
-    fn update_device_policy(device_key: &str, params: &Value) -> Snapshot;
+    fn adapter_operation(adapter_key: &str, operation: &AdapterOperation) -> ();
+    fn update_management(change: &Param<ManagementChange>) -> Snapshot;
+    fn update_device_policy(device_key: &str, change: &Param<DevicePolicyChange>) -> Snapshot;
     fn obex_target(device_key: &str) -> ObexTarget;
     fn obex_remote(source: &str, destination: &str) -> ObexRemote;
-    fn device_operation(device_key: &str, operation: DeviceOperation, params: &Value, progress: OperationProgress) -> Snapshot;
+    fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> Snapshot;
 }

@@ -7,72 +7,30 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
-use serde_json::{Value, json};
+use bt_api::{
+    model::Snapshot,
+    params::ScanParams,
+    replies::{ErrorCode, Refusal, ScanReply},
+    requests::{Active, ScanEvent, event, stage},
+};
 use tokio::{
     sync::{Mutex, broadcast},
     task::JoinHandle,
 };
 
-use crate::backend::Params;
-use crate::{api, backend::BluetoothBackend};
+use crate::{
+    api::{self, Answer},
+    backend::BluetoothBackend,
+};
 
-#[derive(Clone, Serialize)]
-pub(super) struct ScanEvent {
-    pub(super) event: String,
-    pub(super) request_id: String,
-    adapter_key: Option<String>,
-    #[serde(skip)]
-    adapter_keys: Vec<String>,
-    #[serde(skip)]
-    owner: String,
-    pub(super) state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    snapshot: Option<Arc<crate::model::Snapshot>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Value>,
-}
+/// The daemon searches for at least a second and at most a minute.
+const TIMEOUT_MS: std::ops::RangeInclusive<u64> = 1_000..=60_000;
 
 struct ScanTask {
     handle: JoinHandle<()>,
+    owner: String,
+    adapter_keys: Vec<String>,
     event: ScanEvent,
-}
-
-enum ScanRequest {
-    Start {
-        adapter_key: Option<String>,
-        timeout_ms: u64,
-    },
-    Stop(Option<String>),
-}
-
-impl ScanRequest {
-    fn parse(params: &Value) -> anyhow::Result<Self> {
-        let enabled = match params.get("enabled") {
-            None => true,
-            Some(Value::Bool(enabled)) => *enabled,
-            Some(_) => anyhow::bail!("invalid optional boolean parameter 'enabled'"),
-        };
-        if !enabled {
-            return Ok(Self::Stop(
-                params.optional_string("request_id")?.map(str::to_string),
-            ));
-        }
-        let adapter_key = params.optional_string("adapter_key")?.map(str::to_string);
-        let timeout_ms = match params.get("timeout_ms") {
-            None => 15_000,
-            Some(Value::Number(value)) if value.as_u64().is_some() => {
-                value.as_u64().unwrap_or_default().clamp(1_000, 60_000)
-            }
-            Some(_) => anyhow::bail!("invalid optional unsigned integer parameter 'timeout_ms'"),
-        };
-        Ok(Self::Start {
-            adapter_key,
-            timeout_ms,
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -100,8 +58,10 @@ impl ScanCoordinator {
         self.events.subscribe()
     }
 
-    pub(super) async fn snapshot(&self) -> Value {
-        json!({ "active": self.tasks.lock().await.values().map(|task| &task.event).collect::<Vec<_>>() })
+    pub(super) async fn snapshot(&self) -> Active<ScanEvent> {
+        let tasks = self.tasks.lock().await;
+        let active = tasks.values().map(|task| task.event.clone()).collect();
+        Active { active }
     }
 
     #[cfg(test)]
@@ -114,21 +74,21 @@ impl ScanCoordinator {
             .lock()
             .await
             .get(request_id)
-            .is_some_and(|task| task.event.owner == owner)
+            .is_some_and(|task| task.owner == owner)
     }
 
-    pub(super) async fn start(&self, params: &Value, owner: &str) -> Value {
-        let (adapter_key, timeout_ms) = match ScanRequest::parse(params) {
-            Ok(ScanRequest::Start {
+    pub(super) async fn start(&self, params: ScanParams, owner: &str) -> Answer<ScanReply> {
+        let (adapter_key, timeout_ms) = match params {
+            ScanParams::Start {
                 adapter_key,
                 timeout_ms,
-            }) => (adapter_key, timeout_ms),
-            Ok(ScanRequest::Stop(request_id)) => {
-                return self
-                    .stop_owned(request_id.as_deref(), owner, "cancelled")
-                    .await;
+            } => (
+                adapter_key,
+                timeout_ms.clamp(*TIMEOUT_MS.start(), *TIMEOUT_MS.end()),
+            ),
+            ScanParams::Stop { request_id } => {
+                return self.stop_owned(request_id.as_deref(), owner).await;
             }
-            Err(error) => return api::error("validation-error", error.to_string()),
         };
         tracing::info!(?adapter_key, timeout_ms, "Bluetooth scan requested");
         let _transition = self.transition.lock().await;
@@ -140,7 +100,10 @@ impl ScanCoordinator {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 tracing::warn!(?adapter_key, error = %error, error_chain = %format!("{error:#}"), "Bluetooth scan failed to start");
-                return api::error("scan-start-failed", format!("{error:#}"));
+                return Err(Refusal::new(
+                    ErrorCode::ScanStartFailed,
+                    format!("{error:#}"),
+                ));
             }
         };
         let snapshot = Arc::new(snapshot);
@@ -157,35 +120,37 @@ impl ScanCoordinator {
             {
                 tracing::warn!(%error, "could not roll back an unconfirmed Bluetooth scan start");
             }
-            return api::error(
-                "scan-start-failed",
-                "Bluetooth discovery did not start on a powered adapter".to_string(),
-            );
+            return Err(Refusal::new(
+                ErrorCode::ScanStartFailed,
+                "Bluetooth discovery did not start on a powered adapter",
+            ));
         }
         let request_id = format!("scan-{}", self.sequence.fetch_add(1, Ordering::Relaxed));
         tracing::info!(%request_id, ?adapter_key, timeout_ms, "Bluetooth scan started");
         let running = ScanEvent {
-            event: "started".into(),
+            event: event::STARTED.into(),
             request_id: request_id.clone(),
             adapter_key: adapter_key.clone(),
-            adapter_keys,
-            owner: owner.to_string(),
-            state: "running".into(),
+            state: stage::RUNNING.into(),
             timeout_ms: Some(timeout_ms),
             snapshot: Some(Arc::clone(&snapshot)),
             error: None,
         };
         let handle = self.spawn_timeout(request_id.clone(), adapter_key, timeout_ms);
-        let response = api::success(json!({ "scan": running, "snapshot": snapshot }));
         self.tasks.lock().await.insert(
             request_id,
             ScanTask {
                 handle,
+                owner: owner.to_owned(),
+                adapter_keys,
                 event: running.clone(),
             },
         );
-        let _ = self.events.send(running);
-        response
+        let _ = self.events.send(running.clone());
+        Ok(ScanReply::Started {
+            scan: Box::new(running),
+            snapshot,
+        })
     }
 
     fn spawn_timeout(
@@ -237,36 +202,33 @@ impl ScanCoordinator {
             .lock()
             .await
             .iter()
-            .filter(|(_, task)| task.event.owner == owner)
+            .filter(|(_, task)| task.owner == owner)
             .map(|(request_id, _)| request_id.clone())
             .collect::<Vec<_>>();
         for request_id in request_ids {
-            let response = self.stop(Some(&request_id), "cancelled").await;
-            if response["ok"].as_bool() != Some(true) {
+            if self.stop(Some(&request_id)).await.is_err() {
                 tracing::warn!(%owner, %request_id, "could not release scan after its D-Bus owner disappeared");
             }
         }
     }
 
-    pub(super) async fn stop(&self, request_id: Option<&str>, event: &str) -> Value {
-        self.stop_selected(request_id, None, event).await
+    pub(super) async fn stop(&self, request_id: Option<&str>) -> Answer<ScanReply> {
+        self.stop_selected(request_id, None).await
     }
 
     pub(super) async fn stop_owned(
         &self,
         request_id: Option<&str>,
         owner: &str,
-        event: &str,
-    ) -> Value {
-        self.stop_selected(request_id, Some(owner), event).await
+    ) -> Answer<ScanReply> {
+        self.stop_selected(request_id, Some(owner)).await
     }
 
     async fn stop_selected(
         &self,
         request_id: Option<&str>,
         owner: Option<&str>,
-        event: &str,
-    ) -> Value {
+    ) -> Answer<ScanReply> {
         let _transition = self.transition.lock().await;
         let (selected_ids, adapters_to_stop) =
             select_scans(&*self.tasks.lock().await, request_id, owner);
@@ -275,17 +237,24 @@ impl ScanCoordinator {
                 ?request_id,
                 "Bluetooth scan stop did not match an active scan"
             );
-            return api::error(
-                "request-not-found",
-                "No matching scan is active".to_string(),
-            );
+            return Err(Refusal::new(
+                ErrorCode::RequestNotFound,
+                "No matching scan is active",
+            ));
         }
-        tracing::info!(?request_id, count = selected_ids.len(), %event, "stopping Bluetooth scan sessions");
+        tracing::info!(
+            ?request_id,
+            count = selected_ids.len(),
+            "stopping Bluetooth scan sessions"
+        );
         let last_snapshot = match stop_adapters(&self.backend, &adapters_to_stop).await {
             Ok(snapshot) => Arc::new(snapshot),
             Err(error) => {
                 tracing::warn!(%error, error_chain = %format!("{error:#}"), "could not stop Bluetooth discovery");
-                return api::error("scan-stop-failed", format!("{error:#}"));
+                return Err(Refusal::new(
+                    ErrorCode::ScanStopFailed,
+                    format!("{error:#}"),
+                ));
             }
         };
         let removed = {
@@ -298,13 +267,16 @@ impl ScanCoordinator {
         for task in removed {
             task.handle.abort();
             let mut terminal = task.event;
-            terminal.event = event.into();
-            terminal.state = event.into();
+            terminal.event = event::CANCELLED.into();
+            terminal.state = event::CANCELLED.into();
             terminal.timeout_ms = None;
             terminal.snapshot = Some(Arc::clone(&last_snapshot));
             let _ = self.events.send(terminal);
         }
-        api::success(json!({ "stopped": request_id, "snapshot": last_snapshot }))
+        Ok(ScanReply::Stopped {
+            stopped: request_id.map(str::to_owned),
+            snapshot: last_snapshot,
+        })
     }
 }
 
@@ -320,12 +292,12 @@ fn select_scans(
     let mut adapters = HashSet::new();
     for (id, task) in tasks {
         if request_id.is_none_or(|requested| requested == id)
-            && owner.is_none_or(|owner| task.event.owner == owner)
+            && owner.is_none_or(|owner| task.owner == owner)
         {
             ids.push(id.clone());
-            adapters.extend(&task.event.adapter_keys);
+            adapters.extend(&task.adapter_keys);
         } else {
-            retained.extend(&task.event.adapter_keys);
+            retained.extend(&task.adapter_keys);
         }
     }
     let mut adapters = adapters
@@ -339,24 +311,22 @@ fn select_scans(
 fn terminal_event(
     request_id: String,
     adapter_key: Option<String>,
-    result: anyhow::Result<crate::model::Snapshot>,
+    result: anyhow::Result<Snapshot>,
 ) -> ScanEvent {
     let (snapshot, error, state) = match result {
         Ok(snapshot) => {
             tracing::info!(%request_id, "Bluetooth scan completed");
-            (Some(Arc::new(snapshot)), None, "completed")
+            (Some(Arc::new(snapshot)), None, event::COMPLETED)
         }
         Err(error) => {
             tracing::warn!(%request_id, error = %error, error_chain = %format!("{error:#}"), "Bluetooth scan completion failed");
-            (None, Some(api::error_value(&error)), "failed")
+            (None, Some(api::failure(&error)), event::FAILED)
         }
     };
     ScanEvent {
         event: state.into(),
         request_id,
         adapter_key,
-        adapter_keys: Vec::new(),
-        owner: String::new(),
         state: state.into(),
         timeout_ms: None,
         snapshot,
@@ -364,7 +334,7 @@ fn terminal_event(
     }
 }
 
-fn powered_adapter_keys(snapshot: &crate::model::Snapshot, requested: Option<&str>) -> Vec<String> {
+fn powered_adapter_keys(snapshot: &Snapshot, requested: Option<&str>) -> Vec<String> {
     snapshot
         .adapters
         .iter()
@@ -378,7 +348,7 @@ fn powered_adapter_keys(snapshot: &crate::model::Snapshot, requested: Option<&st
 async fn stop_adapters(
     backend: &Arc<dyn BluetoothBackend>,
     adapter_keys: &[String],
-) -> anyhow::Result<crate::model::Snapshot> {
+) -> anyhow::Result<Snapshot> {
     let mut result = Ok(None);
     for adapter_key in adapter_keys {
         // Attempt every adapter, preserving the first error or the last snapshot.

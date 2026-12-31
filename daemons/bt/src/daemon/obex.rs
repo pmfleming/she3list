@@ -6,14 +6,20 @@ use std::{
     },
 };
 
-use serde_json::{Value, json};
+use bt_api::{
+    params::{ObexAnswer, ObexSend},
+    replies::{ErrorCode, ObexAnswered, ObexCapabilities, Refusal, RequestKind},
+    requests::ObexEvent,
+};
 use tokio::sync::{Mutex, broadcast, oneshot};
 
-use crate::backend::Params;
-use crate::{api, backend::BluetoothBackend, obex};
+use crate::{
+    api::{self, Answer},
+    backend::BluetoothBackend,
+    obex,
+};
 
 pub(super) const AGENT_PATH: &str = obex::AGENT_PATH;
-pub(super) use crate::obex::ObexEvent;
 pub(super) struct ObexCoordinator {
     pub(super) outgoing: OutgoingTransfers,
     pub(super) incoming: Arc<obex::IncomingBroker>,
@@ -55,23 +61,21 @@ impl ObexCoordinator {
         obex::monitor_agent_owner(connection, Arc::clone(&self.incoming));
     }
 
-    pub(super) async fn snapshot(&self) -> Value {
-        match obex::probe(self.incoming.is_available()).await {
-            Ok(capabilities) => api::success(json!({ "obex": capabilities })),
-            Err(error) => api::success(json!({ "obex": {
-                "available": false,
-                "outgoing_object_push": false,
-                "incoming_authorization": false,
-                "transfer_progress": false,
-                "cancellation": false,
-                "reason": format!("{error:#}"),
-            }})),
-        }
+    pub(super) async fn snapshot(&self) -> ObexCapabilities {
+        let capabilities = obex::probe(self.incoming.is_available()).await;
+        capabilities.unwrap_or_else(|error| ObexCapabilities {
+            available: false,
+            outgoing_object_push: false,
+            incoming_authorization: false,
+            transfer_progress: false,
+            cancellation: false,
+            reason: Some(format!("{error:#}")),
+        })
     }
 
-    pub(super) async fn cancel(&self, request_id: &str) -> Option<&'static str> {
+    pub(super) async fn cancel(&self, request_id: &str) -> Option<RequestKind> {
         (self.outgoing.cancel(request_id).await || self.incoming.cancel_transfer(request_id).await)
-            .then_some("obex-transfer")
+            .then_some(RequestKind::ObexTransfer)
     }
 }
 
@@ -79,22 +83,22 @@ fn incoming_agent_enabled(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
-pub(super) async fn respond(incoming: &obex::IncomingBroker, params: &Value) -> Value {
-    let request = params
-        .require_string("request_id")
-        .and_then(|id| params.require_bool("accept").map(|accept| (id, accept)));
-    let (request_id, accept) = match request {
-        Ok(request) => request,
-        Err(error) => return api::error("validation-error", error.to_string()),
-    };
+pub(super) async fn respond(
+    incoming: &obex::IncomingBroker,
+    ObexAnswer { request_id, accept }: ObexAnswer,
+) -> Answer<ObexAnswered> {
     tracing::info!(%request_id, accept, "incoming OBEX authorization response received");
-    match incoming.respond(request_id, accept).await {
-        Ok(()) => api::success(json!({
-            "authorization": { "request_id": request_id, "accepted": accept }
-        })),
+    match incoming.respond(&request_id, accept).await {
+        Ok(()) => Ok(ObexAnswered {
+            request_id,
+            accepted: accept,
+        }),
         Err(error) => {
             tracing::warn!(%request_id, accept, error = %error, error_chain = %format!("{error:#}"), "incoming OBEX authorization response failed");
-            api::error("obex-response-rejected", format!("{error:#}"))
+            Err(Refusal::new(
+                ErrorCode::ObexResponseRejected,
+                format!("{error:#}"),
+            ))
         }
     }
 }
@@ -107,14 +111,14 @@ struct OutgoingCancellation {
 pub(super) struct OutgoingTransfers {
     backend: Arc<dyn BluetoothBackend>,
     sequence: AtomicU64,
-    events: broadcast::Sender<obex::ObexEvent>,
+    events: broadcast::Sender<ObexEvent>,
     cancellations: Arc<Mutex<HashMap<String, OutgoingCancellation>>>,
 }
 
 impl OutgoingTransfers {
     pub(super) fn new(
         backend: Arc<dyn BluetoothBackend>,
-        events: broadcast::Sender<obex::ObexEvent>,
+        events: broadcast::Sender<ObexEvent>,
     ) -> Self {
         Self {
             backend,
@@ -124,24 +128,27 @@ impl OutgoingTransfers {
         }
     }
 
-    pub(super) async fn start_owned(&self, params: &Value, owner: Option<String>) -> Value {
-        let (device_key, path) = match params.require_strings("device_key", "path") {
-            Ok(params) => params,
-            Err(error) => return api::error("validation-error", error.to_string()),
-        };
+    pub(super) async fn start_owned(
+        &self,
+        ObexSend { device_key, path }: ObexSend,
+        owner: Option<String>,
+    ) -> Answer<ObexEvent> {
         tracing::info!(%device_key, "outgoing OBEX transfer requested");
-        let target = match self.backend.obex_target(device_key).await {
+        let target = match self.backend.obex_target(&device_key).await {
             Ok(target) => target,
             Err(error) => {
                 tracing::warn!(%device_key, error = %error, error_chain = %format!("{error:#}"), "could not resolve outgoing OBEX target");
-                return api::backend_error(&error);
+                return Err(api::failure(&error).into());
             }
         };
-        let transfer = match obex::start_file(&target.source, &target.destination, path).await {
+        let transfer = match obex::start_file(&target.source, &target.destination, &path).await {
             Ok(transfer) => transfer,
             Err(error) => {
                 tracing::warn!(%device_key, error = %error, error_chain = %format!("{error:#}"), "could not start outgoing OBEX transfer");
-                return api::error("obex-start-failed", format!("{error:#}"));
+                return Err(Refusal::new(
+                    ErrorCode::ObexStartFailed,
+                    format!("{error:#}"),
+                ));
             }
         };
         let request_id = format!(
@@ -150,7 +157,7 @@ impl OutgoingTransfers {
         );
         let file_name = &transfer.file_name;
         let size = transfer.size;
-        let queued = obex::ObexEvent::outgoing(&request_id, device_key, file_name, size);
+        let queued = obex::outgoing(&request_id, &device_key, file_name, size);
         tracing::info!(%request_id, %device_key, %file_name, size, "outgoing OBEX transfer queued");
         let (cancel_sender, cancel_receiver) = oneshot::channel();
         self.cancellations.lock().await.insert(
@@ -163,24 +170,24 @@ impl OutgoingTransfers {
         let events = self.events.clone();
         let cancellations = Arc::clone(&self.cancellations);
         let task_id = request_id;
-        let response = api::success(json!({ "transfer": queued }));
+        let receipt = queued.clone();
         crate::task::spawn("outgoing-obex-transfer", async move {
             let result = crate::task::catch(
                 "outgoing OBEX transfer",
                 transfer.run(cancel_receiver, |update| {
-                    queued.publish(update, &events);
+                    obex::publish(&queued, update, &events);
                 }),
             )
             .await;
             cancellations.lock().await.remove(&task_id);
             if let Err(error) = result {
                 tracing::warn!(request_id = %task_id, error = %error, error_chain = %format!("{error:#}"), "outgoing OBEX transfer failed");
-                let _ = events.send(queued.failed(api::error_value(&error)));
+                let _ = events.send(obex::failed(queued, api::failure(&error)));
             } else {
                 tracing::info!(request_id = %task_id, "outgoing OBEX transfer completed");
             }
         });
-        response
+        Ok(receipt)
     }
 
     pub(super) async fn cancel(&self, request_id: &str) -> bool {

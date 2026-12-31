@@ -13,7 +13,10 @@
     pname = "bt-daemon";
     version = "0.1.0";
     cargoPackages = [ "bt-daemon" ];
-    members = [ "daemons/bt" ];
+    members = [
+      "daemons/bt"
+      "api/bt"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./src
@@ -21,6 +24,7 @@
       ./resource
       ./tests/startup_signal.rs
       ./tests/wire_text
+      ../../api/bt
     ];
     nativeBuildInputs = with pkgs; [
       llvmPackages.libclang

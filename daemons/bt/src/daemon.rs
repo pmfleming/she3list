@@ -1,30 +1,22 @@
 use std::{collections::HashSet, sync::Arc};
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use bt_api::{
+    API, BUS_NAME, OBJECT_PATH,
+    replies::{Cancelled, ErrorCode, Refusal, RequestKind, answer, refused, success},
+};
 use shelllist_daemon_tokio::OwnedTaskRegistry;
 use tokio::sync::{Mutex, broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{api, backend::BluetoothBackend, pairing::PairingBroker, protocol};
-
-/// Well-known session bus name claimed while the service is running.
-pub const BUS_NAME: &str = "org.laufan.BluetoothDaemon";
-/// Object path exporting the bt-api D-Bus interface.
-pub const OBJECT_PATH: &str = "/org/laufan/BluetoothDaemon";
-/// Versioned D-Bus interface for calls, subscriptions and cancellation.
-pub const INTERFACE: &str = "org.laufan.BluetoothDaemon2";
-/// Stream names accepted by the subscription API.
-pub use crate::protocol::stream::{
-    AUDIO as AUDIO_STREAM, CHANGED as CHANGED_STREAM, OBEX as OBEX_STREAM,
-    OPERATION as OPERATION_STREAM, PAIRING as PAIRING_STREAM, SCAN as SCAN_STREAM,
-};
+use crate::{backend::BluetoothBackend, pairing::PairingBroker};
 
 mod audio;
 mod fixture;
 mod obex;
 mod operation;
 mod published;
+mod requests;
 mod scan;
 mod socket;
 mod subscription;
@@ -32,9 +24,15 @@ mod subscription;
 /// Offline bt-api contract fixture built with the live serializers.
 pub use self::fixture::contract_fixture;
 use self::{
-    obex::ObexCoordinator, operation::OperationCoordinator, published::Published,
-    scan::ScanCoordinator, subscription::SharedSnapshot,
+    obex::ObexCoordinator,
+    operation::OperationCoordinator,
+    published::Published,
+    scan::ScanCoordinator,
+    subscription::{SharedAudio, SharedSnapshot},
 };
+
+/// The owner of the scans of a caller without a name. Both the bus and the socket give one.
+const NAMELESS: &str = "internal";
 
 /// Owns request coordinators and cached snapshots shared by session-bus clients.
 pub struct BluetoothDaemon {
@@ -47,97 +45,11 @@ pub struct BluetoothDaemon {
     operations: Arc<OperationCoordinator>,
     scans: ScanCoordinator,
     snapshots: watch::Sender<Published<SharedSnapshot>>,
-    audio_snapshots: watch::Sender<Published<Value>>,
+    audio_snapshots: watch::Sender<Published<SharedAudio>>,
     obex: Arc<ObexCoordinator>,
 }
 
 impl BluetoothDaemon {
-    async fn dispatch_call(
-        &self,
-        method: &str,
-        params: Value,
-        owner: Option<&str>,
-        connection: Option<&zbus::Connection>,
-    ) -> Value {
-        match method {
-            "bluetooth.protocol.describe" => {
-                api::success(json!({ "registry": protocol::registry() }))
-            }
-            "bluetooth.scan" => self.start_scan(&params, owner, connection).await,
-            "bluetooth.obex.send" => {
-                self.obex
-                    .outgoing
-                    .start_owned(&params, owner.map(str::to_owned))
-                    .await
-            }
-            "bluetooth.obex.respond" => obex::respond(&self.obex.incoming, &params).await,
-            "bluetooth.obex.snapshot" => self.obex.snapshot().await,
-            "bluetooth.audio.snapshot" => self.audio_snapshots.borrow().response(),
-            "bluetooth.audio.setProfile" => {
-                let backend = Arc::clone(&self.backend);
-                audio::apply_change(
-                    &self.pairing,
-                    &params,
-                    audio::PROFILE,
-                    move |device, profile| backend.remember_audio_profile(device, profile),
-                )
-                .await
-            }
-            "bluetooth.audio.setDefault" => {
-                audio::apply_change(&self.pairing, &params, audio::DEFAULT, |_, _| Ok(())).await
-            }
-            "bluetooth.requests.snapshot" => api::success(json!({
-                "requests": {
-                    "operations": self.operations.snapshot(owner).await,
-                    "scans": self.scans.snapshot().await,
-                    "pairing": { "active": self.pairing.pending_events() },
-                }
-            })),
-            "bluetooth.operation.status" => self.operations.status(&params, owner).await,
-            "bluetooth.device.operation" => self.start_operation(params, owner, connection).await,
-            "bluetooth.snapshot" => self.snapshots.borrow().response(),
-            "bluetooth.pairing.respond" => match self.pairing.respond(&params).await {
-                Ok(accepted) => api::success(json!({ "result": { "accepted": accepted } })),
-                Err(error) => api::error("pairing-response-rejected", format!("{error:#}")),
-            },
-            _ => api::dispatch(Arc::clone(&self.backend), method, params).await,
-        }
-    }
-
-    async fn start_operation(
-        &self,
-        params: Value,
-        owner: Option<&str>,
-        connection: Option<&zbus::Connection>,
-    ) -> Value {
-        let response = self
-            .operations
-            .start_owned(params, owner.map(str::to_owned))
-            .await;
-        if response["ok"] == true
-            && let (Some(owner), Some(connection)) = (owner, connection)
-        {
-            self.watch_request_owner(connection, owner.to_owned()).await;
-        }
-        response
-    }
-
-    async fn start_scan(
-        &self,
-        params: &Value,
-        owner: Option<&str>,
-        connection: Option<&zbus::Connection>,
-    ) -> Value {
-        let owner = owner.unwrap_or("internal");
-        let response = self.scans.start(params, owner).await;
-        if response["ok"].as_bool() == Some(true)
-            && let Some(connection) = connection
-        {
-            self.watch_request_owner(connection, owner.to_owned()).await;
-        }
-        response
-    }
-
     async fn watch_request_owner(&self, connection: &zbus::Connection, owner: String) {
         let mut watches = self.scan_owner_watches.lock().await;
         if !watches.insert(owner.clone()) {
@@ -176,39 +88,34 @@ impl BluetoothDaemon {
 
     async fn cancel_owned(&self, request_id: &str, owner: Option<&str>) -> String {
         tracing::info!(%request_id, "cancellation requested");
+        let cancelled = |kind| {
+            let cancelled = request_id.to_owned();
+            success(Cancelled { cancelled, kind }).to_string()
+        };
         if self.subscriptions.cancel_owned(request_id, owner).await {
-            return api::success(json!({ "cancelled": request_id, "kind": "subscription" }))
-                .to_string();
+            return cancelled(RequestKind::Subscription);
         }
-        if self
-            .scans
-            .is_owned_by(request_id, owner.unwrap_or("internal"))
-            .await
-        {
-            return self
-                .scans
-                .stop_owned(Some(request_id), owner.unwrap_or("internal"), "cancelled")
-                .await
-                .to_string();
+        let scanner = owner.unwrap_or(NAMELESS);
+        if self.scans.is_owned_by(request_id, scanner).await {
+            let stopped = self.scans.stop_owned(Some(request_id), scanner).await;
+            return answer(stopped.map(Into::into)).to_string();
         }
         if self.operations.cancel_owned(request_id, owner).await {
-            return api::success(json!({ "cancelled": request_id, "kind": "operation" }))
-                .to_string();
+            return cancelled(RequestKind::Operation);
         }
         if self.obex.outgoing.cancel_owned(request_id, owner).await {
-            return api::success(json!({ "cancelled": request_id, "kind": "obex-outgoing" }))
-                .to_string();
+            return cancelled(RequestKind::ObexOutgoing);
         }
         if owner.is_none()
             && let Some(kind) = self.obex.cancel(request_id).await
         {
-            return api::success(json!({ "cancelled": request_id, "kind": kind })).to_string();
+            return cancelled(kind);
         }
         tracing::warn!(%request_id, "cancellation target was not found");
-        api::error(
-            "request-not-found",
+        refused(Refusal::new(
+            ErrorCode::RequestNotFound,
             format!("No active subscription or operation named {request_id}"),
-        )
+        ))
         .to_string()
     }
 }
@@ -231,21 +138,10 @@ impl BluetoothDaemon {
                 Err(response) => return response,
             };
         tracing::info!(%method, "D-Bus request received");
-        let params = match serde_json::from_str(params_json) {
-            Ok(params) => params,
-            Err(error) => {
-                tracing::warn!(%method, %error, "D-Bus request contains invalid JSON");
-                let response =
-                    api::error("validation-error", format!("invalid params JSON: {error}"));
-                api::log_response(method, &response);
-                return response.to_string();
-            }
-        };
         let owner = header.sender().map(|sender| sender.as_str());
         let response = self
-            .dispatch_call(method, params, owner, Some(connection))
+            .answer_text(method, params_json, owner, Some(connection))
             .await;
-        api::log_response(method, &response);
         admitted.encode(&response)
     }
 
@@ -263,11 +159,7 @@ impl BluetoothDaemon {
             Err(response) => return response,
         };
         let Some(sender) = header.sender().map(|sender| sender.to_owned()) else {
-            return api::error(
-                "subscription-unavailable",
-                "D-Bus caller identity is unavailable".to_string(),
-            )
-            .to_string();
+            return refused(nameless()).to_string();
         };
         admitted.encoded(subscription::start(self, streams, sender, emitter).await)
     }
@@ -289,6 +181,13 @@ impl BluetoothDaemon {
     -> zbus::Result<()>;
 }
 
+fn nameless() -> Refusal {
+    Refusal::new(
+        ErrorCode::SubscriptionUnavailable,
+        "D-Bus caller identity is unavailable",
+    )
+}
+
 /// Export the session service and run until shutdown is requested.
 /// Returns an error if service registration or monitor startup fails.
 pub async fn run(
@@ -305,10 +204,7 @@ pub async fn run(
     let obex = ObexCoordinator::new(Arc::clone(&backend));
     audio::start_monitor(audio_events.clone())?;
     let mut audio_changes = audio_events.subscribe();
-    let (audio_snapshots, _) = watch::channel(Published::new(api::error(
-        "snapshot-loading",
-        "Bluetooth audio snapshot is loading".to_string(),
-    )));
+    let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let tasks = Arc::new(shelllist_daemon_tokio::TaskGroup::default());
     let connection = connection::Builder::session()
@@ -316,7 +212,7 @@ pub async fn run(
         .serve_at(
             OBJECT_PATH,
             BluetoothDaemon {
-                boundary: shelllist_daemon_tokio::ServiceBoundary::new(protocol::IDENTITY),
+                boundary: shelllist_daemon_tokio::ServiceBoundary::new(API),
                 backend: Arc::clone(&backend),
                 pairing: Arc::clone(&pairing),
                 subscriptions: Arc::clone(&subscriptions),

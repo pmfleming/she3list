@@ -12,10 +12,9 @@ use tokio::{
     sync::{RwLock, broadcast, mpsc, oneshot},
 };
 
-use crate::{
-    model::NoiseControl,
-    vendor_channel::{self, Channels},
-};
+use bt_api::model::NoiseControl;
+
+use crate::vendor_channel::{self, Channels};
 
 mod protocol;
 use protocol::{Frame, FrameDecoder, NcAsm};

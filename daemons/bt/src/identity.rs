@@ -10,8 +10,10 @@ use bluer::Address;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use bt_api::model::Battery;
+
 use crate::{
-    model::{Battery, presentation_component_order, presentation_components, presentation_type},
+    presentation::{presentation_component_order, presentation_components, presentation_type},
     state,
 };
 
@@ -334,7 +336,7 @@ fn migrate_legacy_devices(state: &mut RegistryFile, adapter: &str, stable_identi
 mod tests {
     use std::fs;
 
-    use crate::model::Battery;
+    use bt_api::model::Battery;
 
     use super::DeviceIdentityRegistry;
 
@@ -389,7 +391,7 @@ mod tests {
         components.extend(component_battery("LEFT", 80));
         components.extend(component_battery("main", 79));
         registry.remember_presentation(&key, Some("audio-headset"), Some("02fc97"), &components);
-        let expected_battery = vec![Battery::bluez_aggregate(79)];
+        let expected_battery = vec![crate::presentation::bluez_battery(79)];
         registry.remember_presentation(&key, Some("audio-headphones"), None, &expected_battery);
         drop(registry);
         assert!(

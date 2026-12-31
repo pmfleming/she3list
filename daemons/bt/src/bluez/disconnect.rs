@@ -6,7 +6,7 @@ use bluer::Address;
 use futures::{StreamExt, stream::BoxStream};
 use zbus::{Connection, MatchRule, MessageStream, message::Type};
 
-use crate::model::{DeviceDisconnect, DisconnectReason};
+use bt_api::model::{DeviceDisconnect, DisconnectReason};
 
 pub(super) type Report = (String, Address, DeviceDisconnect);
 const MAX_HISTORY: usize = 256;
@@ -108,7 +108,7 @@ fn report(reason: &str, message: &str) -> DeviceDisconnect {
     };
     DeviceDisconnect {
         reason,
-        message: crate::model::remote_text(message, 256),
+        message: crate::presentation::remote_text(message, 256),
         observed_at_ms: crate::time::unix_time_ms(),
     }
 }

@@ -5,8 +5,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use bt_api::audio::DefaultRouteOutcome;
 use pw::{device::Device, metadata::Metadata, types::ObjectType};
-use serde::Serialize;
 
 use super::{
     AudioDevice, AudioEndpoint, Completion, DeviceIdentity, EndpointKind, Global,
@@ -31,34 +31,24 @@ pub(super) fn set_default_sink(adapter: &str, address: &str) -> Result<DefaultRo
     set_default_node(device, endpoint)
 }
 
-/// Separately observed configured preference and effective policy-selected route.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
-pub struct DefaultRouteOutcome {
-    /// PipeWire stored the requested node as the configured default.
-    pub configured: bool,
-    /// The session policy actually selected the requested node.
-    pub effective: bool,
+fn confirmed(outcome: DefaultRouteOutcome, written: bool) -> bool {
+    written && outcome.configured && outcome.effective
 }
 
-impl DefaultRouteOutcome {
-    fn confirmed(&self, written: bool) -> bool {
-        written && self.configured && self.effective
-    }
-
-    fn observe(
-        &mut self,
-        kind: EndpointKind,
-        expected: &str,
-        key: Option<&str>,
-        value: Option<&str>,
-    ) {
-        let matches = value.and_then(default_node_name).as_deref() == Some(expected);
-        match key {
-            Some(key) if key == configured_default_key(kind) => self.configured = matches,
-            Some(key) if key == effective_default_key(kind) => self.effective = matches,
-            None => *self = Self::default(),
-            _ => {}
-        }
+/// Takes in that the property `key` changed to `value`; without a key, all are gone.
+fn observe(
+    outcome: &mut DefaultRouteOutcome,
+    kind: EndpointKind,
+    expected: &str,
+    key: Option<&str>,
+    value: Option<&str>,
+) {
+    let matches = value.and_then(default_node_name).as_deref() == Some(expected);
+    match key {
+        Some(key) if key == configured_default_key(kind) => outcome.configured = matches,
+        Some(key) if key == effective_default_key(kind) => outcome.effective = matches,
+        None => *outcome = DefaultRouteOutcome::default(),
+        _ => {}
     }
 }
 
@@ -79,7 +69,7 @@ struct RouteChange {
 
 impl RouteChange {
     fn confirm(&self) {
-        if self.outcome.borrow().confirmed(self.written.get()) {
+        if confirmed(*self.outcome.borrow(), self.written.get()) {
             self.completion.succeed();
         }
     }
@@ -159,10 +149,13 @@ impl RouteChange {
             .add_listener_local()
             .property(move |subject, key, _, value| {
                 if subject == 0 {
-                    state
-                        .outcome
-                        .borrow_mut()
-                        .observe(state.kind, &state.name, key, value);
+                    observe(
+                        &mut state.outcome.borrow_mut(),
+                        state.kind,
+                        &state.name,
+                        key,
+                        value,
+                    );
                     state.confirm();
                 }
                 0
@@ -295,7 +288,10 @@ fn effective_default_key(kind: EndpointKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultRouteOutcome, EndpointKind, configured_default_key, effective_default_key};
+    use super::{
+        DefaultRouteOutcome, EndpointKind, configured_default_key, confirmed,
+        effective_default_key, observe,
+    };
 
     #[test]
     fn route_confirmation_requires_a_write_and_matching_configured_and_effective_defaults() {
@@ -304,17 +300,17 @@ mod tests {
             let mut outcome = DefaultRouteOutcome::default();
             let configured = Some(configured_default_key(kind));
             let effective = Some(effective_default_key(kind));
-            outcome.observe(kind, "logical", configured, expected);
+            observe(&mut outcome, kind, "logical", configured, expected);
             for value in [None, Some("invalid JSON"), Some(r#"{"name":"other"}"#)] {
-                outcome.observe(kind, "logical", effective, value);
-                assert!(!outcome.confirmed(true));
+                observe(&mut outcome, kind, "logical", effective, value);
+                assert!(!confirmed(outcome, true));
             }
-            outcome.observe(kind, "logical", effective, expected);
-            assert!(outcome.confirmed(true));
-            assert!(!outcome.confirmed(false));
-            outcome.observe(kind, "logical", Some("unrelated"), None);
-            assert!(outcome.confirmed(true));
-            outcome.observe(kind, "logical", None, None);
+            observe(&mut outcome, kind, "logical", effective, expected);
+            assert!(confirmed(outcome, true));
+            assert!(!confirmed(outcome, false));
+            observe(&mut outcome, kind, "logical", Some("unrelated"), None);
+            assert!(confirmed(outcome, true));
+            observe(&mut outcome, kind, "logical", None, None);
             assert!(!outcome.configured && !outcome.effective);
         }
     }
