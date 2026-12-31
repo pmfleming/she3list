@@ -54,6 +54,10 @@ impl Drop for Other {
 }
 
 fn start(root: &Path) -> Store {
+    start_with(root, |_, _| {})
+}
+
+fn start_with(root: &Path, change: impl FnOnce(&mut StoreConfig, &mut Registration)) -> Store {
     let mut config = StoreConfig::new(root.join("data"));
     config.files = Files::Shared;
     config.busy_wait = Duration::from_millis(600);
@@ -61,12 +65,13 @@ fn start(root: &Path) -> Store {
     config.retry = Duration::from_millis(50);
     config.open_wait = Duration::from_secs(5);
     config.snapshot_interval = None;
-    let notes = Registration::new("notes", "notes", Overflow::Refuse)
+    let mut notes = Registration::new("notes", "notes", Overflow::Refuse)
         .migration("CREATE TABLE notes__all(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;")
         .limit(TableLimit::RefuseBeyond {
             table: "notes__all",
             max_rows: 1000,
         });
+    change(&mut config, &mut notes);
     Store::start(config, vec![notes])
 }
 
@@ -130,7 +135,13 @@ async fn the_first_process_forgets_nothing_the_others_commit() {
     let log = root.path().join("data/she3list.db-wal");
     let mut log = std::fs::File::options().append(true).open(log).unwrap();
     log.write_all(&[7; 5000]).unwrap();
-    let store = start(root.path());
+    // The reads are long on purpose, and all at once. How long they take on a
+    // busy machine is not what this is about.
+    let store = start_with(root.path(), |config, notes| {
+        config.read_limit = Duration::from_secs(120);
+        config.busy_wait = Duration::from_secs(60);
+        notes.transaction_limit = Duration::from_secs(30);
+    });
     let notes = ready(&store).await;
     add(&notes, "first").await.unwrap();
     let theirs = store.reader(ReadOnly {

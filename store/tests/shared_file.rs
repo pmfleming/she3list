@@ -2,26 +2,30 @@
 //! one database.
 mod common;
 use common::*;
-use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
+use std::{os::unix::fs::MetadataExt, time::Duration};
 use store::{
     Overflow, ReadError, ReadOnly, State, Store, Trouble, Waiting, Why, sql,
-    testing::{Fault, Faults, TestStore},
+    testing::{Fault, Faults},
 };
 
 fn alpha() -> Vec<store::Registration> {
     vec![notes("alpha", Overflow::Refuse)]
 }
 
-fn health(test: &TestStore, name: &str) -> store::NamespaceHealth {
-    let all = test.store.health().namespaces;
+fn health(store: &Store, name: &str) -> store::NamespaceHealth {
+    let all = store.health().namespaces;
     all.into_iter().find(|one| one.name == name).expect(name)
 }
 
+/// The interval is ten hours, and the snapshots say by their names when they were
+/// taken. So the test makes them older instead of waiting, and it does not
+/// matter how long anything takes.
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshots_are_periodic_limited_and_verified() {
+    const INTERVAL: i64 = 10 * 60 * 60 * 1000;
     let root = tempfile::tempdir().unwrap();
     let mut config = common::config(root.path());
-    config.snapshot_interval = Some(Duration::from_millis(200));
+    config.snapshot_interval = Some(Duration::from_millis(INTERVAL.unsigned_abs()));
     config.snapshots_kept = 2;
     // Two processes' worth of stores: together they keep the interval.
     let stores = [
@@ -31,49 +35,62 @@ async fn snapshots_are_periodic_limited_and_verified() {
     add(&ready(&stores[0], "alpha").await, "alpha", "one")
         .await
         .unwrap();
-    let list = || -> Vec<PathBuf> {
-        std::fs::read_dir(root.path().join("snapshots"))
-            .into_iter()
-            .flatten()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|end| end == "db"))
-            .filter(|path| !path.ends_with("partial.db"))
-            .collect()
+    let list = || {
+        let mut all = snapshots(root.path(), "alpha");
+        all.sort();
+        all
     };
-    // However slow the machine is, there is an attempt again and again. So the
-    // time limit is for each attempt, and their number is limited as well.
-    let mut seen = std::collections::BTreeSet::new();
-    let mut attempts = std::collections::BTreeSet::new();
-    while seen.len() < 5 {
-        let before = attempts.len();
-        until("another attempt at a snapshot", || {
-            let now = list();
-            assert!(now.len() <= 3, "{now:?}");
-            seen.extend(now);
-            let last = stores[0].health().last_snapshot;
-            attempts.extend(last.map(|last| last.attempted_ms));
-            attempts.len() > before || seen.len() >= 5
-        })
-        .await;
-        assert!(attempts.len() < 30, "{seen:?} {attempts:?}");
+    let last = || stores[0].health().last_snapshot;
+    // As if the latest attempt had been made so much earlier.
+    let attempt_earlier = |by: i64| {
+        let record = root.path().join("snapshots/last-attempt");
+        let text = std::fs::read_to_string(&record).unwrap();
+        let (at_ms, rest) = text.split_once('\n').unwrap();
+        let at_ms: i64 = at_ms
+            .strip_prefix("attempted_ms=")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let draft = root.path().join("draft");
+        std::fs::write(&draft, format!("attempted_ms={}\n{rest}", at_ms - by)).unwrap();
+        std::fs::rename(draft, record).unwrap();
+    };
+    // The newest one last: until then nothing is due.
+    let taken_earlier = |by: i64| {
+        for path in list() {
+            let earlier = format!("she3list-{:013}.db", taken(&path, "alpha") - by);
+            std::fs::rename(&path, path.with_file_name(earlier)).unwrap();
+        }
+    };
+    let mut before = Vec::new();
+    for round in 0..5 {
+        // One attempt may fail while the other store is in the way. The next one
+        // is due after ten minutes.
+        for attempt in 0.. {
+            assert!(attempt < 20, "{:?}", last());
+            let mut ended = None;
+            until("a snapshot is taken", || {
+                ended = last().filter(|last| last.result.as_ref().ok() != before.last());
+                ended.is_some()
+            })
+            .await;
+            if ended.unwrap().result.is_ok() {
+                break;
+            }
+            attempt_earlier(INTERVAL);
+        }
+        let now = list();
+        assert_eq!(now.len(), 2.min(round + 1), "{now:?}");
+        // Nine tenths of the interval are not enough, although both stores look
+        // every 50 ms and nothing else speaks against it.
+        attempt_earlier(INTERVAL);
+        taken_earlier(INTERVAL / 10 * 9);
+        let early = list();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(list(), early, "too early");
+        before = vec![last().unwrap().result.unwrap()];
+        taken_earlier(INTERVAL / 10);
     }
-    // The interval is kept from above too. A busy machine may hold up one of
-    // them or two, but not most.
-    let started: Vec<i64> = attempts.into_iter().collect();
-    let mut apart: Vec<i64> = started.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    apart.sort_unstable();
-    assert!(apart[apart.len() / 2] < 5000, "{apart:?}");
-    let stamps: Vec<i64> = seen
-        .iter()
-        .map(|path| {
-            let name = path.file_stem().unwrap().to_str().unwrap();
-            name.strip_prefix("she3list-").unwrap().parse().unwrap()
-        })
-        .collect();
-    assert!(
-        stamps.windows(2).all(|pair| pair[1] - pair[0] >= 200),
-        "{stamps:?}"
-    );
 
     // A snapshot that fails its check never gets a name, and is reported. Once,
     // and none in between: a process that raises several false alarms gives up.
@@ -196,18 +213,22 @@ async fn one_writing_owner_and_any_number_of_readers() {
 }
 
 /// One namespace keeps its queue full the whole time. Every write of the other
-/// overtakes the flood.
+/// overtakes the flood: exactly one turn of the flood comes before it, the one
+/// that is due. As long as the other has a transaction open, nothing else is
+/// written, so what is counted between two of them does not depend on how fast
+/// anything is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flood_does_not_starve_the_others() {
     let mut first = notes("alpha", Overflow::DropOldest);
-    first.transaction_limit = Duration::from_millis(300);
     // Every queued write is synced by itself, which can take 20 ms on a busy disk.
     first.queue.jobs = 256;
-    let test = test_store(vec![first, notes("beta", Overflow::Refuse)]);
-    let (alpha, beta) = (
-        ready(&test.store, "alpha").await,
-        ready(&test.store, "beta").await,
-    );
+    let mut second = notes("beta", Overflow::Refuse);
+    second.transaction_limit = Duration::from_secs(60);
+    let root = tempfile::tempdir().unwrap();
+    let mut config = common::config(root.path());
+    config.busy_wait = Duration::from_secs(120);
+    let store = Store::start(config, vec![first, second]);
+    let (alpha, beta) = (ready(&store, "alpha").await, ready(&store, "beta").await);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flood = std::thread::spawn({
         let stop = stop.clone();
@@ -223,24 +244,40 @@ async fn a_flood_does_not_starve_the_others() {
         }
     });
     until("the flood fills the queue", || {
-        health(&test, "alpha").counts.dropped > 0
+        health(&store, "alpha").counts.dropped > 0
     })
     .await;
+    const STARVED: &str = "the flood goes first for ever";
+    let turn = tokio::time::timeout(SOON, beta.transaction()).await;
+    let mut open = turn.expect(STARVED).unwrap();
     for index in 0..20 {
-        let before = health(&test, "alpha").counts.committed;
-        add(&beta, "beta", &format!("note {index}")).await.unwrap();
-        let during = health(&test, "alpha").counts.committed - before;
-        // At most the one that was running, one turn, and one after it.
-        assert!(during <= 3, "{during} flood writes came first");
-        assert!(health(&test, "alpha").queued > 100, "the flood paused");
+        let insert = "INSERT INTO beta__notes(body) VALUES (?1)";
+        let body = format!("note {index}");
+        open.execute(sql!(insert, body)).await.unwrap();
+        let before = health(&store, "alpha");
+        assert!(before.queued > 100, "the flood paused");
+        // In the queue before this one ends.
+        let mut next = Box::pin(beta.transaction());
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("two transactions at once"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(health(&store, "beta").queued, 1);
+        open.commit().await.unwrap();
+        let turn = tokio::time::timeout(SOON, next).await;
+        open = turn.expect(STARVED).unwrap();
+        let during = health(&store, "alpha").counts.committed - before.counts.committed;
+        assert_eq!(during, 1, "flood writes came first");
     }
-    let state = health(&test, "alpha");
+    open.rollback().await.unwrap();
+    let state = health(&store, "alpha");
     assert_eq!(state.state, State::Degraded(Trouble::DroppingWrites));
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let sent = flood.join().unwrap();
-    until("the queue drains", || health(&test, "alpha").queued == 0).await;
-    until("it recovers", || health(&test, "alpha").state == State::Ok).await;
-    let counts = health(&test, "alpha").counts;
+    until("the queue drains", || health(&store, "alpha").queued == 0).await;
+    until("it recovers", || health(&store, "alpha").state == State::Ok).await;
+    let counts = health(&store, "alpha").counts;
     assert_eq!(counts.committed + counts.dropped, sent, "{counts:?}");
     assert_eq!(bodies(&beta, "beta").await.len(), 20);
 }
