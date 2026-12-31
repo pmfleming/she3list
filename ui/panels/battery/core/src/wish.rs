@@ -5,7 +5,7 @@ use crate::idle::{can_be, is_soon, pair};
 use crate::levels::{levels_fit, limits_rule, reserve_fits};
 use crate::model::{Count, Kind, Model, Trouble, kind};
 use crate::news::Turn;
-use crate::seam::{Can, Idle, Mode, Now, Rest, Tune, Tunes, Want};
+use crate::seam::{Can, Does, Idle, Levels, Lid, Mode, Now, Rest, Tune, Tunes, Want};
 use crate::show::{Failure, Why, Wish, Word};
 
 /// How a switch of the hardware stands.
@@ -260,6 +260,8 @@ impl Model {
                     Some(Why::Saving)
                 } else if !levels_fit(levels) {
                     Some(Why::NoNumber)
+                } else if self.modes.is_none() && self.is_other_mode(levels) {
+                    Some(Why::NoModes)
                 } else {
                     None
                 }
@@ -287,7 +289,7 @@ impl Model {
                 } else if !self.fits(idle) {
                     Some(Why::NoNumber)
                 } else {
-                    None
+                    self.why_not_lid(idle.lid)
                 }
             }
             Want::Rest(rest) => {
@@ -323,6 +325,39 @@ impl Model {
                 }
             }
             Want::Past | Want::Used(_) => None,
+        }
+    }
+
+    /// Is a level to switch to a mode that it does not switch to yet?
+    fn is_other_mode(&self, levels: &Levels) -> bool {
+        let Some(battery) = &self.battery else {
+            return false;
+        };
+        let told = &battery.levels;
+        let low = levels.low.does != Does::Keep && levels.low.does != told.low.does;
+        let critical = levels.critical.does;
+        low || critical != Does::Keep && critical != told.critical.does
+    }
+
+    /// Why closing the lid cannot do this. What it does already may stay as it is.
+    fn why_not_lid(&self, lid: Lid) -> Option<Why> {
+        if let Some(told) = &self.idle {
+            if told.lid == lid {
+                return None;
+            }
+        }
+        let (suspends, hibernates) = match lid {
+            Lid::Suspend => (true, false),
+            Lid::Hibernate => (false, true),
+            Lid::Both => (true, true),
+            _ => (false, false),
+        };
+        if suspends && self.can(Rest::Suspend) == Can::No {
+            Some(Why::Cannot(Rest::Suspend))
+        } else if hibernates && self.can(Rest::Hibernate) == Can::No {
+            Some(Why::Cannot(Rest::Hibernate))
+        } else {
+            None
         }
     }
 

@@ -75,6 +75,17 @@ fn some_rest() -> impl Strategy<Value = Rest> {
     one(&[Rest::Lock, Rest::Suspend, Rest::Hibernate])
 }
 
+fn some_lid() -> impl Strategy<Value = Lid> {
+    one(&[
+        Lid::System,
+        Lid::Nothing,
+        Lid::Suspend,
+        Lid::Hibernate,
+        Lid::Lock,
+        Lid::Both,
+    ])
+}
+
 fn some_limits() -> impl Strategy<Value = Limits> {
     let holds = proptest::option::weighted(0.2, (0..90u32, 40..105u32));
     (any::<bool>(), 0..90u32, 60..104u32, holds).prop_map(|(on, resume, stop, holds)| Limits {
@@ -207,13 +218,14 @@ fn some_told() -> impl Strategy<Value = Told> {
                 spared,
             },
         );
-    let some_idle =
-        (some_span(), some_span(), any::<bool>()).prop_map(|(battery, plugged, same)| Idle {
+    let some_idle = (some_span(), some_span(), any::<bool>(), some_lid()).prop_map(
+        |(battery, plugged, same, lid)| Idle {
             same,
             battery,
             plugged,
-            lid: Lid::Both,
-        });
+            lid,
+        },
+    );
     (
         some(some_battery()),
         some(some_modes),
@@ -293,9 +305,10 @@ fn some_wish() -> impl Strategy<Value = Wish> {
         full: true,
     });
     let reserve = (any::<bool>(), 0..25u32, 0..400u32);
-    let idle = (some_span(), some_span()).prop_map(|(battery, plugged)| Idle {
+    let idle = (some_span(), some_span(), some_lid()).prop_map(|(battery, plugged, lid)| Idle {
         battery,
         plugged,
+        lid,
         ..idle()
     });
     let tune = one(&[Tune::Adaptive, Tune::Trickle, Tune::Screen, Tune::Graphics]);
@@ -688,11 +701,28 @@ fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
             prop_assert!(m.pack_of(*id).unwrap().limits.is_some());
         }
         // battery.levels.valid
-        Want::Levels(levels) => prop_assert!(levels_fit(levels)),
+        Want::Levels(levels) => {
+            prop_assert!(levels_fit(levels));
+            // battery.ask.offered
+            let told = m.battery.as_ref().unwrap().levels;
+            let same = [(levels.low, told.low), (levels.critical, told.critical)]
+                .iter()
+                .all(|(it, told)| it.does == Does::Keep || it.does == told.does);
+            prop_assert!(same || m.modes.is_some());
+        }
         Want::Reserve(reserve) => prop_assert!(reserve_fits(reserve)),
         // battery.idle.valid
         Want::Idle(idle) => {
             let told = m.idle.unwrap();
+            // battery.ask.offered
+            let lid = idle.lid;
+            let suspends = matches!(lid, Lid::Suspend | Lid::Both);
+            let hibernates = matches!(lid, Lid::Hibernate | Lid::Both);
+            prop_assert!(
+                lid == told.lid
+                    || !(suspends && m.can(Rest::Suspend) == Can::No)
+                        && !(hibernates && m.can(Rest::Hibernate) == Can::No)
+            );
             for (span, told) in [(idle.battery, told.battery), (idle.plugged, told.plugged)] {
                 prop_assert!(i64::from(span.suspend) <= MOST && i64::from(span.more) <= MOST);
                 // What the daemon has may stay as it is.

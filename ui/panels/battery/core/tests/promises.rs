@@ -1121,3 +1121,35 @@ fn what_no_daemon_can_have_set_is_not_known() {
     assert_eq!(m.draft, None);
     assert_eq!(m.why(Wish::Idle(idle())), Some(Why::NoIdle));
 }
+
+/// `battery.ask.offered`, with a choice that is open while the news comes.
+#[test]
+fn the_lid_is_not_told_to_do_what_the_computer_cannot() {
+    let lid = |lid| Wish::Idle(Idle { lid, ..idle() });
+    let mut told = told();
+    told.sleep.hibernate = Can::No;
+    let no = Some(Why::Cannot(Rest::Hibernate));
+    let m = panel_of(told.clone());
+    assert_eq!(m.why(lid(Lid::Hibernate)), no);
+    assert_eq!(m.why(lid(Lid::Both)), no);
+    assert_eq!(m.why(lid(Lid::Lock)), None);
+    // What it was told before stands in no other change's way.
+    told.idle.as_mut().unwrap().lid = Lid::Both;
+    let m = panel_of(told.clone());
+    let mut times = told.idle.unwrap();
+    times.battery.suspend = 45;
+    assert_eq!(m.why(Wish::Idle(times)), None);
+    told.sleep.suspend = Can::No;
+    let m = panel_of(told);
+    let no = Some(Why::Cannot(Rest::Suspend));
+    assert_eq!(m.why(lid(Lid::Suspend)), no);
+    // The same with a level and the modes.
+    let mut told = common::told();
+    told.modes = None;
+    let m = panel_of(told);
+    let mut to = levels();
+    to.full = false;
+    assert_eq!(m.why(Wish::Levels(to)), None);
+    to.low.does = Does::Use(Mode::Performance);
+    assert_eq!(m.why(Wish::Levels(to)), Some(Why::NoModes));
+}

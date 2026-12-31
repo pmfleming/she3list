@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
 use battery_core::seam::{
-    Ask, Block, Can, Hold, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
+    Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
 };
 use frame::PanelView;
 use gpui::{
@@ -82,16 +82,19 @@ fn told(panel: &Battery, view: &View, open: Option<FieldId>) -> Vec<String> {
     let text = |label: Label| panel.text(label);
     let maybe = |label: Option<Label>| label.map(text);
     let fields = view.fields.iter().map(|it| {
+        // Of one that is open only the hand knows the value.
+        let open = open == Some(it.id);
         let value = match &it.control {
-            // Only the hand knows it.
-            _ if open == Some(it.id) => String::new(),
-            Control::Switch { on } => format!("{on}"),
             Control::Pick {
                 chosen, options, ..
             } => {
-                let asleep: Vec<_> = options.iter().map(|it| it.asleep).collect();
-                format!("{chosen:?} of {asleep:?}")
+                let chosen = chosen.filter(|_| !open);
+                let options = options.iter();
+                let options: Vec<_> = options.map(|it| (text(it.name), it.asleep)).collect();
+                format!("{chosen:?} of {options:?}")
             }
+            _ if open => String::new(),
+            Control::Switch { on } => format!("{on}"),
             Control::Number { value, .. } => format!("{value:?}"),
             Control::Own { value, .. } => format!("{value:?}"),
             _ => String::new(),
@@ -240,6 +243,17 @@ impl Desk {
         self.app.run_until_parked();
         self.check(selector);
         self
+    }
+
+    /// Tab until the marker is on this field.
+    fn mark(&mut self, id: FieldId) -> &mut Self {
+        for _ in 0..20 {
+            if self.focus() == Focus::Field && self.look(|it| it.engine().field_id()) == Some(id) {
+                return self;
+            }
+            self.keys("tab");
+        }
+        panic!("the marker does not come to {id:?}");
     }
 
     /// The pointer goes to a place of a picture, in its own pixels.
@@ -870,6 +884,36 @@ fn a_level_that_is_not_known_is_not_offered() {
     desk.click(&field(RESERVE_ON));
     let asked = desk.asked();
     assert!(matches!(asked[..], [Want::Reserve(it)] if !it.on && it.at == 5));
+}
+
+/// What a choice offers changes while it is open: it is drawn anew, and offers no more.
+#[test]
+fn an_open_choice_offers_nothing_that_is_gone() {
+    let mut desk = Desk::open();
+    desk.click("row-5").keys("right");
+    desk.mark(LID).keys("enter");
+    assert_eq!(desk.edits(), Some(LID));
+    desk.change(|it| it.told.sleep.hibernate = Can::No);
+    assert_eq!(desk.look(|it| it.engine().field_id()), Some(LID));
+    // Those with hibernating are the last two.
+    desk.keys("enter end enter escape");
+    let asked = desk.asked();
+    let slept =
+        |it: &Want| matches!(it, Want::Idle(it) if matches!(it.lid, Lid::Hibernate | Lid::Both));
+    assert!(!asked.iter().any(slept), "{asked:?}");
+
+    let mut desk = Desk::open();
+    desk.keys("f7").mark(LOW_DOES).keys("enter");
+    assert_eq!(desk.edits(), Some(LOW_DOES));
+    desk.change(|it| it.told.modes = None);
+    desk.keys("enter end enter escape");
+    let does = desk.look(|it| it.panel().model.levels().unwrap().low.does);
+    let modes = |it: &Want| {
+        matches!(it, Want::Levels(it) if it.low.does != does
+        && it.low.does != Does::Keep)
+    };
+    let asked = desk.asked();
+    assert!(!asked.iter().any(modes), "{asked:?}");
 }
 
 /// A field that the daemon refuses goes back to what holds, also where the marker is.

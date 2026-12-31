@@ -143,6 +143,12 @@ impl Drawn {
             .join("\n")
     }
 
+    /// Is this field the same in both, but for its value?
+    fn is_same(&self, other: &Self, id: FieldId) -> bool {
+        let of = |all: &Self| all.fields.iter().find(|it| it.0 == id).cloned();
+        of(self) == of(other)
+    }
+
     /// Is there anything else in the other one, or was the marked field changed?
     fn is_other(&self, other: &Self, marked: Option<FieldId>) -> bool {
         let ids = |all: &Self| all.fields.iter().map(|it| it.0).collect::<Vec<_>>();
@@ -1274,6 +1280,15 @@ impl Battery {
             return acts;
         }
         let drawn = Drawn::of(&view, &self.words);
+        // What an open choice offers has changed. It is shut, and the marker stays. The words
+        // of a picture follow the hand.
+        let open = self.open.filter(|id| !is_own(*id));
+        if let Some(id) = open.filter(|id| !drawn.is_same(&self.drawn, *id)) {
+            (self.open, self.held) = (None, None);
+            acts.push(Act::Go(Goto::State(self.state)));
+            acts.push(Act::Edit(id, false));
+            return acts;
+        }
         let seen = self.seen.get();
         let marked = seen.marked.filter(|_| !seen.editing);
         let asks = self.state == CALIBRATE || self.state == RESERVE;
