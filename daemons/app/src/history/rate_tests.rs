@@ -48,7 +48,13 @@ impl Recorder {
     }
 
     async fn pass(&mut self, milliseconds: u64, rate: Rate) {
-        self.time += milliseconds;
+        self.measured(milliseconds, milliseconds, rate).await;
+    }
+
+    /// So much later by the clock on the wall, and so long by the other one, which the
+    /// sampler measures with.
+    async fn measured(&mut self, later: u64, milliseconds: u64, rate: Rate) {
+        self.time += later;
         let usage = steady(milliseconds);
         let seconds = milliseconds as f64 / 1000.0;
         let samples = [(APP, &usage)];
@@ -251,4 +257,60 @@ async fn whatever_the_order_of_the_rates_every_moment_is_kept_once() {
         }
         recorder.check().await;
     }
+}
+
+/// The end of a reading comes from the clock on the wall and its length from another one,
+/// so the readings of the real daemon never meet to the millisecond.
+#[tokio::test]
+async fn readings_that_do_not_quite_meet_are_still_one_point() {
+    let mut recorder = Recorder::new(0).await;
+    for pass in 0..5 {
+        let off = [5, 0, 10][pass % 3];
+        recorder
+            .measured(60_000, 59_995 + off, Rate::Background)
+            .await;
+    }
+    for pass in 0..60 {
+        let off = [0, 10, 5, 8, 2][pass % 5];
+        recorder.measured(2_000, 1_995 + off, Rate::Watched).await;
+    }
+    let minutes = (1..=5).map(|minute| minute * 60);
+    let quarters = (1..=8).map(|quarter| 300 + quarter * 15);
+    let ends: Vec<u64> = minutes.chain(quarters).collect();
+    assert_eq!(recorder.ends().await, ends);
+    let page = recorder.ask().await;
+    let mut end = recorder.began;
+    for point in &page.points {
+        assert_eq!(point.timestamp_ms - point.duration_ms, end);
+        end = point.timestamp_ms;
+    }
+    // Every byte of every reading is there.
+    let bytes: u64 = page
+        .points
+        .iter()
+        .map(|point| point.resources.storage.logical_read_bytes)
+        .sum();
+    let measured: u64 = (0..5)
+        .map(|pass| 59_995 + [5, 0, 10][pass % 3])
+        .sum::<u64>()
+        + (0..60)
+            .map(|pass| 1_995 + [0, 10, 5, 8, 2][pass % 5])
+            .sum::<u64>();
+    assert_eq!(bytes, measured);
+}
+
+/// Time in which nothing was measured stays a gap, and a clock that was put back does not
+/// make a point of the past longer.
+#[tokio::test]
+async fn a_real_gap_is_not_closed() {
+    let mut recorder = Recorder::new(0).await;
+    recorder.pass(10_000, Rate::Watched).await;
+    recorder.measured(5_000, 2_000, Rate::Watched).await;
+    let page = recorder.ask().await;
+    let found: Vec<_> = page
+        .points
+        .iter()
+        .map(|point| (point.timestamp_ms - recorder.began, point.duration_ms))
+        .collect();
+    assert_eq!(found, [(10_000, 10_000), (15_000, 2_000)]);
 }

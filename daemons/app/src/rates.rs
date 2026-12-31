@@ -21,6 +21,11 @@ pub(crate) const WATCHED_POINT_MS: u64 = 15 * SECOND;
 pub(crate) const BACKGROUND_POINT_MS: u64 = 60 * SECOND;
 /// The energy of an application is kept in minutes at either rate.
 pub(crate) const ENERGY_POINT_MS: u64 = 60 * SECOND;
+/// Two readings that are so close follow each other, and nothing lies between them. The
+/// end of one comes from the clock on the wall and its length from another clock, so they
+/// miss each other by a few milliseconds, or by more when the clock is set right. A
+/// larger gap is one: nothing was measured there, and the history says so.
+pub(crate) const READINGS_MEET_MS: u64 = 500;
 /// Finished points wait so long in memory while nobody watches, because one transaction
 /// for five minutes writes a fraction of what five do. A question about the past stores
 /// them first. Whoever kills the daemon loses them.

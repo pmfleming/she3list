@@ -13,7 +13,7 @@ use crate::{
     metrics::{available_label, merge_label, rounded},
     model::{ResourceHistoryPoint, ResourceUsage},
     persistence::{self, Storage},
-    rates::{BACKGROUND_POINT_MS, BACKGROUND_WAIT_MS, ENERGY_POINT_MS, Rate},
+    rates::{BACKGROUND_POINT_MS, BACKGROUND_WAIT_MS, ENERGY_POINT_MS, READINGS_MEET_MS, Rate},
 };
 
 mod aggregate;
@@ -85,6 +85,8 @@ fn unavailable_for_reading(error: ReadError) -> anyhow::Error {
 struct PendingBuckets {
     resources: HashMap<String, PendingPoint>,
     energy: HashMap<String, PendingEnergy>,
+    /// The end of the last reading.
+    read_until: Option<u64>,
     /// The last minute in which somebody watched, counted since 1970. What is left of it
     /// is still kept finely, so within a minute the points only ever become finer.
     watched: Option<u64>,
@@ -158,14 +160,16 @@ impl History {
         self.save_if_due(timestamp_ms, rate).await?;
         self.pending.flush_expired(timestamp_ms, &mut self.finished);
         let duration_ms = (duration_seconds * 1000.0).round().max(1.0) as u64;
+        let begins = self.pending.begins(timestamp_ms, duration_ms);
         let pass = Pass {
             end_ms: timestamp_ms,
-            duration_ms,
+            duration_ms: timestamp_ms - begins,
             rate,
         };
         for (id, usage) in samples {
             self.pending.record(id, &pass, usage, &mut self.finished);
         }
+        self.pending.read_until = Some(timestamp_ms);
         if rate == Rate::Watched {
             self.pending.watched = Some(minute(timestamp_ms));
         }
@@ -379,6 +383,14 @@ impl PendingPoint {
 }
 
 impl PendingBuckets {
+    /// Where a reading begins: at the end of the last one, if that is what it means.
+    fn begins(&self, end_ms: u64, duration_ms: u64) -> u64 {
+        let begins = end_ms.saturating_sub(duration_ms);
+        self.read_until
+            .filter(|last| *last < end_ms && last.abs_diff(begins) <= READINGS_MEET_MS)
+            .unwrap_or(begins)
+    }
+
     fn flush_expired(&mut self, now: u64, finished: &mut VecDeque<Bucket>) {
         for (id, pending) in self.resources.extract_if(|_, p| p.full_ms() <= now) {
             finished.extend(pending.into_bucket(id));

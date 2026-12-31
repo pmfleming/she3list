@@ -425,3 +425,31 @@ async fn the_usage_is_read_often_only_while_a_watcher_is_connected() -> Result<(
     assert!(next <= last + 2, "{last}, then {next}");
     Ok(())
 }
+
+/// The readings of the real process, with its own clocks, make points of 15 s that meet.
+#[tokio::test]
+async fn readings_of_two_seconds_become_points_of_fifteen() -> Result<()> {
+    let session = Session::start(true).await?;
+    let mut app = tokio::process::Command::new(support::tool("sleep")?);
+    let app = app.arg("90").kill_on_drop(true).spawn()?;
+    let window = json!([{"address": "0x123", "class": "ok", "pid": app.id(), "workspace": {"id": 1, "name": "1"}}]);
+    session.compositor.set(&window.to_string());
+    let mut panel = Peer::open(&session).await?;
+    panel.call("applications.refresh", json!({})).await?;
+    watch(&mut panel).await?;
+    for _ in 0..12 {
+        reading(&mut panel).await?;
+    }
+    let params = json!({"target_id": "ok.desktop"});
+    let reply = panel.call("applications.history", params).await?;
+    let points = &reply["data"]["history"]["points"];
+    let points = points.as_array().context("points")?;
+    // Some 22 s touch three pieces, and a coarse one can be before them.
+    assert!((1..=5).contains(&points.len()), "{points:?}");
+    let time = |point: &Value, name: &str| point[name].as_u64().unwrap();
+    for two in points.windows(2) {
+        let begins = time(&two[1], "timestamp_ms") - time(&two[1], "duration_ms");
+        assert_eq!(begins, time(&two[0], "timestamp_ms"), "{points:?}");
+    }
+    Ok(())
+}

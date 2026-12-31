@@ -791,7 +791,7 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
         .lock()
         .await
         .record_batch(
-            now_milliseconds(),
+            snapshot.ended_ms(),
             snapshot.interval_seconds(),
             service.recording_rate(),
             samples.iter().map(|(id, usage)| (id.as_str(), usage)),

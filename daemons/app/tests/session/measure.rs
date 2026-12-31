@@ -5,7 +5,10 @@
 //! APP_DAEMON_TEST_BINARY=/path/to/app-daemon cargo test --profile store -p app-daemon \
 //!     --test session measure -- --ignored --nocapture
 //! ```
-use super::support::{Session, call, tool};
+use super::{
+    socket::Peer,
+    support::{Session, call, tool},
+};
 use anyhow::{Context, Result};
 use app_api::model::ResourceHistoryPoint;
 use serde_json::{Value, json};
@@ -225,73 +228,160 @@ fn processor(process: &Path) -> Result<u64> {
     Ok(fields[11].parse::<u64>()? + fields[12].parse::<u64>()?)
 }
 
-/// What it costs to read the figures of 40 applications with seven processes each, while
-/// somebody asks. The passes in the background are the same, only rarer.
+/// Forty made-up applications with a window and seven processes each.
+struct Busy(Vec<tokio::process::Child>);
+
+const BUSY: usize = 40;
+
+impl Busy {
+    async fn start(session: &Session) -> Result<Self> {
+        let entries = session.root.path().join("data/applications");
+        let (mut processes, mut windows) = (Vec::new(), Vec::new());
+        for index in 0..BUSY {
+            let entry = format!("[Desktop Entry]\nType=Application\nName=App {index}\nExec=true\n");
+            fs::write(entries.join(format!("busy-{index}.desktop")), entry)?;
+            let many = "for i in 1 2 3 4 5 6; do sleep 900 & done; wait";
+            let mut command = tokio::process::Command::new(tool("sh")?);
+            command
+                .args(["-c", many])
+                .kill_on_drop(true)
+                .process_group(0);
+            let process = command.spawn()?;
+            let pid = process.id().context("pid")?;
+            processes.push(process);
+            windows.push(json!({
+                "address": format!("0x{:x}", 0x1000 + index), "pid": pid,
+                "class": format!("busy-{index}"), "workspace": {"id": 1, "name": "1"}
+            }));
+        }
+        session.compositor.set(&json!(windows).to_string());
+        let proxy = session.proxy().await?;
+        call(&proxy, "applications.refresh", json!({})).await?;
+        Ok(Self(processes))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        for pid in self.0.iter().filter_map(tokio::process::Child::id) {
+            if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+        }
+    }
+}
+
+/// What has been written by the process so far, in bytes.
+fn written(process: &Path) -> Result<u64> {
+    let io = fs::read_to_string(process.join("io"))?;
+    let line = io.lines().find_map(|line| line.strip_prefix("wchar: "));
+    Ok(line.context("wchar")?.parse()?)
+}
+
+/// What it costs to read the figures while somebody asks. The readings in the background
+/// are the same, only rarer.
 #[tokio::test]
 #[ignore = "measures a release build for a minute"]
 async fn measure_reading() -> Result<()> {
     let session = Session::start(true).await?;
-    let entries = session.root.path().join("data/applications");
-    let (mut processes, mut windows) = (Vec::new(), Vec::new());
-    for index in 0..40 {
-        let entry = format!("[Desktop Entry]\nType=Application\nName=App {index}\nExec=true\n");
-        fs::write(entries.join(format!("busy-{index}.desktop")), entry)?;
-        let many = "for i in 1 2 3 4 5 6; do sleep 100 & done; wait";
-        let mut command = tokio::process::Command::new(tool("sh")?);
-        command
-            .args(["-c", many])
-            .kill_on_drop(true)
-            .process_group(0);
-        let process = command.spawn()?;
-        let pid = process.id().context("pid")?;
-        processes.push(process);
-        windows.push(
-            json!({"address": format!("0x{:x}", 0x1000 + index), "pid": pid,
-            "class": format!("busy-{index}"), "workspace": {"id": 1, "name": "1"}}),
-        );
-    }
-    session.compositor.set(&json!(windows).to_string());
+    let _busy = Busy::start(&session).await?;
     let proxy = session.proxy().await?;
-    call(&proxy, "applications.refresh", json!({})).await?;
     let daemon = process(&session)?;
-    let written = |daemon: &Path| -> Result<u64> {
-        let io = fs::read_to_string(daemon.join("io"))?;
-        let line = io.lines().find_map(|line| line.strip_prefix("wchar: "));
-        Ok(line.context("wchar")?.parse()?)
+    let question = |limit| {
+        let params = json!({"query": "busy", "limit": limit});
+        call(&proxy, "applications.query", params)
     };
-    let question = || {
-        call(
-            &proxy,
-            "applications.query",
-            json!({"query": "", "limit": 1}),
-        )
-    };
-    question().await?;
+    question(1).await?;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let (ticks, bytes) = (processor(&daemon)?, written(&daemon)?);
     for _ in 0..4 {
-        question().await?;
+        question(1).await?;
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     let ticks = processor(&daemon)? - ticks;
-    println!(
-        "asked for 40 s, a pass every 2 s: {ticks} ticks of 10 ms, {} bytes written",
-        written(&daemon)? - bytes
-    );
-    let running = call(
-        &proxy,
-        "applications.query",
-        json!({"query": "busy", "limit": 100}),
-    )
-    .await?;
-    let running = running["data"]["applications"]["applications"]
-        .as_array()
-        .context("applications")?;
-    let running = running.iter().filter(|it| it["running"] == true).count();
-    anyhow::ensure!(running == 40, "{running} are running");
-    for process in &processes {
-        let group = rustix::process::Pid::from_raw(process.id().context("pid")? as i32);
-        rustix::process::kill_process_group(group.context("pid")?, rustix::process::Signal::KILL)?;
-    }
+    let bytes = written(&daemon)? - bytes;
+    println!("asked for 40 s: {ticks} ticks of 10 ms, {bytes} bytes written");
+    let running = question(100).await?;
+    let running = running["data"]["applications"]["applications"].as_array();
+    let running = running.context("applications")?.iter();
+    let running = running.filter(|it| it["running"] == true).count();
+    anyhow::ensure!(running == BUSY, "{running} are running");
     Ok(())
+}
+
+/// What is really recorded, by the process with its own clocks.
+async fn recorded(watched: bool, lasting: Duration) -> Result<()> {
+    let session = Session::start(true).await?;
+    let _busy = Busy::start(&session).await?;
+    let daemon = process(&session)?;
+    let mut peer = Peer::open(&session).await?;
+    // The start asked for something, and that counts for 15 s.
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    if watched {
+        let streams = json!({"op": "subscribe", "streams": [app_api::stream::RESOURCES]});
+        peer.request(streams).await?;
+    }
+    let (ticks, bytes) = (processor(&daemon)?, written(&daemon)?);
+    let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let began = Instant::now();
+    let mut readings = 0;
+    while began.elapsed() < lasting {
+        let left = lasting.saturating_sub(began.elapsed());
+        let event = peer.event(app_api::stream::RESOURCES);
+        if let Ok(event) = tokio::time::timeout(left, event).await {
+            readings += usize::from(event?["event"] == "changed");
+        } else {
+            break;
+        }
+    }
+    let seconds = began.elapsed().as_secs_f64();
+    let ticks = processor(&daemon)? - ticks;
+    // What waits in memory is written before the answer.
+    let (mut points, mut first) = (0, Vec::new());
+    for index in 0..BUSY {
+        let params = json!({"target_id": format!("busy-{index}.desktop"), "since_ms": since, "limit": 10_000});
+        let reply = peer.call("applications.history", params).await?;
+        let found = reply["data"]["history"]["points"]
+            .as_array()
+            .context("points")?;
+        points += found.len();
+        if index == 0 {
+            let time = |point: &Value, name: &str| point[name].as_u64().unwrap_or_default();
+            first = found
+                .iter()
+                .map(|it| (time(it, "timestamp_ms"), time(it, "duration_ms")))
+                .collect();
+        }
+    }
+    let bytes = written(&daemon)? - bytes;
+    let gaps: Vec<_> = first
+        .windows(2)
+        .map(|two| two[1].0 as i64 - two[1].1 as i64 - two[0].0 as i64)
+        .collect();
+    let hour = 3600.0 / seconds;
+    println!("watched {watched}, {seconds:.0} s, {readings} readings heard of");
+    println!(
+        "one application: {:?}",
+        first.iter().map(|it| it.1).collect::<Vec<_>>()
+    );
+    println!("between its points: {gaps:?}");
+    println!(
+        "for an hour: {:.0} points of each, {:.1} MB written, {:.1} s of processor time",
+        points as f64 / BUSY as f64 * hour,
+        bytes as f64 * hour / 1e6,
+        ticks as f64 * hour / 100.0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "measures a release build for a minute"]
+async fn measure_recorded_while_watched() -> Result<()> {
+    recorded(true, Duration::from_secs(75)).await
+}
+
+#[tokio::test]
+#[ignore = "measures a release build for eleven minutes"]
+async fn measure_recorded_in_the_background() -> Result<()> {
+    recorded(false, Duration::from_secs(660)).await
 }
