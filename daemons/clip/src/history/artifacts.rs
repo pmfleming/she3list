@@ -5,7 +5,7 @@ use crate::{
     history_store::{ArtifactRecord, HistoryStore, current_uid},
 };
 use std::{
-    env, fs,
+    fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -21,13 +21,15 @@ pub(super) struct ArtifactRegistry {
     active: Arc<Mutex<Option<PathBuf>>>,
 }
 impl ArtifactRegistry {
-    pub fn new(store: HistoryStore, active: Arc<Mutex<Option<PathBuf>>>) -> Self {
+    pub fn new(
+        store: HistoryStore,
+        root: Option<PathBuf>,
+        active: Arc<Mutex<Option<PathBuf>>>,
+    ) -> Self {
         Self {
             store,
+            root,
             active,
-            root: env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join("Pictures/Screenshots/clipboard-history")),
         }
     }
     pub fn register(

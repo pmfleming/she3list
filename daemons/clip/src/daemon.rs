@@ -10,7 +10,7 @@ use serde_json::Value;
 use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, SocketSession};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{api::ApiService, backend::ClipboardBackend};
+use crate::{Config, api::ApiService, backend::ClipboardBackend, history::HistoryBackend};
 
 mod owner;
 mod socket;
@@ -286,20 +286,28 @@ async fn emit_event(
     }
 }
 
-pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
-    let backend = Arc::new(backend);
+/// The whole daemon, from opening the history to closing it, on the session bus and the
+/// socket. Ends in good order once `stop` is ready, and with an error if the history can
+/// no longer be trusted; a restart recovers it.
+///
+/// `stop` is first looked at when the daemon answers, so it must keep a stop from before.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let folders = config.clone();
+    let opened = tokio::task::spawn_blocking(move || HistoryBackend::open(&folders));
+    let backend = Arc::new(opened.await??);
     // Opening/validating storage must finish before capture can be admitted.
     let store_backend = backend.clone();
     let store = tokio::task::spawn_blocking(move || store_backend.store()).await??;
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
     let recovery = capture.recovery_required();
-    let settings = crate::settings::SettingsManager::with_store(capture.clone(), store);
+    let settings =
+        crate::settings::SettingsManager::with_store(config.settings, capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
     // An uncertain capture commit latches capture for this process. Shut down
     // through the normal path and fail, so `Restart=on-failure` brings capture
     // back after startup storage recovery instead of leaving it off until re-login.
-    let result = serve(api, async move {
+    let result = serve(api, config.runtime_dir, stop, async move {
         anyhow::anyhow!(
             "{}; restarting to recover clipboard history",
             recovery.await
@@ -316,11 +324,19 @@ pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
     result.and(stopped).and(drained)
 }
 pub async fn run_with_capture(
+    config: Config,
     backend: Arc<dyn ClipboardBackend>,
     capture: Arc<dyn crate::capture::CaptureControl>,
+    stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let result = serve(
-        Arc::new(ApiService::with_capture(backend, capture.clone())),
+        Arc::new(ApiService::with_capture(
+            backend,
+            config.settings,
+            capture.clone(),
+        )),
+        config.runtime_dir,
+        stop,
         std::future::pending(),
     )
     .await;
@@ -349,10 +365,12 @@ async fn export(
         .context("claim clip-daemon bus name")?;
     Ok((owners, subscriptions))
 }
-/// Serves until a shutdown signal, the socket listener ending, or `failure`,
+/// Serves until `stop`, the socket listener ending, or `failure`,
 /// which ends the service with that error after the normal teardown.
 async fn serve(
     api: Arc<ApiService>,
+    runtime_dir: Option<std::path::PathBuf>,
+    stop: impl Future<Output = ()>,
     failure: impl std::future::Future<Output = anyhow::Error>,
 ) -> Result<()> {
     let tasks = shelllist_daemon_tokio::TaskGroup::default();
@@ -362,9 +380,9 @@ async fn serve(
         .context("start clip-daemon D-Bus service")?;
     let (owners, subscriptions) = export(&connection, api.clone(), &tasks).await?;
     api.initialize().await;
-    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (stop_listener, stopped) = tokio::sync::oneshot::channel();
     let socket_connection = connection.clone();
-    let mut listener = tokio::spawn(socket::listen(socket_connection, async {
+    let mut listener = tokio::spawn(socket::listen(socket_connection, runtime_dir, async {
         let _ = stopped.await;
     }));
     tracing::info!(
@@ -373,7 +391,7 @@ async fn serve(
         "clip-daemon started"
     );
     let (result, ended) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = stop => (Ok(()), false),
         error = failure => {
             tracing::error!(%error, "clip-daemon is stopping after a capture storage failure");
             (Err(error), false)
@@ -383,7 +401,7 @@ async fn serve(
     // Invalidate capture before waiting for client/resource teardown. This
     // barrier also settles clipboard submissions already accepted by capture.
     let capture_result = api.stop_capture().await.map_err(anyhow::Error::msg);
-    let _ = stop.send(());
+    let _ = stop_listener.send(());
     let socket_result = if ended {
         Ok(())
     } else {

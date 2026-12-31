@@ -2,7 +2,6 @@
 use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, VecDeque},
-    env,
     fs::{self, File, OpenOptions},
     future::Future,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -31,8 +30,14 @@ pub(super) struct Operations {
 
 impl Default for Operations {
     fn default() -> Self {
+        Self::new(ImageEditorCommand::default())
+    }
+}
+
+impl Operations {
+    pub fn new(editor: ImageEditorCommand) -> Self {
         Self {
-            editor: ImageEditorCommand::configured(),
+            editor,
             active: Mutex::default(),
             events: broadcast::channel(64).0,
         }
@@ -304,11 +309,12 @@ impl Operations {
     }
 }
 
-pub(super) fn runtime_directory(child: &str) -> BackendResult<PathBuf> {
-    let root = env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    private_directory(root.join(child))
+impl super::HistoryBackend {
+    pub(super) fn runtime_directory(&self, child: &str) -> BackendResult<PathBuf> {
+        let root = self.config.runtime_dir.as_ref();
+        let root = root.ok_or_else(|| operation_error("XDG_RUNTIME_DIR is unavailable"))?;
+        private_directory(root.join(child))
+    }
 }
 
 pub(super) fn private_directory(path: PathBuf) -> BackendResult<PathBuf> {

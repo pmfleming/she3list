@@ -9,9 +9,7 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command};
 
 use super::content::{MAX_THUMBNAIL_BYTES, read_edited_image};
-use super::operation::{
-    OperationCompletion, OperationControl, private_file, runtime_directory, unique_path,
-};
+use super::operation::{OperationCompletion, OperationControl, private_file, unique_path};
 use super::{HistoryBackend, run_blocking};
 use crate::{
     backend::{
@@ -37,7 +35,7 @@ impl HistoryBackend {
         if !crate::backend::valid_dimensions(region.width, region.height) {
             return Err(operation_error("Invalid screenshot region"));
         }
-        let path = unique_path(&runtime_directory("clip-daemon/screenshots")?, "png");
+        let path = unique_path(&self.runtime_directory("clip-daemon/screenshots")?, "png");
         drop(private_file(&path)?);
         let staged = StagedCapture(path);
         let mut command = Command::new("grim");
@@ -105,7 +103,7 @@ pub(super) fn launch(
     if backend.operations.contains("screenshot")? {
         return Err(operation_error("A screenshot is already in progress"));
     }
-    let directory = runtime_directory("clip-daemon/screenshots")?;
+    let directory = backend.runtime_directory("clip-daemon/screenshots")?;
     let input = unique_path(&directory, "png");
     let output = unique_path(&directory, "png");
     drop(private_file(&input)?);

@@ -12,7 +12,7 @@ pub use clip_api::{
     params::SettingsUpdate,
     replies::{CaptureState, ClipboardSettings, RetentionState},
 };
-use shelllist_daemon_core::{AtomicFilePolicy, XdgRoot, resolve_xdg_path};
+use shelllist_daemon_core::AtomicFilePolicy;
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 
 mod services;
@@ -70,9 +70,8 @@ struct SettingsState {
     capture_error: Option<String>,
 }
 
-impl Default for SettingsManager {
-    fn default() -> Self {
-        let path = settings_path();
+impl SettingsManager {
+    fn load(path: Option<PathBuf>) -> Self {
         let (value, load_error) = match load_settings(path.as_deref()) {
             Ok(value) => (value, None),
             Err(error) => (ClipboardSettings::default(), Some(error)),
@@ -130,18 +129,22 @@ impl SettingsManager {
         }
     }
 
-    pub(crate) fn with_capture(capture: Arc<dyn CaptureControl>) -> Self {
+    pub(crate) fn with_capture(path: Option<PathBuf>, capture: Arc<dyn CaptureControl>) -> Self {
         Self {
             capture,
-            ..Self::default()
+            ..Self::load(path)
         }
     }
 
-    pub(crate) fn with_store(capture: Arc<dyn CaptureControl>, store: HistoryStore) -> Self {
+    pub(crate) fn with_store(
+        path: Option<PathBuf>,
+        capture: Arc<dyn CaptureControl>,
+        store: HistoryStore,
+    ) -> Self {
         Self {
             capture,
             policy: Arc::new(store),
-            ..Self::default()
+            ..Self::load(path)
         }
     }
 
@@ -431,10 +434,6 @@ fn store_policy(value: &ClipboardSettings) -> StorePolicy {
         max_entry_bytes: value.max_entry_bytes,
         max_total_bytes: MAX_TOTAL_BYTES,
     }
-}
-
-fn settings_path() -> Option<PathBuf> {
-    resolve_xdg_path(XdgRoot::State, "clip-daemon", Path::new("settings.json"))
 }
 
 fn load_settings(path: Option<&Path>) -> Result<ClipboardSettings, String> {

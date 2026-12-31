@@ -1,5 +1,6 @@
 //! Clipboard actions backed exclusively by the bounded relational history worker.
 use crate::{
+    Config,
     backend::{
         BackendError, BackendErrorKind, BackendMutation, BackendResult, ClipboardBackend,
         EntryTarget, FileSelection, HistoryQuery, ScreenshotRegion, invalid_data,
@@ -59,6 +60,7 @@ macro_rules! run_backend {
 
 #[derive(Clone, Default)]
 pub struct HistoryBackend {
+    config: Arc<Config>,
     transaction: Arc<Mutex<()>>,
     operation_gate: Arc<tokio::sync::Mutex<()>>,
     closed: Arc<AtomicBool>,
@@ -71,8 +73,12 @@ pub struct HistoryBackend {
 }
 
 impl HistoryBackend {
-    pub fn open() -> BackendResult<Self> {
-        Ok(Self::from_store(HistoryStore::open_default()?))
+    pub fn open(config: &Config) -> BackendResult<Self> {
+        Ok(Self {
+            config: Arc::new(config.clone()),
+            operations: Arc::new(Operations::new(config.image_editor.clone())),
+            ..Self::from_store(HistoryStore::open_configured(config)?)
+        })
     }
 
     fn ensure_running(&self) -> BackendResult<()> {
@@ -96,6 +102,7 @@ impl HistoryBackend {
         .await
     }
 
+    /// Without any folder for files: thumbnails, edits and files of images are refused.
     pub fn from_store(store: HistoryStore) -> Self {
         Self {
             storage: Some(store),
@@ -112,6 +119,7 @@ impl HistoryBackend {
     fn artifact_registry(&self) -> BackendResult<ArtifactRegistry> {
         Ok(ArtifactRegistry::new(
             self.store()?,
+            self.config.generated_images.clone(),
             self.active_artifact.clone(),
         ))
     }

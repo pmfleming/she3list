@@ -1112,7 +1112,8 @@ async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("settings.json"), "not json").unwrap();
     let store = HistoryStore::open(&directory.join("store/history.db")).unwrap();
-    let settings = SettingsManager::with_store(Arc::new(Dropping), store);
+    let settings =
+        SettingsManager::with_store(Some(state.join("settings.json")), Arc::new(Dropping), store);
     let fixture = Fixture::with_settings(Backend::new(entries()), settings).await;
     let (stop, task) = fixture.listen(config()).await;
     let mut daemon = Recorder::new(&fixture).await;

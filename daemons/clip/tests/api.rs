@@ -77,7 +77,11 @@ async fn wipe_requires_a_verified_capture_fence_before_deleting_anything() {
         EntryKind::Text,
         Some("keep"),
     )]));
-    let api = TestApi(ApiService::with_capture(backend, Arc::new(FailedFence)));
+    let api = TestApi(ApiService::with_capture(
+        backend,
+        None,
+        Arc::new(FailedFence),
+    ));
     let before = api.history(json!({})).await;
     let challenge = api.ok("history.wipe.prepare", json!({})).await;
     api.rejects(

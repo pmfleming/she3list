@@ -1,8 +1,7 @@
-use std::{env, ffi::OsStr, io, path::Path};
+use std::{ffi::OsStr, io, path::Path};
 
 use tokio::process::Command;
 
-const EDITOR_COMMAND_ENV: &str = "CLIP_DAEMON_IMAGE_EDITOR_COMMAND";
 const INPUT_PLACEHOLDER: &str = "{input}";
 const OUTPUT_PLACEHOLDER: &str = "{output}";
 
@@ -14,27 +13,6 @@ pub struct ImageEditorCommand {
 }
 
 impl ImageEditorCommand {
-    pub fn configured() -> Self {
-        let Some(value) = env::var_os(EDITOR_COMMAND_ENV) else {
-            return Self::default();
-        };
-        match value
-            .into_string()
-            .map_err(|_| "value is not UTF-8".to_owned())
-            .and_then(|value| Self::from_json(&value))
-        {
-            Ok(command) => command,
-            Err(error) => {
-                tracing::warn!(
-                    variable = EDITOR_COMMAND_ENV,
-                    %error,
-                    "invalid image editor command; using the default adapter"
-                );
-                Self::default()
-            }
-        }
-    }
-
     pub fn from_json(value: &str) -> Result<Self, String> {
         let argv: Vec<String> = serde_json::from_str(value)
             .map_err(|_| "command must be a JSON array of strings".to_owned())?;

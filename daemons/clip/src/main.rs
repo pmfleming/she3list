@@ -1,13 +1,14 @@
 use std::io::IsTerminal;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio::io::AsyncReadExt;
 use tracing_subscriber::EnvFilter;
 
 use clip_daemon::{
+    Config,
     backend::{ClipboardBackend, MAX_WAYLAND_SELECTION_BYTES},
-    client, daemon,
+    client,
     history::HistoryBackend,
     history_store::HistoryStore,
 };
@@ -79,7 +80,7 @@ async fn main() -> Result<()> {
 
 async fn run(command: Command) -> Result<()> {
     match command {
-        Command::Daemon => daemon::run(open_backend().await?).await,
+        Command::Daemon => clip_daemon::run(Config::from_environment(), stop_signal()?).await,
         Command::Client => client::run().await,
         Command::Publish { mime } => publish_stdin(&mime).await,
         Command::Screenshot { screen, annotate } => client::screenshot(screen, annotate).await,
@@ -108,12 +109,28 @@ async fn run(command: Command) -> Result<()> {
     }
 }
 
+/// SIGTERM or SIGINT. Both are listened for from this call on, before the history opens.
+/// That may take a while after a crash; the signal is kept for a clean shutdown, where the
+/// default would kill the process.
+fn stop_signal() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
+    let mut interrupt = signal(SignalKind::interrupt()).context("listen for SIGINT")?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
 async fn open_backend() -> Result<HistoryBackend> {
-    Ok(tokio::task::spawn_blocking(HistoryBackend::open).await??)
+    let open = || HistoryBackend::open(&Config::from_environment());
+    Ok(tokio::task::spawn_blocking(open).await??)
 }
 
 fn reset_store() -> Result<()> {
-    match HistoryStore::reset(&HistoryStore::default_path()?)? {
+    match HistoryStore::reset(HistoryStore::configured_path(&Config::from_environment())?)? {
         Some(backup) => eprintln!("History store moved to {}", backup.display()),
         None => eprintln!("No history store to reset"),
     }
@@ -148,7 +165,7 @@ async fn offline_store(
     work: impl FnOnce(&HistoryStore) -> Result<()> + Send + 'static,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {
-        let store = HistoryStore::open_default()?;
+        let store = HistoryStore::open_configured(&Config::from_environment())?;
         let result = work(&store);
         result.and(store.shutdown().map_err(Into::into))
     })

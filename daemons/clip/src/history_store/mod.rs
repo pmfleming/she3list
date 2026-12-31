@@ -7,6 +7,7 @@ mod schema;
 mod tests;
 
 use crate::{
+    Config,
     backend::{BackendError, BackendResult, EntryTarget},
     model::{EntrySummary, HistoryPage, HistoryQuery},
 };
@@ -193,22 +194,12 @@ impl HistoryStore {
             }
         }
     }
-    pub fn open_default() -> BackendResult<Self> {
-        Self::open(&Self::default_path()?)
+    pub fn open_configured(config: &Config) -> BackendResult<Self> {
+        Self::open(Self::configured_path(config)?)
     }
-    pub fn default_path() -> BackendResult<PathBuf> {
-        let root = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join(".local/share"))
-            })
-            .ok_or_else(|| BackendError::unavailable("Clipboard data directory is unavailable"))?;
-        Ok(root.join("clip-daemon/history/history.db"))
+    pub fn configured_path(config: &Config) -> BackendResult<&Path> {
+        let path = config.history.as_deref();
+        path.ok_or_else(|| BackendError::unavailable("Clipboard data directory is unavailable"))
     }
     /// Move an unowned store aside (it is kept, not deleted) so the next open
     /// starts fresh. Returns where the old store went, if there was one.
