@@ -465,7 +465,9 @@ fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(),
     let answered = matches!(event, Event::Obey | Event::Answer(..));
     if let Some(wait) = wait {
         let earlier = before.wait(wait.id);
-        prop_assert!(answered || earlier.is_none_or(|it| it.said), "two at once");
+        // Or time has passed, and it is the same one: nobody answered the one before.
+        let free = earlier.is_none_or(|it| it.said || it.ask == ask.number);
+        prop_assert!(answered || free, "two at once");
     }
     if errand.is_some() {
         prop_assert!(before.errand.is_none());
@@ -534,13 +536,22 @@ fn is_sensible(m: &Model, before: &Model, word: &Word) -> Result<(), TestCaseErr
         | Word::GateIs(name, _) => prop_assert!(here(name), "{word:?} of nobody"),
         // audio.level.range
         Word::LevelUnsure(_, level) => prop_assert!(*level <= 100),
-        // audio.mic.known: the panel itself has to know it.
-        Word::LevelIs { name, gate, .. } if *gate == Some(Gate::Shut) => {
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `audio.mic.known`: only if the panel itself knows a microphone to be shut, it says so
+/// beside its level. `turn` is what followed from one message.
+fn is_known_shut(m: &Model, turn: &Turn) -> Result<(), TestCaseError> {
+    for word in &turn.says {
+        if let Word::LevelIs { name, gate, .. } = word
+            && *gate == Some(Gate::Shut)
+        {
             let mut all = m.things.iter();
             let one = all.find(|it| it.told.kind == Kind::Microphone && it.told.name == *name);
             prop_assert!(one.is_none_or(|it| m.gate(it.id) == Gate::Shut), "{word:?}");
         }
-        _ => {}
     }
     Ok(())
 }
@@ -963,6 +974,10 @@ proptest! {
             for word in &turn.says {
                 is_sensible(&m, &before, word)?;
             }
+            // To obey is two messages: the second can open what was shut after the first.
+            if !matches!(event, Event::Obey) {
+                is_known_shut(&m, &turn)?;
+            }
             let mut then = before.clone();
             then.pass(now);
             // What the hand has let go is meant, also if it is only asked for later, and so is
@@ -1196,6 +1211,7 @@ proptest! {
                 prop_assert!(!desk.is_wrong(word), "after {step:?}: {word:?}");
                 is_sensible(&m, &before, word)?;
             }
+            is_known_shut(&m, &turn)?;
             for ask in turn.asks {
                 if ask.want == Want::Shut {
                     desk.told = false;
