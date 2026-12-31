@@ -10,6 +10,7 @@ use gpui::Rgba;
 use kit::Sign;
 use kit::chart::{From, Letters, Mark, Wide};
 use kit::lane::{self, Aside, Handle, Lane, Ruler, like_another};
+use kit::letters::first;
 use kit::theme::mix;
 use kit::tokens::{Hue, Palette};
 
@@ -292,7 +293,7 @@ fn who(
     if voice.model.blocks(Rest::Suspend) == Some(Why::Awake) {
         marks.push(Mark::Sign(Sign::Cup, (29., middle - 11.), 22., sand));
     } else {
-        let first = app.chars().next().unwrap_or(' ').to_uppercase().to_string();
+        let first = first(&app).to_uppercase();
         let letters = Letters::new(18., 620.);
         marks.push(words(
             (40., middle + 6.5),

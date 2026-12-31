@@ -19,6 +19,7 @@ pub mod frame;
 pub mod head;
 mod icons;
 pub mod lane;
+pub mod letters;
 pub mod lines;
 pub mod list;
 pub mod page;

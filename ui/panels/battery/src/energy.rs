@@ -4,6 +4,7 @@ use battery_core::seam::Sure;
 use battery_core::used::{Sum, Who};
 use kit::Sign;
 use kit::chart::{From, Letters, Mark, Paint, Wide};
+use kit::letters::first;
 use kit::tokens::{Hue, Palette, radius};
 
 use crate::board::{Cut, Spot, WIDE, in_two, on_tile, tile, words};
@@ -94,8 +95,7 @@ pub fn rows(
         } else {
             // The record has no picture of an application, so its first letter stands
             // for it.
-            let letter = name.chars().next().map(|it| it.to_uppercase().to_string());
-            let letter = letter.unwrap_or_default();
+            let letter = first(&name).to_uppercase();
             let bold = Letters::new(17., 650.);
             marks.push(words((18., middle + 6.), From::Middle, letter, bold, clay));
         }

@@ -1411,6 +1411,34 @@ fn what_was_said_long_ago_is_forgotten() {
     );
 }
 
+/// A text of others that is too long is cut after a whole letter, and not between it and its
+/// accent.
+#[test]
+fn a_long_text_is_cut_between_letters() {
+    let mut desk = Desk::open();
+    // Two code points each, and one that has seven.
+    let family = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    let all = [("e\u{301}", 1), (family, 0), ("a\u{301}\u{323}", 0)];
+    for (letter, extra) in all {
+        let why = "x".repeat(extra) + &letter.repeat(150);
+        desk.change(|it| {
+            it.told.sleep.block = Some(Block {
+                app: letters("Lantern"),
+                why: letters(&why),
+            });
+        });
+        let sleep = |it: &Panel| {
+            let sleep = it.panel().model.sleep.as_ref().unwrap();
+            kit_core::desk::words::string(&sleep.block.as_ref().unwrap().why)
+        };
+        let shown = desk.look(sleep);
+        let bare = shown.strip_suffix('…').unwrap();
+        let count = bare.trim_start_matches('x').len();
+        assert_eq!(count % letter.len(), 0, "{shown}");
+        assert!(shown.chars().count() > 190 && shown.chars().count() <= 200);
+    }
+}
+
 /// What is not known is no mistake of the owner.
 #[test]
 fn a_level_that_is_not_known_is_not_wrong() {

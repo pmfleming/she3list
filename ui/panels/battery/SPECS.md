@@ -380,7 +380,8 @@ that is later than now are not believed: they count as not told.
 
 A **text** from outside, which names an application, a battery or a reason, is cut at 200
 characters where it is heard (`text::LONGEST`), and ends with "…" then; the tip that shows it
-whole shows that much.
+whole shows that much. It is always cut between two letters, never between a letter and its
+accent (`kit::letters`).
 
 A **list** from outside is held to what can be shown, where it is heard:
 

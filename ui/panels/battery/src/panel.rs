@@ -1465,7 +1465,8 @@ impl Battery {
     }
 
     /// The daemon has told something.
-    pub(crate) fn hears(&mut self, news: News) -> Vec<Act> {
+    pub(crate) fn hears(&mut self, mut news: News) -> Vec<Act> {
+        crate::heard::cut_all(&mut news);
         let turn = self.model.hear(self.now(), news);
         self.after_news(vec![turn])
     }
