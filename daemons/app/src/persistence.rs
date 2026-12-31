@@ -24,7 +24,9 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// between two empty databases.
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
-/// What the person chose. A released migration is never edited: add another.
+/// What the person chose. A released migration is never edited: add another. The first one
+/// was rewritten once, when the list of programs went out of it, because it had never been
+/// on `main` and had never run outside of tests. Since the merge that is not allowed.
 fn preferences() -> Registration {
     Registration::new("app", "she3list.app", Overflow::Refuse)
         .migration(include_str!("persistence/preferences-1.sql"))
