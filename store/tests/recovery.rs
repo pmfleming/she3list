@@ -593,8 +593,15 @@ async fn a_snapshot_that_was_moved_is_in_the_report() {
 
 /// The same, but then the sound file is put back, so the recovery ends without
 /// an entry in its report. The next one, much later, has nothing to do with it.
+/// Earlier versions left the note about the move without the report.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_move_that_is_over_is_not_in_a_later_report() {
+    for reported in [true, false] {
+        a_move_that_is_over(reported).await;
+    }
+}
+
+async fn a_move_that_is_over(reported: bool) {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;
@@ -608,7 +615,9 @@ async fn a_move_that_is_over_is_not_in_a_later_report() {
     std::fs::write(beside(".moving"), "stamp=5\n").unwrap();
     std::fs::rename(&newest, beside(".unreadable-5")).unwrap();
     let begun = root.path().join(format!("{}.recovering", stem("alpha")));
-    std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+    if reported {
+        std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+    }
 
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;

@@ -110,12 +110,13 @@ impl RecoveryRecord {
     /// The database can be opened, so a recovery that was begun has ended.
     /// Usually there was none.
     fn finish(layout: &Layout) -> io::Result<()> {
+        // Also without a report: earlier versions left notes about moves behind.
+        files::forget_move(&layout.main())?;
+        files::forget_moves(&layout.snapshots(), &layout.snapshot_prefix())?;
         let begun = layout.recovering();
         if !files::present(&begun)? {
             return Ok(());
         }
-        files::forget_move(&layout.main())?;
-        files::forget_moves(&layout.snapshots(), &layout.snapshot_prefix())?;
         let placed = |(name, _): &(String, String)| name == PLACING;
         if files::read_record(&begun)?.iter().any(placed) {
             fs::rename(&begun, layout.last_recovery())?;
