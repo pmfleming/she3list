@@ -72,46 +72,47 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 ## Large writes
 
 Measured with `cargo test --profile store -p app-daemon --lib measure_the -- --ignored
---nocapture`: the engine is optimised, the daemon is not, on an ordinary SSD, on a computer
-that was busy with other builds.
+--nocapture`: the engine is optimised, the daemon is not, on an ordinary SSD. Three runs;
+the first was on a computer very busy with other builds, and has the longest times.
 
 | Write | How it is split | Transactions | Longest |
 |---|---|---|---|
-| Catalog, 8192 programs (6.0 MB) and an observation of 2 MiB, all new | 2 MiB | 5 | 274 ms |
-| Catalog, 8192 programs, all changed | 2 MiB | 3 | 361 ms |
-| History, ten applications after 24 hours held up (57,600 points, 24 MB) | 512 rows, about 0.2 MB | 114 | 303 ms |
-| History, an ordinary pass of ten applications | not split | 1 | 141 ms, half of them below 38 ms |
+| Catalog, 8192 programs (6.0 MB) and an observation of 2 MiB, all new | 2 MiB | 5 | 115 to 274 ms |
+| Catalog, 8192 programs, all changed | 2 MiB | 3 | 93 to 361 ms |
+| History, ten applications after 24 hours held up (57,600 points, 24 MB) | 512 rows, about 0.2 MB | 114 | 196 to 333 ms |
+| History, an ordinary pass of ten applications | not split | 1 | 5 to 141 ms, usually 4 ms |
 
 **The largest transaction carries 2 MiB**, and the limit for one is 32 MiB and 4 s. A
 single row is never split; the largest is the observation, and `update-worker`'s answer
-is refused above 2 MiB. The day of history took 16 s in all. Questions about the past
-wait during that time; the launcher does not.
+is refused above 2 MiB. The day of history took 10 to 16 s in all. Questions about the
+past wait during that time; the launcher does not.
 
 Old rows are deleted by the store, in small steps of its own.
 
 ## Memory and start
 
 Release builds, on the same made-up data: 1500 programs, 5,700 points for each of four
-applications. `tests/session/measure.rs` says how to repeat it. All builds ran side by
-side; medians of nine starts, with the smallest and the largest. Memory is what the process
-has for itself (anonymous).
+applications. `tests/session/measure.rs` says how to repeat it. Both builds ran side by
+side, two rounds of seven starts; the table has the medians of both rounds and the
+smallest and largest value of all. Memory is what the process has for itself (anonymous).
 
-| | Before | Now | Now, without `mimalloc` |
-|---|---|---|---|
-| Memory 3 s after the start, MB | 33 (25 to 50) | 60 (53 to 72) | 39 (30 to 69) |
-| Memory after 8 pages of history, MB | 71 (59 to 96) | 108 (96 to 120) | 69 (55 to 95) |
-| Processor time in 30 s without work | 80 to 90 ms | 60 ms | 70 to 80 ms |
-| Start until the first answer | 0.22 to 0.24 s | 0.28 to 0.32 s | 0.32 to 0.37 s |
-| One page of 1000 points | 0.22 to 0.26 s | 0.23 to 0.24 s | 0.24 to 0.26 s |
-| File | 45 MB | 31 MB | 31 MB |
+| | Before | Now |
+|---|---|---|
+| Memory 3 s after the start, MB | 36, 33 (25 to 48) | 34, 37 (27 to 71) |
+| Memory after 8 pages of history, MB | 82, 82 (68 to 91) | 54, 69 (51 to 121) |
+| Memory without work after that, MB | 68, 85 | 53, 53 |
+| Processor time in 20 s without work | 20, 10 ms | 10, 0 ms |
+| Start until the first answer | 0.23, 0.36 s | 0.31, 0.49 s |
+| One page of 1000 points | 0.18, 0.28 s | 0.19, 0.27 s |
+| Files | 45 MB | 31 MB |
 
-The times are medians of two rounds of seven starts on a quieter computer. The store
-checks the whole file before it opens it, which is probably why the start takes longer.
+The store checks the whole file before it opens it, which is probably why the start takes
+0.1 s longer. Not measured: a daemon that has run for days.
 
-**The memory allocator decides.** `store` turns on the feature `mimalloc` of `turso`, which
-replaces the allocator of the whole process and keeps freed memory. The third column is a
-build with that one line changed: as large as before within the spread. The 64 MiB cache
-for writing makes no difference here. Not measured: a daemon that has run for days.
+**The memory allocator decides.** The store first turned on the feature `mimalloc` of
+`turso`, which replaces the allocator of the whole process. With it the medians were 60 MB
+after the start and 108 MB after the pages. The feature is gone. The 64 MiB cache for
+writing makes no difference here.
 
 ## The question on the socket
 
