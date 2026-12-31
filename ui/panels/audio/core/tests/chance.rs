@@ -12,7 +12,7 @@
 mod common;
 
 use audio_core::gate::Gate;
-use audio_core::hand::{AWAY, BESIDE, LevelKey, Mutes, NEAR, Touch};
+use audio_core::hand::{AWAY, BESIDE, Hand, LevelKey, Mutes, NEAR, Touch};
 use audio_core::level::{self, LEAP};
 use audio_core::model::{ANSWER_MS, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service};
 use audio_core::news::Turn;
@@ -262,9 +262,15 @@ fn obey(told: &mut State, ask: &Ask) {
     }
 }
 
+/// The level that a hand finds when it takes hold: one that it did not move has followed
+/// what was told since.
+fn found(hand: &Hand) -> u32 {
+    if hand.moved { hand.level } else { hand.was }
+}
+
 /// The hand on the fan, so far beside the bright wave.
 fn beside(m: &Model, by: i64) -> Option<Touch> {
-    let level = i64::from(level::settable(m.hand?.level));
+    let level = i64::from(level::settable(found(&m.hand?)));
     on((level + by).clamp(0, 100) as u32)
 }
 
@@ -437,6 +443,10 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
 /// record just before what happened, but at the same moment.
 fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(), TestCaseError> {
     let about = m.things.iter().find(|it| it.told.key == ask.key);
+    if matches!(event, Event::News(_)) && !ask.key.is_empty() && about.is_none() {
+        // It was asked just before the message that its thing has gone.
+        return Ok(());
+    }
     // audio.lost.grace
     prop_assert!(!matches!(m.service, Service::Lost(_)), "nobody hears it");
     prop_assert!(!m.is_deaf() || ask.want == Want::Read);
@@ -676,6 +686,9 @@ struct Real {
     used: Option<usize>,
 }
 
+/// What is on its way: an answer, a state that is told before it, or one of them.
+type Sent = (Option<(u32, Reply)>, Option<Real>);
+
 /// A daemon that has them.
 struct Truth {
     /// One that is not whole knows only the microphone in use, and opens whichever that is.
@@ -683,8 +696,7 @@ struct Truth {
     real: Real,
     /// What it was asked, and whether anybody still hears the answer.
     asked: Vec<(Ask, bool)>,
-    /// What is on its way: an answer, a state that is told before it, or one of them.
-    sent: Vec<(Option<(u32, Reply)>, Option<Real>)>,
+    sent: Vec<Sent>,
     /// It has told how it is since the microphones were to be shut.
     told: bool,
 }
@@ -871,10 +883,8 @@ impl Truth {
                 hit.is_some()
             }
             Want::Shut => {
-                for at in 0..2 {
-                    if self.whole || used == Some(at) {
-                        real.open[at] = false;
-                    }
+                for (at, open) in real.open.iter_mut().enumerate() {
+                    *open &= !self.whole && used != Some(at);
                 }
                 true
             }
@@ -927,7 +937,7 @@ proptest! {
         let mut m = Model::new(at(0));
         let mut told = state(Vec::new(), "", "");
         let mut last: Option<Ask> = None;
-        let mut meant: Option<(ThingId, u32)> = None;
+        let mut meant: Vec<(ThingId, u32)> = Vec::new();
         let mut ms = 0;
         for (wait, event) in &events {
             ms += wait;
@@ -949,7 +959,8 @@ proptest! {
             // What the hand has let go is meant, also if it is only asked for later, and so is
             // anything quieter by then.
             if let Some(hand) = then.hand.filter(|it| !m.is_held(it.id)) {
-                meant = m.wait(hand.id).map(|it| (hand.id, it.level));
+                meant.retain(|it| it.0 != hand.id);
+                meant.extend(m.wait(hand.id).map(|it| (hand.id, it.level)));
             }
             for ask in &turn.asks {
                 is_allowed(&m, &then, event, ask).map_err(|e| {
@@ -960,7 +971,8 @@ proptest! {
                     let last = then.wait(wait.id).map(|it| it.sent);
                     let last = last.or(then.told_level(wait.id)).unwrap();
                     let (to, id) = (wait.sent, wait.id);
-                    let is_meant = meant.take_if(|it| it.0 == id).is_some_and(|it| to <= it.1);
+                    let is_meant = meant.iter().any(|it| it.0 == id && to <= it.1);
+                    meant.retain(|it| it.0 != id);
                     prop_assert!(is_meant || to <= last + LEAP, "{last} to {to}: {ask:?}");
                 }
                 last = Some(ask.clone());
@@ -976,12 +988,13 @@ proptest! {
             }
             // fan.hand.keeps
             if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
+                && let level = found(&hand)
                 && touch.off <= NEAR
-                && (touch.level != 100 || hand.level >= 100)
-                && (touch.level != 0 || hand.level == 0)
-                && touch.level.abs_diff(level::settable(hand.level)) < BESIDE as u32
+                && (touch.level != 100 || level >= 100)
+                && (touch.level != 0 || level == 0)
+                && touch.level.abs_diff(level::settable(level)) < BESIDE as u32
             {
-                prop_assert_eq!(m.hand.map(|it| it.level), Some(hand.level));
+                prop_assert_eq!(m.hand.map(|it| it.level), Some(level));
                 prop_assert_eq!(&turn.asks, &vec![]);
             }
             // audio.level.step. From what was typed a step goes from that.
