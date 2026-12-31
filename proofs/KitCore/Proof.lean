@@ -2903,28 +2903,36 @@ theorem contract_kit_fit_ways : ∀ (parts : Slice core.fit.Part) (longest : all
 def todos (t : core.engine.stack.Todo) : List core.engine.Then :=
   (t.slots.val.take t.count.val).reverse
 /-- The count never points behind the list. -/
-def TodoOk (t : core.engine.stack.Todo) : Prop := t.count.val ≤ t.slots.val.length
+def TodoIn (t : core.engine.stack.Todo) : Prop := t.count.val ≤ t.slots.val.length
+/-- Nothing is left behind the end. -/
+def TodoClean (t : core.engine.stack.Todo) : Prop := ∀ (i : Nat) x, t.count.val ≤ i → t.slots.val[i]? = some x → x = .Nothing
+/-- The count never points behind the list, and nothing is left behind the end. -/
+def TodoOk (t : core.engine.stack.Todo) : Prop := TodoIn t ∧ TodoClean t
 
 theorem todo_new : ∃ t, core.engine.stack.Todo.new = ok t ∧ TodoOk t ∧ todos t = [] :=
-  ⟨_, rfl, by simp [TodoOk], by simp [todos]⟩
+  ⟨_, rfl, ⟨by simp [TodoIn], fun i x _ h => by simp at h⟩, by simp [todos]⟩
 
-theorem core.engine.stack.Todo.push.sp (t : core.engine.stack.Todo) (x : core.engine.Then)
-    (h : TodoOk t) :
-    T True (core.engine.stack.Todo.push t x) (fun t' => TodoOk t' ∧ todos t' = x :: todos t) := by
+theorem core.engine.stack.Todo.push.within (t : core.engine.stack.Todo) (x : core.engine.Then)
+    (h : TodoIn t) :
+    T True (core.engine.stack.Todo.push t x) (fun t' => TodoIn t' ∧ todos t' = x :: todos t ∧ (TodoClean t → TodoClean t')) := by
   unfold core.engine.stack.Todo.push
   dsimp only
-  unfold TodoOk at h
+  unfold TodoIn at h
   have hl := vec_len_le t.slots
   by_cases hc : t.count.val < t.slots.val.length
   · rw [ite_eq_left ((lt_vlen _ _).2 hc)]
     have hg : t.slots.val[t.count.val]? = some t.slots.val[t.count.val] := by simp [hc]
     simp only [vec_deref_mut, slice_get_mut, vec_slice_val, hg, bind_ok', lift_eq, uncurry_pair]
-    refine T.ok ⟨?_, ?_⟩
-    · unfold TodoOk; rw [next_place hc hl]; simp; omega
+    refine T.ok ⟨?_, ?_, fun h1 i y hi hy => ?_⟩
+    · unfold TodoIn; rw [next_place hc hl]; simp; omega
     · unfold todos; rw [next_place hc hl]
       simp only [vec_mk_val, slice_set_some, vec_slice_val]
       rw [List.take_succ_eq_append_getElem (by simpa using hc), List.take_set_of_le (le_refl _)]
       simp
+    · rw [next_place hc hl] at hi
+      simp only [vec_mk_val, slice_set_some, vec_slice_val] at hy
+      rw [List.getElem?_set_ne (by omega)] at hy
+      exact h1 i y (by omega) hy
   · rw [ite_eq_right (by rw [lt_vlen]; exact hc)]
     refine T.bind (Q := fun w => w.val = t.slots.val ++ [x]) (push_sp _ _) ?_
     intro w hw' hw
@@ -2932,22 +2940,26 @@ theorem core.engine.stack.Todo.push.sp (t : core.engine.stack.Todo) (x : core.en
     have he : t.count.val = t.slots.val.length := by omega
     have hmax : t.slots.val.length < Usize.max := by
       have := vec_len_le w; rw [hw] at this; simp at this; omega
-    refine T.ok ⟨?_, ?_⟩
-    · unfold TodoOk; rw [hw]; simp; omega
+    refine T.ok ⟨?_, ?_, fun h1 i y hi hy => ?_⟩
+    · unfold TodoIn; rw [hw]; simp; omega
     · unfold todos; rw [hw]
       have : (core.num.Usize.saturating_add t.count 1#usize).val = t.slots.val.length + 1 := by
         simp; omega
       simp only [this]
       rw [List.take_of_length_le (by simp), List.take_of_length_le (by omega)]; simp
+    · have h2 : (core.num.Usize.saturating_add t.count 1#usize).val = t.slots.val.length + 1 := by
+        simp; omega
+      dsimp only at hi hy
+      rw [h2] at hi; rw [hw, List.getElem?_eq_none (by simp; omega)] at hy; cases hy
 
-theorem core.engine.stack.Todo.pop.sp (t : core.engine.stack.Todo) (h : TodoOk t) :
+theorem core.engine.stack.Todo.pop.within (t : core.engine.stack.Todo) (h : TodoIn t) :
     T False (core.engine.stack.Todo.pop t)
-      (fun r => TodoOk r.2 ∧ r.1 = (todos t).head? ∧ todos r.2 = (todos t).tail) := by
+      (fun r => TodoIn r.2 ∧ r.1 = (todos t).head? ∧ todos r.2 = (todos t).tail ∧ (TodoClean t → TodoClean r.2)) := by
   unfold core.engine.stack.Todo.pop
-  unfold TodoOk at h
+  unfold TodoIn at h
   by_cases hc : t.count.val = 0
   · rw [ite_eq_left (by scalar_tac)]
-    exact T.ok ⟨h, by simp [todos, hc], by simp [todos, hc]⟩
+    exact T.ok ⟨h, by simp [todos, hc], by simp [todos, hc], fun h1 => h1⟩
   · rw [ite_eq_right (by scalar_tac)]
     obtain ⟨n, hn⟩ : ∃ n, t.count.val = n + 1 := ⟨t.count.val - 1, by omega⟩
     have hi : (core.num.Usize.saturating_sub t.count 1#usize).val = n := by simp; omega
@@ -2956,16 +2968,22 @@ theorem core.engine.stack.Todo.pop.sp (t : core.engine.stack.Todo) (h : TodoOk t
       List.getElem?_eq_getElem hlt, core.mem.replace]
     have ht : todos t = t.slots.val[n] :: (t.slots.val.take n).reverse := by
       unfold todos; rw [hn, List.take_succ_eq_append_getElem hlt]; simp
-    refine T.ok ⟨?_, by rw [ht]; rfl, ?_⟩
-    · unfold TodoOk; simp only [vec_mk_val, slice_set_some, vec_slice_val, List.length_set]; omega
+    refine T.ok ⟨?_, by rw [ht]; rfl, ?_, fun h1 i y h2 hy => ?_⟩
+    · unfold TodoIn; simp only [vec_mk_val, slice_set_some, vec_slice_val, List.length_set]; omega
     · rw [ht]; unfold todos
       simp only [vec_mk_val, slice_set_some, vec_slice_val, hi, List.tail_cons]
       rw [List.take_set_of_le (le_refl _)]
+    · dsimp only at h2; rw [hi] at h2
+      simp only [vec_mk_val, slice_set_some, vec_slice_val] at hy
+      rw [hi, List.getElem?_set] at hy
+      split at hy
+      · simpa using hy.symm
+      · exact h1 i y (by omega) hy
 
-theorem todo_next (t : core.engine.stack.Todo) (h : TodoOk t) :
+theorem todo_next.within (t : core.engine.stack.Todo) (h : TodoIn t) :
     core.engine.stack.Todo.next t = ok (todos t).head? := by
   unfold core.engine.stack.Todo.next
-  unfold TodoOk at h
+  unfold TodoIn at h
   by_cases hc : t.count.val = 0
   · rw [ite_eq_left (by scalar_tac)]; simp [todos, hc]
   · rw [ite_eq_right (by scalar_tac)]
@@ -2976,10 +2994,10 @@ theorem todo_next (t : core.engine.stack.Todo) (h : TodoOk t) :
       List.getElem?_eq_getElem hlt]
     unfold todos; rw [hn, List.take_succ_eq_append_getElem hlt, List.reverse_append]; simp
 
-theorem todo_is_empty (t : core.engine.stack.Todo) (h : TodoOk t) :
+theorem todo_is_empty.within (t : core.engine.stack.Todo) (h : TodoIn t) :
     core.engine.stack.Todo.is_empty t = ok (decide (todos t = [])) := by
   unfold core.engine.stack.Todo.is_empty
-  unfold TodoOk at h
+  unfold TodoIn at h
   congr 1
   simp only [decide_eq_decide, todos, List.reverse_eq_nil_iff, List.take_eq_nil_iff]
   constructor
@@ -2987,6 +3005,16 @@ theorem todo_is_empty (t : core.engine.stack.Todo) (h : TodoOk t) :
   · rintro (h1 | h1)
     · scalar_tac
     · rw [h1] at h; simp at h; scalar_tac
+
+theorem core.engine.stack.Todo.push.sp (t : core.engine.stack.Todo) (x : core.engine.Then) (h : TodoOk t) :
+    T True (core.engine.stack.Todo.push t x) (fun t' => TodoOk t' ∧ todos t' = x :: todos t) :=
+  T.mono (core.engine.stack.Todo.push.within t x h.1) (fun _ _ h1 => ⟨⟨h1.1, h1.2.2 h.2⟩, h1.2.1⟩)
+theorem core.engine.stack.Todo.pop.sp (t : core.engine.stack.Todo) (h : TodoOk t) :
+    T False (core.engine.stack.Todo.pop t) (fun r => TodoOk r.2 ∧ r.1 = (todos t).head? ∧ todos r.2 = (todos t).tail) :=
+  T.mono (core.engine.stack.Todo.pop.within t h.1) (fun _ _ h1 => ⟨⟨h1.1, h1.2.2.2 h.2⟩, h1.2.1, h1.2.2.1⟩)
+theorem todo_next (t : core.engine.stack.Todo) (h : TodoOk t) : core.engine.stack.Todo.next t = ok (todos t).head? := todo_next.within t h.1
+theorem todo_is_empty (t : core.engine.stack.Todo) (h : TodoOk t) : core.engine.stack.Todo.is_empty t = ok (decide (todos t = [])) :=
+  todo_is_empty.within t h.1
 
 theorem contract_kit_stack_lifo :
     (∃ t, core.engine.stack.Todo.new = ok t ∧ t.count.val ≤ t.slots.val.length ∧
@@ -3002,21 +3030,21 @@ theorem contract_kit_stack_lifo :
       core.engine.stack.Todo.next t = ok (t.slots.val.take t.count.val).getLast? := by
   refine ⟨?_, ?_⟩
   · obtain ⟨t, h1, h2, h3⟩ := todo_new
-    exact ⟨t, h1, h2, by simpa [todos] using h3⟩
+    exact ⟨t, h1, h2.1, by simpa [todos] using h3⟩
   · intro t h
     refine ⟨?_, ?_, ?_⟩
     · intro x t' hp
-      obtain ⟨h1, h2⟩ := (core.engine.stack.Todo.push.sp t x h).get hp
+      obtain ⟨h1, h2, -⟩ := (core.engine.stack.Todo.push.within t x h).get hp
       refine ⟨h1, ?_⟩
       have := congrArg List.reverse h2
       simpa [todos] using this
-    · obtain ⟨⟨r, t'⟩, h1, h2, h3, h4⟩ := (core.engine.stack.Todo.pop.sp t h).out
+    · obtain ⟨⟨r, t'⟩, h1, h2, h3, h4, -⟩ := (core.engine.stack.Todo.pop.within t h).out
       refine ⟨r, t', h1, h2, ?_, ?_⟩
       · simp only [todos] at h3; rw [h3, List.head?_reverse]
       · have := congrArg List.reverse h4
         simp only [todos, List.reverse_reverse, List.tail_reverse] at this
         exact this
-    · rw [todo_next t h]; simp [todos, List.head?_reverse]
+    · rw [todo_next.within t h]; simp [todos, List.head?_reverse]
 
 /-! ### Taking one save out of the queue -/
 
@@ -4125,13 +4153,13 @@ theorem core.engine.command.Engine.wanted_at.sp (self : core.engine.Engine) (pla
 
 theorem core.engine.command.Engine.asks_and_is_wrong.sp (self : core.engine.Engine) (place : Std.Usize) :
     T False (core.engine.command.Engine.asks_and_is_wrong self place)
-      (fun _ => True) := by
+      (fun r => r = true → ∃ x, self.view.fields.val[place.val]? = some x ∧ x.zone = .Question) := by
   unfold core.engine.command.Engine.asks_and_is_wrong
   reads
 
 theorem core.engine.command.Engine.first_wrong.sp (self : core.engine.Engine) :
     T False (core.engine.command.Engine.first_wrong self)
-      (fun r => ∀ k, r = some k → k.val < self.view.fields.val.length) := by
+      (fun r => ∀ k, r = some k → ∃ x, self.view.fields.val[k.val]? = some x ∧ x.zone = .Question) := by
   unfold core.engine.command.Engine.first_wrong core.engine.command.Engine.first_wrong_loop
   unfold core.engine.command.Engine.first_wrong_loop.body
   scans self.view.fields.val
@@ -4202,8 +4230,14 @@ theorem core.text.Selection.within.sp (self : core.text.Selection) (len : Std.Us
 
 theorem core.engine.focus.Engine.search_open.sp (self : core.engine.Engine) :
     T False (core.engine.focus.Engine.search_open self)
-      (fun _ => True) := by
+      (fun r => r = (match self.view.search with | some x => !x.asleep | none => false)) := by
   unfold core.engine.focus.Engine.search_open
+  reads
+
+theorem core.engine.focus.Engine.search_can_be_marked.sp (self : core.engine.Engine) :
+    T False (core.engine.focus.Engine.search_can_be_marked self)
+      (fun r => r = true ↔ self.view.question = none ∧ (match self.view.search with | some x => !x.asleep | none => false) = true) := by
+  unfold core.engine.focus.Engine.search_can_be_marked
   reads
 
 theorem core.engine.draw.Engine.drawn_text.sp (self : core.engine.Engine) :
@@ -4226,13 +4260,12 @@ theorem core.engine.draw.Engine.begins_in_search.sp (self : core.engine.Engine) 
 
 theorem core.engine.draw.Engine.first_of_question.sp (self : core.engine.Engine) :
     T False (core.engine.draw.Engine.first_of_question self)
-      (fun r => ∀ k, r = some k → k.val < self.view.fields.val.length) := by
+      (fun r => ∀ k, r = some k → (∃ x, self.view.fields.val[k.val]? = some x ∧ x.zone = .Question) ∨
+        core.engine.focus.Engine.is_stop self k = ok true) := by
   unfold core.engine.draw.Engine.first_of_question core.engine.draw.Engine.first_of_question_loop
   unfold core.engine.draw.Engine.first_of_question_loop.body
   scans self.view.fields.val
-  rename_i v _ hv
-  intro k hk
-  exact (hv k (List.mem_of_getElem? hk)).1
+  all_goals (try (rename_i v _ hv; intro k hk; exact Or.inr (hv k (List.mem_of_getElem? hk)).2))
 
 theorem core.engine.draw.Engine.is_awake_tab.sp (self : core.engine.Engine) (tab : core.ids.TabId) :
     T False (core.engine.draw.Engine.is_awake_tab self tab)
@@ -4259,18 +4292,47 @@ theorem core.engine.draw.Engine.kept.sp (self : core.engine.Engine) (owner : cor
   unfold core.engine.draw.Engine.kept
   reads
 
-theorem core.engine.draw.Engine.is_open.sp (self : core.engine.Engine) (place : Std.Usize) :
-    T False (core.engine.draw.Engine.is_open self place)
+theorem core.engine.edit.Engine.holds.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    T False (core.engine.edit.Engine.holds self place value)
       (fun _ => True) := by
-  unfold core.engine.draw.Engine.is_open
+  unfold core.engine.edit.Engine.holds
   reads
 
-theorem core.engine.draw.Engine.refused_values.sp (self : core.engine.Engine) :
-    T True (core.engine.draw.Engine.refused_values self)
+theorem core.engine.act.Engine.shows_refused.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    T False (core.engine.act.Engine.shows_refused self place value)
       (fun _ => True) := by
-  unfold core.engine.draw.Engine.refused_values core.engine.draw.Engine.refused_values_loop
+  unfold core.engine.act.Engine.shows_refused
+  reads
+
+theorem core.engine.draw.Engine.has_folding_page.sp (self : core.engine.Engine) :
+    T False (core.engine.draw.Engine.has_folding_page self)
+      (fun r => r = true → self.view.has_page = true ∧ (self.view.shape = .Open ∨ self.view.shape = .Narrow)) := by
+  unfold core.engine.draw.Engine.has_folding_page
+  reads
+  intro h
+  revert h
+  cases self.view.shape <;> simp_all [core.view.Shape.read_discriminant]
+
+theorem core.engine.draw.Engine.page_can_fold.sp (self : core.engine.Engine) :
+    T False (core.engine.draw.Engine.page_can_fold self)
+      (fun r => r = true → self.view.has_page = true ∧ (self.view.shape = .Open ∨ self.view.shape = .Narrow)) := by
+  unfold core.engine.draw.Engine.page_can_fold
+  reads
+
+theorem core.engine.draw.Engine.refused_values.sp (self : core.engine.Engine) (c : Option core.memory.Carried) :
+    T True (core.engine.draw.Engine.refused_values self c)
+      (fun _ => True) := by
+  unfold core.engine.draw.Engine.refused_values
+  refine T.bind (Q := fun p => p.1 = self) ?_ ?_
+  · sq
+    all_goals rfl
+  rintro ⟨s1, along⟩ - h
+  dsimp only at h
+  subst h
+  simp only [uncurry_any]
+  unfold core.engine.draw.Engine.refused_values_loop
   unfold core.engine.draw.Engine.refused_values_loop.body
-  scans2 self.view.fields.val
+  scans2 s1.view.fields.val
 
 theorem core.engine.edit.Engine.left_name.sp (self : core.engine.Engine) :
     T False (core.engine.edit.Engine.left_name self)
@@ -4904,7 +4966,48 @@ theorem nu_app {t : Prop} {l m} (h : t → NoUntil l) (h1 : t → NoUntil m) : t
 
 /-! ### What always holds -/
 
-structure Always (q : Prop) (single : Bool) (shape : core.view.Shape) (rows : List core.find.Row)
+/-- Two things that may be known besides: what waits is also being saved, and the marker is in sight. -/
+structure Gh where
+  waits : Prop
+  sight : Prop
+/-- What of the drawing decides where the marker may be. -/
+structure Pg where
+  has_page : Bool
+  awake : Bool
+  open_tab : Option core.ids.TabId
+  start_on : Option core.ids.FieldId
+/-- There is a search that can be used. -/
+abbrev awakeOf (s : Option core.view.SearchBox) : Bool :=
+  match s with
+  | some x => !x.asleep
+  | none => false
+abbrev pgOf (v : core.view.View) : Pg where
+  has_page := v.has_page
+  awake := awakeOf v.search
+  open_tab := v.open_tab
+  start_on := v.start_on
+/-- The page can be seen. -/
+def PageSeen (shape : core.view.Shape) (has_page shut : Bool) : Prop :=
+  shape = .Open ∨ shape = .Narrow → has_page = true ∧ shut = false
+/-- What stands in this zone can be seen. -/
+def ZoneSeen (question : Option core.view.Question) (shape : core.view.Shape) (pg : Pg) (shut : Bool) : core.field.Zone → Prop
+  | .Question => question ≠ none
+  | .Page => PageSeen shape pg.has_page shut
+  | .Tab t => PageSeen shape pg.has_page shut ∧ pg.open_tab = some t
+/-- The field at this place can be seen. -/
+def SeenAt (fields : List core.field.Field) (question : Option core.view.Question) (shape : core.view.Shape) (pg : Pg)
+    (shut : Bool) (k : Nat) : Prop := ∃ f, fields[k]? = some f ∧ ZoneSeen question shape pg shut f.zone
+abbrev SeenIn (e : core.engine.Engine) (k : Std.Usize) : Prop :=
+  SeenAt e.view.fields.val e.view.question e.view.shape (pgOf e.view) e.shut k.val
+
+theorem ZoneSeen.unfold {question shape} {pg : Pg} {shut : Bool} {z} (h : ZoneSeen question shape pg shut z) (hp : pg.has_page = true) :
+    ZoneSeen question shape pg false z := by
+  cases z with
+  | Question => exact h
+  | Page => exact fun _ => ⟨hp, rfl⟩
+  | Tab t => exact ⟨fun _ => ⟨hp, rfl⟩, h.2⟩
+
+structure Always (q : Gh) (single : Bool) (shape : core.view.Shape) (pg : Pg) (rows : List core.find.Row)
     (fields : List core.field.Field) (question : Option core.view.Question) (shut : Bool)
     (selected : Option core.ids.RowId) (focus : core.engine.Focus) (field : Option Std.Usize)
     (edit : Option core.engine.Edit) (busy : List core.memory.OnItsWay) (free : Std.U64)
@@ -4917,18 +5020,26 @@ structure Always (q : Prop) (single : Bool) (shape : core.view.Shape) (rows : Li
   editOk : edit ≠ none → ∃ k f, field = some k ∧ fields[k.val]? = some f ∧ isSwitch f.control = false
   /-- The selected row exists. -/
   rowIn : ∀ r, selected = some r → ∃ x ∈ rows, x.id = r
-  /-- The marker is not in the search while a question is open. -/
-  searchOk : focus = .Search → question = none
+  /-- While a question is open the marker is on its fields. -/
+  askOk : focus ≠ .Field → question = none
+  /-- The marker is in the search only if there is one that can be used. -/
+  awakeOk : focus = .Search → pg.awake = true
+  /-- The marked field can be seen. -/
+  seenOk : q.sight → pg.start_on = none → ∀ k, field = some k → SeenAt fields question shape pg shut k.val
   shutOk : shut = true → shape = .Open ∨ shape = .Narrow
   /-- What waits is also being saved. -/
-  waitsOk : q → ∀ f ∈ fields, f.waits = true → f.saving = true
+  waitsOk : q.waits → ∀ f ∈ fields, f.waits = true → f.saving = true
   /-- Saves for a service that takes one at a time do not overlap. -/
   apartOk : single = true → ∀ (i j : Nat) (a b : core.memory.OnItsWay), i ≠ j → busy[i]? = some a → busy[j]? = some b →
     a.until.val ≤ b.queued_until.val ∨ b.until.val ≤ a.queued_until.val
   freeOk : single = true → ∀ b ∈ busy, b.until.val ≤ free.val
 
-abbrev Inv (q : Prop) (e : core.engine.Engine) : Prop :=
-  Always q e.panel.single e.view.shape e.view.rows.val e.view.fields.val e.view.question e.shut e.selected
+theorem Always.searchOk {q single shape pg rows fields question shut selected focus field edit busy free todo after}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after) (hs : focus = .Search) :
+    question = none := h.askOk (by rw [hs]; intro h; cases h)
+
+abbrev Inv (q : Gh) (e : core.engine.Engine) : Prop :=
+  Always q e.panel.single e.view.shape (pgOf e.view) e.view.rows.val e.view.fields.val e.view.question e.shut e.selected
     e.focus e.field e.edit e.memory.busy.val e.memory.free_at e.todo e.after
 
 /-- When the marker is not on a field, no field is marked and none is edited. -/
@@ -4970,7 +5081,7 @@ abbrev still (e : core.engine.Engine) : Still where
   busy := e.memory.busy.val
   shape := e.view.shape
   has_page := e.view.has_page
-  search := e.view.search.isSome
+  search := awakeOf e.view.search
   question := e.view.question
   rows := e.view.rows.val
   fields := e.view.fields.val
@@ -5093,6 +5204,55 @@ theorem HaltOf.mono {k t k' t' : Prop} {C C' : core.input.Effect → Prop} {a b 
   obtain ⟨f1, xs, x, b1, b2, b3, b4, e, ts, ys, b5, b6, b7, b8, b9⟩ := h
   exact ⟨f1.mono hk ht, xs, x, b1, fun y hy => ⟨(b2 y hy).1, hC y (b2 y hy).2⟩, b3, hC _ b4, e, ts, ys, b5, b6, b7, b8 ∘ ht, b9 ∘ ht⟩
 
+
+/-! ### What can be seen -/
+
+theorem page_seen_eq (e : core.engine.Engine) (h : core.engine.focus.Engine.page_seen e = ok true) :
+    PageSeen e.view.shape e.view.has_page e.shut := by
+  unfold core.engine.focus.Engine.page_seen at h
+  intro hs
+  rcases hs with hs | hs <;> (rw [hs] at h; dsimp only at h; split at h <;> simp_all)
+theorem seen_eq {e : core.engine.Engine} {k : Std.Usize} (h : core.engine.focus.Engine.field_seen e k = ok true) : SeenIn e k := by
+  unfold core.engine.focus.Engine.field_seen at h
+  simp only [lift_eq, bind_ok', vec_deref, slice_get, vec_slice_val] at h
+  split at h
+  · simp at h
+  rename_i f hf
+  refine ⟨f, hf, ?_⟩
+  cases hz : f.zone with
+  | Page => rw [hz] at h; exact page_seen_eq e h
+  | Tab t =>
+    rw [hz] at h; dsimp only at h
+    obtain ⟨b, h1, -⟩ := (core.engine.focus.Engine.page_seen.sp e).out
+    rw [h1, bind_ok'] at h
+    cases b with
+    | false => simp at h
+    | true =>
+      refine ⟨page_seen_eq e h1, ?_⟩
+      simp only [if_true] at h
+      unfold core.engine.focus.Engine.tab_is_open at h
+      exact ((core.plain.is.sp _ _ _ _ (by eqs)).get h).1 rfl
+  | Question =>
+    rw [hz] at h
+    have := (core.engine.focus.Engine.asks.sp e).get h
+    intro hn; rw [hn] at this; simp at this
+theorem stop_seen {e : core.engine.Engine} {k : Std.Usize} (h : core.engine.focus.Engine.is_stop e k = ok true) : SeenIn e k := by
+  apply seen_eq
+  unfold core.engine.focus.Engine.is_stop at h
+  simp only [lift_eq, bind_ok', vec_deref, slice_get, vec_slice_val] at h
+  obtain ⟨b, h1, -⟩ := (core.engine.focus.Engine.field_seen.sp e k).out
+  rw [h1] at h ⊢
+  cases b with
+  | true => rfl
+  | false =>
+    exfalso; revert h; simp only [bind_ok', Bool.false_eq_true, if_false]
+    split
+    · simp
+    · split <;> simp
+/-- The place is seen, if that has to be known. -/
+abbrev Seeable (q : Gh) (e : core.engine.Engine) (k : Std.Usize) : Prop :=
+  q.sight → e.view.start_on = none → SeenIn e k
+
 /-! ## Tac -/
 
 /-! ### The list of things to do and the list of effects, step by step -/
@@ -5152,10 +5312,17 @@ theorem set_keeps {α : Type} {R : α → α → Prop} (hr : ∀ x, R x x) {v : 
   simp only [vec_mk_val, slice_set_some, vec_slice_val]
   exact EachR.set hr h hk
 
-theorem Always.fields {q single shape rows F G question shut selected focus field edit busy free todo after}
-    (h : Always q single shape rows F question shut selected focus field edit busy free todo after)
+theorem SeenAt.keep {F G : List core.field.Field} {question shape pg shut k} (hk : EachR KeepsField F G)
+    (h : SeenAt F question shape pg shut k) : SeenAt G question shape pg shut k := by
+  obtain ⟨f, h1, h2⟩ := h
+  obtain ⟨g, h4, h5⟩ := hk.forth h1
+  exact ⟨g, h4, by rw [h5.2.2.1]; exact h2⟩
+theorem SeenAt.lt {F : List core.field.Field} {question shape pg shut k} (h : SeenAt F question shape pg shut k) : k < F.length := by
+  obtain ⟨f, h1, -⟩ := h; exact lt_got h1
+theorem Always.fields {q single shape pg rows F G question shut selected focus field edit busy free todo after}
+    (h : Always q single shape pg rows F question shut selected focus field edit busy free todo after)
     (hk : EachR KeepsField F G) :
-    Always q single shape rows G question shut selected focus field edit busy free todo after where
+    Always q single shape pg rows G question shut selected focus field edit busy free todo after where
   todoOk := h.todoOk
   afterOk := h.afterOk
   fieldIn k hf := by rw [← hk.1]; exact h.fieldIn k hf
@@ -5164,7 +5331,12 @@ theorem Always.fields {q single shape rows F G question shut selected focus fiel
     obtain ⟨g, h4, h5⟩ := hk.forth h2
     exact ⟨k, g, h1, h4, h5.2.2.2.2.2.1.switch.trans h3⟩
   rowIn := h.rowIn
-  searchOk := h.searchOk
+  askOk := h.askOk
+  awakeOk := h.awakeOk
+  seenOk hs hn k hf := by
+    obtain ⟨f, h1, h2⟩ := h.seenOk hs hn k hf
+    obtain ⟨g, h4, h5⟩ := hk.forth h1
+    exact ⟨g, h4, by rw [h5.2.2.1]; exact h2⟩
   shutOk := h.shutOk
   waitsOk hq g hg hw := by
     obtain ⟨k, hk1⟩ := List.getElem?_of_mem hg
@@ -5172,11 +5344,26 @@ theorem Always.fields {q single shape rows F G question shut selected focus fiel
     exact h2.2.2.2.2.2.2 (h.waitsOk hq f (List.mem_of_getElem? h1)) hw
   apartOk := h.apartOk
   freeOk := h.freeOk
-theorem Always.newRows {q single shape R S fields question shut selected focus field edit busy free todo after}
-    (h : Always q single shape R fields question shut selected focus field edit busy free todo after)
+theorem Always.newRows {q single shape pg R S fields question shut selected focus field edit busy free todo after}
+    (h : Always q single shape pg R fields question shut selected focus field edit busy free todo after)
     (hk : SameRows R S) :
-    Always q single shape S fields question shut selected focus field edit busy free todo after :=
+    Always q single shape pg S fields question shut selected focus field edit busy free todo after :=
   { h with rowIn := fun r hr => (hk r).2 (h.rowIn r hr) }
+theorem Always.unmark {q single shape pg rows fields question shut selected focus field edit busy free todo after} {d : Option Std.Usize}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after)
+    (hd : d = none ∨ d = field) (he : edit = none) :
+    Always q single shape pg rows fields question shut selected focus d edit busy free todo after := by
+  rcases hd with rfl | rfl
+  · exact { h with fieldIn := (by intro k hk; cases hk), editOk := fun h => absurd he h, seenOk := by intro _ _ k hk; cases hk }
+  · exact h
+/-- The marker may go into the search if there is one that can be used. -/
+theorem Always.marked {q single shape pg rows fields question shut selected focus field edit busy free todo after} {f : core.engine.Focus} {x : Prop}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after)
+    (hf : f = focus ∧ x ∨ f = .Search ∧ question = none ∧ pg.awake = true) :
+    Always q single shape pg rows fields question shut selected f field edit busy free todo after := by
+  rcases hf with ⟨rfl, -⟩ | ⟨rfl, h1, h2⟩
+  · exact h
+  · exact { h with askOk := fun _ => h1, awakeOk := fun _ => h2 }
 theorem FrameOf.newRows {k t : Prop} {a : Still} {R : List core.find.Row} (h : SameRows a.rows R) :
     FrameOf k t a { a with rows := R } where
   panel := rfl
@@ -5307,13 +5494,18 @@ macro "inv_part" : tactic => `(tactic| first
   | exact Always.todoOk (by assumption) | exact Always.afterOk (by assumption)
   | assumption
   | exact Always.fieldIn (by assumption) | exact Always.editOk (by assumption)
-  | exact Always.rowIn (by assumption) | exact Always.searchOk (by assumption)
+  | exact Always.rowIn (by assumption) | exact Always.askOk (by assumption)
+  | exact Always.awakeOk (by assumption) | exact Always.seenOk (by assumption)
   | exact Always.shutOk (by assumption) | exact Always.waitsOk (by assumption)
   | exact Always.apartOk (by assumption) | exact Always.freeOk (by assumption)
   | exact fun h => absurd rfl h
   | exact Always.fieldIn (Always.fields (by assumption) (by keeps))
   | exact Always.editOk (Always.fields (by assumption) (by keeps))
   | exact Always.waitsOk (Always.fields (by assumption) (by keeps))
+  | exact Always.seenOk (Always.fields (by assumption) (by keeps))
+  | exact fun _ => by assumption
+  | exact fun _ _ => by assumption
+  | (intro _ _ _ h; cases h; done)
   | (intro _ h; cases h; done)
   | (intro h; cases h; done)
   | exact Always.rowIn (Always.newRows (by assumption) (by assumption))
@@ -5334,7 +5526,7 @@ macro "eng_one" : tactic => `(tactic| first
   | (sp_call; (first | (intro _ _ _; (try flat) <;> (try subst_vars)) | skip))
   | (guard_target =~ Eqs _; eqs)
   | (guard_target =~ TodoOk _; (first | assumption | exact Always.todoOk (by assumption) | exact Always.afterOk (by assumption)))
-  | (guard_target =~ Always _ _ _ _ _ _ _ _ _ _ _ _ _ _ _; (inv; done))
+  | (guard_target =~ Always _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _; (inv; done))
   | (guard_target =~ T _ _ _; split))
 macro "eng" : tactic => `(tactic| repeat' eng_one)
 
@@ -5347,22 +5539,82 @@ theorem core.engine.Engine.tell.sp (self : core.engine.Engine) (x : core.input.E
   sq
   rename_i v _ h
   exact ⟨v, rfl, h⟩
+theorem core.engine.focus.Engine.let_go.sp (self : core.engine.Engine) :
+    T True (core.engine.focus.Engine.let_go self)
+      (fun r => ∃ O, r = { self with edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.focus.Engine.let_go
+  sq
+  all_goals first
+    | exact ⟨_, rfl, [], by simp, by simp⟩
+    | (obtain ⟨v, rfl, h⟩ := by assumption
+       exact ⟨v, rfl, _, h, by simp [Asks, May]⟩)
 theorem core.engine.focus.Engine.focus_field.sp (self : core.engine.Engine) (place : Option Std.Usize) :
-    T False (core.engine.focus.Engine.focus_field self place)
-      (fun r => r = { self with focus := .Field, field := place, edit := none }) := T.ok rfl
+    T True (core.engine.focus.Engine.focus_field self place)
+      (fun r => ∃ O, r = { self with focus := .Field, field := place, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.focus.Engine.focus_field
+  refine T.bind (core.engine.focus.Engine.let_go.sp _) ?_
+  rintro _ - ⟨O, rfl, h⟩
+  exact T.ok ⟨O, rfl, h⟩
+theorem core.engine.draw.Engine.unread.sp (self : core.engine.Engine) :
+    T True (core.engine.draw.Engine.unread self)
+      (fun r => ∃ O, r = { self with just_left := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.draw.Engine.unread
+  sq
+  · exact ⟨_, rfl, [], by simp, by simp⟩
+  · rename_i h
+    obtain ⟨v, rfl, h⟩ := h
+    exact ⟨v, rfl, _, h, by simp [Asks, May]⟩
+theorem core.engine.draw.Engine.hush.sp (self : core.engine.Engine) :
+    T True (core.engine.draw.Engine.hush self)
+      (fun r => ∃ O, r = { self with word := none, just_left := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.draw.Engine.hush
+  refine T.bind (core.engine.draw.Engine.unread.sp _) ?_
+  rintro _ - ⟨O, rfl, h⟩
+  exact T.ok ⟨O, rfl, h⟩
+theorem core.engine.draw.Engine.tell_lost.sp (self : core.engine.Engine) (c : Option core.memory.Carried) :
+    T True (core.engine.draw.Engine.tell_lost self c)
+      (fun r => ∃ O, r = { self with out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.draw.Engine.tell_lost
+  sq
+  · exact ⟨_, rfl, [], by simp, by simp⟩
+  · rename_i h
+    obtain ⟨v, rfl, h⟩ := h
+    exact ⟨v, rfl, _, h, by simp [Asks, May]⟩
+  · exact ⟨_, rfl, [], by simp, by simp⟩
 theorem core.engine.focus.Engine.focus_list.sp (self : core.engine.Engine) :
-    T False (core.engine.focus.Engine.focus_list self)
-      (fun r => r = { self with focus := .List, field := none, edit := none }) := T.ok rfl
+    T True (core.engine.focus.Engine.focus_list self)
+      (fun r => (self.view.question ≠ none ∧ r = self) ∨ (self.view.question = none ∧
+        ∃ O, r = { self with focus := .List, field := none, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x)) := by
+  unfold core.engine.focus.Engine.focus_list
+  refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
+  rintro b - rfl
+  split
+  · rename_i h
+    exact T.ok (Or.inl ⟨by intro hn; simp [hn] at h, rfl⟩)
+  · rename_i h
+    refine T.bind (core.engine.focus.Engine.let_go.sp _) ?_
+    rintro _ - ⟨O, rfl, h1⟩
+    exact T.ok (Or.inr ⟨by simpa using h, O, rfl, h1⟩)
 theorem core.engine.settings.Engine.focus_first_stop.sp (self : core.engine.Engine) :
-    T False (core.engine.settings.Engine.focus_first_stop self)
-      (fun r => ∃ p, r = { self with focus := .Field, field := p, edit := none } ∧
-        ∀ k, p = some k → k.val < self.view.fields.val.length) := by
+    T True (core.engine.settings.Engine.focus_first_stop self)
+      (fun r => ∃ p O, r = { self with focus := .Field, field := p, edit := none, out := O } ∧
+        (∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) ∧
+        (∀ k, p = some k → k.val < self.view.fields.val.length) ∧ ∀ k, p = some k → SeenIn self k) := by
   unfold core.engine.settings.Engine.focus_first_stop
-  eng
-  rename_i v _ hv
-  refine ⟨_, rfl, fun k hk => (hv k (List.mem_of_getElem? hk)).1⟩
+  refine T.bind (T.of (core.engine.focus.Engine.stops.sp _)) ?_
+  intro v _ hv
+  sq_simp
+  refine T.mono (core.engine.focus.Engine.focus_field.sp _ _) ?_
+  rintro _ - ⟨O, rfl, h⟩
+  exact ⟨_, O, rfl, h, fun k hk => (hv k (List.mem_of_getElem? hk)).1, fun k hk => stop_seen (hv k (List.mem_of_getElem? hk)).2⟩
 
-theorem core.engine.settings.Engine.give_up_waiting.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.settings.Engine.give_up_waiting.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.settings.Engine.give_up_waiting self)
       (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ (Tidy self → Tidy r)) := by
   unfold core.engine.settings.Engine.give_up_waiting
@@ -5428,6 +5680,16 @@ theorem core.engine.edit.Engine.put.sp (self : core.engine.Engine) (place : Std.
   all_goals refine ⟨by keeps, ?_⟩
   all_goals calm
 
+theorem core.engine.edit.Engine.give_back.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    T True (core.engine.edit.Engine.give_back self place value) (fun r => ∃ F O,
+      r = { self with view := { self.view with fields := F }, out := O } ∧
+      EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
+  unfold core.engine.edit.Engine.give_back
+  eng
+  all_goals shape
+  all_goals refine ⟨by keeps, ?_⟩
+  all_goals calm
+
 theorem core.engine.edit.Engine.drop_edit.sp (self : core.engine.Engine) :
     T True (core.engine.edit.Engine.drop_edit self) (fun r => ∃ F O G,
       r = { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G } ∧
@@ -5441,41 +5703,50 @@ theorem core.engine.edit.Engine.drop_edit.sp (self : core.engine.Engine) :
 /-! ## Eng2 -/
 
 theorem core.engine.draw.Engine.say_for.sp (self : core.engine.Engine) (s : core.say.Say) (t : core.say.Tone) (ms : Std.U64) :
-    T False (core.engine.draw.Engine.say_for self s t ms) (fun r => ∃ w n l,
-      r = { self with word := w, words := n, later := l }) := by
+    T True (core.engine.draw.Engine.say_for self s t ms) (fun r => ∃ w n l j O,
+      r = { self with word := w, words := n, later := l, just_left := j, out := O } ∧ ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
   unfold core.engine.draw.Engine.say_for
-  eng
-  all_goals exact ⟨_, _, _, rfl⟩
+  refine T.bind (core.engine.draw.Engine.unread.sp _) ?_
+  rintro _ - ⟨O, rfl, h⟩
+  sq
+  all_goals exact ⟨_, _, _, _, _, rfl, h⟩
 theorem core.engine.draw.Engine.say.sp (self : core.engine.Engine) (s : core.say.Say) (t : core.say.Tone) :
-    T False (core.engine.draw.Engine.say self s t) (fun r => ∃ w n l,
-      r = { self with word := w, words := n, later := l }) := by
+    T True (core.engine.draw.Engine.say self s t) (fun r => ∃ w n l j O,
+      r = { self with word := w, words := n, later := l, just_left := j, out := O } ∧ ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
   unfold core.engine.draw.Engine.say
   exact core.engine.draw.Engine.say_for.sp _ _ _ _
 theorem core.engine.command.Engine.say_why.sp (self : core.engine.Engine) (why : Option core.ids.Label) :
-    T False (core.engine.command.Engine.say_why self why) (fun r => ∃ w n l,
-      r = { self with word := w, words := n, later := l }) := by
+    T True (core.engine.command.Engine.say_why self why) (fun r => ∃ w n l j O,
+      r = { self with word := w, words := n, later := l, just_left := j, out := O } ∧ ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
   unfold core.engine.command.Engine.say_why
-  eng
-  all_goals exact ⟨_, _, _, rfl⟩
+  split
+  · exact T.ok ⟨_, _, _, _, _, rfl, [], by simp, by simp⟩
+  · exact core.engine.draw.Engine.say.sp _ _ _
 theorem core.engine.edit.Engine.clear_word.sp (self : core.engine.Engine) :
-    T False (core.engine.edit.Engine.clear_word self) (fun r => ∃ w, r = { self with word := w }) := by
+    T True (core.engine.edit.Engine.clear_word self) (fun r => ∃ w j O, r = { self with word := w, just_left := j, out := O } ∧ ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
   unfold core.engine.edit.Engine.clear_word
-  eng
-  all_goals exact ⟨_, rfl⟩
+  refine T.bind (T.of (core.engine.edit.Engine.left_word.sp _)) ?_
+  intro o _ _
+  sq_simp
+  split
+  · refine T.mono (core.engine.draw.Engine.hush.sp _) ?_
+    rintro _ - ⟨O, rfl, h⟩
+    exact ⟨_, _, O, rfl, h⟩
+  · exact T.ok ⟨_, _, _, rfl, [], by simp, by simp⟩
 theorem core.engine.edit.Engine.leave.sp (self : core.engine.Engine) :
-    T True (core.engine.edit.Engine.leave self) (fun r => ∃ F O G w n l,
-      r = { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l } ∧ EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
+    T True (core.engine.edit.Engine.leave self) (fun r => ∃ F O G w n l j,
+      r = { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l, just_left := j } ∧ EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
   unfold core.engine.edit.Engine.leave
   eng
   · have e : self.edit = none := by simp_all
-    obtain ⟨_, _, _, _, _, _, _, _, _⟩ := self
+    cases self
     dsimp only at e; subst e
-    exact ⟨_, _, _, _, _, _, rfl, EachR.refl KeepsField.refl _, CalmOf.refl _ _ _ _ _⟩
+    exact ⟨_, _, _, _, _, _, _, rfl, EachR.refl KeepsField.refl _, CalmOf.refl _ _ _ _ _⟩
   all_goals shape
   all_goals refine ⟨by keeps, ?_⟩
   all_goals calm
 
-theorem core.engine.draw.Engine.show.sp (q : Prop) (self : core.engine.Engine) (s : core.ids.StateId) (h : Inv q self) :
+theorem core.engine.draw.Engine.show.sp (q : Gh) (self : core.engine.Engine) (s : core.ids.StateId) (h : Inv q self) :
     T True (core.engine.draw.Engine.show self s) (fun r => Inv q r ∧
       (r = self ∨ ∃ t O, r = { self with todo := t, out := O } ∧ todos t = .Drawing s :: todos self.todo ∧
         Halt True True (May NoCommand NoSave) self r)) := by
@@ -5485,55 +5756,112 @@ theorem core.engine.draw.Engine.show.sp (q : Prop) (self : core.engine.Engine) (
   · right; shape
     refine ⟨by assumption, by halt⟩
   · first | exact Or.inl rfl | exact Or.inl trivial
-theorem core.engine.draw.Engine.go.sp (q : Prop) (self : core.engine.Engine) (g : core.view.Goto) (h : Inv q self) :
+theorem core.engine.draw.Engine.go.sp (q : Gh) (self : core.engine.Engine) (g : core.view.Goto) (h : Inv q self) :
     T True (core.engine.draw.Engine.go self g) (fun r => Inv q r ∧
       Did True True (some 1) (May NoCommand NoSave) self r ∧
       ∃ b m t O, r = { self with back := b, memory := m, todo := t, out := O }) := by
   unfold core.engine.draw.Engine.go
   eng
   all_goals refine ⟨by inv, by did, ⟨_, _, _, _, rfl⟩⟩
-theorem core.engine.draw.Engine.fold.sp (q : Prop) (self : core.engine.Engine) (s : Bool) (h : Inv q self) :
-    T False (core.engine.draw.Engine.fold self s) (fun r => Inv q r ∧
+theorem core.engine.draw.Engine.fold.sp (q : Gh) (self : core.engine.Engine) (s : Bool) (h : Inv q self) :
+    T False (core.engine.draw.Engine.fold self s) (fun r => ((q.sight → s = true → self.field = none) → Inv q r) ∧
       ∃ b o, r = { self with shut := b, memory := { self.memory with shut := o } }) := by
   unfold core.engine.draw.Engine.fold
-  eng
-  all_goals refine ⟨by inv, ⟨_, _, rfl⟩⟩
+  refine T.bind (core.engine.draw.Engine.has_folding_page.sp _) ?_
+  intro b _ hb
+  split
+  · have hb := hb (by assumption)
+    refine T.ok ⟨fun hs => { h with shutOk := fun _ => hb.2, seenOk := ?_ }, _, _, rfl⟩
+    intro h1 h2 k hk
+    cases s with
+    | true => rw [hs h1 rfl] at hk; cases hk
+    | false =>
+      obtain ⟨f, h3, h4⟩ := h.seenOk h1 h2 k hk
+      exact ⟨f, h3, h4.unfold hb.1⟩
+  · exact T.ok ⟨fun _ => h, _, _, rfl⟩
 theorem core.engine.focus.Engine.mark_search.sp (self : core.engine.Engine) :
     T False (core.engine.focus.Engine.mark_search self) (fun r => ∃ f c, r = { self with focus := f, search_chosen := c } ∧
-      (self.view.question = none → f = .Search) ∧ (self.view.question ≠ none → f = self.focus)) := by
+      (f = self.focus ∧ ((self.view.question = none ∧ awakeOf self.view.search = true) → self.focus = .Search) ∨ f = .Search ∧ self.view.question = none ∧ awakeOf self.view.search = true)) := by
   unfold core.engine.focus.Engine.mark_search
-  eng
-  all_goals shape
-  all_goals (constructor <;> first | (simp_all; done) | (intro hq; simp [hq] at *; done))
+  refine T.bind (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _) ?_
+  intro b _ hb
+  split
+  · exact T.ok ⟨_, _, rfl, Or.inl ⟨rfl, fun _ => hb.1 (by assumption)⟩⟩
+  refine T.bind (core.engine.focus.Engine.search_can_be_marked.sp _) ?_
+  intro b1 _ hb1
+  split
+  · refine T.bind (core.engine.focus.Engine.caret_again.sp _) ?_
+    intro c _ _
+    exact T.ok ⟨_, _, rfl, Or.inr ⟨rfl, hb1.1 (by assumption)⟩⟩
+  · exact T.ok ⟨_, _, rfl, Or.inl ⟨rfl, fun h => absurd (hb1.2 h) (by assumption)⟩⟩
 theorem core.engine.focus.Engine.focus_search.sp (self : core.engine.Engine) :
-    T False (core.engine.focus.Engine.focus_search self) (fun r => (self.view.question ≠ none ∧ r = self) ∨
-      (self.view.question = none ∧ ∃ c, r = { self with focus := .Search, search_chosen := c, field := none, edit := none })) := by
+    T True (core.engine.focus.Engine.focus_search self) (fun r => (¬ (self.view.question = none ∧ awakeOf self.view.search = true) ∧ r = self) ∨
+      ((self.view.question = none ∧ awakeOf self.view.search = true) ∧ ∃ c O, r = { self with focus := .Search, search_chosen := c, field := none, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x)) := by
   unfold core.engine.focus.Engine.focus_search
-  eng
-  · left; exact ⟨fun hn => by simp [hn] at *, by first | rfl | trivial⟩
-  · right
-    have hq : self.view.question = none := by simp_all
-    have hf := (by assumption : self.view.question = none → _) hq
-    subst hf
-    exact ⟨hq, _, rfl⟩
+  refine T.bind (T.of (core.engine.focus.Engine.search_can_be_marked.sp _)) ?_
+  intro b1 _ hb1
+  split
+  swap
+  · exact T.ok (Or.inl ⟨fun h => absurd (hb1.2 h) (by assumption), rfl⟩)
+  have hm := hb1.1 (by assumption)
+  refine T.bind (T.of (core.engine.focus.Engine.mark_search.sp _)) ?_
+  rintro _ - ⟨f, c, rfl, h1⟩
+  have hf : f = .Search := by
+    rcases h1 with ⟨h1, h2⟩ | h1
+    · exact h1.trans (h2 hm)
+    · exact h1.1
+  subst hf
+  refine T.bind (core.engine.focus.Engine.let_go.sp _) ?_
+  rintro _ - ⟨O, rfl, h⟩
+  exact T.ok (Or.inr ⟨hm, c, O, rfl, h⟩)
 theorem core.engine.focus.Engine.focus_search_at.sp (self : core.engine.Engine) (c : core.text.Selection) :
-    T False (core.engine.focus.Engine.focus_search_at self c) (fun r =>
-      (self.view.question ≠ none ∧ ∃ c, r = { self with search_chosen := c }) ∨
-      (self.view.question = none ∧ ∃ c, r = { self with focus := .Search, search_chosen := c, field := none, edit := none })) := by
+    T True (core.engine.focus.Engine.focus_search_at self c) (fun r =>
+      (¬ (self.view.question = none ∧ awakeOf self.view.search = true) ∧ ∃ c, r = { self with search_chosen := c }) ∨
+      ((self.view.question = none ∧ awakeOf self.view.search = true) ∧ ∃ c O, r = { self with focus := .Search, search_chosen := c, field := none, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x)) := by
   unfold core.engine.focus.Engine.focus_search_at
-  eng
-  · exact Or.inl ⟨by assumption, _, rfl⟩
-  · exact Or.inr ⟨by assumption, _, rfl⟩
+  refine T.bind (core.engine.focus.Engine.focus_search.sp _) ?_
+  rintro _ - (⟨h, rfl⟩ | ⟨h, c1, O, rfl, h1⟩)
+  · refine T.bind (T.of (core.text.Selection.within.sp _ _)) ?_
+    intro c2 _ _
+    exact T.ok (Or.inl ⟨h, _, rfl⟩)
+  · refine T.bind (T.of (core.text.Selection.within.sp _ _)) ?_
+    intro c2 _ _
+    exact T.ok (Or.inr ⟨h, _, O, rfl, h1⟩)
 theorem core.engine.focus.Engine.keep_search.sp (self : core.engine.Engine) (c : core.text.Selection) :
-    T False (core.engine.focus.Engine.keep_search self c) (fun r => r = self ∨
-      (self.view.question = none ∧ ∃ c, r = { self with focus := .Search, search_chosen := c, field := none, edit := none })) := by
+    T True (core.engine.focus.Engine.keep_search self c) (fun r => r = self ∨
+      ((self.view.question = none ∧ awakeOf self.view.search = true) ∧ ∃ c O, r = { self with focus := .Search, search_chosen := c, field := none, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x)) := by
   unfold core.engine.focus.Engine.keep_search
-  eng
-  all_goals first
-    | exact Or.inl rfl
-    | exact Or.inl trivial
-    | exact Or.inr ⟨by assumption, _, rfl⟩
-    | (exfalso; simp_all; done)
+  have key : T True (core.engine.focus.Engine.focus_search_at self c) (fun r => r = self ∨
+      ((self.view.question = none ∧ awakeOf self.view.search = true) ∧ ∃ c O, r = { self with focus := .Search, search_chosen := c, field := none, edit := none, out := O } ∧
+        ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x)) ∨ ¬ (self.view.question = none ∧ awakeOf self.view.search = true) := by
+    by_cases hm : self.view.question = none ∧ awakeOf self.view.search = true
+    · left
+      refine T.mono (core.engine.focus.Engine.focus_search_at.sp _ _) ?_
+      rintro _ - (⟨h, _⟩ | h)
+      · exact absurd hm h
+      · exact Or.inr h
+    · exact Or.inr hm
+  refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
+  intro b _ _
+  split
+  swap
+  · exact T.ok (Or.inl rfl)
+  refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
+  rintro b1 - hb1
+  split
+  · exact T.ok (Or.inl rfl)
+  rename_i h1
+  refine T.bind (T.of (core.engine.focus.Engine.search_open.sp _)) ?_
+  rintro b2 - hb2
+  split
+  · rename_i h2
+    rcases key with key | key
+    · exact key
+    · exact absurd ⟨by rw [hb1] at h1; simpa using h1, by rw [hb2] at h2; exact h2⟩ key
+  · exact T.ok (Or.inl rfl)
 theorem core.engine.search.Engine.lost.sp (self : core.engine.Engine) :
     T False (core.engine.search.Engine.lost self) (fun r => ∃ n s,
       r = (n, { self with memory := { self.memory with settings := s } })) := by
@@ -5609,7 +5937,7 @@ theorem SameRows.perm {l m : List core.find.Row} (h : m.Perm l) : SameRows l m :
   · rintro ⟨x, h1, h2⟩; exact ⟨x, h.mem_iff.1 h1, h2⟩
   · rintro ⟨x, h1, h2⟩; exact ⟨x, h.mem_iff.2 h1, h2⟩
 
-theorem core.engine.search.Engine.sift.sp (q : Prop) (self : core.engine.Engine) (quiet : Bool) (h : Inv q self) :
+theorem core.engine.search.Engine.sift.sp (q : Gh) (self : core.engine.Engine) (quiet : Bool) (h : Inv q self) :
     T True (core.engine.search.Engine.sift self quiet) (fun r =>
       ∃ m st sc R af O, r = (m, { self with search_text := st, search_chosen := sc, view := { self.view with rows := R }, after := af, out := O }) ∧ Inv q r.2 ∧
         Calm True True (some 2) (May NoCommand NoSave) self r.2 ∧
@@ -5663,7 +5991,7 @@ theorem core.engine.search.Engine.sift.sp (q : Prop) (self : core.engine.Engine)
 
 /-! ## Eng4 -/
 
-theorem core.engine.search.Engine.pick_row.sp (q : Prop) (self : core.engine.Engine) (row : core.ids.RowId)
+theorem core.engine.search.Engine.pick_row.sp (q : Gh) (self : core.engine.Engine) (row : core.ids.RowId)
     (to' : core.engine.Focus) (h : Inv q self) :
     T True (core.engine.search.Engine.pick_row self row to') (fun r => Inv q r ∧
       (r = self ∨ (Halt True True (May NoCommand NoSave) self r ∧ r.edit = none ∧ r.focus = self.focus ∧
@@ -5682,7 +6010,7 @@ theorem core.engine.search.Engine.pick_row.sp (q : Prop) (self : core.engine.Eng
     refine T.bind (T.of (core.engine.search.Engine.row_leads_to.sp _ _)) ?_
     intro leads _ _
     refine T.bind (core.engine.edit.Engine.leave.sp self) ?_
-    rintro _ - ⟨F, O, G, w, n, l, rfl, hF, hc⟩
+    rintro _ - ⟨F, O, G, w, n, l, j, rfl, hF, hc⟩
     refine T.bind (T.of (core.engine.search.Engine.lost.sp _)) ?_
     rintro _ - ⟨waited, s, rfl⟩
     dsimp only
@@ -5705,7 +6033,7 @@ theorem core.engine.search.Engine.pick_row.sp (q : Prop) (self : core.engine.Eng
     refine ⟨by inv, Or.inr ⟨by halt, he, hf, hd⟩⟩
 
 
-theorem core.engine.search.Engine.leave_for_search.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.search.Engine.leave_for_search.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.search.Engine.leave_for_search self) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧
       (self.focus = .Search → r.field = none ∧ r.edit = none) ∧ (self.focus ≠ .Search → r = self)) := by
@@ -5768,7 +6096,7 @@ def pickTail (self1 : core.engine.Engine) : Result core.engine.Engine := do
   let self3 ← core.engine.search.Engine.leave_for_search self2
   ok { self3 with memory := { self3.memory with stays := self3.selected } }
 
-theorem pickTail.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
+theorem pickTail.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
     T True (pickTail self) (fun r => Inv q r ∧ Did True True (some 0) (May NoCommand NoSave) self r ∧
       r.focus = self.focus ∧ Tidy r) := by
   unfold pickTail
@@ -5819,11 +6147,11 @@ theorem pickTail.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht 
       · exact absurd ht hs
   · refine T.bind (T.of (leave_for_search_none he)) ?_
     rintro _ - ⟨d, rfl, h1, h2⟩
-    have hd2 : ∀ k, d = some k → k.val < self2.view.fields.val.length := by
-      intro k hk
+    have hd2 : d = none ∨ d = self2.field := by
       by_cases hs : self2.focus = .Search
-      · rw [h1 hs] at hk; cases hk
-      · rw [h2 hs] at hk; exact hi.fieldIn k hk
+      · exact Or.inl (h1 hs)
+      · exact Or.inr (h2 hs)
+    have hi := hi.unmark hd2 he
     refine T.ok ⟨by inv, Or.inr hh, hf, ?_⟩
     intro hn
     refine ⟨?_, he⟩
@@ -5835,7 +6163,7 @@ theorem pickTail.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht 
       · exact (ht (hf ▸ hn)).1
       · exact absurd (hf.trans ht) hs
 
-theorem core.engine.search.Engine.search_now.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self)
+theorem core.engine.search.Engine.search_now.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self)
     (ht : Tidy self ∨ self.focus = .Search) :
     T True (core.engine.search.Engine.search_now self) (fun r => Inv q r ∧
       Did True True (some 1) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ Loose r) := by
@@ -5911,7 +6239,7 @@ theorem May.save {K} {F G : List core.field.Field} (h : EachR KeepsField F G) {x
     (hx : May K (MaySave G) x) : May K (MaySave F) x := by
   cases x <;> first | exact hx.back h | exact hx
 
-theorem core.engine.search.Engine.search_home.sp (q : Prop) (self : core.engine.Engine) (lost : Option core.say.Left)
+theorem core.engine.search.Engine.search_home.sp (q : Gh) (self : core.engine.Engine) (lost : Option core.say.Left)
     (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.search_home self lost) (fun r => Inv q r ∧
       Did True True (some 4) (May NoCommand NoSave) self r ∧ Loose r) := by
@@ -5922,22 +6250,13 @@ theorem core.engine.search.Engine.search_home.sp (q : Prop) (self : core.engine.
     all_goals exact ⟨_, rfl, by inv, by calm⟩
   rintro _ - ⟨a, rfl, hi, hc⟩
   refine T.bind (T.of (core.engine.focus.Engine.mark_search.sp _)) ?_
-  rintro _ - ⟨f, c, rfl, h1, h2⟩
-  have hf : f = .Search ∨ f = self.focus := by
-    by_cases hq : self.view.question = none
-    · exact Or.inl (h1 hq)
-    · exact Or.inr (h2 hq)
+  rintro _ - ⟨f, c, rfl, h1⟩
+  have hi2 := hi.marked h1
   have ht1 : TidyOf f self.field self.edit ∨ f = .Search := by
-    rcases hf with hf | hf
-    · exact Or.inr hf
-    · exact Or.inl (hf ▸ ht)
-  have hs : f = .Search → self.view.question = none := by
-    intro hs
-    by_cases hq : self.view.question = none
-    · exact hq
-    · exact h.searchOk ((h2 hq).symm.trans hs)
-  clear h1 h2 hf
-  have hi2 : Inv q { self with after := a, focus := f, search_chosen := c } := by inv
+    rcases h1 with ⟨h1, -⟩ | h1
+    · exact Or.inl (h1 ▸ ht)
+    · exact Or.inr h1.1
+  clear h1
   refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
   intro b _ _
   split
@@ -5960,7 +6279,7 @@ theorem core.engine.search.Engine.search_home.sp (q : Prop) (self : core.engine.
     rintro r - ⟨h5, h6, -, h7⟩
     exact ⟨h5, by did, h7⟩
 
-theorem core.engine.search.Engine.look_up.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.look_up.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.look_up self) (fun r => Inv q r ∧
       Did True True none (May NoCommand NoSave) self r ∧ Loose r) := by
   unfold core.engine.search.Engine.look_up
@@ -5988,7 +6307,7 @@ theorem core.engine.edit.shown_kind.sp (v : core.field.Value) :
   unfold core.engine.edit.shown_kind
   eng
   all_goals trivial
-theorem core.engine.edit.Engine.commit_from.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize)
+theorem core.engine.edit.Engine.commit_from.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize)
     (before : Option core.field.Value) (h : Inv q self) :
     T True (core.engine.edit.Engine.commit_from self place before) (fun r => Inv q r ∧
       Did True True none (May NoCommand (MaySave self.view.fields.val)) self r ∧ r.focus = self.focus ∧
@@ -6038,7 +6357,7 @@ theorem core.engine.edit.Engine.commit_from.sp (q : Prop) (self : core.engine.En
 
 /-! ## Eng7b -/
 
-theorem core.engine.edit.Engine.enter.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
+theorem core.engine.edit.Engine.enter.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (hs : Seeable q self place) :
     T True (core.engine.edit.Engine.enter self place) (fun r => Inv q r.2 ∧
       Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ (r.1 = false → r.2 = self) ∧
       (r.1 = true → r.2.focus = .Field ∧ r.2.field = some place ∧ place.val < self.view.fields.val.length)) := by
@@ -6049,13 +6368,13 @@ theorem core.engine.edit.Engine.enter.sp (q : Prop) (self : core.engine.Engine) 
   swap
   · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, fun _ => rfl, fun h => by cases h⟩
   replace hb := hb (by assumption)
-  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r) ?_ ?_
+  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Seeable q r place) ?_ ?_
   · eng
-    all_goals exact ⟨by inv, by first | exact CalmOf.refl _ _ _ _ _ | calm⟩
-  rintro s1 - ⟨hi, hc⟩
+    all_goals exact ⟨by inv, by first | exact CalmOf.refl _ _ _ _ _ | calm, by first | exact hs | exact fun h1 h2 => (hs h1 h2).keep (by keeps)⟩
+  rintro s1 - ⟨hi, hc, hse⟩
   have hlen : place.val < s1.view.fields.val.length := (hc.frame.fields trivial).1 ▸ hb
-  refine T.bind (T.of (core.engine.edit.Engine.clear_word.sp _)) ?_
-  rintro _ - ⟨w, rfl⟩
+  refine T.bind (core.engine.edit.Engine.clear_word.sp _) ?_
+  rintro _ - ⟨w, j, O, rfl, hO⟩
   sq_simp
   cases hf : s1.view.fields.val[place.val]? with
   | none => exact absurd hf (by simp [hlen])
@@ -6066,11 +6385,12 @@ theorem core.engine.edit.Engine.enter.sp (q : Prop) (self : core.engine.Engine) 
     · refine T.ok ?_
       have hk : EachR KeepsField s1.view.fields.val (alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some f))).val := by keeps
       have hF := Always.fields hi hk
-      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some f)) }, word := w, focus := .Field, field := some place, edit := none } := by
+      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some f)) }, word := w, focus := .Field, field := some place, edit := none, just_left := j, out := O } := by
         clear hc
         calm
       refine ⟨?_, hc.trans hc2 (by simp [Within]), (fun h => by cases h), fun _ => ⟨rfl, rfl, hb⟩⟩
       apply Always.mk <;> inv_part
+      intro h1 h2 k h3; cases h3; exact (hse h1 h2).keep hk
     · have hk : EachR KeepsField s1.view.fields.val (alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true }))).val := by keeps
       have hF := Always.fields hi hk
       refine T.bind (T.of (core.field.Field.last_good.sp _)) ?_
@@ -6082,11 +6402,12 @@ theorem core.engine.edit.Engine.enter.sp (q : Prop) (self : core.engine.Engine) 
       refine T.bind (push_sp _ _) ?_
       intro v _ hv
       refine T.ok ?_
-      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some { before, mixed }, out := v } := by
+      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some { before, mixed }, out := v, just_left := j } := by
         clear hc
         calm
       refine ⟨?_, hc.trans hc2 (by simp [Within]), (fun h => by cases h), fun _ => ⟨rfl, rfl, hb⟩⟩
       apply Always.mk <;> inv_part
+      intro h1 h2 k h3; cases h3; exact (hse h1 h2).keep hk
 
 /-! ## Eng8c -/
 
@@ -6311,18 +6632,18 @@ theorem due_all (self : core.engine.Engine) :
 
 /-! ## Eng9c -/
 
-theorem Always.newBusy {q single shape rows fields question shut selected focus field edit busy free todo after} {b' : List core.memory.OnItsWay}
-    (h : Always q single shape rows fields question shut selected focus field edit busy free todo after)
+theorem Always.newBusy {q single shape pg rows fields question shut selected focus field edit busy free todo after} {b' : List core.memory.OnItsWay}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after)
     (h1 : single = true → ∀ (i j : Nat) (a b : core.memory.OnItsWay), i ≠ j → b'[i]? = some a → b'[j]? = some b →
       a.until.val ≤ b.queued_until.val ∨ b.until.val ≤ a.queued_until.val)
     (h2 : single = true → ∀ b ∈ b', b.until.val ≤ free.val) :
-    Always q single shape rows fields question shut selected focus field edit b' free todo after :=
+    Always q single shape pg rows fields question shut selected focus field edit b' free todo after :=
   { h with apartOk := h1, freeOk := h2 }
 theorem getElem?_eraseIdx' {α : Type} (l : List α) (k i : Nat) : (l.eraseIdx k)[i]? = l[if i < k then i else i + 1]? := by
   rw [List.getElem?_eraseIdx]; split <;> rfl
-theorem Always.eraseBusy {q single shape rows fields question shut selected focus field edit busy free todo after}
-    (h : Always q single shape rows fields question shut selected focus field edit busy free todo after) (k : Nat) :
-    Always q single shape rows fields question shut selected focus field edit (busy.eraseIdx k) free todo after := by
+theorem Always.eraseBusy {q single shape pg rows fields question shut selected focus field edit busy free todo after}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after) (k : Nat) :
+    Always q single shape pg rows fields question shut selected focus field edit (busy.eraseIdx k) free todo after := by
   refine h.newBusy ?_ ?_
   · intro hs i j a b hij ha hb
     rw [getElem?_eraseIdx'] at ha hb
@@ -6331,7 +6652,7 @@ theorem Always.eraseBusy {q single shape rows fields question shut selected focu
   · intro hs b hb
     exact h.freeOk hs b (List.mem_of_mem_eraseIdx hb)
 
-theorem core.engine.clock.Engine.end_save.sp (q : Prop) (self : core.engine.Engine) (i : Std.Usize) (h : Inv q self)
+theorem core.engine.clock.Engine.end_save.sp (q : Gh) (self : core.engine.Engine) (i : Std.Usize) (h : Inv q self)
     (hl : i.val < self.memory.busy.val.length) :
     T True (core.engine.clock.Engine.end_save self i) (fun r => Inv q r ∧
       Calm True False (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit ∧
@@ -6367,7 +6688,7 @@ theorem core.engine.clock.Engine.end_save.sp (q : Prop) (self : core.engine.Engi
       all_goals trivial
     intro editing _ _
     eng
-    all_goals exact ⟨by inv, ⟨⟨rfl, fun h => h.elim, fun h => h.elim, fun _ => ⟨rfl, rfl, rfl, rfl, SameRows.refl _⟩, fun _ => hF, fun _ => EachR.refl KeepsCommand.refl _⟩, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩, rfl, rfl, rfl, h2, rfl, rfl, rfl, rfl⟩
+    all_goals exact ⟨by inv, ⟨⟨rfl, fun h => h.elim, fun h => h.elim, fun _ => ⟨rfl, rfl, rfl, rfl, SameRows.refl _⟩, fun _ => hF, fun _ => EachR.refl KeepsCommand.refl _⟩, ⟨_, by outs, by alls⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩, rfl, rfl, rfl, h2, rfl, rfl, rfl, rfl⟩
 
 /-- How many saves have not begun. -/
 def notBegun (l : List core.memory.OnItsWay) : Nat := l.countP (fun b => !b.begun)
@@ -6376,10 +6697,10 @@ theorem SameSave.refl (a : core.memory.OnItsWay) : SameSave a a := ⟨a.begun, r
 theorem SameSave.trans (a b c : core.memory.OnItsWay) (h1 : SameSave a b) (h2 : SameSave b c) : SameSave a c := by
   obtain ⟨g, rfl, h1⟩ := h1; obtain ⟨g', rfl, h2⟩ := h2
   exact ⟨g', rfl, fun h => h2 (h1 h)⟩
-theorem Always.sameBusy {q single shape rows fields question shut selected focus field edit busy free todo after} {b' : List core.memory.OnItsWay}
-    (h : Always q single shape rows fields question shut selected focus field edit busy free todo after)
+theorem Always.sameBusy {q single shape pg rows fields question shut selected focus field edit busy free todo after} {b' : List core.memory.OnItsWay}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after)
     (hb : EachR SameSave busy b') :
-    Always q single shape rows fields question shut selected focus field edit b' free todo after := by
+    Always q single shape pg rows fields question shut selected focus field edit b' free todo after := by
   refine h.newBusy ?_ ?_
   · intro hs i j a b hij ha hb'
     obtain ⟨a', h1, g, rfl, -⟩ := hb.back ha
@@ -6648,26 +6969,26 @@ theorem less_wf : WellFounded Less :=
   WellFounded.prod_lex Nat.lt_wfRel.wf (WellFounded.prod_lex Nat.lt_wfRel.wf (WellFounded.prod_lex Nat.lt_wfRel.wf Nat.lt_wfRel.wf))
 
 /-- What time that goes on leaves alone. -/
-def Ticks (q : Prop) (self r : core.engine.Engine) : Prop :=
+def Ticks (q : Gh) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Calm True False (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit ∧ r.todo = self.todo ∧ r.after = self.after
-theorem Ticks.trans {q : Prop} {a b c : core.engine.Engine} (h1 : Ticks q a b) (h2 : Ticks q b c) : Ticks q a c :=
+theorem Ticks.trans {q : Gh} {a b c : core.engine.Engine} (h1 : Ticks q a b) (h2 : Ticks q b c) : Ticks q a c :=
   ⟨h2.1, h1.2.1.trans h2.2.1 (by simp [Within]), h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
 /-- The countdown has run out. -/
-def RunsOut (q : Prop) (time : Std.U64) (self r : core.engine.Engine) : Prop :=
+def RunsOut (q : Gh) (time : Std.U64) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Halt True False (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit ∧
     todos r.todo = .Answer :: .TimeIsUp :: .Until time :: todos self.todo ∧ r.after = self.after ∧ (self.now.val ≤ time.val → r.now.val ≤ time.val)
 /-- The time has come. -/
 def Arrives (time : Std.U64) (r : core.engine.Engine) : Prop :=
   (time.val ≤ r.now.val ∧ r.now.val ≤ time.val) ∧ ∀ b ∈ r.memory.busy.val, time.val < b.until.val
 
-theorem ticks_frame {k : Prop} {q : Prop} {self : core.engine.Engine} {F : alloc.vec.Vec core.field.Field}
+theorem ticks_frame {k : Prop} {q : Gh} {self : core.engine.Engine} {F : alloc.vec.Vec core.field.Field}
     {b : alloc.vec.Vec core.memory.OnItsWay} {w c n} (h : Inv q { self with view := { self.view with fields := F }, memory := { self.memory with busy := b }, word := w, counting := c, now := n })
     (hF : EachR KeepsField self.view.fields.val F.val) :
     Ticks q self { self with view := { self.view with fields := F }, memory := { self.memory with busy := b }, word := w, counting := c, now := n } :=
   ⟨h, ⟨⟨rfl, fun h => h.elim, fun h => h.elim, fun _ => ⟨rfl, rfl, rfl, rfl, SameRows.refl _⟩, fun _ => hF, fun _ => EachR.refl KeepsCommand.refl _⟩,
     ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem core.engine.clock.Engine.next_until.sp (q : Prop) (self : core.engine.Engine) (time : Std.U64) (h : Inv q self) :
+theorem core.engine.clock.Engine.next_until.sp (q : Gh) (self : core.engine.Engine) (time : Std.U64) (h : Inv q self) :
     T True (core.engine.clock.Engine.next_until self time) (fun r =>
       (r.1 = true → Ticks q self r.2 ∧ Less (ahead r.2) (ahead self) ∧ (self.now.val ≤ time.val → r.2.now.val ≤ time.val)) ∧
       (r.1 = false → (Ticks q self r.2 ∧ (self.now.val ≤ time.val → Arrives time r.2)) ∨ RunsOut q time self r.2)) := by
@@ -6754,7 +7075,7 @@ theorem core.engine.clock.Engine.next_until.sp (q : Prop) (self : core.engine.En
         · simp [*]
         · exact ⟨rfl, fun _ => h14 hle⟩
 
-theorem core.engine.clock.Engine.until.sp (q : Prop) (self : core.engine.Engine) (time : Std.U64) (h : Inv q self) :
+theorem core.engine.clock.Engine.until.sp (q : Gh) (self : core.engine.Engine) (time : Std.U64) (h : Inv q self) :
     T True (core.engine.clock.Engine.until self time) (fun r => (Ticks q self r ∧ (self.now.val ≤ time.val → Arrives time r)) ∨ RunsOut q time self r) := by
   unfold core.engine.clock.Engine.until core.engine.clock.Engine.until_loop
   refine T.loopW less_wf ahead (fun x => Ticks q self x ∧ (self.now.val ≤ time.val → x.now.val ≤ time.val)) _ ⟨⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, rfl, rfl, rfl⟩, id⟩ ?_
@@ -6773,7 +7094,7 @@ theorem core.engine.clock.Engine.until.sp (q : Prop) (self : core.engine.Engine)
     · refine Or.inr ⟨h4, HaltOf.after h1.2.1 h5, h6.trans h1.2.2.1, h7.trans h1.2.2.2.1, h8.trans h1.2.2.2.2.1, ?_, h10.trans h1.2.2.2.2.2.2, fun h => h11 (hn h)⟩
       rw [h9, h1.2.2.2.2.2.1]
 
-theorem core.engine.clock.Engine.time_is_up.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.clock.Engine.time_is_up.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.clock.Engine.time_is_up self) (fun r => Inv q r ∧
       Did True True (some 1) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) := by
   unfold core.engine.clock.Engine.time_is_up
@@ -6783,14 +7104,14 @@ theorem core.engine.clock.Engine.time_is_up.sp (q : Prop) (self : core.engine.En
 
 /-! ## Eng7a -/
 
-theorem core.engine.edit.Engine.commit.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
+theorem core.engine.edit.Engine.commit.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
     T True (core.engine.edit.Engine.commit self place) (fun r => Inv q r ∧
       Did True True none (May NoCommand (MaySave self.view.fields.val)) self r ∧ r.focus = self.focus ∧
       r.field = self.field ∧ r.edit = self.edit) := by
   unfold core.engine.edit.Engine.commit
   exact core.engine.edit.Engine.commit_from.sp q self place none h
 
-theorem core.engine.edit.Engine.save.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.edit.Engine.save.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.edit.Engine.save self) (fun r => Inv q r ∧
       Did True True none (May NoCommand (MaySave self.view.fields.val)) self r ∧ r.focus = self.focus ∧
       r.field = self.field ∧ (r.edit = self.edit ∨ r.edit = none)) := by
@@ -6801,21 +7122,23 @@ theorem core.engine.edit.Engine.save.sp (q : Prop) (self : core.engine.Engine) (
 
 /-! ## Eng8a -/
 
-theorem Always.free0 {q single shape rows fields question shut selected focus field edit busy free todo after} {b' f'}
-    (h : Always q single shape rows fields question shut selected focus field edit busy free todo after) (hb : b' = []) :
-    Always q single shape rows fields question shut selected focus field edit b' f' todo after where
+theorem Always.free0 {q single shape pg rows fields question shut selected focus field edit busy free todo after} {b' f'}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after) (hb : b' = []) :
+    Always q single shape pg rows fields question shut selected focus field edit b' f' todo after where
   todoOk := h.todoOk
   afterOk := h.afterOk
   fieldIn := h.fieldIn
   editOk := h.editOk
   rowIn := h.rowIn
-  searchOk := h.searchOk
+  askOk := h.askOk
+  awakeOk := h.awakeOk
+  seenOk := h.seenOk
   shutOk := h.shutOk
   waitsOk := h.waitsOk
   apartOk _ i j a b _ ha := by subst hb; simp at ha
   freeOk _ b hb' := by subst hb; cases hb'
 
-theorem core.engine.settings.Engine.settings_tab.sp (q : Prop) (self : core.engine.Engine) (tab : core.ids.TabId) (h : Inv q self) :
+theorem core.engine.settings.Engine.settings_tab.sp (q : Gh) (self : core.engine.Engine) (tab : core.ids.TabId) (h : Inv q self) :
     T True (core.engine.settings.Engine.settings_tab self tab) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = .Field ∧ r.edit = none) := by
   unfold core.engine.settings.Engine.settings_tab
@@ -6823,17 +7146,8 @@ theorem core.engine.settings.Engine.settings_tab.sp (q : Prop) (self : core.engi
   all_goals (try dsimp only at *)
   all_goals exact ⟨by inv, by calm, rfl, rfl⟩
 
-theorem core.engine.act.Engine.put_marker.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self)
-    (hp : place.val < self.view.fields.val.length) :
-    T True (core.engine.act.Engine.put_marker self place) (fun r => Inv q r ∧
-      Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = .Field ∧ r.edit = none) := by
-  unfold core.engine.act.Engine.put_marker
-  eng
-  all_goals (try dsimp only at *)
-  all_goals exact ⟨by inv, by calm, rfl, rfl⟩
-
 theorem core.memory.Memory.new.sp : T False core.memory.Memory.new (fun m => m.busy.val = []) := T.ok rfl
-theorem core.engine.act.Engine.reset.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.act.Engine.reset.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.act.Engine.reset self) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = none) := by
   unfold core.engine.act.Engine.reset
@@ -6850,7 +7164,7 @@ theorem core.engine.draw.Engine.lend.sp (self : core.engine.Engine) :
   eng
   all_goals exact ⟨_, _, rfl⟩
 
-theorem core.engine.act.Engine.lay_over.sp (q : Prop) (self : core.engine.Engine) (state : core.ids.StateId)
+theorem core.engine.act.Engine.lay_over.sp (q : Gh) (self : core.engine.Engine) (state : core.ids.StateId)
     (service : core.view.Service) (h : Inv q self) :
     T True (core.engine.act.Engine.lay_over self state service) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) := by
@@ -6877,7 +7191,7 @@ theorem core.engine.act.Engine.lay_over.sp (q : Prop) (self : core.engine.Engine
   eng
   all_goals exact ⟨by inv, by calm, rfl, rfl, rfl⟩
 
-theorem core.engine.act.Engine.settle.sp (q : Prop) (self : core.engine.Engine) (say : Option core.say.Say)
+theorem core.engine.act.Engine.settle.sp (q : Gh) (self : core.engine.Engine) (say : Option core.say.Say)
     (rest : Option core.ids.Label) (h : Inv q self) :
     T True (core.engine.act.Engine.settle self say rest) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) := by
@@ -6919,7 +7233,7 @@ theorem core.engine.act.Engine.settle.sp (q : Prop) (self : core.engine.Engine) 
 theorem was_at_any (e : core.engine.Engine) : T False (core.engine.focus.Engine.was_at e) (fun _ => True) :=
   T.mono (core.engine.focus.Engine.was_at.sp e) (fun _ _ _ => trivial)
 /-- What a turn of the user may do, and that it leaves the marker in one place. -/
-def Goes (q : Prop) (n : Option Nat) (C : core.input.Effect → Prop) (self r : core.engine.Engine) : Prop :=
+def Goes (q : Gh) (n : Option Nat) (C : core.input.Effect → Prop) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Did True True n C self r ∧ Tidy r
 
 def settingsLeave (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -6931,11 +7245,11 @@ def settingsLeave (self : core.engine.Engine) : Result core.engine.Engine := do
       (core.engine.Then.SettingsLeft said)
   core.engine.draw.Engine.go { self1 with todo := t }
     (core.view.Goto.State «to»)
-theorem settingsLeave.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem settingsLeave.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (settingsLeave self) (Goes q none (May NoCommand NoSave) self) := by
   unfold settingsLeave
   refine T.bind (core.engine.edit.Engine.leave.sp self) ?_
-  rintro _ - ⟨F, O, G, w, n, l, rfl, h1, h2⟩
+  rintro _ - ⟨F, O, G, w, n, l, j, rfl, h1, h2⟩
   have hi := h.fields h1
   refine T.bind (T.of (core.engine.edit.Engine.left_word.sp _)) ?_
   intro said _ _
@@ -6985,7 +7299,7 @@ def settingsEnter (self : core.engine.Engine) (tab : Option core.ids.TabId) (id 
           },
         todo := t
     } (core.view.Goto.State id)
-theorem settingsEnter.sp (q : Prop) (self : core.engine.Engine) (tab : Option core.ids.TabId) (id : core.ids.StateId) (h : Inv q self) (ht : Tidy self) :
+theorem settingsEnter.sp (q : Gh) (self : core.engine.Engine) (tab : Option core.ids.TabId) (id : core.ids.StateId) (h : Inv q self) (ht : Tidy self) :
     T True (settingsEnter self tab id) (Goes q none (May NoCommand NoSave) self) := by
   unfold settingsEnter
   refine T.bind (T.of (core.engine.focus.Engine.facts.sp _)) ?_
@@ -7019,7 +7333,7 @@ theorem settingsEnter.sp (q : Prop) (self : core.engine.Engine) (tab : Option co
     did
   · did
 
-theorem core.engine.settings.Engine.settings.sp (q : Prop) (self : core.engine.Engine) (tab : Option core.ids.TabId) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.settings.Engine.settings.sp (q : Gh) (self : core.engine.Engine) (tab : Option core.ids.TabId) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.settings.Engine.settings self tab) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.settings.Engine.settings
   have k0 : Goes q none (May NoCommand NoSave) self self := ⟨h, Or.inl (CalmOf.refl _ _ _ _ _), ht⟩
@@ -7060,30 +7374,53 @@ theorem core.engine.settings.Engine.settings.sp (q : Prop) (self : core.engine.E
     · exact k2 _
   · exact k2 _
 
-def logOpen (self : core.engine.Engine) : Result core.engine.Engine :=
-      match self.panel.log with
-      | none => do
-        let self1 ← core.engine.Engine.tell self core.input.Effect.OpenLog
-        core.engine.draw.Engine.say self1 core.say.Say.LogOpens
-          core.say.Tone.Ok
-      | some state => do
-        let b2 ←
-          core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq self.focus
-            core.engine.Focus.Field
-        let field ←
-          if b2
-          then core.engine.focus.Engine.field_id self
-          else ok none
-        let o1 ← core.engine.edit.Engine.grab self
-        core.engine.draw.Engine.go
-          {
-            self
-              with
-              edit := none,
-              memory :=
-                { self.memory with log := (some { «open» := o1, field }) }
-          } (core.view.Goto.State state)
-theorem logOpen.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem draft_behind.sp (self : core.engine.Engine) :
+    T False (core.engine.settings.Engine.draft_behind_the_log self) (fun r => ∃ o l, r = (o, { self with memory := { self.memory with log := l } })) := by
+  unfold core.engine.settings.Engine.draft_behind_the_log
+  sq
+  all_goals exact ⟨_, _, rfl⟩
+def logOpen (self : core.engine.Engine) : Result core.engine.Engine := do
+    match self.panel.log with
+    | none =>
+      let self1 ← core.engine.Engine.tell self core.input.Effect.OpenLog
+      core.engine.draw.Engine.say self1 core.say.Say.LogOpens core.say.Tone.Ok
+    | some state =>
+      let b1 ←
+        core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq self.focus
+          core.engine.Focus.Field
+      let field ←
+        if b1
+        then core.engine.focus.Engine.field_id self
+        else ok none
+      let (o1, self1) ← core.engine.settings.Engine.draft_behind_the_log self
+      let (self2, «open») ←
+        match o1 with
+        | none =>
+          do
+          let open1 ← core.engine.edit.Engine.grab self1
+          ok (self1, open1)
+        | some _ =>
+          do
+          let self3 ← core.engine.edit.Engine.leave self1
+          let o2 ← core.engine.edit.Engine.left_word self3
+          let e ←
+            match o2 with
+            | none => ok self3
+            | some l =>
+              do
+              let t ←
+                core.engine.stack.Todo.push self3.todo
+                  (core.engine.Then.SayLeft l)
+              ok { self3 with todo := t }
+          ok (e, o1)
+      core.engine.draw.Engine.go
+        {
+          self2
+            with
+            edit := none,
+            memory := { self2.memory with log := (some { «open», field }) }
+        } (core.view.Goto.State state)
+theorem logOpen.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (logOpen self) (Goes q none (May NoCommand NoSave) self) := by
   unfold logOpen
   split
@@ -7095,12 +7432,31 @@ theorem logOpen.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht :
     · eng
       all_goals trivial
     intro fr _ _
-    refine T.bind (T.of (core.engine.edit.Engine.grab.sp _)) ?_
-    intro o2 _ _
+    refine T.bind (T.of (draft_behind.sp _)) ?_
+    rintro _ - ⟨o, l, rfl⟩
+    simp only [uncurry_any]
+    have k0 : Inv q { self with memory := { self.memory with log := l } } := by inv
+    refine T.bind (Q := fun p => Inv q p.1 ∧ Calm True True (some 2) (May NoCommand NoSave) self p.1 ∧ Tidy p.1) ?_ ?_
+    · split
+      · refine T.bind (T.of (core.engine.edit.Engine.grab.sp _)) ?_
+        intro o2 _ _
+        exact T.ok ⟨k0, CalmOf.refl _ _ _ _ _, ht⟩
+      · refine T.bind (core.engine.edit.Engine.leave.sp _) ?_
+        rintro _ - ⟨F, O, G, w, n, l, j, rfl, h1, h2⟩
+        have hi := k0.fields h1
+        have ht1 : TidyOf self.focus self.field none := fun hn => ⟨(ht hn).1, rfl⟩
+        refine T.bind (T.of (core.engine.edit.Engine.left_word.sp _)) ?_
+        intro o2 _ _
+        eng
+        all_goals exact ⟨by inv, by calm, ht1⟩
+    rintro ⟨s2, op⟩ - ⟨h1, h2, h3⟩
+    dsimp only at h1 h2 h3 ⊢
+    clear k0
+    simp only [uncurry_any]
     refine T.mono (core.engine.draw.Engine.go.sp q _ _ (by inv)) ?_
     rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
-    exact ⟨h6, by did, fun hn => ⟨(ht hn).1, rfl⟩⟩
-theorem core.engine.settings.Engine.open_log.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+    exact ⟨h6, by did, fun hn => ⟨(h3 hn).1, rfl⟩⟩
+theorem core.engine.settings.Engine.open_log.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.settings.Engine.open_log self) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.settings.Engine.open_log
   have k1 := logOpen.sp q self h ht
@@ -7119,14 +7475,14 @@ theorem core.engine.settings.Engine.open_log.sp (q : Prop) (self : core.engine.E
       · exact k1
   · exact k1
 
-theorem core.engine.settings.Engine.close_log.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.settings.Engine.close_log.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.settings.Engine.close_log self) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.settings.Engine.close_log
   eng
   all_goals exact ⟨by inv, by did, ht⟩
 
 /-- `leave`, without the details. -/
-theorem leave_weak (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem leave_weak (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.edit.Engine.leave self) (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧
       r.focus = self.focus ∧ r.field = self.field ∧ r.edit = none ∧ r.view.commands = self.view.commands ∧
       (self.edit = none → r = self)) := by
@@ -7134,10 +7490,11 @@ theorem leave_weak (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
   · rw [leave_none he]
     exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, he, rfl, fun _ => rfl⟩
   · refine T.mono (core.engine.edit.Engine.leave.sp self) ?_
-    rintro _ - ⟨F, O, G, w, n, l, rfl, h1, h2⟩
+    rintro _ - ⟨F, O, G, w, n, l, j, rfl, h1, h2⟩
     exact ⟨by inv, h2, rfl, rfl, rfl, rfl, fun h => absurd h he⟩
 
-theorem core.engine.command.Engine.open_tab.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.open_tab.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
+    (ha : q.sight → self.view.question = none) :
     T True (core.engine.command.Engine.open_tab self place) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.open_tab
   sq_simp
@@ -7145,12 +7502,13 @@ theorem core.engine.command.Engine.open_tab.sp (q : Prop) (self : core.engine.En
   · exact T.ok ⟨h, Or.inl (CalmOf.refl _ _ _ _ _), ht⟩
   rename_i t _
   split
-  · refine T.mono (T.of (core.engine.command.Engine.say_why.sp _ _)) ?_
-    rintro _ - ⟨w, n, l, rfl⟩
+  · refine T.mono (core.engine.command.Engine.say_why.sp _ _) ?_
+    rintro _ - ⟨w, n, l, j, O, rfl, hO⟩
     exact ⟨by inv, by did, ht⟩
   refine T.bind (leave_weak q self h) ?_
   rintro s1 - ⟨h1, h2, h3, h4, h5, h6, -⟩
   have ht1 : Tidy s1 := fun hn => ⟨h4.trans (ht (h3 ▸ hn)).1, h5⟩
+  have ha1 : q.sight → s1.view.question = none := fun hs => ((h2.frame.view trivial).2.2.2.1).trans (ha hs)
   clear h3 h4 h5 h6
   refine T.bind (T.of (core.engine.edit.Engine.left_word.sp _)) ?_
   intro left _ _
@@ -7159,14 +7517,36 @@ theorem core.engine.command.Engine.open_tab.sp (q : Prop) (self : core.engine.En
     intro owner _ _
     refine T.bind (core.memory.Memory.keep_tab.sp _ _ _) ?_
     rintro _ - ⟨vs, rfl⟩
-    refine T.bind (Q := fun _ => True) ?_ ?_
-    · eng
-      all_goals trivial
-    intro b1 _ _
+    refine T.bind (Q := fun b => b = false → s1.focus = .Search) ?_ ?_
+    · refine T.mono (T.of (core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs))) ?_
+      intro b _ hb h7
+      by_contra h8
+      rw [hb.2 h8] at h7; cases h7
+    intro b1 _ hb1
     refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) ?_ ?_
-    · eng
-      all_goals (try dsimp only at *)
-      all_goals exact ⟨by inv, by calm, by first | exact ht1 | exact fun _ => ⟨rfl, rfl⟩ | exact fun h => absurd rfl h⟩
+    · have k1 : T True (core.engine.settings.Engine.focus_first_stop { s1 with view := { s1.view with open_tab := some t.id }, memory := { s1.memory with tabs := vs } })
+          (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) := by
+        refine T.mono (core.engine.settings.Engine.focus_first_stop.sp _) ?_
+        rintro _ - ⟨p, O, rfl, ⟨xs, h7, h8⟩, h9, h10⟩
+        exact ⟨by inv, by calm, fun h => absurd rfl h⟩
+      split
+      · refine T.bind (T.of (core.engine.focus.Engine.first_row.sp _)) ?_
+        intro o1 _ _
+        try dsimp only
+        split
+        · refine T.bind (T.of (core.engine.focus.Engine.in_settings.sp _)) ?_
+          intro b3 _ _
+          split
+          · exact k1
+          · refine T.mono (core.engine.focus.Engine.focus_list.sp _) ?_
+            rintro _ - (⟨h7, rfl⟩ | ⟨h7, O, rfl, xs, h8, h9⟩)
+            · exact ⟨{ h1 with seenOk := fun hs => absurd (ha1 hs) h7 }, by calm, ht1⟩
+            · dsimp only at h7
+              exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+        · exact k1
+      · have hf := hb1 (by simpa using (by assumption : ¬ b1 = true))
+        have hn := (ht1 (by rw [hf]; intro h; cases h)).1
+        exact T.ok ⟨{ h1 with seenOk := by intro _ _ k hk; rw [hn] at hk; cases hk }, by calm, ht1⟩
     rintro s2 - ⟨h3, h4, ht2⟩
     refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 1) (May NoCommand NoSave) self r ∧ Tidy r) ?_ ?_
     · clear h2
@@ -7232,12 +7612,12 @@ theorem Goes.afterSave {q m n K} {a b c : core.engine.Engine} (h1 : Calm True Tr
 def RunAt (cs : List core.view.Command) (place : Std.Usize) : core.ids.CommandId → Prop := fun id =>
   ∃ c, cs[place.val]? = some c ∧ c.id = id ∧ c.asleep = false
 
-theorem commit_goes (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem commit_goes (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.commit self place) (Goes q none (May NoCommand (MaySave self.view.fields.val)) self) := by
   refine T.mono (core.engine.edit.Engine.commit.sp q self place h) ?_
   rintro r - ⟨h1, h2, h3, h4, h5⟩
   exact ⟨h1, h2, by unfold Tidy; rw [h3, h4, h5]; exact ht⟩
-theorem save_goes (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem save_goes (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.save self) (Goes q none (May NoCommand (MaySave self.view.fields.val)) self) := by
   refine T.mono (core.engine.edit.Engine.save.sp q self h) ?_
   rintro r - ⟨h1, h2, h3, h4, h5⟩
@@ -7246,16 +7626,16 @@ theorem save_goes (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : 
   rcases h5 with h5 | h5 <;> rw [h5]
   · exact ht
   · exact fun hn => ⟨(ht hn).1, rfl⟩
-theorem enter_goes (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem enter_goes (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
     T True (core.engine.edit.Engine.enter self place) (fun r => Inv q r.2 ∧
       Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2) := by
-  refine T.mono (core.engine.edit.Engine.enter.sp q self place h) ?_
+  refine T.mono (core.engine.edit.Engine.enter.sp q self place h hs) ?_
   rintro ⟨b, r⟩ - ⟨h1, h2, h3, h4⟩
   refine ⟨h1, h2, ?_⟩
   cases b with
   | false => rw [h3 rfl]; exact ht
   | true => exact fun hn => absurd (h4 rfl).1 hn
-theorem put_weak (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) :
+theorem put_weak (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) :
     T True (core.engine.edit.Engine.put self place v) (fun r => Inv q r ∧
       Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) := by
   refine T.mono (core.engine.edit.Engine.put.sp self place v) ?_
@@ -7264,7 +7644,7 @@ theorem put_weak (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (v :
   all_goals subst_vars
   all_goals exact ⟨by inv, by calm, rfl, rfl, rfl⟩
 
-theorem core.engine.edit.Engine.flip.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.edit.Engine.flip.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
     T True (core.engine.edit.Engine.flip self place) (Goes q none (May NoCommand (MaySave self.view.fields.val)) self) := by
   unfold core.engine.edit.Engine.flip
   refine T.bind (T.of (core.engine.focus.Engine.is_ready.sp _ _)) ?_
@@ -7281,15 +7661,25 @@ theorem core.engine.edit.Engine.flip.sp (q : Prop) (self : core.engine.Engine) (
   · eng
     all_goals trivial
   intro unsaid _ _
-  refine T.bind (leave_weak q self h) ?_
-  rintro s1 - ⟨h1, h2, h3, h4, h5, h6, -⟩
+  refine T.bind (core.engine.edit.Engine.leave.sp self) ?_
+  rintro s1 - ⟨F, O, G, w, n, l, j, hs1, h6, h2⟩
+  have h1 : Inv q s1 := by subst hs1; inv
+  have hs2 : Seeable q s1 place := by subst hs1; exact fun h7 h8 => (hs h7 h8).keep h6
+  clear hs1
   have hl : place.val < s1.view.fields.val.length := (h2.frame.fields trivial).1 ▸ hb
-  refine T.bind (T.of (core.engine.focus.Engine.focus_field.sp _ _)) ?_
-  rintro _ - rfl
+  refine T.bind (core.engine.focus.Engine.focus_field.sp _ _) ?_
+  rintro _ - ⟨O1, rfl, xs, h7, h8⟩
+  have h9 : Inv q { s1 with focus := .Field, field := some place, edit := none, out := O1 } :=
+    { h1 with askOk := fun h => absurd rfl h, awakeOk := (by intro h; cases h), fieldIn := (by intro k hk; cases hk; exact hl),
+              editOk := fun h => absurd rfl h, seenOk := by intro ha hb k hk; cases hk; exact hs2 ha hb }
+  clear h1
+  refine T.bind (core.engine.draw.Engine.hush.sp _) ?_
+  rintro _ - ⟨O2, rfl, ys, h10, h11⟩
+  dsimp only at h10
   refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = .Field) ?_ ?_
   · eng
     all_goals exact ⟨by inv, by calm, rfl⟩
-  clear h1 h2 h3 h4 h5 h6 hl
+  clear h2 h6 hl h9
   rintro s2 - ⟨h1, h2, h3⟩
   have ht2 : Tidy s2 := fun hn => absurd h3 hn
   refine T.bind (T.of (core.engine.edit.Engine.value_at.sp _ _)) ?_
@@ -7312,7 +7702,7 @@ theorem core.engine.edit.Engine.flip.sp (q : Prop) (self : core.engine.Engine) (
   · exact T.ok (Goes.still h4 h9.wide ht3)
   · exact T.mono (commit_goes q s3 place h4 ht3) (fun r _ h => Goes.afterSave h9 h)
 
-theorem core.engine.command.Engine.retry.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.retry.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.retry self) (Goes q none (May NoCommand (MaySave self.view.fields.val)) self) := by
   unfold core.engine.command.Engine.retry
   refine T.bind (T.of (core.engine.command.Engine.failed_field.sp _)) ?_
@@ -7329,14 +7719,14 @@ theorem core.engine.command.Engine.retry.sp (q : Prop) (self : core.engine.Engin
   have ht1 : Tidy s1 := by unfold Tidy; rw [h3, h4, h5]; exact ht
   exact T.mono (commit_goes q s1 _ h1 ht1) (fun r _ h => Goes.afterSave h2 h)
 
-theorem core.engine.command.Engine.take_theirs.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
+theorem core.engine.command.Engine.take_theirs.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
     T True (core.engine.command.Engine.take_theirs self place) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧
       r.2.focus = self.focus ∧ r.2.field = self.field ∧ r.2.edit = self.edit) := by
   unfold core.engine.command.Engine.take_theirs
   eng
   all_goals (try dsimp only at *)
   all_goals exact ⟨by inv, by calm, rfl, rfl, rfl⟩
-theorem core.engine.command.Engine.drop_failed.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.drop_failed.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.drop_failed self) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.drop_failed
   refine T.bind (T.of (core.engine.command.Engine.failed_field.sp _)) ?_
@@ -7364,7 +7754,7 @@ theorem core.engine.command.Engine.drop_failed.sp (q : Prop) (self : core.engine
 
 theorem Goes.refl {q C} {a : core.engine.Engine} (h : Inv q a) (ht : Tidy a) : Goes q none C a a :=
   ⟨h, Or.inl (CalmOf.refl _ _ _ _ _), ht⟩
-theorem core.engine.command.Engine.lead.sp (q : Prop) (C : core.input.Effect → Prop) (self : core.engine.Engine) (x : core.input.Effect)
+theorem core.engine.command.Engine.lead.sp (q : Gh) (C : core.input.Effect → Prop) (self : core.engine.Engine) (x : core.input.Effect)
     (goto : core.view.Goto) (d : Option core.ids.Label) (h : Inv q self) (ht : Tidy self)
     (hC : ∀ y, May NoCommand NoSave y → C y) (hx : (∃ id, x = .Command id none) ∨ x = .LookAgain) (hx2 : C x) :
     T True (core.engine.command.Engine.lead self x goto d) (Goes q none C self) := by
@@ -7388,7 +7778,7 @@ theorem core.engine.command.Engine.lead.sp (q : Prop) (C : core.input.Effect →
     eng
     exact ⟨by inv, by did, h3⟩
 
-theorem core.engine.command.Engine.f5.sp (q : Prop) (C : core.input.Effect → Prop) (self : core.engine.Engine) (ci : Option core.ids.CommandId)
+theorem core.engine.command.Engine.f5.sp (q : Gh) (C : core.input.Effect → Prop) (self : core.engine.Engine) (ci : Option core.ids.CommandId)
     (goto : Option core.view.Goto) (d : Option core.ids.Label) (h : Inv q self) (ht : Tidy self)
     (hC : ∀ y, May NoCommand NoSave y → C y) (hx : ∀ i, ci = some i → C (.Command i none)) :
     T True (core.engine.command.Engine.f5 self ci goto d) (Goes q none C self) := by
@@ -7441,7 +7831,7 @@ theorem core.engine.command.Engine.f5.sp (q : Prop) (C : core.input.Effect → P
             exact Goes.still h1 (h2.mono id id (fun _ h => h) hC) (by unfold Tidy; rw [h3, h4, h5]; exact ht)
     · exact k
 
-theorem core.engine.command.Engine.look_again.sp (q : Prop) (self : core.engine.Engine) (from' : Option core.ids.CommandId) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.look_again.sp (q : Gh) (self : core.engine.Engine) (from' : Option core.ids.CommandId) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.look_again self from') (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.look_again
   split
@@ -7465,12 +7855,12 @@ theorem set_got_command {C : alloc.vec.Vec core.view.Command} {i : Std.Usize} :
   cases h : C.val[i.val]? with
   | none => rw [slice_set_none]; exact EachR.refl KeepsCommand.refl _
   | some c => exact set_keeps_command (c := c) (h' := c.holding) h
-theorem calm_commands {q : Prop} {self : core.engine.Engine} {C : alloc.vec.Vec core.view.Command} (h : Inv q self) (hc : EachR KeepsCommand self.view.commands.val C.val) :
+theorem calm_commands {q : Gh} {self : core.engine.Engine} {C : alloc.vec.Vec core.view.Command} (h : Inv q self) (hc : EachR KeepsCommand self.view.commands.val C.val) :
     Inv q { self with view := { self.view with commands := C } } ∧
       Calm True True (some 0) (May NoCommand NoSave) self { self with view := { self.view with commands := C } } :=
   ⟨by inv, ⟨⟨rfl, fun _ => rfl, fun _ _ h => Or.inl h, fun _ => ⟨rfl, rfl, rfl, rfl, SameRows.refl _⟩, fun _ => EachR.refl KeepsField.refl _, fun _ => hc⟩,
     ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩⟩
-theorem core.engine.command.Engine.hold_command.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (on : Bool) (h : Inv q self) :
+theorem core.engine.command.Engine.hold_command.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (on : Bool) (h : Inv q self) :
     T False (core.engine.command.Engine.hold_command self place on) (fun r => ∃ C, r = { self with view := { self.view with commands := C } } ∧
       Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
   unfold core.engine.command.Engine.hold_command
@@ -7482,7 +7872,7 @@ theorem core.engine.command.Engine.hold_command.sp (q : Prop) (self : core.engin
     · exact T.ok ⟨_, rfl, calm_commands h set_got_command⟩
     · exact T.ok ⟨_, rfl, calm_commands h (set_keeps_command hc)⟩
 
-theorem core.engine.command.Engine.reveal.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (field : core.ids.FieldId) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.reveal.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (field : core.ids.FieldId) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.reveal self place field) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.reveal
   sq_simp
@@ -7498,20 +7888,23 @@ theorem core.engine.command.Engine.reveal.sp (q : Prop) (self : core.engine.Engi
   obtain ⟨h2, h3⟩ := calm_commands h h1
   simp only [uncurry_any]
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-  intro b _ _
+  intro b _ hb
   refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) ?_ ?_
   · split
-    · refine T.bind (T.of (core.engine.focus.Engine.field_id.sp _)) ?_
+    · have hq : self.view.question ≠ none := by intro hn; simp_all
+      refine T.bind (T.of (core.engine.focus.Engine.field_id.sp _)) ?_
       intro o1 _ _
       refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
       intro b1 _ _
       split
       · exact T.ok ⟨h2, h3, ht⟩
       · refine T.bind (T.of (core.view.View.field_place.sp _ _ _)) ?_
-        intro o2 _ _
+        intro o2 _ ho2
         split
         · exact T.ok ⟨h2, h3, ht⟩
-        · refine T.bind (enter_goes q _ _ h2 ht) ?_
+        · rename_i p _
+          obtain ⟨x, hx1, -, hx2⟩ := ho2 p rfl
+          refine T.bind (enter_goes q _ _ h2 ht (fun _ _ => ⟨x, hx1, by rw [hx2.2 rfl]; exact hq⟩)) ?_
           rintro ⟨b, r⟩ - ⟨h4, h5, h6⟩
           exact T.ok ⟨h4, h3.trans h5 (by simp [Within]), h6⟩
     · exact T.ok ⟨h2, h3, ht⟩
@@ -7520,15 +7913,17 @@ theorem core.engine.command.Engine.reveal.sp (q : Prop) (self : core.engine.Engi
   eng
   exact ⟨by inv, by did, h3⟩
 
-theorem core.engine.command.Engine.refuse.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.refuse.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) (hq : self.view.question ≠ none) :
     T True (core.engine.command.Engine.refuse self) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2 ∧
       (r.1 = false → r.2 = self)) := by
   unfold core.engine.command.Engine.refuse
   refine T.bind (T.of (core.engine.command.Engine.first_wrong.sp _)) ?_
-  intro o _ _
+  intro o _ ho
   split
   · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, ht, fun _ => rfl⟩
-  refine T.bind (enter_goes q { self with edit := none } _ (by inv) (fun hn => ⟨(ht hn).1, rfl⟩)) ?_
+  rename_i p _
+  obtain ⟨x, hx1, hx2⟩ := ho p rfl
+  refine T.bind (enter_goes q { self with edit := none } _ (by inv) (fun hn => ⟨(ht hn).1, rfl⟩) (fun _ _ => ⟨x, hx1, by rw [hx2]; exact hq⟩)) ?_
   rintro ⟨b, s1⟩ - ⟨h1, h2, h3⟩
   dsimp only at h1 h2 h3
   replace h2 : Calm True True (some 0) (May NoCommand NoSave) self s1 := h2
@@ -7543,7 +7938,7 @@ theorem core.engine.command.Engine.refuse.sp (q : Prop) (self : core.engine.Engi
 
 /-! ## Eng11d -/
 
-theorem core.engine.command.Engine.act_at_once.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
+theorem core.engine.command.Engine.act_at_once.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
     (hw : ∀ c, self.view.commands.val[place.val]? = some c → c.asleep = false) :
     T True (core.engine.command.Engine.act_at_once self place) (Goes q none (May (RunAt self.view.commands.val place) NoSave) self) := by
   unfold core.engine.command.Engine.act_at_once
@@ -7582,9 +7977,9 @@ theorem core.engine.command.Engine.act_at_once.sp (q : Prop) (self : core.engine
   refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) ?_ ?_
   · split
     · exact T.ok ⟨h1, h2, h3⟩
-    · refine T.mono (T.of (core.engine.draw.Engine.say.sp _ _ _)) ?_
-      rintro _ - ⟨w, n, l, rfl⟩
-      exact ⟨by inv, h2, h3⟩
+    · refine T.mono (core.engine.draw.Engine.say.sp _ _ _) ?_
+      rintro _ - ⟨w, n, l, j, O, rfl, xs, h7, h8⟩
+      exact ⟨by inv, by calm, h3⟩
   clear h1 h2 h3
   rintro s2 - ⟨h1, h2, h3⟩
   eng
@@ -7592,7 +7987,7 @@ theorem core.engine.command.Engine.act_at_once.sp (q : Prop) (self : core.engine
   right
   halt
 
-theorem core.engine.search.Engine.clear_search.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.clear_search.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.clear_search self) (fun r => Inv q r ∧ Did True True none (May NoCommand NoSave) self r ∧ Loose r) := by
   unfold core.engine.search.Engine.clear_search
   refine T.bind (T.of (alloc.vec.Vec.is_empty.sp _)) ?_
@@ -7633,7 +8028,7 @@ def runRest (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usi
             core.engine.command.Engine.lead self (core.input.Effect.Command
               c.id none) goto c.done
 
-theorem runRest.sp (q : Prop) (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
+theorem runRest.sp (q : Gh) (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
     (hc : self.view.commands.val[place.val]? = some c) (hw : c.asleep = false) :
     T True (runRest self c place) (Goes q none (May (RunAt self.view.commands.val place) NoSave) self) := by
   have hr : RunAt self.view.commands.val place c.id := ⟨c, hc, rfl, hw⟩
@@ -7667,12 +8062,12 @@ def runAsk (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usiz
     then ok self1
     else runRest self1 c place
   else runRest self c place
-theorem runAsk.sp (q : Prop) (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
-    (hc : self.view.commands.val[place.val]? = some c) (hw : c.asleep = false) :
+theorem runAsk.sp (q : Gh) (self : core.engine.Engine) (c : core.view.Command) (place : Std.Usize) (h : Inv q self) (ht : Tidy self)
+    (hc : self.view.commands.val[place.val]? = some c) (hw : c.asleep = false) (hq : self.view.question ≠ none) :
     T True (runAsk self c place) (Goes q none (May (RunAt self.view.commands.val place) NoSave) self) := by
   unfold runAsk
   split
-  · refine T.bind (core.engine.command.Engine.refuse.sp q self h ht) ?_
+  · refine T.bind (core.engine.command.Engine.refuse.sp q self h ht hq) ?_
     rintro ⟨b, s1⟩ - ⟨h1, h2, h3, h4⟩
     dsimp only at h1 h2 h3 h4
     simp only [uncurry_any]
@@ -7682,7 +8077,7 @@ theorem runAsk.sp (q : Prop) (self : core.engine.Engine) (c : core.view.Command)
       exact runRest.sp q self c place h ht hc hw
   · exact runRest.sp q self c place h ht hc hw
 
-theorem core.engine.command.Engine.run_command.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.run_command.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.run_command self place) (fun r => Inv q r ∧ Did True True none (May (RunAt self.view.commands.val place) NoSave) self r ∧ Loose r) := by
   have low : ∀ {r}, Goes q none (May (RunAt self.view.commands.val place) NoSave) self r → Inv q r ∧ Did True True none (May (RunAt self.view.commands.val place) NoSave) self r ∧ Loose r :=
     fun h => ⟨h.1, h.2.1, Or.inl h.2.2⟩
@@ -7701,9 +8096,9 @@ theorem core.engine.command.Engine.run_command.sp (q : Prop) (self : core.engine
     · exact ks
     · rename_i hw
       refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-      intro b _ _
+      intro b _ hb
       split
-      · exact T.mono (runAsk.sp q self c place h ht hc (by simpa using hw)) (fun _ _ h => low h)
+      · exact T.mono (runAsk.sp q self c place h ht hc (by simpa using hw) (by intro hn; simp_all)) (fun _ _ h => low h)
       · exact T.mono (runRest.sp q self c place h ht hc (by simpa using hw)) (fun _ _ h => low h)
   · exact T.mono (core.engine.command.Engine.look_again.sp q self _ h ht) (fun _ _ h => low h.any)
   · exact T.mono (core.engine.settings.Engine.settings.sp q self _ h ht) (fun _ _ h => low h.any)
@@ -7711,17 +8106,17 @@ theorem core.engine.command.Engine.run_command.sp (q : Prop) (self : core.engine
     · exact ks
     · rename_i hw
       refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-      intro b _ _
+      intro b _ hb
       split
-      · exact T.mono (runAsk.sp q self c place h ht hc (by simpa using hw)) (fun _ _ h => low h)
+      · exact T.mono (runAsk.sp q self c place h ht hc (by simpa using hw) (by intro hn; simp_all)) (fun _ _ h => low h)
       · refine T.bind (leave_weak q self h) ?_
         rintro s1 - ⟨h1, h2, h3, h4, h5, h6, -⟩
-        refine T.bind (T.of (core.engine.focus.Engine.focus_search.sp _)) ?_
+        refine T.bind (core.engine.focus.Engine.focus_search.sp _) ?_
         rintro s2 - h7
         have h8 : Inv q s2 ∧ Calm True True (some 0) (May NoCommand NoSave) self s2 ∧ Tidy s2 := by
-          rcases h7 with ⟨h7, rfl⟩ | ⟨h7, ch, rfl⟩
+          rcases h7 with ⟨h7, rfl⟩ | ⟨⟨h7, h8⟩, ch, O, rfl, xs, h9, h10⟩
           · exact ⟨h1, h2, fun hn => ⟨h4.trans (ht (h3 ▸ hn)).1, h5⟩⟩
-          · exact ⟨by inv, h2, fun _ => ⟨rfl, rfl⟩⟩
+          · exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
         obtain ⟨h9, h10, h11⟩ := h8
         refine T.mono (core.engine.search.Engine.clear_search.sp q s2 h9 h11) ?_
         rintro r - ⟨h12, h13, h14⟩
@@ -7735,24 +8130,27 @@ theorem core.engine.command.Engine.run_command.sp (q : Prop) (self : core.engine
   · split
     · exact ks
     · rename_i hw
-      refine T.bind (T.of (core.engine.draw.Engine.say.sp _ _ _)) ?_
-      rintro _ - ⟨w, n, l, rfl⟩
-      have h1 : Inv q { self with word := w, words := n, later := l } := by inv
+      refine T.bind (core.engine.draw.Engine.say.sp _ _ _) ?_
+      rintro _ - ⟨w, n, l, j, O, rfl, hO⟩
+      have h1 : Inv q { self with word := w, words := n, later := l, just_left := j, out := O } := by inv
+      have h2 : Calm True True (some 0) (May (RunAt self.view.commands.val place) NoSave) self { self with word := w, words := n, later := l, just_left := j, out := O } := by
+        refine CalmOf.wide ?_
+        calm
       refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-      intro b _ _
+      intro b _ hb
       split
-      · exact T.mono (runAsk.sp q _ c place h1 ht hc (by simpa using hw)) (fun _ _ h => low h)
-      · exact T.mono (runRest.sp q _ c place h1 ht hc (by simpa using hw)) (fun _ _ h => low h)
+      · exact T.mono (runAsk.sp q _ c place h1 ht hc (by simpa using hw) (by intro hn; simp_all)) (fun _ _ h => low (Goes.after h2 h))
+      · exact T.mono (runRest.sp q _ c place h1 ht hc (by simpa using hw)) (fun _ _ h => low (Goes.after h2 h))
 
 /-! ## Eng12a -/
 
-theorem core.engine.search.Engine.say_left.sp (q : Prop) (self : core.engine.Engine) (l : core.say.Left) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.say_left.sp (q : Gh) (self : core.engine.Engine) (l : core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.say_left self l) (Goes q (some 0) (May NoCommand NoSave) self) := by
   unfold core.engine.search.Engine.say_left
   eng
   exact ⟨by inv, by did, ht⟩
 
-theorem core.engine.command.Engine.command_leads.sp (q : Prop) (self : core.engine.Engine) (state : core.ids.StateId) (goto : core.view.Goto)
+theorem core.engine.command.Engine.command_leads.sp (q : Gh) (self : core.engine.Engine) (state : core.ids.StateId) (goto : core.view.Goto)
     (d : Option core.ids.Label) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.command_leads self state goto d l) (Goes q (some 2) (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.command_leads
@@ -7768,7 +8166,7 @@ theorem core.engine.command.Engine.command_leads.sp (q : Prop) (self : core.engi
     exact ⟨h5, by did, ht⟩
   · exact T.ok ⟨by inv, by did, ht⟩
 
-theorem core.engine.command.Engine.command_led.sp (q : Prop) (self : core.engine.Engine) (d : Option core.ids.Label)
+theorem core.engine.command.Engine.command_led.sp (q : Gh) (self : core.engine.Engine) (d : Option core.ids.Label)
     (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.command_led self d l) (Goes q (some 0) (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.command_led
@@ -7784,7 +8182,7 @@ theorem core.engine.command.Engine.command_led.sp (q : Prop) (self : core.engine
   · eng
     all_goals exact ⟨by inv, by did, ht⟩
 
-theorem core.engine.command.Engine.looked.sp (q : Prop) (self : core.engine.Engine) (state : core.ids.StateId) (n w : Std.U32) (s b : Bool)
+theorem core.engine.command.Engine.looked.sp (q : Gh) (self : core.engine.Engine) (state : core.ids.StateId) (n w : Std.U32) (s b : Bool)
     (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.looked self state n w s b) (Goes q (some 0) (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.looked
@@ -7813,7 +8211,8 @@ theorem core.engine.command.Engine.looked.sp (q : Prop) (self : core.engine.Engi
   · eng
     exact ⟨by inv, by did, ht⟩
 
-theorem core.engine.command.Engine.next_tab.sp (q : Prop) (self : core.engine.Engine) (f : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.next_tab.sp (q : Gh) (self : core.engine.Engine) (f : Bool) (h : Inv q self) (ht : Tidy self)
+    (ha : q.sight → self.view.question = none) :
     T True (core.engine.command.Engine.next_tab self f) (Goes q none (May NoCommand NoSave) self) := by
   unfold core.engine.command.Engine.next_tab
   refine T.bind (T.of (core.engine.focus.Engine.page_seen.sp _)) ?_
@@ -7824,7 +8223,7 @@ theorem core.engine.command.Engine.next_tab.sp (q : Prop) (self : core.engine.En
   intro awake _ _
   dsimp only
   have k : ∀ i, T True (core.engine.command.Engine.open_tab self i) (Goes q none (May NoCommand NoSave) self) :=
-    fun i => core.engine.command.Engine.open_tab.sp q self i h ht
+    fun i => core.engine.command.Engine.open_tab.sp q self i h ht ha
   have k1 : T True (do
       let b1 ← alloc.vec.Vec.is_empty awake
       if b1
@@ -7856,13 +8255,13 @@ theorem core.engine.command.Engine.next_tab.sp (q : Prop) (self : core.engine.En
     intro o _ _
     split
     · exact k1
-    · refine T.mono (T.of (core.engine.draw.Engine.say.sp _ _ _)) ?_
-      rintro _ - ⟨w, n, l, rfl⟩
+    · refine T.mono (core.engine.draw.Engine.say.sp _ _ _) ?_
+      rintro _ - ⟨w, n, l, j, O, rfl, xs, h7, h8⟩
       exact ⟨by inv, by did, ht⟩
   · exact k1
 
 /-- What a command of the user's may do. -/
-def Ran (q : Prop) (K : core.ids.CommandId → Prop) (self r : core.engine.Engine) : Prop :=
+def Ran (q : Gh) (K : core.ids.CommandId → Prop) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Did True True none (May K (MaySave self.view.fields.val)) self r ∧ Loose r
 theorem May.mono {K K' : core.ids.CommandId → Prop} {V V' : core.ids.FieldId → core.field.Value → Prop} (hK : ∀ i, K i → K' i)
     (hV : ∀ i v, V i v → V' i v) (x : core.input.Effect) (h : May K V x) : May K' V' x := by
@@ -7881,20 +8280,21 @@ theorem Goes.ran {q n K K' V} {a b : core.engine.Engine} (h : Goes q n (May K V)
 def HitRuns (self : core.engine.Engine) : core.engine.command.Hit → core.ids.CommandId → Prop
   | .Command i => RunAt self.view.commands.val i
   | _ => NoCommand
-theorem core.engine.command.Engine.run.sp (q : Prop) (self : core.engine.Engine) (hit : core.engine.command.Hit) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.run.sp (q : Gh) (self : core.engine.Engine) (hit : core.engine.command.Hit) (h : Inv q self) (ht : Tidy self)
+    (ha : q.sight → ∀ i, hit = .Tab i → self.view.question = none) :
     T True (core.engine.command.Engine.run self hit) (Ran q (HitRuns self hit) self) := by
   unfold core.engine.command.Engine.run
   split
   · refine T.mono (core.engine.command.Engine.run_command.sp q self _ h ht) ?_
     rintro r - ⟨h1, h2, h3⟩
     exact ⟨h1, h2.mono' (May.mono (fun _ h => h) (fun _ _ h => False.elim h)), h3⟩
-  · exact T.mono (core.engine.command.Engine.open_tab.sp q self _ h ht) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => False.elim h))
+  · exact T.mono (core.engine.command.Engine.open_tab.sp q self _ h ht (fun hs => ha hs _ rfl)) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => False.elim h))
   · exact T.mono (core.engine.command.Engine.retry.sp q self h ht) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => h))
   · exact T.mono (core.engine.command.Engine.drop_failed.sp q self h ht) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => False.elim h))
   · exact T.mono (core.engine.settings.Engine.open_log.sp q self h ht) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => False.elim h))
   · exact T.mono (core.engine.command.Engine.look_again.sp q self _ h ht) (fun _ _ h => h.ran (fun _ h => h) (fun _ _ h => False.elim h))
 
-theorem core.engine.command.Engine.run_by_id.sp (q : Prop) (self : core.engine.Engine) (id : core.ids.CommandId) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.run_by_id.sp (q : Gh) (self : core.engine.Engine) (id : core.ids.CommandId) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.run_by_id self id) (Ran q (fun i => i = id ∧ ∃ p, RunAt self.view.commands.val p i) self) := by
   unfold core.engine.command.Engine.run_by_id
   refine T.bind (T.of (core.view.View.command_place.sp _ _)) ?_
@@ -7909,7 +8309,7 @@ theorem core.engine.command.Engine.run_by_id.sp (q : Prop) (self : core.engine.E
     rintro j ⟨d, hd, hj, hs⟩
     rw [hc] at hd; cases hd
     exact ⟨hj.symm.trans hi, i, c, hc, hj, hs⟩
-theorem core.engine.command.Engine.run_primary.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.command.Engine.run_primary.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.run_primary self) (Ran q (fun i => core.engine.focus.Engine.primary self = ok (some i) ∧ ∃ p, RunAt self.view.commands.val p i) self) := by
   unfold core.engine.command.Engine.run_primary
   refine T.bind (T.of (core.engine.focus.Engine.primary.sp _)) ?_
@@ -7968,7 +8368,7 @@ theorem core.engine.edit.put_on_its_way.sp (busy : alloc.vec.Vec core.memory.OnI
 
 theorem save_ms : core.engine.SAVE_MS.val = 450 := by simp [core.engine.SAVE_MS]
 
-theorem core.engine.edit.Engine.saved.sp (q : Prop) (self : core.engine.Engine) (id : core.ids.FieldId) (place : Std.Usize)
+theorem core.engine.edit.Engine.saved.sp (q : Gh) (self : core.engine.Engine) (id : core.ids.FieldId) (place : Std.Usize)
     (state : core.ids.StateId) (n : Std.U32) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.saved self id place state n) (Goes q (some 2) (May NoCommand NoSave) self) := by
   unfold core.engine.edit.Engine.saved
@@ -8048,7 +8448,7 @@ theorem core.engine.edit.Engine.saved.sp (q : Prop) (self : core.engine.Engine) 
   have hx : ∀ x : core.memory.OnItsWay, x.queued_until = a → x.until = z →
       (∀ (i : Nat) b, v.val[i]? = some b → b = x ∨ s1.memory.busy.val[i]? = some b) →
       (∀ (i j : Nat), v.val[i]? = some x → v.val[j]? = some x → i ≠ j → (∃ k : Nat, s1.memory.busy.val[k]? = some x)) →
-      Always q s1.panel.single s1.view.shape s1.view.rows.val s1.view.fields.val s1.view.question s1.shut s1.selected
+      Always q s1.panel.single s1.view.shape (pgOf s1.view) s1.view.rows.val s1.view.fields.val s1.view.question s1.shut s1.selected
         s1.focus s1.field s1.edit v.val z s1.todo s1.after ∧
       (∀ b ∈ v.val, b ∈ s1.memory.busy.val ∨ (s1.now.val < U64.max → s1.now.val < b.until.val)) := by
     intro x hq hz h1 h2
@@ -8095,7 +8495,64 @@ theorem core.engine.edit.Engine.saved.sp (q : Prop) (self : core.engine.Engine) 
   refine T.ok (low _ (set_keeps KeepsField.refl hf ?_))
   keeps_one
 
-theorem core.engine.edit.Engine.resume.sp (q : Prop) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
+/-- `tell` changes nothing but what was told. -/
+theorem tell_calm (q : Gh) (self : core.engine.Engine) (x : core.input.Effect) (h : Inv q self) (hx : ¬ Asks x) (hm : May NoCommand NoSave x) :
+    T True (core.engine.Engine.tell self x) (fun r => ∃ O, r = { self with out := O } ∧ Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
+  refine T.mono (core.engine.Engine.tell.sp _ _) ?_
+  rintro _ - ⟨O, rfl, h3⟩
+  exact ⟨O, rfl, by inv, ⟨FrameOf.refl _ _ _, ⟨[x], h3, by simpa using ⟨hx, hm⟩⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩⟩
+
+theorem core.engine.edit.Engine.enter_again.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
+    T True (core.engine.edit.Engine.enter_again self place) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2 ∧
+      (r.1 = true → r.2.focus = .Field ∧ r.2.field = some place ∧ place.val < self.view.fields.val.length)) := by
+  unfold core.engine.edit.Engine.enter_again
+  refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro b _ _
+  have k0 : ∃ O, self = { self with out := O } ∧ Inv q self ∧ Calm True True (some 0) (May NoCommand NoSave) self self := ⟨_, rfl, h, CalmOf.refl _ _ _ _ _⟩
+  refine T.bind (Q := fun r => ∃ O, r = { self with out := O } ∧ Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r) ?_ ?_
+  · split
+    · refine T.bind (T.of (core.engine.edit.Engine.is_changed.sp _)) ?_
+      intro b1 _ _
+      split
+      · refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
+        intro b2 _ _
+        split
+        · exact T.ok k0
+        · refine T.bind (T.of (core.engine.focus.Engine.field_id.sp _)) ?_
+          intro o _ _
+          split
+          · exact T.ok k0
+          · exact tell_calm q self _ h (fun h => h) trivial
+      · exact T.ok k0
+    · exact T.ok k0
+  rintro _ - ⟨O, rfl, h1, h2⟩
+  refine T.mono (core.engine.edit.Engine.enter.sp q _ place h1 hs) ?_
+  rintro ⟨b, r⟩ - ⟨h3, h4, h5, h6⟩
+  refine ⟨h3, h2.trans h4 (by simp [Within]), ?_, h6⟩
+  cases b with
+  | false => rw [h5 rfl]; exact ht
+  | true => exact fun hn => absurd (h6 rfl).1 hn
+
+theorem core.engine.edit.Engine.has_room.sp (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
+    T False (core.engine.edit.Engine.has_room self c place) (fun r => r = true → SeenIn self place ∧ self.view.question = none) := by
+  unfold core.engine.edit.Engine.has_room
+  refine T.bind (core.engine.focus.Engine.asks.sp _) ?_
+  intro b _ hb
+  split
+  · exact T.ok (by simp)
+  rename_i h
+  have hq : self.view.question = none := by rw [hb] at h; simpa using h
+  refine T.bind (core.engine.focus.Engine.owner.sp _) ?_
+  intro o _ _
+  refine T.bind (core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq.sp _ _) ?_
+  intro b1 _ _
+  split
+  · refine T.mono (core.engine.focus.Engine.field_seen.sp _ _) ?_
+    intro r hr _ h1
+    exact ⟨seen_eq (h1 ▸ hr), hq⟩
+  · exact T.ok (by simp)
+
+theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.resume self c) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2) := by
   unfold core.engine.edit.Engine.resume
   have k0 : Inv q self ∧ Calm True True (some 0) (May NoCommand NoSave) self self ∧ Tidy self := ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
@@ -8104,38 +8561,28 @@ theorem core.engine.edit.Engine.resume.sp (q : Prop) (self : core.engine.Engine)
   split
   · exact T.ok k0
   rename_i place _ _
-  refine T.bind (T.of (core.engine.focus.Engine.owner.sp _)) ?_
-  intro o1 _ _
-  refine T.bind (Q := fun _ => True) ?_ ?_
-  · eng
-    all_goals trivial
-  intro b _ _
-  split
-  · exact T.ok k0
-  refine T.bind (T.of (core.engine.focus.Engine.field_seen.sp _ _)) ?_
-  intro b1 _ _
+  refine T.bind (T.of (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
+  intro b1 _ hse
   split
   swap
   · exact T.ok k0
-  refine T.bind (core.engine.edit.Engine.enter.sp q self place h) ?_
+  rename_i hb1
+  refine T.bind (core.engine.edit.Engine.enter_again.sp q self place h ht (fun _ _ => (hse hb1).1)) ?_
   rintro ⟨b2, s1⟩ - ⟨h1, h2, h3, h4⟩
   dsimp only at h1 h2 h3 h4
   simp only [uncurry_any]
   split
   swap
-  · refine T.ok ?_
-    rw [h3 (by simp_all)]; exact k0
+  · exact T.ok ⟨h1, h2, h3⟩
   obtain ⟨h5, h6, h7⟩ := h4 (by simp_all)
-  refine T.bind (Q := fun o => o ≠ none → s1.edit ≠ none) ?_ ?_
-  · split
-    · exact T.ok (fun h => absurd rfl h)
-    · rename_i he
-      refine T.bind (T.of (core.field.Value.Insts.CoreCloneClone.clone.sp _)) ?_
-      intro v _ _
-      refine T.ok (fun _ => ?_)
-      rw [he]; simp
-  intro o2 _ ho
-  have h8 : Inv q { s1 with edit := o2 } := { h1 with editOk := fun h => h1.editOk (ho h) }
+  split
+  · exact T.ok ⟨h1, h2, h3⟩
+  rename_i e he
+  refine T.bind (T.of (core.field.Value.Insts.CoreCloneClone.clone.sp _)) ?_
+  intro bv _ _
+  generalize ho2 : (some ({ e with before := bv } : core.engine.Edit)) = o2
+  have h8 : Inv q { s1 with edit := o2 } := { h1 with editOk := fun _ => h1.editOk (by rw [he]; simp) }
+  clear ho2
   refine T.bind (T.of (core.engine.edit.Engine.value_at.sp _ _)) ?_
   intro o3 _ _
   refine T.bind (Q := fun _ => True) ?_ ?_
@@ -8153,7 +8600,7 @@ theorem core.engine.edit.Engine.resume.sp (q : Prop) (self : core.engine.Engine)
         rintro r - ⟨a1, a2, a3, a4, a5⟩
         exact ⟨a1, h2.trans a2 (by simp [Within]), a3.trans h5⟩
     · exact T.ok k1
-  clear h1 h2 h3 h4 h5 h6 h7 h8 ho k0
+  clear h1 h2 h3 h4 h5 h6 h7 h8 k0
   rintro s2 - ⟨h1, h2, h3⟩
   have low : ∀ (F : alloc.vec.Vec core.field.Field), EachR KeepsField s2.view.fields.val F.val →
       Inv q { s2 with view := { s2.view with fields := F } } ∧
@@ -8168,10 +8615,15 @@ theorem core.engine.edit.Engine.resume.sp (q : Prop) (self : core.engine.Engine)
   rename_i f hf
   refine T.bind (Q := fun g => KeepsField f g) ?_ ?_
   · split
+    · exact T.ok (KeepsField.refl _)
+    · exact T.ok (by keeps_one)
+  intro f1 _ hf1
+  refine T.bind (Q := fun g => KeepsField f g) ?_ ?_
+  · split
     · refine T.bind (T.of (core.field.copied.sp _)) ?_
       intro o5 _ _
-      exact T.ok (by keeps_one)
-    · exact T.ok (KeepsField.refl _)
+      exact T.ok (hf1.trans _ _ _ (by keeps_one))
+    · exact T.ok hf1
   intro g _ hg
   refine T.bind (T.of (core.field.Control.hold.sp _ _)) ?_
   intro c1 _ hc
@@ -8188,7 +8640,7 @@ theorem core.engine.edit.Engine.resume.sp (q : Prop) (self : core.engine.Engine)
     refine T.ok (low _ (set_keeps KeepsField.refl hf (k _ ?_)))
     simp [KeepsControl]
 
-theorem core.engine.edit.Engine.resume_or_tell.sp (q : Prop) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.edit.Engine.resume_or_tell.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.resume_or_tell self c) (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) := by
   unfold core.engine.edit.Engine.resume_or_tell
   refine T.bind (core.engine.edit.Engine.resume.sp q self c h ht) ?_
@@ -8482,21 +8934,25 @@ theorem core.engine.draw.Engine.tell_refused.sp (self : core.engine.Engine) (R :
   · exact T.ok ⟨_, xs, rfl, h1, h2⟩
 
 theorem core.engine.draw.Engine.put_behind.sp (self : core.engine.Engine) (a b : Option core.memory.Carried) :
-    T False (core.engine.draw.Engine.put_behind self a b) (fun r => ∃ x, r = { self with behind := x }) := by
+    T True (core.engine.draw.Engine.put_behind self a b) (fun r => ∃ x O, r = { self with behind := x, out := O } ∧
+      ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
   unfold core.engine.draw.Engine.put_behind
-  refine T.bind (Q := fun _ => True) ?_ ?_
-  · split <;> exact T.ok trivial
-  intro o1 _ _
-  refine T.bind (Q := fun _ => True) ?_ ?_
+  refine T.bind (Q := fun p => ∃ O, p.1 = { self with out := O } ∧
+      ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) ?_ ?_
   · split
-    · refine T.bind (T.of (core.engine.focus.Engine.owner.sp _)) ?_
-      intro owner _ _
-      exact T.ok trivial
-    · exact T.ok trivial
-  rintro ⟨o2, owner⟩ - -
+    · refine T.bind (core.engine.draw.Engine.tell_lost.sp _ _) ?_
+      rintro _ - ⟨O, rfl, h⟩
+      exact T.ok ⟨O, rfl, h⟩
+    · exact T.ok ⟨_, rfl, [], by simp, by simp⟩
+  rintro ⟨s1, o1⟩ - ⟨O, h1, h2⟩
+  dsimp only at h1; subst h1
   simp only [uncurry_any]
-  eng
-  exact ⟨_, rfl⟩
+  refine T.bind (Q := fun _ => True) ?_ ?_
+  · sq
+    all_goals trivial
+  intro o2 _ _
+  sq
+  all_goals exact ⟨_, _, rfl, h2⟩
 
 /-! ## Stop -/
 
@@ -8751,16 +9207,16 @@ theorem core.engine.focus.Engine.step.sp (self : core.engine.Engine) (fwd : Bool
 /-! ## Eng13b -/
 
 /-- Nothing but the fields and what was told changes; the marker stays. -/
-def Stays (q : Prop) (self r : core.engine.Engine) : Prop :=
+def Stays (q : Gh) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit
-theorem Stays.refl {q : Prop} {self : core.engine.Engine} (h : Inv q self) : Stays q self self :=
+theorem Stays.refl {q : Gh} {self : core.engine.Engine} (h : Inv q self) : Stays q self self :=
   ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, rfl⟩
-theorem Stays.goes {q : Prop} {self r : core.engine.Engine} (h : Stays q self r) (ht : Tidy self) : Goes q (some 0) (May NoCommand NoSave) self r :=
+theorem Stays.goes {q : Gh} {self r : core.engine.Engine} (h : Stays q self r) (ht : Tidy self) : Goes q (some 0) (May NoCommand NoSave) self r :=
   ⟨h.1, Or.inl h.2.1, by obtain ⟨-, -, h1, h2, h3⟩ := h; intro hn; rw [h1] at hn; rw [h2, h3]; exact ht hn⟩
-theorem Stays.fields {q : Prop} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field}
+theorem Stays.fields {q : Gh} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field}
     (hF : EachR KeepsField self.view.fields.val F.val) : Stays q self { self with view := { self.view with fields := F } } :=
   ⟨h.fields hF, by calm, rfl, rfl, rfl⟩
-theorem Stays.told {q : Prop} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field} {O : alloc.vec.Vec core.input.Effect} {i v}
+theorem Stays.told {q : Gh} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field} {O : alloc.vec.Vec core.input.Effect} {i v}
     (hF : EachR KeepsField self.view.fields.val F.val) (hO : O.val = self.out.val ++ [.Changed i v]) :
     Stays q self { self with view := { self.view with fields := F }, out := O } :=
   ⟨h.fields hF, by calm, rfl, rfl, rfl⟩
@@ -8770,13 +9226,13 @@ theorem set_got_field {C : alloc.vec.Vec core.field.Field} {i : Std.Usize} :
   | none => rw [slice_set_none]; exact EachR.refl KeepsField.refl _
   | some c => exact set_keeps KeepsField.refl h (KeepsField.refl _)
 
-theorem core.engine.edit.Engine.next_field.sp (q : Prop) (self : core.engine.Engine) (fr : Std.Usize) (n : Std.U32) (f : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.edit.Engine.next_field.sp (q : Gh) (self : core.engine.Engine) (fr : Std.Usize) (n : Std.U32) (f : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.next_field self fr n f) (Goes q (some 0) (May NoCommand NoSave) self) := by
   unfold core.engine.edit.Engine.next_field
   have k0 : Goes q (some 0) (May NoCommand NoSave) self self := ⟨h, Or.inl (CalmOf.refl _ _ _ _ _), ht⟩
-  have k1 : ∀ p, T True (do let (_, self1) ← core.engine.edit.Engine.enter self p; ok self1) (Goes q (some 0) (May NoCommand NoSave) self) := by
-    intro p
-    refine T.bind (enter_goes q self p h ht) ?_
+  have k1 : ∀ p, Seeable q self p → T True (do let (_, self1) ← core.engine.edit.Engine.enter self p; ok self1) (Goes q (some 0) (May NoCommand NoSave) self) := by
+    intro p hs
+    refine T.bind (enter_goes q self p h ht hs) ?_
     rintro ⟨_, r⟩ - ⟨h1, h2, h3⟩
     exact T.ok ⟨h1, Or.inl h2, h3⟩
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
@@ -8787,16 +9243,18 @@ theorem core.engine.edit.Engine.next_field.sp (q : Prop) (self : core.engine.Eng
   split
   · exact T.ok k0
   refine T.bind (T.of (core.engine.focus.Engine.step.sp _ _)) ?_
-  intro o _ _
+  intro o _ ho
   split
   · exact T.ok k0
+  rename_i p _
+  have hs : Seeable q self p := fun _ _ => stop_seen (ho.1 p rfl).1
   split
-  · exact k1 _
+  · exact k1 _ hs
   split
-  · exact k1 _
+  · exact k1 _ hs
   · exact T.ok k0
 
-theorem core.engine.edit.Engine.edit_key.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (k : core.field.FieldKey) (sh : Bool) (h : Inv q self) :
+theorem core.engine.edit.Engine.edit_key.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (k : core.field.FieldKey) (sh : Bool) (h : Inv q self) :
     T True (core.engine.edit.Engine.edit_key self place k sh) (fun r => Stays q self r.2) := by
   unfold core.engine.edit.Engine.edit_key
   sq_simp
@@ -8818,7 +9276,7 @@ theorem core.engine.edit.Engine.edit_key.sp (q : Prop) (self : core.engine.Engin
   · exact T.ok (Stays.fields h (set_keeps KeepsField.refl hf (kf _)))
   · exact T.ok (Stays.fields h (set_keeps KeepsField.refl hf (kf _)))
 
-theorem core.engine.edit.Engine.typed.sp (q : Prop) (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32) (p : core.text.Selection) (h : Inv q self) :
+theorem core.engine.edit.Engine.typed.sp (q : Gh) (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32) (p : core.text.Selection) (h : Inv q self) :
     T True (core.engine.edit.Engine.typed self new p) (Stays q self) := by
   unfold core.engine.edit.Engine.typed
   dsimp only
@@ -8850,7 +9308,7 @@ theorem core.engine.edit.Engine.typed.sp (q : Prop) (self : core.engine.Engine) 
   refine T.ok (Stays.told h (set_keeps KeepsField.refl hf ⟨rfl, rfl, rfl, rfl, rfl, ?_, id⟩) hO)
   dsimp only; rw [hc]; simp [KeepsControl]
 
-theorem core.engine.edit.Engine.caret_moved.sp (q : Prop) (self : core.engine.Engine) (p : core.text.Selection) (h : Inv q self) :
+theorem core.engine.edit.Engine.caret_moved.sp (q : Gh) (self : core.engine.Engine) (p : core.text.Selection) (h : Inv q self) :
     T True (core.engine.edit.Engine.caret_moved self p) (Stays q self) := by
   unfold core.engine.edit.Engine.caret_moved
   refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
@@ -8878,7 +9336,7 @@ theorem core.engine.edit.Engine.caret_moved.sp (q : Prop) (self : core.engine.En
   refine T.ok (Stays.fields h (set_keeps KeepsField.refl hf ⟨rfl, rfl, rfl, rfl, rfl, ?_, id⟩))
   dsimp only; rw [hc]; simp [KeepsControl]
 
-theorem core.engine.edit.Engine.choose_all.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+theorem core.engine.edit.Engine.choose_all.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) :
     T True (core.engine.edit.Engine.choose_all self) (fun r => Stays q self r ∧ (self.edit = none → r = self)) := by
   unfold core.engine.edit.Engine.choose_all
   dsimp only
@@ -8917,7 +9375,7 @@ theorem core.engine.edit.Engine.choose_all.sp (q : Prop) (self : core.engine.Eng
 /-! ## Eng13c -/
 
 /-- The same question, and a search box in both or in neither. -/
-def Looks (v w : core.view.View) : Prop := w.search.isSome = v.search.isSome ∧ w.question = v.question
+def Looks (v w : core.view.View) : Prop := awakeOf w.search = awakeOf v.search ∧ w.question = v.question
 theorem Looks.refl (v : core.view.View) : Looks v v := ⟨rfl, rfl⟩
 theorem Looks.trans {u v w : core.view.View} (h1 : Looks u v) (h2 : Looks v w) : Looks u w := ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
 theorem Looks.frame {k t : Prop} {a b : core.engine.Engine} (h : Frame k t a b) (hk : k) : Looks a.view b.view :=
@@ -8927,71 +9385,73 @@ theorem Looks.did {t n C} {a b : core.engine.Engine} (h : Did True t n C a b) : 
   · exact Looks.frame h.frame trivial
   · exact Looks.frame h.frame trivial
 /-- What drawing brings about: a new view, the marker in one place, nothing asked. -/
-def Drew (q : Prop) (v : core.view.View) (self r : core.engine.Engine) : Prop :=
+def Drew (q : Gh) (v : core.view.View) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Calm False True none (May NoCommand NoSave) self r ∧ Tidy r ∧ Looks v r.view
-theorem Drew.step {q : Prop} {v} {a b c : core.engine.Engine} {n} (h1 : Drew q v a b) (h : Inv q c)
+theorem Drew.step {q : Gh} {v} {a b c : core.engine.Engine} {n} (h1 : Drew q v a b) (h : Inv q c)
     (h2 : Calm True True n (May NoCommand NoSave) b c) (ht : Tidy c) : Drew q v a c :=
   ⟨h, h1.2.1.trans_any (h2.mono (fun h => h.elim) id (fun _ h => h) (fun _ h => h)), ht, h1.2.2.2.trans (Looks.frame h2.frame trivial)⟩
-theorem Drew.same {q : Prop} {v} {a b c : core.engine.Engine} (h1 : Drew q v a b) (h : Inv q c) (h2 : seen c = seen b) (ht : Tidy c) : Drew q v a c :=
+theorem Drew.same {q : Gh} {v} {a b c : core.engine.Engine} (h1 : Drew q v a b) (h : Inv q c) (h2 : seen c = seen b) (ht : Tidy c) : Drew q v a c :=
   ⟨h, by have := h1.2.1; unfold Calm at *; rw [h2]; exact this, ht,
     h1.2.2.2.trans ⟨congrArg (fun s => s.still.search) h2, congrArg (fun s => s.still.question) h2⟩⟩
 
+/-- What was told has only grown, by nothing that asks. -/
+def More (a b : List core.input.Effect) : Prop := ∃ xs, b = a ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x
+theorem More.refl (a : List core.input.Effect) : More a a := ⟨[], by simp, by simp⟩
+theorem More.trans {a b c : List core.input.Effect} (h1 : More a b) (h2 : More b c) : More a c := by
+  obtain ⟨xs, rfl, h1⟩ := h1
+  obtain ⟨ys, rfl, h2⟩ := h2
+  exact ⟨xs ++ ys, by simp, fun x hx => (List.mem_append.1 hx).elim (h1 x) (h2 x)⟩
+
+theorem core.engine.focus.Engine.focus_seen.sp (self : core.engine.Engine) (id : core.ids.FieldId) :
+    T True (core.engine.focus.Engine.focus_seen self id) (fun r => r = self ∨
+      ∃ k O, r = { self with focus := .Field, field := some k, edit := none, out := O } ∧ k.val < self.view.fields.val.length ∧
+        SeenIn self k ∧ ∃ xs, O.val = self.out.val ++ xs ∧ ∀ x ∈ xs, ¬ Asks x ∧ May NoCommand NoSave x) := by
+  unfold core.engine.focus.Engine.focus_seen
+  refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
+  intro o _ ho
+  split
+  · exact T.ok (Or.inl rfl)
+  rename_i k _
+  obtain ⟨b, hb, -⟩ := (core.engine.focus.Engine.field_seen.sp self k).out
+  rw [hb]
+  simp only [bind_ok']
+  split
+  · rename_i hs
+    subst hs
+    refine T.mono (core.engine.focus.Engine.focus_field.sp _ _) ?_
+    rintro _ - ⟨O, rfl, h⟩
+    obtain ⟨x, h5, -⟩ := ho k rfl
+    exact Or.inr ⟨k, O, rfl, lt_got h5, seen_eq hb, h⟩
+  · exact T.ok (Or.inl rfl)
+
 def behindRest (self : core.engine.Engine) (o : Option core.memory.Carried) (wa : core.memory.WasAt) (same shut : Bool) :
     Result (core.engine.Engine × Option core.memory.Carried) := do
-  let self11 ←
-    match o with
-    | none => ok self
-    | some c =>
-      do
-      let b6 ←
-        core.cmp.PartialEq.ne.trait_default
-          core.field.Value.Insts.CoreCmpPartialEqValue
-          c.draft c.before
-      if b6
-      then
-        core.engine.Engine.tell
-          self
-          (core.input.Effect.DraftLost c.field)
-      else ok self
+  let self12 ← core.engine.draw.Engine.tell_lost self o
   let e1 ←
     match wa with
-    | core.memory.WasAt.Search => ok self11
-    | core.memory.WasAt.List => ok self11
+    | core.memory.WasAt.Search => ok self12
+    | core.memory.WasAt.List => ok self12
     | core.memory.WasAt.Field o8 =>
       match o8 with
-      | none => ok self11
+      | none => ok self12
       | some id =>
         if same
         then
           if shut
-          then ok self11
-          else
-            do
-            let o9 ←
-              core.view.View.any_field self11.view id
-            match o9 with
-            | none => ok self11
-            | some _ =>
-              core.engine.focus.Engine.focus_field self11
-                o9
-        else ok self11
+          then ok self12
+          else core.engine.focus.Engine.focus_seen self12 id
+        else ok self12
   ok (e1, none)
-theorem behindRest.sp (q : Prop) {v0} (a self : core.engine.Engine) (o : Option core.memory.Carried) (wa : core.memory.WasAt) (same shut : Bool)
+theorem Drew.lost {q : Gh} {v0} {a self : core.engine.Engine} (o : Option core.memory.Carried) (h : Drew q v0 a self) :
+    T True (core.engine.draw.Engine.tell_lost self o) (Drew q v0 a) := by
+  refine T.mono (core.engine.draw.Engine.tell_lost.sp _ _) ?_
+  rintro _ - ⟨O, rfl, h3⟩
+  obtain ⟨h1, h2, h4, h5⟩ := h
+  exact Drew.step (n := some 0) ⟨h1, h2, h4, h5⟩ (by inv) (by clear h2; calm) h4
+theorem behindRest.sp (q : Gh) {v0} (a self : core.engine.Engine) (o : Option core.memory.Carried) (wa : core.memory.WasAt) (same shut : Bool)
     (h : Drew q v0 a self) : T True (behindRest self o wa same shut) (fun r => Drew q v0 a r.1) := by
   unfold behindRest
-  refine T.bind (Q := Drew q v0 a) ?_ ?_
-  · split
-    · exact T.ok h
-    · refine T.bind (Q := fun _ => True) ?_ ?_
-      · eng
-        all_goals trivial
-      intro b6 _ _
-      split
-      · refine T.mono (core.engine.Engine.tell.sp _ _) ?_
-        rintro _ - ⟨v, rfl, h3⟩
-        obtain ⟨h1, h2, h4, h5⟩ := h
-        exact Drew.step (n := some 0) ⟨h1, h2, h4, h5⟩ (by inv) (by clear h2; calm) h4
-      · exact T.ok h
+  refine T.bind (h.lost o) ?_
   clear h
   rintro s1 - h
   refine T.bind (Q := Drew q v0 a) ?_ ?_
@@ -9003,27 +9463,24 @@ theorem behindRest.sp (q : Prop) {v0} (a self : core.engine.Engine) (o : Option 
       split
       · split
         · exact T.ok h
-        · refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
-          intro o9 _ h9
-          split
-          · exact T.ok h
-          · rename_i k _
-            obtain ⟨x, h5, -⟩ := h9 k rfl
-            refine T.ok (h.same ?_ rfl (fun hn => absurd rfl hn))
-            obtain ⟨h1, -, -⟩ := h
-            exact { h1 with fieldIn := by intro j hj; cases hj; exact lt_got h5, editOk := fun h => absurd rfl h, searchOk := by intro h; cases h }
+        · refine T.mono (core.engine.focus.Engine.focus_seen.sp _ _) ?_
+          rintro _ - (rfl | ⟨k, O, rfl, h5, h6, h7⟩)
+          · exact h
+          · have h1 := h.1
+            refine h.step (n := some 0) ?_ (by clear h; calm) (fun hn => absurd rfl hn)
+            exact { h1 with fieldIn := by (intro j hj; cases hj; exact h5), editOk := fun h => absurd rfl h, askOk := fun h => absurd rfl h, awakeOk := by (intro h; cases h), seenOk := by (intro _ _ j hj; cases hj; exact h6) }
       · exact T.ok h
   rintro s2 - h2
   exact T.ok h2
 
-theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) (state : core.ids.StateId) (view : core.view.View)
-    (h : Inv q self) (hq : q → ∀ f ∈ view.fields.val, f.waits = true → f.saving = true) :
+theorem core.engine.draw.Engine.drawn.sp (q : Gh) (self : core.engine.Engine) (state : core.ids.StateId) (view : core.view.View)
+    (h : Inv q self) (hq : q.waits → ∀ f ∈ view.fields.val, f.waits = true → f.saving = true) :
     T True (core.engine.draw.Engine.drawn self state view) (fun r => Inv q r ∧ Did False True none (May NoCommand NoSave) self r ∧ Tidy r ∧ Looks view r.view) := by
   unfold core.engine.draw.Engine.drawn
   simp only [uncurry_any]
   refine T.bind (T.of (core.engine.edit.Engine.grab.sp _)) ?_
   intro «open» _ _
-  refine T.bind (core.engine.draw.Engine.refused_values.sp _) ?_
+  refine T.bind (core.engine.draw.Engine.refused_values.sp _ _) ?_
   intro refused _ _
   refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
   intro b _ _
@@ -9036,22 +9493,25 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
   try dsimp only
   generalize ha : core.option.Option.is_some view.question = asks
   generalize (core.option.Option.take self.in_hand).2 = ih
-  refine T.bind (Q := fun p => ∃ bh, p.1 = { self with search_before := o1, in_hand := ih, behind := bh }) ?_ ?_
+  refine T.bind (Q := fun p => ∃ bh O, p.1 = { self with search_before := o1, in_hand := ih, behind := bh, out := O } ∧ More self.out.val O.val) ?_ ?_
   · split
     · split
-      · exact T.ok ⟨_, rfl⟩
-      · split
-        · refine T.bind (T.of (core.engine.draw.Engine.put_behind.sp _ _ _)) ?_
-          rintro _ - ⟨x, rfl⟩
-          exact T.ok ⟨_, rfl⟩
-        · exact T.ok ⟨_, rfl⟩
-    · exact T.ok ⟨_, rfl⟩
-  rintro ⟨s1, open1⟩ - ⟨bh, h1⟩
+      · exact T.ok ⟨_, _, rfl, More.refl _⟩
+      · refine T.bind (core.engine.draw.Engine.put_behind.sp _ _ _) ?_
+        rintro _ - ⟨x, O, rfl, hO⟩
+        exact T.ok ⟨_, _, rfl, hO⟩
+    · exact T.ok ⟨_, _, rfl, More.refl _⟩
+  rintro ⟨s1, open1⟩ - ⟨bh, O1, h1, hO1⟩
   dsimp only at h1
   subst h1
   try sq_simp
   try dsimp only
   generalize core.num.U32.wrapping_add self.drawing 1#u32 = i
+  refine T.bind (core.engine.draw.Engine.hush.sp _) ?_
+  rintro _ - ⟨O2, rfl, hO2⟩
+  replace hO2 : More self.out.val O2.val := hO1.trans hO2
+  clear hO1
+  try dsimp only
   refine T.bind (T.of (core.engine.draw.Engine.drawn_text.sp _)) ?_
   intro v _ _
   refine T.bind (T.of (core.text.Selection.at.sp _)) ?_
@@ -9082,13 +9542,13 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
   intro o4 _ _
   -- What holds as soon as the marker is put somewhere.
   have hA : ∀ (e : core.engine.Engine), e.panel = self.panel → e.now = self.now → e.memory.busy = self.memory.busy →
-      e.memory.free_at = self.memory.free_at → e.todo = self.todo → e.after = self.after → e.out = self.out →
+      e.memory.free_at = self.memory.free_at → e.todo = self.todo → e.after = self.after → More self.out.val e.out.val →
       e.view.shape = view.shape → e.view.rows = R → e.view.fields = F → e.view.question = view.question → e.view.search = view.search → e.shut = sh → e.selected = sl →
-      (e.focus = .Search → view.question = none) → (∀ k, e.field = some k → k.val < F.val.length) → e.edit = none →
+      (e.focus ≠ .Field → view.question = none) → e.focus ≠ .Search → (e.view.start_on = none → ∀ k, e.field = some k → SeenIn e k) → (∀ k, e.field = some k → k.val < F.val.length) → e.edit = none →
       TidyOf e.focus e.field e.edit → Drew q view self e := by
-    intro e h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 hsr h12 h13 h14 h15 h16 h17
+    intro e h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 hsr h12 h13 h14 hns hse h15 h16 h17
     refine ⟨?_, ⟨⟨h1, fun _ => h2, fun _ x hx => Or.inl (by simpa [h3] using hx), fun h => h.elim, fun h => h.elim, fun h => h.elim⟩,
-      ⟨[], by simp [h7], by simp⟩, ⟨[], [], by simp [h5], by simp [h6], trivial, nu_nil, nu_nil⟩⟩, h17, by rw [hsr], h11⟩
+      h7, ⟨[], [], by simp [h5], by simp [h6], trivial, nu_nil, nu_nil⟩⟩, h17, by rw [hsr], h11⟩
     constructor
     · rw [h5]; exact h.todoOk
     · rw [h6]; exact h.afterOk
@@ -9096,6 +9556,8 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
     · intro h; exact absurd h16 h
     · rw [h9, h13]; exact hsl
     · rw [h11]; exact h14
+    · exact fun h => absurd h hns
+    · exact fun _ => hse
     · rw [h12, h8]; exact hsh
     · rw [h10]
       intro hq' g hg hw
@@ -9115,40 +9577,50 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
   rintro v1 - ⟨v2, v3, v4, v5, v6⟩
   refine T.bind (Q := Drew q view self) ?_ ?_
   · split
-    · refine T.bind (T.of (core.engine.focus.Engine.focus_field.sp _ _)) ?_
-      rintro x - hx
+    · refine T.bind (core.engine.focus.Engine.focus_field.sp _ _) ?_
+      rintro x - ⟨O3, hx, hO3⟩
       have k1 : Drew q view self x := by
         rw [hx]
-        exact hA _ rfl rfl rfl rfl rfl rfl rfl v2 v3 v4 v5 v6 rfl rfl (by intro h; cases h) (by simp) rfl (fun h => absurd rfl h)
+        exact hA _ rfl rfl rfl rfl rfl rfl (hO2.trans hO3) v2 v3 v4 v5 v6 rfl rfl (fun h => absurd rfl h) (by simp) (by simp) (by simp) rfl (fun h => absurd rfl h)
+      have hqn : x.view.question ≠ none := by
+        rw [k1.2.2.2.2]; intro h; rw [h] at ha; simp at ha; simp_all
       clear hx
       refine T.bind (T.of (core.engine.draw.Engine.first_of_question.sp _)) ?_
-      intro o5 _ _
+      intro o5 _ ho5
       split
       · exact T.ok k1
-      · refine T.bind (enter_goes q _ _ k1.1 k1.2.2.1) ?_
+      · rename_i first _
+        have hs : Seeable q x first := by
+          intro _ _
+          rcases ho5 first rfl with ⟨f, hf1, hf2⟩ | h
+          · exact ⟨f, hf1, by rw [hf2]; exact hqn⟩
+          · exact stop_seen h
+        refine T.bind (enter_goes q _ _ k1.1 k1.2.2.1 hs) ?_
         rintro ⟨_, r⟩ - ⟨h1, h2, h3⟩
         exact T.ok (k1.step h1 h2 h3)
-    · refine T.bind (T.of (core.engine.focus.Engine.in_settings.sp _)) ?_
+    · have hqn : view.question = none := by
+        cases h : view.question with
+        | none => rfl
+        | some x => rw [h] at ha; simp at ha; simp_all
+      refine T.bind (T.of (core.engine.focus.Engine.in_settings.sp _)) ?_
       intro b1 _ _
-      have k1 : ∀ e, T True (core.engine.settings.Engine.focus_first_stop e) (fun r => ∃ p, r = { e with focus := .Field, field := p, edit := none } ∧
-        ∀ k, p = some k → k.val < e.view.fields.val.length) := fun e => T.of (core.engine.settings.Engine.focus_first_stop.sp _)
-      have k2 : ∀ (e : core.engine.Engine), e.focus = .Search ∨ e.focus ≠ .Search := fun e => em _
       have fin : ∀ p : Option Std.Usize, (∀ k, p = some k → k.val < v1.fields.val.length) → ∀ k, p = some k → k.val < F.val.length := by
         intro p hp k hk; rw [← v4]; exact hp k hk
       split
-      · refine T.mono (k1 _) ?_
-        rintro _ - ⟨p, rfl, hp⟩
-        exact hA _ rfl rfl rfl rfl rfl rfl rfl v2 v3 v4 v5 v6 rfl rfl (by intro h; cases h) (fin p hp) rfl (fun h => absurd rfl h)
+      · refine T.mono (core.engine.settings.Engine.focus_first_stop.sp _) ?_
+        rintro _ - ⟨p, O3, rfl, hO3, hp, hs⟩
+        exact hA _ rfl rfl rfl rfl rfl rfl (hO2.trans hO3) v2 v3 v4 v5 v6 rfl rfl (fun h => absurd rfl h) (by simp) (fun _ => hs) (fin p hp) rfl (fun h => absurd rfl h)
       · refine T.bind (T.of (core.engine.focus.Engine.first_row.sp _)) ?_
         intro o5 _ _
         try dsimp only
         split
-        · refine T.mono (T.of (core.engine.focus.Engine.focus_list.sp _)) ?_
-          rintro _ - rfl
-          exact hA _ rfl rfl rfl rfl rfl rfl rfl v2 v3 v4 v5 v6 rfl rfl (by intro h; cases h) (by simp) rfl (fun _ => ⟨rfl, rfl⟩)
-        · refine T.mono (k1 _) ?_
-          rintro _ - ⟨p, rfl, hp⟩
-          exact hA _ rfl rfl rfl rfl rfl rfl rfl v2 v3 v4 v5 v6 rfl rfl (by intro h; cases h) (fin p hp) rfl (fun h => absurd rfl h)
+        · refine T.mono (core.engine.focus.Engine.focus_list.sp _) ?_
+          rintro _ - (⟨h, -⟩ | ⟨-, O3, rfl, hO3⟩)
+          · exact absurd (v5.trans hqn) h
+          exact hA _ rfl rfl rfl rfl rfl rfl (hO2.trans hO3) v2 v3 v4 v5 v6 rfl rfl (fun _ => hqn) (by simp) (by simp) (by simp) rfl (fun _ => ⟨rfl, rfl⟩)
+        · refine T.mono (core.engine.settings.Engine.focus_first_stop.sp _) ?_
+          rintro _ - ⟨p, O3, rfl, hO3, hp, hs⟩
+          exact hA _ rfl rfl rfl rfl rfl rfl (hO2.trans hO3) v2 v3 v4 v5 v6 rfl rfl (fun h => absurd rfl h) (by simp) (fun _ => hs) (fin p hp) rfl (fun h => absurd rfl h)
   clear hA hsl hR hF hsh v2 v3 v4 v5 v6 ha
   rintro s7 - k7
   refine T.bind (T.of (core.engine.draw.Engine.begins_in_search.sp _)) ?_
@@ -9157,11 +9629,11 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
   · split
     · split
       · exact T.ok k7
-      · refine T.mono (T.of (core.engine.focus.Engine.focus_search.sp _)) ?_
-        rintro r - (⟨-, rfl⟩ | ⟨h1, c, rfl⟩)
+      · refine T.mono (core.engine.focus.Engine.focus_search.sp _) ?_
+        rintro r - (⟨-, rfl⟩ | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
         · exact k7
         · have k8 := k7.1
-          exact k7.same (by inv) rfl (fun _ => ⟨rfl, rfl⟩)
+          exact k7.step (n := some 0) (by inv) (by clear k7; calm) (fun _ => ⟨rfl, rfl⟩)
     · exact T.ok k7
   clear k7
   rintro s8 - k8
@@ -9213,7 +9685,9 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
         intro b4 _ _
         split
         · try sq_simp
-          exact T.ok (k8' _)
+          refine T.bind ((k8' _).lost _) ?_
+          rintro s9 - h
+          exact T.ok h
         · refine T.bind (Q := fun p : core.engine.Engine × Option core.memory.Carried => Drew q view self p.1) (k10 _ _) ?_
           rintro ⟨e, o7⟩ - h
           exact T.ok h
@@ -9249,11 +9723,11 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
   refine T.bind (Q := Drew q view self) ?_ ?_
   · split
     · exact T.ok k10
-    · refine T.mono (T.of (core.engine.focus.Engine.focus_search_at.sp _ _)) ?_
+    · refine T.mono (core.engine.focus.Engine.focus_search_at.sp _ _) ?_
       have k11 := k10.1
-      rintro r - (⟨-, c, rfl⟩ | ⟨h1, c, rfl⟩)
+      rintro r - (⟨-, c, rfl⟩ | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
       · exact k10.same (by inv) rfl k10.2.2.1
-      · exact k10.same (by inv) rfl (fun _ => ⟨rfl, rfl⟩)
+      · exact k10.step (n := some 0) (by inv) (by clear k10; calm) (fun _ => ⟨rfl, rfl⟩)
   clear k10
   rintro s11 - k11
   refine T.bind (Q := Drew q view self) ?_ ?_
@@ -9263,7 +9737,7 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
       intro o5 _ _
       split
       · exact T.ok k11
-      · refine T.bind (enter_goes q _ _ k11.1 k11.2.2.1) ?_
+      · refine T.bind (enter_goes q _ _ k11.1 k11.2.2.1 (fun _ h => by simp_all)) ?_
         rintro ⟨_, r⟩ - ⟨h1, h2, h3⟩
         exact T.ok (k11.step h1 h2 h3)
   clear k11
@@ -9300,16 +9774,7 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
     refine T.mono (tell _ _ k14 id trivial) ?_
     rintro r - ⟨h1, h2, h3, h4⟩
     exact ⟨h1, Or.inl h2, h3, h4⟩
-  · refine T.bind (Q := Drew q view self) ?_ ?_
-    · split
-      · exact T.ok k12
-      · refine T.bind (Q := fun _ => True) ?_ ?_
-        · eng
-          all_goals trivial
-        intro b _ _
-        split
-        · exact tell _ _ k12 id trivial
-        · exact T.ok k12
+  · refine T.bind (k12.lost _) ?_
     rintro s13 - k13
     refine T.bind (refu _ _ k13) ?_
     rintro s14 - ⟨h1, h2, h3, h9⟩
@@ -9327,36 +9792,41 @@ theorem core.engine.draw.Engine.drawn.sp (q : Prop) (self : core.engine.Engine) 
 /-! ## Eng14a -/
 
 /-- What a call that only edits may do. -/
-abbrev Edits (q : Prop) (self r : core.engine.Engine) : Prop := Goes q none (May NoCommand (MaySave self.view.fields.val)) self r
+abbrev Edits (q : Gh) (self r : core.engine.Engine) : Prop := Goes q none (May NoCommand (MaySave self.view.fields.val)) self r
 /-- Something that is not done at once. -/
-def Quiet (q : Prop) (self r : core.engine.Engine) : Prop := Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r
-theorem Quiet.refl {q : Prop} {self : core.engine.Engine} (h : Inv q self) (ht : Tidy self) : Quiet q self self := ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
-theorem Quiet.edits {q : Prop} {self r : core.engine.Engine} (h : Quiet q self r) : Edits q self r := ⟨h.1, Or.inl h.2.1.any.wide, h.2.2⟩
-theorem Quiet.trans {q : Prop} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : Quiet q b c) : Quiet q a c :=
+def Quiet (q : Gh) (self r : core.engine.Engine) : Prop := Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r
+theorem Quiet.refl {q : Gh} {self : core.engine.Engine} (h : Inv q self) (ht : Tidy self) : Quiet q self self := ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
+theorem Quiet.edits {q : Gh} {self r : core.engine.Engine} (h : Quiet q self r) : Edits q self r := ⟨h.1, Or.inl h.2.1.any.wide, h.2.2⟩
+theorem Quiet.trans {q : Gh} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : Quiet q b c) : Quiet q a c :=
   ⟨h2.1, h1.2.1.trans h2.2.1 (by simp [Within]), h2.2.2⟩
-theorem Quiet.then {q : Prop} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : Edits q b c) : Edits q a c := Goes.afterSave h1.2.1 h2
-theorem Stays.quiet {q : Prop} {self r : core.engine.Engine} (h : Stays q self r) (ht : Tidy self) : Quiet q self r :=
+theorem Quiet.then {q : Gh} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : Edits q b c) : Edits q a c := Goes.afterSave h1.2.1 h2
+theorem Stays.quiet {q : Gh} {self r : core.engine.Engine} (h : Stays q self r) (ht : Tidy self) : Quiet q self r :=
   ⟨h.1, h.2.1, (h.goes ht).2.2⟩
-theorem enter_quiet (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem enter_quiet (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
     T True (do let (_, r) ← core.engine.edit.Engine.enter self place; ok r) (Quiet q self) := by
-  refine T.bind (enter_goes q self place h ht) ?_
+  refine T.bind (enter_goes q self place h ht hs) ?_
   rintro ⟨b, r⟩ - h1
   exact T.ok h1
-theorem put_quiet (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) (ht : Tidy self) :
+theorem put_quiet (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.put self place v) (Quiet q self) :=
   T.mono (put_weak q self place v h) (fun _ _ h => Stays.quiet h ht)
-theorem tell_quiet (q : Prop) (self : core.engine.Engine) (x : core.input.Effect) (h : Inv q self) (ht : Tidy self) (hx : ¬ Asks x) (hm : May NoCommand NoSave x) :
+theorem tell_quiet (q : Gh) (self : core.engine.Engine) (x : core.input.Effect) (h : Inv q self) (ht : Tidy self) (hx : ¬ Asks x) (hm : May NoCommand NoSave x) :
     T True (core.engine.Engine.tell self x) (Quiet q self) := by
   refine T.mono (core.engine.Engine.tell.sp _ _) ?_
   rintro _ - ⟨O, rfl, h3⟩
   exact ⟨by inv, ⟨FrameOf.refl _ _ _, ⟨[x], h3, by simpa using ⟨hx, hm⟩⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩, ht⟩
-theorem say_quiet (q : Prop) (self : core.engine.Engine) (x : core.say.Say) (t : core.say.Tone) (h : Inv q self) (ht : Tidy self) :
+theorem say_quiet (q : Gh) (self : core.engine.Engine) (x : core.say.Say) (t : core.say.Tone) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.draw.Engine.say self x t) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.draw.Engine.say.sp _ _ _)) ?_
-  rintro _ - ⟨w, n, l, rfl⟩
-  exact ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
+  refine T.mono (core.engine.draw.Engine.say.sp _ _ _) ?_
+  rintro _ - ⟨w, n, l, j, O, rfl, h3⟩
+  exact ⟨by inv, by calm, ht⟩
+theorem again_quiet (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
+    T True (do let (_, r) ← core.engine.edit.Engine.enter_again self place; ok r) (Quiet q self) := by
+  refine T.bind (core.engine.edit.Engine.enter_again.sp q self place h ht hs) ?_
+  rintro ⟨b, r⟩ - ⟨h1, h2, h3, -⟩
+  exact T.ok ⟨h1, h2, h3⟩
 
-theorem core.engine.hand.Engine.save_by_hand.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.save_by_hand.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.save_by_hand self) (Edits q self) := by
   unfold core.engine.hand.Engine.save_by_hand
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
@@ -9365,44 +9835,21 @@ theorem core.engine.hand.Engine.save_by_hand.sp (q : Prop) (self : core.engine.E
   · exact T.ok (Goes.refl h ht)
   · exact save_goes q self h ht
 
-theorem core.engine.hand.Engine.enter_again.sp (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (id : core.ids.FieldId) (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.hand.Engine.enter_again self p id) (Quiet q self) := by
-  unfold core.engine.hand.Engine.enter_again
-  have k0 := Quiet.refl h ht
-  refine T.bind (Q := fun _ => True) ?_ ?_
-  · eng
-    all_goals trivial
-  intro b _ _
-  refine T.bind (Q := Quiet q self) ?_ ?_
-  · split
-    · refine T.bind (T.of (core.engine.edit.Engine.is_changed.sp _)) ?_
-      intro b1 _ _
-      split
-      · refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-        intro b2 _ _
-        split
-        · exact T.ok k0
-        · exact tell_quiet q self _ h ht (fun h => h) trivial
-      · exact T.ok k0
-    · exact T.ok k0
-  rintro s1 - k1
-  exact T.mono (enter_quiet q s1 p k1.1 k1.2.2) (fun _ _ h => k1.trans h)
-
-theorem core.engine.hand.Engine.enter_once.sp (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.enter_once.sp (q : Gh) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self p) :
     T True (core.engine.hand.Engine.enter_once self p) (Quiet q self) := by
   unfold core.engine.hand.Engine.enter_once
   dsimp only
   split
-  · exact enter_quiet q self p h ht
+  · exact enter_quiet q self p h ht hs
   refine T.bind (Q := fun _ => True) ?_ ?_
   · eng
     all_goals trivial
   intro b _ _
   split
   · exact T.ok (Quiet.refl h ht)
-  · exact enter_quiet q self p h ht
+  · exact enter_quiet q self p h ht hs
 
-theorem core.engine.hand.Engine.press_field.sp (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (spot : core.input.Spot) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.press_field.sp (q : Gh) (self : core.engine.Engine) (p : Std.Usize) (spot : core.input.Spot) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self p) :
     T True (core.engine.hand.Engine.press_field self p spot) (Edits q self) := by
   unfold core.engine.hand.Engine.press_field
   have k0 : Edits q self self := Goes.refl h ht
@@ -9411,7 +9858,7 @@ theorem core.engine.hand.Engine.press_field.sp (q : Prop) (self : core.engine.En
       let self2 ← core.engine.edit.Engine.put self1 p v
       core.engine.hand.Engine.save_by_hand self2) (Edits q self) := by
     intro v
-    refine T.bind (enter_goes q self p h ht) ?_
+    refine T.bind (enter_goes q self p h ht hs) ?_
     rintro ⟨_, s1⟩ - h1
     replace h1 : Quiet q self s1 := h1
     try sq_simp
@@ -9420,10 +9867,10 @@ theorem core.engine.hand.Engine.press_field.sp (q : Prop) (self : core.engine.En
     refine T.mono (core.engine.hand.Engine.save_by_hand.sp q s2 h2.1 h2.2.2) ?_
     rintro r - h3
     exact (h1.trans h2).then h3
-  have k2 : ∀ id, T True (core.engine.hand.Engine.enter_again self p id) (Edits q self) := fun id =>
-    T.mono (core.engine.hand.Engine.enter_again.sp q self p id h ht) (fun _ _ h => h.edits)
+  have k2 : T True (do let (_, r) ← core.engine.edit.Engine.enter_again self p; ok r) (Edits q self) :=
+    T.mono (again_quiet q self p h ht hs) (fun _ _ h => h.edits)
   have k3 : T True (core.engine.hand.Engine.enter_once self p) (Edits q self) :=
-    T.mono (core.engine.hand.Engine.enter_once.sp q self p h ht) (fun _ _ h => h.edits)
+    T.mono (core.engine.hand.Engine.enter_once.sp q self p h ht hs) (fun _ _ h => h.edits)
   refine T.bind (T.of (core.engine.focus.Engine.is_ready.sp _ _)) ?_
   intro b _ _
   split
@@ -9438,25 +9885,25 @@ theorem core.engine.hand.Engine.press_field.sp (q : Prop) (self : core.engine.En
   · exact T.ok k0
   rename_i f hf
   split
-  · exact core.engine.edit.Engine.flip.sp q self p h ht
+  · exact core.engine.edit.Engine.flip.sp q self p h ht hs
   · refine T.bind (T.of (core.engine.hand.option_at.sp _ _)) ?_
     intro o1 _ _
     split
-    · exact k2 _
+    · exact k2
     · exact k1 _
   · exact k3
   · split
-    · exact k2 _
-    · exact k2 _
+    · exact k2
+    · exact k2
     · refine T.bind (T.of (core.ruler.clamp.sp _ _ _)) ?_
       intro to1 _ _
       exact k1 _
     · refine T.bind (T.of (core.ruler.clamp.sp _ _ _)) ?_
       intro to1 _ _
       exact k1 _
-    · exact k2 _
+    · exact k2
   · exact k3
-  · refine T.bind (core.engine.hand.Engine.enter_once.sp q self p h ht) ?_
+  · refine T.bind (core.engine.hand.Engine.enter_once.sp q self p h ht hs) ?_
     rintro s1 - h1
     have low : ∀ (F : alloc.vec.Vec core.field.Field), EachR KeepsField s1.view.fields.val F.val →
         Edits q self { s1 with view := { s1.view with fields := F } } :=
@@ -9471,7 +9918,7 @@ theorem core.engine.hand.Engine.press_field.sp (q : Prop) (self : core.engine.En
     refine T.bind (T.of (core.field.Control.hold.sp _ _)) ?_
     intro c _ hc
     exact T.ok (low _ (set_keeps KeepsField.refl hg ⟨rfl, rfl, rfl, rfl, rfl, hc, id⟩))
-  · refine T.bind (core.engine.hand.Engine.enter_once.sp q self p h ht) ?_
+  · refine T.bind (core.engine.hand.Engine.enter_once.sp q self p h ht hs) ?_
     rintro s1 - h1
     have low : ∀ (F : alloc.vec.Vec core.field.Field), EachR KeepsField s1.view.fields.val F.val →
         Edits q self { s1 with view := { s1.view with fields := F } } :=
@@ -9496,14 +9943,14 @@ theorem Goes.runs1 {q n K} {a b : core.engine.Engine} (h : Goes q n (May NoComma
   h.runs (fun _ _ h => h)
 theorem Quiet.runs {q K} {a b : core.engine.Engine} (h : Quiet q a b) : Ran q K a b := Goes.runs1 h.edits
 
-theorem core.engine.hand.Engine.pressed.sp (q : Prop) (self : core.engine.Engine) (t : core.input.Target) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.pressed.sp (q : Gh) (self : core.engine.Engine) (t : core.input.Target) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.pressed self t) (Ran q (Awake self.view.commands.val) self) := by
   unfold core.engine.hand.Engine.pressed
   have k0 : Ran q (Awake self.view.commands.val) self self := (Quiet.refl h ht).runs
   split
   · exact T.ok (Quiet.runs ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-  intro asks _ _
+  intro asks _ has
   split
   · refine T.bind (T.of (core.view.View.command_place.sp _ _)) ?_
     intro o _ _
@@ -9527,7 +9974,11 @@ theorem core.engine.hand.Engine.pressed.sp (q : Prop) (self : core.engine.Engine
     · exact T.ok k0
     refine T.bind (T.of (core.engine.focus.Engine.page_seen.sp _)) ?_
     intro b _ _
-    have k1 := fun p => T.mono (core.engine.command.Engine.open_tab.sp q self p h ht) (fun _ _ h => Goes.runs0 (K := Awake self.view.commands.val) h)
+    have hqn : self.view.question = none := by
+      cases h : self.view.question with
+      | none => rfl
+      | some x => rw [h] at has; simp_all
+    have k1 := fun p => T.mono (core.engine.command.Engine.open_tab.sp q self p h ht (fun _ => hqn)) (fun _ _ h => Goes.runs0 (K := Awake self.view.commands.val) h)
     split
     · refine T.bind (T.of (core.view.View.tab_place.sp _ _)) ?_
       intro o _ _
@@ -9561,16 +10012,16 @@ theorem core.engine.hand.Engine.pressed.sp (q : Prop) (self : core.engine.Engine
     split
     · exact T.ok k0
     refine T.bind (T.of (core.engine.focus.Engine.field_seen.sp _ _)) ?_
-    intro b _ _
+    intro b hb _
     split
-    · exact T.mono (core.engine.hand.Engine.press_field.sp q self _ _ h ht) (fun _ _ h => Goes.runs1 h)
+    · exact T.mono (core.engine.hand.Engine.press_field.sp q self _ _ h ht (fun _ _ => seen_eq (by rw [hb]; simp_all))) (fun _ _ h => Goes.runs1 h)
     · exact T.ok k0
   · refine T.mono (core.engine.draw.Engine.go.sp q _ _ h) ?_
     rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
     exact Goes.runs0 ⟨h6, h7, ht⟩
   · exact T.ok k0
 
-theorem core.engine.hand.Engine.point.sp (q : Prop) (self : core.engine.Engine) (x : Option core.input.Pointed) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.point.sp (q : Gh) (self : core.engine.Engine) (x : Option core.input.Pointed) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.point self x) (Quiet q self) := by
   unfold core.engine.hand.Engine.point
   dsimp only
@@ -9587,7 +10038,7 @@ theorem core.engine.hand.Engine.point.sp (q : Prop) (self : core.engine.Engine) 
   · exact T.ok ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
   · exact T.ok ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
 
-theorem core.engine.hand.Engine.hold_mark.sp (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (m : core.field.Mark) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.hold_mark.sp (q : Gh) (self : core.engine.Engine) (p : Std.Usize) (m : core.field.Mark) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.hold_mark self p m) (Quiet q self) := by
   unfold core.engine.hand.Engine.hold_mark
   refine T.bind (Q := fun _ => True) ?_ ?_
@@ -9607,14 +10058,14 @@ theorem core.engine.hand.Engine.hold_mark.sp (q : Prop) (self : core.engine.Engi
     intro c _ hc
     exact T.ok (low _ (set_keeps KeepsField.refl hg ⟨rfl, rfl, rfl, rfl, rfl, hc, id⟩))
 
-theorem core.engine.hand.Engine.hold_away.sp (q : Prop) (self : core.engine.Engine) (a : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.hold_away.sp (q : Gh) (self : core.engine.Engine) (a : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.hold_away self a) (Quiet q self) := by
   unfold core.engine.hand.Engine.hold_away
   split
   · exact T.ok (Quiet.refl h ht)
   · exact T.ok ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
 
-theorem core.engine.hand.Engine.drag_move.sp (q : Prop) (self : core.engine.Engine) (g : core.input.Grip) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.drag_move.sp (q : Gh) (self : core.engine.Engine) (g : core.input.Grip) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.drag_move self g) (Quiet q self) := by
   unfold core.engine.hand.Engine.drag_move
   have k0 := Quiet.refl h ht
@@ -9663,7 +10114,7 @@ theorem core.engine.hand.Engine.drag_move.sp (q : Prop) (self : core.engine.Engi
     · exact k2 _ (h1.trans h2) _ _
   · exact k2 _ h1 _ _
 
-theorem core.engine.hand.Engine.drag_start.sp (q : Prop) (self : core.engine.Engine) (id : core.ids.FieldId) (g : core.input.Grip) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.drag_start.sp (q : Gh) (self : core.engine.Engine) (id : core.ids.FieldId) (g : core.input.Grip) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.drag_start self id g) (Quiet q self) := by
   unfold core.engine.hand.Engine.drag_start
   have k0 : Quiet q self { self with gesture := none, spent_until := 0#u64 } := ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
@@ -9674,10 +10125,12 @@ theorem core.engine.hand.Engine.drag_start.sp (q : Prop) (self : core.engine.Eng
   split
   · exact T.ok k0
   refine T.bind (T.of (core.engine.focus.Engine.field_seen.sp _ _)) ?_
-  intro b _ _
+  intro b hb _
   split
   swap
   · exact T.ok k0
+  rename_i p _ _ _ hbt
+  have hs : Seeable q { self with gesture := none, spent_until := 0#u64 } p := fun _ _ => seen_eq (by rw [hb, hbt])
   refine T.bind (T.of (core.engine.focus.Engine.is_ready.sp _ _)) ?_
   intro b _ _
   split
@@ -9687,7 +10140,7 @@ theorem core.engine.hand.Engine.drag_start.sp (q : Prop) (self : core.engine.Eng
   intro o1 _ _
   split
   · exact T.ok k0
-  refine T.bind (core.engine.hand.Engine.enter_once.sp q _ _ k0.1 k0.2.2) ?_
+  refine T.bind (core.engine.hand.Engine.enter_once.sp q _ _ k0.1 k0.2.2 hs) ?_
   rintro s1 - h1
   have h2 := h1.1
   split
@@ -9698,7 +10151,7 @@ theorem core.engine.hand.Engine.drag_start.sp (q : Prop) (self : core.engine.Eng
     rintro r - h3
     exact (k0.trans h1).trans h3
 
-theorem core.engine.hand.Engine.drag_end.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.hand.Engine.drag_end.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.hand.Engine.drag_end self) (Edits q self) := by
   unfold core.engine.hand.Engine.drag_end
   simp only [uncurry_any]
@@ -9822,7 +10275,8 @@ theorem find_command_fit (self : core.engine.Engine) (key : core.view.Chord) (ba
   exact ⟨c, hc, by rw [← h1, h2], by rw [h3, h4]⟩
 
 theorem find_key_fit (self : core.engine.Engine) (key : core.view.Chord) :
-    T False (core.engine.command.Engine.find_key self key) (fun r => ∀ i, r = some (.Command i) → ∀ id, RunAt self.view.commands.val i id → Fit self id) := by
+    T False (core.engine.command.Engine.find_key self key) (fun r => (∀ i, r = some (.Command i) → ∀ id, RunAt self.view.commands.val i id → Fit self id) ∧
+      ∀ i, r = some (.Tab i) → self.view.question = none) := by
   unfold core.engine.command.Engine.find_key
   refine T.bind (T.of (core.view.Chord.Insts.CoreCmpPartialEqChord.eq.sp _ _)) ?_
   intro b _ _
@@ -9840,7 +10294,7 @@ theorem find_key_fit (self : core.engine.Engine) (key : core.view.Chord) :
   intro o _ ho
   split
   swap
-  · refine T.ok ?_
+  · refine T.ok ⟨?_, by simp⟩
     intro j hj; cases hj
     refine fin false asks ?_ _ (ho _ rfl)
     intro h; rw [ha]; cases hq : self.view.question <;> simp_all
@@ -9876,7 +10330,8 @@ theorem find_key_fit (self : core.engine.Engine) (key : core.view.Chord) :
             | core.view.Chord.Esc => ok none
             | core.view.Chord.AltEnter => ok none
             | core.view.Chord.None => ok none
-          | some i => ok (some (core.engine.command.Hit.Command i))) (fun r => ∀ i, r = some (.Command i) → ∀ id, RunAt self.view.commands.val i id → Fit self id) := by
+          | some i => ok (some (core.engine.command.Hit.Command i))) (fun r => (∀ i, r = some (.Command i) → ∀ id, RunAt self.view.commands.val i id → Fit self id) ∧
+      ∀ i, r = some (.Tab i) → self.view.question = none) := by
     refine T.bind (T.of (find_command_fit _ _ _ _)) ?_
     intro o2 _ ho2
     split
@@ -9891,7 +10346,7 @@ theorem find_key_fit (self : core.engine.Engine) (key : core.view.Chord) :
       · exact T.ok (by simp)
       · split <;> exact T.ok (by simp)
       all_goals exact T.ok (by simp)
-    · refine T.ok ?_
+    · refine T.ok ⟨?_, by simp⟩
       intro j hj; cases hj
       exact fin true false (fun h => absurd hq h) _ (ho2 _ rfl)
   refine T.bind (T.of (core.engine.focus.Engine.page_seen.sp _)) ?_
@@ -9901,20 +10356,20 @@ theorem find_key_fit (self : core.engine.Engine) (key : core.view.Chord) :
     intro o1 _ _
     split
     · exact rest
-    · exact T.ok (by simp)
+    · exact T.ok ⟨by simp, fun _ _ => hq⟩
   · exact rest
 
 /-- What a key press brings about. -/
-def Keyed (q : Prop) (K : core.ids.CommandId → Prop) (self : core.engine.Engine) (r : core.input.Handled × core.engine.Engine) : Prop :=
+def Keyed (q : Gh) (K : core.ids.CommandId → Prop) (self : core.engine.Engine) (r : core.input.Handled × core.engine.Engine) : Prop :=
   r.1 ≠ .NotNow ∧ Ran q K self r.2
 /-- What a key press brings about if it is taken; otherwise nothing changed. -/
-def KeyedIf (q : Prop) (K : core.ids.CommandId → Prop) (self : core.engine.Engine) (r : Option core.input.Handled × core.engine.Engine) : Prop :=
+def KeyedIf (q : Gh) (K : core.ids.CommandId → Prop) (self : core.engine.Engine) (r : Option core.input.Handled × core.engine.Engine) : Prop :=
   (r.1 = none → r.2 = self) ∧ ∀ h, r.1 = some h → h ≠ .NotNow ∧ Ran q K self r.2
 theorem Ran.mono {q K K'} {a b : core.engine.Engine} (h : Ran q K a b) (hK : ∀ i, K i → K' i) : Ran q K' a b :=
   ⟨h.1, h.2.1.mono' (May.mono hK (fun _ _ h => h)), h.2.2⟩
 theorem Ran.refl {q K} {a : core.engine.Engine} (h : Inv q a) (ht : Tidy a) : Ran q K a a := (Quiet.refl h ht).runs
 
-theorem core.engine.keys.Engine.name_folded.sp (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.name_folded.sp (q : Gh) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.name_folded self p) (Quiet q self) := by
   unfold core.engine.keys.Engine.name_folded
   sq_simp
@@ -9922,6 +10377,7 @@ theorem core.engine.keys.Engine.name_folded.sp (q : Prop) (self : core.engine.En
   · exact T.ok (Quiet.refl h ht)
   refine T.bind (T.of (core.engine.draw.Engine.fold.sp q self _ h)) ?_
   rintro _ - ⟨h1, b, o, rfl⟩
+  replace h1 := h1 (fun _ h => by cases h)
   refine T.bind (Q := fun _ => True) ?_ ?_
   · sq
     all_goals trivial
@@ -9930,7 +10386,7 @@ theorem core.engine.keys.Engine.name_folded.sp (q : Prop) (self : core.engine.En
   rintro r - ⟨h2, h3, h4⟩
   exact ⟨h2, h3, h4⟩
 
-theorem core.engine.keys.Engine.ctrl_key.sp (q : Prop) (self : core.engine.Engine) (c : Std.U32) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.ctrl_key.sp (q : Gh) (self : core.engine.Engine) (c : Std.U32) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.ctrl_key self c) (Keyed q (Fit self) self) := by
   unfold core.engine.keys.Engine.ctrl_key
   have k0 : ∀ K, Ran q K self self := fun K => Ran.refl h ht
@@ -9953,15 +10409,15 @@ theorem core.engine.keys.Engine.ctrl_key.sp (q : Prop) (self : core.engine.Engin
         exact T.ok ⟨by simp, h1.runs⟩
     · exact T.ok ⟨by simp, k0 _⟩
   · rename_i hit _
-    refine T.bind (core.engine.command.Engine.run.sp q self hit h ht) ?_
+    refine T.bind (core.engine.command.Engine.run.sp q self hit h ht (fun _ i hi => ho.2 i (by rw [hi]))) ?_
     rintro r - h1
     refine T.ok ⟨by simp, h1.mono ?_⟩
     intro id hr
     cases hit with
-    | Command i => exact ho i rfl id hr
+    | Command i => exact ho.1 i rfl id hr
     | _ => exact hr.elim
 
-theorem core.engine.keys.Engine.key_of_a_command.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key_of_a_command.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key_of_a_command self p) (KeyedIf q (Fit self) self) := by
   unfold core.engine.keys.Engine.key_of_a_command
   have k0 : ∀ K, Ran q K self self := fun K => Ran.refl h ht
@@ -9991,17 +10447,17 @@ theorem core.engine.keys.Engine.key_of_a_command.sp (q : Prop) (self : core.engi
       · refine T.ok ⟨by simp, ?_⟩
         intro h' hh; cases hh; exact ⟨by simp, k0 _⟩
     · rename_i hit _
-      refine T.bind (core.engine.command.Engine.run.sp q self hit h ht) ?_
+      refine T.bind (core.engine.command.Engine.run.sp q self hit h ht (fun _ i hi => ho.2 i (by rw [hi]))) ?_
       rintro r - h1
       refine T.ok ⟨by simp, ?_⟩
       intro h' hh; cases hh
       refine ⟨by simp, h1.mono ?_⟩
       intro id hr
       cases hit with
-      | Command i => exact ho i rfl id hr
+      | Command i => exact ho.1 i rfl id hr
       | _ => exact hr.elim
 
-theorem core.engine.keys.Engine.key_of_the_log.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key_of_the_log.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key_of_the_log self p) (KeyedIf q (Fit self) self) := by
   unfold core.engine.keys.Engine.key_of_the_log
   have k0 : KeyedIf q (Fit self) self (none, self) := ⟨fun _ => rfl, by simp⟩
@@ -10053,7 +10509,7 @@ theorem core.engine.keys.Engine.key_of_the_log.sp (q : Prop) (self : core.engine
     · exact k2
     · exact T.ok k0
 
-theorem core.engine.keys.Engine.alt_key.sp (q : Prop) (self : core.engine.Engine) (key : core.input.Key) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.alt_key.sp (q : Gh) (self : core.engine.Engine) (key : core.input.Key) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.alt_key self key) (Ran q (Fit self) self) := by
   unfold core.engine.keys.Engine.alt_key
   have k0 : ∀ K, Ran q K self self := fun K => Ran.refl h ht
@@ -10087,7 +10543,7 @@ theorem core.engine.keys.Engine.alt_key.sp (q : Prop) (self : core.engine.Engine
     rename_i place _ _ c hc
     have k1 : (c.primary = true ∨ c.direct = true) → T True (core.engine.command.Engine.run self (.Command place)) (Ran q (Fit self) self) := by
       intro hp
-      refine T.mono (core.engine.command.Engine.run.sp q self _ h ht) ?_
+      refine T.mono (core.engine.command.Engine.run.sp q self _ h ht (by intro _ i hi; cases hi)) ?_
       rintro r - h1
       refine h1.mono ?_
       rintro id ⟨d, h2, h3, h4⟩
@@ -10099,26 +10555,26 @@ theorem core.engine.keys.Engine.alt_key.sp (q : Prop) (self : core.engine.Engine
     · rename_i hp; exact k1 (Or.inr hp)
     · exact T.mono (core.engine.keys.Engine.name_folded.sp q self _ h ht) (fun _ _ h => h.runs)
   · rename_i hit _
-    refine T.mono (core.engine.command.Engine.run.sp q self hit h ht) ?_
+    refine T.mono (core.engine.command.Engine.run.sp q self hit h ht (fun _ i hi => ho.2 i (by rw [hi]))) ?_
     rintro r - h1
     refine h1.mono ?_
     intro id hr
     cases hit with
-    | Command i => exact ho i rfl id hr
+    | Command i => exact ho.1 i rfl id hr
     | _ => exact hr.elim
 
 /-- Only the fold changed. -/
 def Folds (self r : core.engine.Engine) : Prop := ∃ b o, r = { self with shut := b, memory := { self.memory with shut := o } }
-theorem fold_folds (q : Prop) (self : core.engine.Engine) (b : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem fold_folds (q : Gh) (self : core.engine.Engine) (b : Bool) (h : Inv q self) (ht : Tidy self) (hs : q.sight → b = true → self.field = none) :
     T False (core.engine.draw.Engine.fold self b) (fun r => Quiet q self r ∧ Folds self r) := by
   refine T.mono (core.engine.draw.Engine.fold.sp q self b h) ?_
   rintro _ - ⟨h1, b, o, rfl⟩
-  exact ⟨⟨h1, CalmOf.refl _ _ _ _ _, ht⟩, b, o, rfl⟩
+  exact ⟨⟨h1 hs, CalmOf.refl _ _ _ _ _, ht⟩, b, o, rfl⟩
 
-theorem core.engine.keys.Engine.open_page_on_tab.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.open_page_on_tab.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.open_page_on_tab self) (Quiet q self) := by
   unfold core.engine.keys.Engine.open_page_on_tab
-  refine T.bind (T.of (fold_folds q self _ h ht)) ?_
+  refine T.bind (T.of (fold_folds q self _ h ht (fun _ h => by cases h))) ?_
   rintro s1 - ⟨h1, -⟩
   split
   · exact T.ok h1
@@ -10134,7 +10590,7 @@ theorem core.engine.keys.Engine.open_page_on_tab.sp (q : Prop) (self : core.engi
   · exact T.mono (say_quiet q s1 _ _ h1.1 h1.2.2) (fun _ _ h => h1.trans h)
   · exact T.ok h1
 
-theorem core.engine.clock.Engine.alt.sp (q : Prop) (self : core.engine.Engine) (d : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.clock.Engine.alt.sp (q : Gh) (self : core.engine.Engine) (d : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.clock.Engine.alt self d) (Quiet q self) := by
   unfold core.engine.clock.Engine.alt
   dsimp only
@@ -10150,7 +10606,7 @@ theorem Ran.awake {q} {a b : core.engine.Engine} {p : Std.Usize} (hq : a.view.qu
   refine h.mono ?_
   rintro id ⟨c, h1, h2, h3⟩
   exact ⟨c, List.mem_of_getElem? h1, h2, h3, fun h => absurd hq h⟩
-theorem run_command_ran (q : Prop) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) :
+theorem run_command_ran (q : Gh) (self : core.engine.Engine) (p : Std.Usize) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.run_command self p) (Ran q (RunAt self.view.commands.val p) self) := by
   refine T.mono (core.engine.command.Engine.run_command.sp q self p h ht) ?_
   rintro r - ⟨h1, h2, h3⟩
@@ -10166,24 +10622,29 @@ theorem go_ran (q K) (self : core.engine.Engine) (g : core.view.Goto) (h : Inv q
   refine T.mono (core.engine.draw.Engine.go.sp q _ _ h) ?_
   rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
   exact Goes.runs0 ⟨h6, h7, ht⟩
-theorem focus_search_quiet (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem focus_search_quiet (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.focus.Engine.focus_search self) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_search.sp _)) ?_
-  rintro r - (⟨-, rfl⟩ | ⟨h1, c, rfl⟩)
+  refine T.mono (core.engine.focus.Engine.focus_search.sp _) ?_
+  rintro r - (⟨-, rfl⟩ | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
   · exact Quiet.refl h ht
-  · exact ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-theorem focus_list_quiet (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
+  · exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+theorem focus_list_quiet (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.focus.Engine.focus_list self) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_list.sp _)) ?_
-  rintro r - rfl
-  exact ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-theorem focus_field_quiet (q : Prop) (self : core.engine.Engine) (o : Option Std.Usize) (h : Inv q self) (ho : ∀ k, o = some k → k.val < self.view.fields.val.length) :
+  refine T.mono (core.engine.focus.Engine.focus_list.sp _) ?_
+  rintro r - (⟨-, rfl⟩ | ⟨h1, O, rfl, h3⟩)
+  · exact Quiet.refl h ht
+  · exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+theorem focus_field_quiet (q : Gh) (self : core.engine.Engine) (o : Option Std.Usize) (h : Inv q self) (ho : ∀ k, o = some k → k.val < self.view.fields.val.length)
+    (hs : ∀ k, o = some k → Seeable q self k) :
     T True (core.engine.focus.Engine.focus_field self o) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_field.sp _ _)) ?_
-  rintro r - rfl
-  refine ⟨{ h with fieldIn := ho, editOk := fun h => absurd rfl h, searchOk := by intro h; cases h }, CalmOf.refl _ _ _ _ _, fun h => absurd rfl h⟩
-theorem fold_quiet (q : Prop) (self : core.engine.Engine) (b : Bool) (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.draw.Engine.fold self b) (Quiet q self) := T.mono (T.of (fold_folds q self b h ht)) (fun _ _ h => h.1)
+  refine T.mono (core.engine.focus.Engine.focus_field.sp _ _) ?_
+  rintro r - ⟨O, rfl, h3⟩
+  refine ⟨{ h with fieldIn := ho, editOk := fun h => absurd rfl h, askOk := fun h => absurd rfl h, awakeOk := by (intro h; cases h), seenOk := fun h1 h2 k hk => hs k hk h1 h2 }, by calm, fun h => absurd rfl h⟩
+theorem fold_quiet (q : Gh) (self : core.engine.Engine) (b : Bool) (h : Inv q self) (ht : Tidy self) (hs : q.sight → b = true → self.field = none) :
+    T True (core.engine.draw.Engine.fold self b) (Quiet q self) := T.mono (T.of (fold_folds q self b h ht hs)) (fun _ _ h => h.1)
+/-- The marked field can be seen. -/
+theorem here {q : Gh} {self : core.engine.Engine} {k : Std.Usize} (h : Inv q self) (hk : self.field = some k) : Seeable q self k :=
+  fun h1 h2 => h.seenOk h1 h2 k hk
 
 theorem core.engine.keys.Engine.walk.sp (q K) (self : core.engine.Engine) (d : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.walk self d) (Ran q K self) := by
@@ -10237,7 +10698,7 @@ theorem core.engine.keys.Engine.walk.sp (q K) (self : core.engine.Engine) (d : B
     · exact k1
   · exact k1
 
-theorem primary_ran (q : Prop) (self : core.engine.Engine) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
+theorem primary_ran (q : Gh) (self : core.engine.Engine) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.command.Engine.run_primary self) (Ran q (Fit0 self) self) := by
   refine T.mono (core.engine.command.Engine.run_primary.sp q self h ht) ?_
   rintro r - h1
@@ -10245,7 +10706,7 @@ theorem primary_ran (q : Prop) (self : core.engine.Engine) (hq : self.view.quest
   rintro id ⟨-, p, c, h1, h2, h3⟩
   exact ⟨c, List.mem_of_getElem? h1, h2, h3, fun h => absurd hq h⟩
 
-theorem core.engine.keys.Engine.enter_field_or_act.sp (q : Prop) (self : core.engine.Engine) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.enter_field_or_act.sp (q : Gh) (self : core.engine.Engine) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.enter_field_or_act self) (Ran q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.enter_field_or_act
   have k1 : T True (do
@@ -10306,10 +10767,10 @@ theorem core.engine.keys.Engine.enter_field_or_act.sp (q : Prop) (self : core.en
       intro o _ _
       try dsimp only
       split
-      · exact T.mono (core.engine.edit.Engine.flip.sp q self _ h ht) (fun _ _ h => h.runs1)
-      · exact T.mono (enter_quiet q self _ h ht) (fun _ _ h => h.runs)
+      · exact T.mono (core.engine.edit.Engine.flip.sp q self _ h ht (here h (by assumption))) (fun _ _ h => h.runs1)
+      · exact T.mono (enter_quiet q self _ h ht (here h (by assumption))) (fun _ _ h => h.runs)
 
-theorem core.engine.keys.Engine.run_marked.sp (q : Prop) (self : core.engine.Engine) (esc : Bool) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.run_marked.sp (q : Gh) (self : core.engine.Engine) (esc : Bool) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.run_marked self esc) (fun r => Keyed q (Fit0 self) self r ∧ (r.1 ≠ .Used → r.2 = self)) := by
   unfold core.engine.keys.Engine.run_marked core.engine.keys.Engine.run_marked_loop
   have hl := vec_len_le self.view.commands
@@ -10337,7 +10798,7 @@ theorem core.engine.keys.Engine.run_marked.sp (q : Prop) (self : core.engine.Eng
     exact T.ok ⟨⟨by simp, Ran.awake hq h1⟩, by simp⟩
   repeat' (first | exact k1' | exact k2 | split)
 
-theorem core.engine.keys.Engine.key_in_field.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (inq : Bool) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key_in_field.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (inq : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key_in_field self p inq) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.key_in_field
   have k0 : ∀ x, x ≠ .NotNow → Keyed q (Fit0 self) self (x, self) := fun x hx => ⟨hx, Ran.refl h ht⟩
@@ -10372,7 +10833,7 @@ theorem core.engine.keys.Engine.key_in_field.sp (q : Prop) (self : core.engine.E
       rintro ⟨b, r⟩ - h1
       exact T.ok ⟨by simp, (Stays.quiet h1 ht).runs⟩
 
-theorem core.engine.keys.Engine.editing_key.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.editing_key.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.editing_key self p) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.editing_key
   have k0 : ∀ x, x ≠ .NotNow → Keyed q (Fit0 self) self (x, self) := fun x hx => ⟨hx, Ran.refl h ht⟩
@@ -10409,7 +10870,7 @@ theorem core.engine.keys.Engine.editing_key.sp (q : Prop) (self : core.engine.En
       rintro r - h4
       exact T.ok ⟨by simp, Goes.runs1 (Goes.afterSave h3 h4)⟩
 
-theorem core.engine.keys.Engine.search_key.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.search_key.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.search_key self p) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.search_key
   have k0 : ∀ x, x ≠ .NotNow → Keyed q (Fit0 self) self (x, self) := fun x hx => ⟨hx, Ran.refl h ht⟩
@@ -10459,11 +10920,11 @@ theorem core.engine.keys.Engine.search_key.sp (q : Prop) (self : core.engine.Eng
     intro o _ _
     try dsimp only
     split
-    · refine T.bind (focus_list_quiet q self h) ?_
+    · refine T.bind (focus_list_quiet q self h ht) ?_
       rintro r - h1
       exact T.ok ⟨by simp, h1.runs⟩
     split
-    · refine T.bind (focus_field_quiet q self next h (fun k hk => (hn.1 k hk).2.1)) ?_
+    · refine T.bind (focus_field_quiet q self next h (fun k hk => (hn.1 k hk).2.1) (fun k hk _ _ => stop_seen (hn.1 k hk).1)) ?_
       rintro r - h1
       exact T.ok ⟨by simp, h1.runs⟩
     · exact T.ok (k0 _ (by simp))
@@ -10487,14 +10948,14 @@ theorem keyed_quiet {q K} {self : core.engine.Engine} {m : Result core.engine.En
 theorem keyed_goes {q K n} {self : core.engine.Engine} {m : Result core.engine.Engine} {x : core.input.Handled} (h : T True m (Goes q n (May NoCommand NoSave) self)) (hx : x ≠ .NotNow) :
     T True (Std.bind m (fun r => ok (x, r))) (Keyed q K self) := keyed_ran (T.mono h (fun _ _ h => h.runs0)) hx
 
-theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.browsing_key.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (hq : self.view.question = none) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.browsing_key self p) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.browsing_key
   have k0 : ∀ x : core.input.Handled, x ≠ .NotNow → T True (ok (x, self)) (Keyed q (Fit0 self) self) := fun x hx => T.ok ⟨hx, Ran.refl h ht⟩
-  have kf : ∀ b, T True (do let s ← core.engine.draw.Engine.fold self b; ok (core.input.Handled.Used, s)) (Keyed q (Fit0 self) self) :=
-    fun b => keyed_quiet (fold_quiet q self b h ht) (by simp)
+  have kf : ∀ b, (b = true → self.focus ≠ .Field) → T True (do let s ← core.engine.draw.Engine.fold self b; ok (core.input.Handled.Used, s)) (Keyed q (Fit0 self) self) :=
+    fun b hb => keyed_quiet (fold_quiet q self b h ht (fun _ h => (ht (hb h)).1)) (by simp)
   have kl : T True (do let s ← core.engine.focus.Engine.focus_list self; ok (core.input.Handled.Used, s)) (Keyed q (Fit0 self) self) :=
-    keyed_quiet (focus_list_quiet q self h) (by simp)
+    keyed_quiet (focus_list_quiet q self h ht) (by simp)
   have ks : T True (do let s ← core.engine.settings.Engine.settings self none; ok (core.input.Handled.Used, s)) (Keyed q (Fit0 self) self) :=
     keyed_goes (core.engine.settings.Engine.settings.sp q self _ h ht) (by simp)
   have ke : T True (do let s ← core.engine.keys.Engine.enter_field_or_act self; ok (core.input.Handled.Used, s)) (Keyed q (Fit0 self) self) :=
@@ -10513,7 +10974,7 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
     rintro ⟨hd, s1⟩ - ⟨h1, h2⟩
     exact hP hd s1 h1 h2
   refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
-  intro onf _ _
+  intro onf _ honf
   have search : T True (do
           let b1 ← core.engine.focus.Engine.search_open self
           if p.meta
@@ -10563,20 +11024,37 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
     refine T.bind (T.of (core.engine.focus.Engine.search_open.sp _)) ?_
     intro b _ _
     exact k0 _ hx
-  have esc1 : ∀ x : core.input.Handled, x ≠ .NotNow → T True (do
+  have fold1 : ∀ x : core.input.Handled, x ≠ .NotNow → self.focus ≠ .Field → T True (do
+        let b2 ← core.engine.draw.Engine.page_can_fold self
+        if b2
+        then
+          let self1 ← core.engine.draw.Engine.fold self true
+          ok (core.input.Handled.Used, self1)
+        else ok (x, self)) (Keyed q (Fit0 self) self) := by
+    intro x hx hn
+    refine T.bind (T.of (core.engine.draw.Engine.page_can_fold.sp _)) ?_
+    intro b _ _
+    split
+    · exact kf _ (fun _ => hn)
+    · exact k0 _ hx
+  have esc1 : ∀ x : core.input.Handled, x ≠ .NotNow → self.focus ≠ .Field → T True (do
       let o ← core.engine.focus.Engine.first_row self
       let b1 := core.option.Option.is_some o
       if b1
       then
-        let self1 ← core.engine.draw.Engine.fold self true
-        ok (core.input.Handled.Used, self1)
+        let b2 ← core.engine.draw.Engine.page_can_fold self
+        if b2
+        then
+          let self1 ← core.engine.draw.Engine.fold self true
+          ok (core.input.Handled.Used, self1)
+        else ok (x, self)
       else ok (x, self)) (Keyed q (Fit0 self) self) := by
-    intro x hx
+    intro x hx hn
     refine T.bind (T.of (core.engine.focus.Engine.first_row.sp _)) ?_
     intro o _ _
     try dsimp only
     split
-    · exact kf _
+    · exact fold1 _ hx hn
     · exact k0 _ hx
   have esc2 : T True (do
         let o ← core.engine.focus.Engine.first_row self
@@ -10589,8 +11067,12 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
           let b2 := core.option.Option.is_some o
           if b2
           then
-            let self1 ← core.engine.draw.Engine.fold self true
-            ok (core.input.Handled.Used, self1)
+            let b3 ← core.engine.draw.Engine.page_can_fold self
+            if b3
+            then
+              let self1 ← core.engine.draw.Engine.fold self true
+              ok (core.input.Handled.Used, self1)
+            else ok (core.input.Handled.ToShell, self)
           else ok (core.input.Handled.ToShell, self)) (Keyed q (Fit0 self) self) := by
     refine T.bind (T.of (core.engine.focus.Engine.first_row.sp _)) ?_
     intro o _ _
@@ -10623,7 +11105,7 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
         refine T.bind (T.of (core.engine.focus.Engine.in_settings.sp _)) ?_
         intro b _ _
         cases b <;> simp only [Bool.false_eq_true, if_true, if_false]
-        · exact esc1 _ (by simp)
+        · exact esc1 .ToShell (by simp) (by simpa using honf)
         · exact ks
       · exact T.ok ⟨by simp, h1.2⟩
     · refine T.bind (T.of (core.engine.focus.Engine.in_settings.sp _)) ?_
@@ -10640,9 +11122,12 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
     · refine T.bind (T.of (core.engine.keys.Engine.why_no_field.sp _)) ?_
       intro sy _ _
       exact keyed_quiet (say_quiet q self _ _ h ht) (by simp)
-    · refine T.bind (focus_field_quiet q self _ h (fun k hk => (ho.1 k hk).2.1)) ?_
-      rintro r - ⟨h1, h2, h3⟩
-      refine T.ok ⟨by simp, Quiet.runs ⟨by inv, h2, h3⟩⟩
+    · refine T.bind (focus_field_quiet q self _ h (fun k hk => (ho.1 k hk).2.1) (fun k hk _ _ => stop_seen (ho.1 k hk).1)) ?_
+      rintro r - h1
+      refine T.bind (core.engine.draw.Engine.hush.sp _) ?_
+      rintro _ - ⟨O, rfl, h5⟩
+      have h2 := h1.1
+      exact T.ok ⟨by simp, Quiet.runs (h1.trans ⟨by inv, by calm, h1.2.2⟩)⟩
   · exact nothing _ (by simp)
   · exact nothing _ (by simp)
   · exact kw _
@@ -10654,14 +11139,14 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
     swap
     · exact ks
     cases onf <;> simp only [Bool.false_eq_true, if_true, if_false]
-    · exact esc1 _ (by simp)
+    · exact esc1 .Used (by simp) (by simpa using honf)
     · refine T.bind (T.of (core.engine.focus.Engine.first_row.sp _)) ?_
       intro o _ _
       try dsimp only
       cases core.option.Option.is_some o <;> simp only [Bool.false_eq_true, if_true, if_false]
       · exact k0 _ (by simp)
       · exact kl
-  · exact kf _
+  · exact kf _ (by simp)
   · exact nothing _ (by simp)
   · exact nothing _ (by simp)
   · exact kp _
@@ -10669,6 +11154,21 @@ theorem core.engine.keys.Engine.browsing_key.sp (q : Prop) (self : core.engine.E
   · exact nothing _ (by simp)
   · exact nothing _ (by simp)
   · exact nothing _ (by simp)
+
+theorem on_switch_here (self : core.engine.Engine) :
+    T False (core.engine.keys.Engine.on_switch self) (fun r => ∀ p, r = some p → self.field = some p) := by
+  unfold core.engine.keys.Engine.on_switch
+  split
+  · exact T.ok (by simp)
+  rename_i hf
+  sq_simp
+  split
+  · exact T.ok (by simp)
+  refine T.bind (T.of (core.field.Control.is_switch.sp _)) ?_
+  intro b _ _
+  split
+  · exact T.ok (fun _ h => h)
+  · exact T.ok (by simp)
 
 theorem question_primary_fit (self : core.engine.Engine) :
     T False (core.engine.keys.Engine.question_primary self) (fun r => ∀ i, r = some i → ∃ c, self.view.commands.val[i.val]? = some c ∧ c.place = .Question) := by
@@ -10696,10 +11196,10 @@ theorem question_primary_fit (self : core.engine.Engine) :
     exact ⟨c, hc, hb.1 (by assumption)⟩
   · exact T.ok ⟨hi', rfl⟩
 
-theorem core.engine.keys.Engine.submit.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.submit.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) (hqn : self.view.question ≠ none) :
     T True (core.engine.keys.Engine.submit self) (Ran q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.submit
-  refine T.bind (core.engine.command.Engine.refuse.sp q self h ht) ?_
+  refine T.bind (core.engine.command.Engine.refuse.sp q self h ht hqn) ?_
   rintro ⟨b, s1⟩ - ⟨h1, h2, h3, h4⟩
   dsimp only at h1 h2 h3 h4
   simp only [uncurry_any]
@@ -10729,12 +11229,12 @@ theorem core.engine.keys.Engine.submit.sp (q : Prop) (self : core.engine.Engine)
     rw [h5] at he; cases he
     exact ⟨d, List.mem_of_getElem? h5, hi, hs, fun _ => h6⟩
 
-theorem core.engine.keys.Engine.question_key.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.question_key.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.question_key self p) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.question_key
   have k0 : ∀ x : core.input.Handled, x ≠ .NotNow → T True (ok (x, self)) (Keyed q (Fit0 self) self) := fun x hx => T.ok ⟨hx, Ran.refl h ht⟩
   have kf := core.engine.keys.Engine.key_in_field.sp q self p true h ht
-  have ks := keyed_ran (x := .Used) (core.engine.keys.Engine.submit.sp q self h ht) (by simp)
+  have ks := fun hqn => keyed_ran (x := .Used) (core.engine.keys.Engine.submit.sp q self h ht hqn) (by simp)
   have kd : T True (do
       let _ ← core.engine.keys.Engine.on_switch self
       let b := core.option.Option.is_some self.edit
@@ -10749,6 +11249,12 @@ theorem core.engine.keys.Engine.question_key.sp (q : Prop) (self : core.engine.E
     · exact k0 _ (by simp)
   split
   · exact k0 _ (by simp)
+  rename_i qq hqq
+  have hqn : self.view.question ≠ none := by rw [hqq]; simp
+  replace ks := ks hqn
+  have hon : ∀ p : Std.Usize, core.engine.keys.Engine.on_switch self = ok (some p) → Seeable q self p := by
+    intro p hp
+    exact here h ((on_switch_here self).get hp p rfl)
   split
   all_goals (try exact kd)
   · refine T.bind (T.of (core.engine.keys.Engine.on_switch.sp _)) ?_
@@ -10759,7 +11265,7 @@ theorem core.engine.keys.Engine.question_key.sp (q : Prop) (self : core.engine.E
       · exact kf
       · exact k0 _ (by simp)
     · split
-      · exact keyed_ran (T.mono (core.engine.edit.Engine.flip.sp q self _ h ht) (fun _ _ h => h.runs1)) (by simp)
+      · exact keyed_ran (T.mono (core.engine.edit.Engine.flip.sp q self _ h ht (hon _ (by assumption))) (fun _ _ h => h.runs1)) (by simp)
       · split
         · exact kf
         · exact k0 _ (by simp)
@@ -10784,15 +11290,16 @@ theorem core.engine.keys.Engine.question_key.sp (q : Prop) (self : core.engine.E
     refine T.ok ⟨by simp, Goes.runs0 (n := none) ⟨by inv, Or.inr ?_, fun hn => ⟨(ht hn).1, rfl⟩⟩⟩
     halt
   · refine T.bind (T.of (core.engine.focus.Engine.step.sp _ _)) ?_
-    intro o _ _
+    intro o _ ho
     split
     · exact k0 _ (by simp)
-    · have h2 : Inv q { self with edit := none } := by inv
-      refine T.bind (enter_goes q _ _ h2 (fun hn => ⟨(ht hn).1, rfl⟩)) ?_
+    · rename_i next _
+      have h2 : Inv q { self with edit := none } := by inv
+      refine T.bind (enter_goes q _ _ h2 (fun hn => ⟨(ht hn).1, rfl⟩) (fun _ _ => stop_seen (ho.1 next rfl).1)) ?_
       rintro ⟨b, r⟩ - h1
       exact T.ok ⟨by simp, Quiet.runs h1⟩
 
-theorem core.engine.keys.Engine.key_at_the_marker.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key_at_the_marker.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key_at_the_marker self p) (Keyed q (Fit0 self) self) := by
   unfold core.engine.keys.Engine.key_at_the_marker
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
@@ -10828,15 +11335,15 @@ theorem core.engine.keys.Engine.is_second_enter.sp (self : core.engine.Engine) (
   · exact T.ok ⟨_, rfl⟩
 
 /-- What the keys of the panel as a whole bring about. Only a function key opens the page before it is looked at. -/
-def KeyedPanel (q : Prop) (p : core.input.Press) (self : core.engine.Engine) (r : Option core.input.Handled × core.engine.Engine) : Prop :=
+def KeyedPanel (q : Gh) (p : core.input.Press) (self : core.engine.Engine) (r : Option core.input.Handled × core.engine.Engine) : Prop :=
   (r.1 = none → (p.alt = true → p.ctrl = true) ∧ Quiet q self r.2 ∧ (r.2 = self ∨ (Folds self r.2 ∧ ∃ n, p.key = core.input.Key.F n))) ∧
   ∀ h, r.1 = some h → h ≠ .NotNow ∧ Ran q (fun id => Fit0 self id ∧ ((∀ n, p.key ≠ core.input.Key.F n) → Fit self id)) self r.2
 
-theorem core.engine.keys.Engine.key_of_the_panel.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key_of_the_panel.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key_of_the_panel self p) (KeyedPanel q p self) := by
   unfold core.engine.keys.Engine.key_of_the_panel
   refine T.bind (T.of (core.engine.focus.Engine.asks.sp _)) ?_
-  intro b _ _
+  intro b _ hba
   refine T.bind (Q := fun _ => True) ?_ ?_
   · split
     · exact T.ok trivial
@@ -10901,7 +11408,7 @@ theorem core.engine.keys.Engine.key_of_the_panel.sp (q : Prop) (self : core.engi
         refine T.bind (T.of (core.engine.command.Engine.folded_tab.sp _ _)) ?_
         intro b2 _ _
         split
-        · refine T.mono (T.of (fold_folds q self _ h ht)) ?_
+        · refine T.mono (T.of (fold_folds q self _ h ht (by simp))) ?_
           rintro r - ⟨h1, h2⟩
           exact ⟨h1, Or.inr ⟨h2, _, hk _ rfl⟩⟩
         · exact T.ok k0
@@ -10932,7 +11439,7 @@ theorem core.engine.keys.Engine.key_of_the_panel.sp (q : Prop) (self : core.engi
       · refine T.ok ⟨by simp, ?_⟩
         intro hh hs; cases hs
         exact ⟨by simp, Ran.refl h ht⟩
-      · refine T.bind (core.engine.command.Engine.next_tab.sp q self _ h ht) ?_
+      · refine T.bind (core.engine.command.Engine.next_tab.sp q self _ h ht (fun _ => by cases hq : self.view.question <;> simp_all)) ?_
         rintro r - h1
         refine T.ok ⟨by simp, ?_⟩
         intro hh hs; cases hs
@@ -10955,7 +11462,7 @@ theorem Ran.after {q K} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : Ra
   · exact Or.inl (h1.2.1.any.wide.trans_any (h4.mono id id (fun _ h => h) (fun _ h => h.save hf)))
   · exact Or.inr (HaltOf.after h1.2.1.any.wide (h4.mono id id (fun _ h => h.save hf)))
 
-theorem core.engine.keys.Engine.key.sp (q : Prop) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.keys.Engine.key.sp (q : Gh) (self : core.engine.Engine) (p : core.input.Press) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.keys.Engine.key self p) (Keyed q (KeyMay self p) self) := by
   unfold core.engine.keys.Engine.key
   refine T.bind (Q := fun r => r.1 = p.key) ?_ ?_
@@ -11060,7 +11567,7 @@ theorem core.engine.keys.Engine.key.sp (q : Prop) (self : core.engine.Engine) (p
 /-! ## Eng16a -/
 
 /-- What an entry of the list leads to, but for time passing. -/
-def Leads (q : Prop) (n : Nat) (self r : core.engine.Engine) : Prop :=
+def Leads (q : Gh) (n : Nat) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Did True True (some n) (May NoCommand NoSave) self r ∧ Loose r
 theorem Quiet.leads {q n} {a b : core.engine.Engine} (h : Quiet q a b) : Leads q n a b :=
   ⟨h.1, Or.inl (h.2.1.mono id id (fun x hx => by simp [Within] at *; omega) (fun _ h => h)), Or.inl h.2.2⟩
@@ -11074,81 +11581,87 @@ theorem Leads.after {q n} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : 
   rcases h2.2.1 with h | h
   · exact Or.inl (h1.2.1.trans h (by simp [Within]))
   · exact Or.inr (HaltOf.after h1.2.1 h)
-theorem say_left_quiet (q : Prop) (self : core.engine.Engine) (l : core.say.Left) (h : Inv q self) (ht : Tidy self) :
+theorem say_left_quiet (q : Gh) (self : core.engine.Engine) (l : core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.say_left self l) (Quiet q self) := by
   unfold core.engine.search.Engine.say_left
   refine T.bind (say_quiet q self _ _ h ht) ?_
   rintro r - ⟨h1, h2, h3⟩
   exact T.ok ⟨by inv, h2, h3⟩
-theorem focus_field_q (q : Prop) (self : core.engine.Engine) (o : Option Std.Usize) (h : Inv q self) (ho : ∀ k, o = some k → k.val < self.view.fields.val.length) :
-    T True (core.engine.focus.Engine.focus_field self o) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_field.sp _ _)) ?_
-  rintro r - rfl
-  refine ⟨{ h with fieldIn := ho, editOk := fun h => absurd rfl h, searchOk := by intro h; cases h }, CalmOf.refl _ _ _ _ _, fun h => absurd rfl h⟩
-theorem focus_search_q (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
+theorem focus_search_q (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
     T True (core.engine.focus.Engine.focus_search self) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_search.sp _)) ?_
-  rintro r - (⟨h1, rfl⟩ | ⟨h1, c, rfl⟩)
+  refine T.mono (core.engine.focus.Engine.focus_search.sp _) ?_
+  rintro r - (⟨h1, rfl⟩ | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
   · refine Quiet.refl h ?_
     rcases ht with ht | ht
     · exact ht
-    · exact absurd (h.searchOk ht) h1
-  · exact ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-theorem focus_search_at_q (q : Prop) (self : core.engine.Engine) (c : core.text.Selection) (h : Inv q self) (ht : Tidy self) :
+    · exact absurd ⟨h.searchOk ht, h.awakeOk ht⟩ h1
+  · exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+theorem focus_search_at_q (q : Gh) (self : core.engine.Engine) (c : core.text.Selection) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.focus.Engine.focus_search_at self c) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_search_at.sp _ _)) ?_
-  rintro r - (⟨h1, c, rfl⟩ | ⟨h1, c, rfl⟩)
+  refine T.mono (core.engine.focus.Engine.focus_search_at.sp _ _) ?_
+  rintro r - (⟨-, c, rfl⟩ | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
   · exact ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
-  · exact ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-theorem focus_list_q (q : Prop) (self : core.engine.Engine) (h : Inv q self) :
-    T True (core.engine.focus.Engine.focus_list self) (Quiet q self) := by
-  refine T.mono (T.of (core.engine.focus.Engine.focus_list.sp _)) ?_
-  rintro r - rfl
-  exact ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-theorem focus_there_q (q : Prop) (self : core.engine.Engine) (id : core.ids.FieldId) (h : Inv q self) (ht : Tidy self) :
+  · exact ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+theorem focus_list_q (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+    T True (core.engine.focus.Engine.focus_list self) (Quiet q self) := focus_list_quiet q self h ht
+theorem focus_seen_q (q : Gh) (self : core.engine.Engine) (id : core.ids.FieldId) (h : Inv q self) (ht : Tidy self) :
+    T True (core.engine.focus.Engine.focus_seen self id) (Quiet q self) := by
+  refine T.mono (core.engine.focus.Engine.focus_seen.sp _ _) ?_
+  rintro _ - (rfl | ⟨k, O, rfl, h5, h6, h7⟩)
+  · exact Quiet.refl h ht
+  · refine ⟨?_, by calm, fun hn => absurd rfl hn⟩
+    exact { h with fieldIn := by (intro j hj; cases hj; exact h5), editOk := fun h => absurd rfl h, askOk := fun h => absurd rfl h, awakeOk := by (intro h; cases h), seenOk := by (intro _ _ j hj; cases hj; exact h6) }
+theorem lost_quiet (q : Gh) (self : core.engine.Engine) (o : Option core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
+    T True (core.engine.draw.Engine.tell_lost self o) (Quiet q self) := by
+  refine T.mono (core.engine.draw.Engine.tell_lost.sp _ _) ?_
+  rintro _ - ⟨O, rfl, h3⟩
+  exact ⟨by inv, by calm, ht⟩
+theorem behind_log_quiet (q : Gh) (self : core.engine.Engine) (f : Option core.memory.BehindLog) (h : Inv q self) (ht : Tidy self) :
     T True (do
-        let o ← core.view.View.any_field self.view id
-        match o with
-        | none => ok self
-        | some _ => core.engine.focus.Engine.focus_field self o) (Quiet q self) := by
-  refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
-  intro o _ ho
-  split
-  · exact T.ok (Quiet.refl h ht)
-  · refine focus_field_q q self _ h ?_
-    intro k hk
-    obtain ⟨x, hx, -⟩ := ho k hk
-    exact lt_got hx
+        let (there, s) ← core.engine.settings.Engine.draft_behind_the_log self
+        let s1 ← core.engine.draw.Engine.tell_lost s there
+        ok { s1 with memory := { s1.memory with log := f } }) (Quiet q self) := by
+  refine T.bind (T.of (draft_behind.sp _)) ?_
+  rintro _ - ⟨o, l, rfl⟩
+  have h1 : Quiet q self { self with memory := { self.memory with log := l } } := ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
+  refine T.bind (lost_quiet q _ o h1.1 h1.2.2) ?_
+  rintro s1 - h2
+  replace h2 := h1.trans h2
+  obtain ⟨h4, h5, h6⟩ := h2
+  exact T.ok ⟨by inv, h5, h6⟩
 
-theorem core.engine.settings.Engine.log_left.sp (q : Prop) (self : core.engine.Engine) (b : Option core.memory.BehindLog) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.settings.Engine.log_left.sp (q : Gh) (self : core.engine.Engine) (b : Option core.memory.BehindLog) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.settings.Engine.log_left self b) (Quiet q self) := by
   unfold core.engine.settings.Engine.log_left
+  have there : ∀ (s : core.engine.Engine) (o : Option core.ids.FieldId), Quiet q self s → T True (match o with
+          | none => ok s
+          | some id =>
+            match s.edit with
+            | none => core.engine.focus.Engine.focus_seen s id
+            | some _ => ok s) (Quiet q self) := by
+    intro s o hs
+    split
+    · exact T.ok hs
+    split
+    · exact T.mono (focus_seen_q q s _ hs.1 hs.2.2) (fun _ _ h => hs.trans h)
+    · exact T.ok hs
   split
   · exact T.ok (Quiet.refl h ht)
   split
-  · split
-    · exact T.ok (Quiet.refl h ht)
-    · exact focus_there_q q self _ h ht
+  · refine T.bind (there self _ (Quiet.refl h ht)) ?_
+    rintro s1 - h1
+    exact T.mono (behind_log_quiet q s1 _ h1.1 h1.2.2) (fun _ _ h => h1.trans h)
   · refine T.bind (core.engine.edit.Engine.resume.sp q self _ h ht) ?_
     rintro ⟨b1, s1⟩ - h1
     replace h1 : Quiet q self s1 := h1
     simp only [uncurry_any]
     split
     · exact T.ok h1
-    refine T.bind (Q := fun _ => True) ?_ ?_
-    · eng
-      all_goals trivial
-    intro b2 _ _
-    refine T.bind (Q := Quiet q self) ?_ ?_
-    · split
-      · exact T.mono (tell_quiet q s1 _ h1.1 h1.2.2 (fun h => h) trivial) (fun _ _ h => h1.trans h)
-      · exact T.ok h1
+    refine T.bind (there s1 _ h1) ?_
     rintro s2 - h2
-    split
-    · exact T.ok h2
-    · exact T.mono (focus_there_q q s2 _ h2.1 h2.2.2) (fun _ _ h => h2.trans h)
+    exact T.mono (behind_log_quiet q s2 _ h2.1 h2.2.2) (fun _ _ h => h2.trans h)
 
-theorem core.engine.settings.Engine.settings_left.sp (q : Prop) (self : core.engine.Engine) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.settings.Engine.settings_left.sp (q : Gh) (self : core.engine.Engine) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.settings.Engine.settings_left self l) (Quiet q self) := by
   unfold core.engine.settings.Engine.settings_left
   simp only [uncurry_any]
@@ -11189,27 +11702,27 @@ theorem core.engine.settings.Engine.settings_left.sp (q : Prop) (self : core.eng
       · exact T.ok h1
       split
       · exact T.ok h1
-      refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
-      intro o3 _ ho
-      split
-      · exact T.ok h1
-      refine T.bind (T.of (core.engine.focus.Engine.field_seen.sp _ _)) ?_
-      intro b _ _
-      split
-      · refine T.mono (focus_field_q q s1 _ h1.1 ?_) (fun _ _ h => h1.trans h)
-        intro k hk
-        obtain ⟨x, hx, -⟩ := ho k hk
-        exact lt_got hx
-      · exact T.ok h1
+      · exact T.mono (focus_seen_q q s1 _ h1.1 h1.2.2) (fun _ _ h => h1.trans h)
   rintro s2 - h2
-  have left : T True (match l with
-      | none => ok s2
-      | some l => core.engine.search.Engine.say_left s2 l) (Quiet q self) := by
+  have left : ∀ o, T True (do
+      let self3 ←
+        if res = true
+        then ok s2
+        else core.engine.draw.Engine.tell_lost s2 o
+      match l with
+      | none => ok self3
+      | some l => core.engine.search.Engine.say_left self3 l) (Quiet q self) := by
+    intro o
+    refine T.bind (Q := Quiet q self) ?_ ?_
+    · split
+      · exact T.ok h2
+      · exact T.mono (lost_quiet q s2 _ h2.1 h2.2.2) (fun _ _ h => h2.trans h)
+    rintro s3 - h3
     split
-    · exact T.ok h2
-    · exact T.mono (say_left_quiet q s2 _ h2.1 h2.2.2) (fun _ _ h => h2.trans h)
+    · exact T.ok h3
+    · exact T.mono (say_left_quiet q s3 _ h3.1 h3.2.2) (fun _ _ h => h3.trans h)
   split
-  · exact left
+  · exact left _
   try dsimp only
   split
   · refine T.bind (say_quiet q s2 _ _ h2.1 h2.2.2) ?_
@@ -11223,23 +11736,18 @@ theorem core.engine.settings.Engine.settings_left.sp (q : Prop) (self : core.eng
     · obtain ⟨h4, h5, h6⟩ := h3
       exact T.ok ⟨by inv, h5, h6⟩
     · exact T.ok h3
-  · exact left
+  · exact left _
 
-theorem core.engine.search.Engine.search_again.sp (q : Prop) (self : core.engine.Engine) (had : Bool) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
+theorem core.engine.search.Engine.search_again.sp (q : Gh) (self : core.engine.Engine) (had : Bool) (h : Inv q self) (ht : Tidy self ∨ self.focus = .Search) :
     T True (core.engine.search.Engine.search_again self had) (Leads q 1 self) := by
   unfold core.engine.search.Engine.search_again
   refine T.bind (T.of (core.engine.focus.Engine.mark_search.sp _)) ?_
-  rintro s1 - ⟨f, c, rfl, h1, h2⟩
-  have h3 : Inv q { self with focus := f, search_chosen := c } := by
-    refine { h with searchOk := ?_ }
-    intro hf
-    cases hq : self.view.question with
-    | none => rfl
-    | some x => rw [h2 (by rw [hq]; simp)] at hf; rw [← hq]; exact h.searchOk hf
+  rintro s1 - ⟨f, c, rfl, h1⟩
+  have h3 : Inv q { self with focus := f, search_chosen := c } := Always.marked h h1
   have h4 : TidyOf f self.field self.edit ∨ f = .Search := by
-    cases hq : self.view.question with
-    | none => exact Or.inr (h1 hq)
-    | some x => rw [h2 (by rw [hq]; simp)]; exact ht
+    rcases h1 with ⟨rfl, -⟩ | ⟨h1, -⟩
+    · exact ht
+    · exact Or.inr h1
   split
   · refine T.mono (core.engine.search.Engine.search_now.sp q _ h3 h4) ?_
     rintro r - ⟨h5, h6, h7, h8⟩
@@ -11254,22 +11762,21 @@ theorem core.engine.search.Engine.search_again.sp (q : Prop) (self : core.engine
       · exact h4
       · exact absurd h4 hf
 
-theorem core.engine.search.Engine.row_done.sp (q : Prop) (self : core.engine.Engine) (f : core.engine.Focus) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.row_done.sp (q : Gh) (self : core.engine.Engine) (f : core.engine.Focus) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.row_done self f l) (Quiet q self) := by
   unfold core.engine.search.Engine.row_done
   refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
   intro b _ _
   refine T.bind (Q := Quiet q self) ?_ ?_
   · split
-    · have k1 : Quiet q self { self with edit := none } := ⟨by inv, CalmOf.refl _ _ _ _ _, fun hn => ⟨(ht hn).1, rfl⟩⟩
-      exact T.mono (focus_search_q q _ k1.1 (Or.inl k1.2.2)) (fun _ _ h => k1.trans h)
-    · exact focus_list_q q self h
+    · exact focus_search_q q self h (Or.inl ht)
+    · exact focus_list_q q self h ht
   rintro s1 - h1
   split
   · exact T.ok h1
   · exact T.mono (say_left_quiet q s1 _ h1.1 h1.2.2) (fun _ _ h => h1.trans h)
 
-theorem core.engine.search.Engine.row_drawn.sp (q : Prop) (self : core.engine.Engine) (row : core.ids.RowId) (f : core.engine.Focus) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.row_drawn.sp (q : Gh) (self : core.engine.Engine) (row : core.ids.RowId) (f : core.engine.Focus) (l : Option core.say.Left) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.row_drawn self row f l) (Quiet q self) := by
   unfold core.engine.search.Engine.row_drawn
   refine T.bind (T.of (core.view.View.row_place.sp _ _)) ?_
@@ -11289,7 +11796,7 @@ theorem core.engine.search.Engine.row_drawn.sp (q : Prop) (self : core.engine.En
   intro o1 _ h1
   exact core.engine.search.Engine.row_done.sp q _ f l { h with rowIn := h1 } ht
 
-theorem core.engine.search.Engine.row_told.sp (q : Prop) (self : core.engine.Engine) (row : core.ids.RowId) (to' : Option core.ids.StateId) (f : core.engine.Focus) (l : Option core.say.Left)
+theorem core.engine.search.Engine.row_told.sp (q : Gh) (self : core.engine.Engine) (row : core.ids.RowId) (to' : Option core.ids.StateId) (f : core.engine.Focus) (l : Option core.say.Left)
     (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.row_told self row to' f l) (Leads q 1 self) := by
   unfold core.engine.search.Engine.row_told
@@ -11305,7 +11812,7 @@ theorem core.engine.search.Engine.row_told.sp (q : Prop) (self : core.engine.Eng
     · exact ⟨h7, Or.inl h6, Or.inl ht⟩
     · exact ⟨h7, Or.inr (HaltOf.after h6.any (h8.mono id id (fun _ h => h))), Or.inl ht⟩
 
-theorem core.engine.search.Engine.reselect.sp (q : Prop) (self : core.engine.Engine) (f : core.engine.Focus) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.reselect.sp (q : Gh) (self : core.engine.Engine) (f : core.engine.Focus) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.reselect self f) (Leads q 0 self) := by
   unfold core.engine.search.Engine.reselect
   have k0 := Quiet.refl h ht
@@ -11325,12 +11832,10 @@ theorem core.engine.search.Engine.reselect.sp (q : Prop) (self : core.engine.Eng
   refine T.bind (Q := fun _ => True) ?_ ?_
   · split <;> exact T.ok trivial
   intro to1 _ _
-  simp only [uncurry_any]
-  have k1 : ∀ o, Quiet q self { self with just_left := o } := fun o => ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
   refine T.bind (Q := Quiet q self) ?_ ?_
-  · split
-    · exact T.ok (k1 _)
-    · exact T.mono (tell_quiet q _ _ (k1 _).1 ht (fun h => h) trivial) (fun _ _ h => (k1 _).trans h)
+  · refine T.mono (core.engine.draw.Engine.unread.sp _) ?_
+    rintro _ - ⟨O, rfl, h3⟩
+    exact ⟨by inv, by calm, ht⟩
   rintro s1 - h1
   refine T.mono (core.engine.search.Engine.pick_row.sp q s1 _ _ h1.1) ?_
   rintro r - ⟨h2, rfl | ⟨h3, h4, h5, h6⟩⟩
@@ -11350,7 +11855,7 @@ theorem SameRows.set {l : List core.find.Row} {k : Nat} {x y : core.find.Row} (h
     · rfl)
   exact this
 
-theorem core.engine.act.Engine.follow_row.sp (q : Prop) (self : core.engine.Engine) (new : core.find.Row) (h : Inv q self) :
+theorem core.engine.act.Engine.follow_row.sp (q : Gh) (self : core.engine.Engine) (new : core.find.Row) (h : Inv q self) :
     T True (core.engine.act.Engine.follow_row self new) (fun r => ∃ R, r.1 = { self with view := { self.view with rows := R } } ∧
       SameRows self.view.rows.val R.val) := by
   unfold core.engine.act.Engine.follow_row
@@ -11366,22 +11871,12 @@ theorem core.engine.act.Engine.follow_row.sp (q : Prop) (self : core.engine.Engi
     simp only [vec_mk_val, slice_set_some, vec_slice_val]
     exact SameRows.set hx hid.symm
 
-theorem core.engine.act.Engine.follow_field.sp (q : Prop) (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field)
-    (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.act.Engine.follow_field self place new) (fun r => ∃ F, r.1 = { self with view := { self.view with fields := F } } ∧
-      Inv q r.1) := by
+theorem core.engine.act.Engine.follow_field.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field)
+    (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
+    T True (core.engine.act.Engine.follow_field self place new) (fun r => ∃ F O, r.1 = { self with view := { self.view with fields := F }, out := O } ∧
+      Inv q r.1 ∧ More self.out.val O.val) := by
   unfold core.engine.act.Engine.follow_field
-  refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
-  intro b _ hb
-  refine T.bind (Q := fun m => m = false → self.edit ≠ none → self.field ≠ some place) ?_ ?_
-  · eng
-    · intro h1 h2 h3; simp_all
-    · intro _ he
-      have : self.focus = .Field := by
-        by_cases hf : self.focus = .Field
-        · exact hf
-        · exact absurd (ht hf).2 he
-      simp_all
+  refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
   intro marked _ hm
   refine T.bind (T.of (core.engine.focus.Engine.owner.sp _)) ?_
   intro o _ _
@@ -11389,25 +11884,43 @@ theorem core.engine.act.Engine.follow_field.sp (q : Prop) (self : core.engine.En
   intro o1 _ _
   dsimp only
   split
-  · exact T.ok ⟨_, rfl, h⟩
+  · exact T.ok ⟨_, _, rfl, h, More.refl _⟩
   split
-  · exact T.ok ⟨_, rfl, h⟩
-  replace hm := hm (by simp_all)
+  · exact T.ok ⟨_, _, rfl, h, More.refl _⟩
+  replace hm : self.field ≠ some place := by intro h; simp_all
+  refine T.bind (T.of (core.field.Control.value.sp _)) ?_
+  intro v _ _
+  refine T.bind (T.of (core.engine.act.Engine.shows_refused.sp _ _ _)) ?_
+  intro refused _ _
   sq_simp
+  have fin : ∀ (F : alloc.vec.Vec core.field.Field) (w : core.field.Field), Inv q { self with view := { self.view with fields := F } } →
+      T True (if refused then do
+          let self1 ← core.engine.Engine.tell { self with view := { self.view with fields := F } } (core.input.Effect.DraftLost w.id)
+          ok (self1, w)
+        else ok ({ self with view := { self.view with fields := F } }, w)) (fun r => ∃ F O, r.1 = { self with view := { self.view with fields := F }, out := O } ∧
+      Inv q r.1 ∧ More self.out.val O.val) := by
+    intro F w hi
+    split
+    · refine T.bind (core.engine.Engine.tell.sp _ _) ?_
+      rintro _ - ⟨O, rfl, h3⟩
+      exact T.ok ⟨_, _, rfl, by inv, _, h3, by simp [Asks, May]⟩
+    · exact T.ok ⟨_, _, rfl, hi, More.refl _⟩
   cases hf : self.view.fields.val[place.val]? with
   | none =>
-    eng
-    exact ⟨_, rfl, by inv⟩
+    simp only [bind_ok']
+    refine fin _ _ ?_
+    exact h
   | some f =>
+    refine T.bind (Q := fun p => Inv q { self with view := { self.view with fields := p.1 } }) ?_ (fun p _ hp => fin p.1 p.2 hp)
     refine T.bind (T.of (core.field.Control.held.sp _)) ?_
     intro held _ _
     (try sq_simp)
     refine T.bind (T.of (core.field.Control.hold.sp _ _)) ?_
     intro c _ hc
-    refine T.ok ⟨_, rfl, ?_⟩
+    refine T.ok ?_
     have hset : ∀ g : core.field.Field, (alloc.vec.Vec.mk (self.view.fields.slice.set_opt place (some g))).val = self.view.fields.val.set place.val g := by
       intro g; simp only [vec_mk_val, slice_set_some, vec_slice_val]
-    refine { h with fieldIn := ?_, editOk := ?_, waitsOk := ?_ }
+    refine { h with fieldIn := ?_, editOk := ?_, waitsOk := ?_, seenOk := fun h => absurd h hns }
     · intro k hk
       have := h.fieldIn k hk
       dsimp only
@@ -11419,7 +11932,7 @@ theorem core.engine.act.Engine.follow_field.sp (q : Prop) (self : core.engine.En
       dsimp only
       rw [hset, List.getElem?_set_ne, h2]
       intro hh
-      exact hm he (h1.trans (congrArg some (by scalar_tac)))
+      exact hm (h1.trans (congrArg some (by scalar_tac)))
     · intro hq g hg hw
       dsimp only at hg
       rw [hset] at hg
@@ -11438,7 +11951,7 @@ theorem core.engine.act.Engine.follow_command.sp (self : core.engine.Engine) (ne
   eng
   all_goals exact ⟨_, rfl⟩
 
-theorem core.engine.act.Engine.follow_rows.sp (q : Prop) (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row) (h : Inv q self) :
+theorem core.engine.act.Engine.follow_rows.sp (q : Gh) (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row) (h : Inv q self) :
     T True (core.engine.act.Engine.follow_rows self new) (fun r => ∃ R, r = { self with view := { self.view with rows := R } } ∧
       Inv q r) := by
   unfold core.engine.act.Engine.follow_rows core.engine.act.Engine.follow_rows_loop
@@ -11470,14 +11983,14 @@ theorem core.engine.act.Engine.follow_rows.sp (q : Prop) (self : core.engine.Eng
   have := usize_add_one i
   omega
 
-theorem core.engine.act.Engine.follow_fields.sp (q : Prop) (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
-    (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.act.Engine.follow_fields self new) (fun r => ∃ R, r = { self with view := { self.view with fields := R } } ∧
-      Inv q r) := by
+theorem core.engine.act.Engine.follow_fields.sp (q : Gh) (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
+    (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
+    T True (core.engine.act.Engine.follow_fields self new) (fun r => ∃ R O, r = { self with view := { self.view with fields := R }, out := O } ∧
+      Inv q r ∧ More self.out.val O.val) := by
   unfold core.engine.act.Engine.follow_fields core.engine.act.Engine.follow_fields_loop
-  refine T.loop (fun x => Usize.max - x.2.2.val) (fun x => ∃ R, x.1 = { self with view := { self.view with fields := R } } ∧
-      Inv q x.1) _ ⟨_, rfl, h⟩ ?_
-  rintro ⟨s1, n1, i⟩ ⟨R, hR, hi⟩
+  refine T.loop (fun x => Usize.max - x.2.2.val) (fun x => ∃ R O, x.1 = { self with view := { self.view with fields := R }, out := O } ∧
+      Inv q x.1 ∧ More self.out.val O.val) _ ⟨_, _, rfl, h, More.refl _⟩ ?_
+  rintro ⟨s1, n1, i⟩ ⟨R, O, hR, hi, hO⟩
   dsimp only at hR hi
   subst hR
   dsimp only
@@ -11485,12 +11998,12 @@ theorem core.engine.act.Engine.follow_fields.sp (q : Prop) (self : core.engine.E
   dsimp only
   split
   swap
-  · exact T.ok ⟨_, rfl, hi⟩
+  · exact T.ok ⟨_, _, rfl, hi, hO⟩
   have hlt : i.val < Usize.max := by have := vec_len_le n1; scalar_tac
   sq_simp
-  refine T.bind (Q := fun r : core.engine.Engine × alloc.vec.Vec core.field.Field => ∃ R, r.1 = { self with view := { self.view with fields := R } } ∧ Inv q r.1) ?_ ?_
+  refine T.bind (Q := fun r : core.engine.Engine × alloc.vec.Vec core.field.Field => ∃ R O, r.1 = { self with view := { self.view with fields := R }, out := O } ∧ Inv q r.1 ∧ More self.out.val O.val) ?_ ?_
   · split
-    · exact T.ok ⟨_, rfl, hi⟩
+    · exact T.ok ⟨_, _, rfl, hi, hO⟩
     · refine T.bind (Q := fun _ => True) ?_ ?_
       · eng
         all_goals trivial
@@ -11499,16 +12012,16 @@ theorem core.engine.act.Engine.follow_fields.sp (q : Prop) (self : core.engine.E
       · refine T.bind (T.of (core.view.View.field_place.sp _ _ _)) ?_
         intro o1 _ _
         split
-        · exact T.ok ⟨_, rfl, hi⟩
-        · refine T.bind (core.engine.act.Engine.follow_field.sp q _ _ _ hi ht) ?_
-          rintro ⟨r1, r2⟩ - ⟨R', h1, h2⟩
+        · exact T.ok ⟨_, _, rfl, hi, hO⟩
+        · refine T.bind (core.engine.act.Engine.follow_field.sp q _ _ _ hi ht hns) ?_
+          rintro ⟨r1, r2⟩ - ⟨R', O', h1, h2, h3⟩
           dsimp only at h1 h2; subst h1
-          exact T.ok ⟨_, rfl, h2⟩
-      · exact T.ok ⟨_, rfl, hi⟩
-  rintro ⟨r1, r2⟩ - ⟨R', h1, h2⟩
+          exact T.ok ⟨_, _, rfl, h2, hO.trans h3⟩
+      · exact T.ok ⟨_, _, rfl, hi, hO⟩
+  rintro ⟨r1, r2⟩ - ⟨R', O', h1, h2, h3⟩
   dsimp only at h1 h2; subst h1
   sq_simp
-  refine T.ok ⟨⟨_, rfl, h2⟩, ?_⟩
+  refine T.ok ⟨⟨_, _, rfl, h2, h3⟩, ?_⟩
   dsimp only
   have := usize_add_one i
   omega
@@ -11532,22 +12045,22 @@ theorem core.engine.act.Engine.follow_commands.sp (self : core.engine.Engine) (n
   sq_simp
   exact T.ok ⟨⟨_, rfl⟩, lt_sl (by assumption), rfl⟩
 
-theorem core.engine.act.Engine.follow.sp (q : Prop) (self : core.engine.Engine) (new : core.view.View) (bar : Bool)
-    (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.act.Engine.follow self new bar) (fun r => ∃ R F C b, r = { self with view := { self.view with rows := R, fields := F, commands := C, bar := b } } ∧
-      Inv q r) := by
+theorem core.engine.act.Engine.follow.sp (q : Gh) (self : core.engine.Engine) (new : core.view.View) (bar : Bool)
+    (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
+    T True (core.engine.act.Engine.follow self new bar) (fun r => ∃ R F C b O, r = { self with view := { self.view with rows := R, fields := F, commands := C, bar := b }, out := O } ∧
+      Inv q r ∧ More self.out.val O.val) := by
   unfold core.engine.act.Engine.follow
   refine T.bind (core.engine.act.Engine.follow_rows.sp q self _ h) ?_
   rintro _ - ⟨R, rfl, h1⟩
-  refine T.bind (core.engine.act.Engine.follow_fields.sp q _ _ h1 ht) ?_
-  rintro _ - ⟨F, rfl, h2⟩
+  refine T.bind (core.engine.act.Engine.follow_fields.sp q _ _ h1 ht hns) ?_
+  rintro _ - ⟨F, O, rfl, h2, h3⟩
   refine T.bind (T.of (core.engine.act.Engine.follow_commands.sp _ _ _)) ?_
   rintro _ - ⟨C, rfl⟩
   split
-  · exact T.ok ⟨_, _, _, _, rfl, by inv⟩
-  · exact T.ok ⟨_, _, _, _, rfl, by inv⟩
+  · exact T.ok ⟨_, _, _, _, _, rfl, by inv, h3⟩
+  · exact T.ok ⟨_, _, _, _, _, rfl, by inv, h3⟩
 
-theorem core.engine.act.Engine.new_rows.sp (q : Prop) (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) (h : Inv q self) :
+theorem core.engine.act.Engine.new_rows.sp (q : Gh) (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) (h : Inv q self) (hns : ¬ q.sight) :
     T True (core.engine.act.Engine.new_rows self rows) (fun r => Inv q r ∧
       Calm False True (some 2) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit ∧ r.view.search = self.view.search ∧ r.view.question = self.view.question) := by
   unfold core.engine.act.Engine.new_rows
@@ -11589,7 +12102,7 @@ theorem core.engine.act.Engine.new_rows.sp (q : Prop) (self : core.engine.Engine
 /-! ## Eng16b -/
 
 /-- What an `Act` of the panel may do: change what is drawn, but run no command. -/
-def Acted (q : Prop) (self r : core.engine.Engine) : Prop :=
+def Acted (q : Gh) (self r : core.engine.Engine) : Prop :=
   Inv q r ∧ Did False True none (May NoCommand (fun _ _ => True)) self r ∧ Loose r ∧ Looks self.view r.view
 theorem Calm.loosen {t n K V} {a b : core.engine.Engine} (h : Calm True t n (May K V) a b) : Calm False t none (May K (fun _ _ => True)) a b :=
   h.any.mono (fun h => h.elim) id (fun _ h => h) (May.mono (fun _ h => h) (fun _ _ _ => trivial))
@@ -11601,12 +12114,12 @@ theorem Goes.acted {q n V} {a b : core.engine.Engine} (h : Goes q n (May NoComma
   · exact Or.inr (h.mono (fun h => h.elim) id (May.mono (fun _ h => h) (fun _ _ _ => trivial)))
 
 /-- A new list of fields of the same length, in which editable fields stay editable and nothing waits that is not saved. -/
-theorem Acted.fields {q} {self : core.engine.Engine} (h : Inv q self) (ht : Tidy self) {i : Std.Usize} {f g : core.field.Field}
+theorem Acted.fields {q} {self : core.engine.Engine} (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) {i : Std.Usize} {f g : core.field.Field}
     (hf : self.view.fields.val[i.val]? = some f) (h1 : isSwitch g.control = isSwitch f.control) (h2 : g.waits = f.waits) (h3 : g.saving = f.saving) :
     Acted q self { self with view := { self.view with fields := alloc.vec.Vec.mk (self.view.fields.slice.set_opt i (some g)) } } := by
   have hv : (alloc.vec.Vec.mk (self.view.fields.slice.set_opt i (some g))).val = self.view.fields.val.set i.val g := by
     simp only [vec_mk_val, slice_set_some, vec_slice_val]
-  refine ⟨{ h with fieldIn := ?_, editOk := ?_, waitsOk := ?_ }, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl ht, rfl, rfl⟩
+  refine ⟨{ h with fieldIn := ?_, editOk := ?_, waitsOk := ?_, seenOk := fun h => absurd h hns }, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl ht, rfl, rfl⟩
   · dsimp only; rw [hv, List.length_set]; exact h.fieldIn
   · dsimp only; rw [hv]
     intro he
@@ -11622,7 +12135,7 @@ theorem Acted.fields {q} {self : core.engine.Engine} (h : Inv q self) (ht : Tidy
     · exact h.waitsOk hq x hx
     · rw [h2, h3]; exact h.waitsOk hq f (List.mem_of_getElem? hf)
 
-theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a : core.input.Act) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.act.Engine.act.sp (q : Gh) (self : core.engine.Engine) (a : core.input.Act) (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
     T True (core.engine.act.Engine.act self a) (Acted q self) := by
   have k0 : Acted q self self := (Quiet.refl h ht).acted
   unfold core.engine.act.Engine.act
@@ -11636,12 +12149,12 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · exact k0
     · exact Goes.acted (n := none) ⟨h7, Or.inr h8, ht⟩
   · try sq_simp
-    refine T.mono (T.of (core.engine.draw.Engine.say_for.sp _ _ _ _)) ?_
-    rintro _ - ⟨w, n, l, rfl⟩
-    exact Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩
+    refine T.mono (core.engine.draw.Engine.say_for.sp _ _ _ _) ?_
+    rintro _ - ⟨w, n, l, j, O, rfl, h3⟩
+    exact Quiet.acted ⟨by inv, by calm, ht⟩
   · refine T.mono (T.of (core.engine.draw.Engine.fold.sp q self _ h)) ?_
     rintro _ - ⟨h1, b, o, rfl⟩
-    exact Quiet.acted ⟨h1, CalmOf.refl _ _ _ _ _, ht⟩
+    exact Quiet.acted ⟨h1 (fun h => absurd h hns), CalmOf.refl _ _ _ _ _, ht⟩
   · refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
     intro o _ _
     split
@@ -11675,12 +12188,11 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     split
     · exact T.ok k0
     split
-    · exact T.mono (enter_quiet q self _ h ht) (fun _ _ h => h.acted)
-    · rename_i p _ _
-      obtain ⟨x, hx, -⟩ := ho p rfl
-      refine T.mono (core.engine.act.Engine.put_marker.sp q self _ h (lt_got hx)) ?_
-      rintro r - ⟨h1, h2, h3, h4⟩
-      exact Quiet.acted ⟨h1, h2, fun hn => absurd h3 hn⟩
+    · exact T.mono (again_quiet q self _ h ht (fun h => absurd h hns)) (fun _ _ h => h.acted)
+    · refine T.mono (focus_field_quiet q self _ h ?_ (fun _ _ h => absurd h hns)) (fun _ _ h => h.acted)
+      intro k hk
+      obtain ⟨x, hx, -⟩ := ho k hk
+      exact lt_got hx
   · exact T.mono (save_goes q self h ht) (fun _ _ h => h.acted)
   · refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
     intro o _ ho
@@ -11691,7 +12203,7 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · refine T.ok ?_
       simpa using k0
     · rename_i f hf
-      exact T.ok (Acted.fields h ht hf rfl rfl rfl)
+      exact T.ok (Acted.fields h ht hns hf rfl rfl rfl)
   · refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
     intro o _ ho
     split
@@ -11701,7 +12213,7 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · refine T.ok ?_
       simpa using k0
     · rename_i f hf
-      exact T.ok (Acted.fields h ht hf rfl rfl rfl)
+      exact T.ok (Acted.fields h ht hns hf rfl rfl rfl)
   · refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
     intro o _ ho
     split
@@ -11713,7 +12225,7 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · rename_i f hf
       refine T.bind (T.of (core.field.Control.hold.sp _ _)) ?_
       intro c _ hc
-      exact T.ok (Acted.fields h ht hf hc.switch rfl rfl)
+      exact T.ok (Acted.fields h ht hns hf hc.switch rfl rfl)
   · refine T.bind (T.of (core.view.View.command_place.sp _ _)) ?_
     intro o _ ho
     split
@@ -11733,7 +12245,7 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · exact T.ok k0
     try dsimp only
     split
-    · exact T.mono (core.engine.command.Engine.open_tab.sp q self _ h ht) (fun _ _ h => h.acted)
+    · exact T.mono (core.engine.command.Engine.open_tab.sp q self _ h ht (fun h => absurd h hns)) (fun _ _ h => h.acted)
     · exact T.ok k0
   · exact T.mono (core.engine.settings.Engine.settings.sp q self _ h ht) (fun _ _ h => h.acted)
   · refine T.mono (core.engine.act.Engine.settle.sp q self _ _ h) ?_
@@ -11753,12 +12265,12 @@ theorem core.engine.act.Engine.act.sp (q : Prop) (self : core.engine.Engine) (a 
     · exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
   · exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
   · exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
-  · refine T.mono (core.engine.act.Engine.new_rows.sp q self _ h) ?_
+  · refine T.mono (core.engine.act.Engine.new_rows.sp q self _ h hns) ?_
     rintro r - ⟨h1, h2, h3, h4, h5, h6, h7⟩
     exact ⟨h1, Or.inl (h2.any.mono id id (fun _ h => h) (fun _ h => h.any)), Or.inl (by intro hn; rw [h3] at hn; rw [h4, h5]; exact ht hn), by rw [h6], h7⟩
-  · refine T.mono (core.engine.act.Engine.follow.sp q self _ _ h ht) ?_
-    rintro r - ⟨R, F, C, b, rfl, h1⟩
-    exact ⟨h1, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl ht, rfl, rfl⟩
+  · refine T.mono (core.engine.act.Engine.follow.sp q self _ _ h ht hns) ?_
+    rintro r - ⟨R, F, C, b, O, rfl, h1, xs, h3, h4⟩
+    exact ⟨h1, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨xs, h3, fun x hx => ⟨(h4 x hx).1, May.mono (fun _ h => h) (fun _ _ _ => trivial) x (h4 x hx).2⟩⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl ht, rfl, rfl⟩
   · exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
   · refine T.bind (Q := fun _ => True) ?_ ?_
     · eng
@@ -11789,54 +12301,10 @@ def Waits : core.engine.Then → Prop
 instance : DecidablePred Waits := fun t => by unfold Waits; split <;> infer_instance
 
 /-- What an entry of the list leads to. -/
-def Handled (q : Prop) (t : core.engine.Then) (a b : core.engine.Engine) : Prop :=
+def Handled (q : Gh) (t : core.engine.Then) (a b : core.engine.Engine) : Prop :=
   match t with
   | .Until time => (Ticks q a b ∧ (a.now.val ≤ time.val → Arrives time b)) ∨ RunsOut q time a b
   | t => Leads q (weight t - 1) a b
-
-theorem core.engine.Engine.then.sp (q : Prop) (self : core.engine.Engine) (t : core.engine.Then) (h : Inv q self)
-    (hw : ¬ Waits t) (ht : Tidy self ∨ (self.focus = .Search ∧ Mends t)) :
-    T True (core.engine.Engine.then self t) (Handled q t self) := by
-  have ht' : ¬ Mends t → Tidy self := fun hm => ht.resolve_right (fun h => hm h.2)
-  unfold core.engine.Engine.then
-  split
-  · exact T.ok (Quiet.refl h (ht' id)).leads
-  · exact absurd trivial hw
-  · exact absurd trivial hw
-  · refine T.mono (T.of (core.engine.focus.Engine.keep_search.sp _ _)) ?_
-    rintro r - (rfl | ⟨h1, c, rfl⟩)
-    · exact (Quiet.refl h (ht' id)).leads
-    · exact Quiet.leads ⟨by inv, CalmOf.refl _ _ _ _ _, fun _ => ⟨rfl, rfl⟩⟩
-  · exact T.mono (focus_search_q q self h (ht.imp id And.left)) (fun _ _ h => h.leads)
-  · exact core.engine.search.Engine.row_told.sp q self _ _ _ _ h (ht' id)
-  · exact T.mono (core.engine.search.Engine.row_drawn.sp q self _ _ _ h (ht' id)) (fun _ _ h => h.leads)
-  · exact core.engine.search.Engine.search_home.sp q self _ h (ht' id)
-  · exact core.engine.search.Engine.search_again.sp q self _ h (ht.imp id And.left)
-  · exact T.mono (core.engine.settings.Engine.settings_left.sp q self _ h (ht' id)) (fun _ _ h => h.leads)
-  · refine T.mono (core.engine.settings.Engine.settings_tab.sp q self _ h) ?_
-    rintro r - ⟨h1, h2, h3, h4⟩
-    exact Quiet.leads ⟨h1, h2, fun hn => absurd h3 hn⟩
-  · exact T.mono (core.engine.settings.Engine.log_left.sp q self _ h (ht' id)) (fun _ _ h => h.leads)
-  · exact T.mono (core.engine.edit.Engine.saved.sp q self _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
-  · refine T.mono (core.engine.draw.Engine.go.sp q _ _ h) ?_
-    rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
-    exact ⟨h6, h7, Or.inl (ht' id)⟩
-  · exact T.mono (core.engine.edit.Engine.next_field.sp q self _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
-  · refine T.mono (core.engine.clock.Engine.time_is_up.sp q self h) ?_
-    rintro r - ⟨h1, h2, h3, h4, h5⟩
-    exact ⟨h1, h2, Or.inl (by intro hn; rw [h3] at hn; rw [h4, h5]; exact ht' id hn)⟩
-  · exact T.mono (core.engine.command.Engine.command_leads.sp q self _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
-  · exact T.mono (core.engine.command.Engine.command_led.sp q self _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
-  · exact T.mono (core.engine.command.Engine.looked.sp q self _ _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
-  · exact T.ok (Quiet.leads ⟨by inv, CalmOf.refl _ _ _ _ _, ht' id⟩)
-  · exact core.engine.clock.Engine.until.sp q self _ h
-  · try dsimp only
-    split
-    · exact T.mono (say_quiet q self _ _ h (ht' id)) (fun _ _ h => h.leads)
-    · exact T.ok (Quiet.refl h (ht' id)).leads
-  · exact T.mono (say_quiet q self _ _ h (ht' id)) (fun _ _ h => h.leads)
-  · exact T.mono (say_left_quiet q self _ h (ht' id)) (fun _ _ h => h.leads)
-  · exact core.engine.search.Engine.reselect.sp q self _ h (ht' id)
 
 theorem core.engine.Engine.put_one_back.sp (self : core.engine.Engine) (h1 : TodoOk self.todo) (h2 : TodoOk self.after) :
     T True (core.engine.Engine.put_one_back self) (fun r => ∃ T A, r.2 = { self with todo := T, after := A } ∧ TodoOk T ∧ TodoOk A ∧
@@ -11882,6 +12350,127 @@ theorem core.engine.Engine.put_back.sp (self : core.engine.Engine) (h1 : TodoOk 
     refine T.ok ⟨_, _, rfl, h7, h8, h12, ?_⟩
     rw [h13, ← h5, h11]; rfl
 
+
+theorem core.engine.stack.Todo.is_empty.sp (t : core.engine.stack.Todo) (h : TodoOk t) :
+    T False (core.engine.stack.Todo.is_empty t) (fun b => b = true ↔ todos t = []) := by
+  unfold core.engine.stack.Todo.is_empty
+  refine T.ok ?_
+  unfold todos; replace h := h.1; unfold TodoIn at h
+  simp only [decide_eq_true_eq, List.reverse_eq_nil_iff, List.filterMap_eq_nil_iff, List.take_eq_nil_iff]
+  constructor
+  · intro h1; left; rw [h1]; rfl
+  · rintro (h1 | h1)
+    · exact UScalar.eq_of_val_eq h1
+    · rw [h1] at h; exact UScalar.eq_of_val_eq (Nat.le_zero.1 h)
+
+theorem choose_all_view (self : core.engine.Engine) (q : Gh) (h : Inv q self) :
+    T True (core.engine.edit.Engine.choose_all self) (fun r => Stays q self r ∧ (self.edit = none → r = self) ∧ ∃ F, r = { self with view := { self.view with fields := F } }) := by
+  refine T.mono (Q := fun r => ∃ F, r = { self with view := { self.view with fields := F } }) ?_
+    (fun r hr h1 => ⟨((core.engine.edit.Engine.choose_all.sp q self h).get hr).1, ((core.engine.edit.Engine.choose_all.sp q self h).get hr).2, h1⟩)
+  unfold core.engine.edit.Engine.choose_all
+  dsimp only
+  split
+  · exact T.ok ⟨_, rfl⟩
+  refine T.bind (Q := fun _ => True) ?_ ?_
+  · eng
+    all_goals trivial
+  intro b1 _ _
+  split
+  · exact T.ok ⟨_, rfl⟩
+  split
+  · exact T.ok ⟨_, rfl⟩
+  sq_simp
+  split
+  · exact T.ok ⟨_, rfl⟩
+  split
+  · split
+    all_goals (try exact T.ok ⟨_, rfl⟩)
+    split
+    · exact T.ok ⟨_, rfl⟩
+    refine T.bind (T.of (core.text.Selection.all.sp _)) ?_
+    intro ch _ _
+    exact T.ok ⟨_, rfl⟩
+  · exact T.ok ⟨_, rfl⟩
+
+/-- What was put off is done first, and only then the same entry again. -/
+def PutBack (t : core.engine.Then) (a b : core.engine.Engine) : Prop :=
+  isUntil t = true ∧ todos a.after ≠ [] ∧ ∃ T A, b = { a with todo := T, after := A } ∧ TodoOk T ∧ TodoOk A ∧ todos A = [] ∧
+    todos T = (todos a.after).reverse ++ t :: todos a.todo
+
+theorem core.engine.clock.Engine.time_goes_on.sp (q : Gh) (self : core.engine.Engine) (time : Std.U64) (h : Inv q self) :
+    T True (core.engine.clock.Engine.time_goes_on self time) (fun r => Handled q (.Until time) self r ∨ PutBack (.Until time) self r) := by
+  unfold core.engine.clock.Engine.time_goes_on
+  refine T.bind (T.of (core.engine.stack.Todo.is_empty.sp _ h.afterOk)) ?_
+  intro b _ hb
+  split
+  · refine T.bind (core.engine.draw.Engine.unread.sp _) ?_
+    rintro _ - ⟨O, rfl, h3⟩
+    have h1 : Inv q { self with just_left := none, out := O } := by inv
+    refine T.bind (choose_all_view _ q h1) ?_
+    rintro _ - ⟨h4, -, F, rfl⟩
+    have k : Ticks q self { self with just_left := none, out := O, view := { self.view with fields := F } } := by
+      refine ⟨h4.1, ?_, rfl, rfl, rfl, rfl, rfl⟩
+      have h5 : Calm True True (some 0) (May NoCommand NoSave) self { self with just_left := none, out := O } := by calm
+      exact (h5.trans h4.2.1 (by simp [Within])).mono id (fun h => h.elim) (fun _ h => h) (fun _ h => h)
+    refine T.mono (core.engine.clock.Engine.until.sp q _ time h4.1) ?_
+    rintro r - (⟨h6, h7⟩ | ⟨h6, h7, h8, h9, h10, h11, h12, h13⟩)
+    · exact Or.inl (Or.inl ⟨k.trans h6, h7⟩)
+    · exact Or.inl (Or.inr ⟨h6, HaltOf.after k.2.1 h7, h8, h9, h10, h11, h12, h13⟩)
+  · rename_i hn
+    refine T.bind (core.engine.stack.Todo.push.sp _ _ h.todoOk) ?_
+    rintro t - ⟨h4, h5⟩
+    refine T.mono (core.engine.Engine.put_back.sp _ h4 h.afterOk) ?_
+    rintro _ - ⟨T, A, rfl, h6, h7, h8, h9⟩
+    exact Or.inr ⟨rfl, fun h => hn (hb.2 h), T, A, rfl, h6, h7, h8, by rw [h9, h5]⟩
+
+theorem core.engine.Engine.then.sp (q : Gh) (self : core.engine.Engine) (t : core.engine.Then) (h : Inv q self)
+    (hw : ¬ Waits t) (ht : Tidy self ∨ (self.focus = .Search ∧ Mends t)) :
+    T True (core.engine.Engine.then self t) (fun r => Handled q t self r ∨ PutBack t self r) := by
+  by_cases hu : ∃ time, t = .Until time
+  · obtain ⟨time, rfl⟩ := hu
+    exact core.engine.clock.Engine.time_goes_on.sp q self time h
+  refine T.mono (Q := Handled q t self) ?_ (fun _ _ h => Or.inl h)
+  have ht' : ¬ Mends t → Tidy self := fun hm => ht.resolve_right (fun h => hm h.2)
+  unfold core.engine.Engine.then
+  split
+  · exact T.ok (Quiet.refl h (ht' id)).leads
+  · exact absurd trivial hw
+  · exact absurd trivial hw
+  · refine T.mono (core.engine.focus.Engine.keep_search.sp _ _) ?_
+    rintro r - (rfl | ⟨⟨h1, h2⟩, c, O, rfl, h3⟩)
+    · exact (Quiet.refl h (ht' id)).leads
+    · exact Quiet.leads ⟨by inv, by calm, fun _ => ⟨rfl, rfl⟩⟩
+  · exact T.mono (focus_search_q q self h (ht.imp id And.left)) (fun _ _ h => h.leads)
+  · exact core.engine.search.Engine.row_told.sp q self _ _ _ _ h (ht' id)
+  · exact T.mono (core.engine.search.Engine.row_drawn.sp q self _ _ _ h (ht' id)) (fun _ _ h => h.leads)
+  · exact core.engine.search.Engine.search_home.sp q self _ h (ht' id)
+  · exact core.engine.search.Engine.search_again.sp q self _ h (ht.imp id And.left)
+  · exact T.mono (core.engine.settings.Engine.settings_left.sp q self _ h (ht' id)) (fun _ _ h => h.leads)
+  · refine T.mono (core.engine.settings.Engine.settings_tab.sp q self _ h) ?_
+    rintro r - ⟨h1, h2, h3, h4⟩
+    exact Quiet.leads ⟨h1, h2, fun hn => absurd h3 hn⟩
+  · exact T.mono (core.engine.settings.Engine.log_left.sp q self _ h (ht' id)) (fun _ _ h => h.leads)
+  · exact T.mono (core.engine.edit.Engine.saved.sp q self _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
+  · refine T.mono (core.engine.draw.Engine.go.sp q _ _ h) ?_
+    rintro r - ⟨h6, h7, b, m, t', O', rfl⟩
+    exact ⟨h6, h7, Or.inl (ht' id)⟩
+  · exact T.mono (core.engine.edit.Engine.next_field.sp q self _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
+  · refine T.mono (core.engine.clock.Engine.time_is_up.sp q self h) ?_
+    rintro r - ⟨h1, h2, h3, h4, h5⟩
+    exact ⟨h1, h2, Or.inl (by intro hn; rw [h3] at hn; rw [h4, h5]; exact ht' id hn)⟩
+  · exact T.mono (core.engine.command.Engine.command_leads.sp q self _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
+  · exact T.mono (core.engine.command.Engine.command_led.sp q self _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
+  · exact T.mono (core.engine.command.Engine.looked.sp q self _ _ _ _ _ h (ht' id)) (fun _ _ h => h.leads (by simp [weight]))
+  · exact T.ok (Quiet.leads ⟨by inv, CalmOf.refl _ _ _ _ _, ht' id⟩)
+  · exact absurd ⟨_, rfl⟩ hu
+  · try dsimp only
+    split
+    · exact T.mono (say_quiet q self _ _ h (ht' id)) (fun _ _ h => h.leads)
+    · exact T.ok (Quiet.refl h (ht' id)).leads
+  · exact T.mono (say_quiet q self _ _ h (ht' id)) (fun _ _ h => h.leads)
+  · exact T.mono (say_left_quiet q self _ h (ht' id)) (fun _ _ h => h.leads)
+  · exact core.engine.search.Engine.reselect.sp q self _ h (ht' id)
+
 /-! ## Eng17a -/
 
 theorem Meets.waits {z : core.input.Effect} {e : core.engine.Then} (h : Meets z e) : Waits e := by
@@ -11921,31 +12510,20 @@ theorem Told.quiet {C} {a x : core.engine.Engine} (h : Told C a x) (hx : ∀ e t
   · exact absurd h8.waits (hx _ _ h7)
 
 /-- What holds between two parts of a step, seen from its beginning. -/
-def Flow (q k : Prop) (C : core.input.Effect → Prop) (a x : core.engine.Engine) : Prop :=
+def Flow (q : Gh) (k : Prop) (C : core.input.Effect → Prop) (a x : core.engine.Engine) : Prop :=
   Inv q x ∧ Loose x ∧ Frame k False a x ∧ Told C a x
 /-- The engine has nothing left to do, or it waits. -/
 def AtRest (e : core.engine.Engine) : Prop :=
   (todos e.todo = [] ∧ todos e.after = []) ∨ ∃ t ts, todos e.todo = t :: ts ∧ Waits t
 
 /-- What survives everything that is on the list. -/
-structure Kept (q : Prop) (J : core.engine.Engine → Prop) : Prop where
+structure Kept (q : Gh) (J : core.engine.Engine → Prop) : Prop where
   step : ∀ x t T r, Inv q x → J x → todos x.todo = t :: todos T → ¬ Waits t → Handled q t { x with todo := T } r → J r
   same : ∀ x T, J x → todos T = todos x.todo → J { x with todo := T }
-  back : ∀ x T A, J x → todos x.todo = [] → todos A = [] → todos T = (todos x.after).reverse → J { x with todo := T, after := A }
+  back : ∀ x T A, J x → (todos x.todo = [] ∨ ∃ time ts, todos x.todo = .Until time :: ts) → todos x.after ≠ [] → todos A = [] →
+    todos T = (todos x.after).reverse ++ todos x.todo → J { x with todo := T, after := A }
   last : ∀ x r, Inv q x → J x → todos x.todo = [] → todos x.after = [] → Stays q x r → (x.edit = none → r = x) → J r
-theorem Kept.any (q : Prop) : Kept q (fun _ => True) := ⟨fun _ _ _ _ _ _ _ _ _ => trivial, fun _ _ _ _ => trivial, fun _ _ _ _ _ _ _ => trivial, fun _ _ _ _ _ _ _ _ => trivial⟩
-
-theorem core.engine.stack.Todo.is_empty.sp (t : core.engine.stack.Todo) (h : TodoOk t) :
-    T False (core.engine.stack.Todo.is_empty t) (fun b => b = true ↔ todos t = []) := by
-  unfold core.engine.stack.Todo.is_empty
-  refine T.ok ?_
-  unfold todos; unfold TodoOk at h
-  simp only [decide_eq_true_eq, List.reverse_eq_nil_iff, List.filterMap_eq_nil_iff, List.take_eq_nil_iff]
-  constructor
-  · intro h1; left; rw [h1]; rfl
-  · rintro (h1 | h1)
-    · exact UScalar.eq_of_val_eq h1
-    · rw [h1] at h; exact UScalar.eq_of_val_eq (Nat.le_zero.1 h)
+theorem Kept.any (q : Gh) : Kept q (fun _ => True) := ⟨fun _ _ _ _ _ _ _ _ _ => trivial, fun _ _ _ _ => trivial, fun _ _ _ _ _ _ _ _ => trivial, fun _ _ _ _ _ _ _ _ => trivial⟩
 
 def lead (t : core.engine.Then) (a b : core.engine.Engine) : Prop :=
   ∃ n, n < weight t ∧ (Did True False (some n) (May NoCommand NoSave) a b) 
@@ -11968,12 +12546,12 @@ noncomputable def left (x : core.engine.Engine) : Nat :=
   | t :: ts => if Waits t then 0 else cost (t :: ts) (todos x.after) + 1
   | [] => cost [] (todos x.after) + 1
 
-theorem core.engine.Engine.go_one_step.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (hl : Loose self) :
+theorem core.engine.Engine.go_one_step.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (hl : Loose self) :
     T True (core.engine.Engine.go_one_step self) (fun r =>
       (r.1 = false ∧ ∃ t ts T, todos self.todo = t :: ts ∧ Waits t ∧ TodoOk T ∧ todos T = todos self.todo ∧ r.2 = { self with todo := T }) ∨
       (r.1 = false ∧ todos self.todo = [] ∧ todos self.after = [] ∧ ∃ T, TodoOk T ∧ todos T = [] ∧ Stays q { self with todo := T } r.2 ∧ (self.edit = none → r.2 = { self with todo := T })) ∨
-      (r.1 = true ∧ todos self.todo = [] ∧ todos self.after ≠ [] ∧ ∃ T A, TodoOk T ∧ TodoOk A ∧ todos A = [] ∧ todos T = (todos self.after).reverse ∧
-        r.2 = { self with todo := T, after := A }) ∨
+      (r.1 = true ∧ (todos self.todo = [] ∨ ∃ time ts, todos self.todo = .Until time :: ts) ∧ todos self.after ≠ [] ∧ ∃ T A, TodoOk T ∧ TodoOk A ∧ todos A = [] ∧
+        todos T = (todos self.after).reverse ++ todos self.todo ∧ r.2 = { self with todo := T, after := A }) ∨
       (r.1 = true ∧ ∃ t T, TodoOk T ∧ todos self.todo = t :: todos T ∧ ¬ Waits t ∧ Handled q t { self with todo := T } r.2)) := by
   unfold core.engine.Engine.go_one_step
   refine T.bind (T.of (core.engine.stack.Todo.pop.sp _ h.todoOk)) ?_
@@ -11997,8 +12575,8 @@ theorem core.engine.Engine.go_one_step.sp (q : Prop) (self : core.engine.Engine)
       sq_simp
       refine T.bind (core.engine.Engine.put_back.sp _ h3 h.afterOk) ?_
       rintro r - ⟨T', A, rfl, h6, h7, h8, h9⟩
-      refine T.ok (Or.inr (Or.inr (Or.inl ⟨by trivial, by trivial, fun hn => by simpa using hb.2 hn, T', A, h6, h7, h8, ?_, rfl⟩)))
-      rw [h9]; dsimp only; rw [h5, List.append_nil]
+      refine T.ok (Or.inr (Or.inr (Or.inl ⟨by trivial, Or.inl trivial, fun hn => by simpa using hb.2 hn, T', A, h6, h7, h8, ?_, rfl⟩)))
+      rw [h9]; dsimp only; rw [h5]
   | cons x xs =>
     rw [hs] at h4 h5; simp at h4 h5; subst h4
     have hm : ¬ Mends x → Tidy self := by
@@ -12017,14 +12595,21 @@ theorem core.engine.Engine.go_one_step.sp (q : Prop) (self : core.engine.Engine)
         rintro t2 - ⟨h6, h7⟩
         exact T.ok (Or.inl ⟨rfl, _, _, t2, rfl, trivial, h6, by rw [h7, h5], rfl⟩)
     · have key : T True (core.engine.Engine.then { self with todo := t } x >>= fun self1 => ok (true, self1)) (fun r =>
+          (r.1 = true ∧ ((∃ time ts, x :: xs = .Until time :: ts) ∧ todos self.after ≠ [] ∧ ∃ T A, TodoOk T ∧ TodoOk A ∧ todos A = [] ∧
+            todos T = (todos self.after).reverse ++ x :: xs ∧ r.2 = { self with todo := T, after := A })) ∨
           (r.1 = true ∧ ∃ t' T, TodoOk T ∧ x :: xs = t' :: todos T ∧ ¬ Waits t' ∧ Handled q t' { self with todo := T } r.2)) := by
         refine T.bind (core.engine.Engine.then.sp q _ x hi hw ht) ?_
         intro r _ hr
-        exact T.ok ⟨rfl, x, t, h3, by rw [h5], hw, hr⟩
-      have key := T.mono key (fun r _ hr => (Or.inr (Or.inr (Or.inr hr)) :
+        rcases hr with hr | ⟨hr1, hr2, T', A, rfl, hr3, hr4, hr5, hr6⟩
+        · exact T.ok (Or.inr ⟨rfl, x, t, h3, by rw [h5], hw, hr⟩)
+        · refine T.ok (Or.inl ⟨rfl, ⟨?_, hr2, T', A, hr3, hr4, hr5, ?_, rfl⟩⟩)
+          · cases x <;> simp [isUntil] at hr1
+            exact ⟨_, _, rfl⟩
+          · rw [hr6]; dsimp only; rw [h5]
+      have key := T.mono key (fun r _ hr => ((hr.elim (fun h => Or.inr (Or.inr (Or.inl ⟨h.1, Or.inr h.2.1, h.2.2⟩))) (fun h => Or.inr (Or.inr (Or.inr h)))) :
         (r.1 = false ∧ ∃ t ts T, x :: xs = t :: ts ∧ Waits t ∧ TodoOk T ∧ todos T = x :: xs ∧ r.2 = { self with todo := T }) ∨
         (r.1 = false ∧ x :: xs = [] ∧ todos self.after = [] ∧ ∃ T, TodoOk T ∧ todos T = [] ∧ Stays q { self with todo := T } r.2 ∧ (self.edit = none → r.2 = { self with todo := T })) ∨
-        (r.1 = true ∧ x :: xs = [] ∧ todos self.after ≠ [] ∧ ∃ T A, TodoOk T ∧ TodoOk A ∧ todos A = [] ∧ todos T = (todos self.after).reverse ∧
+        (r.1 = true ∧ (x :: xs = [] ∨ ∃ time ts, x :: xs = .Until time :: ts) ∧ todos self.after ≠ [] ∧ ∃ T A, TodoOk T ∧ TodoOk A ∧ todos A = [] ∧ todos T = (todos self.after).reverse ++ x :: xs ∧
           r.2 = { self with todo := T, after := A }) ∨
         (r.1 = true ∧ ∃ t T, TodoOk T ∧ x :: xs = t :: todos T ∧ ¬ Waits t ∧ Handled q t { self with todo := T } r.2)))
       cases x <;> first | exact absurd trivial hw | exact key
@@ -12038,7 +12623,7 @@ theorem left_le (x : core.engine.Engine) : left x ≤ cost (todos x.todo) (todos
 theorem left_zero {x : core.engine.Engine} {t ts} (h : todos x.todo = t :: ts) (hw : Waits t) : left x = 0 := by
   unfold left; rw [h]; simp [hw]
 
-theorem core.engine.Engine.go_on.sp {q k : Prop} {C : core.input.Effect → Prop} (hC : ∀ e, May NoCommand NoSave e → C e)
+theorem core.engine.Engine.go_on.sp {q : Gh} {k : Prop} {C : core.input.Effect → Prop} (hC : ∀ e, May NoCommand NoSave e → C e)
     {J : core.engine.Engine → Prop} (hJ : Kept q J) (a self : core.engine.Engine) (h : Flow q k C a self) (h0 : J self) :
     T True (core.engine.Engine.go_on self) (fun r => Flow q k C a r ∧ J r ∧ AtRest r) := by
   unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop
@@ -12072,14 +12657,23 @@ theorem core.engine.Engine.go_on.sp {q k : Prop} {C : core.input.Effect → Prop
           | cons t ts => simp only [cost, Within, List.map_cons, List.sum_cons] at a3; omega
       obtain ⟨rfl, rfl⟩ := this
       exact ⟨by simpa [h9] using a1, by simpa [h7] using a2⟩
-  · have hn : ∀ e ts, todos x.todo = e :: ts → ¬ Waits e := fun e ts he => by rw [h6] at he; cases he
-    have ht : Tidy x := h2.resolve_right (by rintro ⟨-, t, ts, he, -⟩; rw [h6] at he; cases he)
-    refine T.ok ⟨⟨⟨by inv, Or.inl ht, h3, ?_⟩, hJ.back _ _ _ h5 h6 h10 h11⟩, ?_⟩
+  · have hn : ∀ e ts, todos x.todo = e :: ts → ¬ Waits e := fun e ts he => by
+      rcases h6 with h6 | ⟨time, us, h6⟩ <;> rw [h6] at he <;> cases he
+      exact id
+    have ht : Tidy x := h2.resolve_right (by
+      rintro ⟨-, t, ts, he, hm⟩
+      rcases h6 with h6 | ⟨time, us, h6⟩ <;> rw [h6] at he <;> cases he
+      exact hm)
+    refine T.ok ⟨⟨⟨by inv, Or.inl ht, h3, ?_⟩, hJ.back _ _ _ h5 h6 h7 h10 h11⟩, ?_⟩
     · obtain ⟨ys, a1, a2⟩ := h4.quiet hn
       exact ⟨ys, a1, Or.inl a2⟩
     · refine Nat.lt_of_le_of_lt (left_le _) ?_
       dsimp only; rw [h10, h11]
-      unfold left; rw [h6]; dsimp only
+      have hl : left x = cost (todos x.todo) (todos x.after) + 1 := by
+        rcases h6 with h6 | ⟨time, us, h6⟩
+        · unfold left; rw [h6]
+        · rw [h6]; exact left_waits h6 id
+      rw [hl]
       cases hz : todos x.after with
       | nil => exact absurd hz h7
       | cons t ts =>
@@ -12087,7 +12681,7 @@ theorem core.engine.Engine.go_on.sp {q k : Prop} {C : core.input.Effect → Prop
           intro l; induction l with
           | nil => rfl
           | cons a l ih => simp only [List.map_cons, List.sum_cons, List.length_cons, ih]; omega
-        simp only [cost, this, List.map_nil, List.sum_nil, List.map_reverse, List.sum_reverse, List.length_cons]; omega
+        simp only [cost, this, List.map_append, List.sum_append, List.map_nil, List.sum_nil, List.map_reverse, List.sum_reverse, List.length_cons]; omega
   · have hn : ∀ e ts, todos x.todo = e :: ts → ¬ Waits e := fun e ts he => by rw [h8] at he; cases he; exact h9
     have ht : Tidy { x with todo := T' } ∨ (({ x with todo := T' } : core.engine.Engine).focus = .Search ∧ Mends t) := by
       rcases h2 with hl | ⟨hf, y, ys, hy, hz⟩
@@ -12118,7 +12712,7 @@ theorem Stays.quiet' {q} {a b : core.engine.Engine} (h : Stays q a b) (ht : Tidy
 theorem Quiet.keyed {q K} {a b : core.engine.Engine} (h : Quiet q a b) : Keyed q K a (.Used, b) :=
   ⟨by simp, h.1, Or.inl (h.2.1.any.mono id id (fun _ h => h) (May.mono (fun _ h => h.elim) (fun _ _ h => h.elim))), Or.inl h.2.2⟩
 
-theorem core.engine.search.Engine.go_into_search.sp (q : Prop) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.search.Engine.go_into_search.sp (q : Gh) (self : core.engine.Engine) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.go_into_search self) (Quiet q self) := by
   unfold core.engine.search.Engine.go_into_search
   refine T.bind (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
@@ -12133,11 +12727,11 @@ theorem core.engine.search.Engine.go_into_search.sp (q : Prop) (self : core.engi
   intro b _ _
   split
   · refine T.bind (core.engine.edit.Engine.leave.sp _) ?_
-    rintro r - ⟨F, O, G, w, n, l, rfl, h1, h2⟩
+    rintro r - ⟨F, O, G, w, n, l, j, rfl, h1, h2⟩
     have h3 := h.fields h1
-    have hi : Inv q { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l } := by
+    have hi : Inv q { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l, just_left := j } := by
       inv
-    have ht' : Tidy { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l } :=
+    have ht' : Tidy { self with view := { self.view with fields := F }, out := O, edit := none, gesture := G, word := w, words := n, later := l, just_left := j } :=
       fun hn => ⟨(ht hn).1, rfl⟩
     refine T.mono (focus_search_q q _ hi (Or.inl ht')) ?_
     intro r _ hr
@@ -12151,7 +12745,7 @@ theorem Quiet.did {q n C} {a b c : core.engine.Engine} (h1 : Quiet q a b) (h2 : 
   · exact Or.inl (CalmOf.trans_any h3 h2)
   · exact Or.inr (HaltOf.after h3 h2)
 
-theorem core.engine.search.Engine.search_typed.sp (q : Prop) (self : core.engine.Engine) (a b : alloc.vec.Vec Std.U32) (s : core.text.Selection)
+theorem core.engine.search.Engine.search_typed.sp (q : Gh) (self : core.engine.Engine) (a b : alloc.vec.Vec Std.U32) (s : core.text.Selection)
     (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.search.Engine.search_typed self a b s) (Ran q NoCommand self) := by
   unfold core.engine.search.Engine.search_typed
@@ -12183,7 +12777,7 @@ def UserMay (self : core.engine.Engine) : core.input.Input → core.ids.CommandI
   | .Press _ => Awake self.view.commands.val
   | _ => NoCommand
 
-theorem core.engine.Engine.user.sp (q : Prop) (self : core.engine.Engine) (i : core.input.Input) (h : Inv q self) (ht : Tidy self) :
+theorem core.engine.Engine.user.sp (q : Gh) (self : core.engine.Engine) (i : core.input.Input) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.Engine.user self i) (Keyed q (UserMay self i) self) := by
   have key : ∀ {m : Result core.engine.Engine}, T True m (Quiet q self) → T True (m >>= fun s => ok (core.input.Handled.Used, s)) (Keyed q (UserMay self i) self) := by
     intro m hm
@@ -12246,29 +12840,36 @@ def Idle (self : core.engine.Engine) (now : Std.U64) (y : core.engine.Engine) : 
   ∃ l n, n.val = max self.now.val now.val ∧ todos self.todo = [] ∧ todos self.after = [] ∧ y = { self with just_left := l, now := n }
 
 /-- The first part of a step, before the engine does what is left to do. -/
-def Start (q : Prop) (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (y : core.engine.Engine) : Prop :=
+def Start (q : Gh) (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (y : core.engine.Engine) : Prop :=
   match i with
   | .Tick => todos self.todo = [] ∧ todos self.after = [] ∧ ∃ l T, y = { self with just_left := l, todo := T } ∧ todos T = [.Until now]
-  | .Drawn v => Idle self now y ∨ ∃ l n T s, n.val = max self.now.val now.val ∧ todos self.todo = .Drawing s :: todos T ∧ Inv q y ∧ Tidy y ∧ Looks v y.view ∧
+  | .Drawn v => Idle self now y ∨ ∃ l n T s, n.val = self.now.val ∧ todos self.todo = .Drawing s :: todos T ∧ Inv q y ∧ Tidy y ∧ Looks v y.view ∧
       Did False True none (May NoCommand NoSave) { self with just_left := l, now := n, todo := T } y
-  | .Answered => Idle self now y ∨ ∃ l n T, n.val = max self.now.val now.val ∧ todos self.todo = .Answer :: todos T ∧ y = { self with just_left := l, now := n, todo := T }
-  | .Act _ => ∃ l n, n.val = max self.now.val now.val ∧ Acted q { self with just_left := l, now := n } y
+  | .Answered => Idle self now y ∨ ∃ l n T, n.val = self.now.val ∧ todos self.todo = .Answer :: todos T ∧ y = { self with just_left := l, now := n, todo := T }
+  | .Act _ => ∃ l n, (n.val = max self.now.val now.val ∨ n.val = self.now.val) ∧ Acted q { self with just_left := l, now := n } y
   | i => ∃ l n, n.val = max self.now.val now.val ∧ todos self.todo = [] ∧ todos self.after = [] ∧ Ran q (UserMay self i) { self with just_left := l, now := n } y ∧
       ∃ hd, core.engine.Engine.user { self with just_left := l, now := n } i = ok (hd, y)
 
 /-- How the engine is between two steps. -/
-structure Ready (q : Prop) (e : core.engine.Engine) : Prop where
+structure Ready (q : Gh) (e : core.engine.Engine) : Prop where
   inv : Inv q e
   loose : Loose e
   rest : AtRest e
   out : e.out.val = []
 
+/-- What the caller hands in shows nothing as waiting that is not saved, and is not an act of the panel if the marker is to stay in sight. -/
+def Fair (q : Gh) (i : core.input.Input) : Prop :=
+  (q.waits → ∀ v, i = .Drawn v → ∀ f ∈ v.fields.val, f.waits = true → f.saving = true) ∧ (q.sight → ∀ a, i ≠ .Act a)
+/-- Nothing is known besides. -/
+abbrev Gh.no : Gh := ⟨False, False⟩
+theorem Fair.no (i) : Fair Gh.no i := ⟨fun h => h.elim, fun h => h.elim⟩
+
 /-- One step. -/
-def Hands (q : Prop) (J : core.engine.Engine → Prop) (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input)
+def Hands (q : Gh) (J : core.engine.Engine → Prop) (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input)
     (r : core.engine.Outcome × core.engine.Engine) : Prop :=
   r.1.awaits = waitsFor (todos r.2.todo) ∧
     ((Refuses (waitsFor (todos self.todo)) i ∧ r.1.handled = .NotNow ∧ r.1.effects = self.out ∧
-        ∃ n : Std.U64, n.val = max self.now.val now.val ∧ r.2 = { self with now := n, out := alloc.vec.Vec.new _ }) ∨
+        r.2 = { self with out := alloc.vec.Vec.new _ }) ∨
       (¬ Refuses (waitsFor (todos self.todo)) i ∧ r.1.handled ≠ .NotNow ∧ ∃ x, AtRest x ∧ r.1.effects = x.out ∧
         r.2 = { x with out := alloc.vec.Vec.new _ } ∧ J x ∧ Flow q (KeepsView i) (Says self i) self x))
 
@@ -12281,7 +12882,7 @@ theorem Frame.base {k : Prop} {a a' b : core.engine.Engine} (h : FrameOf k True 
   fields hk := by have := h.fields hk; simp only [still, h2] at this; exact this
   commands hk := by have := h.commands hk; simp only [still, h2] at this; exact this
 
-theorem flow_of_did {q k n C} {a a' b : core.engine.Engine} (h1 : Inv q b) (h2 : Loose b) (h3 : Did k True n C a' b)
+theorem flow_of_did {q : Gh} {k : Prop} {n C} {a a' b : core.engine.Engine} (h1 : Inv q b) (h2 : Loose b) (h3 : Did k True n C a' b)
     (hp : a'.panel = a.panel) (hv : a'.view = a.view) (ho : a'.out = a.out) : Flow q k C a b := by
   refine ⟨h1, h2, ?_, ?_⟩
   · rcases h3 with h3 | h3
@@ -12303,8 +12904,8 @@ theorem Loose.rests {e : core.engine.Engine} (h : Loose e) (hw : ∀ s, waitsFor
       cases t <;> simp_all [Waits, waitsFor, Mends]
       exact absurd rfl (hw _)
 
-theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop} (hJ : Kept q J) (self : core.engine.Engine) (now : Std.U64)
-    (i : core.input.Input) (h : Ready q self) (hq : q → ∀ v, i = .Drawn v → ∀ f ∈ v.fields.val, f.waits = true → f.saving = true)
+theorem core.engine.Engine.handle.sp {q : Gh} {J : core.engine.Engine → Prop} (hJ : Kept q J) (self : core.engine.Engine) (now : Std.U64)
+    (i : core.input.Input) (h : Ready q self) (hq : Fair q i)
     (h0 : ∀ y, Start q self now i y → J y) :
     T True (core.engine.Engine.handle self now i) (Hands q J self now i) := by
   have hi := h.inv
@@ -12317,34 +12918,36 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
     intro e he
     cases i <;> first | exact he | exact May.mono (fun _ h => h.elim) (fun _ _ h => h.elim) e he
   unfold core.engine.Engine.handle
-  have k1 : ∃ n : Std.U64, n.val = max self.now.val now.val ∧ (if now > self.now then ok now else ok self.now : Result Std.U64) = ok n := by
-    split
-    · exact ⟨now, by scalar_tac, rfl⟩
-    · exact ⟨self.now, by scalar_tac, rfl⟩
-  obtain ⟨n, hn, k1⟩ := k1
-  rw [k1]
-  refine T.bind (Q := fun n => n.val = max self.now.val now.val) (T.ok hn) ?_
-  clear k1 hn
-  rintro n - hn
-  refine T.bind (T.of (core.engine.Engine.awaits.sp { self with now := n } hi.todoOk)) ?_
+  refine T.bind (T.of (core.engine.Engine.awaits.sp self hi.todoOk)) ?_
   rintro a - rfl
-  dsimp only
   have hrest := h.rest
   have hloose := h.loose
   refine T.bind (Q := fun b => b = true ↔ waitsFor (todos self.todo) = .Nothing) ?_ ?_
   · cases waitsFor (todos self.todo) <;> exact T.ok (by simp)
   rintro b - hb
-  refine T.bind (Q := fun l => waitsFor (todos self.todo) ≠ .Nothing → l = self.just_left) ?_ ?_
+  refine T.bind (Q := fun p => (waitsFor (todos self.todo) = .Nothing ∧ p.1 = none ∧ p.2.val = max self.now.val now.val) ∨
+    (waitsFor (todos self.todo) ≠ .Nothing ∧ p = (self.just_left, self.now))) ?_ ?_
   · split
-    · rename_i h1; exact T.ok (fun h2 => absurd (hb.1 h1) h2)
-    · exact T.ok (fun _ => rfl)
-  rintro l - hl
+    · rename_i h1
+      refine T.bind (Q := fun n => n.val = max self.now.val now.val) ?_ ?_
+      · split <;> exact T.ok (by scalar_tac)
+      intro n _ hn
+      exact T.ok (Or.inl ⟨hb.1 h1, rfl, hn⟩)
+    · rename_i h1
+      exact T.ok (Or.inr ⟨fun h2 => h1 (hb.2 h2), rfl⟩)
+  rintro ⟨l, n⟩ - hln
+  dsimp only at hln
+  simp only [uncurry_any]
+  have hn : n.val = max self.now.val now.val ∨ n.val = self.now.val := by
+    rcases hln with ⟨-, -, h1⟩ | ⟨-, h1⟩
+    · exact Or.inl h1
+    · cases h1; exact Or.inr rfl
   refine T.bind (T.of (core.engine.Engine.awaits.sp { self with just_left := l, now := n } hi.todoOk)) ?_
   rintro a - rfl
   dsimp only
   have hs : Inv q { self with just_left := l, now := n } := by inv
   refine T.bind (Q := fun r : core.engine.Engine × core.input.Handled => TodoOk r.1.todo ∧
-      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = { self with now := n }) ∨
+      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = self) ∨
       (¬ Refuses (waitsFor (todos self.todo)) i ∧ r.2 ≠ .NotNow ∧ AtRest r.1 ∧ J r.1 ∧ Flow q (KeepsView i) (Says self i) self r.1))) ?_ ?_
   swap
   · rintro ⟨x, hd⟩ - ⟨h1, h2⟩
@@ -12354,11 +12957,11 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
     rintro a - rfl
     refine T.ok ⟨rfl, ?_⟩
     rcases h2 with ⟨h2, h3, rfl⟩ | ⟨h2, h3, h4, h5, h6⟩
-    · exact Or.inl ⟨h2, h3, rfl, n, hn, rfl⟩
+    · exact Or.inl ⟨h2, h3, rfl, rfl⟩
     · exact Or.inr ⟨h2, h3, x, h4, rfl, rfl, h5, h6⟩
   have over' : ∀ (y : core.engine.Engine) (hd : core.input.Handled), hd ≠ .NotNow → ¬ Refuses (waitsFor (todos self.todo)) i → Start q self now i y →
       Flow q (KeepsView i) (Says self i) self y → T True (core.engine.Engine.go_on y >>= fun x => ok (x, hd)) (fun r => TodoOk r.1.todo ∧
-      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = { self with now := n }) ∨
+      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = self) ∨
       (¬ Refuses (waitsFor (todos self.todo)) i ∧ r.2 ≠ .NotNow ∧ AtRest r.1 ∧ J r.1 ∧ Flow q (KeepsView i) (Says self i) self r.1))) := by
     intro y hd h1 h2 h3 h4
     refine T.bind (over y hd h1 h2 h3 h4) ?_
@@ -12366,21 +12969,25 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
     exact T.ok ⟨h7.1.todoOk, Or.inr ⟨h2, h1, h5, h6, h7⟩⟩
   have acts : ∀ a, i = .Act a → ¬ Refuses (waitsFor (todos self.todo)) i → Tidy self →
       T True (core.engine.act.Engine.act { self with just_left := l, now := n } a >>= fun y => core.engine.Engine.go_on y >>= fun x => ok (x, core.input.Handled.Used)) (fun r => TodoOk r.1.todo ∧
-      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = { self with now := n }) ∨
+      ((Refuses (waitsFor (todos self.todo)) i ∧ r.2 = .NotNow ∧ r.1 = self) ∨
       (¬ Refuses (waitsFor (todos self.todo)) i ∧ r.2 ≠ .NotNow ∧ AtRest r.1 ∧ J r.1 ∧ Flow q (KeepsView i) (Says self i) self r.1))) := by
     rintro a rfl hr ht
-    refine T.bind (core.engine.act.Engine.act.sp q _ a hs ht) ?_
+    refine T.bind (core.engine.act.Engine.act.sp q _ a hs ht (fun hh => hq.2 hh a rfl)) ?_
     intro y _ hy
     exact over' y _ (by simp) hr ⟨l, n, hn, hy⟩ (flow_of_did hy.1 hy.2.2.1 hy.2.1 rfl rfl rfl)
   cases hw : waitsFor (todos self.todo) with
   | Nothing =>
     obtain ⟨h1, h2⟩ := waits_nothing hrest hw
+    have hn : n.val = max self.now.val now.val := by
+      rcases hln with ⟨-, -, h1⟩ | ⟨h1, -⟩
+      · exact h1
+      · exact absurd hw h1
     have ht : Tidy self := hloose.rests (by simp [hw]) hrest
     rw [hw] at over' acts
     have users : ∀ (hu : ∀ y, Ran q (UserMay self i) { self with just_left := l, now := n } y → (∃ hd, core.engine.Engine.user { self with just_left := l, now := n } i = ok (hd, y)) → Start q self now i y)
         (hsay : Says self i = May (UserMay self i) (MaySave self.view.fields.val)),
         T True (core.engine.Engine.user { self with just_left := l, now := n } i >>= fun p => p |> fun (hd, y) => core.engine.Engine.go_on y >>= fun x => ok (x, hd)) (fun r => TodoOk r.1.todo ∧
-        ((Refuses .Nothing i ∧ r.2 = .NotNow ∧ r.1 = { self with now := n }) ∨
+        ((Refuses .Nothing i ∧ r.2 = .NotNow ∧ r.1 = self) ∨
         (¬ Refuses .Nothing i ∧ r.2 ≠ .NotNow ∧ AtRest r.1 ∧ J r.1 ∧ Flow q (KeepsView i) (Says self i) self r.1))) := by
       intro hu hsay
       refine T.bind (core.engine.Engine.user.sp q _ i hs ht) ?_
@@ -12411,8 +13018,11 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
       cases h1 : todos self.todo with
       | nil => rw [h1] at hw; cases hw
       | cons t ts => rw [h1] at hw; cases t <;> simp_all [waitsFor]
-    have hl := hl (by simp [hw])
-    subst hl
+    have hl : (l, n) = (self.just_left, self.now) := by
+      rcases hln with ⟨h1, -⟩ | ⟨-, h1⟩
+      · rw [hw] at h1; cases h1
+      · exact h1
+    cases hl
     rw [hw] at over'
     cases i
     case Drawn v =>
@@ -12422,17 +13032,20 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
       dsimp only at h3 h4 h5
       simp only [uncurry_any]
       rw [h1] at h5
-      refine T.bind (core.engine.draw.Engine.drawn.sp q { self with just_left := self.just_left, now := n, todo := T' } s v (by inv) (fun hh => hq hh v rfl)) ?_
+      refine T.bind (core.engine.draw.Engine.drawn.sp q { self with just_left := self.just_left, now := self.now, todo := T' } s v (by inv) (fun hh => hq.1 hh v rfl)) ?_
       rintro y - ⟨h6, h7, h8, h9⟩
-      exact over' _ _ (by simp) (fun h => h) (Or.inr ⟨_, n, T', s, hn, by rw [h1, h5]; rfl, h6, h8, h9, h7⟩) (flow_of_did h6 (Or.inl h8) h7 rfl rfl rfl)
+      exact over' _ _ (by simp) (fun h => h) (Or.inr ⟨_, _, T', s, rfl, by rw [h1, h5]; rfl, h6, h8, h9, h7⟩) (flow_of_did h6 (Or.inl h8) h7 rfl rfl rfl)
     all_goals exact T.ok ⟨hi.todoOk, Or.inl ⟨trivial, rfl, rfl⟩⟩
   | Answer =>
     obtain ⟨ts, h1⟩ : ∃ ts, todos self.todo = .Answer :: ts := by
       cases h1 : todos self.todo with
       | nil => rw [h1] at hw; cases hw
       | cons t ts => rw [h1] at hw; cases t <;> simp_all [waitsFor]
-    have hl := hl (by simp [hw])
-    subst hl
+    have hl : (l, n) = (self.just_left, self.now) := by
+      rcases hln with ⟨h1, -⟩ | ⟨-, h1⟩
+      · rw [hw] at h1; cases h1
+      · exact h1
+    cases hl
     have ht : Tidy self := hloose.rests (by simp [hw]) hrest
     rw [hw] at over' acts
     cases i
@@ -12443,7 +13056,7 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
       dsimp only at h3 h4 h5
       simp only [uncurry_any]
       rw [h1] at h5
-      exact over' _ _ (by simp) (fun h => h) (Or.inr ⟨_, n, T', hn, by rw [h1, h5]; rfl, rfl⟩) ⟨by inv, Or.inl ht, Frame.base (a' := { self with just_left := self.just_left, now := n, todo := T' }) (FrameOf.refl _ True _) rfl rfl, Told.refl _ _⟩
+      exact over' _ _ (by simp) (fun h => h) (Or.inr ⟨_, _, T', rfl, by rw [h1, h5]; rfl, rfl⟩) ⟨by inv, Or.inl ht, Frame.base (a' := { self with just_left := self.just_left, now := self.now, todo := T' }) (FrameOf.refl _ True _) rfl rfl, Told.refl _ _⟩
     case Act a => exact acts a rfl (fun h => h) ht
     all_goals exact T.ok ⟨hi.todoOk, Or.inl ⟨trivial, rfl, rfl⟩⟩
 
@@ -12451,10 +13064,10 @@ theorem core.engine.Engine.handle.sp {q : Prop} {J : core.engine.Engine → Prop
 
 theorem vec_eq {α : Type} {a b : alloc.vec.Vec α} (h : a.val = b.val) : a = b := alloc.vec.Vec.ext a b h
 
-theorem core.engine.Engine.new.sp (q : Prop) (p : core.view.Panel) :
+theorem core.engine.Engine.new.sp (q : Gh) (p : core.view.Panel) :
     T True (core.engine.Engine.new p) (Ready q) := by
   unfold core.engine.Engine.new core.engine.stack.Todo.new core.engine.blank core.memory.Memory.new
-  have h0 : TodoOk { slots := alloc.vec.Vec.new core.engine.Then, count := 0#usize } := by simp [TodoOk]
+  have h0 : TodoOk { slots := alloc.vec.Vec.new core.engine.Then, count := 0#usize } := ⟨by simp [TodoIn], fun i x _ h => by simp at h⟩
   have h1 : todos { slots := alloc.vec.Vec.new core.engine.Then, count := 0#usize } = [] := by simp [todos]
   refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
   intro o _ _
@@ -12471,11 +13084,9 @@ theorem core.engine.Engine.new.sp (q : Prop) (p : core.view.Panel) :
   · exact Or.inr ⟨_, _, h3, trivial⟩
   · rfl
 
-/-- What the caller hands in shows nothing as waiting that is not saved. -/
-def Fair (q : Prop) (i : core.input.Input) : Prop := q → ∀ v, i = .Drawn v → ∀ f ∈ v.fields.val, f.waits = true → f.saving = true
 
 theorem Hands.ready {q J self now i r} (h : Ready q self) (hr : Hands q J self now i r) : Ready q r.2 := by
-  obtain ⟨-, ⟨-, -, -, n, -, h1⟩ | ⟨-, -, x, h1, -, h2, -, h3, h4, -⟩⟩ := hr
+  obtain ⟨-, ⟨-, -, -, h1⟩ | ⟨-, -, x, h1, -, h2, -, h3, h4, -⟩⟩ := hr
   · rw [h1]; exact ⟨by have := h.inv; inv, h.loose, h.rest, rfl⟩
   · rw [h2]; exact ⟨h3, h4, h1, rfl⟩
 
@@ -12485,21 +13096,21 @@ theorem step_hands {q self now i r} (h : Ready q self) (hi : Fair q i) (he : cor
   · rw [he] at h1; rw [Result.ok.injEq] at h1; rw [h1]; exact h2
   · rw [he] at h1; exact absurd h1 (by simp)
 
-theorem ReachBy.ready {q : Prop} {fit p e} (hf : ∀ i, fit i → Fair q i) (h : ReachBy fit p e) : Ready q e := by
+theorem ReachBy.ready {q : Gh} {fit p e} (hf : ∀ i, fit i → Fair q i) (h : ReachBy fit p e) : Ready q e := by
   induction h with
   | new e h =>
     rcases core.engine.Engine.new.sp q p with ⟨v, h1, h2⟩ | ⟨-, h1⟩
     · rw [h] at h1; rw [Result.ok.injEq] at h1; rw [h1]; exact h2
     · rw [h] at h1; exact absurd h1 (by simp)
   | step e e' now i o h1 h2 h3 ih => exact Hands.ready ih (step_hands ih (hf i h2) h3)
-theorem Reach.ready {e} (h : Reach e) : Ready False e := by
+theorem Reach.ready {e} (h : Reach e) : Ready Gh.no e := by
   obtain ⟨p, h⟩ := h
-  exact h.ready (fun _ _ h => h.elim)
+  exact h.ready (fun i _ => Fair.no i)
 theorem Ready.awaits {q e} (h : Ready q e) : core.engine.Engine.awaits e = ok (waitsFor (todos e.todo)) := by
   rcases core.engine.Engine.awaits.sp e h.inv.todoOk with ⟨v, h1, h2⟩ | ⟨h, -⟩
   · rw [h1, h2]
   · exact h.elim
-theorem Rest.ready {e} (h : Rest e) : Ready False e ∧ waitsFor (todos e.todo) = .Nothing ∧ todos e.todo = [] ∧ todos e.after = [] ∧ Tidy e := by
+theorem Rest.ready {e} (h : Rest e) : Ready Gh.no e ∧ waitsFor (todos e.todo) = .Nothing ∧ todos e.todo = [] ∧ todos e.after = [] ∧ Tidy e := by
   have h1 := h.1.ready
   have h2 := h.2
   rw [h1.awaits, Result.ok.injEq] at h2; have hh := h2
@@ -12511,7 +13122,7 @@ theorem contract_kit_step_total :
       (∃ o e', core.engine.Engine.handle e now i = ok (o, e')) ∨
         core.engine.Engine.handle e now i = fail .maximumSizeExceeded := by
   intro e now i h
-  rcases core.engine.Engine.handle.sp (Kept.any False) e now i h.ready (fun h => h.elim) (fun _ _ => trivial) with ⟨v, h1, h2⟩ | ⟨-, h1⟩
+  rcases core.engine.Engine.handle.sp (Kept.any Gh.no) e now i h.ready (Fair.no _) (fun _ _ => trivial) with ⟨v, h1, h2⟩ | ⟨-, h1⟩
   · exact Or.inl ⟨v.1, v.2, h1⟩
   · exact Or.inr h1
 
@@ -12519,22 +13130,21 @@ theorem contract_kit_step_awaits :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
       core.engine.Engine.handle e now i = ok (o, e') → core.engine.Engine.awaits e' = ok o.awaits := by
   intro e e' now i o h he
-  have h1 := step_hands h.ready (fun h => h.elim) he
+  have h1 := step_hands h.ready (Fair.no _) he
   rw [(Hands.ready h.ready h1).awaits, h1.1]
 
 theorem contract_kit_step_not_now :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
       core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
-        o.effects.val = [] ∧ e' = AtTime e now := by
+        o.effects.val = [] ∧ e' = e := by
   intro e e' now i o h he hn
-  obtain ⟨-, ⟨-, -, h1, n, h2, h3⟩ | ⟨-, h1, -⟩⟩ := step_hands h.ready (fun h => h.elim) he
+  obtain ⟨-, ⟨-, -, h1, h3⟩ | ⟨-, h1, -⟩⟩ := step_hands h.ready (Fair.no _) he
   · have h0 := h.ready.out
     dsimp only at h1 h3
     refine ⟨by rw [h1]; exact h0, ?_⟩
-    rw [h3]; unfold AtTime
+    rw [h3]
     congr 1
-    · split <;> exact UScalar.eq_of_val_eq (by scalar_tac)
-    · exact vec_eq (by rw [h0]; rfl)
+    exact vec_eq (by rw [h0]; rfl)
   · exact absurd hn h1
 
 theorem contract_kit_step_when :
@@ -12544,7 +13154,7 @@ theorem contract_kit_step_when :
           ((∃ s, core.engine.Engine.awaits e = ok (.Drawing s)) ∧ ¬ ∃ view, i = .Drawn view) ∨
           (core.engine.Engine.awaits e = ok .Answer ∧ i ≠ .Answered ∧ ¬ ∃ a, i = .Act a)) := by
   intro e e' now i o h he
-  obtain ⟨-, h1⟩ := step_hands h.ready (fun h => h.elim) he
+  obtain ⟨-, h1⟩ := step_hands h.ready (Fair.no _) he
   rw [h.ready.awaits]
   have h2 : o.handled = .NotNow ↔ Refuses (waitsFor (todos e.todo)) i := by
     rcases h1 with ⟨h2, h3, -⟩ | ⟨h2, h3, -⟩
@@ -12563,7 +13173,7 @@ theorem contract_kit_step_one_question :
         (∀ s, o.effects.val.getLast? = some (.Show s) → o.awaits = .Drawing s) ∧
         (∀ x, o.effects.val.getLast? = some x → core.input.Effect.needs_answer x = ok true → o.awaits = .Answer) := by
   intro e e' now i o h he
-  obtain ⟨h0, h1⟩ := step_hands h.ready (fun h => h.elim) he
+  obtain ⟨h0, h1⟩ := step_hands h.ready (Fair.no _) he
   have ho := h.ready.out
   dsimp only at h0 h1
   rcases h1 with ⟨-, -, h2, -⟩ | ⟨-, -, x, -, h2, h3, -, -, -, -, ys, h4, h5⟩
@@ -12632,18 +13242,19 @@ theorem contract_kit_save_waits :
     ∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnQuiet p e →
       ∀ f ∈ e.view.fields.val, f.waits = true → f.saving = true := by
   intro p e h
-  have h1 : Ready True e := h.ready (by
-    rintro i hi - v rfl f hf hw
+  have h1 : Ready ⟨True, False⟩ e := h.ready (by
+    refine fun i hi => ⟨?_, fun h => h.elim⟩
+    rintro - v rfl f hf hw
     have := (hi f hf).2; rw [this] at hw; cases hw)
   exact h1.inv.waitsOk trivial
 
 /-- After the first step of what the user did, nothing more is run or saved. -/
-theorem Turn.rest {now e i es e'} (h : Turn AnyDrawing NoAct now e i es e') : ∀ {q : Prop}, Ready q e → ¬ q → i = .Answered ∨ (∃ v, i = .Drawn v) →
+theorem Turn.rest {now e i es e'} (h : Turn AnyDrawing NoAct now e i es e') : ∀ {q : Gh}, Ready q e → ¬ q.waits → i = .Answered ∨ (∃ v, i = .Drawn v) →
     ∀ x ∈ es, May NoCommand NoSave x := by
-  have first : ∀ {q : Prop} {e e1 : core.engine.Engine} {i o}, Ready q e → ¬ q → i = .Answered ∨ (∃ v, i = .Drawn v) → core.engine.Engine.handle e now i = ok (o, e1) →
+  have first : ∀ {q : Gh} {e e1 : core.engine.Engine} {i o}, Ready q e → ¬ q.waits → i = .Answered ∨ (∃ v, i = .Drawn v) → core.engine.Engine.handle e now i = ok (o, e1) →
       Ready q e1 ∧ ∀ x ∈ o.effects.val, May NoCommand NoSave x := by
     intro q e e1 i o hr hq hi he
-    have h1 := step_hands hr (fun h => absurd h hq) he
+    have h1 := step_hands hr ⟨fun h => absurd h hq, fun _ a ha => by rcases hi with rfl | ⟨v, rfl⟩ <;> cases ha⟩ he
     refine ⟨Hands.ready hr h1, ?_⟩
     have hs : Says e i = May NoCommand NoSave := by rcases hi with rfl | ⟨v, rfl⟩ <;> rfl
     obtain ⟨-, ⟨-, -, h2, -⟩ | ⟨-, -, x, -, h2, h3, -, -, -, -, ys, h4, h5⟩⟩ := h1
@@ -12677,9 +13288,9 @@ theorem Turn.user {now e i es e'} (h : Turn AnyDrawing NoAct now e i es e') (hr 
   have hs : Says e i = May (UserMay e i) (MaySave e.view.fields.val) := by cases i <;> first | exact hu.elim | rfl
   have hw := hr.ready.1
   have first : ∀ {e1 : core.engine.Engine} {o}, core.engine.Engine.handle e now i = ok (o, e1) →
-      Ready False e1 ∧ ∀ x ∈ o.effects.val, May (UserMay e i) (MaySave e.view.fields.val) x := by
+      Ready Gh.no e1 ∧ ∀ x ∈ o.effects.val, May (UserMay e i) (MaySave e.view.fields.val) x := by
     intro e1 o he
-    have h1 := step_hands hw (fun h => h.elim) he
+    have h1 := step_hands hw (Fair.no _) he
     refine ⟨Hands.ready hw h1, ?_⟩
     obtain ⟨-, ⟨-, -, h2, -⟩ | ⟨-, -, x, -, h2, h3, -, -, -, -, ys, h4, h5⟩⟩ := h1
     · dsimp only at h2; rw [h2, hw.out]; simp
@@ -12696,11 +13307,11 @@ theorem Turn.user {now e i es e'} (h : Turn AnyDrawing NoAct now e i es e') (hr 
   | drawn _ e1 _ _ o s view es _ h1 h2 h3 =>
     intro x hx; rcases List.mem_append.1 hx with hx | hx
     · exact (first h1).2 x hx
-    · exact wide x (Turn.rest h3 (first h1).1 id (Or.inr ⟨_, rfl⟩) x hx)
+    · exact wide x (Turn.rest h3 (first h1).1 (fun h => h) (Or.inr ⟨_, rfl⟩) x hx)
   | answered _ e1 _ _ o es h1 h2 h3 =>
     intro x hx; rcases List.mem_append.1 hx with hx | hx
     · exact (first h1).2 x hx
-    · exact wide x (Turn.rest h3 (first h1).1 id (Or.inl rfl) x hx)
+    · exact wide x (Turn.rest h3 (first h1).1 (fun h => h) (Or.inl rfl) x hx)
   | acted _ _ _ _ _ _ _ h => exact h.elim
 
 theorem same_of_nodup {α : Type} {g : α → U32} {l : List α} (h : (l.map g).Nodup) {a b : α} (ha : a ∈ l) (hb : b ∈ l) (he : g a = g b) : a = b := by
@@ -12805,110 +13416,316 @@ theorem contract_kit_draft_valid :
 
 /-! ## Eng18c -/
 
-theorem Handled.looks {q t} {a b : core.engine.Engine} (h : Handled q t a b) : Looks a.view b.view := by
-  cases t <;> first | exact Looks.did (h : Leads q _ a b).2.1 | skip
-  rcases h with ⟨h, -⟩ | h
-  · exact Looks.frame h.2.1.frame trivial
-  · exact Looks.frame h.2.1.frame trivial
-
-theorem Kept.looks {q : Prop} (V : core.view.View → Prop) (hV : ∀ v w, Looks v w → V v → V w) : Kept q (fun x => V x.view) where
-  step x t T r _ h _ _ hr := hV _ _ (Handled.looks hr) h
-  same x T h _ := h
-  back x T A h _ _ _ := h
-  last x r _ h _ _ hr _ := hV _ _ (Looks.frame hr.2.1.frame trivial) h
-
-/-- What holds for every drawing the panel hands in, and does not depend on more than the search box and the question,
-holds for what is shown, unless the engine waits for the next drawing. -/
-theorem ReachBy.view {fit : core.input.Input → Prop} (V : core.view.View → Prop) (hV : ∀ v w, Looks v w → V v → V w)
-    (hf : ∀ v, fit (.Drawn v) → V v) {p e} (h : ReachBy fit p e) : (∃ s, waitsFor (todos e.todo) = .Drawing s) ∨ V e.view := by
-  induction h with
-  | new e h =>
-    left
-    unfold core.engine.Engine.new core.engine.stack.Todo.new at h
-    have h0 : TodoOk { slots := alloc.vec.Vec.new core.engine.Then, count := 0#usize } := by simp [TodoOk]
-    have key : T True (core.engine.Engine.new p) (fun e => ∃ s, waitsFor (todos e.todo) = .Drawing s) := by
-      unfold core.engine.Engine.new core.engine.stack.Todo.new core.engine.blank core.memory.Memory.new
-      refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
-      intro o _ _
-      simp only [bind_ok', lift_eq]
-      refine T.bind (core.engine.stack.Todo.push.sp _ _ h0) ?_
-      rintro t - ⟨h2, h3⟩
-      refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
-      intro s _ _
-      refine T.ok ?_
-      dsimp only; rw [h3]; exact ⟨_, rfl⟩
-    exact key.get h
-  | step e e' now i o h1 h2 h3 ih =>
-    have hr : Ready False e := h1.ready (fun _ _ h => h.elim)
-    have h4 : Hands False (fun x => V x.view) e now i (o, e') ∨ (∃ s, waitsFor (todos e'.todo) = .Drawing s) := by
-      by_cases hn : Refuses (waitsFor (todos e.todo)) i
-      · obtain ⟨-, ⟨-, -, -, n, -, h5⟩ | ⟨h5, -⟩⟩ := step_hands hr (fun h => h.elim) h3
-        · rcases ih with ih | ih
-          · right; dsimp only at h5; rw [h5]; exact ih
-          · left; exact ⟨(step_hands hr (fun h => h.elim) h3).1, Or.inl ⟨hn, by
-              obtain ⟨-, ⟨-, a1, a2, a3⟩ | ⟨a1, -⟩⟩ := step_hands hr (fun h => h.elim) h3
-              · exact ⟨a1, a2, a3⟩
-              · exact absurd hn a1⟩⟩
-        · exact absurd hn h5
-      · left
-        refine (core.engine.Engine.handle.sp (Kept.looks V hV) e now i hr (fun h => h.elim) ?_).get h3
-        intro y hy
-        have calm : (∃ v, i = .Drawn v ∧ Looks v y.view) ∨ (Looks e.view y.view ∧ ∀ s, waitsFor (todos e.todo) ≠ .Drawing s) := by
-          cases i
-          case Drawn v =>
-            rcases hy with ⟨l, n, -, a1, -, rfl⟩ | ⟨l, n, T', s, -, -, -, -, a1, -⟩
-            · exact Or.inr ⟨Looks.refl _, by rw [a1]; intro s h; cases h⟩
-            · exact Or.inl ⟨v, rfl, a1⟩
-          case Tick =>
-            obtain ⟨a1, -, l, T', rfl, -⟩ := hy
-            exact Or.inr ⟨Looks.refl _, by rw [a1]; intro s h; cases h⟩
-          case Answered =>
-            rcases hy with ⟨l, n, -, a1, -, rfl⟩ | ⟨l, n, T', -, a1, rfl⟩
-            · exact Or.inr ⟨Looks.refl _, by rw [a1]; intro s h; cases h⟩
-            · exact Or.inr ⟨Looks.refl _, by rw [a1]; intro s h; cases h⟩
-          case Act a =>
-            obtain ⟨l, n, -, -, -, -, a1⟩ := hy
-            refine Or.inr ⟨a1, ?_⟩
-            intro s h; rw [h] at hn; exact hn trivial
-          all_goals
-            obtain ⟨l, n, -, a1, -, ⟨-, a2, -⟩, -⟩ := hy
-            have a3 := Looks.did a2
-            exact Or.inr ⟨a3, by rw [a1]; intro s h; cases h⟩
-        rcases calm with ⟨v, rfl, a1⟩ | ⟨a1, a2⟩
-        · exact hV _ _ a1 (hf v h2)
-        · rcases ih with ⟨s, ih⟩ | ih
-          · exact absurd ih (a2 s)
-          · exact hV _ _ a1 ih
-    rcases h4 with ⟨-, ⟨h5, -, -, n, -, h6⟩ | ⟨-, -, x, -, -, h6, h7, -⟩⟩ | h4
-    · dsimp only at h6; rw [h6]; exact ih
-    · dsimp only at h6; rw [h6]; exact Or.inr h7
-    · exact Or.inl h4
+theorem page_seen_back {e : core.engine.Engine} (h : PageSeen e.view.shape e.view.has_page e.shut) : core.engine.focus.Engine.page_seen e = ok true := by
+  unfold core.engine.focus.Engine.page_seen
+  unfold PageSeen at h
+  cases hs : e.view.shape <;> rw [hs] at h <;> simp_all
+theorem seen_back {e : core.engine.Engine} {k : Std.Usize} (h : SeenIn e k) : core.engine.focus.Engine.field_seen e k = ok true := by
+  obtain ⟨f, h1, h2⟩ := h
+  unfold core.engine.focus.Engine.field_seen
+  sq_simp
+  rw [h1]
+  dsimp only
+  cases hz : f.zone with
+  | Page => rw [hz] at h2; exact page_seen_back h2
+  | Tab t =>
+    rw [hz] at h2
+    dsimp only
+    rw [page_seen_back h2.1]
+    simp only [bind_ok', if_true]
+    obtain ⟨b, h3, h4⟩ := (core.plain.is.sp core.ids.TabId.Insts.CoreCmpPartialEqTabId core.ids.TabId.Insts.CoreMarkerCopy e.view.open_tab t (by eqs)).out
+    unfold core.engine.focus.Engine.tab_is_open
+    rw [h3, h4.2 h2.2]
+  | Question =>
+    rw [hz] at h2
+    dsimp only
+    obtain ⟨b, h3, h4⟩ := (core.engine.focus.Engine.asks.sp e).out
+    rw [h3, h4]
+    have h2 : e.view.question ≠ none := h2
+    cases hq : e.view.question <;> simp_all
+theorem search_open_eq (e : core.engine.Engine) : core.engine.focus.Engine.search_open e = ok (awakeOf e.view.search) := by
+  obtain ⟨b, h1, h2⟩ := (core.engine.focus.Engine.search_open.sp e).out
+  rw [h1]; exact congrArg Result.ok h2
 
 theorem contract_kit_focus_search :
-    (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
-    (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
-      core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none) := by
-  constructor
-  · intro e h hs ha; exact ha (h.ready.1.inv.searchOk hs)
-  · intro p e h hw hs
-    have h0 : Ready False e := h.ready (fun _ _ h => h.elim)
-    rw [h0.awaits, Result.ok.injEq] at hw
-    rcases h.view (fun v => v.question = none → v.search ≠ none) (fun v w hl h hq => by
-      have := h (hl.2.symm.trans hq)
-      have h3 := hl.1
-      cases hv : v.search with
-      | none => exact absurd hv this
-      | some x => rw [hv] at h3; intro hn; rw [hn] at h3; cases h3) (fun v h => h) with ⟨s, h1⟩ | h1
-    · rw [hw] at h1; cases h1
-    · exact h1 (h0.inv.searchOk hs)
+    ∀ (e : core.engine.Engine), Rest e → e.focus = .Search →
+      core.engine.focus.Engine.search_open e = ok true ∧ ¬ Asking e := by
+  intro e h hs
+  have hi := h.ready.1.inv
+  exact ⟨(search_open_eq e).trans (congrArg ok (hi.awakeOk hs)), fun ha => ha (hi.searchOk hs)⟩
 
-/-! ## Eng19 -/
+/-- The marker is in sight, and stays there. -/
+abbrev Gh.seen : Gh := ⟨False, True⟩
+theorem Turn.seen {now e i es e'} (h : Turn AnyDrawing NoAct now e i es e') : (∀ a, i ≠ .Act a) → Ready Gh.seen e →
+    Ready Gh.seen e' ∧ core.engine.Engine.awaits e' = ok .Nothing := by
+  have fair : ∀ {i : core.input.Input}, (∀ a, i ≠ .Act a) → Fair Gh.seen i := fun hi => ⟨fun h => h.elim, fun _ => hi⟩
+  induction h with
+  | last e e' i o h1 h2 =>
+    intro hi hr
+    have h3 := step_hands hr (fair hi) h1
+    have h4 := Hands.ready hr h3
+    refine ⟨h4, ?_⟩
+    rw [h4.awaits, ← h3.1, h2]
+  | drawn e e1 e' i o s view es _ h1 h2 h3 ih =>
+    intro hi hr
+    exact ih (by simp) (Hands.ready hr (step_hands hr (fair hi) h1))
+  | answered e e1 e' i o es h1 h2 h3 ih =>
+    intro hi hr
+    exact ih (by simp) (Hands.ready hr (step_hands hr (fair hi) h1))
+  | acted e e1 e' i o a es h => exact h.elim
+
+theorem contract_kit_focus_in_sight :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+      User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e' := by
+  intro e e' now i es h hu hs hq ht hn
+  have hr := h.ready.1
+  have hr : Ready Gh.seen e := by
+    refine ⟨{ hr.inv with waitsOk := fun h => h.elim, seenOk := ?_ }, hr.loose, hr.rest, hr.out⟩
+    intro _ _ k hk
+    cases hf : e.focus with
+    | Field => unfold InSight at hs; rw [hf] at hs; exact seen_eq (hs k hk)
+    | _ => have := (h.ready.2.2.2.2 (by rw [hf]; simp)).1; rw [hk] at this; cases this
+  obtain ⟨hr', hw⟩ := ht.seen (by intro a ha; rw [ha] at hu; exact hu) hr
+  unfold InSight
+  split
+  · rename_i hf; exact (search_open_eq e').trans (congrArg ok (hr'.inv.awakeOk hf))
+  · rename_i hf; exact fun ha => ha (hr'.inv.askOk (by rw [hf]; simp))
+  · intro k hk
+    exact seen_back (hr'.inv.seenOk trivial hn k hk)
 
 theorem bind_got {α β : Type} {m : Result α} {f : α → Result β} {r : β} (h : (m >>= f) = ok r) : ∃ a, m = ok a ∧ f a = ok r := by
   cases m with
   | ret a => exact ⟨a, rfl, by simpa using h⟩
   | div => simp at h
   | vis e k => simp at h
+theorem asks_false {e : core.engine.Engine} (h : ¬ Asking e) : core.engine.focus.Engine.asks e = ok false := by
+  rcases core.engine.focus.Engine.asks.sp e with ⟨v, h1, h2⟩ | ⟨h, -⟩
+  · rw [h1, h2]; unfold Asking at h; cases hq : e.view.question <;> simp_all
+  · exact h.elim
+
+/-- What a key press is answered with is what `user` says to it. -/
+theorem handle_key {e e' : core.engine.Engine} {now p o} (h : core.engine.Engine.handle e now (.Key p) = ok (o, e'))
+    (hw : core.engine.Engine.awaits e = ok .Nothing) :
+    ∃ n y, core.engine.Engine.user { e with just_left := none, now := n } (.Key p) = ok (o.handled, y) := by
+  unfold core.engine.Engine.handle at h
+  rw [hw] at h
+  simp only [bind_ok', if_true] at h
+  obtain ⟨⟨l, n⟩, h1, h⟩ := bind_got h
+  obtain ⟨n', -, h1⟩ := bind_got h1
+  rw [Result.ok.injEq, Prod.mk.injEq] at h1; obtain ⟨rfl, rfl⟩ := h1
+  simp only [uncurry_any] at h
+  have hw' : core.engine.Engine.awaits { e with just_left := none, now := n' } = ok .Nothing := hw
+  rw [hw', bind_ok'] at h
+  dsimp only at h
+  obtain ⟨⟨s, hd⟩, h1, h⟩ := bind_got h
+  obtain ⟨⟨hd', y⟩, h2, h1⟩ := bind_got h1
+  simp only [uncurry_any] at h1
+  obtain ⟨s', -, h1⟩ := bind_got h1
+  rw [Result.ok.injEq, Prod.mk.injEq] at h1; obtain ⟨rfl, rfl⟩ := h1
+  simp only [uncurry_any] at h
+  obtain ⟨a, -, h⟩ := bind_got h
+  rw [Result.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, -⟩ := h
+  exact ⟨_, y, h2⟩
+
+theorem in_settings_no {e : core.engine.Engine} (h : ¬ core.engine.focus.Engine.in_settings e = ok true) : core.engine.focus.Engine.in_settings e = ok false := by
+  obtain ⟨b, h1, -⟩ := (core.engine.focus.Engine.in_settings.sp e).out
+  rw [h1] at h ⊢
+  cases b with
+  | true => exact absurd rfl h
+  | false => rfl
+theorem log_no {e : core.engine.Engine} (h : ¬ e.panel.log = some e.state) : core.engine.keys.Engine.log_is_open e = ok false := by
+  unfold core.engine.keys.Engine.log_is_open
+  obtain ⟨b, h5, h6⟩ := (core.plain.is.sp core.ids.StateId.Insts.CoreCmpPartialEqStateId core.ids.StateId.Insts.CoreMarkerCopy e.panel.log e.state (by eqs)).out
+  rw [h5]
+  cases b with
+  | false => rfl
+  | true => exact absurd (h6.1 rfl) h
+theorem folding_page_eq (e : core.engine.Engine) : ∃ b, core.engine.draw.Engine.has_folding_page e = ok b ∧
+    (b = true ↔ e.view.has_page = true ∧ (e.view.shape = .Open ∨ e.view.shape = .Narrow)) := by
+  unfold core.engine.draw.Engine.has_folding_page
+  cases h : e.view.has_page with
+  | false => exact ⟨false, by simp, by simp⟩
+  | true =>
+    obtain ⟨b, h1, h2⟩ := (core.view.Shape.Insts.CoreCmpPartialEqShape.eq.sp e.view.shape .Open).out
+    obtain ⟨c, h3, h4⟩ := (core.view.Shape.Insts.CoreCmpPartialEqShape.eq.sp e.view.shape .Narrow).out
+    rw [h1, h3]
+    simp only [if_true, bind_ok']
+    cases b with
+    | true => exact ⟨true, by simp, by simp [h2.1 rfl]⟩
+    | false =>
+      refine ⟨c, by simp, ?_⟩
+      have : ¬ e.view.shape = .Open := fun h => by simpa using h2.2 h
+      simp [this, h4]
+
+/-- A list whose commands are not marked for Escape has nothing to run on it. -/
+theorem run_marked_none {e : core.engine.Engine} (h : ∀ c ∈ e.view.commands.val, c.on_esc = false) :
+    T False (core.engine.keys.Engine.run_marked e true) (fun r => r = (.ToShell, e)) := by
+  unfold core.engine.keys.Engine.run_marked core.engine.keys.Engine.run_marked_loop
+  refine T.scan e.view.commands.val.length (vec_len_le _) ?_
+  intro i
+  unfold core.engine.keys.Engine.run_marked_loop.body
+  sq_simp
+  split
+  swap
+  · exact T.ok rfl
+  rename_i hi
+  have hi' := lt_vec hi
+  split
+  · exact T.ok ⟨hi', rfl⟩
+  rename_i c hc
+  rw [h c (List.mem_of_getElem? hc)]
+  simp only [Bool.false_eq_true, if_false]
+  exact T.ok ⟨hi', rfl⟩
+
+open Classical in
+/-- What Escape in the list is answered with. -/
+noncomputable def escaped (e : core.engine.Engine) : core.input.Handled := if FoldsAway e then .Used else .ToShell
+theorem escaped_yes {e} (h : FoldsAway e) : escaped e = .Used := by unfold escaped; rw [if_pos h]
+theorem escaped_no {e} (h : ¬ FoldsAway e) : escaped e = .ToShell := by unfold escaped; rw [if_neg h]
+
+/-- What Escape in the list leads to. -/
+structure Outwards (e x : core.engine.Engine) : Prop where
+  edit : x.edit = none
+  state : x.state = e.state
+  view : x.view = e.view
+  focus : x.focus = .List
+  selected : x.selected = e.selected
+  out : x.out.val = []
+  todo : todos x.todo = []
+  after : todos x.after = []
+  shut : (FoldsAway e → x.shut = true) ∧ (¬ FoldsAway e → x.shut = e.shut)
+theorem Kept.outwards (q : Gh) (e) : Kept q (Outwards e) where
+  step x t T r _ h h1 _ _ := by rw [h.todo] at h1; cases h1
+  same x T h h1 := { h with todo := by dsimp only; rw [h1, h.todo] }
+  back x T A h _ h1 _ _ := absurd h.after h1
+  last x r _ h _ _ _ hr := by rw [hr h.edit]; exact h
+
+theorem escape_user {e : core.engine.Engine} (p : core.input.Press) (h : Rest e) (hf : e.focus = .List) (hc : ¬ Covered e)
+    (hm : ∀ c ∈ e.view.commands.val, c.on_esc = false) (h1 : p.key = .Escape) (h2 : p.alt = false) (h3 : p.ctrl = false) (l) (n : Std.U64) :
+    T True (core.engine.Engine.user { e with just_left := l, now := n } (.Key p)) (fun r => Outwards e r.2 ∧ r.1 = escaped e) := by
+  obtain ⟨hr, hw, ht1, ht2, htd⟩ := h.ready
+  have hq : ¬ Asking e := fun h => hc (Or.inl h)
+  have he : e.edit = none := (htd (by rw [hf]; simp)).2
+  have hset := in_settings_no (e := e) (fun h => hc (Or.inr (Or.inl h)))
+  have hlog := log_no (e := e) (fun h => hc (Or.inr (Or.inr h)))
+  generalize hs : ({ e with just_left := l, now := n, search_before := none, pointed := none, alt_since := none, calm_until := 0#u64 } : core.engine.Engine) = s
+  have hq' : ¬ Asking s := by subst hs; exact hq
+  have hset' : core.engine.focus.Engine.in_settings s = ok false := by subst hs; exact hset
+  have hlog' : core.engine.keys.Engine.log_is_open s = ok false := by subst hs; exact hlog
+  have hrow : core.engine.focus.Engine.first_row s = core.engine.focus.Engine.first_row e := by subst hs; rfl
+  have hfocus : s.focus = .List := by subst hs; exact hf
+  have hmarks : ∀ c ∈ s.view.commands.val, c.on_esc = false := by subst hs; exact hm
+  have same : (¬ FoldsAway e) → Outwards e s := by
+    intro hn; subst hs
+    exact ⟨he, rfl, rfl, hf, rfl, hr.out, ht1, ht2, fun h => absurd h hn, fun _ => rfl⟩
+  have folds : FoldsAway e → ∀ m, Outwards e { s with shut := true, memory := m } := by
+    intro hy m; subst hs
+    exact ⟨he, rfl, rfl, hf, rfl, hr.out, ht1, ht2, fun _ => rfl, fun h => absurd hy h⟩
+  have hshape : s.view = e.view ∧ s.shut = e.shut := by subst hs; exact ⟨rfl, rfl⟩
+  unfold core.engine.Engine.user core.engine.keys.Engine.key
+  simp only [h1, bind_ok', uncurry_any, Bool.false_eq_true, if_false]
+  unfold core.engine.keys.Engine.is_second_enter
+  simp only [bind_ok', uncurry_any, Bool.false_eq_true, if_false]
+  unfold core.engine.keys.Engine.key_of_the_panel
+  refine T.bind (Q := fun r => r = (none, s)) ?_ ?_
+  · refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+    intro b _ _
+    refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+    intro b _ _
+    cases b <;> simp only [bind_ok', uncurry_any, Bool.false_eq_true, if_false, if_true, h2] <;> exact T.ok (by rw [← hs])
+  rintro _ - rfl
+  clear hs
+  simp only [uncurry_any]
+  unfold core.engine.keys.Engine.key_of_the_log
+  rw [asks_false hq']
+  simp only [bind_ok', Bool.false_eq_true, if_false]
+  rw [hlog']
+  simp only [bind_ok', uncurry_any, Bool.false_eq_true, if_false]
+  unfold core.engine.keys.Engine.key_of_a_command core.engine.keys.Engine.function_key
+  simp only [bind_ok', uncurry_any, Bool.false_eq_true, if_false, h3]
+  unfold core.engine.keys.Engine.key_at_the_marker
+  rw [asks_false hq']
+  simp only [bind_ok', Bool.false_eq_true, if_false, hfocus]
+  unfold core.engine.keys.Engine.browsing_key
+  simp only [hfocus]
+  refine T.bind (Q := fun b => b = false) ?_ ?_
+  · refine T.mono (T.of (core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq.sp _ _)) ?_
+    intro b _ hb
+    cases b with
+    | false => rfl
+    | true => exact absurd (hb.1 rfl) (by simp)
+  rintro _ - rfl
+  simp only [Bool.false_eq_true, if_false]
+  refine T.bind (T.of (run_marked_none hmarks)) ?_
+  rintro _ - rfl
+  simp only [uncurry_any]
+  refine T.bind (Q := fun b => b = false) ?_ ?_
+  · refine T.mono (T.of (core.input.Handled.Insts.CoreCmpPartialEqHandled.eq.sp _ _)) ?_
+    intro b _ hb
+    cases b with
+    | false => rfl
+    | true => exact absurd (hb.1 rfl) (by simp)
+  rintro _ - rfl
+  simp only [Bool.false_eq_true, if_false]
+  rw [hset']
+  simp only [bind_ok', Bool.false_eq_true, if_false]
+  obtain ⟨b, hb1, hb2⟩ := folding_page_eq s
+  obtain ⟨r, hr1, -⟩ := (core.engine.focus.Engine.first_row.sp s).out
+  rw [hr1]
+  have hr2 : core.engine.focus.Engine.first_row e = ok r := by rw [← hrow, hr1]
+  simp only [bind_ok']
+  cases r with
+  | none =>
+    have hn : ¬ FoldsAway e := fun h => h.1 hr2
+    simp only [core.option.Option.is_some, Option.isSome_none, Bool.false_eq_true, if_false]
+    exact T.ok ⟨same hn, (escaped_no hn).symm⟩
+  | some k =>
+    simp only [core.option.Option.is_some, Option.isSome_some, if_true]
+    unfold core.engine.draw.Engine.page_can_fold core.engine.draw.Engine.fold
+    rw [hb1]
+    simp only [bind_ok']
+    rw [hshape.1] at hb2
+    rw [hshape.2]
+    cases b with
+    | false =>
+      have hn : ¬ FoldsAway e := fun h => by have := hb2.2 ⟨h.2.1, h.2.2.2⟩; cases this
+      simp only [bind_ok', Bool.false_eq_true, if_false]
+      exact T.ok ⟨same hn, (escaped_no hn).symm⟩
+    | true =>
+      obtain ⟨hp1, hp2⟩ := hb2.1 rfl
+      cases hsh : e.shut with
+      | true =>
+        have hn : ¬ FoldsAway e := fun h => by have := h.2.2.1; rw [hsh] at this; cases this
+        simp only [bind_ok', if_true, not_true_eq_false, decide_false, Bool.false_eq_true, if_false]
+        exact T.ok ⟨same hn, (escaped_no hn).symm⟩
+      | false =>
+        have hy : FoldsAway e := ⟨by rw [hr2]; simp, hp1, hsh, hp2⟩
+        simp only [bind_ok', if_true, not_false_eq_true, decide_true, Bool.false_eq_true]
+        exact T.ok ⟨folds hy _, (escaped_yes hy).symm⟩
+
+theorem contract_kit_focus_escape :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
+      e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
+        press.key = .Escape → press.alt = false → press.ctrl = false →
+          core.engine.Engine.handle e now (.Key press) = ok (o, e') →
+            o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
+              e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut) := by
+  intro e e' now p o h hf hc hm h1 h2 h3 he
+  obtain ⟨hr, hw, ht1, ht2, htd⟩ := h.ready
+  obtain ⟨n, y, hu⟩ := handle_key he h.2
+  have hd := ((escape_user p h hf hc hm h1 h2 h3 none n).get hu).2
+  dsimp only at hd
+  have h5 := (core.engine.Engine.handle.sp (Kept.outwards Gh.no e) e now (.Key p) hr (Fair.no _) (by
+    rintro y ⟨l, n, -, -, -, -, hd', hu⟩
+    exact ((escape_user p h hf hc hm h1 h2 h3 l n).get hu).1)).get he
+  obtain ⟨h6, ⟨h7, -⟩ | ⟨-, -, x, -, h7, h8, h9, -⟩⟩ := h5
+  · rw [hw] at h7; exact h7.elim
+  dsimp only at h6 h7 h8
+  subst h8
+  refine ⟨by rw [h7]; exact h9.out, by rw [h6]; dsimp only; rw [h9.todo]; rfl, h9.state, h9.view, h9.focus, h9.selected, fun hy => ⟨hd.trans (escaped_yes hy), h9.shut.1 hy⟩, fun hn => ⟨hd.trans (escaped_no hn), h9.shut.2 hn⟩⟩
+
+/-! ## Eng19 -/
+
 
 theorem line_says {e : core.engine.Engine} {l : core.say.Line} (h : core.engine.speak.Engine.line e = ok l) :
     core.engine.speak.Engine.said_now e = ok (l.source, l.say, l.tone) := by
@@ -12920,10 +13737,6 @@ theorem line_says {e : core.engine.Engine} {l : core.say.Line} (h : core.engine.
   rw [Result.ok.injEq] at h; subst h
   exact h1
 
-theorem asks_false {e : core.engine.Engine} (h : ¬ Asking e) : core.engine.focus.Engine.asks e = ok false := by
-  rcases core.engine.focus.Engine.asks.sp e with ⟨v, h1, h2⟩ | ⟨h, -⟩
-  · rw [h1, h2]; unfold Asking at h; cases hq : e.view.question <;> simp_all
-  · exact h.elim
 
 theorem first_here {s : Sentence} {l} : FirstToSpeak (ok (some s) :: l) s := ⟨[], l, rfl, by simp⟩
 theorem first_later {s : Sentence} {l x} (h : x = ok none) (h1 : FirstToSpeak l s) : FirstToSpeak (x :: l) s := by
@@ -13118,7 +13931,7 @@ theorem Due.pop {time : Std.U64} {x : core.engine.Engine} (h : Due time x) {t T 
     rw [ht] at a2
     exact ⟨by dsimp only; omega, ((noUntil_cons _ _).1 a2).2, a3⟩
 
-theorem Kept.due (q : Prop) {time : Std.U64} (hm : time.val < U64.max) : Kept q (Due time) where
+theorem Kept.due (q : Gh) {time : Std.U64} (hm : time.val < U64.max) : Kept q (Due time) where
   step x t T r _ h h1 h2 hr := by
     by_cases hu : isUntil t = false
     · have h3 : Due time { x with todo := T } := h.pop (n := x.now) (l := x.just_left) h1 hu (Or.inl rfl)
@@ -13140,30 +13953,29 @@ theorem Kept.due (q : Prop) {time : Std.U64} (hm : time.val < U64.max) : Kept q 
         · obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8⟩ := hr
           exact ⟨by rw [b7]; exact h.1, Or.inl ⟨b8 a1, [.Answer, .TimeIsUp], m, by rw [b6]; dsimp only; rw [a2]; rfl, by simp [isUntil], a4⟩⟩
   same x T h h1 := ⟨h.1, by have := h.2; dsimp only; rw [h1]; exact this⟩
-  back x T A h h1 h2 h3 := by
+  back x T A h h1 _ h2 h3 := by
+    have ha : NoUntil (todos x.after).reverse := fun y hy => h.1 y (List.mem_reverse.1 hy)
     refine ⟨by dsimp only; rw [h2]; simp, ?_⟩
     rcases h.2 with ⟨a1, l, m, a2, a3, a4⟩ | ⟨a1, a2, a3⟩
-    · rw [h1] at a2; simp at a2
-    · refine Or.inr ⟨a1, ?_, a3⟩
-      dsimp only; rw [h3]; intro y hy; exact h.1 y (List.mem_reverse.1 hy)
+    · exact Or.inl ⟨a1, (todos x.after).reverse ++ l, m, by dsimp only; rw [h3, a2]; simp, (noUntil_app _ _).2 ⟨ha, a3⟩, a4⟩
+    · exact Or.inr ⟨a1, by dsimp only; rw [h3]; exact (noUntil_app _ _).2 ⟨ha, a2⟩, a3⟩
   last x r _ h _ _ hr _ := h.did hm (n := some 0) (C := May NoCommand NoSave) (k := True) (Or.inl hr.2.1)
 
-theorem Turn.due {time : Std.U64} (hm : time.val < U64.max) {e i es e'} (h : Turn AnyDrawing AnyAct time e i es e') : Ready False e →
-    ¬ Refuses (waitsFor (todos e.todo)) i → (∀ y, Start False e time i y → Due time y) → Due time e' ∧ todos e'.todo = [] := by
-  have one : ∀ {e e1 : core.engine.Engine} {i o}, Ready False e → ¬ Refuses (waitsFor (todos e.todo)) i → (∀ y, Start False e time i y → Due time y) →
-      core.engine.Engine.handle e time i = ok (o, e1) → Ready False e1 ∧ Due time e1 ∧ o.awaits = waitsFor (todos e1.todo) := by
+theorem Turn.due {time : Std.U64} (hm : time.val < U64.max) {e i es e'} (h : Turn AnyDrawing AnyAct time e i es e') : Ready Gh.no e →
+    ¬ Refuses (waitsFor (todos e.todo)) i → (∀ y, Start Gh.no e time i y → Due time y) → Due time e' ∧ todos e'.todo = [] := by
+  have one : ∀ {e e1 : core.engine.Engine} {i o}, Ready Gh.no e → ¬ Refuses (waitsFor (todos e.todo)) i → (∀ y, Start Gh.no e time i y → Due time y) →
+      core.engine.Engine.handle e time i = ok (o, e1) → Ready Gh.no e1 ∧ Due time e1 ∧ o.awaits = waitsFor (todos e1.todo) := by
     intro e e1 i o hr hn h0 he
-    have h1 := (core.engine.Engine.handle.sp (Kept.due False hm) e time i hr (fun h => h.elim) h0).get he
+    have h1 := (core.engine.Engine.handle.sp (Kept.due Gh.no hm) e time i hr (Fair.no _) h0).get he
     refine ⟨Hands.ready hr h1, ?_, h1.1⟩
     obtain ⟨-, ⟨h2, -⟩ | ⟨-, -, x, -, -, h3, h4, -⟩⟩ := h1
     · exact absurd h2 hn
     · dsimp only at h3; rw [h3]; exact h4
-  have go : ∀ {e : core.engine.Engine} {t ts}, Due time e → todos e.todo = t :: ts → isUntil t = false → ∀ (n : Std.U64), n.val = max e.now.val time.val →
+  have go : ∀ {e : core.engine.Engine} {t ts}, Due time e → todos e.todo = t :: ts → isUntil t = false → ∀ (n : Std.U64), n.val = e.now.val →
       ∀ T l, todos T = ts → Due time { e with just_left := l, now := n, todo := T } := by
     intro e t ts h1 h2 h3 n hn T l hT
-    refine h1.pop (by rw [h2, hT]) h3 (Or.inr ?_)
-    rcases h1.2 with ⟨a1, -⟩ | ⟨a1, -⟩ <;> omega
-  have still : ∀ {e : core.engine.Engine}, Due time e → ∀ (n : Std.U64), n.val = max e.now.val time.val → ∀ l, Due time { e with just_left := l, now := n } := by
+    exact h1.pop (by rw [h2, hT]) h3 (Or.inl hn)
+  have still : ∀ {e : core.engine.Engine}, Due time e → ∀ (n : Std.U64), (n.val = max e.now.val time.val ∨ n.val = e.now.val) → ∀ l, Due time { e with just_left := l, now := n } := by
     intro e h1 n hn l
     refine ⟨h1.1, ?_⟩
     rcases h1.2 with ⟨a1, a2⟩ | ⟨a1, a2⟩
@@ -13171,7 +13983,7 @@ theorem Turn.due {time : Std.U64} (hm : time.val < U64.max) {e i es e'} (h : Tur
     · exact Or.inr ⟨by dsimp only; omega, a2⟩
   have idle : ∀ {e y : core.engine.Engine}, Due time e → Idle e time y → Due time y := by
     rintro e y h1 ⟨l, n, hn, -, -, rfl⟩
-    exact still h1 n hn l
+    exact still h1 n (Or.inl hn) l
   induction h with
   | last e e' i o h1 h2 =>
     intro hr hn h0
@@ -13229,10 +14041,10 @@ structure Esced (e : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) 
   todo : todos x.todo = []
   after : todos x.after = []
 
-theorem Kept.esced (q : Prop) (e d k) : Kept q (Esced e d k) where
+theorem Kept.esced (q : Gh) (e d k) : Kept q (Esced e d k) where
   step x t T r _ h h1 _ _ := by rw [h.todo] at h1; cases h1
   same x T h h1 := { h with todo := by dsimp only; rw [h1, h.todo] }
-  back x T A h _ h2 h3 := { h with todo := by dsimp only; rw [h3, h.after]; rfl, after := h2 }
+  back x T A h _ h1 _ _ := absurd h.after h1
   last x r _ h _ _ _ hr := by rw [hr h.edit]; exact h
 
 /-- What a control can hold it can still hold after another value was put in. -/
@@ -13287,27 +14099,64 @@ theorem core.engine.edit.Engine.drop_edit.back (self : core.engine.Engine) (d : 
   intro o2 _ _
   rw [hk]
   dsimp only
-  unfold core.engine.edit.Engine.put
-  sq_simp
-  refine T.bind (Q := fun x : core.engine.Engine => x.edit = none ∧ x.state = self.state ∧ x.focus = self.focus ∧ x.field = some k ∧ x.todo = self.todo ∧ x.after = self.after ∧
+  let Q : core.engine.Engine → Prop := fun x : core.engine.Engine => x.edit = none ∧ x.state = self.state ∧ x.focus = self.focus ∧ x.field = some k ∧ x.todo = self.todo ∧ x.after = self.after ∧
       (∀ id v, .Save id v ∉ x.out.val) ∧ ∀ f, self.view.fields.val[k.val]? = some f →
-        ∃ g, x.view.fields.val[k.val]? = some g ∧ core.field.Control.put f.control d.before = ok g.control) ?_ ?_
-  · split
+        ∃ g, x.view.fields.val[k.val]? = some g ∧ core.field.Control.put f.control d.before = ok g.control
+  refine T.bind (Q := Q) ?_ ?_
+  · unfold core.engine.edit.Engine.give_back
+    have hput : T True (core.engine.edit.Engine.put { self with field := some k, edit := none, gesture := o2 } k d.before) Q := by
+      unfold core.engine.edit.Engine.put
+      sq_simp
+      split
+      · rename_i hf
+        refine T.ok ⟨rfl, rfl, rfl, rfl, rfl, rfl, by dsimp only; rw [ho]; simp, ?_⟩
+        intro f h; rw [hf] at h; cases h
+      · rename_i f hf
+        refine T.bind (T.of (core.field.Control.put.sp f.control d.before)) ?_
+        intro c hc _
+        refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+        intro v _ _
+        refine T.bind (push_sp _ _) ?_
+        rintro O - hO
+        refine T.ok ⟨rfl, rfl, rfl, rfl, rfl, rfl, by dsimp only; rw [hO, ho]; simp, ?_⟩
+        intro f' h; rw [hf] at h; cases h
+        refine ⟨{ f with control := c, mixed := false }, ?_, hc⟩
+        simp only [vec_mk_val, slice_set_some, vec_slice_val]
+        rw [List.getElem?_set_self (lt_got hf)]
+    have tell : ∀ s1 id, Q s1 → T True (core.engine.Engine.tell s1 (.DraftLost id)) Q := by
+      rintro s1 id ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩
+      refine T.mono (core.engine.Engine.tell.sp _ _) ?_
+      rintro _ - ⟨O, rfl, hO⟩
+      refine ⟨a1, a2, a3, a4, a5, a6, ?_, a8⟩
+      intro id v; dsimp only; rw [hO]; simp only [List.mem_append, List.mem_singleton]
+      rintro (h | h)
+      · exact a7 id v h
+      · cases h
+    sq_simp
+    split
     · rename_i hf
       refine T.ok ⟨rfl, rfl, rfl, rfl, rfl, rfl, by dsimp only; rw [ho]; simp, ?_⟩
       intro f h; rw [hf] at h; cases h
-    · rename_i f hf
-      refine T.bind (T.of (core.field.Control.put.sp f.control d.before)) ?_
-      intro c hc _
-      refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
-      intro v _ _
-      refine T.bind (push_sp _ _) ?_
-      rintro O - hO
-      refine T.ok ⟨rfl, rfl, rfl, rfl, rfl, rfl, by dsimp only; rw [hO, ho]; simp, ?_⟩
-      intro f' h; rw [hf] at h; cases h
-      refine ⟨{ f with control := c, mixed := false }, ?_, hc⟩
-      simp only [vec_mk_val, slice_set_some, vec_slice_val]
-      rw [List.getElem?_set_self (lt_got hf)]
+    rename_i f hf
+    refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+    intro typed _ _
+    refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+    intro changed _ _
+    refine T.bind hput ?_
+    intro s1 _ hs
+    have last : T True (do
+        let b ← core.engine.edit.Engine.holds s1 k typed
+        if b then core.engine.Engine.tell s1 (.DraftLost f.id) else ok s1) Q := by
+      refine T.bind (T.of (core.engine.edit.Engine.holds.sp _ _ _)) ?_
+      intro b _ _
+      split
+      · exact tell _ _ hs
+      · exact T.ok hs
+    split
+    · exact last
+    split
+    · exact last
+    · exact T.ok hs
   rintro x - ⟨a1, a2, a3, a4, a5, a6, a7, a8⟩
   try sq_simp
   split
@@ -13406,7 +14255,7 @@ theorem contract_kit_draft_esc :
     exact T.ok ⟨a1, a2, a3.trans hf.symm, a4.trans hk.symm, a7, a8, by dsimp only; rw [a5]; exact ht1, by dsimp only; rw [a6]; exact ht2⟩
   have key : ∀ {o e1}, core.engine.Engine.handle e now (.Key p) = ok (o, e1) → Esced e d k e1 ∧ (∀ id v, .Save id v ∉ o.effects.val) ∧ o.awaits = .Nothing := by
     intro o e1 he
-    have h5 := (core.engine.Engine.handle.sp (Kept.esced False e d k) e now (.Key p) hr (fun h => h.elim) (by
+    have h5 := (core.engine.Engine.handle.sp (Kept.esced Gh.no e d k) e now (.Key p) hr (Fair.no _) (by
       rintro y ⟨l, n, -, -, -, -, hd', hu⟩
       exact (user l n).get hu)).get he
     obtain ⟨h6, ⟨h7, -⟩ | ⟨-, -, x, -, h7, h8, h9, -⟩⟩ := h5
@@ -13422,5 +14271,8206 @@ theorem contract_kit_draft_esc :
   | drawn _ _ _ _ o s view es _ h5 h6 h7 => have := (key h5).2.2; rw [h6] at this; cases this
   | answered _ _ _ _ o es h5 h6 h7 => have := (key h5).2.2; rw [h6] at this; cases this
   | acted _ _ _ _ _ _ _ h => exact h.elim
+
+/-! ## Lost1 -/
+
+/-! ### If a part of a step ends well -/
+
+/-- If `m` ends well, its result is in `P`. -/
+def K {α : Type _} (m : Result α) (P : α → Prop) : Prop := ∀ r, m = Result.ok r → P r
+theorem K.ok {α : Type _} {x : α} {P : α → Prop} (h : P x) : K (ok x) P := by
+  intro r hr; simp only [Result.ok.injEq] at hr; subst hr; exact h
+theorem K.bind {α β : Type _} {m : Result α} {k : α → Result β} {Q : α → Prop}
+    {P : β → Prop} (h : K m Q) (hk : ∀ v, m = Result.ok v → Q v → K (k v) P) :
+    K (Std.bind m k) P := by
+  intro r hr
+  cases m with
+  | ret v => exact hk v rfl (h v rfl) r (by simpa using hr)
+  | div => simp at hr
+  | vis e c => simp at hr
+theorem K.mono {α : Type _} {m : Result α} {Q P : α → Prop} (h : K m Q)
+    (hk : ∀ v, m = Result.ok v → Q v → P v) : K m P := fun r hr => hk r hr (h r hr)
+theorem T.toK {α : Type _} {b : Prop} {m : Result α} {P : α → Prop} (h : T b m P) : K m P :=
+  fun _ hr => h.get hr
+
+theorem K.loop {α β : Type _} (measure : α → Nat) (inv : α → Prop) {post : β → Prop}
+    {body : α → Result (ControlFlow α β)} {x : α} (hInv : inv x)
+    (hBody : ∀ x, inv x → K (body x) (Going inv measure post x)) :
+    K (Aeneas.Std.loop body x) post := by
+  suffices ∀ n x, measure x = n → inv x → K (Aeneas.Std.loop body x) post from this _ x rfl hInv
+  intro n
+  induction n using Nat.strong_induction_on with
+  | _ n ih =>
+    intro x hm hi
+    unfold Aeneas.Std.loop
+    refine K.bind (hBody x hi) ?_
+    intro r _ hr
+    cases r with
+    | done y => exact K.ok hr
+    | cont x' => exact ih _ (hm ▸ hr.2) x' rfl hr.1
+
+/-! ### What became of a draft -/
+
+/-- The panel was told what became of the draft `v`. -/
+def Ev (id : core.ids.FieldId) (v : core.field.Value) (es : List core.input.Effect) : Prop :=
+  (∃ w, .Save id w ∈ es) ∨ .Invalid id ∈ es ∨ .DraftLost id ∈ es ∨ ∃ w, w ≠ v ∧ .Changed id w ∈ es
+theorem Ev.mono {id v} {es fs : List core.input.Effect} (h : Ev id v es) (hs : ∀ x ∈ es, x ∈ fs) : Ev id v fs := by
+  rcases h with ⟨w, h⟩ | h | h | ⟨w, h1, h⟩
+  · exact Or.inl ⟨w, hs _ h⟩
+  · exact Or.inr (Or.inl (hs _ h))
+  · exact Or.inr (Or.inr (Or.inl (hs _ h)))
+  · exact Or.inr (Or.inr (Or.inr ⟨w, h1, hs _ h⟩))
+theorem Ev.lost {id v} {es : List core.input.Effect} (h : core.input.Effect.DraftLost id ∈ es) : Ev id v es :=
+  Or.inr (Or.inr (Or.inl h))
+
+/-- The carried edit is this draft. -/
+def IsC (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (c : core.memory.Carried) : Prop :=
+  c.field = id ∧ c.name = label ∧ c.draft = v ∧ c.draft ≠ c.before ∧ c.mixed = false
+/-- The same, whatever the field was called. -/
+def IsL (id : core.ids.FieldId) (v : core.field.Value) (c : core.memory.Carried) : Prop :=
+  c.field = id ∧ c.draft = v ∧ c.draft ≠ c.before ∧ c.mixed = false
+theorem IsC.l {id label v c} (h : IsC id label v c) : IsL id v c := ⟨h.1, h.2.2⟩
+/-- The entry brings the draft back, or a word about it. -/
+def Carries (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) : core.engine.Then → Prop
+  | .RowTold _ _ _ (some l) | .RowDrawn _ _ (some l) | .SearchHome (some l) | .SayLeft l => l.field = id ∧ l.name = label
+  | .LogLeft (some b) => ∃ c, b.open = some c ∧ IsC id label v c
+  | _ => False
+
+/-- The parts of the engine that hold a draft. -/
+structure Hv where
+  out : List core.input.Effect
+  question : Option core.view.Question
+  fields : List core.field.Field
+  field : Option Std.Usize
+  edit : Option core.engine.Edit
+  behind : Option core.memory.Behind
+  hand : Option core.memory.Carried
+  sopen : Option core.memory.Carried
+  log : Option core.memory.BehindLog
+  todo : List core.engine.Then
+  after : List core.engine.Then
+  word : Option core.say.Word
+  later : Option (core.say.Say × core.say.Tone)
+  jl : Option core.say.Left
+abbrev hv (e : core.engine.Engine) : Hv where
+  out := e.out.val
+  question := e.view.question
+  fields := e.view.fields.val
+  field := e.field
+  edit := e.edit
+  behind := e.behind
+  hand := e.in_hand
+  sopen := e.memory.settings.open
+  log := e.memory.log
+  todo := todos e.todo
+  after := todos e.after
+  word := e.word
+  later := e.later
+  jl := e.just_left
+
+/-- It is open and changed. -/
+def Hopen (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  a.question = none ∧ ∃ d k f, a.edit = some d ∧ a.field = some k ∧ a.fields[k.val]? = some f ∧ f.id = id ∧
+    True ∧ f.mixed = false ∧ core.field.Control.value f.control = ok v ∧ v ≠ d.before
+/-- It was refused and is still shown. -/
+def Hshown (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  ∃ f ∈ a.fields, f.id = id ∧ True ∧ f.good ≠ none ∧ f.zone ≠ .Question ∧
+    core.field.Control.value f.control = ok v
+/-- It waits behind something. -/
+def Haside (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  ∃ c, IsL id v c ∧ ((∃ b, a.behind = some b ∧ b.open = some c) ∨ (c.name = label ∧ a.sopen = some c) ∨
+    c.name = label ∧ ∃ b, a.log = some b ∧ b.open = some c)
+/-- The bar says, or will say, that it was left unchanged. -/
+def Hword (id : core.ids.FieldId) (label : core.ids.Label) (a : Hv) : Prop :=
+  a.jl = some ⟨id, label⟩ ∧ ((∃ w, a.word = some w ∧ w.say = .Unchanged label ∧ w.tone = .Plain) ∨
+    ∃ tone, a.later = some (.Unchanged label, tone))
+/-- What became of the draft can be told. -/
+def Acc (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  Ev id v a.out ∨ Hopen id label v a ∨ Hshown id label v a ∨ Haside id label v a ∨
+    (∃ t, (t ∈ a.todo ∨ t ∈ a.after) ∧ Carries id label v t) ∨ Hword id label a
+
+/-- These entries let the edit in hand go. -/
+def LetsGo : core.engine.Then → Prop
+  | .CommandLeads _ _ _ _ | .CommandLed _ _ => True
+  | _ => False
+/-- Something waits behind a question only if there is one, and something is in hand only during a command.
+Without `G` or `H` one of them may be broken for a moment, inside a function. -/
+structure Sound (G H : Prop) (a : Hv) : Prop where
+  behind : G → a.question = none → a.behind = none
+  hand : H → a.hand ≠ none → ∃ t ∈ a.todo, LetsGo t
+
+/-- What can be told of a draft before can be told after, but for those in `P`. -/
+def Kq (P : core.ids.FieldId → core.ids.Label → core.field.Value → Prop) (a b : Hv) : Prop :=
+  (∀ x ∈ a.out, x ∈ b.out) ∧ ∀ {G H : Prop}, Sound G H a → Sound G H b ∧ ∀ id label v, Acc id label v a → P id label v ∨ Acc id label v b
+abbrev Kp (a b : Hv) : Prop := Kq (fun _ _ _ => False) a b
+
+theorem Kq.refl {P} (a : Hv) : Kq P a a := ⟨fun _ h => h, fun h => ⟨h, fun _ _ _ h => Or.inr h⟩⟩
+theorem Kq.trans {P} {a b c : Hv} (h1 : Kq P a b) (h2 : Kq P b c) : Kq P a c := by
+  refine ⟨fun x h => h2.1 x (h1.1 x h), fun ha => ?_⟩
+  obtain ⟨hb, h1⟩ := h1.2 ha
+  obtain ⟨hc, h2⟩ := h2.2 hb
+  exact ⟨hc, fun id label v h => (h1 id label v h).elim Or.inl (h2 id label v)⟩
+theorem Kq.mono {P Q : core.ids.FieldId → core.ids.Label → core.field.Value → Prop} {a b : Hv} (h : Kq P a b)
+    (hs : ∀ id label v, P id label v → Q id label v) : Kq Q a b :=
+  ⟨h.1, fun ha => ⟨(h.2 ha).1, fun id label v h1 => ((h.2 ha).2 id label v h1).imp_left (hs id label v)⟩⟩
+theorem Kp.any {P} {a b : Hv} (h : Kp a b) : Kq P a b := Kq.mono h (fun _ _ _ h => h.elim)
+theorem Kq.then {P} {a b c : Hv} (h1 : Kq P a b) (h2 : Kp b c) : Kq P a c := h1.trans h2.any
+/-- What was still open is settled. -/
+theorem Kq.end {P Q} {a b : Hv} (h : Kq P a b) (hs : ∀ id label v, P id label v → Q id label v ∨ Acc id label v b) : Kq Q a b :=
+  ⟨h.1, fun ha => ⟨(h.2 ha).1, fun id label v h1 => ((h.2 ha).2 id label v h1).elim (hs id label v) Or.inr⟩⟩
+theorem Kp.acc {G H} {a b : Hv} (h : Kp a b) (ha : Sound G H a) {id label v} (h1 : Acc id label v a) : Acc id label v b :=
+  ((h.2 ha).2 id label v h1).elim False.elim (fun x => x)
+
+/-! ### Changes that lose nothing -/
+
+/-- One field becomes another, and what it held can still be told. -/
+def FieldK (ed : Option core.engine.Edit) (out : List core.input.Effect) (f g : core.field.Field) : Prop :=
+  (∀ v, core.field.Control.value f.control = ok v → (f.good ≠ none ∨ ∃ d, ed = some d ∧ v ≠ d.before) → Ev f.id v out) ∨
+  (g.id = f.id ∧ g.name = f.name ∧ g.zone = f.zone ∧ (f.good ≠ none → g.good ≠ none) ∧ (f.mixed = false → g.mixed = false) ∧
+    core.field.Control.value g.control = core.field.Control.value f.control)
+theorem FieldK.refl (ed) (out) (f : core.field.Field) : FieldK ed out f f := Or.inr ⟨rfl, rfl, rfl, id, id, rfl⟩
+/-- The field was given another value, and the panel was told. -/
+theorem FieldK.put {ed} {out : List core.input.Effect} {f g : core.field.Field} {w} (h : core.field.Control.value g.control = ok w)
+    (ho : core.input.Effect.Changed f.id w ∈ out) (h1 : g.id = f.id) (h2 : g.name = f.name) (h3 : g.zone = f.zone)
+    (h4 : f.good ≠ none → g.good ≠ none) (h5 : f.mixed = false → g.mixed = false) : FieldK ed out f g := by
+  by_cases hv : core.field.Control.value f.control = ok w
+  · exact Or.inr ⟨h1, h2, h3, h4, h5, h.trans hv.symm⟩
+  · refine Or.inl fun v hf _ => Or.inr (Or.inr (Or.inr ⟨w, ?_, ho⟩))
+    rintro rfl; exact hv hf
+
+structure Upd (a b : Hv) : Prop where
+  out : ∀ x ∈ a.out, x ∈ b.out
+  question : b.question = a.question
+  behind : b.behind = a.behind
+  hand : b.hand = a.hand ∨ b.hand = none ∨ ∃ t ∈ b.todo, LetsGo t
+  sopen : b.sopen = a.sopen ∨ a.sopen = none ∨ ∀ c, a.sopen = some c → c.draft ≠ c.before → Ev c.field c.draft b.out
+  log : b.log = a.log ∨ a.log = none
+  todo : ∀ t ∈ a.todo, t ∈ b.todo
+  after : ∀ t ∈ a.after, t ∈ b.after
+  fields : EachR (FieldK a.edit b.out) a.fields b.fields
+  edit : (b.edit = a.edit ∧ b.field = a.field) ∨ a.edit = none ∨ a.question ≠ none ∨
+    ∀ id label v, Hopen id label v a → Ev id v b.out
+  word : (b.jl = a.jl ∧ b.word = a.word ∧ b.later = a.later) ∨ a.jl = none ∨
+    (∃ l, a.jl = some l ∧ core.input.Effect.DraftLost l.field ∈ b.out) ∨ ∀ id label, Hword id label a → Hword id label b
+
+theorem Upd.kp {a b : Hv} (h : Upd a b) : Kp a b := by
+  refine ⟨h.out, fun ha => ?_⟩
+  refine ⟨⟨fun g hq => by rw [h.behind]; exact ha.behind g (by rw [← h.question]; exact hq), ?_⟩, ?_⟩
+  · intro g hn
+    rcases h.hand with h1 | h1 | h1
+    · rw [h1] at hn
+      obtain ⟨t, h2, h3⟩ := ha.hand g hn
+      exact ⟨t, h.todo t h2, h3⟩
+    · exact absurd h1 hn
+    · exact h1
+  · intro id label v h1
+    right
+    rcases h1 with h1 | h1 | h1 | h1 | h1 | h1
+    · exact Or.inl (h1.mono h.out)
+    · obtain ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h1
+      rcases h.edit with ⟨e1, e2⟩ | e1 | e1 | e1
+      · obtain ⟨g, g1, g2⟩ := h.fields.forth h4
+        rcases g2 with g2 | ⟨g2, g3, g4, g5, g6, g7⟩
+        · left; rw [← h5]; exact g2 v h8 (Or.inr ⟨d, h2, h9⟩)
+        · right; left
+          exact ⟨h.question.trans hq, d, k, g, e1.trans h2, e2.trans h3, g1, g2.trans h5, trivial, g6 h7, g7.trans h8, h9⟩
+      · rw [e1] at h2; cases h2
+      · exact absurd hq e1
+      · exact Or.inl (e1 id label v ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩)
+    · obtain ⟨f, h2, h3, h4, h5, h6, h7⟩ := h1
+      obtain ⟨k, hk⟩ := List.getElem?_of_mem h2
+      obtain ⟨g, g1, g2⟩ := h.fields.forth hk
+      rcases g2 with g2 | ⟨g2, g3, g4, g5, g6, g7⟩
+      · left; rw [← h3]; exact g2 v h7 (Or.inl h5)
+      · right; right; left
+        exact ⟨g, List.mem_of_getElem? g1, g2.trans h3, trivial, g5 h5, by rw [g4]; exact h6, g7.trans h7⟩
+    · obtain ⟨c, h2, h3⟩ := h1
+      by_cases hno : Ev id v b.out
+      · exact Or.inl hno
+      right; right; right; left
+      refine ⟨c, h2, ?_⟩
+      rcases h3 with ⟨b, h3, h4⟩ | ⟨hl, h3⟩ | ⟨hl, b, h3, h4⟩
+      · exact Or.inl ⟨b, h.behind.trans h3, h4⟩
+      · rcases h.sopen with h4 | h4 | h4
+        · exact Or.inr (Or.inl ⟨hl, h4.trans h3⟩)
+        · rw [h4] at h3; cases h3
+        · refine absurd (h4 c h3 h2.2.2.1) ?_
+          intro h5; exact hno (by obtain ⟨rfl, rfl, -⟩ := h2; exact h5)
+      · rcases h.log with h5 | h5
+        · exact Or.inr (Or.inr ⟨hl, b, h5.trans h3, h4⟩)
+        · rw [h5] at h3; cases h3
+    · obtain ⟨t, h2, h3⟩ := h1
+      right; right; right; right; left
+      exact ⟨t, h2.imp (h.todo t) (h.after t), h3⟩
+    · rcases h.word with ⟨e1, e2, e3⟩ | e1 | ⟨l, e1, e2⟩ | e1
+      · right; right; right; right; right
+        exact ⟨e1.trans h1.1, by rw [e2, e3]; exact h1.2⟩
+      · have := h1.1; rw [e1] at this; cases this
+      · left; have := h1.1; rw [e1] at this; cases this; exact Ev.lost e2
+      · right; right; right; right; right; exact e1 _ _ h1
+
+/-- An entry put back in front. -/
+abbrev withT (t : core.engine.Then) (a : Hv) : Hv := { a with todo := t :: a.todo }
+
+/-! ### Following a function -/
+
+theorem todos_push_k (t : core.engine.stack.Todo) (x : core.engine.Then) :
+    K (core.engine.stack.Todo.push t x) (fun t' => todos t' = x :: todos t) := by
+  by_cases h : TodoIn t
+  · exact K.mono (T.toK (core.engine.stack.Todo.push.within t x h)) (fun _ _ h => h.2.1)
+  · unfold core.engine.stack.Todo.push
+    dsimp only
+    unfold TodoIn at h
+    have hl := vec_len_le t.slots
+    rw [ite_eq_right (by rw [lt_vlen]; omega)]
+    refine K.bind (T.toK (push_sp _ _)) ?_
+    intro w _ hw
+    simp only [lift_eq, bind_ok']
+    refine K.ok ?_
+    have hw' := vec_len_le w
+    rw [hw] at hw'; simp at hw'
+    unfold todos; rw [hw]
+    rw [List.take_of_length_le (by simp; omega), List.take_of_length_le (by omega)]; simp
+
+open Lean Elab Tactic Meta in
+/-- One call in a translated function: applies the lemma `<function>.kp`, or what `<function>.sp` says. -/
+elab "k_call" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``K 3 do throwError "the goal is not about a result"
+  let m := (t.getArg! 1).consumeMData.headBeta
+  let bound := m.isAppOf ``Aeneas.Std.bind
+  let call := if bound then (m.getArg! 2).consumeMData.headBeta else m
+  let .const f _ := call.getAppFn | throwError "not a call: {call}"
+  let kname := if f == ``core.engine.stack.Todo.push then ``todos_push_k
+    else f.replacePrefix `Aeneas.Std `kit_core ++ `kp
+  let sname := if f == ``alloc.vec.Vec.push then ``push_sp
+    else f.replacePrefix `Aeneas.Std `kit_core ++ `sp
+  let env ← getEnv
+  let goal ← getMainGoal
+  let others := (← getGoals).tail
+  let steps ← goal.apply (← mkConstWithFreshMVarLevels (if bound then ``K.bind else ``K.mono))
+  let some g ← steps.findM? fun g => do
+      return (← instantiateMVars (← g.getType)).consumeMData.isAppOf ``K | throwError "no goal"
+  let gs : List MVarId ← if env.contains kname then g.apply (← mkConstWithFreshMVarLevels kname)
+    else if env.contains sname then do
+      let ts : List MVarId ← g.apply (← mkConstWithFreshMVarLevels ``T.toK)
+      let some g' ← ts.findM? fun g => do
+        return (← instantiateMVars (← g.getType)).consumeMData.isAppOf ``T | throwError "no goal"
+      g'.apply (← mkConstWithFreshMVarLevels sname)
+    else throwError "there is no lemma {kname}"
+  let open' ← (steps ++ gs).filterM fun (h : MVarId) => do return !(← h.isAssigned)
+  setGoals (open' ++ others)
+
+open Lean Elab Tactic Meta in
+/-- The last change of the engine was made in place. -/
+elab "k_base" : tactic => withMainContext do
+  let t := (← whnfR (← instantiateMVars (← (← getMainGoal).getType))).consumeMData
+  unless t.isAppOfArity ``Kq 3 do throwError "the goal is not about two engines"
+  let b := (t.getArg! 2).consumeMData.headBeta
+  let x := if b.isAppOf ``hv then b.appArg! else b
+  let x := (← whnfR x).consumeMData
+  unless x.isAppOf ``core.engine.Engine.mk do throwError "nothing was changed in place"
+  let mut s := x
+  while s.isAppOf ``core.engine.Engine.mk do
+    let p := (s.getArg! 0).consumeMData
+    unless p.isAppOf ``core.engine.Engine.panel do throwError "no engine before"
+    s := p.appArg!.consumeMData
+  let e ← Lean.Elab.Term.exprToSyntax s
+  evalTactic (← `(tactic| refine Kq.then (b := hv $e) ?_ (Upd.kp ?_)))
+
+theorem each_refl {ed out} (l : List core.field.Field) : EachR (FieldK ed out) l l := EachR.refl (FieldK.refl ed out) l
+theorem each_set {ed out} {v : alloc.vec.Vec core.field.Field} {i : Std.Usize} {f g : core.field.Field}
+    (h : v.val[i.val]? = some f) (hk : FieldK ed out f g) :
+    EachR (FieldK ed out) v.val (alloc.vec.Vec.mk (v.slice.set_opt i (some g))).val := by
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  exact EachR.set (FieldK.refl ed out) h hk
+
+theorem is_some_ne {α : Type} {o : Option α} (h : o.isSome = true) : ¬ o = none := by
+  rintro rfl; cases h
+theorem hopen_ev {self : core.engine.Engine} {i : core.ids.FieldId} {out : List core.input.Effect}
+    (h : some i = self.field.bind (fun k => (self.view.fields.val[k.val]?).map (·.id)))
+    (ho : core.input.Effect.DraftLost i ∈ out) : ∀ id label v, Hopen id label v (hv self) → Ev id v out := by
+  rintro id label v ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  dsimp only at h3 h4
+  rw [h3] at h
+  simp only [Option.bind_some, h4, Option.map_some, Option.some.injEq, h5] at h
+  subst h; exact Ev.lost ho
+/-- One part of a change that loses nothing. -/
+macro "k_part" : tactic => `(tactic| first
+  | exact rfl
+  | exact fun _ h => h
+  | exact Or.inl rfl
+  | exact Or.inl ⟨rfl, rfl⟩
+  | exact Or.inl ⟨rfl, rfl, rfl⟩
+  | exact each_refl _
+  | (refine each_set (by assumption) ?_
+     first
+     | exact Or.inr ⟨rfl, rfl, rfl, id, id, rfl⟩
+     | exact Or.inr ⟨rfl, rfl, rfl, id, fun _ => rfl, rfl⟩
+     | (refine FieldK.put (by assumption) ?_ rfl rfl rfl ?_ ?_
+        · simp only [*, List.mem_append, List.mem_cons, true_or, or_true]
+        · exact id
+        · first | exact id | exact fun _ => rfl))
+  | (intro x hx; simp only [*, List.mem_append, List.mem_cons]; simp [hx]; done)
+  | exact Or.inr (Or.inl rfl)
+  | (refine Or.inr (Or.inl ?_); assumption)
+  | (refine Or.inr (Or.inr (Or.inl ?_)); first | assumption | (apply is_some_ne; assumption))
+  | (refine Or.inr (Or.inr (Or.inr ?_)); apply hopen_ev; on_goal 1 => (first | assumption | (symm; assumption))
+     simp only [*, List.mem_append, List.mem_cons, true_or, or_true]; done)
+  | exact Or.inr rfl
+  | (refine Or.inr ?_; assumption)
+  | (refine Or.inr (Or.inr (Or.inl ⟨_, by assumption, ?_⟩)); simp [*]; done)
+  | (refine Or.inr (Or.inr ?_); intro c hc hd; exact Ev.lost (by simp_all; done))
+  | (simp_all; done))
+macro "k_upd" : tactic => `(tactic| (constructor <;> ((try dsimp only) <;> (try k_part))))
+/-- Puts together what the parts of the function did. -/
+macro "k_end" : tactic => `(tactic| repeat first
+  | assumption
+  | exact Kq.refl _
+  | exact Kp.any (by assumption)
+  | (refine Kq.then ?_ (by assumption))
+  | (k_base; on_goal 2 => (k_upd; done)))
+macro "k_simp" : tactic => `(tactic| simp only [lift_eq, bind_ok', bind_bind, uncurry_any, vec_deref,
+  vec_deref_mut, slice_get, slice_get_mut, at_eq, vec_slice_val, core.mem.replace, core.mem.swap,
+  slice_set_none, clone_text, clone_say, clone_spoken, value_clone, core.option.Option.take, vec_mk_slice])
+macro "k_flat" : tactic => `(tactic| (casesm* _ ∧ _, ∃ _, _))
+macro "k_one" : tactic => `(tactic| first
+  | (refine K.ok ?_)
+  | (guard_target =~ K _ _; k_simp)
+  | (k_call; (first | (intro _ _ _; (try k_flat) <;> (try subst_vars)) | skip))
+  | (guard_target =~ Eqs _; eqs)
+  | (guard_target =~ K _ _; split))
+/-- Walks through a function, call by call. -/
+macro "kw" : tactic => `(tactic| repeat' k_one)
+
+/-! ### The small steps -/
+
+theorem core.engine.Engine.tell.kp (self : core.engine.Engine) (x : core.input.Effect) :
+    K (core.engine.Engine.tell self x) (fun r => ∃ v, r = { self with out := v } ∧ v.val = self.out.val ++ [x]) :=
+  T.toK (core.engine.Engine.tell.sp self x)
+
+/-! ## Lost2 -/
+
+theorem core.engine.edit.Engine.is_changed.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.is_changed self) (fun r => (r = false → ∀ id label v, ¬ Hopen id label v (hv self)) ∧
+      (r = true → ∃ d k f, self.edit = some d ∧ self.field = some k ∧ self.view.fields.val[k.val]? = some f)) := by
+  unfold core.engine.edit.Engine.is_changed
+  kw
+  all_goals refine ⟨?_, ?_⟩
+  all_goals first
+    | (intro h; cases h; done)
+    | (rintro - id label v ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩; simp_all; done)
+    | skip
+  · rename_i d hd k hk f hf v hv hb b hb1 hb2
+    rintro rfl id label v ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩
+    simp_all
+  · intro _
+    exact ⟨_, _, _, by assumption, by assumption, by assumption⟩
+theorem core.engine.focus.Engine.field_id.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.field_id self) (fun r => r = self.field.bind (fun k => (self.view.fields.val[k.val]?).map (·.id))) := by
+  unfold core.engine.focus.Engine.field_id
+  kw
+  all_goals simp_all
+theorem core.engine.focus.Engine.let_go.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.let_go self) (fun r => Kp (hv self) (hv r) ∧ r.edit = none ∧ r.field = self.field ∧
+      r.view = self.view ∧ r.just_left = self.just_left ∧ r.word = self.word ∧ r.later = self.later) := by
+  unfold core.engine.focus.Engine.let_go
+  kw
+  all_goals refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · k_end
+  · rename_i h2 _ _ _ _ h4
+    obtain ⟨d, k, f, e1, e2, e3⟩ := h2 rfl
+    simp [e2, e3] at h4
+  · k_end
+  · rename_i h _ _
+    k_base
+    · exact Kq.refl _
+    · k_upd
+theorem core.engine.focus.Engine.focus_field.kp (self : core.engine.Engine) (place : Option Std.Usize) :
+    K (core.engine.focus.Engine.focus_field self place) (fun r => Kp (hv self) (hv r) ∧ r.edit = none ∧ r.field = place ∧
+      r.view = self.view ∧ r.just_left = self.just_left ∧ r.word = self.word ∧ r.later = self.later) := by
+  unfold core.engine.focus.Engine.focus_field
+  kw
+  refine ⟨?_, by assumption, rfl, by assumption, by assumption, by assumption, by assumption⟩
+  k_end
+theorem core.engine.draw.Engine.unread.kp (self : core.engine.Engine) :
+    K (core.engine.draw.Engine.unread self) (fun r => Kp (hv self) (hv r) ∧ r.just_left = none ∧ r.edit = self.edit ∧ r.field = self.field ∧
+      r.view = self.view) := by
+  unfold core.engine.draw.Engine.unread
+  kw
+  all_goals refine ⟨?_, rfl, rfl, rfl, rfl⟩
+  all_goals k_end
+theorem core.engine.draw.Engine.hush.kp (self : core.engine.Engine) :
+    K (core.engine.draw.Engine.hush self) (fun r => Kp (hv self) (hv r) ∧ r.just_left = none ∧ r.edit = self.edit ∧ r.field = self.field ∧
+      r.view = self.view) := by
+  unfold core.engine.draw.Engine.hush
+  kw
+  refine ⟨?_, by assumption, by assumption, by assumption, by assumption⟩
+  k_end
+theorem core.engine.draw.Engine.tell_lost.kp (self : core.engine.Engine) (c : Option core.memory.Carried) :
+    K (core.engine.draw.Engine.tell_lost self c) (fun r => Kp (hv self) (hv r) ∧ (∀ x, c = some x → x.draft ≠ x.before → 
+        core.input.Effect.DraftLost x.field ∈ r.out.val) ∧ r.just_left = self.just_left ∧ r.edit = self.edit ∧ r.field = self.field ∧
+      r.view = self.view) := by
+  unfold core.engine.draw.Engine.tell_lost
+  kw
+  all_goals refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩
+  all_goals first
+    | (k_end; done)
+    | (rintro x h; cases h; simp_all; done)
+    | (rintro x h; cases h; done)
+theorem core.engine.focus.Engine.focus_list.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.focus_list self) (fun r => Kp (hv self) (hv r) ∧ r.view = self.view ∧ r.just_left = self.just_left) := by
+  unfold core.engine.focus.Engine.focus_list
+  kw
+  · exact ⟨Kq.refl _, rfl, rfl⟩
+  · refine ⟨?_, by assumption, by assumption⟩
+    k_end
+theorem core.engine.settings.Engine.focus_first_stop.kp (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.focus_first_stop self) (fun r => Kp (hv self) (hv r) ∧ r.view = self.view ∧ r.just_left = self.just_left ∧ r.edit = none) := by
+  unfold core.engine.settings.Engine.focus_first_stop
+  kw
+  refine ⟨?_, by assumption, by assumption, by assumption⟩
+  k_end
+
+/-! ## Lost3 -/
+
+/-- Only the values and the marks of the fields, and what is told, have changed. -/
+def Quiet' (a b : core.engine.Engine) : Prop :=
+  b.edit = a.edit ∧ b.field = a.field ∧ b.view.question = a.view.question ∧ b.just_left = a.just_left ∧ b.word = a.word ∧ b.later = a.later
+
+theorem core.engine.edit.Engine.put.kp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.put self place value) (fun r => Kp (hv self) (hv r) ∧ Quiet' self r) := by
+  unfold core.engine.edit.Engine.put
+  kw
+  all_goals refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  all_goals k_end
+theorem put_shape (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.put self place value) (fun r => (self.view.fields.val[place.val]? = none ∧ r = self) ∨
+      ∃ f c w F O, self.view.fields.val[place.val]? = some f ∧ core.field.Control.put f.control value = ok c ∧
+        core.field.Control.value c = ok w ∧ r = { self with view := { self.view with fields := F }, out := O } ∧
+        F.val = self.view.fields.val.set place.val { f with control := c, mixed := false } ∧
+        O.val = self.out.val ++ [.Changed f.id w]) := by
+  unfold core.engine.edit.Engine.put
+  kw
+  · exact Or.inl ⟨by assumption, rfl⟩
+  · right
+    refine ⟨_, _, _, _, _, by assumption, by assumption, by assumption, rfl, ?_, by assumption⟩
+    simp
+theorem core.engine.edit.Engine.holds.kp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.holds self place value) (fun r => r = false → ∀ f, self.view.fields.val[place.val]? = some f →
+      core.field.Control.value f.control ≠ ok value) := by
+  unfold core.engine.edit.Engine.holds
+  kw
+  all_goals (intro _; simp_all)
+theorem give_back_shape (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.give_back self place value) (fun r => (self.view.fields.val[place.val]? = none ∧ r = self) ∨
+      ∃ f g F O xs, self.view.fields.val[place.val]? = some f ∧ r = { self with view := { self.view with fields := F }, out := O } ∧
+        F.val = self.view.fields.val.set place.val g ∧ g.id = f.id ∧ g.name = f.name ∧ g.zone = f.zone ∧
+        O.val = self.out.val ++ xs ∧
+        ∀ v, core.field.Control.value f.control = ok v → (f.good ≠ none ∨ v ≠ value) → Ev f.id v O.val) := by
+  unfold core.engine.edit.Engine.give_back
+  k_simp
+  split
+  · exact K.ok (Or.inl ⟨by assumption, rfl⟩)
+  rename_i f hf
+  refine K.bind (T.toK (core.field.Control.value.sp _)) ?_
+  intro typed ht _
+  k_call
+  on_goal 2 => eqs
+  intro changed _ hc
+  refine K.bind (put_shape _ _ _) ?_
+  rintro r - (⟨h1, -⟩ | ⟨f', c, w, F, O, h1, h2, h3, rfl, h4, h5⟩)
+  · rw [hf] at h1; cases h1
+  rw [hf] at h1; cases h1
+  have hold : K (core.engine.edit.Engine.holds { self with view := { self.view with fields := F }, out := O } place typed)
+      (fun b => b = false → w ≠ typed) := by
+    refine K.mono (core.engine.edit.Engine.holds.kp _ _ _) ?_
+    intro b _ h hb hw
+    refine h hb { f with control := c, mixed := false } ?_ (hw ▸ h3)
+    dsimp only; rw [h4]; exact List.getElem?_set_self (lt_got hf)
+  have last : K (do
+      let b ← core.engine.edit.Engine.holds { self with view := { self.view with fields := F }, out := O } place typed
+      if b then core.engine.Engine.tell { self with view := { self.view with fields := F }, out := O } (.DraftLost f.id)
+      else ok { self with view := { self.view with fields := F }, out := O }) (fun r =>
+      ∃ f g F O xs, self.view.fields.val[place.val]? = some f ∧ r = { self with view := { self.view with fields := F }, out := O } ∧
+        F.val = self.view.fields.val.set place.val g ∧ g.id = f.id ∧ g.name = f.name ∧ g.zone = f.zone ∧
+        O.val = self.out.val ++ xs ∧
+        ∀ v, core.field.Control.value f.control = ok v → (f.good ≠ none ∨ v ≠ value) → Ev f.id v O.val) := by
+    refine K.bind hold ?_
+    intro b _ hb
+    split
+    · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+      rintro _ - ⟨O', rfl, h6⟩
+      dsimp only at h6
+      refine ⟨f, _, F, O', [.Changed f.id w, .DraftLost f.id], hf, rfl, h4, rfl, rfl, rfl, by rw [h6, h5]; simp, ?_⟩
+      intro v _ _
+      exact Ev.lost (by rw [h6]; simp)
+    · refine K.ok ⟨f, _, F, O, _, hf, rfl, h4, rfl, rfl, rfl, h5, ?_⟩
+      intro v hv _
+      rw [ht] at hv
+      simp only [Result.ok.injEq] at hv; subst hv
+      exact Or.inr (Or.inr (Or.inr ⟨w, hb (by simp_all), by rw [h5]; simp⟩))
+  split
+  · exact K.mono last (fun _ _ h => Or.inr h)
+  split
+  · exact K.mono last (fun _ _ h => Or.inr h)
+  · refine K.ok (Or.inr ⟨f, _, F, O, _, hf, rfl, h4, rfl, rfl, rfl, h5, ?_⟩)
+    intro v hv hh
+    exfalso
+    rw [ht] at hv
+    simp only [Result.ok.injEq] at hv; subst hv
+    rcases hh with hh | hh
+    · rename_i h _; apply h; cases hg : f.good <;> simp_all [core.option.Option.is_some]
+    · rename_i h; exact h (hc.2 hh)
+theorem core.engine.edit.Engine.drop_edit.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.drop_edit self) (fun r => Kp (hv self) (hv r) ∧ r.edit = none ∧ r.field = self.field ∧
+      r.view.question = self.view.question ∧ r.just_left = self.just_left ∧ r.word = self.word ∧ r.later = self.later ∧
+      ∀ id label v, Hopen id label v (hv self) → Ev id v r.out.val) := by
+  unfold core.engine.edit.Engine.drop_edit
+  k_simp
+  split
+  · rename_i he
+    refine K.ok ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    · k_end
+    · rintro id label v ⟨-, d, k, f, h1, -⟩; dsimp only at h1; rw [he] at h1; cases h1
+  rename_i d hd
+  refine K.bind (Q := fun _ => True) (by kw; all_goals trivial) ?_
+  intro G _ _
+  split
+  · rename_i hk
+    refine K.ok ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    · k_base
+      · exact Kq.refl _
+      · k_upd
+        right; right; right
+        rintro id label v ⟨-, d, k, f, h1, h2, -⟩; dsimp only at h2; rw [hk] at h2; cases h2
+    · rintro id label v ⟨-, d, k, f, h1, h2, -⟩; dsimp only at h2; rw [hk] at h2; cases h2
+  rename_i k hk
+  refine K.bind (give_back_shape _ _ _) ?_
+  rintro r - (⟨h1, rfl⟩ | ⟨f, g, F, O, xs, h1, rfl, h2, h3, h4, h5, h6, h7⟩)
+  · dsimp only at h1
+    k_simp
+    rw [h1]
+    dsimp only
+    refine K.ok ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    · k_base
+      · exact Kq.refl _
+      · k_upd
+        right; right; right
+        rintro id label v ⟨-, d, k', f, h2, h3, h4, -⟩; dsimp only at h3 h4; rw [hk] at h3; cases h3; rw [h1] at h4; cases h4
+    · rintro id label v ⟨-, d, k', f, h2, h3, h4, -⟩; dsimp only at h3 h4; rw [hk] at h3; cases h3; rw [h1] at h4; cases h4
+  · dsimp only at h1 h2 h6
+    k_simp
+    have hg : F.val[k.val]? = some g := by rw [h2]; exact List.getElem?_set_self (lt_got h1)
+    rw [hg]
+    refine K.bind (Q := fun _ => True) (by kw; all_goals trivial) ?_
+    rintro ⟨c, b⟩ - -
+    simp only [uncurry_any]
+    refine K.bind (T.toK (push_sp _ _)) ?_
+    intro O' _ h8
+    have hev : ∀ v, core.field.Control.value f.control = ok v → (f.good ≠ none ∨ v ≠ d.before) → Ev f.id v O'.val :=
+      fun v h9 h10 => (h7 v h9 h10).mono (fun x hx => by rw [h8]; simp [hx])
+    have hop : ∀ id label v, Hopen id label v (hv self) → Ev id v O'.val := by
+      rintro id label v ⟨-, d', k', f', e1, e2, e3, e4, e5, e6, e7, e8⟩
+      dsimp only at e1 e2 e3
+      rw [hd] at e1; cases e1; rw [hk] at e2; cases e2; rw [h1] at e3; cases e3
+      rw [← e4]; exact hev v e7 (Or.inr e8)
+    refine K.ok ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, hop⟩
+    refine Upd.kp ?_
+    k_upd
+    · simp only [vec_mk_val, slice_set_some, vec_slice_val, h2, List.set_set]
+      refine EachR.set (FieldK.refl _ _) h1 (Or.inl ?_)
+      rintro v e1 (e2 | ⟨d', e2, e3⟩)
+      · exact hev v e1 (Or.inl e2)
+      · rw [hd] at e2; cases e2; exact hev v e1 (Or.inr e3)
+    · right; right; right; exact hop
+
+/-! ## Lost4 -/
+
+theorem core.engine.draw.Engine.say_for.kp (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) (ms : Std.U64) :
+    K (core.engine.draw.Engine.say_for self say tone ms) (fun r => Kp (hv self) (hv r) ∧ r.just_left = none ∧ r.edit = self.edit ∧
+      r.field = self.field ∧ r.view = self.view ∧ ((∃ w, r.word = some w ∧ w.say = say ∧ w.tone = tone) ∨ r.later = some (say, tone))) := by
+  unfold core.engine.draw.Engine.say_for
+  kw
+  all_goals refine ⟨?_, by assumption, by assumption, by assumption, by assumption, by first | exact Or.inl ⟨_, rfl, rfl, rfl⟩ | exact Or.inr rfl⟩
+  all_goals k_end
+theorem core.engine.draw.Engine.say.kp (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) :
+    K (core.engine.draw.Engine.say self say tone) (fun r => Kp (hv self) (hv r) ∧ r.just_left = none ∧ r.edit = self.edit ∧
+      r.field = self.field ∧ r.view = self.view ∧ ((∃ w, r.word = some w ∧ w.say = say ∧ w.tone = tone) ∨ r.later = some (say, tone))) := by
+  unfold core.engine.draw.Engine.say
+  exact core.engine.draw.Engine.say_for.kp _ _ _ _
+
+/-- What a part of a step may do: the question stays, and no new word about a draft waits to be read. -/
+def Nj (a b : core.engine.Engine) : Prop :=
+  b.view.question = a.view.question ∧ (a.just_left = none → b.just_left = none)
+theorem Nj.refl (a) : Nj a a := ⟨rfl, id⟩
+theorem Nj.trans {a b c} (h1 : Nj a b) (h2 : Nj b c) : Nj a c := ⟨h2.1.trans h1.1, fun h => h2.2 (h1.2 h)⟩
+
+theorem core.engine.edit.Engine.leave.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.leave self) (fun r => Kp (hv self) (hv r) ∧ r.edit = none ∧ r.field = self.field ∧ Nj self r ∧
+      ∀ id label v, Hopen id label v (hv self) → Ev id v r.out.val) := by
+  unfold core.engine.edit.Engine.leave
+  k_simp
+  split
+  · rename_i h
+    have he : self.edit = none := by simpa [core.option.Option.is_none] using h
+    refine K.ok ⟨Kq.refl _, he, rfl, Nj.refl _, ?_⟩
+    rintro id label v ⟨-, d, k, f, h1, -⟩; dsimp only at h1; rw [he] at h1; cases h1
+  k_call
+  intro b _ hb
+  split
+  · rename_i h; subst h
+    have hq : self.view.question ≠ none := is_some_ne hb.symm
+    refine K.ok ⟨?_, rfl, rfl, Nj.refl _, ?_⟩
+    · k_end
+    · rintro id label v ⟨h, -⟩; exact absurd h hq
+  k_call
+  intro ch _ _
+  k_call
+  rintro s1 - ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+  have hs1 : Kp (hv self) (hv s1) ∧ s1.edit = none ∧ s1.field = self.field ∧ Nj self s1 ∧
+      ∀ id label v, Hopen id label v (hv self) → Ev id v s1.out.val := ⟨h1, h2, h3, ⟨h4, fun h => h5.trans h⟩, h8⟩
+  split
+  · k_call
+    intro o _ _
+    k_call
+    intro o1 _ _
+    split
+    · exact K.ok hs1
+    split
+    · exact K.ok hs1
+    refine K.bind (Q := fun r => Kp (hv self) (hv r) ∧ r.edit = none ∧ r.field = self.field ∧ Nj self r ∧ r.just_left = none ∧
+      ∀ id label v, Hopen id label v (hv self) → Ev id v r.out.val) ?_ ?_
+    · unfold core.engine.draw.Engine.say core.engine.draw.Engine.say_for core.engine.draw.Engine.unread
+      kw
+      all_goals refine ⟨?_, h2, h3, ⟨h4, fun _ => ?_⟩, ?_, ?_⟩
+      all_goals first
+        | (k_end; done)
+        | assumption
+        | rfl
+        | exact h8
+        | exact fun id label v h => (h8 id label v h).mono (fun x hx => by simp only [*, List.mem_append, true_or])
+    rintro s2 - ⟨a1, a2, a3, a4, a5, a6⟩
+    split
+    · exact K.ok ⟨a1, a2, a3, a4, a6⟩
+    · refine K.ok ⟨?_, a2, a3, a4, a6⟩
+      k_end
+  · exact K.ok hs1
+theorem core.engine.edit.Engine.clear_word.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.clear_word self) (fun r => Kp (hv self) (hv r) ∧ r.edit = self.edit ∧ r.field = self.field ∧
+      r.view = self.view ∧ (self.just_left = none → r.just_left = none)) := by
+  unfold core.engine.edit.Engine.clear_word
+  kw
+  · exact ⟨by assumption, by assumption, by assumption, by assumption, fun _ => by assumption⟩
+  · exact ⟨Kq.refl _, rfl, rfl, rfl, id⟩
+theorem core.engine.draw.Engine.show.kp (self : core.engine.Engine) (state : core.ids.StateId) :
+    K (core.engine.draw.Engine.show self state) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ r.just_left = self.just_left) := by
+  unfold core.engine.draw.Engine.show
+  kw
+  all_goals refine ⟨?_, Nj.refl _, rfl⟩
+  all_goals k_end
+theorem core.engine.draw.Engine.go.kp (self : core.engine.Engine) (goto : core.view.Goto) :
+    K (core.engine.draw.Engine.go self goto) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ r.just_left = self.just_left) := by
+  unfold core.engine.draw.Engine.go
+  kw
+  all_goals refine ⟨?_, by assumption, by assumption⟩
+  all_goals k_end
+theorem core.engine.search.Engine.lost.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.lost self) (fun r => Kq (fun id label _ => r.1 = some ⟨id, label⟩) (hv self) (hv r.2) ∧ Nj self r.2 ∧
+      r.2.edit = self.edit ∧ r.2.just_left = self.just_left) := by
+  unfold core.engine.search.Engine.lost
+  kw
+  · refine ⟨Kp.any ?_, Nj.refl _, rfl, rfl⟩
+    k_end
+  · refine ⟨?_, Nj.refl _, rfl, rfl⟩
+    rename_i c hc
+    refine ⟨fun _ h => h, fun ha => ?_⟩
+    refine ⟨⟨ha.behind, ha.hand⟩, ?_⟩
+    rintro id label v (h1 | h1 | h1 | ⟨c', h1, h2 | ⟨h3, h2⟩ | h2⟩ | h1 | h1)
+    · exact Or.inr (Or.inl h1)
+    · exact Or.inr (Or.inr (Or.inl h1))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h1)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h1, Or.inl h2⟩))))
+    · dsimp only at h2; rw [hc] at h2; cases h2
+      obtain ⟨rfl, -⟩ := h1; subst h3
+      exact Or.inl rfl
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h1, Or.inr (Or.inr h2)⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h1)))))
+  · exact ⟨Kq.refl _, Nj.refl _, rfl, rfl⟩
+theorem core.engine.focus.Engine.mark_search.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.mark_search self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.focus.Engine.mark_search
+  kw
+  all_goals exact ⟨Kq.refl _, Nj.refl _⟩
+theorem core.engine.focus.Engine.focus_search.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.focus_search self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.focus.Engine.focus_search
+  kw
+  · rename_i h2 h3 _ _
+    refine ⟨?_, Nj.trans (by assumption) ⟨by rw [← h2], fun h => h3.trans h⟩⟩
+    k_end
+  · exact ⟨Kq.refl _, Nj.refl _⟩
+theorem core.engine.focus.Engine.focus_search_at.kp (self : core.engine.Engine) (chosen : core.text.Selection) :
+    K (core.engine.focus.Engine.focus_search_at self chosen) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.focus.Engine.focus_search_at
+  kw
+  exact ⟨by assumption, by assumption⟩
+theorem core.engine.settings.Engine.give_up_waiting.kp (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.give_up_waiting self) (fun r => Kp (hv self) (hv r) ∧ r.edit = self.edit ∧ r.field = self.field ∧ r.view = self.view ∧
+      r.just_left = self.just_left ∧ r.memory.settings.open = none) := by
+  unfold core.engine.settings.Engine.give_up_waiting core.engine.draw.Engine.tell_lost
+  kw
+  all_goals refine ⟨?_, rfl, rfl, rfl, rfl, rfl⟩
+  all_goals k_end
+theorem core.engine.focus.Engine.focus_seen.kp (self : core.engine.Engine) (id : core.ids.FieldId) :
+    K (core.engine.focus.Engine.focus_seen self id) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.focus.Engine.focus_seen
+  kw
+  · exact ⟨Kq.refl _, Nj.refl _⟩
+  · rename_i h2 h3 _ _ _ _
+    exact ⟨by assumption, by rw [Nj, h2, h3]; exact ⟨rfl, fun h => h⟩⟩
+  · exact ⟨Kq.refl _, Nj.refl _⟩
+
+/-! ## Lost5 -/
+
+theorem core.engine.search.Engine.sift.kp (self : core.engine.Engine) (quiet : Bool) :
+    K (core.engine.search.Engine.sift self quiet) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧ r.2.edit = self.edit ∧
+      r.2.field = self.field ∧ r.2.view.fields = self.view.fields ∧ r.2.just_left = self.just_left ∧ r.2.view.start_on = self.view.start_on) := by
+  unfold core.engine.search.Engine.sift
+  refine K.bind (Q := fun r => r.1 = self) ?_ ?_
+  · split <;> exact K.ok rfl
+  rintro ⟨s1, rest⟩ - rfl
+  dsimp only
+  refine K.bind (Q := fun r => ∃ st sc, r = { s1 with search_text := st, search_chosen := sc }) ?_ ?_
+  · kw
+    all_goals exact ⟨_, _, rfl⟩
+  rintro _ - ⟨st, sc, rfl⟩
+  refine K.bind (Q := fun _ => True) (by intro _ _; trivial) ?_
+  rintro b - -
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _, rfl, rfl, rfl, rfl, rfl⟩
+  refine K.bind (Q := fun r => r.1 = s1.memory) ?_ ?_
+  · kw
+    all_goals rfl
+  rintro ⟨m, looked⟩ - hm
+  dsimp only at hm; subst hm
+  dsimp only
+  refine K.bind (Q := fun _ => True) (by intro _ _; trivial) ?_
+  intro v _ _
+  cases quiet
+  · simp only [Bool.false_eq_true, if_false]
+    kw
+    all_goals refine ⟨?_, Nj.refl _, rfl, rfl, rfl, rfl, rfl⟩
+    all_goals k_end
+  · simp only [if_true]
+    split
+    all_goals
+      split
+      all_goals
+        k_simp
+        refine K.bind (T.toK (core.find.sift.sp _ _)) ?_
+        rintro ⟨shown, s2⟩ - -
+        kw
+        all_goals refine ⟨?_, Nj.refl _, rfl, rfl, rfl, rfl, rfl⟩
+        all_goals k_end
+
+theorem core.engine.edit.Engine.left_word.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.left_word self) (fun _ => True) := fun _ _ => trivial
+
+/-- The entry carries what waited. -/
+theorem Kq.carry {P} {a b : Hv} {t : core.engine.Then} (h : Kq P a b) (ht : ∀ id label v, P id label v → Carries id label v t)
+    (hm : t ∈ b.todo ∨ t ∈ b.after) : Kp a b :=
+  h.end (fun id label v h1 => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨t, hm, ht id label v h1⟩))))))
+
+theorem core.engine.search.Engine.pick_row.kp (self : core.engine.Engine) (row : core.ids.RowId) (dest : core.engine.Focus) :
+    K (core.engine.search.Engine.pick_row self row dest) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.pick_row
+  k_simp
+  k_call
+  intro o _ _
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  k_call
+  intro lt _ _
+  k_call
+  rintro s1 - ⟨h1, -, -, n1, -⟩
+  k_call
+  rintro ⟨waited, s2⟩ - ⟨h2, n2, -⟩
+  have h3 := h1.any.trans h2
+  have n3 := n1.trans n2
+  clear h1 h2 n1 n2
+  dsimp only at h3 n3 ⊢
+  refine K.bind (Q := fun left => ∀ x, waited = some x → left = waited) ?_ ?_
+  · split
+    · exact K.ok (fun _ _ => rfl)
+    · rename_i h; exact K.mono (fun _ _ => trivial : K _ (fun _ => True)) (fun _ _ _ x hx => by rw [hx] at h; exact absurd rfl h)
+  intro left _ hl
+  refine K.bind (Q := fun _ => True) (by intro _ _; trivial) ?_
+  rintro ⟨v, v1, o1, b1⟩ - -
+  refine K.bind (Q := fun s3 => Kp (hv s2) (hv s3) ∧ Nj s2 s3) ?_ ?_
+  · kw
+    · exact ⟨Kq.refl _, Nj.refl _⟩
+    · exact ⟨by assumption, by assumption⟩
+    · exact ⟨Kq.refl _, Nj.refl _⟩
+    · exact ⟨Kq.refl _, Nj.refl _⟩
+  rintro s3 - ⟨h4, n4⟩
+  have h5 := h3.trans h4.any
+  have n5 := n3.trans n4
+  clear h3 h4 n3 n4
+  kw
+  refine ⟨?_, n5⟩
+  have h6 : Kq (fun id label _ => waited = some ⟨id, label⟩) (hv self) (hv { s3 with todo := by assumption, out := by assumption }) := by
+    refine h5.trans (Kp.any ?_)
+    k_end
+  refine h6.carry (t := .RowTold row lt dest left) ?_ ?_
+  · intro id label v hw
+    rw [hl _ hw, hw]; exact ⟨rfl, rfl⟩
+  · left; simp [*]
+
+theorem core.field.Field.last_good.kp (f : core.field.Field) :
+    K (core.field.Field.last_good f) (fun r => f.good = some r ∨ (f.good = none ∧ core.field.Control.value f.control = ok r)) := by
+  unfold core.field.Field.last_good
+  kw
+  · exact Or.inr ⟨by assumption, by assumption⟩
+  · exact Or.inl (by assumption)
+
+theorem leave_fields (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.leave self) (fun r => EachR KeepsField self.view.fields.val r.view.fields.val) := by
+  refine K.mono (T.toK (core.engine.edit.Engine.leave.sp self)) ?_
+  rintro _ - ⟨F, O, G, w, n, l, j, rfl, h, -⟩
+  exact h
+
+/-- What was open is open again: the present draft is now the value the edit begins with. -/
+def Again (place : Std.Usize) (r : core.engine.Engine) (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) : Prop :=
+  r.view.question = none ∧ ∃ d f, r.edit = some d ∧ r.field = some place ∧ r.view.fields.val[place.val]? = some f ∧
+    f.id = id ∧ True ∧ f.mixed = false ∧ core.field.Control.value f.control = ok v ∧ d.before = v
+
+theorem enter_again_or (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.edit.Engine.enter self place) (fun r => 
+      Kq (fun id label v => self.field = some place ∧ Hopen id label v (hv self) ∧ (Again place r.2 id label v ∨
+        ∃ f, self.view.fields.val[place.val]? = some f ∧ isSwitch f.control = true)) (hv self) (hv r.2) ∧ Nj self r.2 ∧
+      (r.1 = true → ∃ f g, self.view.fields.val[place.val]? = some f ∧ r.2.view.fields.val[place.val]? = some g ∧ KeepsField f g ∧
+        r.2.field = some place ∧ ∀ d, r.2.edit = some d → g.good = some d.before ∨ (g.good = none ∧ core.field.Control.value g.control = ok d.before))) := by
+  unfold core.engine.edit.Engine.enter
+  k_call
+  intro b _ _
+  split
+  swap
+  · exact K.ok ⟨Kq.refl _, Nj.refl _, by simp⟩
+  k_simp
+  refine K.bind (Q := fun s1 => Kp (hv self) (hv s1) ∧ Nj self s1 ∧ EachR KeepsField self.view.fields.val s1.view.fields.val ∧
+    (s1.edit = none ∨ (s1 = self ∧ self.field = some place))) ?_ ?_
+  · split
+    · k_call
+      on_goal 2 => eqs
+      intro b2 _ hb
+      split
+      · rename_i h
+        exact K.ok ⟨Kq.refl _, Nj.refl _, EachR.refl KeepsField.refl _, Or.inr ⟨rfl, hb.1 h⟩⟩
+      · intro r hr
+        obtain ⟨h1, h2, -, h4, -⟩ := core.engine.edit.Engine.leave.kp self r hr
+        exact ⟨h1, h4, leave_fields self r hr, Or.inl h2⟩
+    · rename_i h
+      exact K.ok ⟨Kq.refl _, Nj.refl _, EachR.refl KeepsField.refl _, Or.inl (by simpa [core.option.Option.is_some] using h)⟩
+  rintro s1 - ⟨h1, n1, e1, hs⟩
+  refine K.bind (core.engine.edit.Engine.clear_word.kp _) ?_
+  rintro s2 - ⟨h2, a1, a2, a3, a4⟩
+  dsimp only at a1 a2 a3 a4
+  have h3 : Kp (hv self) (hv s2) := by
+    refine h1.then (Kq.then ?_ h2)
+    refine Upd.kp ?_
+    k_upd
+    rcases hs with hs | ⟨rfl, hs⟩
+    · exact Or.inr (Or.inl hs)
+    · exact Or.inl ⟨rfl, hs.symm⟩
+  have n3 : Nj self s2 := n1.trans ⟨by rw [a3], a4⟩
+  have e3 : EachR KeepsField self.view.fields.val s2.view.fields.val := by rw [a3]; exact e1
+  have hs3 : s2.edit = none ∨ (s2.edit = self.edit ∧ self.field = some place ∧ s2.view = self.view) := by
+    rcases hs with hs | ⟨rfl, hs⟩
+    · exact Or.inl (a1.trans hs)
+    · exact Or.inr ⟨a1, hs, a3⟩
+  clear h1 h2 n1 e1 hs a1 a3 a4
+  have back : ∀ id label v, s2.edit = self.edit → self.field = some place → s2.view = self.view → Hopen id label v (hv s2) →
+      Hopen id label v (hv self) := by
+    intro id label v e4 e5 e6 h
+    unfold Hopen at h ⊢
+    dsimp only at h ⊢
+    rw [e4, a2, e6] at h; rw [e5]; exact h
+  try k_simp
+  split
+  · refine K.ok ⟨?_, n3, by simp⟩
+    k_end
+  rename_i f hf
+  obtain ⟨f0, hf0, hff⟩ := e3.back hf
+  k_call
+  rintro b2 - rfl
+  split
+  · rename_i hsw
+    rw [hf, slice_set_same _ _ hf]
+    refine K.ok ⟨?_, n3, fun _ => ⟨f0, f, hf0, hf, hff, a2, by simp⟩⟩
+    refine ⟨h3.1, fun ha => ?_⟩
+    obtain ⟨hb, h4⟩ := h3.2 ha
+    refine ⟨⟨hb.behind, hb.hand⟩, ?_⟩
+    intro id label v h5
+    rcases (h4 id label v h5).elim False.elim (fun h => h) with h | h | h | h | h | h
+    · exact Or.inr (Or.inl h)
+    · left
+      rcases hs3 with hs3 | ⟨e4, e5, e6⟩
+      · obtain ⟨-, d, k, f, h6, -⟩ := h; dsimp only at h6; rw [hs3] at h6; cases h6
+      · exact ⟨e5, back id label v e4 e5 e6 h, Or.inr ⟨f, by rw [← e6]; exact hf, hsw⟩⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
+  refine K.bind (core.field.Field.last_good.kp f) ?_
+  intro before _ hbe
+  refine K.bind (Q := fun mx => True) (by intro _ _; trivial) ?_
+  intro mx _ _
+  refine K.bind (T.toK (push_sp _ _)) ?_
+  intro O _ hO
+  have hlt := lt_got hf
+  have hg : (alloc.vec.Vec.mk (s2.view.fields.slice.set_opt place (some { f with fresh := true }))).val[place.val]? = some { f with fresh := true } := by
+    simp only [vec_mk_val, slice_set_some, vec_slice_val]; exact List.getElem?_set_self hlt
+  refine K.ok ⟨?_, n3, fun _ => ⟨f0, _, hf0, hg, ?_, a2, ?_⟩⟩
+  · refine ⟨fun x h => by dsimp only; rw [hO]; exact List.mem_append_left _ (h3.1 x h), fun ha => ?_⟩
+    obtain ⟨hb, h4⟩ := h3.2 ha
+    have hu : Upd { hv s2 with edit := none } { hv s2 with edit := none, out := O.val, fields := (alloc.vec.Vec.mk (s2.view.fields.slice.set_opt place (some { f with fresh := true }))).val } := by
+      k_upd
+    have hsnd : Sound _ _ { hv s2 with edit := none } := ⟨hb.behind, hb.hand⟩
+    refine ⟨⟨hb.behind, hb.hand⟩, ?_⟩
+    intro id label v h5
+    have h6 := (h4 id label v h5).elim False.elim (fun h => h)
+    by_cases ho : Hopen id label v (hv s2)
+    · have hho := ho
+      obtain ⟨hq, d, k, f', h6, h7, h8, h9, h10, h11, h12, h13⟩ := ho
+      dsimp only at hq h6 h7 h8
+      rw [a2] at h7; cases h7
+      rw [hf] at h8; cases h8
+      rcases hbe with hbe | ⟨hbe, hv'⟩
+      · by_cases hvb : v = before
+        · left
+          rcases hs3 with hs3 | ⟨e4, e5, e6⟩
+          · rw [hs3] at h6; cases h6
+          refine ⟨e5, back id label v e4 e5 e6 hho, Or.inl ?_⟩
+          exact ⟨hq, _, _, rfl, a2, hg, h9, h10, h11, h12, hvb.symm⟩
+        · right; right; left
+          exact ⟨hq, _, _, _, rfl, a2, hg, h9, h10, h11, h12, hvb⟩
+      · left
+        rcases hs3 with hs3 | ⟨e4, e5, e6⟩
+        · rw [hs3] at h6; cases h6
+        refine ⟨e5, back id label v e4 e5 e6 hho, Or.inl ?_⟩
+        refine ⟨hq, _, _, rfl, a2, hg, h9, h10, h11, h12, ?_⟩
+        rw [h12] at hv'; exact (ok_inj hv').symm
+    · have h7 : Acc id label v { hv s2 with edit := none } := by
+        rcases h6 with h | h | h | h | h | h
+        · exact Or.inl h
+        · exact absurd h ho
+        · exact Or.inr (Or.inr (Or.inl h))
+        · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+      right
+      rcases hu.kp.acc hsnd h7 with h | h | h | h | h | h
+      · exact Or.inl h
+      · obtain ⟨-, d, k, f, h6, -⟩ := h; cases h6
+      · exact Or.inr (Or.inr (Or.inl h))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+  · exact KeepsField.trans _ _ _ hff ⟨rfl, rfl, rfl, rfl, rfl, keeps_control_refl _, id⟩
+  · intro d hd; cases hd; exact hbe
+
+
+/-- Opening a field loses nothing if the present draft was told of before, should it be open already. -/
+theorem enter_kp (self : core.engine.Engine) (place : Std.Usize)
+    (hs : self.field = some place → ∀ id label v, Hopen id label v (hv self) → Ev id v self.out.val) :
+    K (core.engine.edit.Engine.enter self place) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
+      (r.1 = true → ∃ f g, self.view.fields.val[place.val]? = some f ∧ r.2.view.fields.val[place.val]? = some g ∧ KeepsField f g ∧
+        r.2.field = some place ∧ ∀ d, r.2.edit = some d → g.good = some d.before ∨ (g.good = none ∧ core.field.Control.value g.control = ok d.before))) := by
+  intro r hr
+  obtain ⟨h1, h2, h3⟩ := enter_again_or self place r hr
+  refine ⟨?_, h2, h3⟩
+  exact h1.end (fun id label v h => Or.inr (Or.inl ((hs h.1 id label v h.2.1).mono h1.1)))
+
+/-! ## Lost6 -/
+
+theorem hopen_place {self : core.engine.Engine} {id label v} {k : Std.Usize} {f : core.field.Field} (h : Hopen id label v (hv self))
+    (hk : self.field = some k) (hf : self.view.fields.val[k.val]? = some f) : f.id = id ∧ core.field.Control.value f.control = ok v := by
+  obtain ⟨hq, d, k', f', h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  dsimp only at h3 h4
+  rw [hk] at h3; cases h3; rw [hf] at h4; cases h4
+  exact ⟨h5, h8⟩
+
+theorem core.engine.edit.Engine.enter_again.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.edit.Engine.enter_again self place) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
+      (r.1 = true → ∃ f g, self.view.fields.val[place.val]? = some f ∧ r.2.view.fields.val[place.val]? = some g ∧ KeepsField f g ∧
+        r.2.field = some place ∧ ∀ d, r.2.edit = some d → g.good = some d.before ∨ (g.good = none ∧ core.field.Control.value g.control = ok d.before))) := by
+  unfold core.engine.edit.Engine.enter_again
+  k_call
+  on_goal 2 => eqs
+  intro b _ hb
+  refine K.bind (Q := fun s1 => Kp (hv self) (hv s1) ∧ Nj self s1 ∧ s1.view = self.view ∧ s1.field = self.field ∧
+    (self.field = some place → ∀ id label v, Hopen id label v (hv s1) → Ev id v s1.out.val)) ?_ ?_
+  · split
+    · k_call
+      rintro ch - ⟨hc, hc'⟩
+      split
+      · rename_i hch
+        k_call
+        rintro ak - hak
+        split
+        · refine K.ok ⟨Kq.refl _, Nj.refl _, rfl, rfl, ?_⟩
+          rintro - id label v ⟨h, -⟩
+          exact absurd h (is_some_ne (by simp_all))
+        · k_call
+          rintro o - ho
+          split
+          · obtain ⟨d, k, f, e1, e2, e3⟩ := hc' hch
+            rw [e2] at ho; simp [e3] at ho
+          · k_call
+            rintro _ - ⟨O, rfl, hO⟩
+            refine ⟨?_, Nj.refl _, rfl, rfl, fun _ => ?_⟩
+            · k_end
+            · intro id label v h
+              exact hopen_ev ho (by rw [hO]; simp) id label v h
+      · rename_i hch
+        exact K.ok ⟨Kq.refl _, Nj.refl _, rfl, rfl, fun _ id label v h => absurd h (hc (by simpa using hch) id label v)⟩
+    · rename_i h
+      exact K.ok ⟨Kq.refl _, Nj.refl _, rfl, rfl, fun h1 => absurd (hb.2 h1) h⟩
+  rintro s1 - ⟨h1, n1, h2, h3, h4⟩
+  refine K.mono (enter_kp s1 place (fun h => h4 (h3 ▸ h))) ?_
+  rintro r - ⟨h5, n5, h6⟩
+  rw [h2] at h6
+  exact ⟨h1.then h5, n1.trans n5, h6⟩
+
+theorem value_ok (c : core.field.Control) : ∃ v, core.field.Control.value c = ok v := by
+  obtain ⟨v, h, -⟩ := (core.field.Control.value.sp c).out; exact ⟨v, h⟩
+
+/-- With the marker on a field that was just opened, a changed draft in it was refused before. So the
+edit may begin with another value. -/
+theorem before_kp {s1 : core.engine.Engine} {place : Std.Usize} {g : core.field.Field} {e : core.engine.Edit} {o : Option core.engine.Edit}
+    (hg : s1.view.fields.val[place.val]? = some g) (hz : g.zone ≠ .Question) (hp : s1.field = some place) (he : s1.edit = some e)
+    (h : g.good = some e.before ∨ (g.good = none ∧ core.field.Control.value g.control = ok e.before)) :
+    Kp (hv s1) (hv { s1 with edit := o }) := by
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, ha.hand⟩, ?_⟩⟩
+  rintro id label v (h1 | h1 | h1 | h1 | h1 | h1)
+  · exact Or.inr (Or.inl h1)
+  · right; right; right; left
+    obtain ⟨hq, d, k', f', h2, h3, h4, h5, h6, h7, h8, h9⟩ := h1
+    dsimp only at h2 h3 h4
+    rw [hp] at h3; cases h3; rw [hg] at h4; cases h4; rw [he] at h2; cases h2
+    refine ⟨g, List.mem_of_getElem? hg, h5, trivial, ?_, hz, h8⟩
+    rcases h with h | ⟨h, h'⟩
+    · rw [h]; simp
+    · rw [h8] at h'; exact absurd (ok_inj h') h9
+  · exact Or.inr (Or.inr (Or.inr (Or.inl h1)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h1)))))
+
+/-- One field is given up, and nothing else is lost. -/
+theorem Kq.drop {a b : Hv} (i : core.ids.FieldId) (ho : ∀ x ∈ a.out, x ∈ b.out)
+    (h : Kp { a with out := .DraftLost i :: a.out } { b with out := .DraftLost i :: b.out }) : Kq (fun id _ _ => id = i) a b := by
+  refine ⟨ho, fun ha => ?_⟩
+  obtain ⟨h1, h2⟩ := h.2 ⟨ha.behind, ha.hand⟩
+  refine ⟨⟨h1.behind, h1.hand⟩, ?_⟩
+  intro id label v h3
+  by_cases hi : id = i
+  · exact Or.inl hi
+  right
+  have h4 : Acc id label v { a with out := .DraftLost i :: a.out } := by
+    rcases h3 with h | h
+    · exact Or.inl (h.mono (fun x hx => List.mem_cons_of_mem _ hx))
+    · exact Or.inr h
+  rcases (h2 id label v h4).elim False.elim (fun x => x) with h | h
+  · left
+    simp only [Ev, List.mem_cons] at h ⊢
+    simpa [hi] using h
+  · exact Or.inr h
+theorem core.engine.focus.Engine.in_settings.kp (self : core.engine.Engine) :
+    K (core.engine.focus.Engine.in_settings self) (fun _ => True) := fun _ _ => trivial
+/-- What Enter or a switch does to a value: it is saved, or the panel is told that it is wrong. -/
+theorem commit_from_or (self : core.engine.Engine) (place : Std.Usize) (before : Option core.field.Value) :
+    K (core.engine.edit.Engine.commit_from self place before) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ r.edit = self.edit ∧
+      ∀ f, self.view.fields.val[place.val]? = some f → f.mixed = false → ∀ v, Ev f.id v r.out.val) := by
+  unfold core.engine.edit.Engine.commit_from
+  k_simp
+  split
+  · rename_i hf
+    refine K.ok ⟨?_, Nj.refl _, rfl, ?_⟩
+    · k_end
+    · intro f h; rw [hf] at h; cases h
+  rename_i f hf
+  split
+  · rename_i hm
+    refine K.ok ⟨?_, Nj.refl _, rfl, ?_⟩
+    · rw [hf, slice_set_same _ _ hf]; exact Kq.refl _
+    · intro f' h hm'; rw [hf] at h; cases h; rw [hm] at hm'; cases hm'
+  k_call
+  rintro b - -
+  split
+  · refine K.bind (Q := fun o1 => f.good ≠ none → o1 ≠ none) ?_ ?_
+    · split
+      · rename_i h
+        refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+        intro v _ _
+        exact K.ok (by simp)
+      · exact K.ok (fun h => h)
+    intro o1 _ ho
+    refine K.bind (T.toK (push_sp _ _)) ?_
+    intro O _ hO
+    have h1 : Kp (hv self) (hv { self with view := { self.view with fields := alloc.vec.Vec.mk (self.view.fields.slice.set_opt place (some { f with good := o1 })) }, out := O }) := by
+      refine Upd.kp ?_
+      k_upd
+      exact each_set hf (Or.inr ⟨rfl, rfl, rfl, ho, id, rfl⟩)
+    k_call
+    rintro r - ⟨h2, h3, h4, h5, h6⟩
+    refine ⟨h1.then h2, ⟨by rw [h6], fun _ => h3⟩, h4, ?_⟩
+    intro f' h _ v
+    rw [hf] at h; cases h
+    refine Or.inr (Or.inl (h2.1 _ ?_))
+    dsimp only; rw [hO]; simp
+  k_call
+  intro value hval _
+  generalize hF : (alloc.vec.Vec.mk (self.view.fields.slice.set_opt place (some { f with failed := none, good := none }))) = F
+  have h1 : Kq (fun id _ _ => id = f.id) (hv self) (hv { self with view := { self.view with fields := F } }) := by
+    refine Kq.drop f.id (fun _ h => h) (Upd.kp ?_)
+    k_upd
+    rw [← hF]
+    exact each_set hf (Or.inl (fun v _ _ => Ev.lost (by simp)))
+  clear hF
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro owner _ _
+  refine K.bind (Q := fun m => ∃ vs, m = { self.memory with values := vs }) ?_ ?_
+  · split
+    · exact K.ok ⟨_, rfl⟩
+    · k_simp
+      exact T.toK (core.memory.Memory.keep.sp _ _ _ _)
+  rintro _ - ⟨vs, rfl⟩
+  k_call
+  intro b1 _ _
+  refine K.bind (Q := fun s1 => Kq (fun id _ _ => id = f.id) (hv self) (hv s1) ∧ Nj self s1 ∧ s1.edit = self.edit) ?_ ?_
+  · kw
+    · rename_i h2 h3 h4 _ _ _ _ _
+      exact ⟨h1.then (by assumption), by assumption, by assumption⟩
+    · exact ⟨h1, Nj.refl _, rfl⟩
+    · exact ⟨h1, Nj.refl _, rfl⟩
+  rintro s1 - ⟨h2, n2, h3⟩
+  kw
+  rename_i w hO _
+  have hs : core.input.Effect.Save f.id value ∈ w.val := by rw [hO]; simp
+  refine ⟨?_, n2, h3, ?_⟩
+  · refine (Kq.then h2 ?_).end (fun id label v h => Or.inr (Or.inl (Or.inl ⟨value, h ▸ hs⟩)))
+    k_end
+  · intro f' h _ v
+    rw [hf] at h; cases h
+    exact Or.inl ⟨value, hs⟩
+
+/-! ## Lost7 -/
+
+theorem Nj.view {a s r : core.engine.Engine} (h : r.view = s.view) (hj : r.just_left = none ∨ r.just_left = s.just_left) (h0 : Nj a s) : Nj a r :=
+  h0.trans ⟨by rw [h], fun h1 => hj.elim (fun h => h) (fun h => h.trans h1)⟩
+theorem Nj.quiet {a s r : core.engine.Engine} (h : Quiet' s r) (h0 : Nj a s) : Nj a r :=
+  h0.trans ⟨h.2.2.1, fun h1 => h.2.2.2.1.trans h1⟩
+
+open Lean Elab Tactic Meta in
+/-- The last change of the engine was made in place, and neither the question nor the word was touched. -/
+elab "k_nbase" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``Nj 2 do throwError "the goal is not about two engines"
+  let x := (← whnfR (t.getArg! 1)).consumeMData
+  unless x.isAppOf ``core.engine.Engine.mk do throwError "nothing was changed in place"
+  let mut s := x
+  while s.isAppOf ``core.engine.Engine.mk do
+    let p := (s.getArg! 0).consumeMData
+    unless p.isAppOf ``core.engine.Engine.panel do throwError "no engine before"
+    s := p.appArg!.consumeMData
+  let e ← Lean.Elab.Term.exprToSyntax s
+  evalTactic (← `(tactic| refine Nj.trans (b := $e) ?_ (by first | exact ⟨rfl, id⟩ | exact ⟨rfl, fun _ => rfl⟩)))
+macro "k_nj" : tactic => `(tactic| repeat first
+  | assumption
+  | exact Nj.refl _
+  | (refine Nj.trans ?_ (by assumption))
+  | (refine Nj.quiet (by assumption) ?_)
+  | (refine Nj.view (by assumption) (by first | exact Or.inl (by assumption) | exact Or.inr (by assumption) | exact Or.inr rfl) ?_)
+  | k_nbase)
+
+/-- Walks through a function of which only the end matters. -/
+macro "kt" : tactic => `(tactic| repeat' first
+  | (refine K.ok ?_)
+  | (guard_target =~ K _ _; k_simp)
+  | (guard_target =~ K _ _; split)
+  | (refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro _ _ _))
+
+theorem address_key_parts (parts : Array (Option Std.U32) 5#usize) (held : Std.Usize) (moved_on : Bool) (k : core.field.FieldKey) (shift fresh : Bool) :
+    K (core.field.address_key parts held moved_on k shift fresh) (fun r => r.1 ≠ .Changed → r.2.1 = parts) := by
+  unfold core.field.address_key
+  cases k <;> dsimp only <;> kt
+  all_goals simp
+
+/-- A key that changes nothing leaves the value alone. -/
+theorem key_value (c : core.field.Control) (k : core.field.FieldKey) (shift fresh : Bool) :
+    K (core.field.Control.key c k shift fresh) (fun r => r.1 ≠ .Changed → core.field.Control.value r.2.1 = core.field.Control.value c) := by
+  unfold core.field.Control.key
+  cases c with
+  | Address parts held moved_on =>
+    dsimp only
+    refine K.bind (address_key_parts _ _ _ _ _ _) ?_
+    rintro ⟨t, p, h, m, f⟩ - h1
+    simp only [uncurry_any]
+    refine K.ok ?_
+    intro h2
+    dsimp only at h1 h2 ⊢
+    rw [h1 h2]; simp only [core.field.Control.value]
+  | _ =>
+    cases k <;> dsimp only <;> kt
+    all_goals first
+      | (intro _; rfl)
+      | (intro _; simp only [core.field.Control.value]; done)
+      | (intro h; exact absurd rfl h)
+
+theorem each_same {ed out} (v : alloc.vec.Vec core.field.Field) (i : Std.Usize) (o : Option core.field.Field) (h : v.val[i.val]? = o) :
+    EachR (FieldK ed out) v.val (alloc.vec.Vec.mk (v.slice.set_opt i o)).val := by
+  cases o with
+  | none => simp only [slice_set_none, vec_mk_slice]; exact each_refl _
+  | some f => rw [slice_set_same _ _ h]; exact each_refl _
+theorem same_value {ed out} {f g : core.field.Field} (h : core.field.Control.value g.control = core.field.Control.value f.control)
+    (h1 : g.id = f.id) (h2 : g.name = f.name) (h3 : g.zone = f.zone)
+    (h4 : f.good ≠ none → g.good ≠ none) (h5 : f.mixed = false → g.mixed = false) : FieldK ed out f g :=
+  Or.inr ⟨h1, h2, h3, h4, h5, h⟩
+/-- The same end as `k_end`, for a field whose control moved but not its value. -/
+macro "k_field" : tactic => `(tactic|
+  (k_base
+   · k_end
+   · k_upd
+     all_goals first
+      | exact each_same _ _ _ (by assumption)
+      | exact each_same _ _ _ rfl
+      | (refine each_set (by assumption) ?_
+         refine same_value ?_ rfl rfl rfl id id
+         first
+          | assumption
+          | (apply_assumption; intro h; cases h; done)
+          | (rename_i h _ _; rw [h]; simp only [core.field.Control.value]; done)
+          | (rename_i h _ _ _; rw [h]; simp only [core.field.Control.value]; done)
+          | (rename_i h _ _ _ _; rw [h]; simp only [core.field.Control.value]; done))))
+
+/-- An open edit ends, and nothing else is lost. -/
+theorem kq_close {self s : core.engine.Engine} (h : Upd { hv self with edit := none } (hv s)) :
+    Kq (fun id label v => Hopen id label v (hv self)) (hv self) (hv s) := by
+  refine ⟨h.kp.1, fun ha => ?_⟩
+  obtain ⟨h1, h2⟩ := h.kp.2 ⟨ha.behind, ha.hand⟩
+  refine ⟨h1, ?_⟩
+  rintro id label v (h3 | h3 | h3 | h3 | h3 | h3)
+  · exact Or.inr ((h2 id label v (Or.inl h3)).elim False.elim (fun h => h))
+  · exact Or.inl h3
+  · exact Or.inr ((h2 id label v (Or.inr (Or.inr (Or.inl h3)))).elim False.elim (fun h => h))
+  · exact Or.inr ((h2 id label v (Or.inr (Or.inr (Or.inr (Or.inl h3))))).elim False.elim (fun h => h))
+  · exact Or.inr ((h2 id label v (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h3)))))).elim False.elim (fun h => h))
+  · exact Or.inr ((h2 id label v (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3)))))).elim False.elim (fun h => h))
+
+theorem core.engine.edit.Engine.commit.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.edit.Engine.commit self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ r.edit = self.edit) := by
+  unfold core.engine.edit.Engine.commit
+  refine K.mono (commit_from_or _ _ _) ?_
+  rintro r - ⟨h1, h2, h3, -⟩
+  exact ⟨h1, h2, h3⟩
+
+theorem save_go (self : core.engine.Engine) {place : Std.Usize} {f : core.field.Field} (hp : self.field = some place)
+    (hf : self.view.fields.val[place.val]? = some f) (o : Option core.field.Value) (g : Option core.ids.StateId) :
+    K (do
+      let t ←
+        match g with
+        | none => ok self.todo
+        | some state => core.engine.stack.Todo.push self.todo (core.engine.Then.Go (core.view.Goto.State state))
+      core.engine.edit.Engine.commit_from { self with edit := none, todo := t } place o) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  refine K.bind (Q := fun t => ∀ x ∈ todos self.todo, x ∈ todos t) ?_ ?_
+  · split
+    · exact K.ok (fun _ h => h)
+    · refine K.mono (todos_push_k _ _) ?_
+      intro t _ h x hx; rw [h]; exact List.mem_cons_of_mem _ hx
+  intro t _ ht
+  refine K.mono (commit_from_or _ _ _) ?_
+  rintro r - ⟨h1, h2, -, h4⟩
+  refine ⟨?_, Nj.trans ⟨rfl, id⟩ h2⟩
+  have h5 : Kq (fun id label v => Hopen id label v (hv self)) (hv self) (hv { self with edit := none, todo := t }) := by
+    refine kq_close ?_
+    k_upd
+  refine (h5.then h1).end ?_
+  intro id label v h
+  have h6 := hopen_place h hp hf
+  obtain ⟨-, d, k, f', -, e2, e3, -, -, e6, -⟩ := h
+  dsimp only at e2 e3
+  rw [hp] at e2; cases e2; rw [hf] at e3; cases e3
+  exact Or.inr (Or.inl (h6.1 ▸ h4 f hf e6 v))
+
+theorem core.engine.edit.Engine.save.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.save self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.save
+  have k0 : Kp (hv self) (hv self) ∧ Nj self self := ⟨Kq.refl _, Nj.refl _⟩
+  k_simp
+  split
+  · exact K.ok k0
+  rename_i place hp
+  split
+  · exact K.ok k0
+  split
+  · exact K.ok k0
+  rename_i f hf
+  split
+  · exact save_go self hp hf _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro v _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  swap
+  · exact save_go self hp hf _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b1 _ _
+  split
+  · exact save_go self hp hf _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b2 _ _
+  split
+  · exact save_go self hp hf _ _
+  · k_call
+    rintro r - ⟨h1, h2, h3, h4, h5, -⟩
+    exact ⟨h1, by k_nj⟩
+
+theorem core.engine.edit.Engine.flip.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.edit.Engine.flip self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.flip
+  kw
+  all_goals refine ⟨?_, ?_⟩
+  all_goals first
+    | (k_end; done)
+    | (k_nj; done)
+    | skip
+
+theorem core.engine.edit.Engine.edit_key.kp (self : core.engine.Engine) (place : Std.Usize) (key : core.field.FieldKey) (shift : Bool) :
+    K (core.engine.edit.Engine.edit_key self place key shift) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.edit.Engine.edit_key
+  k_simp
+  split
+  · refine K.ok ⟨?_, by k_nj⟩
+    k_end
+  refine K.bind (key_value _ _ _ _) ?_
+  rintro ⟨t, c, fr⟩ - h
+  dsimp only at h
+  kw
+  all_goals refine ⟨?_, by k_nj⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | skip
+
+theorem core.engine.edit.Engine.typed.kp (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32) (at' : core.text.Selection) :
+    K (core.engine.edit.Engine.typed self new at') (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.typed
+  kw
+  all_goals refine ⟨?_, by k_nj⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | skip
+
+theorem core.engine.edit.Engine.caret_moved.kp (self : core.engine.Engine) (at' : core.text.Selection) :
+    K (core.engine.edit.Engine.caret_moved self at') (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.caret_moved
+  kw
+  all_goals refine ⟨?_, by k_nj⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | skip
+
+theorem core.engine.edit.Engine.choose_all.kp (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.choose_all self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.choose_all
+  kw
+  all_goals refine ⟨?_, by k_nj⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | skip
+
+theorem core.engine.edit.Engine.saved.kp (self : core.engine.Engine) (id : core.ids.FieldId) (place : Std.Usize) (state : core.ids.StateId) (n : Std.U32) :
+    K (core.engine.edit.Engine.saved self id place state n) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.saved
+  kw
+  all_goals refine ⟨?_, by k_nj⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | skip
+
+/-! ## Lost8 -/
+
+theorem copied_some {o : Option core.field.Value} : K (core.field.copied o) (fun r => o ≠ none → r ≠ none) := by
+  unfold core.field.copied
+  kt
+  all_goals simp_all
+
+theorem hold_value (c : core.field.Control) (part : Std.U32) :
+    K (core.field.Control.hold c part) (fun r => core.field.Control.value r = core.field.Control.value c) := by
+  unfold core.field.Control.hold
+  cases c <;> dsimp only <;> kt
+  all_goals first
+    | rfl
+    | (simp only [core.field.Control.value]; done)
+
+theorem any_field_id (self : core.view.View) (id : core.ids.FieldId) :
+    K (core.view.View.any_field self id) (fun r => ∀ k, r = some k → ∃ x, self.fields.val[k.val]? = some x ∧ x.id = id) :=
+  T.toK (core.view.View.any_field.sp _ _)
+
+theorem value_at_is (e : core.engine.Engine) (place : Std.Usize) {g : core.field.Field} (h : e.view.fields.val[place.val]? = some g) :
+    K (core.engine.edit.Engine.value_at e place) (fun r => ∃ w, r = some w ∧ core.field.Control.value g.control = ok w) := by
+  unfold core.engine.edit.Engine.value_at
+  k_simp
+  rw [h]
+  dsimp only
+  intro r hr
+  obtain ⟨w, hw⟩ := value_ok g.control
+  rw [hw] at hr ⊢
+  simp only [bind_ok', Result.ok.injEq] at hr
+  exact ⟨w, hr.symm, rfl⟩
+
+theorem ne_value (a b : core.field.Value) :
+    T False (core.cmp.PartialEq.ne.trait_default core.field.Value.Insts.CoreCmpPartialEqValue a b) (fun r => r = true ↔ a ≠ b) :=
+  core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs)
+
+theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.memory.Carried) :
+    K (core.engine.edit.Engine.resume self c) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
+      (r.1 = true → r.2.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv r.2))) := by
+  unfold core.engine.edit.Engine.resume
+  have k0 : Kp (hv self) (hv self) ∧ Nj self self ∧ ((false = true) → self.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv self)) :=
+    ⟨Kq.refl _, Nj.refl _, by simp⟩
+  refine K.bind (any_field_id _ _) ?_
+  rintro o - ho
+  split
+  · exact K.ok k0
+  rename_i place
+  refine K.bind (T.toK (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
+  rintro b - hse
+  split
+  swap
+  · exact K.ok k0
+  rename_i hb1
+  obtain ⟨⟨f', hf', hsee⟩, hq⟩ := hse hb1
+  refine K.bind (core.engine.edit.Engine.enter_again.kp _ _) ?_
+  rintro ⟨b2, s1⟩ - ⟨h1, n1, h2⟩
+  dsimp only at h1 n1 h2
+  simp only [uncurry_any]
+  split
+  swap
+  · exact K.ok ⟨h1, n1, by simp⟩
+  rename_i hb2
+  obtain ⟨f, g, hf, hg, hfg, hp, hgo⟩ := h2 hb2
+  split
+  · exact K.ok ⟨h1, n1, by simp⟩
+  rename_i e he
+  have hz : g.zone ≠ .Question := by
+    rw [hf] at hf'; cases hf'
+    rw [hfg.2.2.1]
+    intro hz
+    rw [hz, hq] at hsee; exact absurd rfl hsee
+  obtain ⟨x, hx, hxi⟩ := ho place rfl
+  rw [hf] at hx; cases hx
+  have hgi : g.id = c.field := hfg.1.trans hxi
+  have q1 : s1.view.question = none := n1.1.trans hq
+  k_simp
+  have h3 := h1.then (before_kp (o := some { e with before := c.before }) hg hz hp he (hgo e he))
+  have n3 : Nj self { s1 with edit := some { e with before := c.before } } := n1.trans ⟨rfl, id⟩
+  clear h1 n1 h2 hgo he hfg hf hf' hsee hb1 hse ho k0
+  generalize hs2 : ({ s1 with edit := some { e with before := c.before } } : core.engine.Engine) = s2 at *
+  have e2 : s2.edit = some { e with before := c.before } := by rw [← hs2]
+  have p2 : s2.field = some place := by rw [← hs2]; exact hp
+  have g2 : s2.view.fields.val[place.val]? = some g := by rw [← hs2]; exact hg
+  have q2 : s2.view.question = none := by rw [← hs2]; exact q1
+  clear hs2
+  -- the draft goes back into the field
+  refine K.bind (value_at_is s2 place g2) ?_
+  rintro _ - ⟨w, rfl, hw⟩
+  dsimp only
+  refine K.bind (Q := fun b => b = false → w = c.draft) ?_ ?_
+  · refine K.mono (T.toK (ne_value w c.draft)) ?_
+    intro b _ h hb
+    by_contra hn
+    rw [h.2 hn] at hb; cases hb
+  intro differs _ hd
+  refine K.bind (Q := fun s3 => Kp (hv s2) (hv s3) ∧ Quiet' s2 s3 ∧ ∃ g' w', s3.view.fields.val[place.val]? = some g' ∧ g'.id = g.id ∧
+    core.field.Control.value g'.control = ok w' ∧ (c.mixed = false → w' = c.draft ∨ (w' ≠ c.draft ∧ .Changed g.id w' ∈ s3.out.val))) ?_ ?_
+  · split
+    · split
+      · rename_i hm
+        exact K.ok ⟨Kq.refl _, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, g, w, g2, rfl, hw, fun h => by rw [hm] at h; cases h⟩
+      · intro r hr
+        obtain ⟨h4, h5⟩ := core.engine.edit.Engine.put.kp _ _ _ r hr
+        refine ⟨h4, h5, ?_⟩
+        rcases put_shape _ _ _ r hr with ⟨h6, -⟩ | ⟨f0, c0, w0, F, O, h6, h7, h8, rfl, h9, h10⟩
+        · rw [g2] at h6; cases h6
+        · rw [g2] at h6; cases h6
+          refine ⟨{ g with control := c0, mixed := false }, w0, ?_, rfl, h8, fun _ => ?_⟩
+          · dsimp only; rw [h9]; exact List.getElem?_set_self (lt_got g2)
+          · by_cases h : w0 = c.draft
+            · exact Or.inl h
+            · refine Or.inr ⟨h, ?_⟩
+              dsimp only; rw [h10]; simp
+    · rename_i h
+      exact K.ok ⟨Kq.refl _, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, g, w, g2, rfl, hw, fun _ => Or.inl (hd (by simpa using h))⟩
+  rintro s3 - ⟨h4, ⟨e3, p3, q3, j3, -⟩, g', w', g3, i3, w3, hh⟩
+  have h5 := h3.then h4
+  have n5 : Nj self s3 := n3.trans ⟨q3, fun h => j3.trans h⟩
+  rw [e2] at e3; rw [p2] at p3; rw [q2] at q3
+  clear h3 h4 n3 e2 p2 g2 q2 hd hw j3
+  rw [g3]
+  dsimp only
+  have low : ∀ (x : core.field.Field) (F : alloc.vec.Vec core.field.Field), F = alloc.vec.Vec.mk (s3.view.fields.slice.set_opt place (some x)) → x.id = g'.id → x.name = g'.name → x.zone = g'.zone → (g'.good ≠ none → x.good ≠ none) →
+      (g'.mixed = false → x.mixed = false) → (c.mixed = false → x.mixed = false) → core.field.Control.value x.control = ok w' →
+      Kp (hv self) (hv { s3 with view := { s3.view with fields := F } }) ∧ Nj self { s3 with view := { s3.view with fields := F } } ∧
+      (true = true → s3.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv { s3 with view := { s3.view with fields := F } })) := by
+    intro x F hF x1 x2 x3 x4 x5 x6 x7
+    refine ⟨?_, n5.trans ⟨rfl, id⟩, fun _ => ⟨by rw [e3]; simp, ?_⟩⟩
+    · refine h5.then (Upd.kp ?_)
+      k_upd
+      rw [hF]
+      exact each_set g3 (Or.inr ⟨x1, x2, x3, x4, x5, x7.trans w3.symm⟩)
+    · rintro id label v ⟨rfl, rfl, hne, hm⟩
+      rcases hh hm with h | ⟨h, h'⟩
+      · right; left
+        refine ⟨q3, _, place, x, e3, p3, ?_, x1.trans (i3.trans hgi), trivial, x6 hm, by rw [x7, h], hne⟩
+        dsimp only; rw [hF]
+        simp only [vec_mk_val, slice_set_some, vec_slice_val]
+        exact List.getElem?_set_self (lt_got g3)
+      · left
+        exact Or.inr (Or.inr (Or.inr ⟨w', h, by rw [← hgi]; exact h'⟩))
+  refine K.bind (Q := fun f1 => ∃ m, f1 = { g' with mixed := m } ∧ (g'.mixed = false → m = false) ∧ (c.mixed = false → m = false)) ?_ ?_
+  · split
+    · rename_i hm
+      exact K.ok ⟨g'.mixed, rfl, id, fun h => by rw [hm] at h; cases h⟩
+    · exact K.ok ⟨false, rfl, fun _ => rfl, fun _ => rfl⟩
+  rintro _ - ⟨m, rfl, m1, m2⟩
+  refine K.bind (Q := fun f2 => ∃ o, f2 = { g' with mixed := m, good := o } ∧ (g'.good ≠ none → o ≠ none)) ?_ ?_
+  · split
+    · rename_i hcg
+      refine K.bind copied_some ?_
+      intro o _ ho
+      exact K.ok ⟨o, rfl, fun _ => ho (is_some_ne hcg)⟩
+    · exact K.ok ⟨g'.good, rfl, id⟩
+  rintro _ - ⟨o, rfl, o1⟩
+  refine K.bind (hold_value _ _) ?_
+  intro c1 _ hc
+  dsimp only at hc ⊢
+  have hc := hc.trans w3
+  split
+  all_goals (try exact K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 hc))
+  split
+  · exact K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 hc)
+  · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro ch _ _
+    refine K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 ?_)
+    simpa only [core.field.Control.value] using hc
+
+theorem core.engine.edit.Engine.resume_or_tell.kp (self : core.engine.Engine) (c : core.memory.Carried) :
+    K (core.engine.edit.Engine.resume_or_tell self c) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧
+      ∀ id label v, IsL id v c → Acc id label v (hv r)) := by
+  unfold core.engine.edit.Engine.resume_or_tell
+  refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+  rintro ⟨b, s1⟩ - ⟨h1, n1, h2⟩
+  dsimp only at h1 n1 h2
+  simp only [uncurry_any]
+  split
+  · rename_i hb
+    exact K.ok ⟨h1, n1, (h2 hb).2⟩
+  refine K.bind (T.toK (ne_value _ _)) ?_
+  intro b1 _ hb1
+  split
+  · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+    rintro _ - ⟨O, rfl, hO⟩
+    refine ⟨by k_end, n1.trans ⟨rfl, id⟩, ?_⟩
+    rintro id label v ⟨rfl, -⟩
+    left; exact Ev.lost (by dsimp only; rw [hO]; simp)
+  · rename_i h
+    refine K.ok ⟨h1, n1, ?_⟩
+    rintro id label v ⟨-, -, h3, -⟩
+    exact absurd (hb1.2 h3) h
+
+/-! ## Lost9 -/
+
+/-! ### The parts of a new drawing -/
+
+theorem grab_is (self : core.engine.Engine) : K (core.engine.edit.Engine.grab self) (fun o =>
+    (self.view.question ≠ none → o = none) ∧
+    (∀ id label v, Hopen id label v (hv self) → ∃ c, o = some c ∧ IsL id v c) ∧
+    ∀ c, o = some c → ∀ k f, self.field = some k → self.view.fields.val[k.val]? = some f → f.id = c.field ∧ core.field.Control.value f.control = ok c.draft) := by
+  unfold core.engine.edit.Engine.grab
+  k_simp
+  refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+  intro b _ hb
+  split
+  · rename_i h; subst h
+    refine K.ok ⟨fun _ => rfl, ?_, by simp⟩
+    rintro id label v ⟨hq, -⟩
+    exact absurd hq (is_some_ne hb.symm)
+  rename_i hnb
+  have hq : self.view.question = none := by rw [hb] at hnb; simpa using hnb
+  split
+  · rename_i he
+    refine K.ok ⟨fun _ => rfl, ?_, by simp⟩
+    rintro id label v ⟨-, d, k, f, h1, -⟩; dsimp only at h1; rw [he] at h1; cases h1
+  rename_i d hd
+  split
+  · rename_i hk
+    refine K.ok ⟨fun _ => rfl, ?_, by simp⟩
+    rintro id label v ⟨-, d, k, f, -, h1, -⟩; dsimp only at h1; rw [hk] at h1; cases h1
+  rename_i k hk
+  split
+  · rename_i hf
+    refine K.ok ⟨fun _ => rfl, ?_, by simp⟩
+    rintro id label v ⟨-, d, k', f, -, h1, h2, -⟩; dsimp only at h1 h2; rw [hk] at h1; cases h1; rw [hf] at h2; cases h2
+  rename_i f hf
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro chosen _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro owner _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro w0 hw0 _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro good _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro held _ _
+  have h : ∀ c : core.memory.Carried, c.field = f.id → c.draft = w0 → c.before = d.before → c.mixed = f.mixed →
+      (self.view.question ≠ none → some c = none) ∧
+      (∀ id label v, Hopen id label v (hv self) → ∃ c', some c = some c' ∧ IsL id v c') ∧
+      ∀ c', some c = some c' → ∀ k f, self.field = some k → self.view.fields.val[k.val]? = some f → f.id = c'.field ∧ core.field.Control.value f.control = ok c'.draft := by
+    intro c c1 c2 c3 c4
+    refine ⟨fun h => absurd hq h, ?_, ?_⟩
+    · rintro id label w ⟨-, d', k', f', h1, h2, h3, h4, -, h5, h6, h7⟩
+      try dsimp only at h1 h2 h3
+      rw [hd] at h1; cases h1; rw [hk] at h2; cases h2; rw [hf] at h3; cases h3
+      rw [hw0] at h6; have h6 := ok_inj h6
+      exact ⟨c, rfl, c1.trans h4, c2.trans h6, by rw [c2, c3, h6]; exact h7, c4.trans h5⟩
+    · intro c' hc k' f' h1 h2
+      cases hc
+      rw [hk] at h1; cases h1; rw [hf] at h2; cases h2
+      exact ⟨c1.symm, by rw [c2]; exact hw0⟩
+  split
+  · exact K.ok (h _ rfl rfl rfl rfl)
+  · exact K.ok (h _ rfl rfl rfl rfl)
+
+theorem step_val {i n : Std.Usize} (h : i < n) : (core.num.Usize.saturating_add i 1#usize).val = i.val + 1 := by
+  have h2 : i.val < n.val := h
+  have h3 := n.hBounds
+  simp only [core.num.Usize.saturating_add]
+  have h4 := usat_add_val i 1#usize
+  have h5 : (1#usize : Std.Usize).val = 1 := rfl
+  scalar_tac
+
+theorem refused_is (self : core.engine.Engine) (o : Option core.memory.Carried) :
+    K (core.engine.draw.Engine.refused_values self o) (fun r => ∀ k : Nat, ∀ f, self.view.fields.val[k]? = some f → f.good ≠ none → f.zone ≠ .Question →
+      f.id ∈ r.val ∨ ∃ c p, o = some c ∧ c.draft ≠ c.before ∧ c.mixed = false ∧ self.field = some p ∧ p.val = k) := by
+  unfold core.engine.draw.Engine.refused_values
+  refine K.bind (Q := fun r => r.1 = self ∧ ∀ p, r.2 = some p → ∃ c, o = some c ∧ c.draft ≠ c.before ∧ c.mixed = false ∧ self.field = some p) ?_ ?_
+  · split
+    · exact K.ok ⟨rfl, by simp⟩
+    · rename_i c
+      refine K.bind (T.toK (ne_value _ _)) ?_
+      intro b _ hb
+      split
+      · split
+        · exact K.ok ⟨rfl, by simp⟩
+        · rename_i h1 h2
+          exact K.ok ⟨rfl, fun p hp => ⟨c, rfl, hb.1 h1, by simpa using h2, hp⟩⟩
+      · exact K.ok ⟨rfl, by simp⟩
+  rintro ⟨s1, along⟩ - ⟨h0, ha⟩
+  try dsimp only at h0 ha; subst h0
+  simp only [uncurry_any]
+  unfold core.engine.draw.Engine.refused_values_loop
+  refine K.loop (fun x => (alloc.vec.Vec.len s1.view.fields).val - x.2.val)
+    (fun x => ∀ k : Nat, k < x.2.val → ∀ f, s1.view.fields.val[k]? = some f → f.good ≠ none → f.zone ≠ .Question →
+      f.id ∈ x.1.val ∨ ∃ p, along = some p ∧ p.val = k) ?_ ?_
+  · intro k hk; have : (0#usize : Std.Usize).val = 0 := rfl; dsimp only at hk; omega
+  rintro ⟨out, i⟩ hi
+  try dsimp only at hi ⊢
+  unfold core.engine.draw.Engine.refused_values_loop.body
+  k_simp
+  split
+  · rename_i hlt
+    refine K.bind (Q := fun o1 => (∀ x ∈ out.val, x ∈ o1.val) ∧ ∀ f, s1.view.fields.val[i.val]? = some f → f.good ≠ none → f.zone ≠ .Question →
+      f.id ∈ o1.val ∨ ∃ p, along = some p ∧ p.val = i.val) ?_ ?_
+    · split
+      · rename_i h
+        exact K.ok ⟨fun _ h => h, fun f h1 => by rw [h] at h1; cases h1⟩
+      rename_i f hf
+      split
+      · refine K.bind (T.toK (core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs))) ?_
+        intro b1 _ hb1
+        split
+        · refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+          intro b2 _ hb2
+          split
+          · rename_i h
+            exact K.ok ⟨fun _ h => h, fun f _ _ _ => Or.inr ⟨i, hb2.1 h, rfl⟩⟩
+          · refine K.mono (T.toK (push_sp _ _)) ?_
+            intro w _ hw
+            refine ⟨fun x hx => by rw [hw]; simp [hx], fun f' h1 _ _ => Or.inl ?_⟩
+            rw [hf] at h1; cases h1; rw [hw]; simp
+        · rename_i h
+          exact K.ok ⟨fun _ h => h, fun f' h1 _ h2 => by rw [hf] at h1; cases h1; exact absurd (hb1.2 h2) h⟩
+      · rename_i h
+        exact K.ok ⟨fun _ h => h, fun f' h1 h2 _ => by
+          rw [hf] at h1; cases h1
+          exfalso; apply h; revert h2; cases f.good <;> simp [core.option.Option.is_some]⟩
+    rintro o1 - ⟨h1, h2⟩
+    refine K.ok ?_
+    simp only [Going]
+    have e := step_val hlt
+    refine ⟨?_, ?_⟩
+    · intro k hk f hf hg hz
+      try dsimp only at hk ⊢
+      rw [e] at hk
+      by_cases hk' : k < i.val
+      · exact (hi k hk' f hf hg hz).imp_left (h1 _)
+      · have : k = i.val := by omega
+        subst this; exact h2 f hf hg hz
+    · have : i.val < (alloc.vec.Vec.len s1.view.fields).val := hlt
+      try dsimp only
+      rw [e]; omega
+  · rename_i hge
+    refine K.ok ?_
+    simp only [Going]
+    intro k f hf hg hz
+    have h1 := lt_got hf
+    have h2 : (alloc.vec.Vec.len s1.view.fields).val = s1.view.fields.val.length := by simp
+    have h3 : ¬ i.val < (alloc.vec.Vec.len s1.view.fields).val := hge
+    rcases hi k (by omega) f hf hg hz with h | ⟨p, hp, hpk⟩
+    · exact Or.inl h
+    · obtain ⟨c, c1, c2, c3, c4⟩ := ha p hp
+      exact Or.inr ⟨c, p, c1, c2, c3, c4, hpk⟩
+
+theorem core.engine.draw.Engine.tell_refused.kp (self : core.engine.Engine) (R : Slice core.ids.FieldId) :
+    K (core.engine.draw.Engine.tell_refused self R) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ ∀ id ∈ R.val, core.input.Effect.DraftLost id ∈ r.out.val) := by
+  unfold core.engine.draw.Engine.tell_refused core.engine.draw.Engine.tell_refused_loop
+  refine K.loop (fun x => (Slice.len R).val - x.2.val)
+    (fun x => Kp (hv self) (hv x.1) ∧ Nj self x.1 ∧ ∀ k : Nat, k < x.2.val → ∀ id, R.val[k]? = some id → core.input.Effect.DraftLost id ∈ x.1.out.val) ?_ ?_
+  · refine ⟨Kq.refl _, Nj.refl _, ?_⟩
+    intro k hk; have : (0#usize : Std.Usize).val = 0 := rfl; dsimp only at hk; omega
+  rintro ⟨s, i⟩ ⟨h1, n1, hi⟩
+  try dsimp only at h1 n1 hi ⊢
+  unfold core.engine.draw.Engine.tell_refused_loop.body
+  k_simp
+  split
+  · rename_i hlt
+    refine K.bind (Q := fun s1 => Kp (hv s) (hv s1) ∧ Nj s s1 ∧ ∀ id, R.val[i.val]? = some id → core.input.Effect.DraftLost id ∈ s1.out.val) ?_ ?_
+    · split
+      · rename_i h
+        exact K.ok ⟨Kq.refl _, Nj.refl _, fun id h1 => by rw [h] at h1; cases h1⟩
+      · rename_i x hx
+        refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+        rintro _ - ⟨O, rfl, hO⟩
+        refine ⟨by k_end, ⟨rfl, id⟩, fun id h1 => ?_⟩
+        rw [hx] at h1; cases h1; try dsimp only
+        rw [hO]; simp
+    rintro s1 - ⟨h2, n2, h3⟩
+    refine K.ok ?_
+    simp only [Going]
+    have e := step_val hlt
+    refine ⟨⟨h1.then h2, n1.trans n2, ?_⟩, ?_⟩
+    · intro k hk id hid
+      try dsimp only at hk ⊢
+      rw [e] at hk
+      by_cases hk' : k < i.val
+      · exact h2.1 _ (hi k hk' id hid)
+      · have : k = i.val := by omega
+        subst this; exact h3 id hid
+    · have : i.val < (Slice.len R).val := hlt
+      try dsimp only
+      rw [e]; omega
+  · rename_i hge
+    refine K.ok ?_
+    simp only [Going]
+    refine ⟨h1, n1, ?_⟩
+    intro id hid
+    obtain ⟨k, hk⟩ := List.getElem?_of_mem hid
+    have h2 : (Slice.len R).val = R.val.length := by simp
+    have h3 : ¬ i.val < (Slice.len R).val := hge
+    exact hi k (by have := lt_got hk; omega) id hk
+
+theorem put_behind_is (self : core.engine.Engine) (a o : Option core.memory.Carried) :
+    K (core.engine.draw.Engine.put_behind self a o) (fun r => ∃ b O, r = { self with behind := some b, out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+      ∀ id v c, o = some c → IsL id v c → Ev id v O.val ∨ b.open = some c) := by
+  unfold core.engine.draw.Engine.put_behind core.engine.draw.Engine.tell_lost
+  refine K.bind (Q := fun r => ∃ O, r.1 = { self with out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+      ∀ id v c, o = some c → IsL id v c → Ev id v O.val ∨ r.2 = some c) ?_ ?_
+  · split
+    · refine K.bind (Q := fun r => ∃ O, r = { self with out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+        ∀ id v c, o = some c → IsL id v c → Ev id v O.val) ?_ ?_
+      · split
+        · exact K.ok ⟨_, rfl, fun _ h => h, by simp⟩
+        · rename_i c
+          refine K.bind (T.toK (ne_value _ _)) ?_
+          intro b _ hb
+          split
+          · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+            rintro _ - ⟨O, rfl, hO⟩
+            refine ⟨O, rfl, fun x hx => by rw [hO]; simp [hx], ?_⟩
+            rintro id v c' hc ⟨rfl, -⟩
+            cases hc
+            exact Ev.lost (by rw [hO]; simp)
+          · rename_i h
+            refine K.ok ⟨_, rfl, fun _ h => h, ?_⟩
+            rintro id v c' hc ⟨-, -, h1, -⟩
+            cases hc; exact absurd (hb.2 h1) h
+      rintro _ - ⟨O, rfl, h1, h2⟩
+      exact K.ok ⟨O, rfl, h1, fun id v c h3 h4 => Or.inl (h2 id v c h3 h4)⟩
+    · exact K.ok ⟨_, rfl, fun _ h => h, fun id v c h _ => Or.inr h⟩
+  rintro ⟨s1, o1⟩ - ⟨O, h1, h2, h3⟩
+  try dsimp only at h1 h3; subst h1
+  simp only [uncurry_any]
+  refine K.bind (Q := fun r => r.1 = o1) ?_ ?_
+  · split
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro _ _ _
+      exact K.ok rfl
+    · exact K.ok rfl
+  rintro ⟨o2, owner⟩ - h4
+  try dsimp only at h4; subst h4
+  simp only [uncurry_any]
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro wa _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ca _ _
+  exact K.ok ⟨_, O, rfl, h2, h3⟩
+
+/-- Opening a field and closing it at once loses nothing. -/
+theorem enter_close (self : core.engine.Engine) (place : Std.Usize) (he : self.edit = none) :
+    K (core.engine.edit.Engine.enter self place) (fun r => Kp (hv self) (hv { r.2 with edit := none }) ∧ Nj self { r.2 with edit := none }) := by
+  have k0 : Kp (hv self) (hv { self with edit := none }) ∧ Nj self { self with edit := none } := by
+    refine ⟨?_, ⟨rfl, id⟩⟩
+    k_end
+  unfold core.engine.edit.Engine.enter
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  swap
+  · exact K.ok k0
+  k_simp
+  refine K.bind (Q := fun s1 => self = s1) ?_ ?_
+  · split
+    · rename_i h; rw [he] at h; cases h
+    · exact K.ok rfl
+  rintro _ - rfl
+  refine K.bind (core.engine.edit.Engine.clear_word.kp _) ?_
+  rintro s2 - ⟨h2, a1, a2, a3, a4⟩
+  try dsimp only at a1 a2 a3 a4
+  have h3 : Kp (hv self) (hv s2) := by
+    refine Kq.then (Upd.kp ?_) h2
+    k_upd
+  have n3 : Nj self s2 := ⟨by rw [a3], a4⟩
+  clear h2 a4
+  have a5 : s2.edit = none := a1.trans he
+  kw
+  all_goals refine ⟨?_, n3.trans ⟨rfl, id⟩⟩
+  all_goals first
+    | (k_end; done)
+    | (k_field; done)
+    | (refine Kq.then h3 (Upd.kp ?_); k_upd <;> exact each_same _ _ _ rfl)
+
+/-! ## Lost10 -/
+
+/-! ### A new drawing -/
+
+/-- What can be told of a draft after a step. -/
+def Kt (a b : Hv) : Prop :=
+  (∀ x ∈ a.out, x ∈ b.out) ∧ (Sound True True a → Sound True True b ∧ ∀ id label v, Acc id label v a → Acc id label v b)
+theorem Kt.refl (a : Hv) : Kt a a := ⟨fun _ h => h, fun h => ⟨h, fun _ _ _ h => h⟩⟩
+theorem Kt.trans {a b c : Hv} (h1 : Kt a b) (h2 : Kt b c) : Kt a c := by
+  refine ⟨fun x h => h2.1 x (h1.1 x h), fun ha => ?_⟩
+  obtain ⟨hb, h1⟩ := h1.2 ha
+  obtain ⟨hc, h2⟩ := h2.2 hb
+  exact ⟨hc, fun id label v h => h2 id label v (h1 id label v h)⟩
+theorem Kq.kt {a b : Hv} (h : Kp a b) : Kt a b := by
+  refine ⟨h.1, fun ha => ?_⟩
+  obtain ⟨hb, h1⟩ := h.2 ha
+  exact ⟨hb, fun id label v h2 => (h1 id label v h2).elim False.elim (fun h => h)⟩
+
+/-- All but the fields. -/
+abbrev bare (e : core.engine.Engine) : Hv := { hv e with fields := [] }
+theorem bare_acc {e : core.engine.Engine} {id label v} (h : Acc id label v (bare e)) : Acc id label v (hv e) := by
+  rcases h with h | ⟨-, d, k, f, -, -, h, -⟩ | ⟨f, h, -⟩ | h | h | h
+  · exact Or.inl h
+  · simp at h
+  · simp at h
+  · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+theorem hush_bare (self : core.engine.Engine) (he : self.edit = none) :
+    K (core.engine.draw.Engine.hush self) (fun r => Kp (bare self) (bare r) ∧ r.just_left = none ∧ r.edit = none ∧ r.view = self.view) := by
+  unfold core.engine.draw.Engine.hush core.engine.draw.Engine.unread
+  kw
+  all_goals refine ⟨Upd.kp ?_, rfl, he, rfl⟩
+  all_goals k_upd
+
+theorem core.engine.focus.Engine.focus_list.shut (self : core.engine.Engine) (he : self.edit = none) :
+    K (core.engine.focus.Engine.focus_list self) (fun r => r.edit = none) := by
+  unfold core.engine.focus.Engine.focus_list
+  kw
+  all_goals assumption
+theorem core.engine.focus.Engine.focus_search.shut (self : core.engine.Engine) (he : self.edit = none) :
+    K (core.engine.focus.Engine.focus_search self) (fun r => r.edit = none) := by
+  unfold core.engine.focus.Engine.focus_search
+  kw
+  all_goals assumption
+theorem core.engine.focus.Engine.focus_search_at.shut (self : core.engine.Engine) (c : core.text.Selection) (he : self.edit = none) :
+    K (core.engine.focus.Engine.focus_search_at self c) (fun r => r.edit = none) := by
+  unfold core.engine.focus.Engine.focus_search_at
+  refine K.bind (core.engine.focus.Engine.focus_search.shut _ he) ?_
+  intro s _ hs
+  kt
+  all_goals exact hs
+theorem core.engine.focus.Engine.focus_seen.shut (self : core.engine.Engine) (i : core.ids.FieldId) (he : self.edit = none) :
+    K (core.engine.focus.Engine.focus_seen self i) (fun r => r.edit = none) := by
+  unfold core.engine.focus.Engine.focus_seen
+  kw
+  all_goals assumption
+
+/-- How far a drawing has come: `O` is the edit that will be opened again, and `R` are the refused values
+of which the panel will hear. -/
+structure Mid (s0 : core.engine.Engine) (G : Prop) (q : Option core.view.Question) (O : Option core.memory.Carried)
+    (R : List core.ids.FieldId) (e : core.engine.Engine) : Prop where
+  out : ∀ x ∈ s0.out.val, x ∈ e.out.val
+  asks : e.view.question = q
+  jl : e.just_left = none
+  snd : Sound G True (hv e)
+  acc : ∀ id label v, Acc id label v (hv s0) → (∃ c, O = some c ∧ IsL id v c) ∨ id ∈ R ∨ Acc id label v (hv e)
+theorem Mid.step {self G q O R e r} (h : Mid self G q O R e) (k : Kp (hv e) (hv r)) (n : Nj e r) : Mid self G q O R r where
+  out := fun x hx => k.1 x (h.out x hx)
+  asks := n.1.trans h.asks
+  jl := n.2 h.jl
+  snd := (k.2 h.snd).1
+  acc := fun id label v h1 => (h.acc id label v h1).imp_right (fun h2 => h2.imp_right (fun h3 => k.acc h.snd h3))
+
+/-- What is taken from under a question is about to be opened again. -/
+theorem Mid.take {self G q R e} (h : Mid self G q none R e) {b : core.memory.Behind} (hb : e.behind = some b) :
+    Mid self True q b.open R { e with behind := none } where
+  out := h.out
+  asks := h.asks
+  jl := h.jl
+  snd := ⟨fun _ _ => rfl, h.snd.hand⟩
+  acc := by
+    intro id label v h1
+    rcases h.acc id label v h1 with ⟨c, h2, -⟩ | h2 | h2 | h2 | h2 | ⟨c, h2, ⟨b', h3, h4⟩ | h3⟩ | h2 | h2
+    · cases h2
+    · exact Or.inr (Or.inl h2)
+    · exact Or.inr (Or.inr (Or.inl h2))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h2)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h2))))
+    · dsimp only at h3; rw [hb] at h3; cases h3
+      exact Or.inl ⟨c, h4, h2⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h2, Or.inr h3⟩)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h2))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h2))))))
+theorem Mid.nobody {self G q O R e} (h : Mid self G q O R e) (hb : e.behind = none) : Mid self True q O R { e with behind := none } where
+  out := h.out
+  asks := h.asks
+  jl := h.jl
+  snd := ⟨fun _ _ => rfl, h.snd.hand⟩
+  acc := by
+    have he : ({ e with behind := none } : core.engine.Engine) = e := by rw [← hb]
+    rw [he]; exact h.acc
+/-- What cannot be opened again is told. -/
+theorem Mid.told {self G q O R e r} (h : Mid self G q O R e) (k : Kp (hv e) (hv r)) (n : Nj e r)
+    (ho : ∀ x, O = some x → x.draft ≠ x.before → core.input.Effect.DraftLost x.field ∈ r.out.val) : Mid self G q none R r where
+  out := (h.step k n).out
+  asks := (h.step k n).asks
+  jl := (h.step k n).jl
+  snd := (h.step k n).snd
+  acc := by
+    intro id label v h1
+    rcases (h.step k n).acc id label v h1 with ⟨c, h2, h3⟩ | h2
+    · obtain ⟨rfl, -, h4, -⟩ := h3
+      exact Or.inr (Or.inr (Or.inl (Ev.lost (ho c h2 h4))))
+    · exact Or.inr h2
+theorem tell_lost_told {self G q O R e} (h : Mid self G q O R e) :
+    K (core.engine.draw.Engine.tell_lost e O) (fun r => Mid self G q none R r ∧ (e.edit = none → r.edit = none)) := by
+  refine K.mono (core.engine.draw.Engine.tell_lost.kp _ _) ?_
+  rintro r - ⟨h1, h2, h3, h4, h5, h6⟩
+  exact ⟨h.told h1 ⟨by rw [h6], fun h => h3.trans h⟩ h2, fun h => h4.trans h⟩
+
+/-- What the old drawing held is accounted for. -/
+def First (self : core.engine.Engine) (view : core.view.View) (o1 : Option (alloc.vec.Vec Std.U32 × core.text.Selection))
+    (R : List core.ids.FieldId) (r : core.engine.Engine × Option core.memory.Carried) : Prop :=
+  ∃ (B : Option core.memory.Behind) (O : alloc.vec.Vec core.input.Effect), r.1 = { self with search_before := o1, in_hand := none, behind := B, out := O } ∧
+    (∀ x ∈ self.out.val, x ∈ O.val) ∧ (view.question ≠ none → r.2 = none) ∧ (self.view.question ≠ none → r.2 = none) ∧
+    (self.view.question = none ∨ view.question ≠ none → view.question = none → B = none) ∧
+    (∀ id label v, Acc id label v (hv self) → (∃ c, r.2 = some c ∧ IsL id v c) ∨ id ∈ R ∨ Acc id label v { bare self with behind := B, out := O.val, hand := none, field := none, edit := none, question := view.question })
+
+/-- The first half of a drawing: what was drawn before is gone, and what it held is accounted for. -/
+theorem drawn_first (self : core.engine.Engine) (hS : Sound True True (hv self)) (view : core.view.View) (o1 : Option (alloc.vec.Vec Std.U32 × core.text.Selection))
+    (open' : Option core.memory.Carried) (R : alloc.vec.Vec core.ids.FieldId)
+    (hg : (self.view.question ≠ none → open' = none) ∧
+      (∀ id label v, Hopen id label v (hv self) → ∃ c, open' = some c ∧ IsL id v c) ∧
+      ∀ c, open' = some c → ∀ k f, self.field = some k → self.view.fields.val[k.val]? = some f → f.id = c.field ∧ core.field.Control.value f.control = ok c.draft)
+    (hr : ∀ k : Nat, ∀ f, self.view.fields.val[k]? = some f → f.good ≠ none → f.zone ≠ .Question →
+      f.id ∈ R.val ∨ ∃ c p, open' = some c ∧ c.draft ≠ c.before ∧ c.mixed = false ∧ self.field = some p ∧ p.val = k)
+    (asked : Bool) (ha : asked = self.view.question.isSome) :
+    K (if core.option.Option.is_some view.question = true
+        then
+          if asked = true
+          then ok ({ self with search_before := o1, in_hand := none }, open')
+          else
+            do
+            let self2 ←
+              core.engine.draw.Engine.put_behind
+                { self with search_before := o1, in_hand := none } self.in_hand open'
+            ok (self2, none)
+        else ok ({ self with search_before := o1, in_hand := none }, open')) (First self view o1 R.val) := by
+  have hs : ∀ id label v, Hshown id label v (hv self) → id ∈ R.val ∨ ∃ c, open' = some c ∧ IsL id v c := by
+    rintro id label v ⟨f, h1, h2, -, h3, h4, h5⟩
+    obtain ⟨k, hk⟩ := List.getElem?_of_mem h1
+    rcases hr k f hk h3 h4 with h | ⟨c, p, h6, h7, h8, h9, h10⟩
+    · exact Or.inl (h2 ▸ h)
+    · subst h10
+      obtain ⟨h11, h12⟩ := hg.2.2 c h6 p f h9 hk
+      rw [h5] at h12
+      exact Or.inr ⟨c, h6, h11.symm.trans h2, (ok_inj h12).symm, h7, h8⟩
+  have rest : ∀ (B : Option core.memory.Behind) (O : alloc.vec.Vec core.input.Effect) (x : Option core.memory.Carried), (∀ x ∈ self.out.val, x ∈ O.val) → (∀ id v c, open' = some c → IsL id v c → Ev id v O.val ∨ x = some c ∨ ∃ b : core.memory.Behind, B = some b ∧ b.open = some c) →
+      (∀ b, self.behind = some b → B = some b) →
+      ∀ id label v, Acc id label v (hv self) → (∃ c, x = some c ∧ IsL id v c) ∨ id ∈ R.val ∨
+        Acc id label v { bare self with behind := B, out := O.val, hand := none, field := none, edit := none, question := view.question } := by
+    intro B O x h1 h2 h3 id label v h4
+    have h5 : (∃ c, open' = some c ∧ IsL id v c) → (∃ c, x = some c ∧ IsL id v c) ∨ id ∈ R.val ∨
+        Acc id label v { bare self with behind := B, out := O.val, hand := none, field := none, edit := none, question := view.question } := by
+      rintro ⟨c, h5, h6⟩
+      rcases h2 id v c h5 h6 with h | h | ⟨b, h, h'⟩
+      · exact Or.inr (Or.inr (Or.inl h))
+      · exact Or.inl ⟨c, h, h6⟩
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h6, Or.inl ⟨b, h, h'⟩⟩)))))
+    rcases h4 with h4 | h4 | h4 | ⟨c, h4, ⟨b, h6, h7⟩ | h6⟩ | h4 | h4
+    · exact Or.inr (Or.inr (Or.inl (h4.mono h1)))
+    · exact h5 (hg.2.1 id label v h4)
+    · rcases hs id label v h4 with h | h
+      · exact Or.inr (Or.inl h)
+      · exact h5 h
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h4, Or.inl ⟨b, h3 b h6, h7⟩⟩)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h4, Or.inr h6⟩)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h4))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h4))))))
+  split
+  · rename_i h1
+    split
+    · rename_i h2
+      have h3 := hg.1 (is_some_ne (by rw [← ha]; exact h2))
+      refine K.ok ⟨self.behind, self.out, rfl, fun _ h => h, fun _ => h3, fun _ => h3, fun _ h => absurd h (is_some_ne h1), ?_⟩
+      exact rest _ _ _ (fun _ h => h) (fun id v c h _ => Or.inr (Or.inl h)) (fun _ h => h)
+    · rename_i h2
+      have hq : self.view.question = none := by rw [ha] at h2; simpa using h2
+      have hb := hS.behind trivial hq
+      refine K.bind (put_behind_is _ _ _) ?_
+      rintro _ - ⟨b, O, rfl, h3, h4⟩
+      refine K.ok ⟨some b, O, rfl, h3, fun _ => rfl, fun _ => rfl, fun _ h => absurd h (is_some_ne h1), ?_⟩
+      refine rest _ _ _ h3 ?_ ?_
+      · intro id v c h5 h6
+        exact (h4 id v c h5 h6).imp_right (fun h => Or.inr ⟨b, rfl, h⟩)
+      · intro b' h5; dsimp only at hb; rw [hb] at h5; cases h5
+  · rename_i h1
+    have hq : view.question = none := by simpa [core.option.Option.is_some] using h1
+    refine K.ok ⟨self.behind, self.out, rfl, fun _ h => h, fun h => absurd hq h, hg.1, ?_, ?_⟩
+    · rintro (h2 | h2) h3
+      · exact hS.behind trivial h2
+      · exact absurd h3 h2
+    · exact rest _ _ _ (fun _ h => h) (fun id v c h _ => Or.inr (Or.inl h)) (fun _ h => h)
+/-- The new drawing takes its place. -/
+theorem drawn_place {self : core.engine.Engine} {view : core.view.View} {o1} {R : List core.ids.FieldId} {s1 : core.engine.Engine} {open1}
+    (h : First self view o1 R (s1, open1)) (state : core.ids.StateId) (i : Std.U32) :
+    K (core.engine.draw.Engine.hush { s1 with state, view, drawing := i, field := none, edit := none, pointed := none })
+    (fun s2 => s2.view = view ∧ s2.edit = none ∧ s2.just_left = none ∧ (view.question ≠ none → open1 = none) ∧ (self.view.question ≠ none → open1 = none) ∧
+      ∀ e : core.engine.Engine, bare e = bare s2 → Mid self (self.view.question = none ∨ view.question ≠ none) view.question open1 R e) := by
+  obtain ⟨B, O, h1, h2, h3, h3', h4, h5⟩ := h
+  dsimp only at h1 h3 h3' h5; subst h1
+  refine K.mono (hush_bare _ rfl) ?_
+  rintro s2 - ⟨k1, k2, k3, k4⟩
+  dsimp only at k4
+  refine ⟨k4, k3, k2, h3, h3', ?_⟩
+  intro e he
+  have a1 : e.out.val = s2.out.val := congrArg Hv.out he
+  have a2 : e.view.question = s2.view.question := congrArg Hv.question he
+  have a3 : e.just_left = s2.just_left := congrArg Hv.jl he
+  have a4 : e.behind = s2.behind := congrArg Hv.behind he
+  have a5 : e.in_hand = s2.in_hand := congrArg Hv.hand he
+  have a6 : todos e.todo = todos s2.todo := congrArg Hv.todo he
+  have hb := (k1.2 (G := (self.view.question = none ∨ view.question ≠ none)) (H := True) ⟨fun g hq => h4 g hq, fun _ h => absurd rfl h⟩).1
+  refine ⟨?_, by rw [a2, k4], a3.trans k2, ⟨?_, ?_⟩, ?_⟩
+  · intro x hx; rw [a1]; exact k1.1 x (h2 x hx)
+  · intro g hq; dsimp only at hq ⊢; rw [a4]; exact hb.behind g (a2.symm.trans hq)
+  · intro g hn; dsimp only at hn ⊢; rw [a6]; exact hb.hand g (fun h => hn (a5.trans h))
+  · intro id label v h6
+    refine (h5 id label v h6).imp_right (fun h7 => h7.imp_right (fun h8 => bare_acc ?_))
+    rw [he]
+    exact ((k1.2 (G := (self.view.question = none ∨ view.question ≠ none)) (H := True) ⟨fun g hq => h4 g hq, fun _ h => absurd rfl h⟩).2 id label v h8).elim False.elim (fun h => h)
+
+/-! ## Lost11 -/
+
+theorem no_open {e : core.engine.Engine} (h : e.edit = none ∨ e.view.question ≠ none) (id label v) : ¬ Hopen id label v (hv e) := by
+  rintro ⟨hq, d, k, f, h1, -⟩
+  rcases h with h | h
+  · dsimp only at h1; rw [h] at h1; cases h1
+  · exact h hq
+theorem Mid.quiet {self G q O R e} (h : Mid self G q O R e) (r : core.engine.Engine) (hu : Upd (hv e) (hv r)) (hn : Nj e r) : Mid self G q O R r :=
+  h.step hu.kp hn
+/-- Now a question may be answered: nothing waits any more, or there is a question. -/
+theorem Mid.strict {self G q O R e} (h : Mid self G q O R e) (hg : G ∨ q ≠ none) : Mid self True q O R e where
+  out := h.out
+  asks := h.asks
+  jl := h.jl
+  snd := ⟨fun _ hq => hg.elim (fun g => h.snd.behind g hq) (fun g => absurd (h.asks.symm.trans hq) g), h.snd.hand⟩
+  acc := h.acc
+
+theorem core.engine.draw.Engine.drawn.kt (self : core.engine.Engine) (state : core.ids.StateId) (view : core.view.View)
+    (hS : Sound True True (hv self)) :
+    K (core.engine.draw.Engine.drawn self state view) (fun r => (∀ x ∈ self.out.val, x ∈ r.out.val) ∧ Sound True True (hv r) ∧
+      (∀ id label v, Acc id label v (hv self) → Acc id label v (hv r)) ∧ r.view.question = view.question ∧ r.just_left = none) := by
+  unfold core.engine.draw.Engine.drawn
+  simp only [core.option.Option.take, core.mem.replace]
+  refine K.bind (grab_is _) ?_
+  intro open' _ hg
+  refine K.bind (refused_is _ _) ?_
+  intro R _ hr
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o1 _ _
+  refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+  intro asked _ ha
+  try dsimp only at ha
+  refine K.bind (drawn_first self hS view o1 open' R ⟨hg.1, ?_, hg.2.2⟩ hr asked ha) ?_
+  · intro id label v h; exact hg.2.1 id label v h
+  clear hg hr
+  rintro ⟨s1, open1⟩ - hf
+  simp only [uncurry_any]
+  try dsimp only at hf ⊢
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro i _ _
+  refine K.bind (drawn_place hf state i) ?_
+  rintro s2 - ⟨v2, e2, j2, ho, ho', hm⟩
+  clear hf
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro txt _ _
+  try k_simp
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro chosen _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨o2, o3⟩ - -
+  simp only [uncurry_any]
+  refine K.bind (Q := fun s => bare s = bare s2) ?_ ?_
+  · refine K.mono (T.toK (core.engine.draw.Engine.draw_shape.sp _ _)) ?_
+    rintro _ - ⟨_, _, rfl, -⟩; rfl
+  intro s3 _ b3
+  refine K.bind (Q := fun s => bare s = bare s2) ?_ ?_
+  · refine K.mono (T.toK (core.engine.draw.Engine.draw_rows.sp _)) ?_
+    rintro _ - ⟨_, _, _, rfl, -⟩; exact b3
+  clear b3
+  intro s4 _ b4
+  refine K.bind (Q := fun s => bare s = bare s2) ?_ ?_
+  · refine K.mono (T.toK (core.engine.draw.Engine.draw_service.sp _)) ?_
+    rintro _ - ⟨_, _, _, _, rfl⟩; exact b4
+  clear b4
+  intro s5 _ b5
+  refine K.bind (Q := fun s => bare s = bare s2) ?_ ?_
+  · refine K.mono (T.toK (core.engine.draw.Engine.fill_fields.sp _)) ?_
+    rintro _ - ⟨_, rfl, -⟩; exact b5
+  clear b5
+  intro s6 _ b6
+  refine K.bind (Q := fun s => bare s = bare s2) ?_ ?_
+  · refine K.mono (T.toK (core.engine.draw.Engine.fill_commands.sp _)) ?_
+    rintro _ - ⟨_, rfl, -⟩; exact b6
+  clear b6
+  intro s7 _ b7
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro owner _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o4 _ _
+  refine K.bind (Q := fun v1 => bare { s7 with view := v1 } = bare s7) ?_ ?_
+  · split
+    · exact K.ok rfl
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b1 _ _
+      split
+      · exact K.ok rfl
+      · exact K.ok rfl
+  intro v1 _ b8
+  have b9 := b8.trans b7
+  have m8 := hm _ b9
+  have e8 : ({ s7 with view := v1 } : core.engine.Engine).edit = none := by
+    have : ({ s7 with view := v1 } : core.engine.Engine).edit = s2.edit := congrArg Hv.edit b9
+    rw [this]; exact e2
+  generalize ({ s7 with view := v1 } : core.engine.Engine) = s8 at m8 e8 ⊢
+  clear hm b7 b8 b9 v2 e2 j2
+  -- the first marker
+  refine K.bind (Q := fun s => Mid self (self.view.question = none ∨ view.question ≠ none) view.question open1 R.val s ∧ (view.question = none → s.edit = none)) ?_ ?_
+  · split
+    · rename_i hq
+      have hq := is_some_ne hq
+      refine K.bind (core.engine.focus.Engine.focus_field.kp _ _) ?_
+      rintro s9 - ⟨h1, h2, h3, h4, h5, -⟩
+      have m9 := m8.step h1 ⟨by rw [h4], fun h => h5.trans h⟩
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro o5 _ _
+      split
+      · exact K.ok ⟨m9, fun h => absurd h hq⟩
+      · refine K.bind (enter_kp _ _ (fun _ id label v h => absurd h (no_open (Or.inl h2) id label v))) ?_
+        rintro ⟨b1, s10⟩ - ⟨h6, n6, -⟩
+        exact K.ok ⟨m9.step h6 n6, fun h => absurd h hq⟩
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b1 _ _
+      split
+      · refine K.mono (core.engine.settings.Engine.focus_first_stop.kp _) ?_
+        rintro s9 - ⟨h1, h2, h3, h4⟩
+        exact ⟨m8.step h1 ⟨by rw [h2], fun h => h3.trans h⟩, fun _ => h4⟩
+      · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+        intro o5 _ _
+        split
+        · intro s9 hs9
+          obtain ⟨h1, h2, h3⟩ := core.engine.focus.Engine.focus_list.kp _ s9 hs9
+          exact ⟨m8.step h1 ⟨by rw [h2], fun h => h3.trans h⟩, fun _ => core.engine.focus.Engine.focus_list.shut _ e8 _ hs9⟩
+        · refine K.mono (core.engine.settings.Engine.focus_first_stop.kp _) ?_
+          rintro s9 - ⟨h1, h2, h3, h4⟩
+          exact ⟨m8.step h1 ⟨by rw [h2], fun h => h3.trans h⟩, fun _ => h4⟩
+  clear m8 e8
+  rintro s9 - ⟨m9, e9⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b1 _ _
+  refine K.bind (Q := fun s => Mid self (self.view.question = none ∨ view.question ≠ none) view.question open1 R.val s ∧ (view.question = none → s.edit = none)) ?_ ?_
+  · split
+    · split
+      · exact K.ok ⟨m9, e9⟩
+      · rename_i hq
+        have hq : view.question = none := by simpa [core.option.Option.is_some] using hq
+        intro s10 hs
+        obtain ⟨h1, n1⟩ := core.engine.focus.Engine.focus_search.kp _ s10 hs
+        exact ⟨m9.step h1 n1, fun _ => core.engine.focus.Engine.focus_search.shut _ (e9 hq) _ hs⟩
+    · exact K.ok ⟨m9, e9⟩
+  clear m9 e9
+  rintro s9 - ⟨m9, e9⟩
+  -- what a question, or this drawing, has to give back
+  let Good : core.engine.Engine → Option core.memory.Carried → Prop := fun s o =>
+    Mid self True view.question o R.val s ∧ (view.question = none → s.edit = none) ∧ (view.question ≠ none → o = none)
+  refine K.bind (Q := fun r => Good r.1 r.2.1) ?_ ?_
+  · split
+    · rename_i hq
+      have hq := is_some_ne hq
+      have h1 := ho hq
+      subst h1
+      exact K.ok ⟨m9.strict (Or.inr hq), e9, fun _ => rfl⟩
+    · rename_i hq
+      have hq : view.question = none := by simpa [core.option.Option.is_some] using hq
+      have e9 := e9 hq
+      try k_simp
+      refine K.bind (Q := fun r => Good r.1 r.2.1) ?_ ?_
+      · split
+        · rename_i hb
+          exact K.ok ⟨m9.nobody hb, fun _ => e9, fun h => absurd hq h⟩
+        · rename_i b2 hb
+          split
+          · rename_i hasked
+            have hqs : self.view.question ≠ none := is_some_ne (by rw [← ha]; exact hasked)
+            have h1 := ho' hqs
+            subst h1
+            have mt := m9.take hb
+            have lost : K (core.engine.draw.Engine.tell_lost { s9 with behind := none } b2.open) (fun s => Good s none) := by
+              refine K.mono (tell_lost_told mt) ?_
+              rintro s - ⟨h1, h2⟩
+              exact ⟨h1, fun _ => h2 e9, fun h => rfl⟩
+            have seen : ∀ s id, Good s none → K (core.engine.focus.Engine.focus_seen s id) (fun s => Good s none) := by
+              rintro s id ⟨h1, h2, h3⟩ r hr
+              obtain ⟨h4, n4⟩ := core.engine.focus.Engine.focus_seen.kp _ _ r hr
+              exact ⟨h1.step h4 n4, fun _ => core.engine.focus.Engine.focus_seen.shut _ _ (h2 hq) _ hr, h3⟩
+            have keep : Good { s9 with behind := none } b2.open := ⟨mt, fun _ => e9, fun h => absurd hq h⟩
+            clear mt m9
+            have tail : ∀ (wa : core.memory.WasAt) (same shut : Bool), K (do
+                let self12 ← core.engine.draw.Engine.tell_lost { s9 with behind := none } b2.open
+                let e1 ←
+                  match wa with
+                  | core.memory.WasAt.Search => ok self12
+                  | core.memory.WasAt.List => ok self12
+                  | core.memory.WasAt.Field o8 =>
+                    match o8 with
+                    | none => ok self12
+                    | some id =>
+                      if same
+                      then
+                        if shut
+                        then ok self12
+                        else core.engine.focus.Engine.focus_seen self12 id
+                      else ok self12
+                ok (e1, (none : Option core.memory.Carried))) (fun r => Good r.1 r.2) := by
+              intro wa same shut
+              refine K.bind lost ?_
+              intro s _ hs
+              refine K.bind (Q := fun s => Good s none) ?_ (fun s _ hs => K.ok hs)
+              split
+              · exact K.ok hs
+              · exact K.ok hs
+              · split
+                · exact K.ok hs
+                · split
+                  · split
+                    · exact K.ok hs
+                    · exact seen _ _ hs
+                  · exact K.ok hs
+            have tail0 := fun wa => tail wa false true
+            simp only [Bool.false_eq_true, if_false] at tail0
+            refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+            intro shut _ _
+            refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+            intro same _ _
+            refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+            rintro ⟨wa, b3⟩ - -
+            simp only [uncurry_any]
+            have mid : K (if core.option.Option.is_some b2.open = true
+                then
+                  if same
+                  then
+                    if shut
+                    then
+                      do
+                      let self12 ← core.engine.draw.Engine.tell_lost { s9 with behind := none } b2.open
+                      let e1 ←
+                        match wa with
+                        | core.memory.WasAt.Search => ok self12
+                        | core.memory.WasAt.List => ok self12
+                        | core.memory.WasAt.Field o8 =>
+                          match o8 with
+                          | none => ok self12
+                          | some id =>
+                            if same
+                            then
+                              if shut
+                              then ok self12
+                              else core.engine.focus.Engine.focus_seen self12 id
+                            else ok self12
+                      ok (e1, none)
+                    else ok ({ s9 with behind := none }, b2.open)
+                  else
+                    do
+                    let self12 ← core.engine.draw.Engine.tell_lost { s9 with behind := none } b2.open
+                    let e1 ←
+                      match wa with
+                      | core.memory.WasAt.Search => ok self12
+                      | core.memory.WasAt.List => ok self12
+                      | core.memory.WasAt.Field o8 =>
+                        match o8 with
+                        | none => ok self12
+                        | some id =>
+                          if same
+                          then
+                            if shut
+                            then ok self12
+                            else core.engine.focus.Engine.focus_seen self12 id
+                          else ok self12
+                    ok (e1, none)
+                else
+                  do
+                  let self12 ← core.engine.draw.Engine.tell_lost { s9 with behind := none } b2.open
+                  let e1 ←
+                    match wa with
+                    | core.memory.WasAt.Search => ok self12
+                    | core.memory.WasAt.List => ok self12
+                    | core.memory.WasAt.Field o8 =>
+                      match o8 with
+                      | none => ok self12
+                      | some id =>
+                        if same
+                        then
+                          if shut
+                          then ok self12
+                          else core.engine.focus.Engine.focus_seen self12 id
+                        else ok self12
+                  ok (e1, none)) (fun r => Good r.1 r.2) := by
+              split
+              · split
+                · split
+                  · exact tail0 _
+                  · exact K.ok keep
+                · exact tail0 _
+              · exact tail _ _ _
+            split
+            · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+              intro b4 _ _
+              split
+              · try k_simp
+                refine K.bind lost ?_
+                intro s _ hs
+                exact K.ok hs
+              · refine K.bind mid ?_
+                rintro ⟨e, o7⟩ - h
+                exact K.ok h
+            · refine K.bind mid ?_
+              rintro ⟨e, o7⟩ - h
+              exact K.ok h
+          · rename_i hasked
+            have hqs : self.view.question = none := by rw [ha] at hasked; simpa using hasked
+            have h1 := m9.snd.behind (Or.inl hqs) (m9.asks.trans hq)
+            try dsimp only at h1; rw [hb] at h1; cases h1
+      rintro ⟨s11, resume, caret⟩ - ⟨m11, e11, r11⟩
+      try dsimp only at m11 e11 r11
+      simp only [uncurry_any]
+      try k_simp
+      refine K.bind (Q := fun t => ∀ x ∈ todos s11.after, x ∈ todos t) ?_ ?_
+      · split
+        · exact K.ok (fun _ h => h)
+        · refine K.mono (todos_push_k _ _) ?_
+          intro t _ h x hx; rw [h]; exact List.mem_cons_of_mem _ hx
+      intro t _ ht
+      refine K.ok ⟨m11.quiet _ ?_ ⟨rfl, id⟩, e11, r11⟩
+      have := m11.jl
+      k_upd
+  clear m9 e9 ho ho'
+  rintro ⟨s10, resume, caret⟩ - ⟨m10, e10, r10⟩
+  try dsimp only at m10 e10 r10
+  simp only [uncurry_any]
+  refine K.bind (core.engine.search.Engine.sift.kp _ _) ?_
+  rintro ⟨n, s11⟩ - ⟨h1, n1, h2, -⟩
+  try dsimp only at h1 n1 h2
+  simp only [uncurry_any]
+  have m11 := m10.step h1 n1
+  have e11 : view.question = none → s11.edit = none := fun h => h2.trans (e10 h)
+  clear m10 e10 h1 n1 h2
+  refine K.bind (Q := fun s => Mid self True view.question resume R.val s ∧ (view.question = none → s.edit = none)) ?_ ?_
+  · split
+    · exact K.ok ⟨m11, e11⟩
+    · intro s12 hs
+      obtain ⟨h1, n1⟩ := core.engine.focus.Engine.focus_search_at.kp _ _ s12 hs
+      exact ⟨m11.step h1 n1, fun hq => core.engine.focus.Engine.focus_search_at.shut _ _ (e11 hq) _ hs⟩
+  clear m11 e11
+  rintro s12 - ⟨m12, e12⟩
+  have hno : s12.edit = none ∨ s12.view.question ≠ none := by
+    by_cases hq : view.question = none
+    · exact Or.inl (e12 hq)
+    · exact Or.inr (by rw [m12.asks]; exact hq)
+  refine K.bind (Q := fun s => Mid self True view.question resume R.val s ∧ (view.question = none → Mid self True view.question resume R.val { s with edit := none })) ?_ ?_
+  · have k0 : Mid self True view.question resume R.val s12 ∧ (view.question = none → Mid self True view.question resume R.val { s12 with edit := none }) := by
+      refine ⟨m12, fun hq => m12.quiet _ ?_ ⟨rfl, id⟩⟩
+      have := e12 hq
+      k_upd
+    split
+    · exact K.ok k0
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro o5 _ _
+      split
+      · exact K.ok k0
+      · refine K.bind (Q := fun r => Mid self True view.question resume R.val r.2 ∧ (view.question = none → Mid self True view.question resume R.val { r.2 with edit := none })) ?_ ?_
+        · intro r hr
+          obtain ⟨h1, n1, -⟩ := enter_kp s12 _ (fun _ id label v h => absurd h (no_open hno id label v)) r hr
+          refine ⟨m12.step h1 n1, fun hq => ?_⟩
+          obtain ⟨h2, n2⟩ := enter_close s12 _ (e12 hq) r hr
+          exact m12.step h2 n2
+        · rintro ⟨b1, s14⟩ - h
+          exact K.ok h
+  clear m12 e12 hno
+  rintro s13 - ⟨m13, c13⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o5 _ _
+  have fin : ∀ s, Mid self True view.question none R.val s → (∀ id ∈ R.val, core.input.Effect.DraftLost id ∈ s.out.val) →
+      (∀ x ∈ self.out.val, x ∈ s.out.val) ∧ Sound True True (hv s) ∧
+      (∀ id label v, Acc id label v (hv self) → Acc id label v (hv s)) ∧ s.view.question = view.question ∧ s.just_left = none := by
+    intro s h1 h2
+    refine ⟨h1.out, h1.snd, ?_, h1.asks, h1.jl⟩
+    intro id label v h
+    rcases h1.acc id label v h with ⟨c, h3, -⟩ | h3 | h3
+    · cases h3
+    · exact Or.inl (Ev.lost (h2 id h3))
+    · exact h3
+  split
+  · refine K.bind (Q := fun s => Mid self True view.question none R.val s) ?_ ?_
+    · split
+      · exact K.ok m13
+      · rename_i c
+        have hq : view.question = none := by
+          by_contra h; exact absurd (r10 h) (by simp)
+        have m14 := c13 hq
+        refine K.mono (core.engine.edit.Engine.resume_or_tell.kp _ _) ?_
+        rintro s14 - ⟨h1, n1, h2⟩
+        refine ⟨(m14.step h1 n1).out, (m14.step h1 n1).asks, (m14.step h1 n1).jl, (m14.step h1 n1).snd, ?_⟩
+        intro id label v h
+        rcases (m14.step h1 n1).acc id label v h with ⟨c', h3, h4⟩ | h3
+        · cases h3; exact Or.inr (Or.inr (h2 id label v h4))
+        · exact Or.inr h3
+    intro s14 _ m14
+    refine K.bind (core.engine.draw.Engine.tell_refused.kp _ _) ?_
+    rintro s15 - ⟨h1, n1, h2⟩
+    refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+    rintro _ - ⟨O, rfl, hO⟩
+    refine fin _ (Mid.step (m14.step h1 n1) (by k_end) ⟨rfl, id⟩) ?_
+    intro id hid; dsimp only; rw [hO]; exact List.mem_append_left _ (h2 id hid)
+  · refine K.bind (tell_lost_told m13) ?_
+    rintro s14 - ⟨m14, -⟩
+    refine K.bind (core.engine.draw.Engine.tell_refused.kp _ _) ?_
+    rintro s15 - ⟨h1, n1, h2⟩
+    have m15 := m14.step h1 n1
+    refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.mono (core.engine.draw.Engine.show.kp _ _) ?_
+    rintro s16 - ⟨h3, n3, -⟩
+    have h4 : Kp (hv s15) (hv { s15 with todo := t }) := by k_end
+    refine fin _ (m15.step (h4.then h3) (Nj.trans ⟨rfl, id⟩ n3)) ?_
+    intro id hid
+    exact (h4.then h3).1 _ (h2 id hid)
+
+/-! ## Lost12 -/
+
+/-- Both halves of what a function did. -/
+macro "k_both" : tactic => `(tactic|
+  (refine ⟨?_, ?_⟩
+   · first
+      | (k_end; done)
+      | (k_field; done)
+   · (k_nj; done)))
+
+theorem core.engine.draw.Engine.fold.kp (self : core.engine.Engine) (shut : Bool) :
+    K (core.engine.draw.Engine.fold self shut) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.draw.Engine.fold
+  kw
+  all_goals k_both
+theorem core.engine.settings.Engine.settings_tab.kp (self : core.engine.Engine) (tab : core.ids.TabId) :
+    K (core.engine.settings.Engine.settings_tab self tab) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.settings.Engine.settings_tab
+  kw
+  all_goals k_both
+theorem core.engine.focus.Engine.keep_search.kp (self : core.engine.Engine) (c : core.text.Selection) :
+    K (core.engine.focus.Engine.keep_search self c) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.focus.Engine.keep_search
+  kw
+  all_goals k_both
+theorem core.engine.search.Engine.go_into_search.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.go_into_search self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.go_into_search
+  kw
+  all_goals k_both
+theorem core.engine.search.Engine.leave_for_search.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.leave_for_search self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.leave_for_search
+  kw
+  all_goals k_both
+/-- The question stays. -/
+abbrev Qs (a b : core.engine.Engine) : Prop := b.view.question = a.view.question
+/-- The bar tells it. -/
+theorem core.engine.search.Engine.say_left.kp (self : core.engine.Engine) (l : core.say.Left) :
+    K (core.engine.search.Engine.say_left self l) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧
+      ∀ v, Acc l.field l.name v (hv r)) := by
+  unfold core.engine.search.Engine.say_left
+  kw
+  rename_i hv' hw
+  refine ⟨?_, by simp [Qs, hv'], ?_⟩
+  · k_end
+  · intro v; right; right; right; right; right
+    exact ⟨rfl, hw.imp_right (fun h => ⟨_, h⟩)⟩
+
+/-- What waited behind the settings is in hand now. -/
+theorem take_open {self : core.engine.Engine} {c : core.memory.Carried} (h : self.memory.settings.open = some c)
+    {m : core.memory.Memory} (h1 : m.settings.open = none) (h2 : m.log = self.memory.log) :
+    Kq (fun id label v => IsC id label v c) (hv self) (hv { self with memory := m }) := by
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, ha.hand⟩, ?_⟩⟩
+  rintro id label v (h3 | h3 | h3 | ⟨c', h3, h4 | ⟨h5, h4⟩ | h4⟩ | h3 | h3)
+  · exact Or.inr (Or.inl h3)
+  · exact Or.inr (Or.inr (Or.inl h3))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl h3)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h3, Or.inl h4⟩))))
+  · dsimp only at h4; rw [h] at h4; cases h4
+    exact Or.inl ⟨h3.1, h5, h3.2⟩
+  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h3, Or.inr (Or.inr ?_)⟩))))
+    dsimp only; rw [h2]; exact h4
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h3)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3)))))
+
+theorem core.engine.settings.Engine.settings_left.kp (self : core.engine.Engine) (said : Option core.say.Left) :
+    K (core.engine.settings.Engine.settings_left self said) (fun r => Kp (hv self) (hv r) ∧ Qs self r) := by
+  unfold core.engine.settings.Engine.settings_left
+  simp only [core.option.Option.take, core.mem.replace]
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro shut _ _
+  have tail : ∀ s, Kp (hv self) (hv s) ∧ Qs self s → K (match said with
+      | none => ok s
+      | some l => core.engine.search.Engine.say_left s l) (fun r => Kp (hv self) (hv r) ∧ Qs self r) := by
+    rintro s ⟨h1, h2⟩
+    split
+    · exact K.ok ⟨h1, h2⟩
+    · refine K.mono (core.engine.search.Engine.say_left.kp _ _) ?_
+      rintro r - ⟨h3, h4, -⟩
+      exact ⟨h1.then h3, h4.trans h2⟩
+  have move : ∀ (s1 : core.engine.Engine) (caret : Option core.text.Selection), K (match s1.memory.settings.at with
+      | none => ok s1
+      | some wa =>
+        match wa with
+        | core.memory.WasAt.Search =>
+          do
+          let b ← core.engine.focus.Engine.search_open s1
+          if b
+          then
+            match caret with
+            | none => core.engine.focus.Engine.focus_search s1
+            | some «at» =>
+              core.engine.focus.Engine.focus_search_at s1 «at»
+          else ok s1
+        | core.memory.WasAt.List => ok s1
+        | core.memory.WasAt.Field o2 =>
+          match o2 with
+          | none => ok s1
+          | some id =>
+            if shut
+            then ok s1
+            else core.engine.focus.Engine.focus_seen s1 id) (fun r => Kp (hv s1) (hv r) ∧ Qs s1 r) := by
+    intro s1 caret
+    have k0 : Kp (hv s1) (hv s1) ∧ Qs s1 s1 := ⟨Kq.refl _, rfl⟩
+    split
+    · exact K.ok k0
+    split
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b _ _
+      split
+      · split
+        · exact K.mono (core.engine.focus.Engine.focus_search.kp _) (fun _ _ h => ⟨h.1, h.2.1⟩)
+        · exact K.mono (core.engine.focus.Engine.focus_search_at.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩)
+      · exact K.ok k0
+    · exact K.ok k0
+    · split
+      · exact K.ok k0
+      · split
+        · exact K.ok k0
+        · exact K.mono (core.engine.focus.Engine.focus_seen.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩)
+  split
+  · rename_i ho
+    simp only [bind_ok', uncurry_any, Bool.false_eq_true, if_false]
+    refine K.bind (move { self with memory := { self.memory with settings := { self.memory.settings with «open» := none, caret := none } } } self.memory.settings.caret) ?_
+    rintro s2 - ⟨h1, h2⟩
+    have h3 : Kp (hv self) (hv s2) := by
+      refine Kq.then (Upd.kp ?_) h1
+      k_upd
+    refine K.bind (core.engine.draw.Engine.tell_lost.kp _ _) ?_
+    rintro s3 - ⟨h4, -, -, -, -, h5⟩
+    exact tail s3 ⟨h3.then h4, by rw [Qs, h5]; exact h2⟩
+  · rename_i c ho
+    refine K.bind (Q := fun r => Kq (fun id label v => IsC id label v c ∧ r.2 = false) (hv self) (hv r.1) ∧ Qs self r.1) ?_ ?_
+    · have h0 := take_open ho (m := { self.memory with settings := { self.memory.settings with «open» := none, caret := none } }) rfl rfl
+      split
+      · exact K.ok ⟨h0.mono (fun _ _ _ h => ⟨h, rfl⟩), rfl⟩
+      · refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+        rintro ⟨b, s⟩ - ⟨h1, n1, h2⟩
+        try dsimp only at h1 n1 h2
+        refine K.ok ⟨?_, n1.1⟩
+        refine (h0.then h1).end ?_
+        intro id label v h
+        cases b with
+        | false => exact Or.inl ⟨h, rfl⟩
+        | true => exact Or.inr ((h2 rfl).2 id label v h.l)
+    rintro ⟨s1, resumed⟩ - ⟨h1, q1⟩
+    try dsimp only at h1 q1
+    simp only [uncurry_any]
+    refine K.bind (Q := fun s => Kq (fun id label v => IsC id label v c ∧ resumed = false) (hv self) (hv s) ∧ Qs self s) ?_ ?_
+    · split
+      · exact K.ok ⟨h1, q1⟩
+      · refine K.mono (move _ _) ?_
+        rintro s - ⟨h2, h3⟩
+        exact ⟨h1.then h2, h3.trans q1⟩
+    rintro s2 - ⟨h2, q2⟩
+    try dsimp only
+    split
+    · refine K.bind (core.engine.draw.Engine.say.kp _ _ _) ?_
+      rintro s3 - ⟨h3, j3, -, -, v3, w3⟩
+      refine K.bind (T.toK (ne_value _ _)) ?_
+      intro b1 _ hb1
+      split
+      · refine K.ok ⟨?_, by rw [Qs]; dsimp only; rw [v3]; exact q2⟩
+        have h4 : Kp (hv s3) (hv { s3 with just_left := some { field := c.field, «name» := c.name } }) := by
+          refine Upd.kp ?_
+          k_upd
+        refine ((h2.then h3).then h4).end ?_
+        rintro id label v ⟨⟨rfl, rfl, -⟩, -⟩
+        right; right; right; right; right; right
+        exact ⟨rfl, w3.imp_right (fun h => ⟨_, h⟩)⟩
+      · rename_i hb
+        refine K.ok ⟨(h2.then h3).end ?_, by rw [Qs, v3]; exact q2⟩
+        rintro id label v ⟨⟨-, -, -, h, -⟩, -⟩
+        exact absurd (hb1.2 h) hb
+    · refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Qs self s) ?_ (fun s _ h => tail s h)
+      split
+      · rename_i hr
+        exact K.ok ⟨h2.end (fun _ _ _ h => by rw [hr] at h; cases h.2), q2⟩
+      · refine K.mono (core.engine.draw.Engine.tell_lost.kp _ _) ?_
+        rintro s3 - ⟨h4, h5, -, -, -, h6⟩
+        refine ⟨(h2.then h4).end ?_, by rw [Qs, h6]; exact q2⟩
+        rintro id label v ⟨⟨rfl, -, -, h, -⟩, -⟩
+        exact Or.inr (Or.inl (Ev.lost (h5 c ho h)))
+
+theorem core.engine.settings.Engine.draft_behind_the_log.kp (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.draft_behind_the_log self) (fun r =>
+      Kq (fun id label v => ∃ c, r.1 = some c ∧ IsC id label v c) (hv self) (hv r.2) ∧ Nj self r.2 ∧ r.2.memory.log = none ∧
+      r.2 = { self with memory := { self.memory with log := none } }) := by
+  unfold core.engine.settings.Engine.draft_behind_the_log
+  k_simp
+  split
+  · rename_i h
+    refine K.ok ⟨Kp.any ?_, ⟨rfl, id⟩, rfl, rfl⟩
+    k_end
+  rename_i bl hbl
+  have key : ∀ (o : Option core.memory.Carried), (∀ c, bl.open = some c → c.draft ≠ c.before → o = some c) →
+      Kq (fun id label v => ∃ c, o = some c ∧ IsC id label v c) (hv self) (hv { self with memory := { self.memory with log := none } }) := by
+    intro o ho
+    refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, ha.hand⟩, ?_⟩⟩
+    rintro id label v (h3 | h3 | h3 | ⟨c', h3, h4 | h4 | ⟨h5, b, h6, h7⟩⟩ | h3 | h3)
+    · exact Or.inr (Or.inl h3)
+    · exact Or.inr (Or.inr (Or.inl h3))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h3)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h3, Or.inl h4⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c', h3, Or.inr (Or.inl h4)⟩))))
+    · dsimp only at h6; rw [hbl] at h6; cases h6
+      exact Or.inl ⟨c', ho c' h7 h3.2.2.1, h3.1, h5, h3.2⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h3)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3)))))
+  split
+  · rename_i h
+    exact K.ok ⟨key _ (fun c hc => by rw [h] at hc; cases hc), ⟨rfl, id⟩, rfl, rfl⟩
+  rename_i c hc
+  refine K.bind (T.toK (ne_value _ _)) ?_
+  intro b _ hb
+  split
+  · exact K.ok ⟨key _ (fun c hc _ => hc), ⟨rfl, id⟩, rfl, rfl⟩
+  · rename_i h
+    exact K.ok ⟨key _ (fun c' hc' hd => by rw [hc] at hc'; cases hc'; exact absurd (hb.2 hd) h), ⟨rfl, id⟩, rfl, rfl⟩
+
+theorem core.engine.settings.Engine.log_left.kp (self : core.engine.Engine) (behind : Option core.memory.BehindLog) :
+    K (core.engine.settings.Engine.log_left self behind) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧
+      ∀ id label v, Carries id label v (.LogLeft behind) → Acc id label v (hv r)) := by
+  unfold core.engine.settings.Engine.log_left
+  split
+  · exact K.ok ⟨Kq.refl _, rfl, by simp [Carries]⟩
+  rename_i b
+  have tail : ∀ s1, Kp (hv self) (hv s1) → Qs self s1 → K (do
+      let (there, self3) ← core.engine.settings.Engine.draft_behind_the_log s1
+      let self4 ← core.engine.draw.Engine.tell_lost self3 there
+      ok { self4 with memory := { self4.memory with log := (some { «open» := b.open, field := none }) } })
+      (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧ ∀ id label v, Carries id label v (.LogLeft (some b)) → Acc id label v (hv r)) := by
+    intro s1 h1 q1
+    refine K.bind (core.engine.settings.Engine.draft_behind_the_log.kp _) ?_
+    rintro ⟨there, s3⟩ - ⟨h2, n2, l2, h2'⟩
+    try dsimp only at h2 n2 l2 h2'
+    simp only [uncurry_any]
+    unfold core.engine.draw.Engine.tell_lost
+    refine K.bind (Q := fun s4 => Kp (hv s1) (hv s4) ∧ s4.view = s3.view ∧ s4.memory.log = none) ?_ ?_
+    · split
+      · refine K.ok ⟨h2.end ?_, rfl, l2⟩
+        rintro id label v ⟨c, h, -⟩; cases h
+      · rename_i c
+        refine K.bind (T.toK (ne_value _ _)) ?_
+        intro b1 _ hb1
+        split
+        · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+          rintro _ - ⟨O, rfl, hO⟩
+          refine ⟨(Kq.then h2 (b := hv s3) ?_).end ?_, rfl, l2⟩
+          · k_end
+          · rintro id label v ⟨c', h, rfl, -⟩; cases h
+            exact Or.inr (Or.inl (Ev.lost (by dsimp only; rw [hO]; simp)))
+        · rename_i h'
+          refine K.ok ⟨h2.end ?_, rfl, l2⟩
+          rintro id label v ⟨c', h, -, -, -, h3, -⟩; cases h
+          exact absurd (hb1.2 h3) h'
+    rintro s4 - ⟨h3, h4, h5⟩
+    refine K.ok ⟨?_, ?_, ?_⟩
+    · refine (h1.then h3).then (Upd.kp ?_)
+      k_upd
+    · rw [Qs]; dsimp only; rw [h4]; exact n2.1.trans q1
+    · rintro id label v ⟨c, h6, h7⟩
+      right; right; right; left
+      exact ⟨c, h7.l, Or.inr (Or.inr ⟨h7.2.1, _, rfl, h6⟩)⟩
+  split
+  · rename_i hbo
+    refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Qs self s) ?_ ?_
+    · have k0 : Kp (hv self) (hv self) ∧ Qs self self := ⟨Kq.refl _, rfl⟩
+      split
+      · exact K.ok k0
+      · split
+        · exact K.mono (core.engine.focus.Engine.focus_seen.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩)
+        · exact K.ok k0
+    rintro s1 - ⟨h1, q1⟩
+    have := tail s1 h1 q1
+    rw [hbo] at this
+    exact this
+  · rename_i c hbo
+    refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+    rintro ⟨b1, s1⟩ - ⟨h1, n1, h2⟩
+    try dsimp only at h1 n1 h2
+    simp only [uncurry_any]
+    split
+    · rename_i hb
+      refine K.ok ⟨h1, n1.1, ?_⟩
+      rintro id label v ⟨c', h6, h7⟩
+      rw [hbo] at h6; cases h6
+      exact (h2 hb).2 id label v h7.l
+    · refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Qs self s) ?_ ?_
+      · split
+        · exact K.ok ⟨h1, n1.1⟩
+        · split
+          · exact K.mono (core.engine.focus.Engine.focus_seen.kp _ _) (fun _ _ h => ⟨h1.then h.1, h.2.1.trans n1.1⟩)
+          · exact K.ok ⟨h1, n1.1⟩
+      rintro s2 - ⟨h3, q3⟩
+      exact tail s2 h3 q3
+
+theorem core.engine.search.Engine.row_done.kp (self : core.engine.Engine) (dest : core.engine.Focus) (left : Option core.say.Left) :
+    K (core.engine.search.Engine.row_done self dest left) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧
+      ∀ id label v, left = some ⟨id, label⟩ → Acc id label v (hv r)) := by
+  unfold core.engine.search.Engine.row_done
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Qs self s) ?_ ?_
+  · split
+    · exact K.mono (core.engine.focus.Engine.focus_search.kp _) (fun _ _ h => ⟨h.1, h.2.1⟩)
+    · exact K.mono (core.engine.focus.Engine.focus_list.kp _) (fun _ _ h => ⟨h.1, by rw [Qs, h.2.1]⟩)
+  rintro s - ⟨h1, q1⟩
+  split
+  · exact K.ok ⟨h1, q1, by simp⟩
+  · refine K.mono (core.engine.search.Engine.say_left.kp _ _) ?_
+    rintro r - ⟨h2, q2, h3⟩
+    refine ⟨h1.then h2, q2.trans q1, ?_⟩
+    rintro id label v h; cases h; exact h3 v
+theorem core.engine.search.Engine.row_told.kp (self : core.engine.Engine) (row : core.ids.RowId) (lt : Option core.ids.StateId) (dest : core.engine.Focus) (left : Option core.say.Left) :
+    K (core.engine.search.Engine.row_told self row lt dest left) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧
+      ∀ id label v, Carries id label v (.RowTold row lt dest left) → Acc id label v (hv r)) := by
+  unfold core.engine.search.Engine.row_told
+  split
+  · refine K.mono (core.engine.search.Engine.row_done.kp _ _ _) ?_
+    rintro r - ⟨h1, h2, h3⟩
+    refine ⟨h1, h2, ?_⟩
+    intro id label v h
+    cases left with
+    | none => exact h.elim
+    | some l => exact h3 id label v (by obtain ⟨rfl, rfl⟩ := h; rfl)
+  · refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.mono (core.engine.draw.Engine.show.kp _ _) ?_
+    rintro r - ⟨h1, n1, -⟩
+    refine ⟨Kq.then (by k_end) h1, n1.1, ?_⟩
+    intro id label v h
+    refine h1.acc (G := False) (H := False) ⟨False.elim, False.elim⟩ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨.RowDrawn row dest left, Or.inl ?_, ?_⟩)))))
+    · dsimp only; rw [ht]; simp
+    · cases left with
+      | none => exact h.elim
+      | some l => exact h
+theorem core.engine.search.Engine.row_drawn.kp (self : core.engine.Engine) (row : core.ids.RowId) (dest : core.engine.Focus) (left : Option core.say.Left) :
+    K (core.engine.search.Engine.row_drawn self row dest left) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧
+      ∀ id label v, Carries id label v (.RowDrawn row dest left) → Acc id label v (hv r)) := by
+  unfold core.engine.search.Engine.row_drawn
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o1 _ _
+  refine K.mono (core.engine.search.Engine.row_done.kp _ _ _) ?_
+  rintro r - ⟨h1, h2, h3⟩
+  refine ⟨Kq.then (by k_end) h1, h2, ?_⟩
+  intro id label v h
+  cases left with
+  | none => exact h.elim
+  | some l => exact h3 id label v (by obtain ⟨rfl, rfl⟩ := h; rfl)
+
+theorem core.engine.search.Engine.search_now.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.search_now self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.search_now
+  refine K.bind (core.engine.search.Engine.sift.kp _ _) ?_
+  rintro ⟨shown, s1⟩ - ⟨h1, n1, -⟩
+  try dsimp only at h1 n1
+  simp only [uncurry_any]
+  have tail : ∀ o1 : Option core.ids.RowId, K (do
+      let self2 ←
+        match o1 with
+        | none => ok s1
+        | some first =>
+          do
+          let (m, best) ←
+            if s1.panel.ranked
+            then
+              do
+              let b ← alloc.vec.Vec.is_empty s1.memory.query
+              ok (s1.memory, ¬ b)
+            else ok (s1.memory, false)
+          let b ←
+            core.engine.focus.Engine.selected_hidden { s1 with memory := m }
+          if b
+          then
+            core.engine.search.Engine.pick_row { s1 with memory := m } first
+              s1.focus
+          else
+            if best
+            then
+              let b1 ←
+                core.plain.is core.ids.RowId.Insts.CoreCmpPartialEqRowId
+                  core.ids.RowId.Insts.CoreMarkerCopy s1.selected first
+              if b1
+              then ok { s1 with memory := m }
+              else
+                core.engine.search.Engine.pick_row { s1 with memory := m }
+                  first s1.focus
+            else ok { s1 with memory := m }
+      let self3 ← core.engine.search.Engine.leave_for_search self2
+      ok { self3 with memory := { self3.memory with stays := self3.selected } }) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    intro o1
+    refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Nj self s) ?_ ?_
+    · split
+      · exact K.ok ⟨h1, n1⟩
+      refine K.bind (Q := fun r => r.1 = s1.memory) ?_ ?_
+      · split
+        · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+          intro _ _ _
+          exact K.ok rfl
+        · exact K.ok rfl
+      rintro ⟨m, best⟩ - hm
+      try dsimp only at hm; subst hm
+      simp only [uncurry_any]
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b _ _
+      split
+      · exact K.mono (core.engine.search.Engine.pick_row.kp _ _ _) (fun _ _ h => ⟨h1.then h.1, n1.trans h.2⟩)
+      split
+      · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+        intro b1 _ _
+        split
+        · exact K.ok ⟨h1, n1⟩
+        · exact K.mono (core.engine.search.Engine.pick_row.kp _ _ _) (fun _ _ h => ⟨h1.then h.1, n1.trans h.2⟩)
+      · exact K.ok ⟨h1, n1⟩
+    rintro s2 - ⟨h2, n2⟩
+    refine K.bind (core.engine.search.Engine.leave_for_search.kp _) ?_
+    rintro s3 - ⟨h3, n3⟩
+    refine K.ok ⟨?_, ?_⟩
+    · have := h2.then h3
+      k_end
+    · k_nj
+  split
+  · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o _ _
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o1 _ _
+    exact tail o1
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro stays _ _
+  repeat' first
+    | (refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro o _ _; refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro o1 _ _; exact tail o1)
+    | (refine K.bind (Q := fun (_ : Bool) => True) (fun _ _ => trivial) ?_; intro b _ _)
+    | split
+  refine K.bind (todos_push_k _ _) ?_
+  intro t _ ht
+  refine K.mono (core.engine.draw.Engine.show.kp _ _) ?_
+  rintro r - ⟨h2, n2, -⟩
+  exact ⟨h1.then (Kq.then (by k_end) h2), n1.trans (Nj.trans ⟨rfl, id⟩ n2)⟩
+
+theorem core.engine.search.Engine.search_home.kp (self : core.engine.Engine) (lost : Option core.say.Left) :
+    K (core.engine.search.Engine.search_home self lost) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧
+      ∀ id label v, Carries id label v (.SearchHome lost) → Acc id label v (hv r)) := by
+  unfold core.engine.search.Engine.search_home
+  refine K.bind (Q := fun s => ∃ t, s = { self with after := t } ∧ (∀ x ∈ todos self.after, x ∈ todos t) ∧ ∀ l, lost = some l → .SayLeft l ∈ todos t) ?_ ?_
+  · split
+    · exact K.ok ⟨_, rfl, fun _ h => h, by simp⟩
+    · refine K.bind (todos_push_k _ _) ?_
+      intro t _ h
+      exact K.ok ⟨t, rfl, fun x hx => by rw [h]; exact List.mem_cons_of_mem _ hx, fun l hl => by cases hl; rw [h]; simp⟩
+  rintro _ - ⟨t, rfl, ht, hl⟩
+  have h0 : Kp (hv self) (hv { self with after := t }) := by k_end
+  have ev : ∀ r, Kp (hv { self with after := t }) (hv r) → ∀ id label v, Carries id label v (.SearchHome lost) → Acc id label v (hv r) := by
+    intro r h1 id label v h
+    cases lost with
+    | none => exact h.elim
+    | some l =>
+      refine h1.acc (G := False) (H := False) ⟨False.elim, False.elim⟩ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨.SayLeft l, Or.inr ?_, h⟩)))))
+      exact hl l rfl
+  refine K.bind (core.engine.focus.Engine.mark_search.kp _) ?_
+  rintro s1 - ⟨h1, n1⟩
+  have low : ∀ m, K m (fun r => Kp (hv s1) (hv r) ∧ Nj s1 r) → K m (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧
+      ∀ id label v, Carries id label v (.SearchHome lost) → Acc id label v (hv r)) := by
+    intro m h
+    refine K.mono h ?_
+    rintro r - ⟨h2, n2⟩
+    exact ⟨h0.then (h1.then h2), Nj.trans ⟨rfl, id⟩ (n1.trans n2), ev r (h1.then h2)⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · apply low
+    kw
+    all_goals k_both
+  · exact low _ (core.engine.search.Engine.search_now.kp _)
+theorem core.engine.search.Engine.search_again.kp (self : core.engine.Engine) (had : Bool) :
+    K (core.engine.search.Engine.search_again self had) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.search_again
+  kw
+  all_goals k_both
+
+/-! ## Lost13 -/
+
+theorem core.engine.search.Engine.look_up.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.look_up self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.look_up
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro dest _ _
+    refine K.bind (core.engine.search.Engine.lost.kp _) ?_
+    rintro ⟨l, s1⟩ - ⟨h1, n1, -⟩
+    dsimp only at h1 n1
+    simp only [uncurry_any]
+    refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.mono (core.engine.draw.Engine.show.kp _ _) ?_
+    rintro r - ⟨h2, n2, -⟩
+    refine ⟨Kq.then ?_ h2, Nj.trans (Nj.trans ⟨rfl, id⟩ n1) (Nj.trans ⟨rfl, id⟩ n2)⟩
+    have h3 : Kq (fun id label _ => l = some ⟨id, label⟩) (hv self) (hv { s1 with todo := t }) := by
+      refine Kq.trans (b := hv { self with memory := { self.memory with stays := none } }) (Kp.any (Upd.kp (by k_upd))) (h1.then (Upd.kp (by k_upd)))
+    refine h3.carry (t := .SearchHome l) ?_ ?_
+    · intro id label v h; rw [h]; exact ⟨rfl, rfl⟩
+    · left; dsimp only; rw [ht]; simp
+  · refine K.mono (core.engine.search.Engine.search_home.kp _ _) ?_
+    rintro r - ⟨h2, n2, -⟩
+    exact ⟨Kq.then (Upd.kp (by k_upd)) h2, Nj.trans ⟨rfl, id⟩ n2⟩
+theorem core.engine.search.Engine.clear_search.kp (self : core.engine.Engine) :
+    K (core.engine.search.Engine.clear_search self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.clear_search
+  kw
+  all_goals k_both
+theorem core.engine.search.Engine.search_typed.kp (self : core.engine.Engine) (a b : alloc.vec.Vec Std.U32) (c : core.text.Selection) :
+    K (core.engine.search.Engine.search_typed self a b c) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.search_typed
+  kw
+  all_goals k_both
+theorem core.engine.search.Engine.reselect.kp (self : core.engine.Engine) (dest : core.engine.Focus) :
+    K (core.engine.search.Engine.reselect self dest) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.search.Engine.reselect
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.say_why.kp (self : core.engine.Engine) (why : Option core.ids.Label) :
+    K (core.engine.command.Engine.say_why self why) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.say_why
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.hold_command.kp (self : core.engine.Engine) (place : Std.Usize) (on : Bool) :
+    K (core.engine.command.Engine.hold_command self place on) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.hold_command
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.act_at_once.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.command.Engine.act_at_once self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.act_at_once
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.lead.kp (self : core.engine.Engine) (x : core.input.Effect) (goto : core.view.Goto) (done : Option core.ids.Label) :
+    K (core.engine.command.Engine.lead self x goto done) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.lead
+  refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+  intro b _ hb
+  refine K.bind (Q := fun s1 => (∀ x ∈ self.out.val, x ∈ s1.out.val) ∧ (∀ {G H : Prop}, Sound G H (hv self) → Sound G False (hv s1)) ∧
+    (∀ id label v, Acc id label v (hv self) → Acc id label v (hv s1)) ∧ Nj self s1) ?_ ?_
+  · split
+    · rename_i h; subst h
+      have hq : self.view.question ≠ none := is_some_ne hb.symm
+      have h1 : Kp (hv self) (hv { self with edit := none }) := Upd.kp (by k_upd)
+      refine K.ok ⟨fun _ h => h, fun ha => ⟨ha.behind, False.elim⟩, fun id label v h => h1.acc (G := False) (H := False) ⟨False.elim, False.elim⟩ h, ⟨rfl, id⟩⟩
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro o _ _
+      refine K.mono (core.engine.edit.Engine.leave.kp _) ?_
+      rintro s1 - ⟨h1, -, -, n1, -⟩
+      have h2 : ∀ {G H : Prop}, Sound G H (hv self) → Sound G False (hv { self with in_hand := o }) := fun ha => ⟨ha.behind, False.elim⟩
+      refine ⟨h1.1, fun ha => (h1.2 (h2 ha)).1, ?_, Nj.trans ⟨rfl, id⟩ n1⟩
+      intro id label v h
+      exact h1.acc (G := False) (H := False) ⟨False.elim, False.elim⟩ h
+  rintro s1 - ⟨h1, h2, h3, n1⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro left _ _
+  refine K.bind (todos_push_k _ _) ?_
+  intro t _ ht
+  refine K.bind (todos_push_k _ _) ?_
+  intro t1 _ ht1
+  refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+  rintro _ - ⟨O, rfl, hO⟩
+  have h4 : Kp (hv s1) (hv { s1 with todo := t1, out := O }) := by
+    refine Upd.kp ?_
+    k_upd
+  refine ⟨⟨fun x hx => h4.1 x (h1 x hx), fun ha => ⟨⟨(h4.2 (h2 ha)).1.behind, fun _ _ => ?_⟩, ?_⟩⟩, n1.trans ⟨rfl, id⟩⟩
+  · refine ⟨.CommandLeads s1.state goto done left, ?_, trivial⟩
+    dsimp only; rw [ht1, ht]; simp
+  · intro id label v h
+    exact Or.inr (h4.acc (h2 ha) (h3 id label v h))
+theorem core.engine.command.Engine.command_leads.kp (self : core.engine.Engine) (state : core.ids.StateId) (goto : core.view.Goto) (done : Option core.ids.Label) (left : Option core.say.Left) :
+    K (core.engine.command.Engine.command_leads self state goto done left) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧ Sound False True (hv r)) := by
+  unfold core.engine.command.Engine.command_leads
+  refine K.bind (todos_push_k _ _) ?_
+  intro t _ ht
+  have h0 : Kp (hv self) (hv { self with todo := t }) := Upd.kp (by k_upd)
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  have h1 : Sound False True (hv { self with todo := t }) := ⟨False.elim, fun _ _ => ⟨.CommandLed done left, by dsimp only; rw [ht]; simp, trivial⟩⟩
+  split
+  · refine K.mono (core.engine.draw.Engine.go.kp _ _) ?_
+    rintro r - ⟨h2, n2, -⟩
+    exact ⟨h0.then h2, Nj.trans ⟨rfl, id⟩ n2, (h2.2 h1).1⟩
+  · exact K.ok ⟨h0, ⟨rfl, id⟩, h1⟩
+theorem core.engine.command.Engine.command_led.kp (self : core.engine.Engine) (done : Option core.ids.Label) (left : Option core.say.Left) :
+    K (core.engine.command.Engine.command_led self done left) (fun r => Kp (hv self) (hv r) ∧ Qs self r ∧ Sound False True (hv r)) := by
+  have h0 : Kp (hv self) (hv { self with in_hand := none }) := Upd.kp (by k_upd)
+  have h1 : Sound False True (hv { self with in_hand := none }) := ⟨False.elim, fun _ h => absurd rfl h⟩
+  unfold core.engine.command.Engine.command_led
+  split
+  · split
+    · exact K.ok ⟨h0, rfl, h1⟩
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b _ _
+      split
+      · exact K.ok ⟨h0, rfl, h1⟩
+      · refine K.mono (core.engine.search.Engine.say_left.kp _ _) ?_
+        rintro r - ⟨h2, q2, -⟩
+        exact ⟨h0.then h2, q2, (h2.2 h1).1⟩
+  · refine K.bind (core.engine.draw.Engine.say.kp _ _ _) ?_
+    rintro s - ⟨h2, -, -, -, v2, -⟩
+    have q2 : Qs self s := by rw [Qs, v2]
+    split
+    · exact K.ok ⟨h0.then h2, q2, (h2.2 h1).1⟩
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro o _ _
+      dsimp only
+      split
+      · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+        rintro _ - ⟨O, rfl, hO⟩
+        have h3 : Kp (hv s) (hv { s with out := O }) := Upd.kp (by k_upd)
+        exact ⟨(h0.then h2).then h3, q2, (h3.2 (h2.2 h1).1).1⟩
+      · exact K.ok ⟨h0.then h2, q2, (h2.2 h1).1⟩
+theorem core.engine.command.Engine.reveal.kp (self : core.engine.Engine) (place : Std.Usize) (field : core.ids.FieldId) :
+    K (core.engine.command.Engine.reveal self place field) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.reveal
+  simp only [lift_eq, bind_ok', vec_deref_mut, uncurry_any]
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨o, back⟩ - -
+  simp only [uncurry_any]
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨v, on⟩ - -
+  simp only [uncurry_any]
+  have h0 : Kp (hv self) (hv { self with view := { self.view with commands := v } }) := Upd.kp (by k_upd)
+  refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+  intro b _ hb
+  refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Nj self s) ?_ ?_
+  · split
+    · rename_i h; subst h
+      have hq : self.view.question ≠ none := is_some_ne hb.symm
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro o1 _ _
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro b1 _ _
+      split
+      · exact K.ok ⟨h0, rfl, id⟩
+      · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+        intro o2 _ _
+        split
+        · exact K.ok ⟨h0, rfl, id⟩
+        · refine K.bind (enter_kp _ _ (fun _ id label v h => absurd h.1 hq)) ?_
+          rintro ⟨x, s⟩ - ⟨h2, n2, -⟩
+          exact K.ok ⟨h0.then h2, Nj.trans ⟨rfl, id⟩ n2⟩
+    · exact K.ok ⟨h0, rfl, id⟩
+  rintro s - ⟨h2, n2⟩
+  refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+  rintro _ - ⟨O, rfl, hO⟩
+  k_both
+theorem core.engine.act.Engine.settle.kp (self : core.engine.Engine) (say : Option core.say.Say) (rest : Option core.ids.Label) :
+    K (core.engine.act.Engine.settle self say rest) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.act.Engine.settle
+  kw
+  all_goals k_both
+theorem core.engine.act.Engine.lay_over.kp (self : core.engine.Engine) (state : core.ids.StateId) (s : core.view.Service) :
+    K (core.engine.act.Engine.lay_over self state s) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.act.Engine.lay_over
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.f5.kp (self : core.engine.Engine) (i : Option core.ids.CommandId) (goto : Option core.view.Goto) (done : Option core.ids.Label) :
+    K (core.engine.command.Engine.f5 self i goto done) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.f5
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.look_again.kp (self : core.engine.Engine) (from' : Option core.ids.CommandId) :
+    K (core.engine.command.Engine.look_again self from') (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.look_again
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.looked.kp (self : core.engine.Engine) (state : core.ids.StateId) (n m : Std.U32) (a b : Bool) :
+    K (core.engine.command.Engine.looked self state n m a b) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.looked
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.retry.kp (self : core.engine.Engine) :
+    K (core.engine.command.Engine.retry self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.retry
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.take_theirs.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.command.Engine.take_theirs self place) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.command.Engine.take_theirs
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.drop_failed.kp (self : core.engine.Engine) :
+    K (core.engine.command.Engine.drop_failed self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.drop_failed
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.open_tab.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.command.Engine.open_tab self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.open_tab
+  kw
+  all_goals k_both
+theorem core.engine.command.Engine.next_tab.kp (self : core.engine.Engine) (f : Bool) :
+    K (core.engine.command.Engine.next_tab self f) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.next_tab
+  kw
+  all_goals k_both
+theorem core.engine.act.Engine.new_rows.kp (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) :
+    K (core.engine.act.Engine.new_rows self rows) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.act.Engine.new_rows
+  kw
+  all_goals k_both
+
+/-! ## Lost14 -/
+
+/-! ### Where the name of the field counts -/
+
+/-- It is open and changed, and the field is called so. -/
+def SHopen (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  a.question = none ∧ ∃ d k f, a.edit = some d ∧ a.field = some k ∧ a.fields[k.val]? = some f ∧ f.id = id ∧
+    f.name = label ∧ f.mixed = false ∧ core.field.Control.value f.control = ok v ∧ v ≠ d.before
+theorem SHopen.l {id label v a} (h : SHopen id label v a) : Hopen id label v a := by
+  obtain ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7⟩ := h
+  exact ⟨hq, d, k, f, h2, h3, h4, h5, trivial, h7⟩
+/-- What became of the draft can be told, by the name of the field where it is open. -/
+def SAcc (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value) (a : Hv) : Prop :=
+  Ev id v a.out ∨ SHopen id label v a ∨ Hshown id label v a ∨ Haside id label v a ∨
+    (∃ t, (t ∈ a.todo ∨ t ∈ a.after) ∧ Carries id label v t) ∨ Hword id label a
+theorem SAcc.l {id label v a} (h : SAcc id label v a) : Acc id label v a := h.imp_right (Or.imp_left SHopen.l)
+def Kss (a b : Hv) : Prop :=
+  (∀ x ∈ a.out, x ∈ b.out) ∧ ∀ {G H : Prop}, Sound G H a → Sound G H b ∧ ∀ id label v, SAcc id label v a → SAcc id label v b
+def Ks (a b : Hv) : Prop :=
+  (∀ x ∈ a.out, x ∈ b.out) ∧ ∀ {G H : Prop}, Sound G H a → Sound G H b ∧ ∀ id label v, SAcc id label v a → Acc id label v b
+theorem Kss.refl (a : Hv) : Kss a a := ⟨fun _ h => h, fun h => ⟨h, fun _ _ _ h => h⟩⟩
+theorem Kss.trans {a b c : Hv} (h1 : Kss a b) (h2 : Kss b c) : Kss a c :=
+  ⟨fun x h => h2.1 x (h1.1 x h), fun ha => ⟨(h2.2 (h1.2 ha).1).1, fun id label v h => (h2.2 (h1.2 ha).1).2 id label v ((h1.2 ha).2 id label v h)⟩⟩
+theorem Kss.then {a b c : Hv} (h1 : Kss a b) (h2 : Ks b c) : Ks a c :=
+  ⟨fun x h => h2.1 x (h1.1 x h), fun ha => ⟨(h2.2 (h1.2 ha).1).1, fun id label v h => (h2.2 (h1.2 ha).1).2 id label v ((h1.2 ha).2 id label v h)⟩⟩
+theorem Kq.ks {a b : Hv} (h : Kp a b) : Ks a b := ⟨h.1, fun ha => ⟨(h.2 ha).1, fun _ _ _ h1 => h.acc ha h1.l⟩⟩
+theorem Ks.then {a b c : Hv} (h1 : Ks a b) (h2 : Kp b c) : Ks a c :=
+  ⟨fun x h => h2.1 x (h1.1 x h), fun ha => ⟨(h2.2 (h1.2 ha).1).1, fun id label v h => h2.acc (h1.2 ha).1 ((h1.2 ha).2 id label v h)⟩⟩
+
+theorem Upd.kss {a b : Hv} (h : Upd a b) : Kss a b := by
+  refine ⟨h.out, fun ha => ⟨(h.kp.2 ha).1, ?_⟩⟩
+  intro id label v h1
+  rcases h1 with h1 | h1 | h1
+  · exact Or.inl (h1.mono h.out)
+  · obtain ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h1
+    rcases h.edit with ⟨e1, e2⟩ | e1 | e1 | e1
+    · obtain ⟨g, g1, g2⟩ := h.fields.forth h4
+      rcases g2 with g2 | ⟨g2, g3, g4, g5, g6, g7⟩
+      · left; rw [← h5]; exact g2 v h8 (Or.inr ⟨d, h2, h9⟩)
+      · right; left
+        exact ⟨h.question.trans hq, d, k, g, e1.trans h2, e2.trans h3, g1, g2.trans h5, g3.trans h6, g6 h7, g7.trans h8, h9⟩
+    · rw [e1] at h2; cases h2
+    · exact absurd hq e1
+    · exact Or.inl (e1 id label v ⟨hq, d, k, f, h2, h3, h4, h5, trivial, h7, h8, h9⟩)
+  · -- nothing else is about an open field
+    have h2 : Acc id label v { a with edit := none } := by
+      rcases h1 with h1 | h1 | h1 | h1
+      · exact Or.inr (Or.inr (Or.inl h1))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl h1)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h1))))
+    have h3 : Upd { a with edit := none } { b with edit := none } :=
+      { h with
+        fields := ⟨h.fields.1, fun k f g hf hg => by
+          rcases h.fields.2 k f g hf hg with hfg | hfg
+          · refine Or.inl fun v h1 h2 => ?_
+            rcases h2 with h2 | ⟨d, h2, -⟩
+            · exact hfg v h1 (Or.inl h2)
+            · cases h2
+          · exact Or.inr hfg⟩
+        edit := Or.inr (Or.inl rfl)
+        word := h.word }
+    rcases h3.kp.acc (G := False) (H := False) ⟨False.elim, False.elim⟩ h2 with h4 | h4 | h4
+    · exact Or.inl h4
+    · obtain ⟨-, d, k, f, h5, -⟩ := h4; cases h5
+    · exact Or.inr (Or.inr h4)
+theorem kss_same {a b : Hv} (h : b = a) : Kss a b := h ▸ Kss.refl a
+
+theorem core.engine.draw.Engine.unread.kss (self : core.engine.Engine) :
+    K (core.engine.draw.Engine.unread self) (fun r => Kss (hv self) (hv r)) := by
+  unfold core.engine.draw.Engine.unread
+  kw
+  all_goals (refine Upd.kss ?_; k_upd)
+theorem core.engine.draw.Engine.say_for.kss (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) (ms : Std.U64) :
+    K (core.engine.draw.Engine.say_for self say tone ms) (fun r => Kss (hv self) (hv r)) := by
+  unfold core.engine.draw.Engine.say_for
+  refine K.bind (Q := fun s => Kss (hv self) (hv s) ∧ s.just_left = none) ?_ ?_
+  · intro r hr
+    exact ⟨core.engine.draw.Engine.unread.kss _ r hr, (core.engine.draw.Engine.unread.kp _ r hr).2.1⟩
+  rintro s - ⟨h1, h2⟩
+  kw
+  all_goals (refine h1.trans (Upd.kss ?_); k_upd)
+
+theorem grab_name (self : core.engine.Engine) : K (core.engine.edit.Engine.grab self) (fun o =>
+    ∀ c, o = some c → ∃ k f, self.field = some k ∧ self.view.fields.val[k.val]? = some f ∧ c.name = f.name) := by
+  unfold core.engine.edit.Engine.grab
+  k_simp
+  kt
+  all_goals first
+    | (intro c h; cases h; done)
+    | (intro c h; cases h; exact ⟨_, _, by assumption, by assumption, rfl⟩)
+theorem grab_strict (self : core.engine.Engine) : K (core.engine.edit.Engine.grab self) (fun o =>
+    ∀ id label v, SHopen id label v (hv self) → ∃ c, o = some c ∧ IsC id label v c) := by
+  intro o ho id label v h
+  obtain ⟨c, h1, h2⟩ := (grab_is self o ho).2.1 id label v h.l
+  obtain ⟨k, f, h3, h4, h5⟩ := grab_name self o ho c h1
+  obtain ⟨-, d, k', f', -, h6, h7, -, h8, -⟩ := h
+  dsimp only at h6 h7
+  rw [h3] at h6; cases h6; rw [h4] at h7; cases h7
+  exact ⟨c, h1, h2.1, h5.trans h8, h2.2⟩
+
+/-- An open edit is put behind the settings. -/
+theorem stow_settings {s : core.engine.Engine} {o : Option core.memory.Carried} {m : core.memory.Memory} {t : core.engine.stack.Todo}
+    (hg : ∀ id label v, SHopen id label v (hv s) → ∃ c, o = some c ∧ IsC id label v c) (h0 : s.memory.settings.open = none)
+    (h1 : m.settings.open = o) (h2 : m.log = s.memory.log) (ht : ∀ x ∈ todos s.todo, x ∈ todos t) :
+    Ks (hv s) (hv { s with edit := none, memory := m, todo := t }) := by
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, fun g hn => ?_⟩, ?_⟩⟩
+  · obtain ⟨x, h3, h4⟩ := ha.hand g hn; exact ⟨x, ht x h3, h4⟩
+  rintro id label v (h3 | h3 | h3 | ⟨c, h3, h4 | ⟨h5, h4⟩ | h4⟩ | ⟨x, h3, h4⟩ | h3)
+  · exact Or.inl h3
+  · obtain ⟨c, h4, h5⟩ := hg id label v h3
+    exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h5.l, Or.inr (Or.inl ⟨h5.2.1, h1.trans h4⟩)⟩)))
+  · exact Or.inr (Or.inr (Or.inl h3))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inl h4⟩)))
+  · dsimp only at h4; rw [h0] at h4; cases h4
+  · refine Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inr (Or.inr ?_)⟩)))
+    dsimp only; rw [h2]; exact h4
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨x, h3.imp_left (ht x), h4⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3))))
+/-- An open edit is put behind the log. -/
+theorem stow_log {s : core.engine.Engine} {o : Option core.memory.Carried} {m : core.memory.Memory} {x : Option core.ids.FieldId}
+    (hg : ∀ id label v, SHopen id label v (hv s) → ∃ c, o = some c ∧ IsC id label v c) (h0 : s.memory.log = none)
+    (h1 : m.log = some { «open» := o, field := x }) (h2 : m.settings.open = s.memory.settings.open) :
+    Ks (hv s) (hv { s with edit := none, memory := m }) := by
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, ha.hand⟩, ?_⟩⟩
+  rintro id label v (h3 | h3 | h3 | ⟨c, h3, h4 | ⟨h5, h4⟩ | ⟨h5, b, h4, -⟩⟩ | h3 | h3)
+  · exact Or.inl h3
+  · obtain ⟨c, h4, h5⟩ := hg id label v h3
+    exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h5.l, Or.inr (Or.inr ⟨h5.2.1, _, h1, h4⟩)⟩)))
+  · exact Or.inr (Or.inr (Or.inl h3))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inl h4⟩)))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inr (Or.inl ⟨h5, h2.trans h4⟩)⟩)))
+  · dsimp only at h4; rw [h0] at h4; cases h4
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h3))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3))))
+
+theorem core.engine.settings.Engine.give_up_waiting.kss (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.give_up_waiting self) (fun r => Kss (hv self) (hv r)) := by
+  unfold core.engine.settings.Engine.give_up_waiting core.engine.draw.Engine.tell_lost
+  kw
+  all_goals (refine Upd.kss ?_; k_upd)
+
+/-- Leaving a field does not touch what waits behind the log. -/
+theorem put_log (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.put self place value) (fun r => r.memory.log = self.memory.log) := by
+  refine K.mono (put_shape self place value) ?_
+  rintro r - (⟨-, rfl⟩ | ⟨f, c, w, F, O, -, -, -, rfl, -⟩) <;> rfl
+theorem leave_log (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.leave self) (fun r => r.memory.log = self.memory.log) := by
+  have give : ∀ (s : core.engine.Engine) (p : Std.Usize) (v : core.field.Value),
+      K (core.engine.edit.Engine.give_back s p v) (fun r => r.memory.log = s.memory.log) := by
+    intro s p v
+    refine K.mono (give_back_shape s p v) ?_
+    rintro r - (⟨-, rfl⟩ | ⟨f, g, F, O, xs, -, rfl, -⟩) <;> rfl
+  have drop : K (core.engine.edit.Engine.drop_edit self) (fun r => r.memory.log = self.memory.log) := by
+    unfold core.engine.edit.Engine.drop_edit
+    k_simp
+    split
+    · exact K.ok rfl
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro g _ _
+    split
+    · exact K.ok rfl
+    refine K.bind (give _ _ _) ?_
+    intro s _ hs
+    dsimp only at hs
+    try k_simp
+    split
+    · exact K.ok hs
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    rintro ⟨c, b⟩ - -
+    simp only [uncurry_any]
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro _ _ _
+    exact K.ok hs
+  unfold core.engine.edit.Engine.leave
+  dsimp only
+  split
+  · exact K.ok rfl
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · exact K.ok rfl
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ch _ _
+  refine K.bind drop ?_
+  intro s _ hs
+  split
+  · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o _ _
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o1 _ _
+    split
+    · exact K.ok hs
+    split
+    · exact K.ok hs
+    refine K.bind (Q := fun r => r.memory.log = s.memory.log) ?_ ?_
+    · unfold core.engine.draw.Engine.say core.engine.draw.Engine.say_for core.engine.draw.Engine.unread core.engine.Engine.tell
+      k_simp
+      refine K.bind (Q := fun r => r.memory.log = s.memory.log) ?_ ?_
+      · split
+        · exact K.ok rfl
+        · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+          intro _ _ _
+          exact K.ok rfl
+      intro s1 _ h1
+      kt
+      all_goals exact h1
+    intro s1 _ h1
+    split
+    · exact K.ok (h1.trans hs)
+    · exact K.ok (h1.trans hs)
+  · exact K.ok hs
+
+theorem core.engine.settings.Engine.settings.ks (self : core.engine.Engine) (tab : Option core.ids.TabId) :
+    K (core.engine.settings.Engine.settings self tab) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.settings.Engine.settings
+  have k0 : Ks (hv self) (hv self) ∧ Nj self self := ⟨(Kq.refl _).ks, Nj.refl _⟩
+  have shut : K (do
+      let self1 ← core.engine.edit.Engine.leave self
+      let said ← core.engine.edit.Engine.left_word self1
+      let «to» ← core.engine.search.Engine.home_after_settings self1
+      let t ← core.engine.stack.Todo.push self1.todo (core.engine.Then.SettingsLeft said)
+      core.engine.draw.Engine.go { self1 with todo := t } (core.view.Goto.State «to»))
+      (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    refine K.bind (core.engine.edit.Engine.leave.kp _) ?_
+    rintro s1 - ⟨h1, -, -, n1, -⟩
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro said _ _
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro dest _ _
+    refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.mono (core.engine.draw.Engine.go.kp _ _) ?_
+    rintro r - ⟨h2, n2, -⟩
+    refine ⟨Kq.ks (h1.then (Kq.then (Upd.kp ?_) h2)), n1.trans (Nj.trans ⟨rfl, id⟩ n2)⟩
+    k_upd
+  have opened : ∀ id : core.ids.StateId, K (do
+      let o1 ← core.engine.focus.Engine.facts self
+      let «from» ←
+        match o1 with
+        | none => ok self.state
+        | some f =>
+          if f.service
+          then core.engine.search.Engine.home self
+          else ok self.state
+      let self1 ← core.engine.settings.Engine.give_up_waiting self
+      let wa ← core.engine.focus.Engine.was_at self1
+      let o2 ← core.engine.edit.Engine.grab self1
+      let o3 ← core.engine.focus.Engine.search_caret self1
+      let t ←
+        match tab with
+        | none => ok self1.todo
+        | some tab1 =>
+          core.engine.stack.Todo.push self1.todo
+            (core.engine.Then.SettingsTab tab1)
+      core.engine.draw.Engine.go
+        {
+          self1
+            with
+            edit := none,
+            memory :=
+              {
+                self1.memory
+                  with
+                  settings :=
+                    {
+                      «from» := (some «from»),
+                      «at» := (some wa),
+                      «open» := o2,
+                      caret := o3
+                    }
+              },
+            todo := t
+        } (core.view.Goto.State id)) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro id
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o1 _ _
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro from' _ _
+    refine K.bind (Q := fun s => Kss (hv self) (hv s) ∧ Nj self s ∧ s.memory.settings.open = none) ?_ ?_
+    · intro r hr
+      obtain ⟨-, -, -, h3, h4, h5⟩ := core.engine.settings.Engine.give_up_waiting.kp _ r hr
+      exact ⟨core.engine.settings.Engine.give_up_waiting.kss _ r hr, ⟨by rw [h3], fun h => h4.trans h⟩, h5⟩
+    rintro s1 - ⟨h1, n1, h2⟩
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro wa _ _
+    refine K.bind (grab_strict _) ?_
+    intro o2 _ hg
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o3 _ _
+    refine K.bind (Q := fun t => ∀ x ∈ todos s1.todo, x ∈ todos t) ?_ ?_
+    · split
+      · exact K.ok fun _ h => h
+      · refine K.mono (todos_push_k _ _) ?_
+        intro t _ ht x hx; rw [ht]; exact List.mem_cons_of_mem _ hx
+    intro t _ ht
+    refine K.mono (core.engine.draw.Engine.go.kp _ _) ?_
+    rintro r - ⟨h3, n3, -⟩
+    refine ⟨h1.then (Ks.then ?_ h3), n1.trans (Nj.trans ⟨rfl, _root_.id⟩ n3)⟩
+    exact stow_settings hg h2 rfl rfl ht
+  have tabs : ∀ tab1, K (core.engine.settings.Engine.settings_tab self tab1) (fun r => Ks (hv self) (hv r) ∧ Nj self r) :=
+    fun tab1 => K.mono (core.engine.settings.Engine.settings_tab.kp _ _) (fun _ _ h => ⟨h.1.ks, h.2⟩)
+  repeat' first
+    | exact K.ok k0
+    | exact shut
+    | exact opened _
+    | exact tabs _
+    | split
+    | (refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro _ _ _; try dsimp only)
+
+theorem behind_none (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.draft_behind_the_log self) (fun r => r.1 = none →
+      ∀ b c, self.memory.log = some b → b.open = some c → c.draft = c.before) := by
+  unfold core.engine.settings.Engine.draft_behind_the_log
+  k_simp
+  split
+  · rename_i h
+    refine K.ok ?_
+    intro _ b c h1; rw [h] at h1; cases h1
+  rename_i bl hbl
+  split
+  · rename_i h
+    refine K.ok ?_
+    intro _ b c h1 h2; rw [hbl] at h1; cases h1; rw [h] at h2; cases h2
+  rename_i c hc
+  refine K.bind (T.toK (ne_value _ _)) ?_
+  intro b _ hb
+  split
+  · refine K.ok ?_
+    intro h; dsimp only at h; rw [hc] at h; cases h
+  · rename_i h
+    refine K.ok ?_
+    intro _ b' c' h1 h2; rw [hbl] at h1; cases h1; rw [hc] at h2; cases h2
+    by_contra h3; exact h (hb.2 h3)
+theorem core.engine.settings.Engine.open_log.ks (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.open_log self) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.settings.Engine.open_log
+  have own : K (do
+      let self1 ← core.engine.Engine.tell self core.input.Effect.OpenLog
+      core.engine.draw.Engine.say self1 core.say.Say.LogOpens core.say.Tone.Ok) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    refine K.mono (Q := fun r => Kp (hv self) (hv r) ∧ Nj self r) ?_ (fun _ _ h => ⟨h.1.ks, h.2⟩)
+    kw
+    all_goals k_both
+  have opened : ∀ (state : core.ids.StateId) (field : Option core.ids.FieldId), K (do
+      let (o1, self1) ← core.engine.settings.Engine.draft_behind_the_log self
+      let (self2, «open») ←
+        match o1 with
+        | none =>
+          do
+          let open1 ← core.engine.edit.Engine.grab self1
+          ok (self1, open1)
+        | some _ =>
+          do
+          let self3 ← core.engine.edit.Engine.leave self1
+          let o2 ← core.engine.edit.Engine.left_word self3
+          let e ←
+            match o2 with
+            | none => ok self3
+            | some l =>
+              do
+              let t ←
+                core.engine.stack.Todo.push self3.todo
+                  (core.engine.Then.SayLeft l)
+              ok { self3 with todo := t }
+          ok (e, o1)
+      core.engine.draw.Engine.go
+        {
+          self2
+            with
+            edit := none,
+            memory := { self2.memory with log := (some { «open», field }) }
+        } (core.view.Goto.State state)) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro state field
+    refine K.bind (core.engine.settings.Engine.draft_behind_the_log.kp _) ?_
+    rintro ⟨o1, s1⟩ hd0 ⟨h1, n1, l1, e1⟩
+    have hd1 := behind_none _ _ hd0
+    try dsimp only at h1 n1 l1 e1 hd1
+    simp only [uncurry_any]
+    refine K.bind (Q := fun p => ∃ m : core.memory.Memory, m = { p.1.memory with log := (some { «open» := p.2, field }) } ∧
+      Ks (hv self) (hv { p.1 with edit := none, memory := m }) ∧ Nj self p.1) ?_ ?_
+    · split
+      · refine K.bind (grab_strict _) ?_
+        intro o _ hg
+        refine K.ok ⟨_, rfl, ?_, n1⟩
+        have h2 : Kss (hv self) (hv s1) := by
+          refine ⟨fun x hx => h1.1 x hx, fun ha => ⟨(h1.2 ha).1, ?_⟩⟩
+          rintro id label v h
+          rcases h with h | h | h | h | h | h
+          · exact Or.inl (by rw [e1]; exact h)
+          · exact Or.inr (Or.inl (by rw [e1]; exact h))
+          · exact Or.inr (Or.inr (Or.inl (by rw [e1]; exact h)))
+          · obtain ⟨c, h3, h4 | ⟨h5, h4⟩ | ⟨h5, b, h6, h7⟩⟩ := h
+            · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inl (by rw [e1]; exact h4)⟩)))
+            · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h3, Or.inr (Or.inl ⟨h5, by rw [e1]; exact h4⟩)⟩)))
+            · exact absurd (hd1 rfl b c h6 h7) h3.2.2.1
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by rw [e1]; exact h)))))
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by rw [e1]; exact h)))))
+        exact h2.then (stow_log hg l1 rfl rfl)
+      · rename_i c
+        refine K.bind (Q := fun s => Kp (hv s1) (hv s) ∧ Nj s1 s ∧ s.edit = none ∧ s.memory.log = none) ?_ ?_
+        · intro s hs
+          obtain ⟨h2, h3, -, n2, -⟩ := core.engine.edit.Engine.leave.kp _ s hs
+          exact ⟨h2, n2, h3, (leave_log _ s hs).trans l1⟩
+        rintro s3 - ⟨h2, n2, h3, l3⟩
+        refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+        intro o2 _ _
+        refine K.bind (Q := fun s => ∃ t, s = { s3 with todo := t } ∧ ∀ x ∈ todos s3.todo, x ∈ todos t) ?_ ?_
+        · split
+          · exact K.ok ⟨_, rfl, fun _ h => h⟩
+          · refine K.bind (todos_push_k _ _) ?_
+            intro t _ ht
+            exact K.ok ⟨t, rfl, fun x hx => by rw [ht]; exact List.mem_cons_of_mem _ hx⟩
+        rintro _ - ⟨t, rfl, ht⟩
+        refine K.ok ⟨_, rfl, ?_, n1.trans (n2.trans ⟨rfl, id⟩)⟩
+        have h4 : Kp (hv s3) (hv { s3 with edit := none, todo := t, memory := { s3.memory with log := some { «open» := some c, field } } }) := by
+          refine Upd.kp ?_
+          k_upd
+        refine Kq.ks (((h1.then h2).then h4).end ?_)
+        rintro id label v ⟨c', h5, h6⟩; cases h5
+        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h6.l, Or.inr (Or.inr ⟨h6.2.1, _, rfl, rfl⟩)⟩))))
+    rintro ⟨s2, o⟩ - ⟨m, hm, h2, n2⟩
+    try dsimp only at hm h2 n2
+    simp only [uncurry_any]
+    subst hm
+    refine K.mono (core.engine.draw.Engine.go.kp _ _) ?_
+    rintro r - ⟨h3, n3, -⟩
+    exact ⟨h2.then h3, n2.trans (Nj.trans ⟨rfl, id⟩ n3)⟩
+  have sets : ∀ tab1, K (core.engine.settings.Engine.settings self tab1) (fun r => Ks (hv self) (hv r) ∧ Nj self r) :=
+    fun tab1 => core.engine.settings.Engine.settings.ks _ _
+  repeat' first
+    | exact own
+    | exact opened _ _
+    | exact sets _
+    | split
+    | (refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro _ _ _; try dsimp only)
+
+/-! ## Lost15 -/
+
+/-! ### Loops that may run for ever -/
+
+section
+open Aeneas.Data.Coinductive in
+/-- An effect of a program may do what it likes. -/
+@[reducible] def anyEffect : EffectWP RustEffect where
+  State := Unit
+  wp _ _ _ := True
+open Aeneas.Data.Coinductive in
+instance : EffectWP.Monotonic anyEffect where
+  wp_monotonic _ := fun _ => trivial
+open Aeneas.Data.Coinductive in
+instance : EffectWP.Conjunctive anyEffect where
+  wp_conj := by intros; trivial
+unseal Result in
+open Aeneas.Data.Coinductive in
+theorem K.iff {α : Type _} {m : Result α} {P : α → Prop} : K m P ↔ DWLP anyEffect m (fun v _ => P v) () := by
+  cases m with
+  | ret v =>
+    refine Iff.trans ?_ (DWLP.ret_iff (θ := anyEffect)).symm
+    exact ⟨fun h => h v rfl, fun h => K.ok h⟩
+  | div => exact ⟨fun _ => DWLP.div, fun _ r hr => by simp at hr⟩
+  | vis e c => exact ⟨fun _ => DWLP.vis trivial, fun _ r hr => by simp at hr⟩
+unseal Result in
+open Aeneas.Data.Coinductive in
+theorem K.admissible {α β : Type _} (inv : α → Prop) (post : β → Prop) :
+    Lean.Order.admissible (fun f : α → Result β => ∀ x, inv x → K (f x) post) := by
+  refine Lean.Order.admissible_pi _ (fun x => Lean.Order.admissible_pi _ (fun _ => ?_))
+  have h : (fun f : α → Result β => K (f x) post) = fun f => DWLP anyEffect (f x) (fun v _ => post v) () :=
+    funext fun f => propext K.iff
+  rw [h]
+  exact Lean.Order.admissible_apply (fun _ m => DWLP anyEffect m (fun v _ => post v) ()) x (DWLP.admissible anyEffect _ ())
+end
+/-- What a loop keeps is so when it ends. -/
+theorem K.loops {α β : Type _} (inv : α → Prop) {post : β → Prop}
+    {body : α → Result (ControlFlow α β)} {x : α} (hInv : inv x)
+    (hBody : ∀ x, inv x → K (body x) (fun r => match r with | .done y => post y | .cont x' => inv x')) :
+    K (Aeneas.Std.loop body x) post := by
+  refine Aeneas.Std.loop.fixpoint_induct body (fun f => ∀ x, inv x → K (f x) post) (K.admissible _ _) ?_ x hInv
+  intro f _ hf x hx
+  refine K.bind (hBody x hx) ?_
+  intro r _ hr
+  cases r with
+  | done y => exact K.ok hr
+  | cont x' => exact hf x' hr
+
+/-! ## Lost16 -/
+
+theorem hold_wrong (c : core.field.Control) :
+    K (core.field.Control.hold_wrong_part c) (fun r => core.field.Control.value r = core.field.Control.value c) := by
+  unfold core.field.Control.hold_wrong_part
+  kt
+  all_goals first
+    | rfl
+    | (simp only [core.field.Control.value]; done)
+
+theorem core.engine.command.Engine.refuse.kp (self : core.engine.Engine) (hq : self.view.question ≠ none) :
+    K (core.engine.command.Engine.refuse self) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧ (r.1 = false → r.2 = self)) := by
+  unfold core.engine.command.Engine.refuse
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _, fun _ => rfl⟩
+  have h0 : Kp (hv self) (hv { self with edit := none }) := by
+    refine Upd.kp ?_
+    k_upd
+  refine K.bind (enter_kp _ _ (fun _ id label v h => absurd h.1 hq)) ?_
+  rintro ⟨b, s⟩ - ⟨h2, n2, -⟩
+  try dsimp only at h2 n2
+  simp only [uncurry_any]
+  k_simp
+  split
+  · rename_i hf
+    refine K.ok ⟨?_, n2, fun h => by cases h⟩
+    exact h0.then h2
+  · refine K.bind (hold_wrong _) ?_
+    intro c _ hc
+    refine K.ok ⟨(h0.then h2).then (Upd.kp ?_), Nj.trans (Nj.trans ⟨rfl, id⟩ n2) ⟨rfl, id⟩, fun h => by cases h⟩
+    k_upd
+    refine each_set (by assumption) ?_
+    exact same_value hc rfl rfl rfl id id
+
+macro "s_skip" : tactic => `(tactic| (refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro _ _ _; try dsimp only))
+
+theorem core.engine.command.Engine.run_command.ks (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.command.Engine.run_command self place) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.run_command
+  have k0 : Kss (hv self) (hv self) ∧ Nj self self := ⟨Kss.refl _, Nj.refl _⟩
+  have low : ∀ {s : core.engine.Engine} {m : Result core.engine.Engine}, Kss (hv self) (hv s) ∧ Nj self s →
+      K m (fun r => Kp (hv s) (hv r) ∧ Nj s r) → K m (fun r => Ks (hv self) (hv r) ∧ Nj self r) :=
+    fun h1 h2 => K.mono h2 (fun _ _ h => ⟨h1.1.then h.1.ks, h1.2.trans h.2⟩)
+  have log : ∀ {s : core.engine.Engine}, Kss (hv self) (hv s) ∧ Nj self s →
+      K (core.engine.settings.Engine.open_log s) (fun r => Ks (hv self) (hv r) ∧ Nj self r) :=
+    fun h1 => K.mono (core.engine.settings.Engine.open_log.ks _) (fun _ _ h => ⟨h1.1.then h.1, h1.2.trans h.2⟩)
+  have sleeps : ∀ (c : core.view.Command), K (do
+        let self1 ← core.engine.command.Engine.say_why self c.why
+        core.engine.Engine.tell self1 (core.input.Effect.Refused c.id)) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro c
+    refine low k0 ?_
+    kw
+    all_goals k_both
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  split
+  · exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+  rename_i c _
+  -- what is done when nothing keeps the command
+  have rest : ∀ s : core.engine.Engine, Kss (hv self) (hv s) ∧ Nj self s → K (do
+      let b1 ←
+        core.view.Chord.Insts.CoreCmpPartialEqChord.eq c.key
+          (core.view.Chord.F 5#u8)
+      if b1
+      then core.engine.command.Engine.f5 s (some c.id) c.goto c.done
+      else
+        let b2 ←
+          core.view.Chord.Insts.CoreCmpPartialEqChord.eq c.key
+            (core.view.Chord.F 1#u8)
+        if b2
+        then
+          let b3 := core.option.Option.is_none c.goto
+          if b3
+          then core.engine.settings.Engine.open_log s
+          else
+            match c.goto with
+            | none => core.engine.command.Engine.act_at_once s place
+            | some goto =>
+              core.engine.command.Engine.lead s
+                (core.input.Effect.Command c.id none) goto c.done
+        else
+          match c.goto with
+          | none => core.engine.command.Engine.act_at_once s place
+          | some goto =>
+            core.engine.command.Engine.lead s
+              (core.input.Effect.Command c.id none) goto c.done) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro s h1
+    repeat' first
+      | exact log h1
+      | exact low h1 (core.engine.command.Engine.f5.kp _ _ _ _)
+      | exact low h1 (core.engine.command.Engine.act_at_once.kp _ _)
+      | exact low h1 (core.engine.command.Engine.lead.kp _ _ _ _)
+      | split
+      | s_skip
+  have asked : ∀ s : core.engine.Engine, Kss (hv self) (hv s) ∧ Nj self s → s.view.question ≠ none → K (do
+            let (b1, self1) ← core.engine.command.Engine.refuse s
+            if b1
+            then ok self1
+            else
+              let b2 ←
+                core.view.Chord.Insts.CoreCmpPartialEqChord.eq c.key
+                  (core.view.Chord.F 5#u8)
+              if b2
+              then
+                core.engine.command.Engine.f5 self1 (some c.id) c.goto c.done
+              else
+                let b3 ←
+                  core.view.Chord.Insts.CoreCmpPartialEqChord.eq c.key
+                    (core.view.Chord.F 1#u8)
+                if b3
+                then
+                  let b4 := core.option.Option.is_none c.goto
+                  if b4
+                  then core.engine.settings.Engine.open_log self1
+                  else
+                    match c.goto with
+                    | none =>
+                      core.engine.command.Engine.act_at_once self1 place
+                    | some goto =>
+                      core.engine.command.Engine.lead self1
+                        (core.input.Effect.Command c.id none) goto c.done
+                else
+                  match c.goto with
+                  | none => core.engine.command.Engine.act_at_once self1 place
+                  | some goto =>
+                    core.engine.command.Engine.lead self1
+                      (core.input.Effect.Command c.id none) goto c.done) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro s h1 hq
+    refine K.bind (core.engine.command.Engine.refuse.kp _ hq) ?_
+    rintro ⟨b, s1⟩ - ⟨h2, n2, h3⟩
+    try dsimp only at h2 n2 h3
+    simp only [uncurry_any]
+    split
+    · exact K.ok ⟨h1.1.then h2.ks, h1.2.trans n2⟩
+    · rename_i hb
+      obtain rfl := h3 (by simpa using hb)
+      exact rest _ h1
+  have whole : ∀ s : core.engine.Engine, Kss (hv self) (hv s) ∧ Nj self s → ∀ b, b = s.view.question.isSome → b = true →
+      K (core.engine.command.Engine.refuse s) (fun _ => s.view.question ≠ none) :=
+    fun s _ b hb hb' _ _ => is_some_ne (hb' ▸ hb).symm
+  split
+  · split
+    · exact sleeps c
+    · refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+      intro b _ hb
+      split
+      · rename_i h; subst h
+        split
+        · exact asked _ k0 (is_some_ne hb.symm)
+        · exact rest _ k0
+      · exact rest _ k0
+  · exact low k0 (core.engine.command.Engine.look_again.kp _ _)
+  · exact core.engine.settings.Engine.settings.ks _ _
+  · split
+    · exact sleeps c
+    · refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+      intro b _ hb
+      split
+      · rename_i h; subst h
+        simp only [if_true]
+        split
+        · exact asked _ k0 (is_some_ne hb.symm)
+        · exact rest _ k0
+      · refine low k0 ?_
+        kw
+        all_goals k_both
+  · split
+    · exact sleeps c
+    · exact low k0 (core.engine.command.Engine.reveal.kp _ _ _)
+  · split
+    · exact sleeps c
+    · refine K.bind (Q := fun s => Kss (hv self) (hv s) ∧ Nj self s) ?_ ?_
+      · intro s hs
+        obtain ⟨-, h1, -, -, h2, -⟩ := core.engine.draw.Engine.say.kp _ _ _ s hs
+        exact ⟨core.engine.draw.Engine.say_for.kss _ _ _ _ s hs, by rw [h2], fun _ => h1⟩
+      intro s _ h1
+      refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+      intro b _ hb
+      split
+      · rename_i h; subst h
+        split
+        · exact asked _ h1 (is_some_ne hb.symm)
+        · exact rest _ h1
+      · exact rest _ h1
+
+/-! ## Lost17 -/
+
+theorem core.engine.command.Engine.run_by_id.ks (self : core.engine.Engine) (id : core.ids.CommandId) :
+    K (core.engine.command.Engine.run_by_id self id) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.run_by_id
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact core.engine.command.Engine.run_command.ks _ _
+    | split
+    | s_skip
+theorem core.engine.command.Engine.run_primary.ks (self : core.engine.Engine) :
+    K (core.engine.command.Engine.run_primary self) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.run_primary
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact core.engine.command.Engine.run_by_id.ks _ _
+    | split
+    | s_skip
+theorem K.ks {self : core.engine.Engine} {m : Result core.engine.Engine} (h : K m (fun r => Kp (hv self) (hv r) ∧ Nj self r)) :
+    K m (fun r => Ks (hv self) (hv r) ∧ Nj self r) := K.mono h (fun _ _ h => ⟨h.1.ks, h.2⟩)
+theorem core.engine.command.Engine.run.ks (self : core.engine.Engine) (hit : core.engine.command.Hit) :
+    K (core.engine.command.Engine.run self hit) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.command.Engine.run
+  split
+  · exact core.engine.command.Engine.run_command.ks _ _
+  · exact (core.engine.command.Engine.open_tab.kp _ _).ks
+  · exact (core.engine.command.Engine.retry.kp _).ks
+  · exact (core.engine.command.Engine.drop_failed.kp _).ks
+  · exact core.engine.settings.Engine.open_log.ks _
+  · exact (core.engine.command.Engine.look_again.kp _ _).ks
+theorem core.engine.edit.Engine.next_field.kp (self : core.engine.Engine) (from' : Std.Usize) (d : Std.U32) (f : Bool) :
+    K (core.engine.edit.Engine.next_field self from' d f) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.edit.Engine.next_field
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  dsimp only
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  rename_i he
+  have he : self.edit = none := by
+    cases h : self.edit with
+    | none => rfl
+    | some d => exact absurd (by rw [h]; rfl) he
+  have go : ∀ next, K (do
+      let (_, self1) ← core.engine.edit.Engine.enter self next
+      ok self1) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    intro next
+    refine K.bind (enter_kp _ _ ?_) ?_
+    · rintro - id label v ⟨-, d, k, f, h, -⟩; dsimp only at h; rw [he] at h; cases h
+    rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+    exact K.ok ⟨h1, n1⟩
+  repeat' first
+    | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    | exact go _
+    | split
+    | s_skip
+theorem core.engine.clock.Engine.alt.kp (self : core.engine.Engine) (down : Bool) :
+    K (core.engine.clock.Engine.alt self down) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.alt
+  kw
+  all_goals k_both
+theorem core.engine.clock.Engine.time_is_up.kp (self : core.engine.Engine) :
+    K (core.engine.clock.Engine.time_is_up self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.time_is_up
+  kw
+  all_goals k_both
+theorem core.engine.clock.Engine.begin_save.kp (self : core.engine.Engine) (i : Std.Usize) :
+    K (core.engine.clock.Engine.begin_save self i) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.begin_save
+  refine K.bind (Q := fun p => hv p.2 = hv self ∧ p.2.view = self.view) ?_ ?_
+  · unfold core.engine.clock.Engine.whose_turn
+    k_simp
+    kt
+    all_goals exact ⟨rfl, rfl⟩
+  rintro ⟨o, s⟩ - ⟨h1, h2⟩
+  try dsimp only at h1 h2
+  simp only [uncurry_any]
+  have k0 : Kp (hv self) (hv s) ∧ Nj self s := ⟨h1 ▸ Kq.refl _, by rw [h2], fun h => by have := congrArg Hv.jl h1; exact this.trans h⟩
+  split
+  · exact K.ok k0
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o1 _ _
+  split
+  · exact K.ok k0
+  k_simp
+  split
+  · refine K.ok ⟨k0.1.then (Upd.kp ?_), k0.2.trans ⟨rfl, id⟩⟩
+    k_upd
+  · refine K.ok ⟨k0.1.then (Upd.kp ?_), k0.2.trans ⟨rfl, id⟩⟩
+    k_upd
+theorem core.engine.clock.Engine.begun.kp (self : core.engine.Engine) :
+    K (core.engine.clock.Engine.begun self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.begun core.engine.clock.Engine.begun_loop
+  dsimp only
+  refine K.loops (fun x => Kp (hv self) (hv x.1) ∧ Nj self x.1) ⟨Kq.refl _, Nj.refl _⟩ ?_
+  rintro ⟨s, i⟩ ⟨h1, n1⟩
+  dsimp only
+  unfold core.engine.clock.Engine.begun_loop.body
+  split
+  · refine K.bind (core.engine.clock.Engine.begin_save.kp _ _) ?_
+    rintro s1 - ⟨h2, n2⟩
+    k_simp
+    exact K.ok ⟨h1.then h2, n1.trans n2⟩
+  · exact K.ok ⟨h1, n1⟩
+theorem core.engine.clock.Engine.end_save.kp (self : core.engine.Engine) (i : Std.Usize) (hj : self.just_left = none) :
+    K (core.engine.clock.Engine.end_save self i) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.end_save
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨o, v⟩ - -
+  simp only [uncurry_any]
+  split
+  · refine K.ok ⟨?_, ⟨rfl, id⟩⟩
+    refine Upd.kp ?_
+    k_upd
+  rename_i b
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro place _ _
+  refine K.bind (Q := fun V => Kp (hv self) (hv { self with view := V, memory := { self.memory with busy := v } }) ∧ V.question = self.view.question) ?_ ?_
+  · split
+    · refine K.ok ⟨Upd.kp ?_, rfl⟩
+      k_upd
+    · k_simp
+      split
+      · simp only [bind_ok']
+        refine K.ok ⟨Upd.kp ?_, rfl⟩
+        k_upd
+      · simp only [bind_ok']
+        refine K.ok ⟨Upd.kp ?_, rfl⟩
+        k_upd
+  rintro V - ⟨h1, h2⟩
+  try dsimp only
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ed _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b2 _ _
+  split
+  · exact K.ok ⟨h1, h2, id⟩
+  split
+  · exact K.ok ⟨h1, h2, id⟩
+  · refine K.mono (core.engine.draw.Engine.say.kp _ _ _) ?_
+    rintro r - ⟨h3, j3, -, -, v3, -⟩
+    exact ⟨h1.then h3, by rw [v3]; exact h2, fun _ => j3⟩
+theorem second_is (self : core.engine.Engine) (time : Std.U64) :
+    K (core.engine.clock.Engine.second self time) (fun r => ∃ c n, r.2 = { self with counting := c, now := n }) := by
+  unfold core.engine.clock.Engine.second
+  kt
+  all_goals exact ⟨_, _, rfl⟩
+theorem core.engine.clock.Engine.next_until.kp (self : core.engine.Engine) (time : Std.U64) (hj : self.just_left = none) :
+    K (core.engine.clock.Engine.next_until self time) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.clock.Engine.next_until
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  have other : K (if time > self.now then ok (false, { self with now := time }) else ok (false, self))
+      (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+    split
+    · exact K.ok ⟨Kq.refl _, rfl, id⟩
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  split
+  · exact other
+  rename_i p _
+  obtain ⟨at', due⟩ := p
+  simp only [uncurry_any]
+  split
+  · split
+    · refine K.bind (core.engine.clock.Engine.begun.kp _) ?_
+      rintro s - ⟨h1, n1⟩
+      exact K.ok ⟨h1, Nj.trans ⟨rfl, id⟩ n1⟩
+    · refine K.bind (core.engine.clock.Engine.end_save.kp _ _ hj) ?_
+      rintro s - ⟨h1, n1⟩
+      exact K.ok ⟨h1, Nj.trans ⟨rfl, id⟩ n1⟩
+    · refine K.ok ⟨Upd.kp ?_, rfl, id⟩
+      k_upd
+    · refine K.bind (second_is _ _) ?_
+      rintro ⟨b, s⟩ - ⟨c, n, h⟩
+      dsimp only at h; subst h
+      simp only [uncurry_any]
+      split
+      · refine K.bind (todos_push_k _ _) ?_
+        intro t _ ht
+        refine K.bind (todos_push_k _ _) ?_
+        intro t1 _ ht1
+        refine K.bind (todos_push_k _ _) ?_
+        intro t2 _ ht2
+        refine K.bind (core.engine.Engine.tell.kp _ _) ?_
+        rintro _ - ⟨O, rfl, hO⟩
+        refine K.ok ⟨Upd.kp ?_, rfl, id⟩
+        k_upd
+      · exact K.ok ⟨Kq.refl _, rfl, id⟩
+  · exact other
+theorem core.engine.clock.Engine.until.kp (self : core.engine.Engine) (time : Std.U64) (hj : self.just_left = none) :
+    K (core.engine.clock.Engine.until self time) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.until core.engine.clock.Engine.until_loop
+  refine K.loops (fun x => Kp (hv self) (hv x) ∧ Nj self x) ⟨Kq.refl _, Nj.refl _⟩ ?_
+  rintro s ⟨h1, n1⟩
+  unfold core.engine.clock.Engine.until_loop.body
+  refine K.bind (core.engine.clock.Engine.next_until.kp _ _ (n1.2 hj)) ?_
+  rintro ⟨b, s1⟩ - ⟨h2, n2⟩
+  try dsimp only at h2 n2
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨h1.then h2, n1.trans n2⟩
+  · exact K.ok ⟨h1.then h2, n1.trans n2⟩
+
+/-! ## Lost18 -/
+
+theorem todos_pop_k (t : core.engine.stack.Todo) :
+    K (core.engine.stack.Todo.pop t) (fun r => (r.1 = none → ∀ x ∈ todos t, x ∈ todos r.2) ∧ ∀ x, r.1 = some x → todos t = x :: todos r.2) := by
+  by_cases h : TodoIn t
+  · refine K.mono (T.toK (core.engine.stack.Todo.pop.within t h)) ?_
+    rintro ⟨o, t'⟩ - ⟨-, h1, h2, -⟩
+    dsimp only at h1 h2 ⊢
+    cases hl : todos t with
+    | nil =>
+      rw [hl] at h1
+      refine ⟨?_, ?_⟩
+      · rintro - x hx; cases hx
+      · intro x hx; rw [h1] at hx; cases hx
+    | cons y l =>
+      rw [hl] at h1 h2
+      refine ⟨?_, ?_⟩
+      · intro hx; rw [h1] at hx; cases hx
+      · intro x hx; rw [h1] at hx; cases hx; rw [h2]; rfl
+  · unfold core.engine.stack.Todo.pop
+    unfold TodoIn at h
+    split
+    · exact K.ok ⟨fun _ _ h => h, by simp⟩
+    k_simp
+    have hn : t.slots.val[(core.num.Usize.saturating_sub t.count 1#usize).val]? = none := by
+      refine List.getElem?_eq_none ?_
+      have : (core.num.Usize.saturating_sub t.count 1#usize).val = t.count.val - 1 := by simp
+      omega
+    have hi : (core.num.Usize.saturating_sub t.count 1#usize).val = t.count.val - 1 := by simp
+    rw [hn]
+    refine K.ok ⟨fun _ x hx => ?_, by simp⟩
+    unfold todos at hx ⊢
+    simp only [vec_mk_val, slice_set_none, vec_slice_val] at hx ⊢
+    rw [List.mem_reverse] at hx ⊢
+    rw [List.take_of_length_le (by omega)] at hx ⊢
+    exact hx
+
+/-- Entries went from what was put off to what is left to do. -/
+theorem moved {self : core.engine.Engine} {T A : core.engine.stack.Todo} (h1 : ∀ x ∈ todos self.todo, x ∈ todos T)
+    (h2 : ∀ x ∈ todos self.after, x ∈ todos T ∨ x ∈ todos A) : Kp (hv self) (hv { self with todo := T, after := A }) := by
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, fun h hn => ?_⟩, fun id label v h => Or.inr ?_⟩⟩
+  · obtain ⟨t, h3, h4⟩ := ha.hand h hn; exact ⟨t, h1 t h3, h4⟩
+  · rcases h with h | h | h | h | ⟨t, h, h3⟩ | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨t, h.elim (fun h => Or.inl (h1 t h)) (h2 t), h3⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+theorem core.engine.Engine.put_back.kp (self : core.engine.Engine) :
+    K (core.engine.Engine.put_back self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.Engine.put_back core.engine.Engine.put_back_loop
+  refine K.loops (fun x => Kp (hv self) (hv x) ∧ Nj self x) ⟨Kq.refl _, Nj.refl _⟩ ?_
+  rintro s ⟨h1, n1⟩
+  unfold core.engine.Engine.put_back_loop.body core.engine.Engine.put_one_back
+  simp only [bind_bind]
+  refine K.bind (todos_pop_k _) ?_
+  rintro ⟨o, t⟩ - ⟨h2, h3⟩
+  dsimp only at h2 h3
+  simp only [uncurry_any]
+  split
+  · simp only [bind_ok', uncurry_any]
+    refine K.ok ⟨h1.then (moved (fun _ h => h) (fun x hx => Or.inr (h2 rfl x hx))), n1.trans ⟨rfl, id⟩⟩
+  · rename_i x
+    simp only [bind_bind]
+    refine K.bind (todos_push_k _ _) ?_
+    intro t1 _ ht1
+    simp only [bind_ok', uncurry_any]
+    refine K.ok ⟨h1.then (moved (fun y hy => ?_) (fun y hy => ?_)), n1.trans ⟨rfl, id⟩⟩
+    · rw [ht1]; exact List.mem_cons_of_mem _ hy
+    · rw [h3 x rfl] at hy; rw [ht1]
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact Or.inl (List.mem_cons_self ..)
+      · exact Or.inr hy
+theorem core.engine.clock.Engine.time_goes_on.kp (self : core.engine.Engine) (time : Std.U64) :
+    K (core.engine.clock.Engine.time_goes_on self time) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.clock.Engine.time_goes_on
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · refine K.bind (core.engine.draw.Engine.unread.kp _) ?_
+    rintro s1 - ⟨h1, j1, -, -, v1⟩
+    refine K.bind (core.engine.edit.Engine.choose_all.kp _) ?_
+    rintro s2 - ⟨h2, n2⟩
+    refine K.mono (core.engine.clock.Engine.until.kp _ _ (n2.2 j1)) ?_
+    rintro r - ⟨h3, n3⟩
+    exact ⟨(h1.then h2).then h3, by rw [n3.1, n2.1, v1], fun _ => n3.2 (n2.2 j1)⟩
+  · refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.mono (core.engine.Engine.put_back.kp _) ?_
+    rintro r - ⟨h1, n1⟩
+    refine ⟨Kq.then (Upd.kp ?_) h1, Nj.trans ⟨rfl, id⟩ n1⟩
+    k_upd
+
+/-! ### The hand -/
+
+theorem closed_open {self : core.engine.Engine} (h : self.edit = none) (id label v) : ¬ Hopen id label v (hv self) := by
+  rintro ⟨-, d, k, f, h1, -⟩; dsimp only at h1; rw [h] at h1; cases h1
+theorem core.engine.hand.Engine.enter_once.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.hand.Engine.enter_once self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.enter_once
+  dsimp only
+  split
+  · rename_i he
+    have he : self.edit = none := by simpa [core.option.Option.is_none] using he
+    refine K.bind (enter_kp _ _ (fun _ id label v h => absurd h (closed_open he id label v))) ?_
+    rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+    exact K.ok ⟨h1, n1⟩
+  · refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+    intro b _ hb
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    · rename_i h
+      refine K.bind (enter_kp _ _ (fun hp => absurd (hb.2 hp) h)) ?_
+      rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+      exact K.ok ⟨h1, n1⟩
+/-- An edit that ends at the value it began with is saved, or the panel is told that it is wrong. -/
+theorem save_same (self : core.engine.Engine) {place : Std.Usize} {f : core.field.Field} {d : core.engine.Edit} (hp : self.field = some place)
+    (hf : self.view.fields.val[place.val]? = some f) (he : self.edit = some d) (hm : f.mixed = false)
+    (hv' : core.field.Control.value f.control = ok d.before) :
+    K (core.engine.edit.Engine.save self) (fun r => ∀ v, Ev f.id v r.out.val) := by
+  have go : ∀ (o : Option core.field.Value) (g : Option core.ids.StateId), K (do
+      let t ←
+        match g with
+        | none => ok self.todo
+        | some state => core.engine.stack.Todo.push self.todo (core.engine.Then.Go (core.view.Goto.State state))
+      core.engine.edit.Engine.commit_from { self with edit := none, todo := t } place o) (fun r => ∀ v, Ev f.id v r.out.val) := by
+    intro o g
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro t _ _
+    exact K.mono (commit_from_or _ _ _) (fun r _ h v => h.2.2.2 f hf hm v)
+  unfold core.engine.edit.Engine.save
+  k_simp
+  rw [hp]; dsimp only
+  rw [he]; dsimp only
+  rw [hf]; dsimp only
+  split
+  · rw [← hp]; exact go _ f.leads_to
+  rw [hv']
+  simp only [bind_ok']
+  refine K.bind (T.toK (ne_value _ _)) ?_
+  intro b _ hb
+  split
+  · rename_i h; exact absurd rfl (hb.1 h)
+  · rw [← hp]; exact go _ f.leads_to
+/-- A press gives a field a value and saves it. -/
+theorem press_value (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) {f : core.field.Field}
+    (hf : self.view.fields.val[place.val]? = some f) (hs : isSwitch f.control = false) :
+    K (do
+      let (_, self1) ← core.engine.edit.Engine.enter self place
+      let self2 ← core.engine.edit.Engine.put self1 place value
+      core.engine.hand.Engine.save_by_hand self2) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  refine K.bind (enter_again_or _ _) ?_
+  rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+  try dsimp only at h1 n1
+  simp only [uncurry_any]
+  have h1 : Kq (fun id label v => Again place s id label v) (hv self) (hv s) := by
+    refine h1.mono ?_
+    rintro id label v ⟨-, -, h | ⟨f', h, h'⟩⟩
+    · exact h
+    · rw [hf] at h; cases h; rw [hs] at h'; cases h'
+  refine K.bind (Q := fun s2 => (Kp (hv s) (hv s2) ∧ Nj s s2) ∧ ∀ id label v, Again place s id label v →
+      Ev id v s2.out.val ∨ ∃ f d, s2.view.question = none ∧ s2.field = some place ∧ s2.view.fields.val[place.val]? = some f ∧ s2.edit = some d ∧
+        f.mixed = false ∧ core.field.Control.value f.control = ok d.before ∧ f.id = id) ?_ ?_
+  · intro s2 hs2
+    obtain ⟨h2, h3⟩ := core.engine.edit.Engine.put.kp _ _ _ s2 hs2
+    refine ⟨⟨h2, by k_nj⟩, ?_⟩
+    rintro id label v ⟨hq, d, f0, e1, e2, e3, e4, -, -, e5, e6⟩
+    rcases put_shape _ _ _ s2 hs2 with ⟨h4, -⟩ | ⟨f1, c, w, F, O, h4, -, h5, rfl, h6, h7⟩
+    · rw [e3] at h4; cases h4
+    · rw [e3] at h4; cases h4
+      by_cases hw : w = v
+      · subst hw
+        refine Or.inr ⟨{ f0 with control := c, mixed := false }, d, hq, e2, ?_, e1, rfl, by rw [e6]; exact h5, e4⟩
+        dsimp only; rw [h6]; exact List.getElem?_set_self (lt_got e3)
+      · refine Or.inl (Or.inr (Or.inr (Or.inr ⟨w, hw, ?_⟩)))
+        dsimp only; rw [h7, e4]; simp
+  rintro s2 - ⟨⟨h2, n2⟩, h3⟩
+  have h4 : Kq (fun id label v => Again place s id label v) (hv self) (hv s2) := h1.then h2
+  unfold core.engine.hand.Engine.save_by_hand
+  refine K.bind (T.toK (core.engine.focus.Engine.asks.sp _)) ?_
+  intro b1 _ hb1
+  split
+  · rename_i h; subst h
+    refine K.ok ⟨h4.end ?_, n1.trans n2⟩
+    intro id label v h
+    rcases h3 id label v h with h5 | ⟨f1, d, h5, -⟩
+    · exact Or.inr (Or.inl h5)
+    · exact absurd h5 (is_some_ne hb1.symm)
+  · intro r hr
+    obtain ⟨h5, n5⟩ := core.engine.edit.Engine.save.kp _ r hr
+    refine ⟨(h4.then h5).end ?_, (n1.trans n2).trans n5⟩
+    intro id label v h
+    rcases h3 id label v h with h6 | ⟨f1, d, -, h7, h8, h9, h10, h11, rfl⟩
+    · exact Or.inr (Or.inl (h6.mono h5.1))
+    · exact Or.inr (Or.inl (save_same _ h7 h8 h9 h10 h11 r hr v))
+
+/-! ## Lost19 -/
+
+theorem core.engine.hand.Engine.press_field.kp (self : core.engine.Engine) (place : Std.Usize) (spot : core.input.Spot) :
+    K (core.engine.hand.Engine.press_field self place spot) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.press_field
+  have k0 : Kp (hv self) (hv self) ∧ Nj self self := ⟨Kq.refl _, Nj.refl _⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  swap
+  · kw
+    all_goals k_both
+  simp only [vec_deref, slice_get, bind_ok', vec_slice_val]
+  split
+  · exact K.ok k0
+  rename_i f hf
+  have again : K (do
+      let (_, self1) ← core.engine.edit.Engine.enter_again self place
+      ok self1) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    refine K.bind (core.engine.edit.Engine.enter_again.kp _ _) ?_
+    rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+    exact K.ok ⟨h1, n1⟩
+  have part : ∀ (s : core.engine.Engine), Kp (hv self) (hv s) ∧ Nj self s → ∀ V : alloc.vec.Vec core.field.Field,
+      EachR (FieldK s.edit s.out.val) s.view.fields.val V.val →
+      Kp (hv self) (hv { s with view := { s.view with fields := V } }) ∧ Nj self { s with view := { s.view with fields := V } } := by
+    rintro s ⟨h1, n1⟩ V h2
+    refine ⟨h1.then (Upd.kp ?_), n1.trans ⟨rfl, id⟩⟩
+    k_upd
+  split
+  · exact core.engine.edit.Engine.flip.kp _ _
+  · rename_i hc
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o1 _ _
+    split
+    · exact again
+    · exact press_value _ _ _ hf (by rw [hc]; rfl)
+  · exact core.engine.hand.Engine.enter_once.kp _ _
+  · rename_i hc
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro now _ _
+    split
+    · exact again
+    · exact again
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro to1 _ _
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro to2 _ _
+      exact press_value _ _ _ hf (by rw [hc]; rfl)
+    · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro to1 _ _
+      refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+      intro to2 _ _
+      exact press_value _ _ _ hf (by rw [hc]; rfl)
+    · exact again
+  · exact core.engine.hand.Engine.enter_once.kp _ _
+  · refine K.bind (core.engine.hand.Engine.enter_once.kp _ _) ?_
+    intro s _ h1
+    k_simp
+    have same := part s h1 _ (each_same s.view.fields place _ rfl)
+    split
+    · exact K.ok same
+    · exact K.ok same
+    · exact K.ok same
+    · exact K.ok same
+    · split
+      · rename_i h
+        refine K.ok (part s h1 _ ?_)
+        exact each_refl _
+      · refine K.bind (hold_value _ _) ?_
+        intro c _ hc
+        refine K.ok (part s h1 _ ?_)
+        refine each_set (by assumption) ?_
+        exact same_value hc rfl rfl rfl id id
+  · refine K.bind (core.engine.hand.Engine.enter_once.kp _ _) ?_
+    intro s _ h1
+    k_simp
+    split
+    · rename_i h
+      refine K.ok (part s h1 _ ?_)
+      exact each_refl _
+    · refine K.ok (part s h1 _ ?_)
+      refine each_set (by assumption) ?_
+      exact same_value rfl rfl rfl rfl id id
+  · exact K.ok k0
+theorem core.engine.hand.Engine.hold_away.kp (self : core.engine.Engine) (away : Bool) :
+    K (core.engine.hand.Engine.hold_away self away) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.hold_away
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  · exact K.ok ⟨Kq.refl _, rfl, id⟩
+theorem core.engine.hand.Engine.hold_mark.kp (self : core.engine.Engine) (place : Std.Usize) (mark : core.field.Mark) :
+    K (core.engine.hand.Engine.hold_mark self place mark) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.hold_mark
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro o _ _
+  k_simp
+  split
+  · refine K.ok ⟨Upd.kp ?_, rfl, id⟩
+    k_upd
+    all_goals exact each_same _ _ _ (by assumption)
+  · split
+    all_goals
+      refine K.bind (hold_value _ _) ?_
+      intro c _ hc
+      refine K.ok ⟨Upd.kp ?_, rfl, id⟩
+      k_upd
+      all_goals
+        refine each_set (by assumption) ?_
+        exact same_value hc rfl rfl rfl id id
+theorem core.engine.hand.Engine.drag_move.kp (self : core.engine.Engine) (grip : core.input.Grip) :
+    K (core.engine.hand.Engine.drag_move self grip) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.drag_move
+  have k0 : Kp (hv self) (hv self) ∧ Nj self self := ⟨Kq.refl _, Nj.refl _⟩
+  have put : ∀ s p v, Kp (hv self) (hv s) ∧ Nj self s → K (core.engine.edit.Engine.put s p v) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    rintro s p v ⟨h1, n1⟩
+    refine K.mono (core.engine.edit.Engine.put.kp _ _ _) ?_
+    rintro r - ⟨h2, h3⟩
+    exact ⟨h1.then h2, by k_nj⟩
+  repeat' first
+    | exact K.ok k0
+    | exact put _ _ _ (by assumption)
+    | (refine K.bind (Q := fun s => Kp (hv self) (hv s) ∧ Nj self s) ?_ ?_
+       · split
+         · exact K.ok k0
+         · exact core.engine.hand.Engine.hold_mark.kp _ _ _
+       rintro s1 - h1)
+    | (rename_i s1 h1 _ _ _ _
+       refine K.bind (core.engine.hand.Engine.hold_away.kp s1 _) ?_
+       rintro s2 - h2
+       have h3 : Kp (hv self) (hv s2) ∧ Nj self s2 := ⟨h1.1.then h2.1, h1.2.trans h2.2⟩
+       clear h1 h2)
+    | (guard_target =~ K (core.engine.Engine.tell _ _) _
+       refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+       rintro _ - ⟨O, rfl, hO⟩
+       k_both)
+    | split
+    | s_skip
+    | simp only [uncurry_any]
+
+/-! ## Lost20 -/
+
+open Lean Elab Tactic Meta in
+/-- Fails unless the goal begins with a step of its own. -/
+elab "s_step" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``K 3 do throwError "the goal is not about a result"
+  unless (t.getArg! 1).consumeMData.headBeta.isAppOf ``Aeneas.Std.bind do throwError "no step"
+/-- The next step, when nothing about it counts. -/
+macro "s_go" : tactic => `(tactic| (s_step; refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_; intro _ _ _; try dsimp only))
+
+theorem Nj.refl' {self s : core.engine.Engine} (h : s.view = self.view) (hj : s.just_left = self.just_left) : Nj self s :=
+  ⟨by rw [h], fun h => hj.trans h⟩
+theorem core.engine.hand.Engine.point.kp (self : core.engine.Engine) (p : Option core.input.Pointed) :
+    K (core.engine.hand.Engine.point self p) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.point
+  dsimp only
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  refine K.bind (Q := fun r => r.1 = self.view) ?_ ?_
+  · repeat' first
+      | exact K.ok rfl
+      | split
+      | s_go
+  rintro ⟨v, say⟩ - h
+  dsimp only at h; subst h
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨Kq.refl _, rfl, id⟩
+  · exact K.ok ⟨Kq.refl _, rfl, id⟩
+theorem core.engine.hand.Engine.drag_start.kp (self : core.engine.Engine) (id' : core.ids.FieldId) (grip : core.input.Grip) :
+    K (core.engine.hand.Engine.drag_start self id' grip) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.drag_start
+  have k0 : Kp (hv self) (hv { self with gesture := none, spent_until := 0#u64 }) ∧ Nj self { self with gesture := none, spent_until := 0#u64 } := ⟨Kq.refl _, rfl, id⟩
+  repeat' first
+    | exact K.ok k0
+    | (refine K.bind (core.engine.hand.Engine.enter_once.kp _ _) ?_
+       rintro s1 - ⟨h1, n1⟩)
+    | split
+    | s_go
+  · refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+    rintro _ - ⟨O, rfl, hO⟩
+    refine ⟨Kq.then h1 (Upd.kp ?_), Nj.trans (Nj.trans ⟨rfl, id⟩ n1) ⟨rfl, id⟩⟩
+    k_upd
+  · refine K.mono (core.engine.hand.Engine.drag_move.kp _ _) ?_
+    rintro r - ⟨h2, n2⟩
+    exact ⟨Kq.then h1 h2, Nj.trans (Nj.trans ⟨rfl, id⟩ n1) (Nj.trans ⟨rfl, id⟩ n2)⟩
+theorem core.engine.hand.Engine.drag_end.kp (self : core.engine.Engine) :
+    K (core.engine.hand.Engine.drag_end self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.drag_end
+  k_simp
+  have same : ∀ g u, Kp (hv self) (hv { self with gesture := g, spent_until := u }) ∧ Nj self { self with gesture := g, spent_until := u } :=
+    fun g u => ⟨Kq.refl _, rfl, id⟩
+  repeat' first
+    | exact K.ok ⟨Kq.refl _, rfl, id⟩
+    | (refine K.mono (core.engine.edit.Engine.save.kp _) ?_
+       rintro r - ⟨h1, n1⟩
+       exact ⟨h1, Nj.trans ⟨rfl, id⟩ n1⟩)
+    | (refine K.mono (core.engine.edit.Engine.drop_edit.kp _) ?_
+       rintro r - ⟨h1, -, -, h2, h3, -⟩
+       exact ⟨h1, h2, fun h => h3.trans h⟩)
+    | (refine K.bind (core.engine.edit.Engine.is_changed.kp _) ?_
+       rintro b3 - ⟨hc, -⟩)
+    | split
+    | s_go
+  rename_i hb
+  have hb : b3 = false := by simpa using hb
+  refine K.ok ⟨?_, rfl, id⟩
+  refine Upd.kp ?_
+  k_upd
+theorem core.engine.hand.Engine.pressed.ks (self : core.engine.Engine) (target : core.input.Target) :
+    K (core.engine.hand.Engine.pressed self target) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.hand.Engine.pressed
+  have k0 : Ks (hv self) (hv self) ∧ Nj self self := ⟨(Kq.refl _).ks, Nj.refl _⟩
+  repeat' first
+    | exact K.ok k0
+    | exact K.ok ⟨(Kq.refl _).ks, rfl, id⟩
+    | exact core.engine.command.Engine.run_command.ks _ _
+    | exact (core.engine.command.Engine.open_tab.kp _ _).ks
+    | exact (core.engine.search.Engine.pick_row.kp _ _ _).ks
+    | exact (core.engine.hand.Engine.press_field.kp _ _ _).ks
+    | exact (K.mono (core.engine.draw.Engine.go.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩)).ks
+    | (guard_target =~ K (core.engine.Engine.tell _ _) _
+       refine K.ks (K.mono (core.engine.Engine.tell.kp _ _) ?_)
+       rintro _ - ⟨O, rfl, hO⟩
+       k_both)
+    | split
+    | s_go
+
+/-! ## Lost21 -/
+
+theorem fold_same (self : core.engine.Engine) (shut : Bool) :
+    K (core.engine.draw.Engine.fold self shut) (fun r => Kss (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.draw.Engine.fold
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · exact K.ok ⟨kss_same rfl, rfl, id⟩
+  · exact K.ok ⟨kss_same rfl, rfl, id⟩
+theorem core.engine.keys.Engine.open_page_on_tab.kp (self : core.engine.Engine) :
+    K (core.engine.keys.Engine.open_page_on_tab self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.open_page_on_tab
+  kw
+  all_goals k_both
+theorem core.engine.keys.Engine.name_folded.kp (self : core.engine.Engine) (place : Std.Usize) :
+    K (core.engine.keys.Engine.name_folded self place) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.name_folded
+  repeat' first
+    | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    | (refine K.bind (core.engine.draw.Engine.fold.kp _ _) ?_
+       rintro s1 - ⟨h1, n1⟩)
+    | (guard_target =~ K (core.engine.draw.Engine.say _ _ _) _
+       refine K.mono (core.engine.draw.Engine.say.kp _ _ _) ?_
+       rintro r - ⟨h2, j2, -, -, v2, -⟩
+       exact ⟨h1.then h2, n1.trans ⟨by rw [v2], fun _ => j2⟩⟩)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.walk.kp (self : core.engine.Engine) (down : Bool) :
+    K (core.engine.keys.Engine.walk self down) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.walk
+  repeat' first
+    | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    | exact K.ok ⟨Kq.refl _, rfl, id⟩
+    | exact core.engine.focus.Engine.focus_search.kp _
+    | exact core.engine.search.Engine.pick_row.kp _ _ _
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+/-- A part of a key, after what counts for nothing. -/
+theorem K.from {self s : core.engine.Engine} {m : Result core.engine.Engine} (h : Kss (hv self) (hv s) ∧ Nj self s)
+    (h1 : K m (fun r => Ks (hv s) (hv r) ∧ Nj s r)) : K m (fun r => Ks (hv self) (hv r) ∧ Nj self r) :=
+  K.mono h1 (fun _ _ h2 => ⟨h.1.then h2.1, h.2.trans h2.2⟩)
+theorem K.from2 {α : Type} {self s : core.engine.Engine} {m : Result (α × core.engine.Engine)} (h : Kss (hv self) (hv s) ∧ Nj self s)
+    (h1 : K m (fun r => Ks (hv s) (hv r.2) ∧ Nj s r.2)) : K m (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) :=
+  K.mono h1 (fun _ _ h2 => ⟨h.1.then h2.1, h.2.trans h2.2⟩)
+theorem K.used {α : Type} {self : core.engine.Engine} {m : Result core.engine.Engine} {x : α}
+    (h : K m (fun r => Ks (hv self) (hv r) ∧ Nj self r)) :
+    K (do let s ← m; Result.ok (x, s)) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) :=
+  K.bind h (fun _ _ h => K.ok h)
+theorem K.ks2 {α : Type} {self : core.engine.Engine} {m : Result (α × core.engine.Engine)} (h : K m (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2)) :
+    K m (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := K.mono h (fun _ _ h => ⟨h.1.ks, h.2⟩)
+theorem core.engine.keys.Engine.alt_key.ks (self : core.engine.Engine) (key : core.input.Key) :
+    K (core.engine.keys.Engine.alt_key self key) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.alt_key
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact core.engine.command.Engine.run.ks _ _
+    | exact (core.engine.keys.Engine.name_folded.kp _ _).ks
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.ctrl_key.ks (self : core.engine.Engine) (c : Std.U32) :
+    K (core.engine.keys.Engine.ctrl_key self c) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.ctrl_key
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact K.used (core.engine.command.Engine.run.ks _ _)
+    | exact K.used (core.engine.keys.Engine.name_folded.kp _ _).ks
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.key_of_the_panel.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.key_of_the_panel self p) (fun r => (r.1 = none → Kss (hv self) (hv r.2)) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key_of_the_panel
+  have k0 : Kss (hv self) (hv self) ∧ Nj self self := ⟨Kss.refl _, Nj.refl _⟩
+  have some' : ∀ {m : Result core.engine.Engine} {x : core.input.Handled}, K m (fun r => Ks (hv self) (hv r) ∧ Nj self r) →
+      K (do let s ← m; ok (some x, s)) (fun r => (r.1 = none → Kss (hv self) (hv r.2)) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) :=
+    fun h => K.bind h (fun _ _ h => K.ok ⟨(fun h => by cases h), h⟩)
+  have tail : ∀ s k, Kss (hv self) (hv s) ∧ Nj self s → K (
+      if p.alt
+      then
+        if p.ctrl
+        then ok (none, s)
+        else
+          do
+          let self2 ← core.engine.keys.Engine.alt_key s k
+          ok (some core.input.Handled.Used, self2)
+      else ok (none, s)) (fun r => (r.1 = none → Kss (hv self) (hv r.2)) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+    intro s k h
+    have h' : Ks (hv self) (hv s) := h.1.then (Kq.refl _).ks
+    split
+    · split
+      · exact K.ok ⟨fun _ => h.1, h', h.2⟩
+      · exact some' (K.from h (core.engine.keys.Engine.alt_key.ks _ _))
+    · exact K.ok ⟨fun _ => h.1, h', h.2⟩
+  have tail' : ∀ s k, Kss (hv self) (hv s) ∧ Nj self s → K (
+      if p.alt
+      then
+          do
+          let self2 ← core.engine.keys.Engine.alt_key s k
+          ok (some core.input.Handled.Used, self2)
+      else ok (none, s)) (fun r => (r.1 = none → Kss (hv self) (hv r.2)) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+    intro s k h
+    have h' : Ks (hv self) (hv s) := h.1.then (Kq.refl _).ks
+    split
+    · exact some' (K.from h (core.engine.keys.Engine.alt_key.ks _ _))
+    · exact K.ok ⟨fun _ => h.1, h', h.2⟩
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro nt _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨k, b1⟩ - -
+  simp only [uncurry_any]
+  split
+  · split
+    · split
+      · exact some' (core.engine.keys.Engine.open_page_on_tab.kp _).ks
+      split
+      · exact K.ok ⟨(fun h => by cases h), (Kq.refl _).ks, Nj.refl _⟩
+      · exact some' (core.engine.command.Engine.next_tab.kp _ _).ks
+    · rename_i hct
+      try simp only [hct] 
+      refine K.bind (Q := fun s => Kss (hv self) (hv s) ∧ Nj self s) ?_ (fun s _ h => tail' s k h)
+      repeat' first
+        | exact K.ok k0
+        | exact fold_same _ _
+        | split
+        | s_go
+        | dsimp only
+  · refine K.bind (Q := fun s => Kss (hv self) (hv s) ∧ Nj self s) ?_ (fun s _ h => tail s k h)
+    repeat' first
+      | exact K.ok k0
+      | exact fold_same _ _
+      | split
+      | s_go
+      | simp only [uncurry_any]
+      | dsimp only
+theorem core.engine.keys.Engine.key_in_field.kp (self : core.engine.Engine) (p : core.input.Press) (q : Bool) :
+    K (core.engine.keys.Engine.key_in_field self p q) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key_in_field
+  repeat' first
+    | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    | (refine K.bind (core.engine.Engine.tell.kp _ _) ?_
+       rintro _ - ⟨O, rfl, hO⟩
+       refine K.ok ?_
+       k_both)
+    | (refine K.bind (core.engine.edit.Engine.edit_key.kp _ _ _ _) ?_
+       rintro ⟨x, s⟩ - ⟨h1, n1⟩
+       exact K.ok ⟨h1, n1⟩)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.editing_key.kp (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.editing_key self p) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.editing_key
+  have used : ∀ {s : core.engine.Engine} {m : Result core.engine.Engine} {x : core.input.Handled}, Kp (hv self) (hv s) ∧ Nj self s →
+      K m (fun r => Kp (hv s) (hv r) ∧ Nj s r) → K (do let s ← m; ok (x, s)) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) :=
+    fun h1 h => K.bind h (fun _ _ h => K.ok ⟨h1.1.then h.1, h1.2.trans h.2⟩)
+  have k0 : Kp (hv self) (hv self) ∧ Nj self self := ⟨Kq.refl _, Nj.refl _⟩
+  have drop : ∀ s, K (core.engine.edit.Engine.drop_edit s) (fun r => Kp (hv s) (hv r) ∧ Nj s r) :=
+    fun s => K.mono (core.engine.edit.Engine.drop_edit.kp s) (fun r _ h => ⟨h.1, h.2.2.2.1, fun h1 => h.2.2.2.2.1.trans h1⟩)
+  repeat' first
+    | exact K.ok k0
+    | exact core.engine.keys.Engine.key_in_field.kp _ _ _
+    | exact used k0 (core.engine.edit.Engine.save.kp _)
+    | exact used k0 (drop _)
+    | (refine K.bind (todos_push_k _ _) ?_
+       intro t _ ht
+       have h1 : Kp (hv self) (hv { self with todo := t }) ∧ Nj self { self with todo := t } := by
+         refine ⟨Upd.kp ?_, rfl, id⟩
+         k_upd)
+    | exact used h1 (core.engine.edit.Engine.save.kp _)
+    | exact used h1 (drop _)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+
+/-! ## Lost22 -/
+
+theorem core.engine.settings.Engine.close_log.kp (self : core.engine.Engine) :
+    K (core.engine.settings.Engine.close_log self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.settings.Engine.close_log
+  k_simp
+  refine K.bind (todos_push_k _ _) ?_
+  intro t _ ht
+  refine K.mono (core.engine.draw.Engine.go.kp _ _) ?_
+  rintro r - ⟨h1, n1, -⟩
+  refine ⟨Kq.then ?_ h1, Nj.trans ⟨rfl, id⟩ n1⟩
+  refine ⟨fun _ h => h, fun ha => ⟨⟨ha.behind, fun h hn => ?_⟩, fun id label v h => Or.inr ?_⟩⟩
+  · obtain ⟨x, h3, h4⟩ := ha.hand h hn; exact ⟨x, by dsimp only; rw [ht]; exact List.mem_cons_of_mem _ h3, h4⟩
+  · rcases h with h | h | h | ⟨c, h, h1 | h1 | ⟨h2, b, h3, h4⟩⟩ | ⟨x, h, h3⟩ | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h, Or.inl h1⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨c, h, Or.inr (Or.inl h1)⟩)))
+    · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨.LogLeft self.memory.log, Or.inl (by dsimp only; rw [ht]; simp), ?_⟩))))
+      dsimp only at h3; rw [h3]
+      exact ⟨c, h4, h.1, h2, h.2⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨x, h.imp_left (fun h => by dsimp only; rw [ht]; exact List.mem_cons_of_mem _ h), h3⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+
+theorem core.engine.keys.Engine.key_of_the_log.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.key_of_the_log self p) (fun r => (r.1 = none → r.2 = self) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key_of_the_log
+  have some' : ∀ {m : Result core.engine.Engine} {x : core.input.Handled}, K m (fun r => Ks (hv self) (hv r) ∧ Nj self r) →
+      K (do let s ← m; ok (some x, s)) (fun r => (r.1 = none → r.2 = self) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) :=
+    fun h => K.bind h (fun _ _ h => K.ok ⟨(fun h => by cases h), h⟩)
+  repeat' first
+    | exact K.ok ⟨fun _ => rfl, (Kq.refl _).ks, Nj.refl _⟩
+    | exact some' (core.engine.settings.Engine.close_log.kp _).ks
+    | exact some' (core.engine.settings.Engine.settings.ks _ _)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+theorem core.engine.keys.Engine.key_of_a_command.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.key_of_a_command self p) (fun r => (r.1 = none → r.2 = self) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key_of_a_command
+  repeat' first
+    | exact K.ok ⟨fun _ => rfl, (Kq.refl _).ks, Nj.refl _⟩
+    | exact K.bind (core.engine.command.Engine.run.ks _ _) (fun _ _ h => K.ok ⟨(fun h => by cases h), h⟩)
+    | (refine K.bind (core.engine.keys.Engine.ctrl_key.ks _ _) ?_
+       rintro ⟨x, s⟩ - h
+       exact K.ok ⟨(fun h => by cases h), h⟩)
+    | split
+    | s_go
+
+theorem core.engine.keys.Engine.run_marked.ks (self : core.engine.Engine) (esc : Bool) :
+    K (core.engine.keys.Engine.run_marked self esc) (fun r => (r.1 = .Used ∨ r.2 = self) ∧ Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.run_marked core.engine.keys.Engine.run_marked_loop
+  refine K.loops (fun _ => True) trivial ?_
+  intro i _
+  unfold core.engine.keys.Engine.run_marked_loop.body
+  repeat' first
+    | exact K.ok trivial
+    | exact K.ok ⟨Or.inr rfl, (Kq.refl _).ks, Nj.refl _⟩
+    | exact K.bind (core.engine.command.Engine.run_command.ks _ _) (fun _ _ h => K.ok ⟨Or.inl rfl, h⟩)
+    | split
+    | s_go
+    | dsimp only
+theorem core.engine.keys.Engine.enter_field_or_act.ks (self : core.engine.Engine) (he : self.focus = .Field → self.edit = none) :
+    K (core.engine.keys.Engine.enter_field_or_act self) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.enter_field_or_act
+  have list : ∀ m : Result (core.view.View × Option core.ids.RowId × Option core.view.Goto),
+      K m (fun p => p.1 = self.view) → K (do
+        let (v, o, enter) ← m
+        match enter with
+        | none =>
+          core.engine.command.Engine.run_primary
+            { self with view := v, selected := o }
+        | some goto =>
+          core.engine.draw.Engine.go { self with view := v, selected := o } goto) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+    intro m hm
+    refine K.bind hm ?_
+    rintro ⟨v, o, en⟩ - h
+    dsimp only at h; subst h
+    simp only [uncurry_any]
+    have k0 : Kss (hv self) (hv { self with view := self.view, selected := o }) ∧ Nj self { self with view := self.view, selected := o } := ⟨Kss.refl _, rfl, id⟩
+    split
+    · exact K.from k0 (core.engine.command.Engine.run_primary.ks _)
+    · exact K.from k0 (K.mono (core.engine.draw.Engine.go.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩)).ks
+  have sel : K (match self.selected with
+      | none => ok (self.view, none, none)
+      | some id =>
+        do
+        let o1 ← core.view.View.row_place self.view id
+        let (v1, o2) ←
+          match o1 with
+          | none => ok (self.view, none)
+          | some i =>
+            do
+            let s := alloc.vec.Vec.deref self.view.rows
+            let o3 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                core.find.Row) s i
+            let o4 ← match o3 with
+                       | none => ok none
+                       | some r => ok r.enter
+            ok (self.view, o4)
+        ok (v1, self.selected, o2) : Result (core.view.View × Option core.ids.RowId × Option core.view.Goto)) (fun p => p.1 = self.view) := by
+    split
+    · exact K.ok rfl
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o1 _ _
+    refine K.bind (Q := fun p => p.1 = self.view) ?_ ?_
+    · repeat' first
+        | exact K.ok rfl
+        | split
+        | s_go
+        | dsimp only
+    rintro ⟨v, o⟩ - h
+    simp only [uncurry_any]
+    exact K.ok h
+  split
+  · exact list _ sel
+  · exact list _ sel
+  · rename_i hf
+    split
+    · exact list _ sel
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro o _ _
+    dsimp only
+    split
+    · exact (core.engine.edit.Engine.flip.kp _ _).ks
+    · refine K.ks (K.bind (enter_kp _ _ (fun _ id label v h => absurd h (closed_open (he hf) id label v))) ?_)
+      rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+      exact K.ok ⟨h1, n1⟩
+
+/-! ## Lost23 -/
+
+theorem K.kq2 {α : Type} {self : core.engine.Engine} {m : Result core.engine.Engine} {x : α}
+    (h : K m (fun r => Kp (hv self) (hv r) ∧ Nj self r)) :
+    K (do let s ← m; Result.ok (x, s)) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := K.used h.ks
+theorem focus_list_kn (self : core.engine.Engine) : K (core.engine.focus.Engine.focus_list self) (fun r => Kp (hv self) (hv r) ∧ Nj self r) :=
+  K.mono (core.engine.focus.Engine.focus_list.kp _) (fun _ _ h => ⟨h.1, Nj.refl' h.2.1 h.2.2⟩)
+theorem focus_field_kn (self : core.engine.Engine) (p) : K (core.engine.focus.Engine.focus_field self p) (fun r => Kp (hv self) (hv r) ∧ Nj self r) :=
+  K.mono (core.engine.focus.Engine.focus_field.kp _ _) (fun _ _ h => ⟨h.1, Nj.refl' h.2.2.2.1 h.2.2.2.2.1⟩)
+theorem say_kn (self : core.engine.Engine) (a b) : K (core.engine.draw.Engine.say self a b) (fun r => Kp (hv self) (hv r) ∧ Nj self r) :=
+  K.mono (core.engine.draw.Engine.say.kp _ _ _) (fun _ _ h => ⟨h.1, by rw [h.2.2.2.2.1], fun _ => h.2.1⟩)
+theorem tell_kn (self : core.engine.Engine) (x) : K (core.engine.Engine.tell self x) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+  rintro _ - ⟨O, rfl, hO⟩
+  k_both
+
+theorem core.engine.keys.Engine.search_key.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.search_key self p) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.search_key
+  have k0 : ∀ q, Kss (hv self) (hv { self with panel := q }) ∧ Nj self { self with panel := q } := fun _ => ⟨Kss.refl _, rfl, id⟩
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact K.used (core.engine.settings.Engine.settings.ks _ _)
+    | exact K.used (core.engine.command.Engine.run_primary.ks _)
+    | exact K.from2 (k0 _) (K.kq2 (core.engine.search.Engine.clear_search.kp _))
+    | exact K.from2 (k0 _) (K.mono (core.engine.keys.Engine.run_marked.ks _ _) (fun _ _ h => h.2))
+    | exact K.kq2 (focus_list_kn _)
+    | exact K.kq2 (focus_field_kn _ _)
+    | exact K.kq2 (core.engine.search.Engine.pick_row.kp _ _ _)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.browsing_key.ks (self : core.engine.Engine) (p : core.input.Press) (he : self.focus = .Field → self.edit = none) :
+    K (core.engine.keys.Engine.browsing_key self p) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.browsing_key
+  have marked : ∀ (esc : Bool) (g : core.engine.Engine → Result (core.input.Handled × core.engine.Engine)),
+      K (g self) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) →
+      K (do
+        let (h, self1) ← core.engine.keys.Engine.run_marked self esc
+        let b ← core.input.Handled.Insts.CoreCmpPartialEqHandled.eq h core.input.Handled.Used
+        if b
+        then ok (core.input.Handled.Used, self1)
+        else g self1) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+    intro esc g hg
+    refine K.bind (core.engine.keys.Engine.run_marked.ks _ _) ?_
+    rintro ⟨h, s⟩ - ⟨h1, h2⟩
+    dsimp only at h1 h2
+    simp only [uncurry_any]
+    refine K.bind (T.toK (core.input.Handled.Insts.CoreCmpPartialEqHandled.eq.sp _ _)) ?_
+    intro b _ hb
+    split
+    · exact K.ok h2
+    · rename_i hn
+      rcases h1 with h1 | h1
+      · exact absurd (hb.2 h1) hn
+      · subst h1; exact hg
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | (refine marked _ _ ?_)
+    | exact K.used (core.engine.settings.Engine.settings.ks _ _)
+    | exact K.used (core.engine.keys.Engine.enter_field_or_act.ks _ he)
+    | exact K.kq2 (core.engine.focus.Engine.focus_search.kp _)
+    | exact K.kq2 (focus_list_kn _)
+    | exact K.kq2 (core.engine.draw.Engine.fold.kp _ _)
+    | exact K.kq2 (say_kn _ _ _)
+    | exact K.kq2 (tell_kn _ _)
+    | exact K.kq2 (core.engine.keys.Engine.walk.kp _ _)
+    | exact K.kq2 (core.engine.search.Engine.pick_row.kp _ _ _)
+    | (refine K.bind (core.engine.focus.Engine.focus_field.kp _ _) ?_
+       rintro s1 - ⟨h1, -, -, v1, -⟩
+       refine K.bind (core.engine.draw.Engine.hush.kp _) ?_
+       rintro s2 - ⟨h2, j2, -, -, v2⟩
+       exact K.ok ⟨(h1.then h2).ks, by rw [v2, v1], fun _ => j2⟩)
+    | split
+    | s_go
+    | simp only [uncurry_any]
+    | dsimp only
+theorem core.engine.keys.Engine.submit.ks (self : core.engine.Engine) (hq : self.view.question ≠ none) :
+    K (core.engine.keys.Engine.submit self) (fun r => Ks (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.keys.Engine.submit
+  refine K.bind (core.engine.command.Engine.refuse.kp _ hq) ?_
+  rintro ⟨b, s⟩ - ⟨h1, n1, h2⟩
+  dsimp only at h1 n1 h2
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨h1.ks, n1⟩
+  rename_i hb
+  obtain rfl := h2 (by simpa using hb)
+  have k1 : ∀ i, Kss (hv s) (hv { s with edit := none, calm_until := i }) ∧ Nj s { s with edit := none, calm_until := i } := by
+    intro i
+    refine ⟨Upd.kss ?_, rfl, id⟩
+    k_upd
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact (say_kn _ _ _).ks
+    | exact K.from (k1 _) (core.engine.command.Engine.run_command.ks _ _)
+    | split
+    | s_go
+    | dsimp only
+theorem core.engine.keys.Engine.question_key.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.question_key self p) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.question_key
+  split
+  · exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+  rename_i q hq'
+  have hq : self.view.question ≠ none := by rw [hq']; simp
+  have k1 : Kp (hv self) (hv { self with edit := none }) := by
+    refine Upd.kp ?_
+    k_upd
+  repeat' first
+    | exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+    | exact K.used (core.engine.keys.Engine.submit.ks _ hq)
+    | exact K.kq2 (say_kn _ _ _)
+    | exact K.kq2 (core.engine.edit.Engine.flip.kp _ _)
+    | exact K.ks2 (core.engine.keys.Engine.key_in_field.kp _ _ _)
+    | (refine K.bind (enter_kp _ _ (fun _ id label v h => absurd h.1 hq)) ?_
+       rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+       exact K.ok ⟨(k1.then h1).ks, Nj.trans ⟨rfl, id⟩ n1⟩)
+    | (refine K.bind (todos_push_k _ _) ?_
+       intro t _ ht
+       refine K.bind (todos_push_k _ _) ?_
+       intro t1 _ ht1
+       refine K.kq2 (K.mono (core.engine.Engine.tell.kp _ _) ?_)
+       rintro _ - ⟨O, rfl, hO⟩
+       refine ⟨Upd.kp ?_, rfl, id⟩
+       k_upd)
+    | split
+    | s_go
+    | dsimp only
+theorem core.engine.keys.Engine.key_at_the_marker.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.key_at_the_marker self p) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key_at_the_marker
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  · exact core.engine.keys.Engine.question_key.ks _ _
+  split
+  · exact core.engine.keys.Engine.search_key.ks _ _
+  · rename_i h; exact core.engine.keys.Engine.browsing_key.ks _ _ (fun h' => by rw [h] at h'; cases h')
+  · dsimp only
+    split
+    · exact (core.engine.keys.Engine.editing_key.kp _ _).ks2
+    · rename_i h
+      refine core.engine.keys.Engine.browsing_key.ks _ _ (fun _ => ?_)
+      cases h1 : self.edit with
+      | none => rfl
+      | some d => rw [h1] at h; exact absurd rfl h
+theorem core.engine.keys.Engine.key.ks (self : core.engine.Engine) (p : core.input.Press) :
+    K (core.engine.keys.Engine.key self p) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.keys.Engine.key
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨k, b⟩ - -
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+  refine K.bind (Q := fun r => Kss (hv self) (hv r.2) ∧ Nj self r.2) ?_ ?_
+  · unfold core.engine.keys.Engine.is_second_enter
+    repeat' first
+      | exact K.ok ⟨kss_same rfl, rfl, id⟩
+      | split
+      | s_go
+  rintro ⟨b1, s1⟩ - h1
+  dsimp only at h1
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨h1.1.then (Kq.refl _).ks, h1.2⟩
+  refine K.bind (core.engine.keys.Engine.key_of_the_panel.ks _ _) ?_
+  rintro ⟨o, s2⟩ - ⟨h2, h3, n2⟩
+  dsimp only at h2 h3 n2
+  simp only [uncurry_any]
+  split
+  · have h4 : Kss (hv self) (hv s2) ∧ Nj self s2 := ⟨h1.1.trans (h2 rfl), h1.2.trans n2⟩
+    refine K.bind (core.engine.keys.Engine.key_of_the_log.ks _ _) ?_
+    rintro ⟨o1, s3⟩ - ⟨h5, h6⟩
+    dsimp only at h5 h6
+    simp only [uncurry_any]
+    split
+    · obtain rfl := h5 rfl
+      refine K.bind (core.engine.keys.Engine.key_of_a_command.ks _ _) ?_
+      rintro ⟨o2, s4⟩ - ⟨h7, h8⟩
+      dsimp only at h7 h8
+      simp only [uncurry_any]
+      split
+      · obtain rfl := h7 rfl
+        exact K.from2 h4 (core.engine.keys.Engine.key_at_the_marker.ks _ _)
+      · exact K.ok ⟨h4.1.then h8.1, h4.2.trans h8.2⟩
+    · exact K.ok ⟨h4.1.then h6.1, h4.2.trans h6.2⟩
+  · exact K.ok ⟨h1.1.then h3, h1.2.trans n2⟩
+
+/-! ## Lost24 -/
+
+theorem core.engine.Engine.user.ks (self : core.engine.Engine) (i : core.input.Input) :
+    K (core.engine.Engine.user self i) (fun r => Ks (hv self) (hv r.2) ∧ Nj self r.2) := by
+  unfold core.engine.Engine.user
+  have k0 : Kss (hv self) (hv { self with search_before := none }) ∧ Nj self { self with search_before := none } := ⟨Kss.refl _, rfl, id⟩
+  split
+  · exact K.from2 k0 (core.engine.keys.Engine.key.ks _ _)
+  · exact K.kq2 (core.engine.search.Engine.search_typed.kp _ _ _ _)
+  · exact K.kq2 (core.engine.edit.Engine.typed.kp _ _ _)
+  · exact K.kq2 (core.engine.edit.Engine.caret_moved.kp _ _)
+  · exact K.kq2 (core.engine.search.Engine.go_into_search.kp _)
+  · exact K.used (K.from k0 (core.engine.hand.Engine.pressed.ks _ _))
+  · exact K.kq2 (core.engine.hand.Engine.point.kp _ _)
+  · exact K.used (K.from k0 (core.engine.hand.Engine.drag_start.kp _ _ _).ks)
+  · exact K.kq2 (core.engine.hand.Engine.drag_move.kp _ _)
+  · exact K.kq2 (core.engine.hand.Engine.drag_end.kp _)
+  · exact K.kq2 (core.engine.clock.Engine.alt.kp _ _)
+  all_goals exact K.ok ⟨(Kq.refl _).ks, Nj.refl _⟩
+
+/-! ### What the panel does -/
+
+/-- A field without the marker becomes another, and a refused value it held can still be told. -/
+theorem other_field {self : core.engine.Engine} {k : Std.Usize} {f g : core.field.Field} {F : alloc.vec.Vec core.field.Field} {O : alloc.vec.Vec core.input.Effect}
+    (hk : self.field ≠ some k) (hf : self.view.fields.val[k.val]? = some f) (hF : F.val = self.view.fields.val.set k.val g)
+    (hO : ∀ x ∈ self.out.val, x ∈ O.val)
+    (h : ∀ v, core.field.Control.value f.control = ok v → f.good ≠ none → Ev f.id v O.val ∨
+      (g.id = f.id ∧ g.good ≠ none ∧ g.zone ≠ .Question ∧ core.field.Control.value g.control = ok v)) :
+    Kp (hv self) (hv { self with view := { self.view with fields := F }, out := O }) := by
+  refine ⟨hO, fun ha => ⟨⟨ha.behind, ha.hand⟩, ?_⟩⟩
+  rintro id label v (h1 | h1 | h1 | h1 | h1 | h1)
+  · exact Or.inr (Or.inl (h1.mono hO))
+  · obtain ⟨hq, d, k', f', h2, h3, h4, h5⟩ := h1
+    refine Or.inr (Or.inr (Or.inl ⟨hq, d, k', f', h2, h3, ?_, h5⟩))
+    dsimp only at h3 h4 ⊢
+    rw [hF, List.getElem?_set_ne]
+    · exact h4
+    · intro h6; apply hk; rw [h3]; congr 1; exact (UScalar.eq_of_val_eq h6).symm
+  · obtain ⟨f', h2, h3, -, h4, h5, h6⟩ := h1
+    obtain ⟨j, hj⟩ := List.getElem?_of_mem h2
+    dsimp only at hj
+    by_cases hjk : j = k.val
+    · subst hjk
+      rw [hf] at hj; cases hj
+      rcases h v h6 h4 with h7 | ⟨h7, h8, h9, h10⟩
+      · exact Or.inr (Or.inl (h3 ▸ h7))
+      · refine Or.inr (Or.inr (Or.inr (Or.inl ⟨g, ?_, h7.trans h3, trivial, h8, h9, h10⟩)))
+        dsimp only; rw [hF]
+        exact List.mem_of_getElem? (List.getElem?_set_self (lt_got hf))
+    · refine Or.inr (Or.inr (Or.inr (Or.inl ⟨f', ?_, h3, trivial, h4, h5, h6⟩)))
+      dsimp only; rw [hF]
+      refine List.mem_of_getElem? (i := j) ?_
+      rw [List.getElem?_set_ne (Ne.symm hjk)]; exact hj
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h1)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h1)))))
+
+theorem shows_refused_is (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) {f : core.field.Field}
+    (hf : self.view.fields.val[place.val]? = some f) :
+    K (core.engine.act.Engine.shows_refused self place value) (fun r => r = false → f.good ≠ none → core.field.Control.value f.control = ok value) := by
+  unfold core.engine.act.Engine.shows_refused
+  k_simp
+  rw [hf]
+  dsimp only
+  split
+  · obtain ⟨w, hw⟩ := value_ok f.control
+    rw [hw]
+    simp only [bind_ok']
+    refine K.mono (T.toK (ne_value _ _)) ?_
+    intro r _ hr h _
+    subst h
+    by_contra hne
+    have := hr.2 (fun h => hne (by rw [h]))
+    cases this
+  · rename_i h
+    refine K.ok (fun _ hg => ?_)
+    cases h1 : f.good with
+    | none => exact absurd h1 hg
+    | some g => rw [h1] at h; exact absurd rfl h
+theorem core.engine.act.Engine.follow_field.kp (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field)
+    (hp : ∃ f, self.view.fields.val[place.val]? = some f ∧ f.id = new.id) (hz : new.zone ≠ .Question) :
+    K (core.engine.act.Engine.follow_field self place new) (fun r => Kp (hv self) (hv r.1) ∧ Nj self r.1) := by
+  obtain ⟨f, hf, hid⟩ := hp
+  unfold core.engine.act.Engine.follow_field
+  refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro marked _ hm
+  s_go
+  s_go
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  rename_i hnm
+  split
+  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  obtain ⟨w, hw⟩ := value_ok new.control
+  rw [hw]
+  simp only [bind_ok']
+  refine K.bind (shows_refused_is _ _ _ hf) ?_
+  intro refused _ hr
+  k_simp
+  rw [hf]
+  k_simp
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro held _ _
+  refine K.bind (hold_value _ _) ?_
+  intro c _ hc
+  try k_simp
+  have hk : self.field ≠ some place := fun h => hnm (hm.2 h)
+  split
+  · refine K.bind (core.engine.Engine.tell.kp _ _) ?_
+    rintro _ - ⟨O, rfl, hO⟩
+    refine K.ok ⟨?_, rfl, id⟩
+    refine other_field hk hf (by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl) (fun x hx => by dsimp only at hO; rw [hO]; simp [hx]) ?_
+    intro v _ _
+    exact Or.inl (Ev.lost (by dsimp only at hO; rw [hO]; simp))
+  · rename_i hnr
+    refine K.ok ⟨?_, rfl, id⟩
+    refine other_field (O := self.out) hk hf (by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl) (fun x hx => hx) ?_
+    intro v hv' hg
+    have h1 := hr (by simpa using hnr) hg
+    rw [hv'] at h1
+    exact Or.inr ⟨hid.symm, hg, hz, by dsimp only; rw [hc, hw, h1]⟩
+
+/-! ## Lost25 -/
+
+theorem follow_rows_is (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row) :
+    K (core.engine.act.Engine.follow_rows self new) (fun r => ∃ R, r = { self with view := { self.view with rows := R } }) := by
+  unfold core.engine.act.Engine.follow_rows core.engine.act.Engine.follow_rows_loop
+  refine K.loops (fun x => ∃ R, x.1 = { self with view := { self.view with rows := R } }) ⟨_, rfl⟩ ?_
+  rintro ⟨s, n, i⟩ ⟨R, h⟩
+  dsimp only at h; subst h
+  dsimp only
+  unfold core.engine.act.Engine.follow_rows_loop.body
+  dsimp only
+  split
+  · k_simp
+    refine K.bind (Q := fun p => ∃ R, p.1 = { self with view := { self.view with rows := R } }) ?_ ?_
+    · split
+      · exact K.ok ⟨_, rfl⟩
+      · refine K.bind (Q := fun p => ∃ R, p.1 = { self with view := { self.view with rows := R } }) ?_ ?_
+        · unfold core.engine.act.Engine.follow_row
+          k_simp
+          repeat' first
+            | exact K.ok ⟨_, rfl⟩
+            | split
+            | s_go
+        rintro ⟨s, m⟩ - h
+        simp only [uncurry_any]
+        exact K.ok h
+    rintro ⟨s, m⟩ - h
+    simp only [uncurry_any]
+    exact K.ok h
+  · exact K.ok ⟨_, rfl⟩
+theorem core.engine.act.Engine.follow_fields.kp (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field) :
+    K (core.engine.act.Engine.follow_fields self new) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.act.Engine.follow_fields core.engine.act.Engine.follow_fields_loop
+  refine K.loops (fun x => Kp (hv self) (hv x.1) ∧ Nj self x.1) ⟨Kq.refl _, Nj.refl _⟩ ?_
+  rintro ⟨s, n, i⟩ h
+  dsimp only at h ⊢
+  unfold core.engine.act.Engine.follow_fields_loop.body
+  dsimp only
+  split
+  · k_simp
+    refine K.bind (Q := fun p => Kp (hv self) (hv p.1) ∧ Nj self p.1) ?_ ?_
+    · split
+      · exact K.ok h
+      · rename_i x hx
+        refine K.bind (Q := fun b => b = true ↔ x.zone ≠ .Question) ?_ ?_
+        · k_call
+          on_goal 2 => eqs
+          intro b _ hb
+          exact hb
+        intro b _ hb
+        split
+        · rename_i hbt
+          refine K.bind (T.toK (core.view.View.field_place.sp _ _ _)) ?_
+          intro o _ ho
+          split
+          · exact K.ok h
+          · rename_i p
+            obtain ⟨y, h1, h2, -⟩ := ho _ rfl
+            refine K.bind (core.engine.act.Engine.follow_field.kp _ _ _ ⟨y, h1, h2⟩ (hb.1 hbt)) ?_
+            rintro ⟨s2, m⟩ - ⟨h3, n3⟩
+            simp only [uncurry_any]
+            exact K.ok ⟨h.1.then h3, h.2.trans n3⟩
+        · exact K.ok h
+    rintro ⟨s2, m⟩ - h
+    simp only [uncurry_any]
+    exact K.ok h
+  · exact K.ok h
+theorem core.engine.act.Engine.follow.kp (self : core.engine.Engine) (new : core.view.View) (bar : Bool) :
+    K (core.engine.act.Engine.follow self new bar) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+  unfold core.engine.act.Engine.follow
+  refine K.bind (follow_rows_is _ _) ?_
+  rintro _ - ⟨R, rfl⟩
+  refine K.bind (core.engine.act.Engine.follow_fields.kp _ _) ?_
+  rintro s2 - ⟨h2, n2⟩
+  have h2' : Kp (hv self) (hv s2) := Kq.then (Upd.kp (by k_upd)) h2
+  have n2' : Nj self s2 := Nj.trans ⟨rfl, id⟩ n2
+  refine K.bind (T.toK (core.engine.act.Engine.follow_commands.sp _ _ _)) ?_
+  rintro _ - ⟨C, rfl⟩
+  split
+  · refine K.ok ⟨h2'.then (Upd.kp ?_), n2'.trans ⟨rfl, id⟩⟩
+    k_upd
+  · refine K.ok ⟨h2'.then (Upd.kp ?_), n2'.trans ⟨rfl, id⟩⟩
+    k_upd
+
+/-- What is so in every state stays so. -/
+def Kn (a b : Hv) : Prop := (∀ x ∈ a.out, x ∈ b.out) ∧ ∀ {G H : Prop}, Sound G H a → Sound G H b
+theorem Kq.kn {P} {a b : Hv} (h : Kq P a b) : Kn a b := ⟨h.1, fun ha => (h.2 ha).1⟩
+theorem Ks.kn {a b : Hv} (h : Ks a b) : Kn a b := ⟨h.1, fun ha => (h.2 ha).1⟩
+
+/-- These acts change values on purpose. -/
+def Purposeful : core.input.Act → Prop
+  | .Put _ _ | .Set _ _ | .Remember _ _ _ | .Wrong _ _ | .Failed _ _ | .Forget | .Context _ | .Hold _ _ | .Reset => True
+  | _ => False
+theorem core.engine.act.Engine.act.ks (self : core.engine.Engine) (a : core.input.Act) :
+    K (core.engine.act.Engine.act self a) (fun r => Kn (hv self) (hv r) ∧ Nj self r ∧ (¬ Purposeful a → Ks (hv self) (hv r))) := by
+  have lift : ∀ {m : Result core.engine.Engine}, K m (fun r => Kp (hv self) (hv r) ∧ Nj self r) →
+      K m (fun r => Kn (hv self) (hv r) ∧ Nj self r ∧ (¬ Purposeful a → Ks (hv self) (hv r))) :=
+    fun h => K.mono h (fun _ _ h => ⟨h.1.kn, h.2, fun _ => h.1.ks⟩)
+  unfold core.engine.act.Engine.act
+  split
+  · exact lift (K.mono (core.engine.draw.Engine.go.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩))
+  · exact lift (K.mono (core.engine.draw.Engine.show.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩))
+  · refine lift ?_
+    s_go
+    exact K.mono (core.engine.draw.Engine.say_for.kp _ _ _ _) (fun _ _ h => ⟨h.1, by rw [h.2.2.2.2.1], fun _ => h.2.1⟩)
+  · exact lift (core.engine.draw.Engine.fold.kp _ _)
+  · refine lift ?_
+    kw
+    all_goals k_both
+  · refine lift ?_
+    kw
+    all_goals k_both
+  · refine lift ?_
+    kw
+    all_goals k_both
+  · refine lift ?_
+    s_go
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    split
+    · refine K.bind (core.engine.edit.Engine.enter_again.kp _ _) ?_
+      rintro ⟨b, s⟩ - ⟨h1, n1, -⟩
+      exact K.ok ⟨h1, n1⟩
+    · exact focus_field_kn _ _
+  · exact lift (core.engine.edit.Engine.save.kp _)
+  · refine lift ?_
+    s_go
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    k_simp
+    split
+    all_goals (refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd)
+  · refine lift ?_
+    s_go
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    k_simp
+    split
+    all_goals (refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd)
+  · refine lift ?_
+    s_go
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    k_simp
+    split
+    · refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd
+    · refine K.bind (hold_value _ _) ?_
+      intro c _ hc
+      refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd
+      refine each_set (by assumption) ?_
+      exact same_value hc rfl rfl rfl id id
+  · refine lift ?_
+    s_go
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    k_simp
+    split
+    all_goals (refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd)
+  · refine lift ?_
+    repeat' first
+      | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+      | exact core.engine.command.Engine.open_tab.kp _ _
+      | split
+      | s_go
+      | dsimp only
+  · exact K.mono (core.engine.settings.Engine.settings.ks _ _) (fun _ _ h => ⟨h.1.kn, h.2, fun _ => h.1⟩)
+  · exact lift (core.engine.act.Engine.settle.kp _ _ _)
+  · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
+  · split
+    · exact K.ok ⟨⟨fun _ h => h, fun ha => ⟨ha.behind, ha.hand⟩⟩, ⟨rfl, id⟩, fun h => absurd trivial h⟩
+    · rename_i b hb
+      refine K.ok ⟨⟨fun _ h => h, fun ha => ⟨fun g hq => ?_, ha.hand⟩⟩, ⟨rfl, id⟩, fun h => absurd trivial h⟩
+      have := ha.behind g hq
+      dsimp only at this; rw [hb] at this; cases this
+  · refine lift ?_
+    refine K.bind (Q := fun b => b = true → ∃ w, self.word = some w ∧ w.tone = .Ok) ?_ ?_
+    · unfold core.engine.act.Engine.has_good_news
+      split
+      · exact K.ok (by simp)
+      · rename_i w hw
+        k_call
+        intro b _ hb h
+        exact ⟨w, hw, hb.1 h⟩
+    intro b _ hb
+    split
+    · rename_i h
+      obtain ⟨w, h1, h2⟩ := hb h
+      refine K.ok ⟨Upd.kp ?_, rfl, id⟩; k_upd
+      refine Or.inr (Or.inr (Or.inr ?_))
+      rintro id label ⟨h3, ⟨w', h4, -, h5⟩ | h4⟩
+      · dsimp only at h4; rw [h1] at h4; cases h4; rw [h2] at h5; cases h5
+      · exact ⟨h3, Or.inr h4⟩
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  · refine lift ?_
+    split
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+    · exact K.ok ⟨Kq.refl _, rfl, id⟩
+  · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
+  · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
+  · exact lift (core.engine.act.Engine.new_rows.kp _ _)
+  · exact lift (core.engine.act.Engine.follow.kp _ _ _)
+  · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
+  · refine lift ?_
+    repeat' first
+      | exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+      | exact core.engine.search.Engine.look_up.kp _
+      | split
+      | s_go
+  · unfold core.engine.act.Engine.reset
+    s_go
+    refine K.ok ⟨⟨fun _ h => h, fun ha => ⟨fun _ _ => rfl, fun _ h => absurd rfl h⟩⟩, ⟨rfl, id⟩, fun h => absurd trivial h⟩
+
+/-! ## Lost26 -/
+
+/-- What an entry that is done has to leave behind. -/
+def Doing (t : core.engine.Then) (self r : core.engine.Engine) : Prop :=
+  Kp (hv self) (hv r) ∧ (∀ id label v, Carries id label v t → Acc id label v (hv r)) ∧ (LetsGo t → Sound False True (hv r))
+theorem core.engine.Engine.then.doing (self : core.engine.Engine) (t : core.engine.Then) :
+    K (core.engine.Engine.then self t) (Doing t self) := by
+  have plain : ∀ {m : Result core.engine.Engine}, (∀ id label v, ¬ Carries id label v t) → ¬ LetsGo t →
+      K m (fun r => Kp (hv self) (hv r) ∧ Nj self r) → K m (Doing t self) :=
+    fun h1 h2 h => K.mono h (fun _ _ h => ⟨h.1, fun id label v h3 => absurd h3 (h1 id label v), fun h3 => absurd h3 h2⟩)
+  have no : ¬ False := fun h => h
+  unfold core.engine.Engine.then
+  split
+  · exact plain (fun _ _ _ => no) no (K.ok ⟨Kq.refl _, Nj.refl _⟩)
+  · exact plain (fun _ _ _ => no) no (K.ok ⟨Kq.refl _, Nj.refl _⟩)
+  · exact plain (fun _ _ _ => no) no (K.ok ⟨Kq.refl _, Nj.refl _⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.focus.Engine.keep_search.kp _ _)
+  · exact plain (fun _ _ _ => no) no (core.engine.focus.Engine.focus_search.kp _)
+  · exact K.mono (core.engine.search.Engine.row_told.kp _ _ _ _ _) (fun _ _ h => ⟨h.1, h.2.2, fun h => h.elim⟩)
+  · exact K.mono (core.engine.search.Engine.row_drawn.kp _ _ _ _) (fun _ _ h => ⟨h.1, h.2.2, fun h => h.elim⟩)
+  · exact K.mono (core.engine.search.Engine.search_home.kp _ _) (fun _ _ h => ⟨h.1, h.2.2, fun h => h.elim⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.search.Engine.search_again.kp _ _)
+  · exact K.mono (core.engine.settings.Engine.settings_left.kp _ _) (fun _ _ h => ⟨h.1, fun _ _ _ h => h.elim, fun h => h.elim⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.settings.Engine.settings_tab.kp _ _)
+  · exact K.mono (core.engine.settings.Engine.log_left.kp _ _) (fun _ _ h => ⟨h.1, h.2.2, fun h => h.elim⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.edit.Engine.saved.kp _ _ _ _ _)
+  · exact plain (fun _ _ _ => no) no (K.mono (core.engine.draw.Engine.go.kp _ _) (fun _ _ h => ⟨h.1, h.2.1⟩))
+  · exact plain (fun _ _ _ => no) no (core.engine.edit.Engine.next_field.kp _ _ _ _)
+  · exact plain (fun _ _ _ => no) no (core.engine.clock.Engine.time_is_up.kp _)
+  · exact K.mono (core.engine.command.Engine.command_leads.kp _ _ _ _ _) (fun _ _ h => ⟨h.1, fun _ _ _ h => h.elim, fun _ => h.2.2⟩)
+  · exact K.mono (core.engine.command.Engine.command_led.kp _ _ _) (fun _ _ h => ⟨h.1, fun _ _ _ h => h.elim, fun _ => h.2.2⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.command.Engine.looked.kp _ _ _ _ _ _)
+  · exact plain (fun _ _ _ => no) no (K.ok ⟨Kq.refl _, rfl, id⟩)
+  · exact plain (fun _ _ _ => no) no (core.engine.clock.Engine.time_goes_on.kp _ _)
+  · refine plain (fun _ _ _ => no) no ?_
+    dsimp only
+    split
+    · exact say_kn _ _ _
+    · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  · exact plain (fun _ _ _ => no) no (say_kn _ _ _)
+  · refine K.mono (core.engine.search.Engine.say_left.kp _ _) ?_
+    rintro r - ⟨h1, -, h2⟩
+    refine ⟨h1, ?_, fun h => h.elim⟩
+    rintro id label v ⟨rfl, rfl⟩
+    exact h2 v
+  · exact plain (fun _ _ _ => no) no (core.engine.search.Engine.reselect.kp _ _)
+
+/-- The entry in front is done. -/
+theorem Doing.kp {self r : core.engine.Engine} {t : core.engine.stack.Todo} {x : core.engine.Then} (h : todos self.todo = x :: todos t)
+    (hd : Doing x { self with todo := t } r) : Kp (hv self) (hv r) := by
+  obtain ⟨h1, h2, h3⟩ := hd
+  refine ⟨h1.1, fun {G H} ha => ⟨?_, fun id label v h4 => Or.inr ?_⟩⟩
+  · by_cases hl : LetsGo x
+    · exact ⟨(h1.2 (G := G) (H := False) ⟨ha.behind, False.elim⟩).1.behind, fun _ => (h3 hl).hand trivial⟩
+    · refine (h1.2 (G := G) (H := H) ⟨ha.behind, fun h' hn => ?_⟩).1
+      obtain ⟨y, h5, h6⟩ := ha.hand h' hn
+      dsimp only at h5; rw [h] at h5
+      rcases List.mem_cons.1 h5 with rfl | h5
+      · exact absurd h6 hl
+      · exact ⟨y, h5, h6⟩
+  · have low : Acc id label v (hv { self with todo := t }) → Acc id label v (hv r) := h1.acc (G := False) (H := False) ⟨False.elim, False.elim⟩
+    rcases h4 with h4 | h4 | h4 | h4 | ⟨y, h4, h5⟩ | h4
+    · exact low (Or.inl h4)
+    · exact low (Or.inr (Or.inl h4))
+    · exact low (Or.inr (Or.inr (Or.inl h4)))
+    · exact low (Or.inr (Or.inr (Or.inr (Or.inl h4))))
+    · rcases h4 with h4 | h4
+      · dsimp only at h4; rw [h] at h4
+        rcases List.mem_cons.1 h4 with rfl | h4
+        · exact h2 id label v h5
+        · exact low (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨y, Or.inl h4, h5⟩)))))
+      · exact low (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨y, Or.inr h4, h5⟩)))))
+    · exact low (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h4)))))
+theorem Kp.of_eq {a b : Hv} (h : b = a) : Kp a b := by subst h; exact Kq.refl _
+theorem core.engine.Engine.go_one_step.kp (self : core.engine.Engine) :
+    K (core.engine.Engine.go_one_step self) (fun r => Kp (hv self) (hv r.2)) := by
+  unfold core.engine.Engine.go_one_step
+  refine K.bind (todos_pop_k _) ?_
+  rintro ⟨o, t⟩ - ⟨h1, h2⟩
+  dsimp only at h1 h2
+  simp only [uncurry_any]
+  split
+  · have h3 : Kp (hv self) (hv { self with todo := t }) := by
+      have := h1 rfl
+      refine Upd.kp ?_
+      k_upd
+    s_go
+    split
+    · exact K.bind (core.engine.edit.Engine.choose_all.kp _) (fun _ _ h => K.ok (h3.then h.1))
+    · exact K.bind (core.engine.Engine.put_back.kp _) (fun _ _ h => K.ok (h3.then h.1))
+  · rename_i x
+    have h3 := h2 x rfl
+    have back : ∀ y t2, y = x → todos t2 = y :: todos t → Kp (hv self) (hv { self with todo := t2 }) := by
+      rintro y t2 rfl h4
+      refine Kp.of_eq ?_
+      dsimp only [hv]; rw [h4, h3]
+    split
+    all_goals first
+      | exact K.bind (core.engine.Engine.then.doing _ _) (fun _ _ h => K.ok (Doing.kp h3 h))
+      | exact K.bind (todos_push_k _ _) (fun _ _ h => K.ok (back _ _ rfl h))
+theorem core.engine.Engine.go_on.kp (self : core.engine.Engine) :
+    K (core.engine.Engine.go_on self) (fun r => Kp (hv self) (hv r)) := by
+  unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop
+  refine K.loops (fun x => Kp (hv self) (hv x)) (Kq.refl _) ?_
+  intro s h
+  unfold core.engine.Engine.go_on_loop.body
+  refine K.bind (core.engine.Engine.go_one_step.kp _) ?_
+  rintro ⟨b, s1⟩ - h1
+  simp only [uncurry_any]
+  split
+  · exact K.ok (h.then h1)
+  · exact K.ok (h.then h1)
+
+/-! ## Lost27 -/
+
+theorem pop_kp {self : core.engine.Engine} {t : core.engine.stack.Todo} {x : core.engine.Then} (h : todos self.todo = x :: todos t)
+    (h1 : ∀ id label v, ¬ Carries id label v x) (h2 : ¬ LetsGo x) : Kp (hv self) (hv { self with todo := t }) := by
+  refine ⟨fun _ h => h, fun {G H} ha => ⟨⟨ha.behind, fun h' hn => ?_⟩, fun id label v h4 => Or.inr ?_⟩⟩
+  · obtain ⟨y, h5, h6⟩ := ha.hand h' hn
+    dsimp only at h5; rw [h] at h5
+    rcases List.mem_cons.1 h5 with rfl | h5
+    · exact absurd h6 h2
+    · exact ⟨y, h5, h6⟩
+  · rcases h4 with h4 | h4 | h4 | h4 | ⟨y, h4, h5⟩ | h4
+    · exact Or.inl h4
+    · exact Or.inr (Or.inl h4)
+    · exact Or.inr (Or.inr (Or.inl h4))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h4)))
+    · rcases h4 with h4 | h4
+      · dsimp only at h4; rw [h] at h4
+        rcases List.mem_cons.1 h4 with rfl | h4
+        · exact absurd h5 (h1 _ _ _)
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨y, Or.inl h4, h5⟩))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨y, Or.inr h4, h5⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h4))))
+
+/-- The first part of a step. -/
+abbrev step_core (self s : core.engine.Engine) (now : Std.U64) (input : core.input.Input) (a1 : core.input.Awaits) :
+    core.engine.Engine → Prop := fun x =>
+  (a1 = .Nothing → Kn (hv s) (hv x) ∧ ((∀ a, input = .Act a → ¬ Purposeful a) → Ks (hv s) (hv x))) ∧
+  (a1 ≠ .Nothing → Sound True True (hv s) → Sound True True (hv x) ∧ ((∀ a, input ≠ .Act a) → ∀ id label v, Acc id label v (hv s) → Acc id label v (hv x)))
+
+theorem user_step (s : core.engine.Engine) (i : core.input.Input) :
+    K (do let (h, s2) ← core.engine.Engine.user s i; let s3 ← core.engine.Engine.go_on s2; Result.ok (s3, h)) (fun p => Ks (hv s) (hv p.1)) := by
+  refine K.bind (core.engine.Engine.user.ks _ _) ?_
+  rintro ⟨h, s2⟩ - ⟨h1, -⟩
+  simp only [uncurry_any]
+  exact K.bind (core.engine.Engine.go_on.kp _) (fun _ _ h2 => K.ok (h1.then h2))
+theorem act_step (s : core.engine.Engine) (a : core.input.Act) :
+    K (do let s2 ← core.engine.act.Engine.act s a; let s3 ← core.engine.Engine.go_on s2; Result.ok (s3, core.input.Handled.Used))
+      (fun p => Kn (hv s) (hv p.1) ∧ (¬ Purposeful a → Ks (hv s) (hv p.1))) := by
+  refine K.bind (core.engine.act.Engine.act.ks _ _) ?_
+  rintro s2 - ⟨h1, -, h3⟩
+  refine K.bind (core.engine.Engine.go_on.kp _) (fun _ _ h2 => K.ok ⟨?_, fun h => (h3 h).then h2⟩)
+  exact ⟨fun x h => h2.1 x (h1.1 x h), fun ha => (h2.2 (h1.2 ha)).1⟩
+
+theorem waits_kp {self : core.engine.Engine} (h : waitsFor (todos self.todo) ≠ .Nothing) :
+    K (core.engine.stack.Todo.pop self.todo) (fun p => Kp (hv self) (hv { self with todo := p.2 })) := by
+  refine K.mono (todos_pop_k _) ?_
+  rintro ⟨o, t⟩ - ⟨h1, h2⟩
+  dsimp only at h1 h2 ⊢
+  cases o with
+  | none =>
+    have := h1 rfl
+    refine Upd.kp ?_
+    k_upd
+  | some x =>
+    have h3 := h2 x rfl
+    rw [h3] at h
+    refine pop_kp h3 (fun _ _ _ h4 => ?_) (fun h4 => ?_)
+    all_goals cases x <;> first | exact h4.elim | exact h rfl
+
+/-- One step loses no draft. -/
+def Keeps (self : core.engine.Engine) (i : core.input.Input) (x : core.engine.Engine) : Prop :=
+  (waitsFor (todos self.todo) = .Nothing → Kn (hv { self with just_left := none }) (hv x) ∧
+      ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none }) (hv x))) ∧
+  (waitsFor (todos self.todo) ≠ .Nothing → Sound True True (hv self) → Sound True True (hv x) ∧
+      ((∀ a, i ≠ .Act a) → ∀ id label v, Acc id label v (hv self) → Acc id label v (hv x)))
+theorem core.engine.Engine.handle.keeps (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (hr : Ready Gh.no self) :
+    K (core.engine.Engine.handle self now i) (fun r => ∃ x, r.1.effects = x.out ∧ r.2 = { x with out := alloc.vec.Vec.new _ } ∧ Keeps self i x) := by
+  have aw : ∀ l n, core.engine.Engine.awaits { self with just_left := l, now := n } = ok (waitsFor (todos self.todo)) := by
+    intro l n
+    rcases core.engine.Engine.awaits.sp { self with just_left := l, now := n } hr.inv.todoOk with ⟨v, h1, h2⟩ | ⟨h, -⟩
+    · rw [h1, h2]
+    · exact h.elim
+  unfold core.engine.Engine.handle
+  rw [hr.awaits, bind_ok']
+  have last : ∀ {m : Result (core.engine.Engine × core.input.Handled)} {f : core.engine.Engine × core.input.Handled → Result (core.engine.Outcome × core.engine.Engine)},
+      K m (fun p => Keeps self i p.1) → (∀ p, f p = (do
+        let a2 ← core.engine.Engine.awaits { p.1 with out := alloc.vec.Vec.new core.input.Effect }
+        ok ({ effects := p.1.out, handled := p.2, awaits := a2 }, { p.1 with out := alloc.vec.Vec.new core.input.Effect }))) →
+      K (m >>= f) (fun r => ∃ x, r.1.effects = x.out ∧ r.2 = { x with out := alloc.vec.Vec.new _ } ∧ Keeps self i x) := by
+    intro m f h1 h2
+    refine K.bind h1 ?_
+    rintro p - h
+    rw [h2]
+    exact K.bind (Q := fun _ => True) (fun _ _ => trivial) (fun _ _ _ => K.ok ⟨p.1, rfl, rfl, h⟩)
+  cases hw : waitsFor (todos self.todo) with
+  | Nothing =>
+    dsimp only
+    rw [bind_ok', ite_eq_left rfl]
+    have start : ∀ {n : Std.U64} {x}, (Kn (hv { self with just_left := none, now := n }) (hv x) ∧
+        ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none, now := n }) (hv x))) → Keeps self i x :=
+      fun h => ⟨fun _ => h, fun h1 => absurd hw h1⟩
+    refine K.bind (Q := fun p => p.1 = none) ?_ ?_
+    · split <;> (rw [bind_ok']; exact K.ok rfl)
+    rintro ⟨o, n⟩ - h
+    dsimp only at h; subst h
+    simp only [uncurry_any]
+    rw [aw, hw, bind_ok']
+    dsimp only
+    refine last ?_ (fun _ => rfl)
+    split
+    all_goals first
+      | exact K.mono (user_step _ _) (fun _ _ h => start ⟨h.kn, fun _ => h⟩)
+      | exact K.mono (act_step _ _) (fun _ _ h => start ⟨h.1, fun h1 => h.2 (h1 _ rfl)⟩)
+      | skip
+    refine K.bind (todos_push_k _ _) ?_
+    intro t _ ht
+    refine K.bind (core.engine.Engine.go_on.kp _) (fun _ _ h => K.ok ?_)
+    have h1 : Kp (hv { self with just_left := none, now := n }) (hv { self with just_left := none, now := n, todo := t }) := by
+      refine Upd.kp ?_
+      k_upd
+    exact start ⟨(h1.then h).kn, fun _ => (h1.then h).ks⟩
+  | Drawing s =>
+    dsimp only
+    have wait : ∀ {x}, (Sound True True (hv self) → Sound True True (hv x) ∧
+        ((∀ a, i ≠ .Act a) → ∀ id label v, Acc id label v (hv self) → Acc id label v (hv x))) → Keeps self i x :=
+      fun h => ⟨fun h1 => absurd (hw.symm.trans h1) (by simp), fun _ => h⟩
+    simp only [bind_ok', Bool.false_eq_true, if_false, uncurry_any]
+    rw [aw, hw, bind_ok']
+    dsimp only
+    refine last ?_ (fun _ => rfl)
+    split
+    all_goals first
+      | exact K.ok (wait (fun h => ⟨h, fun _ _ _ _ h => h⟩))
+      | skip
+    refine K.bind (waits_kp (by rw [hw]; simp)) ?_
+    rintro ⟨o, t⟩ - h1
+    dsimp only at h1
+    simp only [uncurry_any]
+    rename_i view
+    have two : ∀ {m : Result core.engine.Engine}, K m (fun r => Sound True True (hv self) → Sound True True (hv r) ∧
+        ∀ id label v, Acc id label v (hv self) → Acc id label v (hv r)) → K (do
+          let self2 ← m
+          let self3 ← core.engine.Engine.go_on self2
+          Result.ok (self3, core.input.Handled.Used)) (fun p => Keeps self (.Drawn view) p.1) := by
+      intro m hm
+      refine K.bind hm (fun s2 _ h2 => K.bind (core.engine.Engine.go_on.kp _) (fun s3 _ h3 => K.ok (wait (fun ha => ?_))))
+      obtain ⟨h4, h5⟩ := h2 ha
+      exact ⟨(h3.2 h4).1, fun _ id label v h => h3.acc h4 (h5 id label v h)⟩
+    refine two ?_
+    by_cases ha : Sound True True (hv self)
+    · have h2 := h1.2 ha
+      refine K.mono (core.engine.draw.Engine.drawn.kt _ _ _ h2.1) (fun r _ h3 _ => ⟨h3.2.1, fun id label v h => h3.2.2.1 id label v (h1.acc ha h)⟩)
+    · exact fun _ _ h => absurd h ha
+  | Answer =>
+    dsimp only
+    have wait : ∀ {x}, (Sound True True (hv self) → Sound True True (hv x) ∧
+        ((∀ a, i ≠ .Act a) → ∀ id label v, Acc id label v (hv self) → Acc id label v (hv x))) → Keeps self i x :=
+      fun h => ⟨fun h1 => absurd (hw.symm.trans h1) (by simp), fun _ => h⟩
+    simp only [bind_ok', Bool.false_eq_true, if_false, uncurry_any]
+    rw [aw, hw, bind_ok']
+    dsimp only
+    refine last ?_ (fun _ => rfl)
+    split
+    all_goals first
+      | exact K.ok (wait (fun h => ⟨h, fun _ _ _ _ h => h⟩))
+      | exact K.mono (act_step _ _) (fun _ _ h => wait (fun ha => ⟨h.1.2 ha, fun h1 => absurd rfl (h1 _)⟩))
+      | skip
+    refine K.bind (waits_kp (by rw [hw]; simp)) ?_
+    rintro ⟨o, t⟩ - h1
+    dsimp only at h1
+    simp only [uncurry_any]
+    refine K.bind (core.engine.Engine.go_on.kp _) (fun s3 _ h3 => K.ok (wait (fun ha => ?_)))
+    exact ⟨((h1.then h3).2 ha).1, fun _ id label v h => Kp.acc (h1.then h3) ha h⟩
+
+/-! ## Lost28 -/
+
+theorem handle_step {self e1 : core.engine.Engine} {now i o} (hr : Ready Gh.no self) (hs : Sound True True (hv self))
+    (h : core.engine.Engine.handle self now i = ok (o, e1)) : Ready Gh.no e1 ∧ Sound True True (hv e1) ∧ o.awaits = waitsFor (todos e1.todo) ∧
+      ∀ id label v, ((waitsFor (todos self.todo) = .Nothing ∧ SAcc id label v (hv { self with just_left := none }) ∧ ∀ a, i = .Act a → ¬ Purposeful a) ∨
+        (waitsFor (todos self.todo) ≠ .Nothing ∧ Acc id label v (hv self) ∧ ∀ a, i ≠ .Act a)) →
+        Ev id v o.effects.val ∨ Acc id label v (hv e1) := by
+  have h1 := step_hands hr (Fair.no i) h
+  obtain ⟨x, h2, h3, h4, h5⟩ := core.engine.Engine.handle.keeps self now i hr _ h
+  dsimp only at h2 h3; subst h3
+  have hx : Sound True True (hv x) := by
+    by_cases hw : waitsFor (todos self.todo) = .Nothing
+    · exact (h4 hw).1.2 ⟨hs.behind, hs.hand⟩
+    · exact (h5 hw hs).1
+  refine ⟨Hands.ready hr h1, ⟨hx.behind, hx.hand⟩, h1.1, fun id label v hq => ?_⟩
+  have h6 : Acc id label v (hv x) := by
+    rcases hq with ⟨hw, h7, h8⟩ | ⟨hw, h7, h8⟩
+    · exact (((h4 hw).2 h8).2 (G := True) (H := True) ⟨hs.behind, hs.hand⟩).2 id label v h7
+    · exact (h5 hw hs).2 h8 id label v h7
+  rw [h2]
+  exact h6.imp_right Or.inr
+theorem Reach.sound {e} (h : Reach e) : Sound True True (hv e) := by
+  obtain ⟨p, h⟩ := h
+  have key : Ready Gh.no e ∧ Sound True True (hv e) := by
+    induction h with
+    | new e h =>
+      refine ⟨Reach.ready ⟨p, .new e h⟩, ?_⟩
+      refine (?_ : K (core.engine.Engine.new p) (fun e => Sound True True (hv e))) e h
+      unfold core.engine.Engine.new core.engine.stack.Todo.new core.engine.blank core.memory.Memory.new
+      repeat' first
+        | exact K.ok ⟨fun _ _ => rfl, fun _ h => absurd rfl h⟩
+        | s_go
+    | step e e' now i o h1 h2 h3 ih =>
+      have := handle_step ih.1 ih.2 h3
+      exact ⟨this.1, this.2.1⟩
+  exact key.2
+theorem Turn.kept {now e i es e'} {id label v} (h : Turn AnyDrawing NoAct now e i es e') : Ready Gh.no e → Sound True True (hv e) →
+    ((waitsFor (todos e.todo) = .Nothing ∧ SAcc id label v (hv { e with just_left := none }) ∧ ∀ a, i = .Act a → ¬ Purposeful a) ∨
+        (waitsFor (todos e.todo) ≠ .Nothing ∧ Acc id label v (hv e) ∧ ∀ a, i ≠ .Act a)) →
+    Ready Gh.no e' ∧ waitsFor (todos e'.todo) = .Nothing ∧ Sound True True (hv e') ∧ (Ev id v es ∨ Acc id label v (hv e')) := by
+  have rest : ∀ {now e i es e'}, Turn AnyDrawing NoAct now e i es e' → Ready Gh.no e → Sound True True (hv e) →
+      Ready Gh.no e' ∧ waitsFor (todos e'.todo) = .Nothing ∧ Sound True True (hv e') := by
+    intro now e i es e' h
+    induction h with
+    | last e e' i o h1 h2 =>
+      intro hr hs
+      obtain ⟨h3, h4, h5, -⟩ := handle_step hr hs h1
+      exact ⟨h3, h5.symm.trans h2, h4⟩
+    | drawn e e1 e' i o s view es _ h1 h2 h3 ih =>
+      intro hr hs
+      obtain ⟨h3, h4, h5, -⟩ := handle_step hr hs h1
+      exact ih h3 h4
+    | answered e e1 e' i o es h1 h2 h3 ih =>
+      intro hr hs
+      obtain ⟨h3, h4, h5, -⟩ := handle_step hr hs h1
+      exact ih h3 h4
+    | acted e e1 e' i o a es h => exact h.elim
+  intro hr hs hq
+  refine ⟨(rest h hr hs).1, (rest h hr hs).2.1, (rest h hr hs).2.2, ?_⟩
+  induction h with
+  | last e e' i o h1 h2 => exact (handle_step hr hs h1).2.2.2 id label v hq
+  | drawn e e1 e' i o s view es _ h1 h2 h3 ih =>
+    obtain ⟨h3, h4, h5, h6⟩ := handle_step hr hs h1
+    rcases h6 id label v hq with h7 | h7
+    · exact Or.inl (h7.mono (fun _ h => List.mem_append_left _ h))
+    · refine (ih h3 h4 (Or.inr ⟨by rw [← h5, h2]; simp, h7, by simp⟩)).imp_left (fun h => h.mono (fun _ h => List.mem_append_right _ h))
+  | answered e e1 e' i o es h1 h2 h3 ih =>
+    obtain ⟨h3, h4, h5, h6⟩ := handle_step hr hs h1
+    rcases h6 id label v hq with h7 | h7
+    · exact Or.inl (h7.mono (fun _ h => List.mem_append_left _ h))
+    · refine (ih h3 h4 (Or.inr ⟨by rw [← h5, h2]; simp, h7, by simp⟩)).imp_left (fun h => h.mono (fun _ h => List.mem_append_right _ h))
+  | acted e e1 e' i o a es h => exact h.elim
+
+theorem contract_kit_draft_not_lost :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
+            Draft e id label v → Turn AnyDrawing NoAct now e i es e' → Accounted id label v es e' := by
+  intro e e' now i es id label v hr hp hd ht
+  obtain ⟨h1, h2, h3, -, -⟩ := hr.ready
+  have hs := hr.1.sound
+  have ha : SAcc id label v (hv { e with just_left := none }) := by
+    cases hd with
+    | edited d k f v hq h4 h5 h6 h7 h8 h9 =>
+      exact Or.inr (Or.inl ⟨Decidable.not_not.1 hq, d, k, f, h4, h5, h6, rfl, rfl, h7, h8, h9⟩)
+    | carried c h4 h5 h6 =>
+      refine Or.inr (Or.inr (Or.inr (Or.inl ⟨c, ⟨rfl, rfl, h5, h6⟩, ?_⟩)))
+      rcases h4 with h4 | h4 | h4 | h4
+      · obtain ⟨t, h7, -⟩ := hs.hand trivial (by dsimp only [hv]; rw [h4]; simp)
+        dsimp only at h7; rw [h3] at h7; cases h7
+      · exact Or.inl h4
+      · exact Or.inr (Or.inl ⟨rfl, h4⟩)
+      · exact Or.inr (Or.inr ⟨rfl, h4⟩)
+    | refused k f v h4 h5 h6 h7 h8 =>
+      exact Or.inr (Or.inr (Or.inl ⟨f, List.mem_of_getElem? h4, rfl, trivial, h6, h7, h8⟩))
+  have hp' : ∀ a, i = .Act a → ¬ Purposeful a := by
+    rintro a rfl h
+    cases a <;> first | exact h | exact hp trivial
+  obtain ⟨h4, h5, h6, h7⟩ := Turn.kept ht h1 hs (Or.inl ⟨h2, ha, hp'⟩)
+  have h8 := waits_nothing h4.rest h5
+  have ev : Ev id v es → Accounted id label v es e' := by
+    rintro (h | h | h | h)
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
+  rcases h7 with h7 | h7 | ⟨-, d, k, f, h9, h10, h11, h12, -⟩ | ⟨f, h9, h10, -, h11, -, h12⟩ | ⟨c, h9, h10⟩ | ⟨t, h9, -⟩ | ⟨h9, h10⟩
+  · exact ev h7
+  · dsimp only at h7; rw [h4.out] at h7
+    rcases h7 with ⟨_, h7⟩ | h7 | h7 | ⟨_, _, h7⟩ <;> cases h7
+  · refine Or.inl ⟨by dsimp only at h9; rw [h9]; simp, ?_⟩
+    rcases core.engine.focus.Engine.field_id.sp e' with ⟨r, h13, -⟩ | ⟨h, -⟩
+    · rw [h13, core.engine.focus.Engine.field_id.kp e' r h13]
+      dsimp only at h10 h11
+      rw [h10]; simp [h11, h12]
+    · exact h.elim
+  · exact Or.inr (Or.inr (Or.inl ⟨f, h9, h10, h11, h12⟩))
+  · refine Or.inr (Or.inl ⟨c, ?_, h9.1⟩)
+    rcases h10 with h10 | ⟨-, h10⟩ | ⟨-, h10⟩
+    · exact Or.inr (Or.inl h10)
+    · exact Or.inr (Or.inr (Or.inl h10))
+    · exact Or.inr (Or.inr (Or.inr h10))
+  · dsimp only at h9; rw [h8.1, h8.2] at h9
+    rcases h9 with h9 | h9 <;> cases h9
+  · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ?_))))))
+    rcases h10 with ⟨w, h10, h11, -⟩ | ⟨tone, h10⟩
+    · refine Or.inl ⟨w, h10, Or.inl ?_⟩
+      rw [h11]; rfl
+    · exact Or.inr ⟨_, _, h10, rfl⟩
+
+/-! ## Cut1 -/
+
+/-! ### Two runs side by side -/
+
+/-- If both parts end well, their results belong together. -/
+def V {α β : Type _} (R : α → β → Prop) (m' : Result α) (m : Result β) : Prop :=
+  ∀ x', m' = Result.ok x' → ∀ x, m = Result.ok x → R x' x
+theorem V.ok {α β : Type _} {R : α → β → Prop} {x' : α} {x : β} (h : R x' x) : V R (Result.ok x') (Result.ok x) := by
+  intro r' h1 r h2
+  simp only [Result.ok.injEq] at h1 h2; subst h1; subst h2; exact h
+theorem bind_eq_ok {α β : Type _} {m : Result α} {k : α → Result β} {r : β} (h : Std.bind m k = Result.ok r) :
+    ∃ v, m = Result.ok v ∧ k v = Result.ok r := by
+  cases m with
+  | ret v => exact ⟨v, rfl, by simpa using h⟩
+  | div => simp at h
+  | vis e c => simp at h
+theorem V.bind {α α' β β' : Type _} {R : β → β' → Prop} {Q : α → α' → Prop} {m' : Result α} {m : Result α'} {k' : α → Result β} {k : α' → Result β'}
+    (h : V Q m' m) (hk : ∀ x' x, Q x' x → V R (k' x') (k x)) : V R (Std.bind m' k') (Std.bind m k) := by
+  intro r' h1 r h2
+  obtain ⟨v', h3, h4⟩ := bind_eq_ok h1
+  obtain ⟨v, h5, h6⟩ := bind_eq_ok h2
+  exact hk v' v (h v' h3 v h5) r' h4 r h6
+theorem V.same {α : Type _} (m : Result α) : V Eq m m := by
+  intro x' h1 x h2
+  rw [h1] at h2; simpa using h2
+theorem V.mono {α β : Type _} {Q R : α → β → Prop} {m' m} (h : V Q m' m) (hr : ∀ x' x, Q x' x → R x' x) : V R m' m :=
+  fun x' h1 x h2 => hr _ _ (h x' h1 x h2)
+theorem V.ite {α β : Type _} {R : α → β → Prop} {c : Prop} [Decidable c] {a' b' : Result α} {a b : Result β}
+    (h1 : c → V R a' a) (h2 : ¬ c → V R b' b) : V R (if c then a' else b') (if c then a else b) := by
+  split
+  · exact h1 (by assumption)
+  · exact h2 (by assumption)
+
+/-- The states a loop goes through. -/
+inductive Steps {α β : Type _} (body : α → Result (ControlFlow α β)) : α → α → Prop
+  | refl (x) : Steps body x x
+  | head {x y z} : body x = Result.ok (.cont y) → Steps body y z → Steps body x z
+theorem Steps.snoc {α β : Type _} {body : α → Result (ControlFlow α β)} {x y z} (h : Steps body x y) (h1 : body y = Result.ok (.cont z)) : Steps body x z := by
+  induction h with
+  | refl => exact .head h1 (.refl _)
+  | head h2 _ ih => exact .head h2 (ih h1)
+/-- A loop that ends has gone through some states. -/
+theorem loop_steps {α β : Type _} {body : α → Result (ControlFlow α β)} {x : α} {r : β} (h : Aeneas.Std.loop body x = Result.ok r) :
+    ∃ y, Steps body x y ∧ body y = Result.ok (.done r) := by
+  refine K.loops (fun y => Steps body x y) (post := fun r => ∃ y, Steps body x y ∧ body y = Result.ok (.done r)) (.refl _) ?_ r h
+  intro y hy r hr
+  cases r with
+  | done z => exact ⟨y, hy, hr⟩
+  | cont z => exact hy.snoc hr
+/-- What belongs together after one round. -/
+@[reducible] def CF {α α' β β' : Type _} (R : α → α' → Prop) (Q : β → β' → Prop) : ControlFlow α β → ControlFlow α' β' → Prop
+  | .cont a, .cont b => R a b
+  | .done a, .done b => Q a b
+  | _, _ => False
+theorem V.loop {α α' β β' : Type _} {R : α → α' → Prop} {Q : β → β' → Prop} {b' : α → Result (ControlFlow α β)} {b : α' → Result (ControlFlow α' β')}
+    {x' x} (h : R x' x) (hb : ∀ x' x, R x' x → V (CF R Q) (b' x') (b x)) : V Q (Aeneas.Std.loop b' x') (Aeneas.Std.loop b x) := by
+  intro r' h1 r h2
+  obtain ⟨y', h3, h4⟩ := loop_steps h1
+  obtain ⟨y, h5, h6⟩ := loop_steps h2
+  clear h1 h2
+  induction h3 generalizing x with
+  | refl z =>
+    cases h5 with
+    | refl => exact hb _ _ h _ h4 _ h6
+    | head h7 => exact (hb _ _ h _ h4 _ h7).elim
+  | head h7 _ ih =>
+    cases h5 with
+    | refl => exact (hb _ _ h _ h7 _ h6).elim
+    | head h8 h9 => exact ih (hb _ _ h _ h7 _ h8) h4 h9
+
+/-! ### Engines that differ in when time stops -/
+
+/-- `time`: the other engine waits for this moment. `may`: what is put on the list. `base`: what lies at its bottom.
+`told`: what the other engine has told before. -/
+structure Two where
+  time : Std.U64
+  may : core.engine.Then → Prop
+  base : List core.engine.Then
+  told : List core.input.Effect
+  free : ∀ x, (∀ t, x ≠ .Until t) → may x
+/-- Time goes on to that moment instead. -/
+def later' (b : Std.U64) : core.engine.Then → core.engine.Then
+  | .Until _ => .Until b
+  | x => x
+def laterT (b : Std.U64) (t : core.engine.stack.Todo) : core.engine.stack.Todo where
+  slots := alloc.vec.Vec.from (t.slots.val.map (later' b)) (by simpa using vec_len_le t.slots)
+  count := t.count
+@[simp] theorem laterT_val (b t) : (laterT b t).slots.val = t.slots.val.map (later' b) := by
+  simp [laterT, alloc.vec.Vec.from]
+@[simp] theorem laterT_count (b t) : (laterT b t).count = t.count := rfl
+theorem todos_later (b t) : todos (laterT b t) = (todos t).map (later' b) := by
+  simp [todos, List.map_take]
+/-- The list is in order, nothing lies behind its end, and at the bottom lies `base`. -/
+structure Good (may : core.engine.Then → Prop) (base : List core.engine.Then) (t : core.engine.stack.Todo) : Prop where
+  ok : TodoOk t
+  clean : ∀ i x, t.count.val ≤ i → t.slots.val[i]? = some x → x = .Nothing
+  bottom : ∃ ts, todos t = ts ++ base ∧ ∀ x ∈ ts, may x
+/-- The other engine and this one. -/
+inductive Rel (P : Two) : core.engine.Engine → core.engine.Engine → Prop
+  | mk (e : core.engine.Engine) (o : alloc.vec.Vec core.input.Effect) (h1 : o.val = P.told ++ e.out.val) (h2 : Good P.may P.base e.todo)
+      (h3 : Good P.may [] e.after) : Rel P { e with todo := laterT P.time e.todo, after := laterT P.time e.after, out := o } e
+inductive RelT (P : Two) (base : List core.engine.Then) : core.engine.stack.Todo → core.engine.stack.Todo → Prop
+  | mk (t : core.engine.stack.Todo) (h : Good P.may base t) : RelT P base (laterT P.time t) t
+
+theorem Rel.of {P : Two} {e' e : core.engine.Engine} {o : alloc.vec.Vec core.input.Effect}
+    (h : e' = { e with todo := laterT P.time e.todo, after := laterT P.time e.after, out := o }) (h1 : o.val = P.told ++ e.out.val)
+    (h2 : Good P.may P.base e.todo) (h3 : Good P.may [] e.after) : Rel P e' e := h ▸ .mk e o h1 h2 h3
+
+/-- What belongs together, by the kind of thing. -/
+class Same (P : Two) (α : Type) where
+  r : α → α → Prop
+@[reducible] instance (priority := low) Same.eq {P α} : Same P α := ⟨Eq⟩
+@[reducible] instance Same.engine {P} : Same P core.engine.Engine := ⟨Rel P⟩
+@[reducible] instance Same.todo {P} : Same P core.engine.stack.Todo := ⟨RelT P P.base⟩
+@[reducible] instance Same.out {P} : Same P (alloc.vec.Vec core.input.Effect) := ⟨fun o' o => o'.val = P.told ++ o.val⟩
+@[reducible] instance Same.pair {P α β} [Same P α] [Same P β] : Same P (α × β) := ⟨fun x' x => Same.r P x'.1 x.1 ∧ Same.r P x'.2 x.2⟩
+@[reducible] instance Same.flow {P α β} [Same P α] [Same P β] : Same P (ControlFlow α β) := ⟨CF (Same.r P) (Same.r P)⟩
+
+theorem push_slots {t r : core.engine.stack.Todo} {x : core.engine.Then} (h : TodoOk t) (hr : core.engine.stack.Todo.push t x = Result.ok r) :
+    r.slots.val = t.slots.val.take t.count.val ++ x :: t.slots.val.drop (t.count.val + 1) ∧ r.count.val = t.count.val + 1 := by
+  refine (?_ : K (core.engine.stack.Todo.push t x) (fun r => r.slots.val = t.slots.val.take t.count.val ++ x :: t.slots.val.drop (t.count.val + 1) ∧ r.count.val = t.count.val + 1)) r hr
+  unfold core.engine.stack.Todo.push
+  dsimp only
+  replace h := h.1; unfold TodoIn at h
+  have hl := vec_len_le t.slots
+  by_cases hc : t.count.val < t.slots.val.length
+  · rw [ite_eq_left ((lt_vlen _ _).2 hc)]
+    have hg : t.slots.val[t.count.val]? = some t.slots.val[t.count.val] := by simp [hc]
+    simp only [vec_deref_mut, slice_get_mut, vec_slice_val, hg, bind_ok', lift_eq, uncurry_pair]
+    refine K.ok ⟨?_, by rw [next_place hc hl]⟩
+    simp only [vec_mk_val, slice_set_some, vec_slice_val]
+    rw [List.set_eq_take_append_cons_drop, if_pos hc]
+  · rw [ite_eq_right (by rw [lt_vlen]; exact hc)]
+    refine K.bind (T.toK (push_sp _ _)) ?_
+    intro w _ hw
+    simp only [lift_eq, bind_ok']
+    have hw' := vec_len_le w
+    rw [hw] at hw'; simp at hw'
+    refine K.ok ⟨?_, ?_⟩
+    · rw [hw, List.take_of_length_le (by omega), List.drop_eq_nil_of_le (by omega)]
+    · simp; omega
+theorem Todo.ext' {a b : core.engine.stack.Todo} (h1 : a.slots.val = b.slots.val) (h2 : a.count.val = b.count.val) : a = b := by
+  cases a; cases b
+  dsimp only at h1 h2
+  rw [vec_eq h1]; congr 1; exact UScalar.eq_of_val_eq h2
+theorem laterT_ok {b t} (h : TodoOk t) : TodoOk (laterT b t) := by
+  refine ⟨by have h := h.1; unfold TodoIn at *; simpa using h, fun i x hi hx => ?_⟩
+  rw [laterT_val, List.getElem?_map] at hx
+  rw [laterT_count] at hi
+  cases hy : t.slots.val[i]? with
+  | none => rw [hy] at hx; cases hx
+  | some y =>
+    rw [hy, h.2 i y hi hy] at hx
+    simp only [Option.map_some, Option.some.injEq] at hx
+    rw [← hx]; rfl
+theorem laterT_push {P : Two} {base} {t : core.engine.stack.Todo} {x x' : core.engine.Then} (h : Good P.may base t) (hx : P.may x) (hx' : x' = later' P.time x) :
+    V (RelT P base) (core.engine.stack.Todo.push (laterT P.time t) x') (core.engine.stack.Todo.push t x) := by
+  subst hx'
+  intro r' h1 r h2
+  have h3 := T.toK (core.engine.stack.Todo.push.sp t x h.ok) r h2
+  have h4 := push_slots h.ok h2
+  have h5 := push_slots (laterT_ok h.ok) h1
+  have hok := h.ok.1; unfold TodoIn at hok
+  have key : Good P.may base r ∧ r' = laterT P.time r := by
+    obtain ⟨ts, h6, h7⟩ := h.bottom
+    refine ⟨⟨h3.1, ?_, x :: ts, by rw [h3.2, h6]; rfl, ?_⟩, ?_⟩
+    · intro i y hi hy
+      rw [h4.2] at hi
+      refine h.clean i y (by omega) ?_
+      rw [h4.1, List.getElem?_append_right (by simp; omega)] at hy
+      obtain ⟨j, hj⟩ : ∃ j, i - (List.take t.count.val t.slots.val).length = j + 1 := ⟨i - t.count.val - 1, by simp; omega⟩
+      rw [hj, List.getElem?_cons_succ, List.getElem?_drop] at hy
+      rw [← hy]; congr 1; simp at hj; omega
+    · intro y hy
+      rcases List.mem_cons.1 hy with rfl | hy
+      · exact hx
+      · exact h7 y hy
+    · refine Todo.ext' ?_ (by rw [h5.2, laterT_count, laterT_count, h4.2])
+      rw [h5.1, laterT_val, laterT_val, laterT_count, h4.1]
+      simp [List.map_take, List.map_drop]
+  rw [key.2]; exact ⟨r, key.1⟩
+theorem pop_slots {t : core.engine.stack.Todo} {r} (h : TodoOk t) (hr : core.engine.stack.Todo.pop t = Result.ok r) :
+    (t.count.val = 0 ∧ r = (none, t)) ∨ (∃ x, t.slots.val[t.count.val - 1]? = some x ∧ r.1 = some x ∧ r.2.slots.val = t.slots.val.set (t.count.val - 1) .Nothing ∧
+      r.2.count.val + 1 = t.count.val) := by
+  refine (?_ : K (core.engine.stack.Todo.pop t) (fun r => (t.count.val = 0 ∧ r = (none, t)) ∨ (∃ x, t.slots.val[t.count.val - 1]? = some x ∧ r.1 = some x ∧
+      r.2.slots.val = t.slots.val.set (t.count.val - 1) .Nothing ∧ r.2.count.val + 1 = t.count.val))) r hr
+  unfold core.engine.stack.Todo.pop
+  replace h := h.1; unfold TodoIn at h
+  by_cases hc : t.count.val = 0
+  · rw [ite_eq_left (by scalar_tac)]
+    exact K.ok (Or.inl ⟨hc, rfl⟩)
+  · rw [ite_eq_right (by scalar_tac)]
+    obtain ⟨n, hn⟩ : ∃ n, t.count.val = n + 1 := ⟨t.count.val - 1, by omega⟩
+    have hi : (core.num.Usize.saturating_sub t.count 1#usize).val = n := by simp; omega
+    have hlt : n < t.slots.val.length := by omega
+    simp only [vec_deref_mut, slice_get_mut, vec_slice_val, bind_ok', lift_eq, uncurry_pair, hi,
+      List.getElem?_eq_getElem hlt, core.mem.replace]
+    refine K.ok (Or.inr ⟨_, ?_, rfl, ?_, by dsimp only; omega⟩)
+    · rw [hn]; simp [hlt]
+    · simp only [vec_mk_val, slice_set_some, vec_slice_val, hi]; rw [hn]; rfl
+/-- What comes off the list, on both sides. -/
+theorem laterT_pop {P : Two} {base} {t : core.engine.stack.Todo} (h : Good P.may base t) :
+    V (fun r' r => (todos t = [] ∧ r = (none, t) ∧ r' = (none, laterT P.time t)) ∨
+        ∃ x r2, r = (some x, r2) ∧ r' = (some (later' P.time x), laterT P.time r2) ∧ todos t = x :: todos r2 ∧ 0 < t.slots.val.length ∧
+          ((P.may x ∧ Good P.may base r2) ∨ (base = x :: todos r2 ∧ Good P.may (todos r2) r2)))
+      (core.engine.stack.Todo.pop (laterT P.time t)) (core.engine.stack.Todo.pop t) := by
+  intro r' h1 r h2
+  have h3 := T.toK (core.engine.stack.Todo.pop.sp t h.ok) r h2
+  have hok := h.ok.1; unfold TodoIn at hok
+  rcases pop_slots h.ok h2 with ⟨h4, rfl⟩ | ⟨x, h4, h5, h6, h7⟩
+  · refine Or.inl ⟨by simp [todos, h4], rfl, ?_⟩
+    rcases pop_slots (laterT_ok h.ok) h1 with ⟨-, rfl⟩ | ⟨x, -, -, -, h8⟩
+    · rfl
+    · rw [laterT_count, h4] at h8; omega
+  · obtain ⟨o, r2⟩ := r
+    dsimp only at h3 h5 h6 h7
+    subst h5
+    have hx : todos t = x :: todos r2 := by
+      have h8 := h3.2.1; have h9 := h3.2.2
+      cases hq : todos t with
+      | nil => rw [hq] at h8; cases h8
+      | cons y ys => rw [hq] at h8 h9; simp at h8 h9; rw [h8, h9]
+    have hc : ∀ i y, r2.count.val ≤ i → r2.slots.val[i]? = some y → y = .Nothing := by
+      intro i y hi hy
+      rw [h6, List.getElem?_set] at hy
+      split at hy
+      · split at hy
+        · simpa using hy.symm
+        · cases hy
+      · exact h.clean i y (by omega) hy
+    refine Or.inr ⟨x, r2, rfl, ?_, hx, by omega, ?_⟩
+    · rcases pop_slots (laterT_ok h.ok) h1 with ⟨h8, -⟩ | ⟨y, h8, h9, h10, h11⟩
+      · rw [laterT_count] at h8; omega
+      · obtain ⟨o', r2'⟩ := r'
+        dsimp only at h9 h10 h11; subst h9
+        rw [laterT_count] at h8 h10 h11
+        rw [laterT_val, List.getElem?_map, h4] at h8
+        have : r2' = laterT P.time r2 := by
+          refine Todo.ext' ?_ (by rw [laterT_count]; omega)
+          rw [h10, laterT_val, laterT_val, h6, List.map_set]; rfl
+        rw [this]; simp at h8; rw [← h8]
+    · obtain ⟨ts, h8, h9⟩ := h.bottom
+      rw [hx] at h8
+      cases ts with
+      | nil => exact Or.inr ⟨h8.symm, h3.1, hc, [], rfl, by simp⟩
+      | cons y ys =>
+        simp only [List.cons_append, List.cons.injEq] at h8
+        obtain ⟨rfl, h8⟩ := h8
+        exact Or.inl ⟨h9 _ (by simp), h3.1, hc, ys, h8, fun z hz => h9 z (by simp [hz])⟩
+
+theorem outs_push {P : Two} {o' o : alloc.vec.Vec core.input.Effect} {x : core.input.Effect} (h : o'.val = P.told ++ o.val) :
+    V (Same.r P) (alloc.vec.Vec.push o' x) (alloc.vec.Vec.push o x) := by
+  intro r' h1 r h2
+  have h3 := T.toK (push_sp o' x) r' h1
+  have h4 := T.toK (push_sp o x) r h2
+  show r'.val = P.told ++ r.val
+  rw [h3, h4, h, List.append_assoc]
+
+/-! ### Following two runs -/
+
+open Lean Elab Tactic Meta in
+/-- One call on both sides: applies the lemma `<function>.two`. -/
+elab "v_call" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``V 5 do throwError "the goal is not about two results"
+  let m := (t.getArg! 4).consumeMData.headBeta
+  let bound := m.isAppOf ``Aeneas.Std.bind
+  let call := if bound then (m.getArg! 2).consumeMData.headBeta else m
+  let .const f _ := call.getAppFn | throwError "not a call: {call}"
+  let kname := if f == ``core.engine.stack.Todo.push then ``laterT_push else if f == ``alloc.vec.Vec.push then ``outs_push else f.replacePrefix `Aeneas.Std `kit_core ++ `two
+  unless (← getEnv).contains kname do throwError "there is no lemma {kname}"
+  let goal ← getMainGoal
+  let others := (← getGoals).tail
+  let steps ← goal.apply (← mkConstWithFreshMVarLevels (if bound then ``V.bind else ``V.mono))
+  let some g ← steps.findM? fun g => do
+      return (← instantiateMVars (← g.getType)).consumeMData.isAppOf ``V | throwError "no goal"
+  let gs : List MVarId ← g.apply (← mkConstWithFreshMVarLevels kname)
+  let open' ← (gs ++ steps).filterM fun (h : MVarId) => do return !(← h.isAssigned)
+  setGoals (open' ++ others)
+
+/-- The two engines belong together. -/
+macro "v_rel" : tactic => `(tactic| first
+  | assumption
+  | (refine Rel.of rfl ?_ ?_ ?_ <;> assumption)
+  | exact RelT.mk _ (by assumption)
+  | (refine Two.free _ _ ?_; intro _ h; cases h; done)
+  | rfl)
+macro "v_same" : tactic => `(tactic| first
+  | v_rel
+  | (refine ⟨?_, ?_⟩ <;> first | v_rel | (refine ⟨?_, ?_⟩ <;> first | v_rel | (refine ⟨?_, ?_⟩ <;> v_rel))))
+
+/-! ## Cut2 -/
+
+theorem V.same' {α : Type _} {m' m : Result α} (h : m' = m) : V Eq m' m := h ▸ V.same _
+theorem in_eq {P : Two} {α : Type} {K : α → α → Prop} (h : ∀ x, K x x) : ∀ x' x, Same.r (self := Same.eq) P x' x → K x' x := by
+  rintro x' x ⟨⟩; exact h _
+theorem in_eq' {α : Type} {K : α → α → Prop} (h : ∀ x, K x x) : ∀ x' x, x' = x → K x' x := by
+  rintro x' x ⟨⟩; exact h _
+theorem in_pair {P : Two} {α β : Type} [Same P α] [Same P β] {K : α × β → α × β → Prop}
+    (h : ∀ a' a, Same.r P a' a → ∀ b' b, Same.r P b' b → K (a', b') (a, b)) : ∀ x' x, Same.r (self := Same.pair) P x' x → K x' x := by
+  rintro ⟨a', b'⟩ ⟨a, b⟩ ⟨h1, h2⟩; exact h _ _ h1 _ _ h2
+theorem in_eng {P : Two} {K : core.engine.Engine → core.engine.Engine → Prop}
+    (h : ∀ (e : core.engine.Engine) (o : alloc.vec.Vec core.input.Effect), o.val = P.told ++ e.out.val → Good P.may P.base e.todo →
+      Good P.may [] e.after → K { e with todo := laterT P.time e.todo, after := laterT P.time e.after, out := o } e) :
+    ∀ x' x, Same.r (self := Same.engine) P x' x → K x' x := by
+  rintro x' x ⟨⟩; exact h _ _ (by assumption) (by assumption) (by assumption)
+theorem in_eng' {P : Two} {K : core.engine.Engine → core.engine.Engine → Prop}
+    (h : ∀ (e : core.engine.Engine) (o : alloc.vec.Vec core.input.Effect), o.val = P.told ++ e.out.val → Good P.may P.base e.todo →
+      Good P.may [] e.after → K { e with todo := laterT P.time e.todo, after := laterT P.time e.after, out := o } e) :
+    ∀ x' x, Rel P x' x → K x' x := in_eng h
+theorem in_todo {P : Two} {K : core.engine.stack.Todo → core.engine.stack.Todo → Prop} (h : ∀ t, Good P.may P.base t → K (laterT P.time t) t) :
+    ∀ x' x, Same.r (self := Same.todo) P x' x → K x' x := by
+  rintro x' x ⟨⟩; exact h _ (by assumption)
+theorem in_todo' {P : Two} {base} {K : core.engine.stack.Todo → core.engine.stack.Todo → Prop} (h : ∀ t, Good P.may base t → K (laterT P.time t) t) :
+    ∀ x' x, RelT P base x' x → K x' x := by
+  rintro x' x ⟨⟩; exact h _ (by assumption)
+theorem V.loop' {P : Two} {α β : Type} [Same P α] [Same P β] {b' b : α → Result (ControlFlow α β)}
+    {x' x} (h : Same.r P x' x) (hb : ∀ x' x, Same.r P x' x → V (Same.r P) (b' x') (b x)) :
+    V (Same.r P) (Aeneas.Std.loop b' x') (Aeneas.Std.loop b x) := V.loop h hb
+theorem in_out {P : Two} {K : alloc.vec.Vec core.input.Effect → alloc.vec.Vec core.input.Effect → Prop} (h : ∀ o' o, o'.val = P.told ++ o.val → K o' o) :
+    ∀ x' x, Same.r (self := Same.out) P x' x → K x' x := h
+/-- For a function that puts something off instead. -/
+@[reducible] def Same.put_off {P : Two} : Same P core.engine.stack.Todo := ⟨RelT P []⟩
+theorem in_off {P : Two} {K : core.engine.stack.Todo → core.engine.stack.Todo → Prop} (h : ∀ t, Good P.may [] t → K (laterT P.time t) t) :
+    ∀ x' x, Same.r (self := Same.put_off) P x' x → K x' x := by
+  rintro x' x ⟨⟩; exact h _ (by assumption)
+macro "v_in" : tactic => `(tactic| ((repeat first
+  | refine in_pair ?_
+  | (refine in_eng ?_; intro _ _ _ _ _)
+  | (refine in_eng' ?_; intro _ _ _ _ _)
+  | (refine in_out ?_; intro _ _ _)
+  | (refine in_todo ?_; intro _ _)
+  | (refine in_todo' ?_; intro _ _)
+  | (refine in_off ?_; intro _ _)
+  | (refine in_eq ?_; intro _)
+  | (refine in_eq' ?_; intro _)) <;> (try dsimp only)))
+
+theorem core.engine.Engine.tell.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (x : core.input.Effect) :
+    V (Rel P) (core.engine.Engine.tell e' x) (core.engine.Engine.tell e x) := by
+  intro r' h1 r h2
+  obtain ⟨v', rfl, h3⟩ := core.engine.Engine.tell.kp _ _ _ h1
+  obtain ⟨v, rfl, h4⟩ := core.engine.Engine.tell.kp _ _ _ h2
+  cases h with
+  | mk _ o h5 h6 h7 =>
+    refine Rel.mk { e with out := v } v' ?_ h6 h7
+    dsimp only at h3 ⊢; rw [h3, h5, h4, List.append_assoc]
+
+macro "v_simp" : tactic => `(tactic| simp only [lift_eq, bind_ok', uncurry_any, vec_deref,
+  vec_deref_mut, slice_get, slice_get_mut, at_eq, vec_slice_val, core.mem.replace, core.mem.swap,
+  slice_set_none, clone_text, clone_say, clone_spoken, value_clone, core.option.Option.take, vec_mk_slice])
+open Lean Elab Tactic Meta in
+/-- Fails unless both sides begin with a step. -/
+elab "v_step" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``V 5 do throwError "the goal is not about two results"
+  unless (t.getArg! 4).consumeMData.headBeta.isAppOf ``Aeneas.Std.bind do throwError "no step"
+open Lean Elab Tactic Meta in
+/-- Fails unless both sides begin with a step whose result is no part of an engine that differs. -/
+elab "v_plain" : tactic => withMainContext do
+  let t := (← instantiateMVars (← (← getMainGoal).getType)).consumeMData
+  unless t.isAppOfArity ``V 5 do throwError "the goal is not about two results"
+  let m := (t.getArg! 4).consumeMData.headBeta
+  unless m.isAppOf ``Aeneas.Std.bind do throwError "no step"
+  let α := m.getArg! 0
+  if (α.find? fun x => x.isConstOf ``core.engine.Engine || x.isConstOf ``core.engine.stack.Todo || x.isConstOf ``core.input.Effect).isSome then
+    throwError "parts of an engine"
+macro "v_one" : tactic => `(tactic| first
+  | (refine V.ok ?_; v_same; done)
+  | (guard_target =~ V _ _ _; v_simp)
+  | (v_call <;> first | v_rel | exact fun _ _ h => h | v_in)
+  | (v_plain; refine V.bind (V.same' rfl) ?_; v_in)
+  | (refine V.ite ?_ ?_ <;> intro _)
+  | (refine V.loop' ?_ ?_; (on_goal 1 => v_same); v_in)
+  | (v_step; refine V.bind (Q := Same.r ‹Two›) ?_ ?_; on_goal 2 => v_in)
+  | (guard_target =~ V _ _ _; split)
+  | exact V.same' rfl)
+/-- Walks through both runs, step by step. -/
+macro "v_go" : tactic => `(tactic| repeat' v_one)
+
+theorem core.engine.draw.Engine.unread.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Rel P) (core.engine.draw.Engine.unread e') (core.engine.draw.Engine.unread e) := by
+  cases h
+  unfold core.engine.draw.Engine.unread
+  v_go
+theorem core.engine.draw.Engine.hush.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Rel P) (core.engine.draw.Engine.hush e') (core.engine.draw.Engine.hush e) := by
+  cases h
+  unfold core.engine.draw.Engine.hush
+  v_go
+theorem core.engine.draw.Engine.say_for.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (say tone ms) :
+    V (Rel P) (core.engine.draw.Engine.say_for e' say tone ms) (core.engine.draw.Engine.say_for e say tone ms) := by
+  cases h
+  unfold core.engine.draw.Engine.say_for
+  v_go
+
+/-! ## Cut3 -/
+
+theorem core.engine.clock.Engine.whose_turn.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (i : Std.Usize) :
+    V (Same.r P) (core.engine.clock.Engine.whose_turn e' i) (core.engine.clock.Engine.whose_turn e i) := by
+  cases h
+  unfold core.engine.clock.Engine.whose_turn
+  v_go
+theorem core.engine.clock.Engine.begin_save.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (i : Std.Usize) :
+    V (Same.r P) (core.engine.clock.Engine.begin_save e' i) (core.engine.clock.Engine.begin_save e i) := by
+  cases h
+  unfold core.engine.clock.Engine.begin_save
+  v_go
+theorem core.engine.clock.Engine.begun_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.clock.Engine.begun_loop.body count e' i) (core.engine.clock.Engine.begun_loop.body count e i) := by
+  cases h
+  unfold core.engine.clock.Engine.begun_loop.body
+  v_go
+theorem core.engine.clock.Engine.begun_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.clock.Engine.begun_loop e' count i) (core.engine.clock.Engine.begun_loop e count i) := by
+  cases h
+  unfold core.engine.clock.Engine.begun_loop
+  v_go
+theorem core.engine.clock.Engine.begun.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.clock.Engine.begun e') (core.engine.clock.Engine.begun e) := by
+  cases h
+  unfold core.engine.clock.Engine.begun
+  v_go
+theorem core.engine.draw.Engine.say.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (say : core.say.Say) (tone : core.say.Tone) :
+    V (Same.r P) (core.engine.draw.Engine.say e' say tone) (core.engine.draw.Engine.say e say tone) := by
+  cases h
+  unfold core.engine.draw.Engine.say
+  v_go
+theorem core.engine.clock.Engine.end_save.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (i : Std.Usize) :
+    V (Same.r P) (core.engine.clock.Engine.end_save e' i) (core.engine.clock.Engine.end_save e i) := by
+  cases h
+  unfold core.engine.clock.Engine.end_save
+  v_go
+theorem core.engine.clock.Engine.second.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (time : Std.U64) :
+    V (Same.r P) (core.engine.clock.Engine.second e' time) (core.engine.clock.Engine.second e time) := by
+  cases h
+  unfold core.engine.clock.Engine.second
+  v_go
+theorem core.engine.edit.Engine.choose_all.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.edit.Engine.choose_all e') (core.engine.edit.Engine.choose_all e) := by
+  cases h
+  unfold core.engine.edit.Engine.choose_all
+  v_go
+theorem core.engine.draw.Engine.show.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (state : core.ids.StateId) :
+    V (Same.r P) (core.engine.draw.Engine.show e' state) (core.engine.draw.Engine.show e state) := by
+  cases h
+  unfold core.engine.draw.Engine.show
+  v_go
+theorem core.engine.draw.Engine.go.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (goto : core.view.Goto) :
+    V (Same.r P) (core.engine.draw.Engine.go e' goto) (core.engine.draw.Engine.go e goto) := by
+  cases h
+  unfold core.engine.draw.Engine.go
+  v_go
+theorem core.engine.clock.Engine.time_is_up.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.clock.Engine.time_is_up e') (core.engine.clock.Engine.time_is_up e) := by
+  cases h
+  unfold core.engine.clock.Engine.time_is_up
+  v_go
+theorem core.engine.command.Engine.command_leads.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (state : core.ids.StateId) (goto : core.view.Goto) (done1 : Option core.ids.Label) (left : Option core.say.Left) :
+    V (Same.r P) (core.engine.command.Engine.command_leads e' state goto done1 left) (core.engine.command.Engine.command_leads e state goto done1 left) := by
+  cases h
+  unfold core.engine.command.Engine.command_leads
+  v_go
+theorem core.engine.search.Engine.say_left.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (left : core.say.Left) :
+    V (Same.r P) (core.engine.search.Engine.say_left e' left) (core.engine.search.Engine.say_left e left) := by
+  cases h
+  unfold core.engine.search.Engine.say_left
+  v_go
+
+/-! ## Cut4 -/
+
+theorem core.engine.command.Engine.command_led.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (done1 : Option core.ids.Label) (left : Option core.say.Left) :
+    V (Same.r P) (core.engine.command.Engine.command_led e' done1 left) (core.engine.command.Engine.command_led e done1 left) := by
+  cases h
+  unfold core.engine.command.Engine.command_led
+  v_go
+theorem core.engine.act.Engine.settle.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (say : Option core.say.Say) (rest : Option core.ids.Label) :
+    V (Same.r P) (core.engine.act.Engine.settle e' say rest) (core.engine.act.Engine.settle e say rest) := by
+  cases h
+  unfold core.engine.act.Engine.settle
+  v_go
+theorem core.engine.command.Engine.looked.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (state : core.ids.StateId) (drawing : Std.U32) (words : Std.U32) (service : Bool) (bad : Bool) :
+    V (Same.r P) (core.engine.command.Engine.looked e' state drawing words service bad) (core.engine.command.Engine.looked e state drawing words service bad) := by
+  cases h
+  unfold core.engine.command.Engine.looked
+  v_go
+theorem core.engine.edit.Engine.clear_word.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.edit.Engine.clear_word e') (core.engine.edit.Engine.clear_word e) := by
+  cases h
+  unfold core.engine.edit.Engine.clear_word
+  v_go
+theorem core.engine.edit.Engine.put.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (value : core.field.Value) :
+    V (Same.r P) (core.engine.edit.Engine.put e' place value) (core.engine.edit.Engine.put e place value) := by
+  cases h
+  unfold core.engine.edit.Engine.put
+  v_go
+theorem core.engine.edit.Engine.give_back.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (before : core.field.Value) :
+    V (Same.r P) (core.engine.edit.Engine.give_back e' place before) (core.engine.edit.Engine.give_back e place before) := by
+  cases h
+  unfold core.engine.edit.Engine.give_back
+  v_go
+theorem core.engine.edit.Engine.drop_edit.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.edit.Engine.drop_edit e') (core.engine.edit.Engine.drop_edit e) := by
+  cases h
+  unfold core.engine.edit.Engine.drop_edit
+  v_go
+theorem core.engine.edit.Engine.leave.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.edit.Engine.leave e') (core.engine.edit.Engine.leave e) := by
+  cases h
+  unfold core.engine.edit.Engine.leave
+  v_go
+theorem core.engine.edit.Engine.enter.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) :
+    V (Same.r P) (core.engine.edit.Engine.enter e' place) (core.engine.edit.Engine.enter e place) := by
+  cases h
+  unfold core.engine.edit.Engine.enter
+  v_go
+theorem core.engine.edit.Engine.next_field.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («from» : Std.Usize) (drawing : Std.U32) (forward : Bool) :
+    V (Same.r P) (core.engine.edit.Engine.next_field e' «from» drawing forward) (core.engine.edit.Engine.next_field e «from» drawing forward) := by
+  cases h
+  unfold core.engine.edit.Engine.next_field
+  v_go
+
+/-! ## Cut5 -/
+
+section
+attribute [local instance] Same.put_off
+theorem core.engine.search.Engine.sift.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (quiet : Bool) :
+    V (Same.r P) (core.engine.search.Engine.sift e' quiet) (core.engine.search.Engine.sift e quiet) := by
+  cases h
+  unfold core.engine.search.Engine.sift
+  v_go
+end
+
+/-! ## Cut6 -/
+
+theorem core.engine.edit.Engine.saved.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (id : core.ids.FieldId) (place : Std.Usize) (state : core.ids.StateId) (drawing : Std.U32) :
+    V (Same.r P) (core.engine.edit.Engine.saved e' id place state drawing) (core.engine.edit.Engine.saved e id place state drawing) := by
+  cases h
+  unfold core.engine.edit.Engine.saved
+  v_go
+theorem core.engine.focus.Engine.let_go.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.focus.Engine.let_go e') (core.engine.focus.Engine.let_go e) := by
+  cases h
+  unfold core.engine.focus.Engine.let_go
+  v_go
+theorem core.engine.focus.Engine.mark_search.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.focus.Engine.mark_search e') (core.engine.focus.Engine.mark_search e) := by
+  cases h
+  unfold core.engine.focus.Engine.mark_search
+  v_go
+theorem core.engine.focus.Engine.focus_search.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.focus.Engine.focus_search e') (core.engine.focus.Engine.focus_search e) := by
+  cases h
+  unfold core.engine.focus.Engine.focus_search
+  v_go
+theorem core.engine.focus.Engine.focus_search_at.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (chosen : core.text.Selection) :
+    V (Same.r P) (core.engine.focus.Engine.focus_search_at e' chosen) (core.engine.focus.Engine.focus_search_at e chosen) := by
+  cases h
+  unfold core.engine.focus.Engine.focus_search_at
+  v_go
+theorem core.engine.focus.Engine.keep_search.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (chosen : core.text.Selection) :
+    V (Same.r P) (core.engine.focus.Engine.keep_search e' chosen) (core.engine.focus.Engine.keep_search e chosen) := by
+  cases h
+  unfold core.engine.focus.Engine.keep_search
+  v_go
+theorem core.engine.search.Engine.lost.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.search.Engine.lost e') (core.engine.search.Engine.lost e) := by
+  cases h
+  unfold core.engine.search.Engine.lost
+  v_go
+theorem core.engine.search.Engine.pick_row.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (row : core.ids.RowId) («to» : core.engine.Focus) :
+    V (Same.r P) (core.engine.search.Engine.pick_row e' row «to») (core.engine.search.Engine.pick_row e row «to») := by
+  cases h
+  unfold core.engine.search.Engine.pick_row
+  v_go
+theorem core.engine.search.Engine.reselect.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («to» : core.engine.Focus) :
+    V (Same.r P) (core.engine.search.Engine.reselect e' «to») (core.engine.search.Engine.reselect e «to») := by
+  cases h
+  unfold core.engine.search.Engine.reselect
+  v_go
+theorem core.engine.focus.Engine.focus_list.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.focus.Engine.focus_list e') (core.engine.focus.Engine.focus_list e) := by
+  cases h
+  unfold core.engine.focus.Engine.focus_list
+  v_go
+theorem core.engine.search.Engine.row_done.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («to» : core.engine.Focus) (left : Option core.say.Left) :
+    V (Same.r P) (core.engine.search.Engine.row_done e' «to» left) (core.engine.search.Engine.row_done e «to» left) := by
+  cases h
+  unfold core.engine.search.Engine.row_done
+  v_go
+theorem core.engine.search.Engine.row_drawn.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (row : core.ids.RowId) («to» : core.engine.Focus) (left : Option core.say.Left) :
+    V (Same.r P) (core.engine.search.Engine.row_drawn e' row «to» left) (core.engine.search.Engine.row_drawn e row «to» left) := by
+  cases h
+  unfold core.engine.search.Engine.row_drawn
+  v_go
+theorem core.engine.search.Engine.row_told.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (row : core.ids.RowId) (leads_to : Option core.ids.StateId) («to» : core.engine.Focus) (left : Option core.say.Left) :
+    V (Same.r P) (core.engine.search.Engine.row_told e' row leads_to «to» left) (core.engine.search.Engine.row_told e row leads_to «to» left) := by
+  cases h
+  unfold core.engine.search.Engine.row_told
+  v_go
+theorem core.engine.search.Engine.leave_for_search.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.search.Engine.leave_for_search e') (core.engine.search.Engine.leave_for_search e) := by
+  cases h
+  unfold core.engine.search.Engine.leave_for_search
+  v_go
+
+/-! ## Cut7 -/
+
+theorem core.engine.search.Engine.search_now.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.search.Engine.search_now e') (core.engine.search.Engine.search_now e) := by
+  cases h
+  unfold core.engine.search.Engine.search_now
+  v_go
+theorem core.engine.search.Engine.search_again.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (had : Bool) :
+    V (Same.r P) (core.engine.search.Engine.search_again e' had) (core.engine.search.Engine.search_again e had) := by
+  cases h
+  unfold core.engine.search.Engine.search_again
+  v_go
+theorem core.engine.search.Engine.search_home.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (lost : Option core.say.Left) :
+    V (Same.r P) (core.engine.search.Engine.search_home e' lost) (core.engine.search.Engine.search_home e lost) := by
+  cases h
+  unfold core.engine.search.Engine.search_home
+  v_go
+theorem core.engine.draw.Engine.tell_lost.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («open» : Option core.memory.Carried) :
+    V (Same.r P) (core.engine.draw.Engine.tell_lost e' «open») (core.engine.draw.Engine.tell_lost e «open») := by
+  cases h
+  unfold core.engine.draw.Engine.tell_lost
+  v_go
+theorem core.engine.edit.Engine.enter_again.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) :
+    V (Same.r P) (core.engine.edit.Engine.enter_again e' place) (core.engine.edit.Engine.enter_again e place) := by
+  cases h
+  unfold core.engine.edit.Engine.enter_again
+  v_go
+theorem core.engine.edit.Engine.resume.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) :
+    V (Same.r P) (core.engine.edit.Engine.resume e' c) (core.engine.edit.Engine.resume e c) := by
+  cases h
+  unfold core.engine.edit.Engine.resume
+  v_go
+theorem core.engine.focus.Engine.focus_field.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Option Std.Usize) :
+    V (Same.r P) (core.engine.focus.Engine.focus_field e' place) (core.engine.focus.Engine.focus_field e place) := by
+  cases h
+  unfold core.engine.focus.Engine.focus_field
+  v_go
+theorem core.engine.focus.Engine.focus_seen.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (id : core.ids.FieldId) :
+    V (Same.r P) (core.engine.focus.Engine.focus_seen e' id) (core.engine.focus.Engine.focus_seen e id) := by
+  cases h
+  unfold core.engine.focus.Engine.focus_seen
+  v_go
+theorem core.engine.settings.Engine.draft_behind_the_log.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.settings.Engine.draft_behind_the_log e') (core.engine.settings.Engine.draft_behind_the_log e) := by
+  cases h
+  unfold core.engine.settings.Engine.draft_behind_the_log
+  v_go
+theorem core.engine.settings.Engine.log_left.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (behind : Option core.memory.BehindLog) :
+    V (Same.r P) (core.engine.settings.Engine.log_left e' behind) (core.engine.settings.Engine.log_left e behind) := by
+  cases h
+  unfold core.engine.settings.Engine.log_left
+  v_go
+theorem core.engine.settings.Engine.settings_left.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (said : Option core.say.Left) :
+    V (Same.r P) (core.engine.settings.Engine.settings_left e' said) (core.engine.settings.Engine.settings_left e said) := by
+  cases h
+  unfold core.engine.settings.Engine.settings_left
+  v_go
+theorem core.engine.settings.Engine.focus_first_stop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.settings.Engine.focus_first_stop e') (core.engine.settings.Engine.focus_first_stop e) := by
+  cases h
+  unfold core.engine.settings.Engine.focus_first_stop
+  v_go
+theorem core.engine.settings.Engine.settings_tab.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (tab : core.ids.TabId) :
+    V (Same.r P) (core.engine.settings.Engine.settings_tab e' tab) (core.engine.settings.Engine.settings_tab e tab) := by
+  cases h
+  unfold core.engine.settings.Engine.settings_tab
+  v_go
+
+/-! ## Cut8 -/
+
+theorem core.engine.draw.Engine.draw_rows.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.draw.Engine.draw_rows e') (core.engine.draw.Engine.draw_rows e) := by
+  cases h
+  unfold core.engine.draw.Engine.draw_rows
+  v_go
+theorem core.engine.draw.Engine.lend.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.draw.Engine.lend e') (core.engine.draw.Engine.lend e) := by
+  cases h
+  unfold core.engine.draw.Engine.lend
+  v_go
+theorem core.engine.draw.Engine.draw_service.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.draw.Engine.draw_service e') (core.engine.draw.Engine.draw_service e) := by
+  cases h
+  unfold core.engine.draw.Engine.draw_service
+  v_go
+theorem core.engine.draw.Engine.draw_shape.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (asks : Bool) :
+    V (Same.r P) (core.engine.draw.Engine.draw_shape e' asks) (core.engine.draw.Engine.draw_shape e asks) := by
+  cases h
+  unfold core.engine.draw.Engine.draw_shape
+  v_go
+theorem core.engine.command.Engine.hold_command.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (on : Bool) :
+    V (Same.r P) (core.engine.command.Engine.hold_command e' place on) (core.engine.command.Engine.hold_command e place on) := by
+  cases h
+  unfold core.engine.command.Engine.hold_command
+  v_go
+theorem core.engine.draw.Engine.fill_command.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (owner : core.memory.Owner) :
+    V (Same.r P) (core.engine.draw.Engine.fill_command e' place owner) (core.engine.draw.Engine.fill_command e place owner) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_command
+  v_go
+theorem core.engine.draw.Engine.fill_commands_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (owner : core.memory.Owner) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.fill_commands_loop.body owner count e' i) (core.engine.draw.Engine.fill_commands_loop.body owner count e i) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_commands_loop.body
+  v_go
+theorem core.engine.draw.Engine.fill_commands_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (owner : core.memory.Owner) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.fill_commands_loop e' owner count i) (core.engine.draw.Engine.fill_commands_loop e owner count i) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_commands_loop
+  v_go
+theorem core.engine.draw.Engine.fill_commands.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.draw.Engine.fill_commands e') (core.engine.draw.Engine.fill_commands e) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_commands
+  v_go
+theorem core.engine.draw.Engine.fill_field.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (owner : core.memory.Owner) (settings : Bool) :
+    V (Same.r P) (core.engine.draw.Engine.fill_field e' place owner settings) (core.engine.draw.Engine.fill_field e place owner settings) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_field
+  v_go
+theorem core.engine.draw.Engine.fill_fields_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (owner : core.memory.Owner) (settings : Bool) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.fill_fields_loop.body owner settings count e' i) (core.engine.draw.Engine.fill_fields_loop.body owner settings count e i) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_fields_loop.body
+  v_go
+theorem core.engine.draw.Engine.fill_fields_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (owner : core.memory.Owner) (settings : Bool) (count : Std.Usize) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.fill_fields_loop e' owner settings count i) (core.engine.draw.Engine.fill_fields_loop e owner settings count i) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_fields_loop
+  v_go
+theorem core.engine.draw.Engine.fill_fields.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.draw.Engine.fill_fields e') (core.engine.draw.Engine.fill_fields e) := by
+  cases h
+  unfold core.engine.draw.Engine.fill_fields
+  v_go
+theorem core.engine.draw.Engine.put_behind.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (in_hand : Option core.memory.Carried) («open» : Option core.memory.Carried) :
+    V (Same.r P) (core.engine.draw.Engine.put_behind e' in_hand «open») (core.engine.draw.Engine.put_behind e in_hand «open») := by
+  cases h
+  unfold core.engine.draw.Engine.put_behind
+  v_go
+theorem core.engine.draw.Engine.tell_refused_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (refused : Slice core.ids.FieldId) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.tell_refused_loop.body refused e' i) (core.engine.draw.Engine.tell_refused_loop.body refused e i) := by
+  cases h
+  unfold core.engine.draw.Engine.tell_refused_loop.body
+  v_go
+theorem core.engine.draw.Engine.tell_refused_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (refused : Slice core.ids.FieldId) (i : Std.Usize) :
+    V (Same.r P) (core.engine.draw.Engine.tell_refused_loop e' refused i) (core.engine.draw.Engine.tell_refused_loop e refused i) := by
+  cases h
+  unfold core.engine.draw.Engine.tell_refused_loop
+  v_go
+theorem core.engine.draw.Engine.tell_refused.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (refused : Slice core.ids.FieldId) :
+    V (Same.r P) (core.engine.draw.Engine.tell_refused e' refused) (core.engine.draw.Engine.tell_refused e refused) := by
+  cases h
+  unfold core.engine.draw.Engine.tell_refused
+  v_go
+theorem core.engine.edit.Engine.resume_or_tell.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) :
+    V (Same.r P) (core.engine.edit.Engine.resume_or_tell e' c) (core.engine.edit.Engine.resume_or_tell e c) := by
+  cases h
+  unfold core.engine.edit.Engine.resume_or_tell
+  v_go
+
+/-! ## Cut9 -/
+
+theorem core.engine.draw.Engine.refused_values.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («open» : Option core.memory.Carried) :
+    V Eq (core.engine.draw.Engine.refused_values e' «open») (core.engine.draw.Engine.refused_values e «open») := by
+  cases h
+  unfold core.engine.draw.Engine.refused_values
+  v_go
+section
+attribute [local instance] Same.put_off
+theorem core.engine.draw.Engine.drawn.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (state : core.ids.StateId) (view : core.view.View) :
+    V (Same.r P) (core.engine.draw.Engine.drawn e' state view) (core.engine.draw.Engine.drawn e state view) := by
+  cases h
+  unfold core.engine.draw.Engine.drawn
+  v_go
+end
+
+theorem laterT_empty {P : Two} (t : core.engine.stack.Todo) : core.engine.stack.Todo.is_empty (laterT P.time t) = core.engine.stack.Todo.is_empty t := rfl
+theorem core.engine.Engine.put_one_back.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.Engine.put_one_back e') (core.engine.Engine.put_one_back e) := by
+  cases h
+  unfold core.engine.Engine.put_one_back
+  refine V.bind (laterT_pop (by assumption)) ?_
+  rintro r' r (⟨-, rfl, rfl⟩ | ⟨x, r2, rfl, rfl, -, -, ⟨h1, h2⟩ | ⟨h1, -⟩⟩)
+  · v_go
+  · simp only [uncurry_any]
+    refine V.bind (laterT_push (by assumption) h1 rfl) ?_
+    v_in
+    v_go
+  · cases h1
+theorem core.engine.Engine.put_back_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.Engine.put_back_loop.body e') (core.engine.Engine.put_back_loop.body e) := by
+  cases h
+  unfold core.engine.Engine.put_back_loop.body
+  v_go
+theorem core.engine.Engine.put_back_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.Engine.put_back_loop e') (core.engine.Engine.put_back_loop e) := by
+  cases h
+  unfold core.engine.Engine.put_back_loop
+  v_go
+theorem core.engine.Engine.put_back.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) :
+    V (Same.r P) (core.engine.Engine.put_back e') (core.engine.Engine.put_back e) := by
+  cases h
+  unfold core.engine.Engine.put_back
+  v_go
+theorem core.engine.Engine.then.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) («then» : core.engine.Then) (hu : ∀ u, «then» ≠ .Until u) :
+    V (Same.r P) (core.engine.Engine.then e' «then») (core.engine.Engine.then e «then») := by
+  cases h
+  unfold core.engine.Engine.then
+  split
+  all_goals first
+    | exact absurd rfl (hu _)
+    | v_go
+theorem core.engine.clock.Engine.next_until.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hu : P.may (.Until P.time)) :
+    V (Same.r P) (core.engine.clock.Engine.next_until e' P.time) (core.engine.clock.Engine.next_until e P.time) := by
+  cases h
+  unfold core.engine.clock.Engine.next_until
+  v_go
+theorem core.engine.clock.Engine.until_loop.body.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hu : P.may (.Until P.time)) :
+    V (Same.r P) (core.engine.clock.Engine.until_loop.body P.time e') (core.engine.clock.Engine.until_loop.body P.time e) := by
+  cases h
+  unfold core.engine.clock.Engine.until_loop.body
+  v_go
+theorem core.engine.clock.Engine.until_loop.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hu : P.may (.Until P.time)) :
+    V (Same.r P) (core.engine.clock.Engine.until_loop e' P.time) (core.engine.clock.Engine.until_loop e P.time) := by
+  cases h
+  unfold core.engine.clock.Engine.until_loop
+  v_go
+theorem core.engine.clock.Engine.until.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hu : P.may (.Until P.time)) :
+    V (Same.r P) (core.engine.clock.Engine.until e' P.time) (core.engine.clock.Engine.until e P.time) := by
+  cases h
+  unfold core.engine.clock.Engine.until
+  v_go
+theorem core.engine.clock.Engine.time_goes_on.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hu : P.may (.Until P.time)) :
+    V (Same.r P) (core.engine.clock.Engine.time_goes_on e' P.time) (core.engine.clock.Engine.time_goes_on e P.time) := by
+  cases h
+  unfold core.engine.clock.Engine.time_goes_on
+  v_go
+
+/-! ## Cut10 -/
+
+theorem core.engine.Engine.then.two' {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (t : core.engine.Then)
+    (hu : ∀ u, t = .Until u → u = P.time ∧ P.may t) :
+    V (Same.r P) (core.engine.Engine.then e' t) (core.engine.Engine.then e t) := by
+  by_cases h1 : ∀ u, t ≠ .Until u
+  · exact core.engine.Engine.then.two h t h1
+  · obtain ⟨u, h2⟩ : ∃ u, t = .Until u := by
+      by_contra h3; exact h1 (fun u h4 => h3 ⟨u, h4⟩)
+    obtain ⟨h3, h4⟩ := hu u h2
+    subst h2; subst h3
+    unfold core.engine.Engine.then
+    exact core.engine.clock.Engine.time_goes_on.two h h4
+/-- The bottom of the list is not reached by this round. -/
+def Above (P : Two) (e : core.engine.Engine) : Prop := todos e.todo = [] ∨ P.base.length < (todos e.todo).length
+theorem later_same {b : Std.U64} {x : core.engine.Then} (h : ∀ u, x = .Until u → u = b) : later' b x = x := by
+  cases x <;> first | rfl | (rw [h _ rfl]; rfl)
+theorem core.engine.Engine.go_one_step.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (ha : Above P e)
+    (hu : ∀ x, P.may x → ∀ u, x = .Until u → u = P.time) :
+    V (Same.r P) (core.engine.Engine.go_one_step e') (core.engine.Engine.go_one_step e) := by
+  cases h
+  rename_i o h1 h2 h3
+  unfold core.engine.Engine.go_one_step
+  refine V.bind (laterT_pop h2) ?_
+  rintro r' r (⟨-, rfl, rfl⟩ | ⟨x, r2, rfl, rfl, h4, -, h5⟩)
+  · simp only [uncurry_any]
+    v_go
+  · simp only [uncurry_any]
+    have h6 : P.may x ∧ Good P.may P.base r2 := by
+      rcases h5 with h5 | h5
+      · exact h5
+      · rcases ha with ha | ha
+        · rw [ha] at h4; cases h4
+        · rw [h4, h5.1] at ha; simp at ha
+    obtain ⟨h6, h7⟩ := h6
+    have hx := hu x h6
+    rw [later_same hx]
+    have hr : Rel P { e with todo := laterT P.time r2, after := laterT P.time e.after, out := o } { e with todo := r2 } :=
+      Rel.of rfl h1 h7 h3
+    split
+    all_goals first
+      | (refine V.bind (core.engine.Engine.then.two' hr _ (fun u h => ⟨hx u h, h6⟩)) ?_; v_in; v_go)
+      | v_go
+theorem core.engine.Engine.go_on.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (hb : P.base = [])
+    (hu : ∀ x, P.may x → ∀ u, x = .Until u → u = P.time) :
+    V (Same.r P) (core.engine.Engine.go_on e') (core.engine.Engine.go_on e) := by
+  unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop
+  refine V.loop' (P := P) h ?_
+  intro x' x hx
+  unfold core.engine.Engine.go_on_loop.body
+  refine V.bind (core.engine.Engine.go_one_step.two hx ?_ hu) ?_
+  · unfold Above; rw [hb]
+    cases todos x.todo <;> simp
+  · v_in
+    v_go
+
+/-! ## Cut11 -/
+
+/-! ### What is due next -/
+
+/-- The sooner of two, the first if they come at once. -/
+def earl (best : Option (Std.U64 × core.engine.clock.Due)) (at' : Std.U64) (d : core.engine.clock.Due) : Option (Std.U64 × core.engine.clock.Due) :=
+  match best with
+  | none => some (at', d)
+  | some (t, e) => if t ≤ at' then some (t, e) else some (at', d)
+theorem earlier_eq (best at' d) : core.engine.clock.earlier best at' d = ok (earl best at' d) := by
+  unfold core.engine.clock.earlier earl
+  cases best with
+  | none => rfl
+  | some p => obtain ⟨t, e⟩ := p; simp only [uncurry_any]; split <;> rfl
+/-- What was due before now is due now. -/
+def clampD (now : Std.U64) (o : Option (Std.U64 × core.engine.clock.Due)) : Option (Std.U64 × core.engine.clock.Due) :=
+  match o with
+  | none => none
+  | some (t, d) => if t < now then some (now, d) else some (t, d)
+/-- With the countdown, if one runs. -/
+def withC (m : Option (Std.U64 × core.engine.clock.Due)) : Option core.engine.Counting → Option (Std.U64 × core.engine.clock.Due)
+  | none => m
+  | some c => if c.ended = true then m else earl m c.next .Second
+theorem due_eq (s : core.engine.Engine) : ∃ m, (∀ t d, m = some (t, d) → d ≠ .Second) ∧
+    ∀ c now, core.engine.clock.Engine.due { s with counting := c, now := now } = ok (clampD now (withC m c)) := by
+  unfold core.engine.clock.Engine.due
+  dsimp only
+  obtain ⟨o, h1, -⟩ := (core.engine.clock.first_done.sp (alloc.vec.Vec.deref s.memory.busy)).out
+  obtain ⟨o1, h2, -⟩ := (core.engine.clock.first_begun.sp (alloc.vec.Vec.deref s.memory.busy)).out
+  simp only [h1, h2, bind_ok', earlier_eq]
+  let b0 : Option (Std.U64 × core.engine.clock.Due) := match o with | none => none | some p => some (p.1, .Done p.2)
+  let b1 : Option (Std.U64 × core.engine.clock.Due) := match o1 with | none => b0 | some a => earl b0 a .Begun
+  let b2 : Option (Std.U64 × core.engine.clock.Due) := match s.word with | none => b1 | some w => earl b1 w.until .Word
+  have ne : ∀ (b : Option (Std.U64 × core.engine.clock.Due)) a d', (∀ t d, b = some (t, d) → d ≠ .Second) → d' ≠ .Second →
+      ∀ t d, earl b a d' = some (t, d) → d ≠ .Second := by
+    intro b a d' h3 h4 t d h5
+    unfold earl at h5
+    split at h5
+    · simp at h5; rw [← h5.2]; exact h4
+    · split at h5
+      · simp at h5; rw [← h5.2]; exact h3 _ _ rfl
+      · simp at h5; rw [← h5.2]; exact h4
+  have n0 : ∀ t d, b0 = some (t, d) → d ≠ .Second := by
+    intro t d h; dsimp only [b0] at h; split at h <;> simp at h; rw [← h.2]; simp
+  have n1 : ∀ t d, b1 = some (t, d) → d ≠ .Second := by
+    dsimp only [b1]; split
+    · exact n0
+    · exact ne _ _ _ n0 (by simp)
+  have n2 : ∀ t d, b2 = some (t, d) → d ≠ .Second := by
+    dsimp only [b2]; split
+    · exact n1
+    · exact ne _ _ _ n1 (by simp)
+  refine ⟨b2, n2, fun c now => ?_⟩
+  refine (congrArg (Std.bind · _) (?_ : _ = ok b0)).trans ?_
+  · cases o <;> rfl
+  rw [bind_ok']
+  refine (congrArg (Std.bind · _) (?_ : _ = ok b1)).trans ?_
+  · dsimp only [b1]; cases o1 <;> rfl
+  rw [bind_ok']
+  refine (congrArg (Std.bind · _) (?_ : _ = ok b2)).trans ?_
+  · dsimp only [b2]; cases s.word <;> rfl
+  rw [bind_ok']
+  refine (congrArg (Std.bind · _) (?_ : _ = ok (withC b2 c))).trans ?_
+  · cases c with
+    | none => rfl
+    | some c => dsimp only [withC]; split <;> rfl
+  rw [bind_ok']
+  generalize withC b2 c = b
+  cases b with
+  | none => rfl
+  | some p => obtain ⟨t, d⟩ := p; simp only [uncurry_any, clampD]; split <;> rfl
+
+/-! ### Counting the seconds -/
+
+/-- How far the seconds may be counted in one go. -/
+def limitN (m : Option (Std.U64 × core.engine.clock.Due)) (now t : Nat) : Nat :=
+  match m with
+  | none => t
+  | some (a, _) => if max a.val now ≤ t then max a.val now - 1 else t
+/-- How many seconds pass. -/
+def byN (m : Option (Std.U64 × core.engine.clock.Due)) (now t left : Nat) : Nat :=
+  min (min ((limitN m now t - now) / 1000) left + 1) (max left 1)
+theorem second_eq {s : core.engine.Engine} {m} (hm : ∀ now, core.engine.clock.Engine.due { s with counting := none, now := now } = ok (clampD now m))
+    {c : core.engine.Counting} (hc : s.counting = some c) (t : Std.U64) :
+    K (core.engine.clock.Engine.second s t) (fun r => ∃ (c' : core.engine.Counting) (n' : Std.U64), r.2 = { s with counting := some c', now := n' } ∧ r.1 = c'.ended ∧
+      n'.val = min (s.now.val + (byN m s.now.val t.val c.left.val - 1) * 1000) U64.max ∧
+      c'.left.val = c.left.val - byN m s.now.val t.val c.left.val ∧
+      c'.next.val = min (n'.val + 1000) U64.max ∧ (c'.ended = true ↔ c'.left.val = 0)) := by
+  unfold core.engine.clock.Engine.second
+  rw [hc]
+  dsimp only
+  rw [show core.engine.clock.Engine.due { s with counting := none } = _ from hm s.now, bind_ok']
+  refine K.bind (Q := fun l => l.val = limitN m s.now.val t.val) ?_ ?_
+  · cases m with
+    | none => exact K.ok rfl
+    | some p =>
+      obtain ⟨a, d⟩ := p
+      have key : ∀ (x : Std.U64), x.val = max a.val s.now.val → K (if x ≤ t then ok (core.num.U64.saturating_sub x 1#u64) else ok t)
+          (fun l => l.val = limitN (some (a, d)) s.now.val t.val) := by
+        intro x hx
+        unfold limitN
+        dsimp only
+        rw [← hx]
+        split
+        · rename_i h
+          have h : x.val ≤ t.val := h
+          rw [if_pos h]
+          exact K.ok (by simp)
+        · rename_i h
+          have h : ¬ x.val ≤ t.val := h
+          rw [if_neg h]
+          exact K.ok rfl
+      unfold clampD
+      dsimp only
+      by_cases h : a < s.now
+      · have h' : a.val < s.now.val := h
+        rw [if_pos h]
+        simp only [uncurry_any]
+        exact key _ (by omega)
+      · have h' : ¬ a.val < s.now.val := h
+        rw [if_neg h]
+        simp only [uncurry_any]
+        exact key _ (by omega)
+  intro l _ hl
+  simp only [lift_eq, bind_ok']
+  refine K.bind (Q := fun r => r.1 = c ∧ r.2.val = min ((limitN m s.now.val t.val - s.now.val) / 1000) c.left.val) ?_ ?_
+  · have hd := u64_cdiv (core.num.U64.saturating_sub l s.now) 1000#u64
+    split
+    · rename_i hn
+      exact absurd (hd.2 hn) (by simp)
+    · rename_i n hn
+      obtain ⟨-, h1⟩ := hd.1 n hn
+      have h2 : (core.num.U64.saturating_sub l s.now).val = l.val - s.now.val := by simp
+      rw [h2, hl] at h1
+      have h1' : n.val = (limitN m s.now.val t.val - s.now.val) / 1000 := h1
+      rw [← h1']
+      try sq_simp
+      refine K.bind (Q := fun r => r.val = min n.val c.left.val) ?_ (fun r _ h => K.ok ⟨rfl, h⟩)
+      split
+      · rename_i hlt
+        have h3 : n.val < c.left.val := by simpa using hlt
+        have h4 : c.left.val ≤ U32.max := by scalar_tac
+        have h5 : (UScalar.cast .U32 n).val = n.val := by
+          rw [UScalar.cast_val_eq]
+          apply Nat.mod_eq_of_lt
+          scalar_tac
+        exact K.ok (by rw [h5]; omega)
+      · rename_i hlt
+        have h3 : ¬ n.val < c.left.val := by simpa using hlt
+        exact K.ok (by omega)
+  rintro ⟨c1, more⟩ - ⟨rfl, hm1⟩
+  dsimp only at hm1
+  simp only [uncurry_any]
+  refine K.bind (Q := fun r => r.val = max c1.left.val 1) ?_ ?_
+  · split
+    · rename_i h; exact K.ok (by rw [h]; rfl)
+    · rename_i h
+      have : c1.left.val ≠ 0 := fun h1 => h (UScalar.eq_of_val_eq h1)
+      exact K.ok (by omega)
+  intro most _ h1
+  refine K.bind (Q := fun r => r.val = byN m s.now.val t.val c1.left.val) ?_ ?_
+  · have h2 : (core.num.U32.saturating_add more 1#u32).val = min (more.val + 1) U32.max := by simp [Nat.min_comm]
+    have h3 : most.val ≤ U32.max := by scalar_tac
+    unfold byN
+    rw [← hm1, ← h1]
+    split
+    · rename_i h
+      have h : (core.num.U32.saturating_add more 1#u32).val > most.val := h
+      exact K.ok (by omega)
+    · rename_i h
+      have h : ¬ (core.num.U32.saturating_add more 1#u32).val > most.val := h
+      exact K.ok (by omega)
+  intro b _ hb
+  rw [← hb]
+  have hc1 : (UScalar.cast UScalarTy.U64 (core.num.U32.saturating_sub b 1#u32)).val = b.val - 1 := by
+    rw [UScalar.cast_val_eq]
+    have h5 : (core.num.U32.saturating_sub b 1#u32).val = b.val - 1 := by simp
+    rw [h5]
+    apply Nat.mod_eq_of_lt
+    have := b.hBounds
+    scalar_tac
+  have hp : (core.option.Option.unwrap_or (U64.checked_mul (UScalar.cast UScalarTy.U64 (core.num.U32.saturating_sub b 1#u32)) 1000#u64) core.num.U64.MAX).val = (b.val - 1) * 1000 := by
+    have hm := u64_cmul (UScalar.cast UScalarTy.U64 (core.num.U32.saturating_sub b 1#u32)) 1000#u64
+    rw [hc1] at hm
+    have h1000 : (1000#u64).val = 1000 := rfl
+    rw [h1000] at hm
+    have hbb := b.hBounds
+    cases hcm : U64.checked_mul (UScalar.cast UScalarTy.U64 (core.num.U32.saturating_sub b 1#u32)) 1000#u64 with
+    | none =>
+      have := hm.2 hcm
+      exfalso; scalar_tac
+    | some z =>
+      have := hm.1 z hcm
+      simp [core.option.Option.unwrap_or]
+      omega
+  refine K.ok ⟨_, _, rfl, rfl, ?_, ?_, ?_, ?_⟩
+  · rw [← hp]; simp [Nat.min_comm]
+  · simp
+  · simp [Nat.min_comm]
+  · dsimp only
+    constructor
+    · intro h; have h := of_decide_eq_true h; rw [h]; rfl
+    · intro h; exact decide_eq_true (UScalar.eq_of_val_eq h)
+
+/-! ### A step of time to `a`, and on to `b` -/
+
+theorem K.ofV {α β : Type _} {Q : α → β → Prop} {m' : Result α} {m : Result β} (h : ∀ x, m = Result.ok x → K m' (fun x' => Q x' x)) : V Q m' m :=
+  fun x' h1 x h2 => h x h2 x' h1
+/-- What follows from here if time goes on to `b`. -/
+theorem until_eq (s : core.engine.Engine) (b : Std.U64) {r} : core.engine.clock.Engine.until s b = Result.ok r ↔
+    ∃ c x, core.engine.clock.Engine.next_until s b = Result.ok (c, x) ∧ ((c = true ∧ core.engine.clock.Engine.until x b = Result.ok r) ∨ (c = false ∧ r = x)) := by
+  unfold core.engine.clock.Engine.until core.engine.clock.Engine.until_loop
+  conv => lhs; unfold Aeneas.Std.loop
+  unfold core.engine.clock.Engine.until_loop.body
+  constructor
+  · intro h
+    obtain ⟨v, h1, h2⟩ := bind_eq_ok h
+    obtain ⟨⟨c, x⟩, h3, h4⟩ := bind_eq_ok h1
+    refine ⟨c, x, h3, ?_⟩
+    simp only [uncurry_any] at h4
+    cases c with
+    | true => simp only [if_true, Result.ok.injEq] at h4; subst h4; exact Or.inl ⟨rfl, h2⟩
+    | false => simp only [Bool.false_eq_true, if_false, Result.ok.injEq] at h4; subst h4; exact Or.inr ⟨rfl, by simpa using h2.symm⟩
+  · rintro ⟨c, x, h3, h4⟩
+    rw [h3, bind_ok']
+    simp only [uncurry_any]
+    rcases h4 with ⟨rfl, h4⟩ | ⟨rfl, rfl⟩
+    · simp only [if_true, bind_ok']; exact h4
+    · simp only [Bool.false_eq_true, if_false, bind_ok']
+
+/-! ## Cut12 -/
+
+/-- The countdown ends here, and time will go on to `t`. -/
+def endsUp (z : core.engine.Engine) (t : Std.U64) : Result core.engine.Engine := do
+  let t1 ← core.engine.stack.Todo.push z.todo (core.engine.Then.Until t)
+  let t2 ← core.engine.stack.Todo.push t1 core.engine.Then.TimeIsUp
+  let t3 ← core.engine.stack.Todo.push t2 core.engine.Then.Answer
+  core.engine.Engine.tell { z with todo := t3 } core.input.Effect.TimeUp
+/-- One round, once it is known what is due. -/
+def roundF (o : Option (Std.U64 × core.engine.clock.Due)) (s : core.engine.Engine) (t : Std.U64) : Result (Bool × core.engine.Engine) :=
+  match o with
+  | none => if t > s.now then ok (false, { s with now := t }) else ok (false, s)
+  | some (x, d) =>
+    if x ≤ t then
+      match d with
+      | .Begun => do let r ← core.engine.clock.Engine.begun { s with now := x }; ok (true, r)
+      | .Done i => do let r ← core.engine.clock.Engine.end_save { s with now := x } i; ok (true, r)
+      | .Word => ok (true, { s with word := none, now := x })
+      | .Second => do
+        let r ← core.engine.clock.Engine.second { s with now := x } t
+        if r.1 = true then do let z ← endsUp r.2 t; ok (false, z) else ok (true, r.2)
+    else if t > s.now then ok (false, { s with now := t }) else ok (false, s)
+theorem round_eq {s : core.engine.Engine} {o} (h : core.engine.clock.Engine.due s = ok o) (t : Std.U64) :
+    core.engine.clock.Engine.next_until s t = roundF o s t := by
+  unfold core.engine.clock.Engine.next_until roundF
+  rw [h, bind_ok']
+  cases o with
+  | none => rfl
+  | some p =>
+    obtain ⟨x, d⟩ := p
+    simp only [uncurry_any]
+    split
+    · cases d with
+      | Begun => rfl
+      | Done i => rfl
+      | Word => rfl
+      | Second =>
+        dsimp only
+        refine congrArg (Std.bind _) (funext fun r => ?_)
+        obtain ⟨b, r⟩ := r
+        simp only [uncurry_any]
+        unfold endsUp
+        split
+        · simp only [bind_bind]
+        · rfl
+    · rfl
+
+/-! The arithmetic of cutting. -/
+
+theorem limitN_mono (m now) {a b : Nat} (h : a ≤ b) : limitN m now a ≤ limitN m now b := by
+  unfold limitN; split
+  · exact h
+  · split <;> split <;> omega
+theorem limitN_le (m now t) : limitN m now t ≤ t := by
+  unfold limitN; split
+  · exact Nat.le_refl _
+  · split <;> omega
+theorem byN_mono (m now left) {a b : Nat} (h : a ≤ b) : byN m now a left ≤ byN m now b left := by
+  have := limitN_mono m now h
+  unfold byN
+  have h2 : (limitN m now a - now) / 1000 ≤ (limitN m now b - now) / 1000 := by omega
+  omega
+theorem byN_pos (m now t left) : 1 ≤ byN m now t left ∧ byN m now t left ≤ max left 1 := by unfold byN; omega
+theorem byN_reach (m now t left) (h : now ≤ t) : now + (byN m now t left - 1) * 1000 ≤ t := by
+  have := limitN_le m now t
+  unfold byN; omega
+/-- If more seconds pass up to `b` than up to `a`, the rest of them pass from there. -/
+theorem byN_cut {m} {now a b left : Nat} (h : now ≤ a) (hab : a ≤ b) (hl : byN m now a left < byN m now b left) :
+    let n := now + byN m now a left * 1000
+    n ≤ b ∧ (∀ x d, m = some (x, d) → n < x.val) ∧ byN m n b (left - byN m now a left) = byN m now b left - byN m now a left := by
+  intro n
+  have h1 := byN_pos m now a left
+  have h2 := limitN_le m now b
+  have h3 : byN m now a left ≤ (limitN m now b - now) / 1000 := by
+    have : byN m now b left ≤ (limitN m now b - now) / 1000 + 1 := by unfold byN; omega
+    omega
+  have h4 : byN m now a left < left := by
+    have := byN_pos m now b left; omega
+  have h5 : n ≤ limitN m now b := by omega
+  have h6 : ∀ x d, m = some (x, d) → n < x.val := by
+    rintro x d rfl
+    unfold limitN at h5
+    dsimp only at h5
+    split at h5 <;> omega
+  refine ⟨by omega, h6, ?_⟩
+  have h7 : limitN m n b = limitN m now b := by
+    cases m with
+    | none => rfl
+    | some p =>
+      obtain ⟨x, d⟩ := p
+      have := h6 x d rfl
+      unfold limitN
+      dsimp only
+      rw [show max x.val n = max x.val now from by omega]
+  have h8 : (limitN m n b - n) / 1000 = (limitN m now b - now) / 1000 - byN m now a left := by omega
+  have h9 : byN m now b left = min (min ((limitN m now b - now) / 1000) left + 1) (max left 1) := rfl
+  have h10 : byN m n b (left - byN m now a left) =
+      min (min ((limitN m n b - n) / 1000) (left - byN m now a left) + 1) (max (left - byN m now a left) 1) := rfl
+  rw [h10, h9, h8]
+  omega
+
+theorem withC_some {m c x d} (h : withC m c = some (x, d)) (hd : d = .Second) (hm : ∀ t d, m = some (t, d) → d ≠ .Second) :
+    ∃ c', c = some c' ∧ c'.ended = false ∧ x = c'.next := by
+  subst hd
+  cases c with
+  | none => exact absurd rfl (hm _ _ h)
+  | some c' =>
+    dsimp only [withC] at h
+    split at h
+    · exact absurd rfl (hm _ _ h)
+    · rename_i he
+      refine ⟨c', rfl, by simpa using he, ?_⟩
+      unfold earl at h
+      split at h
+      · simp at h; exact h.symm
+      · split at h
+        · simp at h; exact absurd h.2 (hm _ _ rfl)
+        · simp at h; exact h.symm
+theorem Counting.ext' {a b : core.engine.Counting} (h1 : a.left.val = b.left.val) (h2 : a.next.val = b.next.val)
+    (h3 : a.ended = true ↔ a.left.val = 0) (h4 : b.ended = true ↔ b.left.val = 0) : a = b := by
+  obtain ⟨l, n, e⟩ := a; obtain ⟨l', n', e'⟩ := b
+  dsimp only at h1 h2 h3 h4
+  have := UScalar.eq_of_val_eq h1; subst this
+  have := UScalar.eq_of_val_eq h2; subst this
+  have : e = e' := by cases e <;> cases e' <;> simp_all
+  rw [this]
+/-- One round up to `a` against one round up to a later `b`. -/
+theorem round_cut {s : core.engine.Engine} {a b : Std.U64} (hab : a.val ≤ b.val) {c y c2 x}
+    (h1 : core.engine.clock.Engine.next_until s a = Result.ok (c, y)) (h2 : core.engine.clock.Engine.next_until s b = Result.ok (c2, x)) :
+    (∃ z d n, z = { s with counting := d, now := n } ∧ c = false ∧ c2 = false ∧ endsUp z a = Result.ok y ∧ endsUp z b = Result.ok x) ∨
+      (c = true ∧ c2 = true ∧ y = x) ∨
+      ((∃ d n, y = { s with counting := d, now := n }) ∧ core.engine.clock.Engine.next_until y b = Result.ok (c2, x)) := by
+  obtain ⟨m, hm, hd⟩ := due_eq s
+  have hs : core.engine.clock.Engine.due s = ok (clampD s.now (withC m s.counting)) := hd s.counting s.now
+  rw [round_eq hs] at h1 h2
+  -- Nothing is due up to `a`.
+  have idle : (∀ t d, clampD s.now (withC m s.counting) = some (t, d) → a.val < t.val) →
+      (if a > s.now then ok (false, { s with now := a }) else ok (false, s)) = Result.ok (c, y) →
+      ((∃ d n, y = { s with counting := d, now := n }) ∧ core.engine.clock.Engine.next_until y b = Result.ok (c2, x)) := by
+    intro hn h
+    by_cases ha : a > s.now
+    · rw [if_pos ha] at h
+      simp only [Result.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h
+      refine ⟨⟨s.counting, a, rfl⟩, ?_⟩
+      have ha' : s.now.val < a.val := ha
+      rw [round_eq (hd s.counting a : core.engine.clock.Engine.due { s with now := a } = _), ← h2]
+      have wait : (if b > a then ok (false, { s with now := b }) else ok (false, { s with now := a }) : Result (Bool × core.engine.Engine)) =
+          if b > s.now then ok (false, { s with now := b }) else ok (false, s) := by
+        rw [if_pos (show b > s.now from show s.now.val < b.val by omega)]
+        split
+        · rfl
+        · rename_i h3
+          have h3 : ¬ a.val < b.val := h3
+          rw [UScalar.eq_of_val_eq (show a.val = b.val by omega)]
+      cases hW : withC m s.counting with
+      | none => exact wait
+      | some p =>
+        obtain ⟨t, d⟩ := p
+        rw [hW] at hn
+        have h4 : ¬ t < s.now := by
+          intro h4
+          have := hn s.now d (by unfold clampD; dsimp only; rw [if_pos h4])
+          omega
+        have h5 := hn t d (by unfold clampD; dsimp only; rw [if_neg h4])
+        have h6 : ¬ t < a := fun h6 => by have h6 : t.val < a.val := h6; omega
+        unfold clampD
+        dsimp only
+        rw [if_neg h4, if_neg h6]
+        unfold roundF
+        dsimp only
+        split
+        · rfl
+        · exact wait
+    · rw [if_neg ha] at h
+      simp only [Result.ok.injEq, Prod.mk.injEq] at h
+      obtain ⟨-, rfl⟩ := h
+      exact ⟨⟨s.counting, s.now, rfl⟩, by rw [round_eq hs]; exact h2⟩
+  cases ho : clampD s.now (withC m s.counting) with
+  | none =>
+    rw [ho] at h1 idle
+    exact Or.inr (Or.inr (idle (by simp) h1))
+  | some p =>
+    obtain ⟨t, d⟩ := p
+    by_cases hta : t ≤ a
+    swap
+    · rw [ho] at h1
+      unfold roundF at h1
+      dsimp only at h1
+      rw [if_neg hta] at h1
+      refine Or.inr (Or.inr (idle ?_ h1))
+      intro t' d' h
+      rw [ho] at h
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      have hta : ¬ t.val ≤ a.val := hta
+      rw [← h.1]; omega
+    have hta' : t.val ≤ a.val := hta
+    have htb : t ≤ b := show t.val ≤ b.val by omega
+    rw [ho] at h1 h2
+    unfold roundF at h1 h2
+    dsimp only at h1 h2
+    rw [if_pos hta] at h1
+    rw [if_pos htb] at h2
+    have same : ∀ {n : Result (Bool × core.engine.Engine)}, (∃ r, n = Result.ok (true, r)) → n = Result.ok (c, y) → n = Result.ok (c2, x) →
+        c = true ∧ c2 = true ∧ y = x := by
+      rintro n ⟨r, rfl⟩ h3 h4
+      simp only [Result.ok.injEq, Prod.mk.injEq] at h3 h4
+      exact ⟨h3.1.symm, h4.1.symm, h3.2.symm.trans h4.2⟩
+    cases d with
+    | Begun =>
+      dsimp only at h1 h2
+      obtain ⟨r, h3, -⟩ := bind_eq_ok h1
+      rw [h3, bind_ok'] at h1 h2
+      exact Or.inr (Or.inl (same ⟨r, rfl⟩ h1 h2))
+    | Done i =>
+      dsimp only at h1 h2
+      obtain ⟨r, h3, -⟩ := bind_eq_ok h1
+      rw [h3, bind_ok'] at h1 h2
+      exact Or.inr (Or.inl (same ⟨r, rfl⟩ h1 h2))
+    | Word =>
+      exact Or.inr (Or.inl (same ⟨_, rfl⟩ h1 h2))
+    | Second =>
+      dsimp only at h1 h2
+      obtain ⟨r1, h3, h1⟩ := bind_eq_ok h1
+      obtain ⟨r2, h4, h2⟩ := bind_eq_ok h2
+      obtain ⟨t0, d0, h5, h6, h7⟩ : ∃ t0 d0, withC m s.counting = some (t0, d0) ∧ d0 = .Second ∧ s.now.val ≤ t.val := by
+        cases hW : withC m s.counting with
+        | none => rw [hW] at ho; cases ho
+        | some p =>
+          obtain ⟨t0, d0⟩ := p
+          rw [hW] at ho
+          unfold clampD at ho
+          dsimp only at ho
+          refine ⟨t0, d0, rfl, ?_⟩
+          split at ho
+          · simp only [Option.some.injEq, Prod.mk.injEq] at ho
+            exact ⟨ho.2, by rw [ho.1]⟩
+          · rename_i h8
+            have h8 : ¬ t0.val < s.now.val := h8
+            simp only [Option.some.injEq, Prod.mk.injEq] at ho
+            exact ⟨ho.2, by rw [← ho.1]; omega⟩
+      obtain ⟨k, hk, he, -⟩ := withC_some h5 h6 hm
+      have hm' : ∀ now, core.engine.clock.Engine.due { ({ s with now := t } : core.engine.Engine) with counting := none, now := now } = ok (clampD now m) :=
+        fun now => hd none now
+      obtain ⟨ka, na, e1, e2, e3, e4, e5, e6⟩ := second_eq hm' (c := k) hk a r1 h3
+      obtain ⟨kb, nb, f1, f2, f3, f4, f5, f6⟩ := second_eq hm' (c := k) hk b r2 h4
+      dsimp only at e1 e3 e4 f1 f3 f4
+      have hbm : b.val ≤ U64.max := by scalar_tac
+      obtain ⟨M, hM⟩ : ∃ M, M = U64.max := ⟨_, rfl⟩
+      rw [← hM] at e3 e5 f3 f5 hbm
+      have g1 := byN_reach m t.val a.val k.left.val hta'
+      have g2 := byN_reach m t.val b.val k.left.val htb
+      have g3 := byN_mono m t.val k.left.val hab
+      have g4 := byN_pos m t.val a.val k.left.val
+      have g5 := byN_pos m t.val b.val k.left.val
+      by_cases hAB : byN m t.val a.val k.left.val = byN m t.val b.val k.left.val
+      · have hn : na = nb := UScalar.eq_of_val_eq (by rw [e3, f3, hAB])
+        have hc : ka = kb := Counting.ext' (by rw [e4, f4, hAB]) (by rw [e5, f5, hn]) e6 f6
+        have hr : r1 = r2 := Prod.ext (by rw [e2, f2, hc]) (by rw [e1, f1, hc, hn])
+        rw [← hr] at h2
+        cases hu : r1.1 with
+        | true =>
+          rw [hu, if_pos rfl] at h1 h2
+          obtain ⟨z1, i1, i2⟩ := bind_eq_ok h1
+          obtain ⟨z2, i3, i4⟩ := bind_eq_ok h2
+          simp only [Result.ok.injEq, Prod.mk.injEq] at i2 i4
+          exact Or.inl ⟨r1.2, some ka, na, e1, i2.1.symm, i4.1.symm, by rw [← i2.2]; exact i1, by rw [← i4.2]; exact i3⟩
+        | false =>
+          rw [hu, if_neg (by simp)] at h1 h2
+          exact Or.inr (Or.inl (same ⟨_, rfl⟩ h1 h2))
+      · obtain ⟨g6, g7, g8⟩ := byN_cut (m := m) (left := k.left.val) hta' hab (by omega)
+        have hu : r1.1 = false := by
+          rw [e2]
+          have : ¬ ka.ended = true := by rw [e6, e4]; omega
+          simpa using this
+        rw [hu, if_neg (by simp)] at h1
+        simp only [Result.ok.injEq, Prod.mk.injEq] at h1
+        obtain ⟨-, rfl⟩ := h1
+        refine Or.inr (Or.inr ⟨⟨some ka, na, e1⟩, ?_⟩)
+        have hna : na.val = t.val + (byN m t.val a.val k.left.val - 1) * 1000 := by rw [e3]; omega
+        have hnx : ka.next.val = t.val + byN m t.val a.val k.left.val * 1000 := by rw [e5, hna]; omega
+        have hke : ka.ended = false := by rw [← e2]; exact hu
+        have hdue : core.engine.clock.Engine.due r1.2 = ok (some (ka.next, .Second)) := by
+          rw [e1]
+          refine (hd (some ka) na).trans ?_
+          have h8 : withC m (some ka) = some (ka.next, .Second) := by
+            dsimp only [withC]
+            rw [hke, if_neg (by simp)]
+            cases m with
+            | none => rfl
+            | some p =>
+              obtain ⟨x0, d1⟩ := p
+              have h9 := g7 x0 d1 rfl
+              unfold earl
+              dsimp only
+              rw [if_neg (show ¬ x0 ≤ ka.next from fun h => by have h : x0.val ≤ ka.next.val := h; omega)]
+          rw [h8]
+          unfold clampD
+          dsimp only
+          rw [if_neg (show ¬ ka.next < na from fun h => by have h : ka.next.val < na.val := h; omega)]
+        rw [round_eq hdue]
+        unfold roundF
+        dsimp only
+        rw [if_pos (show ka.next ≤ b from (by omega : ka.next.val ≤ b.val))]
+        have h9 : core.engine.clock.Engine.second { r1.2 with now := ka.next } b = ok r2 := by
+          rcases core.engine.clock.Engine.second.sp { r1.2 with now := ka.next } b with ⟨r3, h10, -⟩ | ⟨h, -⟩
+          · rw [h10]
+            have h10' := h10
+            rw [e1] at h10'
+            obtain ⟨kc, nc, i1, i2, i3, i4, i5, i6⟩ := second_eq (s := { s with counting := some ka, now := ka.next }) (m := m)
+              (fun now => hd none now) (c := ka) rfl b r3 h10'
+            rw [← hM] at i3 i5
+            dsimp only at i1 i3 i4
+            rw [hnx, e4, g8] at i3 i4
+            have hn : nc = nb := UScalar.eq_of_val_eq (by rw [i3, f3]; omega)
+            have hc : kc = kb := Counting.ext' (by rw [i4, f4]; omega) (by rw [i5, f5, hn]) i6 f6
+            exact congrArg ok (Prod.ext (by rw [i2, f2, hc]) (by rw [i1, f1, hc, hn]))
+          · exact h.elim
+        rw [h9, bind_ok']
+        exact h2
+
+/-! ## Cut13 -/
+
+/-! ### What the passing of time leaves alone -/
+
+/-- What decides whether the text of a field is still to be chosen. -/
+abbrev newF (f : core.field.Field) : Bool × core.field.Control := (f.fresh, f.control)
+/-- Only time has passed. -/
+structure Idles (s y : core.engine.Engine) : Prop where
+  todo : y.todo = s.todo
+  after : y.after = s.after
+  out : y.out = s.out
+  left : y.just_left = none
+  edit : y.edit = s.edit
+  focus : y.focus = s.focus
+  field : y.field = s.field
+  fields : ∀ k : Nat, (y.view.fields.val[k]?).map newF = (s.view.fields.val[k]?).map newF
+theorem Idles.refl {s : core.engine.Engine} (h : s.just_left = none) : Idles s s := ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+theorem Idles.trans {a b c : core.engine.Engine} (h1 : Idles a b) (h2 : Idles b c) : Idles a c :=
+  ⟨h2.todo.trans h1.todo, h2.after.trans h1.after, h2.out.trans h1.out, h2.left, h2.edit.trans h1.edit, h2.focus.trans h1.focus,
+    h2.field.trans h1.field, fun k => (h2.fields k).trans (h1.fields k)⟩
+theorem newF_set {v : alloc.vec.Vec core.field.Field} {i : Std.Usize} {f g : core.field.Field} (h : v.val[i.val]? = some f) (hg : newF g = newF f) (k : Nat) :
+    ((alloc.vec.Vec.mk (v.slice.set_opt i (some g))).val[k]?).map newF = (v.val[k]?).map newF := by
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  rw [List.getElem?_set]
+  split
+  · rename_i h1; subst h1
+    rw [h]
+    split
+    · simp only [Option.map_some, hg]
+    · rename_i h2
+      rw [List.getElem?_eq_none (by omega)] at h; cases h
+  · rfl
+
+theorem core.engine.clock.Engine.whose_turn.idles (s : core.engine.Engine) (h : s.just_left = none) (i) :
+    K (core.engine.clock.Engine.whose_turn s i) (fun r => Idles s r.2) := by
+  unfold core.engine.clock.Engine.whose_turn
+  k_simp
+  repeat' first
+    | exact K.ok ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+    | split
+    | s_go
+theorem core.engine.clock.Engine.begin_save.idles (s : core.engine.Engine) (h : s.just_left = none) (i) :
+    K (core.engine.clock.Engine.begin_save s i) (fun r => Idles s r) := by
+  unfold core.engine.clock.Engine.begin_save
+  refine K.bind (core.engine.clock.Engine.whose_turn.idles s h i) ?_
+  rintro ⟨o, s1⟩ - h1
+  simp only [uncurry_any]
+  dsimp only at h1
+  split
+  · exact K.ok h1
+  k_simp
+  s_go
+  split
+  · exact K.ok h1
+  split
+  · exact K.ok h1
+  · rename_i hf
+    exact K.ok (h1.trans ⟨rfl, rfl, rfl, h1.left, rfl, rfl, rfl, newF_set hf rfl⟩)
+theorem core.engine.clock.Engine.begun.idles (s : core.engine.Engine) (h : s.just_left = none) :
+    K (core.engine.clock.Engine.begun s) (fun r => Idles s r) := by
+  unfold core.engine.clock.Engine.begun core.engine.clock.Engine.begun_loop
+  refine K.loops (fun x => Idles s x.1) (Idles.refl h) ?_
+  rintro ⟨x, i⟩ h1
+  dsimp only at h1 ⊢
+  unfold core.engine.clock.Engine.begun_loop.body
+  split
+  · refine K.bind (core.engine.clock.Engine.begin_save.idles x h1.left i) ?_
+    intro r _ h2
+    k_simp
+    exact K.ok (h1.trans h2)
+  · exact K.ok h1
+theorem core.engine.draw.Engine.say.idles (s : core.engine.Engine) (h : s.just_left = none) (a b) :
+    K (core.engine.draw.Engine.say s a b) (fun r => Idles s r) := by
+  unfold core.engine.draw.Engine.say core.engine.draw.Engine.say_for
+  refine K.bind (Q := fun r => r = s) ?_ ?_
+  · unfold core.engine.draw.Engine.unread
+    k_simp
+    rw [h]
+    dsimp only
+    refine K.ok ?_
+    rw [← h]
+  rintro r - rfl
+  repeat' first
+    | exact K.ok ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+    | split
+    | s_go
+theorem core.engine.clock.Engine.end_save.idles (s : core.engine.Engine) (h : s.just_left = none) (i) :
+    K (core.engine.clock.Engine.end_save s i) (fun r => Idles s r) := by
+  unfold core.engine.clock.Engine.end_save
+  s_go
+  simp only [uncurry_any]
+  split
+  · exact K.ok ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+  s_go
+  refine K.bind (Q := fun v => ∃ F : alloc.vec.Vec core.field.Field, v = { s.view with fields := F } ∧ ∀ k : Nat, (F.val[k]?).map newF = (s.view.fields.val[k]?).map newF) ?_ ?_
+  · split
+    · exact K.ok ⟨_, rfl, fun _ => rfl⟩
+    · k_simp
+      split
+      · k_simp; exact K.ok ⟨_, rfl, fun _ => rfl⟩
+      · rename_i hf
+        k_simp; exact K.ok ⟨_, rfl, newF_set hf rfl⟩
+  rintro v - ⟨F, rfl, hF⟩
+  have h1 : ∀ B, Idles s { s with view := { s.view with fields := F }, memory := B } := fun B => ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, hF⟩
+  s_go
+  s_go
+  split
+  · exact K.ok (h1 _)
+  split
+  · exact K.ok (h1 _)
+  · exact K.mono (core.engine.draw.Engine.say.idles { s with view := { s.view with fields := F }, memory := _ } h _ _) (fun _ _ h2 => (h1 _).trans h2)
+/-- One round, unless a countdown ends in it. -/
+theorem round_idles {s : core.engine.Engine} (h : s.just_left = none) {b y} (h1 : core.engine.clock.Engine.next_until s b = Result.ok (true, y)) : Idles s y := by
+  obtain ⟨o, h2, -⟩ := (core.engine.clock.Engine.due.sp s).out
+  rw [round_eq h2] at h1
+  have none' : ∀ {s : core.engine.Engine}, (if b > s.now then ok (false, { s with now := b }) else ok (false, s)) = Result.ok (true, y) → False := by
+    intro s h3; split at h3 <;> simp at h3
+  have now' : ∀ {n : Std.U64} {r}, Idles { s with now := n } r → Idles s r := fun h => ⟨h.todo, h.after, h.out, h.left, h.edit, h.focus, h.field, h.fields⟩
+  cases o with
+  | none => exact (none' h1).elim
+  | some p =>
+    obtain ⟨x, d⟩ := p
+    unfold roundF at h1
+    dsimp only at h1
+    by_cases hx : x ≤ b
+    swap
+    · rw [if_neg hx] at h1; exact (none' h1).elim
+    rw [if_pos hx] at h1
+    cases d with
+    | Begun =>
+      obtain ⟨r, h3, h4⟩ := bind_eq_ok h1
+      simp at h4; subst h4
+      exact now' (core.engine.clock.Engine.begun.idles { s with now := x } h _ h3)
+    | Done i =>
+      obtain ⟨r, h3, h4⟩ := bind_eq_ok h1
+      simp at h4; subst h4
+      exact now' (core.engine.clock.Engine.end_save.idles { s with now := x } h _ _ h3)
+    | Word =>
+      simp at h1; subst h1
+      exact ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+    | Second =>
+      obtain ⟨r, h3, h4⟩ := bind_eq_ok h1
+      have h5 := (core.engine.clock.Engine.second.sp { s with now := x } b).get h3
+      split at h4
+      · obtain ⟨z, -, h6⟩ := bind_eq_ok h4; simp at h6
+      · simp at h4; subst h4
+        cases hc : s.counting with
+        | none => rw [h5.1 hc]; exact ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+        | some c =>
+          obtain ⟨d, n, h6, -⟩ := h5.2 c hc
+          rw [h6]; exact ⟨rfl, rfl, rfl, h, rfl, rfl, rfl, fun _ => rfl⟩
+
+/-- Time that goes on to `a` and then to `b` has gone on to `b`. -/
+theorem until_cut {s : core.engine.Engine} {a b : Std.U64} (hab : a.val ≤ b.val) (hj : s.just_left = none) {y r}
+    (h1 : core.engine.clock.Engine.until s a = Result.ok y) (h2 : core.engine.clock.Engine.until s b = Result.ok r) :
+    (∃ z, Idles s z ∧ endsUp z a = Result.ok y ∧ endsUp z b = Result.ok r) ∨ (Idles s y ∧ core.engine.clock.Engine.until y b = Result.ok r) := by
+  have h1' := h1
+  unfold core.engine.clock.Engine.until core.engine.clock.Engine.until_loop at h1'
+  obtain ⟨w, h3, h4⟩ := loop_steps h1'
+  clear h1' h1
+  have body : ∀ {x v}, core.engine.clock.Engine.until_loop.body a x = Result.ok v → ∃ c z, core.engine.clock.Engine.next_until x a = Result.ok (c, z) ∧ v = if c = true then .cont z else .done z := by
+    intro x v h
+    unfold core.engine.clock.Engine.until_loop.body at h
+    obtain ⟨⟨c, z⟩, h5, h6⟩ := bind_eq_ok h
+    simp only [uncurry_any] at h6
+    refine ⟨c, z, h5, ?_⟩
+    cases c <;> simp at h6 ⊢ <;> exact h6.symm
+  induction h3 with
+  | refl s =>
+    obtain ⟨c, z, h5, h6⟩ := body h4
+    cases c with
+    | true => simp at h6
+    | false =>
+      simp at h6; subst h6
+      obtain ⟨c2, x, h7, h8⟩ := (until_eq s b).1 h2
+      rcases round_cut hab h5 h7 with ⟨z, d, n, h9, -, h10, h11, h12⟩ | ⟨h9, -⟩ | ⟨⟨d, n, h9⟩, h10⟩
+      · subst h10
+        rcases h8 with ⟨h8, -⟩ | ⟨-, rfl⟩
+        · cases h8
+        · refine Or.inl ⟨z, ?_, h11, h12⟩
+          subst h9; exact ⟨rfl, rfl, rfl, hj, rfl, rfl, rfl, fun _ => rfl⟩
+      · cases h9
+      · refine Or.inr ⟨?_, (until_eq _ b).2 ⟨c2, x, h10, h8⟩⟩
+        subst h9; exact ⟨rfl, rfl, rfl, hj, rfl, rfl, rfl, fun _ => rfl⟩
+  | head h7 h8 ih =>
+    rename_i s s1 w
+    obtain ⟨c, z, h5, h6⟩ := body h7
+    cases c with
+    | false => simp at h6
+    | true =>
+      simp at h6; subst h6
+      have hi := round_idles hj h5
+      have h9 : core.engine.clock.Engine.until s1 b = Result.ok r := by
+        obtain ⟨c2, x, h9, h10⟩ := (until_eq s b).1 h2
+        rcases round_cut hab h5 h9 with ⟨z, d, n, -, h11, -⟩ | ⟨-, rfl, rfl⟩ | ⟨-, h11⟩
+        · cases h11
+        · rcases h10 with ⟨-, h10⟩ | ⟨h10, -⟩
+          · exact h10
+          · cases h10
+        · exact (until_eq _ b).2 ⟨c2, x, h11, h10⟩
+      rcases ih hi.left h9 h4 with ⟨z, h11, h12⟩ | ⟨h11, h12⟩
+      · exact Or.inl ⟨z, hi.trans h11, h12⟩
+      · exact Or.inr ⟨hi.trans h11, h12⟩
+
+/-! ## Cut14 -/
+
+/-! ### The text of a field is chosen once -/
+
+/-- Nothing is left to be chosen. -/
+def Chosen (s : core.engine.Engine) : Prop :=
+  s.edit ≠ none → s.focus = .Field → ∀ k f, s.field = some k → s.view.fields.val[k.val]? = some f → f.fresh = true →
+    ∀ t c n, f.control = .Words t c n → n = true
+theorem Chosen.idles {s y : core.engine.Engine} (h : Chosen s) (hi : Idles s y) : Chosen y := by
+  intro h1 h2 k f h3 h4 h5 t c n h6
+  rw [hi.edit] at h1; rw [hi.focus] at h2; rw [hi.field] at h3
+  have h7 := hi.fields k.val
+  rw [h4] at h7
+  cases h8 : s.view.fields.val[k.val]? with
+  | none => rw [h8] at h7; simp at h7
+  | some g =>
+    rw [h8] at h7
+    simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h7
+    exact h h1 h2 k g h3 h8 (h7.1 ▸ h5) t c n (h7.2 ▸ h6)
+theorem set_same {v : alloc.vec.Vec core.field.Field} {i : Std.Usize} {f : core.field.Field} (h : v.val[i.val]? = some f) :
+    (alloc.vec.Vec.mk (v.slice.set_opt i (some f))) = v := by
+  apply vec_eq
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  obtain ⟨h1, h2⟩ := List.getElem?_eq_some_iff.1 h
+  rw [← h2]; exact List.set_getElem_self h1
+/-- What choosing does and does not do. -/
+theorem core.engine.edit.Engine.choose_all.once (s : core.engine.Engine) :
+    K (core.engine.edit.Engine.choose_all s) (fun r => Chosen r ∧ (Chosen s → r = s) ∧ r.todo = s.todo ∧ r.after = s.after ∧ r.out = s.out ∧ r.just_left = s.just_left) := by
+  unfold core.engine.edit.Engine.choose_all
+  dsimp only
+  have same : Chosen s → K (Result.ok s) (fun r => Chosen r ∧ (Chosen s → r = s) ∧ r.todo = s.todo ∧ r.after = s.after ∧ r.out = s.out ∧ r.just_left = s.just_left) :=
+    fun h => K.ok ⟨h, fun _ => rfl, rfl, rfl, rfl, rfl⟩
+  split
+  · rename_i h
+    exact same (fun h1 => absurd (by cases he : s.edit <;> simp_all) h1)
+  rename_i hed
+  refine K.bind (Q := fun b => (b = true ↔ s.focus ≠ .Field)) ?_ ?_
+  · refine K.mono (T.toK (core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs))) (fun r _ h => h)
+  intro b _ hb
+  split
+  · exact same (fun _ h2 => absurd h2 (hb.1 (by assumption)))
+  rename_i hbf
+  split
+  · rename_i h; exact same (fun _ _ k f h3 => by rw [h] at h3; cases h3)
+  rename_i place hp
+  k_simp
+  split
+  · rename_i h4
+    exact same (fun _ _ k f h3 h5 => by rw [hp] at h3; cases h3; rw [h4] at h5; cases h5)
+  rename_i f hf
+  have keep : (f.fresh = true → ∀ t c n, f.control = .Words t c n → n = true) →
+      K (Result.ok { s with view := { s.view with fields := alloc.vec.Vec.mk (s.view.fields.slice.set_opt place (some f)) } })
+        (fun r => Chosen r ∧ (Chosen s → r = s) ∧ r.todo = s.todo ∧ r.after = s.after ∧ r.out = s.out ∧ r.just_left = s.just_left) := by
+    intro h
+    rw [set_same hf]
+    exact same (fun _ _ k g h3 h5 => by rw [hp] at h3; cases h3; rw [hf] at h5; cases h5; exact h)
+  try simp only [hf]
+  split
+  · split
+    all_goals first
+      | (rename_i hc; exact keep (fun _ t c n h1 => by rw [hc] at h1; cases h1))
+      | skip
+    rename_i t c n hc
+    split
+    · rename_i hn; exact keep (fun _ t' c' n' h1 => by rw [hc] at h1; cases h1; exact hn)
+    · rename_i hn
+      s_go
+      refine K.ok ⟨?_, fun h => ?_, rfl, rfl, rfl, rfl⟩
+      · intro _ _ k g h3 h5 h6
+        rw [hp] at h3; cases h3
+        simp only [vec_mk_val, slice_set_some, vec_slice_val] at h5
+        rw [List.getElem?_set_self (List.getElem?_eq_some_iff.1 hf).1] at h5
+        cases h5; cases h6
+      · exfalso
+        have hfr : f.fresh = true := by assumption
+        have hfo : s.focus = .Field := by
+          by_contra h1; exact hbf (hb.2 h1)
+        exact hn (h (fun h1 => hed (by rw [h1]; rfl)) hfo _ f hp hf hfr t c n hc)
+  · rename_i h; exact keep (fun h1 => absurd h1 h)
+
+/-! ## Cut15 -/
+
+/-! ### Both runs, up to the moment `a` -/
+
+/-- Time stops at `a` in one engine and goes on to `b` in the other. -/
+abbrev P0 (a b : Std.U64) : Two where
+  time := b
+  may x := ∀ t, x ≠ .Until t
+  base := [.Until a]
+  told := []
+  free _ h := h
+/-- Time goes on to `b` in both, and one has told `told` before. -/
+abbrev P1 (b : Std.U64) (told : List core.input.Effect) : Two where
+  time := b
+  may x := ∀ u, x = .Until u → u = b
+  base := []
+  told := told
+  free _ h u hu := absurd hu (h u)
+/-- An empty list, with nothing left behind its end. -/
+structure Bare (t : core.engine.stack.Todo) : Prop where
+  ok : TodoOk t
+  clean : ∀ i x, t.count.val ≤ i → t.slots.val[i]? = some x → x = .Nothing
+  none : todos t = []
+theorem Bare.good {may} {t : core.engine.stack.Todo} (h : Bare t) : Good may [] t := ⟨h.ok, h.clean, [], h.none, by simp⟩
+theorem Bare.count {t : core.engine.stack.Todo} (h : Bare t) : t.count.val = 0 := by
+  have h1 := h.none; have h2 := h.ok.1
+  unfold todos at h1; unfold TodoIn at h2
+  have h3 := congrArg List.length h1
+  rw [List.length_reverse, List.length_take, List.length_nil] at h3; omega
+theorem Good.bare {may} {t : core.engine.stack.Todo} (h : Good may [] t) (h1 : todos t = []) : Bare t := ⟨h.ok, h.clean, h1⟩
+theorem laterT_all {b told} {t : core.engine.stack.Todo} (h : Good (P1 b told).may [] t) : laterT b t = t := by
+  refine Todo.ext' ?_ rfl
+  rw [laterT_val]
+  refine List.ext_getElem? (fun i => ?_)
+  rw [List.getElem?_map]
+  cases hi : t.slots.val[i]? with
+  | none => rfl
+  | some x =>
+    simp only [Option.map_some, Option.some.injEq]
+    by_cases hc : t.count.val ≤ i
+    · rw [h.clean i x hc hi]; rfl
+    · obtain ⟨ts, h1, h2⟩ := h.bottom
+      rw [List.append_nil] at h1
+      refine later_same (h2 x ?_)
+      rw [← h1]; unfold todos
+      rw [List.mem_reverse]
+      refine List.mem_of_getElem? (i := i) ?_
+      rw [List.getElem?_take_of_lt (by omega)]; exact hi
+theorem Bare.later {b} {t : core.engine.stack.Todo} (h : Bare t) : laterT b t = t := laterT_all (told := []) h.good
+/-- Where no time waits, nothing changes. -/
+theorem laterT_none {a b : Std.U64} {t : core.engine.stack.Todo} (h : Good (P0 a b).may [] t) : laterT b t = t := by
+  refine laterT_all (told := []) ⟨h.ok, h.clean, ?_⟩
+  obtain ⟨ts, h1, h2⟩ := h.bottom
+  exact ⟨ts, h1, fun x hx u hu => absurd hu (h2 x hx u)⟩
+/-- Time is put on both empty lists. -/
+theorem push_time {a b : Std.U64} {t T T' : core.engine.stack.Todo} (h : Bare t) (h1 : core.engine.stack.Todo.push t (.Until a) = Result.ok T)
+    (h2 : core.engine.stack.Todo.push t (.Until b) = Result.ok T') : Good (P0 a b).may [.Until a] T ∧ T' = laterT b T := by
+  have h3 := kit_core.T.toK (core.engine.stack.Todo.push.sp t _ h.ok) _ h1
+  have h4 := push_slots h.ok h1
+  have h5 := push_slots h.ok h2
+  have hc := h.count
+  rw [hc] at h4 h5
+  simp only [List.take_zero, List.nil_append, Nat.zero_add] at h4 h5
+  have hn : ∀ (i : Nat) (x : core.engine.Then), (t.slots.val.drop 1)[i]? = some x → x = .Nothing := by
+    intro i x hx
+    rw [List.getElem?_drop] at hx
+    exact h.clean _ x (by omega) hx
+  refine ⟨⟨h3.1, ?_, [], by rw [h3.2, h.none]; rfl, by simp⟩, Todo.ext' ?_ (by rw [h5.2, laterT_count, h4.2])⟩
+  · intro i x hi hx
+    rw [h4.2] at hi
+    rw [h4.1] at hx
+    obtain ⟨j, rfl⟩ : ∃ j, i = j + 1 := ⟨i - 1, by omega⟩
+    rw [List.getElem?_cons_succ] at hx
+    exact hn j x hx
+  · rw [h5.1, laterT_val, h4.1, List.map_cons]
+    refine congrArg (List.cons _) ?_
+    refine List.ext_getElem? (fun i => ?_)
+    rw [List.getElem?_map]
+    cases hi : (t.slots.val.drop 1)[i]? with
+    | none => rfl
+    | some x => rw [hn i x hi]; rfl
+/-- What was put on an empty list comes off it, and leaves it as it was. -/
+theorem push_pop {t T : core.engine.stack.Todo} {x : core.engine.Then} (h : Bare t) (hl : 0 < t.slots.val.length) (h1 : core.engine.stack.Todo.push t x = Result.ok T) {r}
+    (h2 : core.engine.stack.Todo.pop T = Result.ok r) : r = (some x, t) := by
+  have h3 := kit_core.T.toK (core.engine.stack.Todo.push.sp t x h.ok) _ h1
+  have h4 := push_slots h.ok h1
+  have hc := h.count
+  rw [hc] at h4
+  simp only [List.take_zero, List.nil_append, Nat.zero_add] at h4
+  rcases pop_slots h3.1 h2 with ⟨h5, -⟩ | ⟨y, h5, h6, h7, h8⟩
+  · omega
+  · rw [h4.2, h4.1] at h5 h7
+    simp at h5
+    obtain ⟨o, r⟩ := r
+    dsimp only at h6 h7 h8
+    subst h6; subst h5
+    refine Prod.ext rfl (Todo.ext' ?_ (by dsimp only; omega))
+    dsimp only
+    rw [h7]
+    simp only [Nat.sub_self, List.set_cons_zero]
+    refine List.ext_getElem? (fun i => ?_)
+    cases i with
+    | zero =>
+      rw [List.getElem?_cons_zero]
+      have h9 : t.slots.val[0]? = some t.slots.val[0] := by simp [hl]
+      rw [h9, h.clean 0 _ (by omega) h9]
+    | succ i => rw [List.getElem?_cons_succ, List.getElem?_drop, Nat.add_comm]
+
+/-- Time has gone on, and there is nothing left to do. -/
+structure Still0 (y : core.engine.Engine) : Prop where
+  todo : Bare y.todo
+  after : Bare y.after
+  left : y.just_left = none
+  chosen : Chosen y
+  room : 0 < y.todo.slots.val.length
+
+theorem endsUp_two {a b : Std.U64} {z y x : core.engine.Engine} (h : Bare z.todo) (h1 : Good (P0 a b).may [] z.after) (h2 : endsUp z a = Result.ok y)
+    (h3 : endsUp z b = Result.ok x) : Rel (P0 a b) x y := by
+  unfold endsUp at h2 h3
+  obtain ⟨t1, k1, h2⟩ := bind_eq_ok h2
+  obtain ⟨t1', k1', h3⟩ := bind_eq_ok h3
+  obtain ⟨k2, rfl⟩ := push_time h k1 k1'
+  refine (?_ : V (Rel (P0 a b)) _ _) _ h3 _ h2
+  have k3 : Good (P0 a b).may (P0 a b).base t1 := k2
+  refine V.bind (laterT_push (P := P0 a b) k3 (by intro t h; cases h) rfl) ?_
+  v_in
+  refine V.bind (laterT_push (P := P0 a b) (by assumption) (by intro t h; cases h) rfl) ?_
+  v_in
+  rename_i t3 _
+  refine core.engine.Engine.tell.two (Rel.of (e := { z with todo := t3 }) (o := z.out) ?_ rfl (by assumption) h1) _
+  dsimp only [P0]; rw [laterT_none h1]
+theorem core.engine.draw.Engine.unread.rest (s : core.engine.Engine) :
+    K (core.engine.draw.Engine.unread s) (fun r => r.todo = s.todo ∧ r.after = s.after ∧ r.just_left = none ∧ (s.just_left = none → r = s)) := by
+  unfold core.engine.draw.Engine.unread
+  k_simp
+  split
+  · rename_i h; exact K.ok ⟨rfl, rfl, rfl, fun h => by rw [← h]⟩
+  · rename_i h
+    refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+    rintro r - ⟨v, rfl, -⟩
+    exact ⟨rfl, rfl, rfl, fun h1 => by rw [h1] at h; cases h⟩
+
+/-- Time goes on in both. Either both have more to do, or one is at rest and the other goes on from there. -/
+theorem time_cut {a b : Std.U64} (hab : a.val ≤ b.val) {w y x : core.engine.Engine} (h : Bare w.todo) (hl : 0 < w.todo.slots.val.length) (h1 : Good (P0 a b).may [] w.after)
+    (h2 : core.engine.clock.Engine.time_goes_on w a = Result.ok y) (h3 : core.engine.clock.Engine.time_goes_on w b = Result.ok x) :
+    Rel (P0 a b) x y ∨ (Still0 y ∧ core.engine.clock.Engine.until y b = Result.ok x) := by
+  unfold core.engine.clock.Engine.time_goes_on at h2 h3
+  obtain ⟨e, k1, h2⟩ := bind_eq_ok h2
+  rw [k1, bind_ok'] at h3
+  cases e with
+  | false =>
+    simp only [Bool.false_eq_true, if_false] at h2 h3
+    obtain ⟨t1, k2, h2⟩ := bind_eq_ok h2
+    obtain ⟨t1', k2', h3⟩ := bind_eq_ok h3
+    obtain ⟨k3, rfl⟩ := push_time h k2 k2'
+    refine Or.inl (core.engine.Engine.put_back.two (P := P0 a b) ?_ _ h3 _ h2)
+    refine Rel.of (o := w.out) ?_ rfl k3 h1
+    dsimp only [P0]; rw [laterT_none h1]
+  | true =>
+    simp only [if_true] at h2 h3
+    have ha : Bare w.after := by
+      refine h1.bare ?_
+      rw [todo_is_empty _ h1.ok, Result.ok.injEq] at k1
+      exact of_decide_eq_true k1
+    obtain ⟨w1, k2, h2⟩ := bind_eq_ok h2
+    rw [k2, bind_ok'] at h3
+    obtain ⟨w2, k3, h2⟩ := bind_eq_ok h2
+    rw [k3, bind_ok'] at h3
+    obtain ⟨m1, m2, m3, -⟩ := core.engine.draw.Engine.unread.rest _ _ k2
+    obtain ⟨n1, -, n2, n3, n4, n5⟩ := core.engine.edit.Engine.choose_all.once _ _ k3
+    have ht : w2.todo = w.todo := n2.trans m1
+    have hf : w2.after = w.after := n3.trans m2
+    rcases until_cut hab (n5.trans m3) h2 h3 with ⟨z, k4, k5, k6⟩ | ⟨k4, k5⟩
+    · refine Or.inl (endsUp_two ?_ ?_ k5 k6)
+      · rw [k4.todo, ht]; exact h
+      · rw [k4.after, hf]; exact h1
+    · refine Or.inr ⟨⟨?_, ?_, k4.left, n1.idles k4, ?_⟩, k5⟩
+      · rw [k4.todo, ht]; exact h
+      · rw [k4.after, hf]; exact ha
+      · rw [k4.todo, ht]; exact hl
+
+/-! ## Cut16 -/
+
+/-! ### Doing what is left to do, in both runs -/
+
+/-- One round, and the rounds after it. -/
+theorem go_on_eq (s : core.engine.Engine) {r} : core.engine.Engine.go_on s = Result.ok r ↔
+    ∃ c x, core.engine.Engine.go_one_step s = Result.ok (c, x) ∧ ((c = true ∧ core.engine.Engine.go_on x = Result.ok r) ∨ (c = false ∧ r = x)) := by
+  unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop
+  conv => lhs; unfold Aeneas.Std.loop
+  unfold core.engine.Engine.go_on_loop.body
+  constructor
+  · intro h
+    obtain ⟨v, h1, h2⟩ := bind_eq_ok h
+    obtain ⟨⟨c, x⟩, h3, h4⟩ := bind_eq_ok h1
+    refine ⟨c, x, h3, ?_⟩
+    simp only [uncurry_any] at h4
+    cases c with
+    | true => simp only [if_true, Result.ok.injEq] at h4; subst h4; exact Or.inl ⟨rfl, h2⟩
+    | false => simp only [Bool.false_eq_true, if_false, Result.ok.injEq] at h4; subst h4; exact Or.inr ⟨rfl, by simpa using h2.symm⟩
+  · rintro ⟨c, x, h3, h4⟩
+    rw [h3, bind_ok']
+    simp only [uncurry_any]
+    rcases h4 with ⟨rfl, h4⟩ | ⟨rfl, rfl⟩
+    · simp only [if_true, bind_ok']; exact h4
+    · simp only [Bool.false_eq_true, if_false, bind_ok']
+/-- Whatever holds of a round and passes to the round before it holds of all of them. -/
+theorem go_on_ind {M : core.engine.Engine → core.engine.Engine → Prop}
+    (h0 : ∀ s r, core.engine.Engine.go_one_step s = Result.ok (false, r) → M s r)
+    (h1 : ∀ s x r, core.engine.Engine.go_one_step s = Result.ok (true, x) → core.engine.Engine.go_on x = Result.ok r → M x r → M s r)
+    {s r : core.engine.Engine} (h : core.engine.Engine.go_on s = Result.ok r) : M s r := by
+  have h2 := h
+  unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop at h2
+  obtain ⟨z, h3, h4⟩ := loop_steps h2
+  clear h2
+  have one : ∀ (u : core.engine.Engine) v, core.engine.Engine.go_on_loop.body u = Result.ok v →
+      ∃ c x, core.engine.Engine.go_one_step u = Result.ok (c, x) ∧ v = if c = true then .cont x else .done x := by
+    intro u v h5
+    unfold core.engine.Engine.go_on_loop.body at h5
+    obtain ⟨⟨c, x⟩, h6, h7⟩ := bind_eq_ok h5
+    refine ⟨c, x, h6, ?_⟩
+    simp only [uncurry_any] at h7
+    cases c <;> simpa using h7.symm
+  induction h3 with
+  | refl u =>
+    obtain ⟨c, x, h5, h6⟩ := one _ _ h4
+    cases c with
+    | true => simp at h6
+    | false => simp at h6; subst h6; exact h0 _ _ h5
+  | @head u y z h5 h6 ih =>
+    obtain ⟨c, x, h7, h8⟩ := one _ _ h5
+    cases c with
+    | false => simp at h8
+    | true =>
+      simp at h8; subst h8
+      obtain ⟨c, x, h9, h10⟩ := (go_on_eq _).1 h
+      rw [h7, Result.ok.injEq, Prod.mk.injEq] at h9
+      obtain ⟨rfl, rfl⟩ := h9
+      rcases h10 with ⟨-, h10⟩ | ⟨h10, -⟩
+      · exact h1 _ _ _ h7 h10 (ih h10 h4)
+      · cases h10
+/-- Where nothing is left to do, nothing is done. -/
+theorem Still0.step {y : core.engine.Engine} (h : Still0 y) {r} (h1 : core.engine.Engine.go_one_step y = Result.ok r) : r = (false, y) := by
+  unfold core.engine.Engine.go_one_step at h1
+  obtain ⟨p, h2, h3⟩ := bind_eq_ok h1
+  rcases pop_slots h.todo.ok h2 with ⟨-, rfl⟩ | ⟨x, -, -, -, h4⟩
+  · simp only [uncurry_any] at h3
+    rw [todo_is_empty _ h.after.ok, h.after.none] at h3
+    simp only [decide_true, bind_ok', if_true] at h3
+    obtain ⟨z, h5, h6⟩ := bind_eq_ok h3
+    obtain ⟨-, h7, -⟩ := core.engine.edit.Engine.choose_all.once _ _ h5
+    rw [h7 h.chosen, Result.ok.injEq] at h6
+    exact h6.symm
+  · rw [h.todo.count] at h4; omega
+theorem Still0.go {y : core.engine.Engine} (h : Still0 y) {r} (h1 : core.engine.Engine.go_on y = Result.ok r) : r = y := by
+  obtain ⟨c, x, h2, h3⟩ := (go_on_eq _).1 h1
+  have h4 := h.step h2
+  rw [Prod.mk.injEq] at h4
+  obtain ⟨rfl, rfl⟩ := h4
+  rcases h3 with ⟨h3, -⟩ | ⟨-, h3⟩
+  · cases h3
+  · exact h3
+
+/-- One round in both. -/
+theorem one_cut {a b : Std.U64} (hab : a.val ≤ b.val) {x y x' y' : core.engine.Engine} {c c'} (h : Rel (P0 a b) x y)
+    (h2 : core.engine.Engine.go_one_step y = Result.ok (c, y')) (h3 : core.engine.Engine.go_one_step x = Result.ok (c', x')) :
+    (c' = c ∧ Rel (P0 a b) x' y') ∨ (c = true ∧ c' = true ∧ Still0 y' ∧ core.engine.clock.Engine.until y' b = Result.ok x') := by
+  by_cases ha : Above (P0 a b) y
+  · exact Or.inl (core.engine.Engine.go_one_step.two h ha (fun x hx u hu => absurd hu (hx u)) _ h3 _ h2)
+  · cases h
+    rename_i o k1 k2 k3
+    obtain ⟨ts, k4, k5⟩ := k2.bottom
+    have k6 : todos y.todo = [.Until a] := by
+      cases ts with
+      | nil => exact k4
+      | cons t ts => exact absurd (Or.inr (by rw [k4]; dsimp only [P0]; simp)) ha
+    unfold core.engine.Engine.go_one_step at h2 h3
+    obtain ⟨p, h4, h2⟩ := bind_eq_ok h2
+    obtain ⟨p', h4', h3⟩ := bind_eq_ok h3
+    rcases laterT_pop k2 _ h4' _ h4 with ⟨h5, -⟩ | ⟨t, r2, rfl, rfl, h5, h6, h7⟩
+    · rw [k6] at h5; cases h5
+    · rw [k6] at h5
+      simp only [List.cons.injEq] at h5
+      obtain ⟨rfl, h5⟩ := h5
+      have h8 : Good (P0 a b).may [] r2 := by
+        rcases h7 with ⟨h7, -⟩ | ⟨-, h7⟩
+        · exact absurd rfl (h7 a)
+        · rw [← h5] at h7; exact h7
+      have h9 : Bare r2 := h8.bare h5.symm
+      have hl : 0 < r2.slots.val.length := by
+        rcases pop_slots k2.ok h4 with ⟨-, h10⟩ | ⟨x, -, -, h10, -⟩
+        · cases h10
+        · dsimp only at h10; rw [h10, List.length_set]; exact h6
+      have ho : o = y.out := vec_eq k1
+      subst ho
+      dsimp only [P0, later'] at h3
+      simp only [uncurry_any, core.engine.Engine.then] at h2 h3
+      rw [h9.later, laterT_none k3] at h3
+      obtain ⟨y1, q2, h2'⟩ := bind_eq_ok h2
+      obtain ⟨x1, q3, h3'⟩ := bind_eq_ok h3
+      simp only [Result.ok.injEq, Prod.mk.injEq] at h2' h3'
+      obtain ⟨rfl, rfl⟩ := h2'
+      obtain ⟨rfl, rfl⟩ := h3'
+      rcases time_cut hab (w := { y with todo := r2 }) h9 hl k3 q2 q3 with h10 | ⟨h10, h11⟩
+      · exact Or.inl ⟨rfl, h10⟩
+      · exact Or.inr ⟨rfl, rfl, h10, h11⟩
+/-- All of it, in both. -/
+theorem go_cut {a b : Std.U64} (hab : a.val ≤ b.val) {x y xE yE : core.engine.Engine} (h : Rel (P0 a b) x y)
+    (h2 : core.engine.Engine.go_on y = Result.ok yE) (h3 : core.engine.Engine.go_on x = Result.ok xE) :
+    Rel (P0 a b) xE yE ∨ (Still0 yE ∧ ∃ x1, core.engine.clock.Engine.until yE b = Result.ok x1 ∧ core.engine.Engine.go_on x1 = Result.ok xE) := by
+  refine go_on_ind (M := fun y yE => ∀ x xE, Rel (P0 a b) x y → core.engine.Engine.go_on x = Result.ok xE →
+    Rel (P0 a b) xE yE ∨ (Still0 yE ∧ ∃ x1, core.engine.clock.Engine.until yE b = Result.ok x1 ∧ core.engine.Engine.go_on x1 = Result.ok xE)) ?_ ?_ h2 x xE h h3
+  · intro y r h4 x xE h h3
+    obtain ⟨c', x', h5, h6⟩ := (go_on_eq _).1 h3
+    rcases one_cut hab h h4 h5 with ⟨rfl, h7⟩ | ⟨h7, -⟩
+    · rcases h6 with ⟨h6, -⟩ | ⟨-, rfl⟩
+      · cases h6
+      · exact Or.inl h7
+    · cases h7
+  · intro y y1 r h4 h8 ih x xE h h3
+    obtain ⟨c', x', h5, h6⟩ := (go_on_eq _).1 h3
+    rcases one_cut hab h h4 h5 with ⟨rfl, h7⟩ | ⟨-, rfl, h7, h9⟩
+    · rcases h6 with ⟨-, h6⟩ | ⟨h6, -⟩
+      · exact ih _ _ h7 h6
+      · cases h6
+    · rcases h6 with ⟨-, h6⟩ | ⟨h6, -⟩
+      · rw [h7.go h8]; exact Or.inr ⟨h7, x', h9, h6⟩
+      · cases h6
+
+/-- What the later run does from a state at rest, where the effects told before are gone. -/
+theorem still_on {b : Std.U64} {y x1 xE x2 : core.engine.Engine} {t : core.engine.stack.Todo} {o : alloc.vec.Vec core.input.Effect} (h : Still0 y) (ho : o.val = [])
+    (h1 : core.engine.clock.Engine.until y b = Result.ok x1) (h2 : core.engine.Engine.go_on x1 = Result.ok xE)
+    (h3 : core.engine.stack.Todo.push y.todo (.Until b) = Result.ok t)
+    (h4 : core.engine.Engine.go_on { y with out := o, todo := t } = Result.ok x2) :
+    xE.out.val = y.out.val ++ x2.out.val ∧ { xE with out := o } = { x2 with out := o } := by
+  have hs : Still0 { y with out := o } := ⟨h.todo, h.after, h.left, h.chosen, h.room⟩
+  obtain ⟨c, u, h5, h6⟩ := (go_on_eq _).1 h4
+  unfold core.engine.Engine.go_one_step at h5
+  obtain ⟨p, h7, h5⟩ := bind_eq_ok h5
+  dsimp only at h7
+  rw [push_pop h.todo h.room h3 h7] at h5
+  simp only [uncurry_any, core.engine.Engine.then] at h5
+  obtain ⟨u1, q5, h8⟩ := bind_eq_ok h5
+  simp only [Result.ok.injEq, Prod.mk.injEq] at h8
+  obtain ⟨rfl, rfl⟩ := h8
+  unfold core.engine.clock.Engine.time_goes_on at q5
+  dsimp only at q5
+  rw [todo_is_empty _ h.after.ok, h.after.none] at q5
+  simp only [decide_true, bind_ok', if_true] at q5
+  obtain ⟨u2, h9, q6⟩ := bind_eq_ok q5
+  obtain ⟨u3, h10, q7⟩ := bind_eq_ok q6
+  obtain rfl := (core.engine.draw.Engine.unread.rest _ _ h9).2.2.2 h.left
+  obtain rfl := (core.engine.edit.Engine.choose_all.once _ _ h10).2.1 hs.chosen
+  rcases h6 with ⟨-, h6⟩ | ⟨h6, -⟩
+  · have r0 : Rel (P1 b y.out.val) y { y with out := o } := by
+      refine Rel.of (o := y.out) ?_ (by dsimp only; rw [ho, List.append_nil]) h.todo.good h.after.good
+      dsimp only
+      rw [h.todo.later, h.after.later]
+    have r1 := core.engine.clock.Engine.until.two r0 (by intro u hu; cases hu; rfl) _ h1 _ q7
+    have r2 := core.engine.Engine.go_on.two r1 rfl (fun x hx u hu => hx u hu) _ h2 _ h6
+    cases r2
+    rename_i o' k1 k2 k3
+    refine ⟨k1, ?_⟩
+    dsimp only
+    rw [laterT_all (told := y.out.val) k2, laterT_all (told := y.out.val) k3]
+  · cases h6
+
+/-! ## Cut17 -/
+
+/-! ### One input, in both runs -/
+
+/-- Nothing told yet. -/
+abbrev noOut : alloc.vec.Vec core.input.Effect := alloc.vec.Vec.new core.input.Effect
+theorem Ready.aw {q : Gh} {e : core.engine.Engine} (hr : Ready q e) (l n) :
+    core.engine.Engine.awaits { e with just_left := l, now := n } = ok (waitsFor (todos e.todo)) := by
+  rcases core.engine.Engine.awaits.sp { e with just_left := l, now := n } hr.inv.todoOk with ⟨v, h1, h2⟩ | ⟨h, -⟩
+  · rw [h1, h2]
+  · exact h.elim
+/-- The end of a step. -/
+theorem handed {m : Result (core.engine.Engine × core.input.Handled)} {f : core.engine.Engine × core.input.Handled → Result (core.engine.Outcome × core.engine.Engine)}
+    {r} (h : Std.bind m f = Result.ok r) (hf : ∀ p, f p = (do
+        let a2 ← core.engine.Engine.awaits { p.1 with out := noOut }
+        ok ({ effects := p.1.out, handled := p.2, awaits := a2 }, { p.1 with out := noOut }))) :
+    ∃ p, m = Result.ok p ∧ r.1.effects = p.1.out ∧ r.2 = { p.1 with out := noOut } := by
+  obtain ⟨p, h1, h2⟩ := bind_eq_ok h
+  rw [hf] at h2
+  obtain ⟨a, -, h3⟩ := bind_eq_ok h2
+  rw [Result.ok.injEq] at h3; subst h3
+  exact ⟨p, h1, rfl, rfl⟩
+theorem handle_tick {e e' : core.engine.Engine} {now o} (hr : Ready Gh.no e) (hw : todos e.todo = [])
+    (h : core.engine.Engine.handle e now .Tick = Result.ok (o, e')) :
+    ∃ t x, core.engine.stack.Todo.push e.todo (.Until now) = Result.ok t ∧ core.engine.Engine.go_on { e with just_left := none, todo := t } = Result.ok x ∧
+      o.effects = x.out ∧ e' = { x with out := noOut } := by
+  have hw' : waitsFor (todos e.todo) = .Nothing := by rw [hw]; rfl
+  unfold core.engine.Engine.handle at h
+  rw [hr.awaits, bind_ok', hw'] at h
+  dsimp only at h
+  rw [bind_ok', ite_eq_left rfl] at h
+  obtain ⟨⟨l, n⟩, h1, h⟩ := bind_eq_ok h
+  have h2 : l = none := by
+    obtain ⟨i, -, h3⟩ := bind_eq_ok h1
+    simp only [Result.ok.injEq, Prod.mk.injEq] at h3; exact h3.1.symm
+  subst h2
+  simp only [uncurry_any] at h
+  rw [hr.aw, hw', bind_ok'] at h
+  dsimp only at h
+  obtain ⟨p, h3, h4, h5⟩ := handed h (fun _ => rfl)
+  obtain ⟨t, h6, h7⟩ := bind_eq_ok h3
+  obtain ⟨x, h8, h9⟩ := bind_eq_ok h7
+  rw [Result.ok.injEq] at h9; subst h9
+  exact ⟨t, x, h6, h8, h4, h5⟩
+theorem handle_drawn {e e' : core.engine.Engine} {now o s v} (hr : Ready Gh.no e) (hw : waitsFor (todos e.todo) = .Drawing s)
+    (h : core.engine.Engine.handle e now (.Drawn v) = Result.ok (o, e')) :
+    ∃ p y x, core.engine.stack.Todo.pop e.todo = Result.ok p ∧ core.engine.draw.Engine.drawn { e with todo := p.2 } s v = Result.ok y ∧
+      core.engine.Engine.go_on y = Result.ok x ∧ o.effects = x.out ∧ e' = { x with out := noOut } := by
+  unfold core.engine.Engine.handle at h
+  rw [hr.awaits, bind_ok', hw] at h
+  dsimp only at h
+  simp only [bind_ok', Bool.false_eq_true, if_false, uncurry_any] at h
+  rw [hr.aw, hw, bind_ok'] at h
+  dsimp only at h
+  obtain ⟨p, h3, h4, h5⟩ := handed h (fun _ => rfl)
+  obtain ⟨t, h6, h7⟩ := bind_eq_ok h3
+  obtain ⟨y, h8, h9⟩ := bind_eq_ok h7
+  obtain ⟨x, h10, h11⟩ := bind_eq_ok h9
+  rw [Result.ok.injEq] at h11; subst h11
+  exact ⟨t, y, x, h6, h8, h10, h4, h5⟩
+theorem handle_answered {e e' : core.engine.Engine} {now o} (hr : Ready Gh.no e) (hw : waitsFor (todos e.todo) = .Answer)
+    (h : core.engine.Engine.handle e now .Answered = Result.ok (o, e')) :
+    ∃ p x, core.engine.stack.Todo.pop e.todo = Result.ok p ∧ 
+      core.engine.Engine.go_on { e with todo := p.2 } = Result.ok x ∧ o.effects = x.out ∧ e' = { x with out := noOut } := by
+  unfold core.engine.Engine.handle at h
+  rw [hr.awaits, bind_ok', hw] at h
+  dsimp only at h
+  simp only [bind_ok', Bool.false_eq_true, if_false, uncurry_any] at h
+  rw [hr.aw, hw, bind_ok'] at h
+  dsimp only at h
+  obtain ⟨p, h3, h4, h5⟩ := handed h (fun _ => rfl)
+  obtain ⟨t, h6, h7⟩ := bind_eq_ok h3
+  obtain ⟨x, h10, h11⟩ := bind_eq_ok h7
+  rw [Result.ok.injEq] at h11; subst h11
+  exact ⟨t, x, h6, h10, h4, h5⟩
+
+/-- What one input comes to: both runs have more to do, or one is at rest and the next moment brings it to where the other is. -/
+def CutTo (a b : Std.U64) (o1 : List core.input.Effect) (sy : core.engine.Engine) (o3 : List core.input.Effect) (sx : core.engine.Engine) : Prop :=
+  (o3 = o1 ∧ Rel (P0 a b) sx sy) ∨
+    (todos sy.todo = [] ∧ ∀ o2 u, core.engine.Engine.handle sy b .Tick = Result.ok (o2, u) → o3 = o1 ++ o2.effects.val ∧ sx = u)
+theorem cut_to {a b : Std.U64} (hab : a.val ≤ b.val) {x y xE yE : core.engine.Engine} (h : Rel (P0 a b) x y) (hr : Ready Gh.no { yE with out := noOut })
+    (h2 : core.engine.Engine.go_on y = Result.ok yE) (h3 : core.engine.Engine.go_on x = Result.ok xE) :
+    CutTo a b yE.out.val { yE with out := noOut } xE.out.val { xE with out := noOut } := by
+  rcases go_cut hab h h2 h3 with h4 | ⟨h4, x1, h5, h6⟩
+  · left
+    cases h4
+    rename_i o k1 k2 k3
+    exact ⟨k1, Rel.of (o := noOut) rfl rfl k2 k3⟩
+  · right
+    refine ⟨h4.todo.none, fun o2 u h7 => ?_⟩
+    obtain ⟨t, x2, h8, h9, h10, rfl⟩ := handle_tick hr h4.todo.none h7
+    have h11 : core.engine.Engine.go_on { yE with out := noOut, todo := t } = Result.ok x2 := by
+      rw [← h9]; congr 1; dsimp only; rw [← h4.left]
+    obtain ⟨h12, h13⟩ := still_on h4 rfl h5 h6 h8 h11
+    exact ⟨by rw [h12, h10], h13⟩
+
+/-- What the engine is given next. -/
+def nextIn (draw : core.ids.StateId → core.view.View) (e : core.engine.Engine) : Option core.input.Input :=
+  match waitsFor (todos e.todo) with
+  | .Drawing s => some (.Drawn (draw s))
+  | .Answer => some .Answered
+  | .Nothing => none
+theorem waits_later {b : Std.U64} (l : List core.engine.Then) : waitsFor (l.map (later' b)) = waitsFor l := by
+  cases l with
+  | nil => rfl
+  | cons x l => cases x <;> rfl
+theorem Rel.next {P : Two} {x y : core.engine.Engine} (h : Rel P x y) (draw) : nextIn draw x = nextIn draw y := by
+  cases h
+  unfold nextIn
+  dsimp only
+  rw [todos_later, waits_later]
+/-- The two runs are at the same place: at the start, or where both wait for the same thing. -/
+def Both (a b : Std.U64) (draw : core.ids.StateId → core.view.View) (x y : core.engine.Engine) (i : core.input.Input) : Prop :=
+  Ready Gh.no y ∧ Ready Gh.no x ∧ ((i = .Tick ∧ x = y ∧ todos y.todo = [] ∧ todos y.after = []) ∨ (Rel (P0 a b) x y ∧ nextIn draw y = some i))
+theorem Good.out {may t} (h : TodoOk t) (h1 : todos t = []) : Good may [] t := ⟨h, h.2, [], h1, by simp⟩
+theorem step_cut {a b : Std.U64} (hab : a.val ≤ b.val) {draw} {x y sx sy : core.engine.Engine} {i o1 o3} (h : Both a b draw x y i)
+    (h1 : core.engine.Engine.handle y a i = Result.ok (o1, sy)) (h3 : core.engine.Engine.handle x b i = Result.ok (o3, sx)) :
+    Ready Gh.no sy ∧ Ready Gh.no sx ∧ CutTo a b o1.effects.val sy o3.effects.val sx := by
+  obtain ⟨hy, hx, h⟩ := h
+  have ry := Hands.ready hy (step_hands hy (Fair.no i) h1)
+  have rx := Hands.ready hx (step_hands hx (Fair.no i) h3)
+  refine ⟨ry, rx, ?_⟩
+  rcases h with ⟨rfl, rfl, h4, h5⟩ | ⟨h, h4⟩
+  · obtain ⟨t, yE, k1, k2, k3, rfl⟩ := handle_tick hy h4 h1
+    obtain ⟨t', xE, k1', k2', k3', rfl⟩ := handle_tick hy h4 h3
+    rw [k3, k3']
+    have hb : Bare x.todo := ⟨hy.inv.todoOk, hy.inv.todoOk.2, h4⟩
+    obtain ⟨k4, rfl⟩ := push_time hb k1 k1'
+    have ha : Good (P0 a b).may [] x.after := Good.out hy.inv.afterOk h5
+    refine cut_to hab ?_ ry k2 k2'
+    refine Rel.of (o := x.out) ?_ rfl k4 ha
+    dsimp only [P0]; rw [laterT_none ha]
+  · have h5 : waitsFor (todos x.todo) = waitsFor (todos y.todo) := by
+      cases h; dsimp only; rw [todos_later, waits_later]
+    unfold nextIn at h4
+    have off : ∀ {p p'}, core.engine.stack.Todo.pop y.todo = Result.ok p → core.engine.stack.Todo.pop x.todo = Result.ok p' →
+        waitsFor (todos y.todo) ≠ .Nothing → Rel (P0 a b) { x with todo := p'.2 } { y with todo := p.2 } := by
+      intro p p' k1 k2 k3
+      cases h
+      rename_i o m1 m2 m3
+      rcases laterT_pop m2 _ k2 _ k1 with ⟨m4, -⟩ | ⟨t, r2, rfl, rfl, m4, -, m5⟩
+      · rw [m4] at k3; exact absurd rfl k3
+      · rcases m5 with ⟨-, m5⟩ | ⟨m5, -⟩
+        · exact Rel.of (o := o) rfl m1 m5 m3
+        · dsimp only [P0] at m5
+          simp only [List.cons.injEq] at m5
+          rw [m4, ← m5.1] at k3; exact absurd rfl k3
+    cases hw : waitsFor (todos y.todo) with
+    | Nothing => rw [hw] at h4; cases h4
+    | Drawing s =>
+      rw [hw] at h4 h5
+      simp only [Option.some.injEq] at h4
+      subst h4
+      obtain ⟨p, y1, yE, k1, k2, k3, k4, rfl⟩ := handle_drawn hy hw h1
+      obtain ⟨p', x1, xE, k1', k2', k3', k4', rfl⟩ := handle_drawn hx h5 h3
+      rw [k4, k4']
+      exact cut_to hab (core.engine.draw.Engine.drawn.two (off k1 k1' (by rw [hw]; simp)) _ _ _ k2' _ k2) ry k3 k3'
+    | Answer =>
+      rw [hw] at h4 h5
+      simp only [Option.some.injEq] at h4
+      subst h4
+      obtain ⟨p, yE, k1, k3, k4, rfl⟩ := handle_answered hy hw h1
+      obtain ⟨p', xE, k1', k3', k4', rfl⟩ := handle_answered hx h5 h3
+      rw [k4, k4']
+      exact cut_to hab (off k1 k1' (by rw [hw]; simp)) ry k3 k3'
+
+/-! ## Cut18 -/
+
+/-! ### Everything that follows from an input, in both runs -/
+
+/-- What follows a step until the engine waits for nothing. -/
+def Tail (draw : core.ids.StateId → core.view.View) (now : Std.U64) (s : core.engine.Engine) (es : List core.input.Effect) (e' : core.engine.Engine) : Prop :=
+  (nextIn draw s = none ∧ es = [] ∧ e' = s) ∨ ∃ i, nextIn draw s = some i ∧ Turn (fun s view => view = draw s) NoAct now s i es e'
+theorem turn_split {draw : core.ids.StateId → core.view.View} {now e i es e'} (hr : Ready Gh.no e) (h : Turn (fun s view => view = draw s) NoAct now e i es e') :
+    ∃ o s es', core.engine.Engine.handle e now i = Result.ok (o, s) ∧ es = o.effects.val ++ es' ∧ Tail draw now s es' e' := by
+  have aw : ∀ {o s}, core.engine.Engine.handle e now i = Result.ok (o, s) → o.awaits = waitsFor (todos s.todo) :=
+    fun h => (step_hands hr (Fair.no i) h).1
+  cases h with
+  | last _ _ _ o h1 h2 => exact ⟨o, e', [], h1, by simp, Or.inl ⟨by unfold nextIn; rw [← aw h1, h2], rfl, rfl⟩⟩
+  | drawn _ e1 _ _ o s view es h0 h1 h2 h3 =>
+    subst h0
+    exact ⟨o, e1, es, h1, rfl, Or.inr ⟨_, by unfold nextIn; rw [← aw h1, h2], h3⟩⟩
+  | answered _ e1 _ _ o es h1 h2 h3 => exact ⟨o, e1, es, h1, rfl, Or.inr ⟨_, by unfold nextIn; rw [← aw h1, h2], h3⟩⟩
+  | acted _ _ _ _ _ _ _ h0 => exact h0.elim
+/-- What follows is always the same. -/
+theorem turn_det {draw : core.ids.StateId → core.view.View} {now e i es e'} (h : Turn (fun s view => view = draw s) NoAct now e i es e') :
+    Ready Gh.no e → ∀ es2 e2, Turn (fun s view => view = draw s) NoAct now e i es2 e2 → es = es2 ∧ e' = e2 := by
+  have key : ∀ {e i s o es2 e2}, Ready Gh.no e → core.engine.Engine.handle e now i = Result.ok (o, s) →
+      Turn (fun s view => view = draw s) NoAct now e i es2 e2 → Ready Gh.no s ∧ o.awaits = waitsFor (todos s.todo) ∧ ∃ es', es2 = o.effects.val ++ es' ∧ Tail draw now s es' e2 := by
+    intro e i s o es2 e2 hr h1 h2
+    obtain ⟨o', s', es', h3, h4, h5⟩ := turn_split hr h2
+    rw [h1, Result.ok.injEq, Prod.mk.injEq] at h3
+    obtain ⟨rfl, rfl⟩ := h3
+    have h6 := step_hands hr (Fair.no i) h1
+    exact ⟨Hands.ready hr h6, h6.1, es', h4, h5⟩
+  induction h with
+  | last e e' i o h1 h2 =>
+    intro hr es2 e2 h3
+    obtain ⟨-, k1, es', rfl, h4⟩ := key hr h1 h3
+    rcases h4 with ⟨-, rfl, rfl⟩ | ⟨i, h4, -⟩
+    · exact ⟨by simp, rfl⟩
+    · unfold nextIn at h4; rw [← k1, h2] at h4; cases h4
+  | drawn e e1 e' i o s view es h0 h1 h2 h3 ih =>
+    intro hr es2 e2 h4
+    subst h0
+    obtain ⟨k0, k1, es', rfl, h6⟩ := key hr h1 h4
+    unfold Tail nextIn at h6; rw [← k1, h2] at h6
+    rcases h6 with ⟨h6, -⟩ | ⟨i, h6, h5⟩
+    · cases h6
+    · cases h6
+      obtain ⟨rfl, rfl⟩ := ih k0 _ _ h5
+      exact ⟨rfl, rfl⟩
+  | answered e e1 e' i o es h1 h2 h3 ih =>
+    intro hr es2 e2 h4
+    obtain ⟨k0, k1, es', rfl, h6⟩ := key hr h1 h4
+    unfold Tail nextIn at h6; rw [← k1, h2] at h6
+    rcases h6 with ⟨h6, -⟩ | ⟨i, h6, h5⟩
+    · cases h6
+    · cases h6
+      obtain ⟨rfl, rfl⟩ := ih k0 _ _ h5
+      exact ⟨rfl, rfl⟩
+  | acted e e1 e' i o x es h0 => exact h0.elim
+theorem tail_det {draw : core.ids.StateId → core.view.View} {now s es e' es2 e2} (hr : Ready Gh.no s) (h : Tail draw now s es e') (h2 : Tail draw now s es2 e2) : es = es2 ∧ e' = e2 := by
+  rcases h with ⟨h, rfl, rfl⟩ | ⟨i, h, h1⟩ <;> rcases h2 with ⟨h3, rfl, rfl⟩ | ⟨j, h3, h4⟩
+  · exact ⟨rfl, rfl⟩
+  · rw [h] at h3; cases h3
+  · rw [h] at h3; cases h3
+  · rw [h, Option.some.injEq] at h3; subst h3
+    exact turn_det h1 hr _ _ h4
+theorem Rel.busy {a b : Std.U64} {x y : core.engine.Engine} (h : Rel (P0 a b) x y) : todos y.todo ≠ [] := by
+  cases h
+  rename_i o h1 h2 h3
+  obtain ⟨ts, h4, -⟩ := h2.bottom
+  rw [h4]; dsimp only [P0]; simp
+theorem turn_cut {draw : core.ids.StateId → core.view.View} {a b : Std.U64} (hab : a.val ≤ b.val) {y i es1 e1}
+    (h : Turn (fun s view => view = draw s) NoAct a y i es1 e1) :
+    ∀ x, Both a b draw x y i → ∀ es2 e2 es3 e3, Turn (fun s view => view = draw s) NoAct b e1 .Tick es2 e2 →
+      Turn (fun s view => view = draw s) NoAct b x i es3 e3 → es3 = es1 ++ es2 ∧ e3 = e2 := by
+  have more : ∀ {y : core.engine.Engine} {i es e1 e1' o es'} , (∀ x, Both a b draw x e1 i → ∀ es2 e2 es3 e3, Turn (fun s view => view = draw s) NoAct b e1' .Tick es2 e2 →
+        Turn (fun s view => view = draw s) NoAct b x i es3 e3 → es3 = es ++ es2 ∧ e3 = e2) → nextIn draw e1 = some i → 
+      core.engine.Engine.handle y a es' = Result.ok (o, e1) →
+      ∀ x, Both a b draw x y es' → ∀ es2 e2 es3 e3, Turn (fun s view => view = draw s) NoAct b e1' .Tick es2 e2 →
+        Turn (fun s view => view = draw s) NoAct b x es' es3 e3 → es3 = (o.effects.val ++ es) ++ es2 ∧ e3 = e2 := by
+    intro y i es e1 e1' o j ih h1 h2 x hx es2 e2 es3 e3 h4 h5
+    obtain ⟨o3, sx, t3, h6, rfl, h7⟩ := turn_split hx.2.1 h5
+    obtain ⟨ry, rx, h8⟩ := step_cut hab hx h2 h6
+    rcases h8 with ⟨h8, h9⟩ | ⟨h8, -⟩
+    · rw [h8]
+      rcases h7 with ⟨h7, -⟩ | ⟨k, h7, h10⟩
+      · rw [h9.next, h1] at h7; cases h7
+      · have h7' := h7
+        rw [h9.next, h1, Option.some.injEq] at h7'; subst h7'
+        obtain ⟨rfl, rfl⟩ := ih sx ⟨ry, rx, Or.inr ⟨h9, h1⟩⟩ _ _ _ _ h4 h10
+        exact ⟨by simp, rfl⟩
+    · unfold nextIn at h1; rw [h8] at h1; cases h1
+  induction h with
+  | last y e1 i o h1 h2 =>
+    intro x hx es2 e2 es3 e3 h4 h5
+    obtain ⟨o3, sx, t3, h6, rfl, h7⟩ := turn_split hx.2.1 h5
+    obtain ⟨ry, rx, h8⟩ := step_cut hab hx h1 h6
+    have h9 := (step_hands hx.1 (Fair.no i) h1).1
+    rw [h2] at h9
+    have h10 := (waits_nothing ry.rest h9.symm).1
+    rcases h8 with ⟨-, h8⟩ | ⟨-, h8⟩
+    · exact absurd h10 h8.busy
+    · obtain ⟨o2, u, t2, h11, rfl, h12⟩ := turn_split ry h4
+      obtain ⟨h13, rfl⟩ := h8 _ _ h11
+      obtain ⟨rfl, rfl⟩ := tail_det rx h7 h12
+      exact ⟨by rw [h13]; simp, rfl⟩
+  | drawn y e1 e' i o s view es h0 h1 h2 h3 ih =>
+    subst h0
+    intro x hx
+    have h4 := (step_hands hx.1 (Fair.no i) h1).1
+    exact more ih (by unfold nextIn; rw [← h4, h2]) h1 x hx
+  | answered y e1 e' i o es h1 h2 h3 ih =>
+    intro x hx
+    have h4 := (step_hands hx.1 (Fair.no i) h1).1
+    exact more ih (by unfold nextIn; rw [← h4, h2]) h1 x hx
+  | acted e e1 e' i o x es h0 => exact h0.elim
+
+theorem contract_kit_time_cut :
+    ∀ (draw : core.ids.StateId → core.view.View) (e e1 e2 e3 : core.engine.Engine) (a b : Std.U64)
+      (es1 es2 es3 : List core.input.Effect), Rest e → e.now.val ≤ a.val → a.val ≤ b.val →
+        Turn (fun s view => view = draw s) NoAct a e .Tick es1 e1 →
+        Turn (fun s view => view = draw s) NoAct b e1 .Tick es2 e2 →
+        Turn (fun s view => view = draw s) NoAct b e .Tick es3 e3 → es3 = es1 ++ es2 ∧ e3 = e2 := by
+  intro draw e e1 e2 e3 a b es1 es2 es3 hr _ hab h1 h2 h3
+  obtain ⟨h4, -, h5, h6, -⟩ := hr.ready
+  exact turn_cut hab h1 e ⟨h4, h4, Or.inl ⟨rfl, rfl, h5, h6⟩⟩ _ _ _ _ h2 h3
 
 end kit_core

@@ -197,6 +197,16 @@ theorem contract_kit_focus_edit :
           e.focus = .Field ∧ ∃ k f, e.field = some k ∧ e.view.fields.val[k.val]? = some f ∧ ∀ on, f.control ≠ .Switch on :=
   sorry
 
+/-- kit.focus.escape: Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else happens. This is for a list that no question, settings or log lies over, and where no command is marked for Escape. -/
+theorem contract_kit_focus_escape :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
+          e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
+            press.key = .Escape → press.alt = false → press.ctrl = false →
+              core.engine.Engine.handle e now (.Key press) = ok (o, e') →
+                o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
+                  e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut) :=
+  sorry
+
 /-- kit.focus.exists: A marked field exists, and so does the selected row. -/
 theorem contract_kit_focus_exists :
     ∀ (e : core.engine.Engine), Rest e →
@@ -207,8 +217,7 @@ theorem contract_kit_focus_exists :
 /-- kit.focus.in_sight: What the user does never takes the marker out of sight. -/
 theorem contract_kit_focus_in_sight :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
-          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none →
-            ¬ (e'.state ≠ e.state ∧ e'.focus = .Search) → InSight e' :=
+          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e' :=
   sorry
 
 /-- kit.focus.one: The marker is in one place. When it is in the search or in the list, no field is marked and none is edited. -/
@@ -216,11 +225,10 @@ theorem contract_kit_focus_one :
     ∀ (e : core.engine.Engine), Rest e → e.focus ≠ .Field → e.field = none ∧ e.edit = none :=
   sorry
 
-/-- kit.focus.search: The marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only if there is one. -/
+/-- kit.focus.search: The marker is in the search only while there is one that can be used, and never while a question is open. -/
 theorem contract_kit_focus_search :
-    (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
-          (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
-            core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none) :=
+    ∀ (e : core.engine.Engine), Rest e → e.focus = .Search →
+          core.engine.focus.Engine.search_open e = ok true ∧ ¬ Asking e :=
   sorry
 
 /-- kit.focus.stop: Tab leads to a field that can be seen and used and is not being saved, or it stays where it is. It leads nowhere only if there is no such field. -/
@@ -367,11 +375,11 @@ theorem contract_kit_step_awaits :
               core.engine.Engine.handle e now i = ok (o, e') → core.engine.Engine.awaits e' = ok o.awaits :=
   sorry
 
-/-- kit.step.not_now: An input the engine cannot take now is refused, and nothing changes but the clock. -/
+/-- kit.step.not_now: An input the engine cannot take now is refused, and nothing changes, not even the clock. -/
 theorem contract_kit_step_not_now :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
               core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
-                o.effects.val = [] ∧ e' = AtTime e now :=
+                o.effects.val = [] ∧ e' = e :=
   sorry
 
 /-- kit.step.one_question: At most one effect of a step needs something from the caller. It is the last one, and the engine then waits for exactly that. -/
