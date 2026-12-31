@@ -153,6 +153,7 @@ impl Model {
         tells: bool,
         turn: &mut Turn,
     ) {
+        let level = settable(level);
         if let Some(wait) = self.wait(id) {
             if !wait.said {
                 let new = Wait {
@@ -181,7 +182,6 @@ impl Model {
         tells: bool,
         turn: &mut Turn,
     ) {
-        let level = settable(level);
         let mut mutes = Mutes::Within;
         let want = if self.whole {
             Want::Level { to: level, muted }
@@ -685,7 +685,9 @@ impl Model {
             return;
         }
         let mut muted = None;
-        let mut holds = self.told_level(hand.id) == Some(hand.was);
+        // What was above 100% can only come back to that.
+        let told = self.told_level(hand.id);
+        let mut holds = told == Some(hand.was) || told == Some(settable(hand.was));
         if self.kind(hand.id) != Some(Kind::Microphone) {
             muted = hand.was_muted;
             holds = holds && self.muted(hand.id) == muted;

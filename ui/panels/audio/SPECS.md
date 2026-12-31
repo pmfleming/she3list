@@ -325,7 +325,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.level.step` | Louder never makes it quieter and quieter never louder, also above 100%. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
-| `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. | |
+| `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
 | `audio.mute.apart` | Muted and 0% are told apart: muting keeps the level, and a level of 0 does not mute. | P |

@@ -69,6 +69,32 @@ fn level_of(turn: &Turn) -> u32 {
     }
 }
 
+/// `audio.level.range`, also for what comes back from above that, and waits for an answer.
+#[test]
+fn what_was_above_100_comes_back_to_100() {
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(130)));
+    let id = id_of(&m, "Box");
+    m.take(at(0));
+    let first = key(&mut m, down());
+    key(&mut m, down());
+    assert_eq!((level_of(&first), m.level(id)), (100, Some(95)));
+    give_back(&mut m);
+    assert_eq!(m.bottom(), Bottom::Asking(100));
+    let next = done(&mut m, 1, &first);
+    assert_eq!(level_of(&next), 100);
+    let turn = m.hear(at(2), &answer(only(&next).number, Reply::Unknown));
+    let unsure = Word::LevelUnsure(text("Box"), 100);
+    assert_eq!(said(&turn), Some(&unsure));
+
+    // It is there already.
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(130)));
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    done(&mut m, 1, &turn);
+    tell(&mut m, 2, with(room(), "Box", |it| it.level = Some(100)));
+    assert_eq!(give_back(&mut m), Turn::nothing());
+}
+
 /// `audio.level.step`
 #[test]
 fn louder_is_not_quieter_above_100() {
