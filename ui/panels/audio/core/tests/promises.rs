@@ -925,6 +925,34 @@ fn a_mute_comes_back_after_its_level() {
     assert_eq!(only(&give_back(&mut m)).want, Want::Mute(true));
 }
 
+/// `audio.level.one`: what the hand wants while the mute is on its way is not lost when
+/// that is never answered.
+#[test]
+fn a_level_wanted_during_a_mute_is_sent_when_nobody_answers() {
+    let today = |level, muted| {
+        let mut state = state(vec![output("Box"), microphone("Desk")], "Box", "Desk");
+        state.whole = false;
+        with(state, "Box", |it| {
+            (it.level, it.muted) = (Some(level), Some(muted))
+        })
+    };
+    let mut m = panel_of(today(60, true));
+    m.take(at(0));
+    let step = key(&mut m, down());
+    done(&mut m, 1, &step);
+    tell(&mut m, 2, today(55, false));
+    let back = give_back(&mut m);
+    let mute = done(&mut m, 3, &back);
+    assert_eq!(only(&mute).want, Want::Mute(true));
+    m.take(at(4));
+    assert_eq!(key(&mut m, down()).asks, vec![]);
+    let turn = m.pass(at(3 + ANSWER_MS));
+    assert_eq!((&only(&turn).want, &turn.says), (&Want::Step(-5), &vec![]));
+    done(&mut m, 6000, &turn);
+    tell(&mut m, 6001, today(55, false));
+    assert_eq!((m.waits.len(), m.unsure_levels.len()), (0, 0));
+}
+
 /// `audio.level.back`: with today's daemon a step is done when it is told, not when it is
 /// answered. Until then Escape has something to bring back.
 #[test]

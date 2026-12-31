@@ -328,6 +328,11 @@ impl Model {
 
     /// Nobody knows whether a level holds.
     fn doubt_level(&mut self, wait: &Wait, turn: &mut Turn) {
+        if wait.mutes == Mutes::Now && wait.again {
+            // Something else is wanted by now, whatever became of the mute.
+            self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
+            return;
+        }
         self.put_wait(wait.id, None);
         if wait.mutes == Mutes::Now {
             // The level holds; the mute may.
