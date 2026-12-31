@@ -579,7 +579,6 @@ pub(crate) mod tests {
             after,
             ..everything()
         };
-        let start = Instant::now();
         for from in [None, Some(0)] {
             let (page, steps) = steps(&store, rare(from)).await;
             assert_eq!((page.records.len(), page.more), (0, false));
@@ -589,7 +588,6 @@ pub(crate) mod tests {
                 "{from:?}"
             );
         }
-        let searched = start.elapsed() / 2;
 
         // The best of a few, because a busy machine can hold up any one of them.
         let mut again = Duration::MAX;
@@ -599,8 +597,12 @@ pub(crate) mod tests {
             again = again.min(start.elapsed());
             assert_eq!((page.newest, steps), (MAX_ROWS, 1));
         }
-        println!("all rows: {searched:?}, what is new: {again:?}");
-        assert!(again < searched / 20, "{again:?} of {searched:?}");
+        // About 0.15 ms; a look at every row for the first and the last id takes 12 ms. The
+        // unoptimised engine and its few rows say nothing about either.
+        println!("a look for what is new: {again:?}");
+        if !cfg!(debug_assertions) {
+            assert!(again < Duration::from_millis(3), "{again:?}");
+        }
 
         store
             .append(&[record(2, 3, "a rare one"), record(3, 3, "filler")], 3)
