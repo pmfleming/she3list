@@ -66,7 +66,7 @@ theorem contract_store_life_usable_only_when_prepared :
   cases o <;> cases s <;> cases e <;>
     simp only [lifecycle.apply, Result.ok.injEq] at step <;>
     (try split at step) <;> simp_all [lifecycle.usable] <;>
-    (try subst step) <;> simp_all
+    subst step <;> simp_all
 
 /-! ## Queues -/
 
@@ -590,19 +590,19 @@ theorem newer_than_spec (t : Aeneas.Std.Slice Std.I64) (index : Std.Usize)
       · step as ⟨n, hn⟩
         step as ⟨o, ho⟩
         refine ⟨by omega, ?_, by omega⟩
-        rw [ho, known, hn, if_pos (by omega)]
+        rw [ho, known, hn, ite_eq_left (by omega)]
       · split
         · split
           · step as ⟨n, hn⟩
             step as ⟨o, ho⟩
             refine ⟨by omega, ?_, by omega⟩
-            rw [ho, known, hn, if_pos (by omega)]
+            rw [ho, known, hn, ite_eq_left (by omega)]
           · step as ⟨o, ho⟩
             refine ⟨by omega, ?_, by omega⟩
-            rw [ho, known, if_neg (by omega)]; simp
+            rw [ho, known, ite_eq_right (by omega)]; simp
         · step as ⟨o, ho⟩
           refine ⟨by omega, ?_, by omega⟩
-          rw [ho, known, if_neg (by omega)]; simp
+          rw [ho, known, ite_eq_right (by omega)]; simp
     · simp only [more, ite_false]
       simp
       have : other.val = t.val.length := by scalar_tac
