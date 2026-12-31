@@ -1,83 +1,34 @@
 //! Named, bounded display profiles. Selection is pure; layout owns all effects.
-use super::{
-    Output,
-    layout::{Layout, Setting},
-};
+use super::{Output, rules::*};
 use anyhow::{Context as _, Result, ensure};
-use serde::{Deserialize, Serialize};
+pub(crate) use bar_api::displays::{
+    layout::{Layout, Setting},
+    profiles::{Catalog, Context, Profile, Request},
+};
 
 pub(crate) mod power;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Context {
-    pub plugged: Option<bool>,
-    pub lid_closed: Option<bool>,
-}
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Catalog {
-    pub items: Vec<Profile>,
-    pub automatic: bool,
-    pub active: Option<String>,
-    pub fallback: Option<String>,
-    pub revision: u64,
-    /// A failed automatic attempt is durable: retry requires a changed context
-    /// or explicit user edit, rather than a restart-triggered mutation loop.
-    pub attempted: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Profile {
-    pub name: String,
-    pub layout: Layout,
-    pub required: Vec<String>,
-    pub priority: i16,
-    pub plugged: Option<bool>,
-    pub lid_closed: Option<bool>,
-}
-#[derive(Debug, Deserialize)]
-#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum Request {
-    Capture {
-        name: String,
-    },
-    Update {
-        name: String,
-        renamed: String,
-        required: Vec<String>,
-        priority: i16,
-        plugged: Option<bool>,
-        lid_closed: Option<bool>,
-    },
-    Remove {
-        name: String,
-    },
-    Automatic {
-        enabled: bool,
-    },
-    Fallback {
-        name: Option<String>,
-    },
-    Preview {
-        name: String,
-    },
-}
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
         && name == name.trim()
         && name.len() <= 80
         && !name.chars().any(char::is_control)
 }
-impl Catalog {
-    pub(crate) fn get(&self, name: &str) -> Result<&Profile> {
+/// The profiles, edited and chosen from.
+pub(crate) trait CatalogRules: Sized {
+    fn get(&self, name: &str) -> Result<&Profile>;
+    fn edit(&mut self, request: Request, current: Layout) -> Result<()>;
+    fn select<'a>(&'a self, outputs: &[Output], context: &Context) -> Result<Option<&'a Profile>>;
+}
+
+impl CatalogRules for Catalog {
+    fn get(&self, name: &str) -> Result<&Profile> {
         self.items
             .iter()
             .find(|p| p.name == name)
             .context("Display profile no longer exists")
     }
-    pub(crate) fn edit(&mut self, request: Request, current: Layout) -> Result<()> {
+    fn edit(&mut self, request: Request, current: Layout) -> Result<()> {
         match request {
             Request::Capture { name } => {
                 ensure!(
@@ -168,11 +119,7 @@ impl Catalog {
         self.error = None;
         Ok(())
     }
-    pub(crate) fn select<'a>(
-        &'a self,
-        outputs: &[Output],
-        context: &Context,
-    ) -> Result<Option<&'a Profile>> {
+    fn select<'a>(&'a self, outputs: &[Output], context: &Context) -> Result<Option<&'a Profile>> {
         let mut matches = Vec::new();
         for profile in &self.items {
             if self.fallback.as_deref() != Some(&profile.name)
@@ -212,8 +159,16 @@ impl Catalog {
             .and_then(|name| self.items.iter().find(|p| p.name == name)))
     }
 }
-impl Profile {
-    pub(crate) fn binding(&self, output: &Output) -> Option<&str> {
+/// When a profile fits.
+pub(crate) trait ProfileRules: Sized {
+    fn binding(&self, output: &Output) -> Option<&str>;
+    fn bound(setting: &Setting, output: &Output) -> bool;
+    fn matches(&self, outputs: &[Output], context: &Context) -> Result<bool>;
+    fn resolve(&self, outputs: &[Output]) -> Result<Layout>;
+}
+
+impl ProfileRules for Profile {
+    fn binding(&self, output: &Output) -> Option<&str> {
         self.layout
             .outputs
             .iter()
@@ -251,7 +206,7 @@ impl Profile {
         }
         Ok(true)
     }
-    pub(crate) fn resolve(&self, outputs: &[Output]) -> Result<Layout> {
+    fn resolve(&self, outputs: &[Output]) -> Result<Layout> {
         let mut resolved = self.layout.connected(outputs)?;
         // Unknown connected displays retain their observed configuration.
         for setting in Layout::observed(outputs).outputs {

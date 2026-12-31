@@ -63,6 +63,11 @@ codes! {
     SleepPolicyFailed = "sleep-policy-failed",
     CriticalBatteryPolicyFailed = "critical-battery-policy-failed",
     CriticalBatteryCancelFailed = "critical-battery-cancel-failed",
+    /// Of `displayLayout.*` and `displayProfiles.set`, also when the parameters are wrong.
+    DisplayLayoutFailed = "display-layout-failed",
+    /// Of `displayFocus.*`, also when the parameters are wrong.
+    DisplayFocusFailed = "display-focus-failed",
+    DisplayPolicyFailed = "display-policy-failed",
     OperationActive = "operation-active",
     OperationNotFound = "operation-not-found",
     /// It may have been done or not. Read the state before trying again.

@@ -8,7 +8,7 @@ use crate::{
     protocol,
     state::StateStore,
 };
-use bar_api::{SnapshotParams, power, status, stream};
+use bar_api::{SnapshotParams, displays, power, status, stream};
 use serde_json::Value;
 
 macro_rules! request {
@@ -33,6 +33,7 @@ macro_rules! answer {
 
 mod activity;
 mod battery;
+mod display;
 mod effects;
 mod notifications;
 mod sleep;
@@ -237,16 +238,8 @@ impl ApiService {
                     .dispatch(method, params)
                     .await
             }
-            "displayProfiles.set" => crate::protocol::display_wire::reply(
-                crate::display_policy::profile_action(params, &self.state).await,
-                crate::protocol::display_wire::Failure::Layout,
-            ),
-            "displayPolicy.set" => self.effects.display_policy_set(params).await,
-            "displayFocus.set" | "displayFocus.reset" => {
-                self.effects.display_focus(method, params).await
-            }
-            "displayLayout.preview" | "displayLayout.confirm" | "displayLayout.revert" => {
-                self.effects.display_layout(method, params).await
+            method if displays::Method::parse(method).is_some() => {
+                display::answer(&self.state, method, params).await
             }
             _ => unsupported_method(method),
         }

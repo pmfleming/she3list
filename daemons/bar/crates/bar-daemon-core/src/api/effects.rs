@@ -4,7 +4,6 @@ use crate::{
     hyprland::HyprlandClient,
     media::MediaService,
     power,
-    protocol::display_wire::{self, Failure as DisplayFailure},
     protocol::{
         Refusal,
         session_controls::{self, WorkspaceRequest},
@@ -63,26 +62,6 @@ impl DesktopEffects {
             brightness,
             media,
         }
-    }
-
-    pub(super) async fn display_layout(&self, method: &str, params: Value) -> Value {
-        let result = crate::display_policy::layout_action(method, params, &self.state).await;
-        display_wire::reply(result, DisplayFailure::Layout)
-    }
-
-    pub(super) async fn display_focus(&self, method: &str, params: Value) -> Value {
-        let result = crate::display_policy::focus::action(method, params, &self.state).await;
-        display_wire::reply(result, DisplayFailure::Focus)
-    }
-
-    pub(super) async fn display_policy_set(&self, params: Value) -> Value {
-        let policy = request!(
-            params,
-            crate::display_policy::DisplayPolicy,
-            "displayPolicy.set"
-        );
-        let result = crate::display_policy::set(policy, &self.state).await;
-        display_wire::reply(result, DisplayFailure::Policy)
     }
 
     pub(super) async fn updates_refresh(&self) -> Value {

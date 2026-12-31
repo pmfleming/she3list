@@ -1008,11 +1008,17 @@ fn display_state() -> crate::display_policy::DisplayPolicyState {
     serde_json::from_value(state).unwrap()
 }
 
+fn changed_displays(state: crate::display_policy::DisplayPolicyState) -> Value {
+    api::success(json!({"display_policy": crate::display_policy::published(state)}))
+}
+
 /// No method about displays is called with parameters it accepts: it would change the
 /// screens. So the requests are only read.
 async fn displays(lines: &mut Lines) {
-    use crate::display_policy::{enabled, layout::Preview, profiles::Request};
-    use protocol::display_wire::{Failure, reply};
+    use crate::display_policy::enabled;
+    use bar_api::displays::{layout::Preview, profiles::Request};
+
+    let refused = |error: serde_json::Error| api::error("display-layout-failed", error.to_string());
 
     let state = StateStore::default();
     let mut changes = state.subscribe();
@@ -1020,7 +1026,7 @@ async fn displays(lines: &mut Lines) {
     let change = changes.try_recv().unwrap();
     let event = protocol::read_wire::Event::changed("subscription-example", change).into_value();
     lines.message(None, "desk", &event.to_string());
-    let saved = reply(Ok(display_state()), Failure::Layout);
+    let saved = changed_displays(display_state());
     lines.message(Some("displayProfiles.set"), "desk", &saved.to_string());
 
     let method = "displayProfiles.set";
@@ -1054,7 +1060,7 @@ async fn displays(lines: &mut Lines) {
     ] {
         lines.add(&format!("request {method}"), label, &params.to_string());
         if let Err(error) = serde_json::from_value::<Request>(params) {
-            let refusal = Failure::Layout.reply(&error.into());
+            let refusal = refused(error);
             lines.message(Some(method), label, &refusal.to_string());
         }
     }
@@ -1089,7 +1095,7 @@ async fn displays(lines: &mut Lines) {
     ] {
         lines.add(&format!("request {method}"), label, &params.to_string());
         if let Err(error) = serde_json::from_value::<Preview>(params) {
-            let refusal = Failure::Layout.reply(&error.into());
+            let refusal = refused(error);
             lines.message(Some(method), label, &refusal.to_string());
         }
     }
@@ -1146,8 +1152,7 @@ async fn messages() -> Vec<(String, String)> {
         "copied",
         &copied.to_string(),
     );
-    let failure = protocol::display_wire::Failure::Layout;
-    let saved = protocol::display_wire::reply(Ok(full().display_policy), failure);
+    let saved = changed_displays(full().display_policy);
     lines.message(Some("displayProfiles.set"), "saved", &saved.to_string());
     for method in METHODS.iter().filter(|name| is_forwarded(name)) {
         let refusal = api::error("update-service-unavailable", "Example");

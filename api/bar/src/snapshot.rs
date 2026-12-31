@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Published,
     activity::{ActivityState, location::TimezoneState},
+    displays::DisplayPolicyState,
     events,
     notifications::{active::NotificationActiveState, settings::NotificationState},
     power::{
@@ -71,6 +72,7 @@ states! {
     Audio(AudioState) in audio, stream::AUDIO, schema;
     Battery(BatteryState) in battery, stream::BATTERY;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
+    DisplayPolicy(DisplayPolicyState) in display_policy, stream::DISPLAY_POLICY;
     Media(MediaState) in media, stream::MEDIA;
     NotificationActive(NotificationActiveState) in notification_active, stream::NOTIFICATION_ACTIVE;
     Notifications(NotificationState) in notifications, stream::NOTIFICATIONS;

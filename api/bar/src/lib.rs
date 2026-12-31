@@ -64,8 +64,8 @@
 //! * An enum of a state is closed. Another value of it needs a new version, because an
 //!   older caller cannot read the whole state then.
 //! * Some types are closed, with `deny_unknown_fields`, because they are also parameters or
-//!   saved: places, the agenda, the policy of sleep, the settings of notifications. An
-//!   older caller cannot read them with another field. A theme can only get colours.
+//!   saved: places, the agenda, the policy of sleep, layouts and profiles of displays, the
+//!   settings of notifications. An older caller cannot read them with another field. A theme can only get colours.
 //! * Refusals of wrong parameters name the type (`expected struct MediaRequest`). So the
 //!   types of parameters keep their names, however they look.
 //!
@@ -82,6 +82,7 @@
 
 pub mod activity;
 pub mod component;
+pub mod displays;
 pub mod events;
 pub mod fixtures;
 pub mod notifications;
@@ -145,6 +146,7 @@ modules!(
     snapshot,
     status,
     activity,
+    displays,
     notifications,
     power::battery,
     power::operations,

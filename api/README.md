@@ -8,7 +8,7 @@ a change on one side does not compile until the other follows. `app` is the patt
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
-| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 72 of 99 methods so far, see [its plan](bar/README.md) |
+| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
 also the protocol name in the messages, such as `"protocol":"app-api"`. `api/default.nix`
@@ -88,7 +88,8 @@ What `bar` taught, and other daemons will meet:
 * **Record from the outside where you can.** Ask the daemon over its socket in a temporary
   directory, also with wrong parameters: the texts of refusals are the part that no
   fixture had, and the names of Rust types are in them (`expected struct Request`).
-  `#[serde(expecting = "struct Request")]` keeps the text when the type gets a better name.
+  Keep the name of the struct, and give it a better one with `pub use … as …`. Do not use
+  `#[serde(expecting = "struct Request")]`: it also changes the answer to a list (`with 2 elements`).
 * **The order of the checks is on the wire too.** A daemon that says "disabled" before it reads
   the parameters must still do so. `decode` comes first in `dispatch`.
 * **A field with `#[serde(skip)]`** is often work of the daemon. Put it into a type of the

@@ -6,7 +6,6 @@ mod battery_fixtures;
 pub(crate) mod battery_wire;
 mod control_fixtures;
 mod display_fixtures;
-pub(crate) mod display_wire;
 mod notification_fixtures;
 pub(crate) mod notification_wire;
 mod query_fixtures;
@@ -104,6 +103,14 @@ pub(crate) fn refuse(method: &str, error: CallError) -> Value {
         CallError::UnknownMethod => unsupported_method(method),
         CallError::Params(error) if method.starts_with("location") => {
             bar_api::replies::error(ErrorCode::LocationError, error.to_string())
+        }
+        CallError::Params(error)
+            if method.starts_with("displayLayout.") || method.starts_with("displayProfiles.") =>
+        {
+            bar_api::replies::error(ErrorCode::DisplayLayoutFailed, error.to_string())
+        }
+        CallError::Params(error) if method.starts_with("displayFocus.") => {
+            bar_api::replies::error(ErrorCode::DisplayFocusFailed, error.to_string())
         }
         CallError::Params(error) if method.starts_with("agenda.") => {
             bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
@@ -369,13 +376,13 @@ pub fn registry() -> Value {
             method_entry("powerSleep.idle"),
             method_entry("powerSleep.cancelCritical"),
             method_entry("powerSleep.setCriticalPolicy"),
-            { "name": "displayProfiles.set", "params": { "operation": "capture", "name": "Home" }, "result": "display_policy" },
-            { "name": "displayPolicy.set", "params": { "prefer_external": true }, "result": "display_policy" },
-            { "name": "displayFocus.set", "params": { "values": { "misc:mouse_move_focuses_monitor": false } }, "result": "display_policy" },
-            { "name": "displayFocus.reset", "params": {}, "result": "display_policy" },
-            { "name": "displayLayout.preview", "params": { "baseline": "snapshot-baseline-token", "outputs": [{ "name": "eDP-1", "mode": "1920x1200@60", "x": 0, "y": 0, "scale": 1.25, "transform": 0, "enabled": true, "mirror_of": "" }] }, "result": "display_policy" },
-            { "name": "displayLayout.confirm", "params": { "id": "preview-id" }, "result": "display_policy" },
-            { "name": "displayLayout.revert", "params": { "id": "preview-id" }, "result": "display_policy" },
+            method_entry("displayProfiles.set"),
+            method_entry("displayPolicy.set"),
+            method_entry("displayFocus.set"),
+            method_entry("displayFocus.reset"),
+            method_entry("displayLayout.preview"),
+            method_entry("displayLayout.confirm"),
+            method_entry("displayLayout.revert"),
             method_entry("notifications.togglePanel"),
             method_entry("notifications.toggleDnd"),
             method_entry("notifications.setDnd"),
@@ -583,7 +590,7 @@ fn generated_contract_fixture() -> Value {
                 "inhibitors": [{ "what": "sleep", "who": "Backup", "why": "Writing snapshot", "mode": "delay", "uid": 1000, "pid": 4242 }],
                 "error": null
             },
-            "display_policy": displays,
+            "display_policy": crate::display_policy::published(displays),
             "sleep_policy": {
                 "available": true, "active_profile": "shared",
                 "hibernate_available": true, "hibernate_ready": true, "hibernate_error": null, "last_error": null,

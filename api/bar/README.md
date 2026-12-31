@@ -26,37 +26,22 @@ had before the row moved.
 | 5 | Battery | `power-daemon` | `battery.*` (11) | `battery.changed` | yes, except the texts for display; the operations read by hand | done |
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | yes | done |
 | 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | yes; the types are next to code that reads files | done |
-| 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | planned |
+| 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | done |
 | 9 | Notifications | `notification-daemon` | `notifications.*` (19) | `notifications.changed`, `notifications.active.changed` | yes; three requests inside functions | done |
 | 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |
 | 11 | Theme | `bar-daemon` | `theme.*` (2) | `theme.changed` | yes | done |
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
 | 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
-72 methods and 13 streams are done: all that the panels Media and Time and weather read or
-call, and all that the daemons say about audio, battery, calendar and notifications. What
-a panel needs and no daemon says yet is not in this plan; it would be a new message.
+79 methods and 14 streams are done: all that the panels Media, Time and weather and Displays
+read or call, and all that the daemons say about audio, battery, calendar and
+notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
+new message.
 
 ### What is left
 
 A method or stream without a type still works as before; `methods()` and `State::STREAMS`
 do not have it, and `LATER_STREAMS` in `tests/wire.rs` names the streams. In this order:
-
-**8. Displays**, for the panel Displays. The frozen text is ready for it. What to know:
-
-* An output on the wire has seven fields that the daemon makes while it writes
-  (`display_policy/layout/outputs.rs`), and reads its own state back without them. Make it
-  a type of its own around `Output`, and let the monitor make it when it stores the state.
-* `Output` is also what Hyprland answers, and its odd names (`mirrorOf`, `vrrCapable`) are
-  on the wire as they are.
-* `Setting`, `Layout`, `Document`, `Catalog` and `Profile` are also the saved files, and
-  closed. `Preview` is read by code that accepts numbers as text (`layout/draft.rs`).
-* Parameters are read after the check that displays are enabled, and wrong ones are
-  refused as `display-layout-failed` or `display-focus-failed` with the bare reason.
-  `protocol::refuse` has a place for such texts; the order needs a look before `decode`,
-  as in `api/notifications.rs`.
-* This code can turn a screen off. Its own tests are good; keep the types and the rules in
-  separate commits.
 
 **10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
 `shelllist-daemon-core`, because `app-daemon` sends them too. Move them here and let
@@ -99,6 +84,7 @@ places, identifiers and times are made up.
 |---|---|---|
 | `status` | `bar-daemon` | `media`, `audio`, `brightness`, `osd_hardware`, `theme` |
 | `activity` | `activity-daemon` | `location`, `weather`, `sky`, `calendar`, `agenda` |
+| `displays` | `compositor-daemon` | `output`, `layout`, `profiles`, `focus` |
 | `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
 | `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
 | `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | all | what they share |
@@ -127,10 +113,11 @@ codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
   So most methods have `registry:` in `declare_api!`. Remove it when the contract may
   change; what the macro makes is better.
 * **Names of types are on the wire.** `invalid type: null, expected struct Request` is in
-  the answer to wrong parameters. Where three things are called `Request`, the type has a
-  good name here and `#[serde(expecting = "struct Request")]`.
+  the answer to wrong parameters. Where three things are called `Request`, each is
+  in a small module of its own, and has a good name outside (`pub use … as …`).
 * **Refusals differ by family.** `location*` and `agenda.*` have a code of their own for wrong
-  parameters, `audio.*` and `battery.operation.*` the bare reason. See `protocol::refuse`.
+  parameters, `audio.*` and `battery.operation.*` the bare reason, `displayLayout.*`,
+  `displayProfiles.*` and `displayFocus.*` both. See `protocol::refuse`.
 * **States beside replies.** When a reply has a field called like a stream, the daemon adds
   `snapshot` with the published state. `replies::read_snapshot` reads it.
 * **Methods that start another method.** `battery.operation.start` has the name and parameters
@@ -139,8 +126,15 @@ codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
   does not enforce it. Kept in the entry, not in `method_policy`.
 * **`MediaPlayer::owner`** is the bus name of the player, needed inside the daemon and never
   sent (`#[serde(skip)]`). A caller always sees it empty.
-* **Types that are closed.** Places, the agenda, the sleep policy, and settings of
-  notifications are also parameters or files with `deny_unknown_fields`. They cannot get a
+* **A state that is not kept as it is sent.** An output of a display has seven fields that only
+  a caller needs. So `DisplayPolicyState` has a parameter: the daemon keeps it with
+  `output::Observed`, which is also what it reads from Hyprland, and `published` makes the
+  `output::Output` from it. A reply with the wrong one does not compile.
+* **Parameters from a form.** `displayLayout.preview` takes numbers as text, and what the
+  daemon said about the display before. `displays/draft.rs` reads that; what a caller
+  writes with `Preview` is plain.
+* **Types that are closed.** Places, the agenda, the sleep policy, layouts and profiles of displays, and
+  settings of notifications are also parameters or files with `deny_unknown_fields`. They cannot get a
   field without a new version. A theme can only get colours.
 
 ## Library and binary

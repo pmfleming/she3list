@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use bar_api::{
     API, Call, ClientMessage, ClientRequest, ServerMessage, Snapshot, State, WireError, activity,
+    displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods, notifications,
@@ -134,6 +135,13 @@ typed!(
     activity::MarkDays,
     activity::ReadReceipt,
     activity::ReadSchedule,
+    displays::EditProfiles,
+    displays::SetPolicy,
+    displays::SetFocus,
+    displays::ResetFocus,
+    displays::PreviewLayout,
+    displays::ConfirmLayout,
+    displays::RevertLayout,
     notifications::TogglePanel,
     notifications::ToggleDnd,
     notifications::SetDnd,
@@ -187,7 +195,6 @@ const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
     stream::COMPOSITOR,
-    stream::DISPLAY_POLICY,
     stream::UPDATES,
 ];
 
@@ -268,6 +275,10 @@ fn every_request_is_read_and_written() {
         };
         let again = (method.call)(&written.to_string()).unwrap();
         assert_eq!(again, written, "{}", it.name);
+        if it.of == displays::PreviewLayout::NAME {
+            // From a form, see `a_form_may_send_what_it_has`.
+            continue;
+        }
         let request: Value = serde_json::from_str(it.text).unwrap();
         assert!(contains(&written, &request), "{}: {written}", it.name);
     }
@@ -341,9 +352,16 @@ fn the_lines_of_the_socket_have_messages_inside() -> Result<(), WireError> {
 
 const NEWER: &str = "from_a_newer_daemon";
 /// The keys in these are data.
-const MAPS: &[&str] = &["metadata_sources", "days", "app_policies"];
-/// These are closed, see `activity::location::Place`, `activity::agenda` and
-/// `notifications::settings`.
+const MAPS: &[&str] = &[
+    "metadata_sources",
+    "days",
+    "app_policies",
+    "values",
+    "saved",
+    "profile_bindings",
+];
+/// These are closed, see `activity::location::Place`, `activity::agenda`,
+/// `displays::layout` and `notifications::settings`.
 const CLOSED: &[&str] = &[
     "place",
     "effective_place",
@@ -353,6 +371,9 @@ const CLOSED: &[&str] = &[
     "capabilities",
     "item",
     "settings",
+    "layout",
+    "configured_outputs",
+    "advanced_observed",
 ];
 
 /// Adds a field to every object, as a newer daemon may.
@@ -430,6 +451,7 @@ fn the_example_of_every_method_is_a_call() {
         snapshot,
         status,
         activity,
+        displays,
         notifications,
         battery,
         operations,
@@ -466,4 +488,46 @@ fn a_finished_operation_has_the_answer_of_its_method() {
             .result::<battery::SetProtection>()
             .is_none()
     );
+}
+
+#[test]
+fn a_form_may_send_what_it_has() {
+    let draft = frozen().find(|it| it.name == "request displayLayout.preview draft");
+    let draft: Value = serde_json::from_str(draft.unwrap().text).unwrap();
+    assert_eq!(draft["outputs"][0]["x"], "1536");
+    assert_eq!(draft["outputs"][0]["width"], 3840);
+    let preview: displays::layout::Preview = serde_json::from_value(draft).unwrap();
+    let [output] = &preview.outputs[..] else {
+        panic!("{preview:?}");
+    };
+    assert_eq!((output.x, output.y, output.scale), (1536, -40, 1.5));
+    let written = json!(output);
+    assert!(written.get("width").is_none(), "{written}");
+}
+
+/// A list is read as the fields of a struct. Then the refusal has the name of the type in
+/// it and the number of its fields, as with the types that the daemon had of its own.
+#[test]
+fn a_list_as_parameters_is_refused_as_before() {
+    for (method, reason) in [
+        (
+            "notifications.snoozeSharing",
+            "struct Request with 2 elements",
+        ),
+        ("notifications.setReading", "struct Request with 2 elements"),
+        (
+            "notifications.contextAction",
+            "struct Request with 4 elements",
+        ),
+        ("battery.operation.start", "struct Start with 2 elements"),
+        ("battery.operation.status", "struct Lookup with 1 element"),
+        ("displayLayout.preview", "struct Preview with 2 elements"),
+        ("displayLayout.confirm", "struct Token with 1 element"),
+        ("displayFocus.set", "struct Patch with 1 element"),
+        ("displayPolicy.set", "struct DisplayPolicy with 1 element"),
+    ] {
+        let refusal = (typed(method).unwrap().call)("[]").unwrap_err().to_string();
+        let expected = format!("invalid length 0, expected {reason}");
+        assert!(refusal.contains(&expected), "{method}: {refusal}");
+    }
 }

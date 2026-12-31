@@ -93,6 +93,12 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
             }
         };
     }
+    if stream.name == stream::DISPLAY_POLICY {
+        return bar_api::publication::project(
+            &crate::display_policy::published(snapshot.display_policy.clone()),
+            snapshot.publications.get(stream.name),
+        );
+    }
     states! {
         THEME => theme,
         ACTIVITY => activity,
@@ -106,7 +112,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
         POWER_PROFILE => power_profile,
         POWER_SLEEP => power_sleep,
         SLEEP_POLICY => sleep_policy,
-        DISPLAY_POLICY => display_policy,
         OSD_HARDWARE => osd_hardware,
         NOTIFICATIONS => notifications,
         NOTIFICATION_ACTIVE => notification_active,
