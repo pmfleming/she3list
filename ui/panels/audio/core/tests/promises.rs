@@ -1135,7 +1135,8 @@ fn an_open_choice_has_only_what_is_here() {
     let talk = listener("Talk", "Desk");
     let plays = true;
     both.things.push(Told { plays, at, ..talk });
-    let stops: [(&str, fn(&mut Told)); 2] = [
+    type Stop = fn(&mut Told);
+    let stops: [(&str, Stop); 2] = [
         ("Box", |it| it.plays = false),
         ("Desk", |it| it.listens = false),
     ];
