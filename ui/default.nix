@@ -1,0 +1,148 @@
+# The shell, the gallery, their checks and the shells to work on them.
+{
+  pkgs,
+  toolchain,
+  craneLib,
+  buildRustPackage,
+}:
+let
+  inherit (pkgs) lib;
+  # Every crate below this folder. ui/gallery/tests/no_tokio.rs keeps tokio out of them.
+  crates = [
+    "frame"
+    "gallery"
+    "kit"
+    "kit-core"
+    "platform"
+    "sample"
+    "shell"
+  ];
+
+  # Linked at build time.
+  buildInputs = [
+    pkgs.fontconfig
+    pkgs.freetype
+    pkgs.libxkbcommon
+    pkgs.wayland
+  ];
+  # Opened with dlopen at run time, so they must be on the rpath.
+  runtimeLibs = [
+    pkgs.libglvnd
+    pkgs.libxkbcommon
+    pkgs.vulkan-loader
+    pkgs.wayland
+  ];
+  # Screenshots are drawn on the processor, so they are the same on every
+  # machine and need no graphics card.
+  testEnv = {
+    LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+    VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+  };
+
+  common = {
+    version = "0.1.0";
+    members = map (name: "ui/${name}") crates;
+    files = lib.fileset.unions ([ ../design ] ++ map (name: ./. + "/${name}") crates);
+    nativeBuildInputs = [ pkgs.pkg-config ];
+    inherit buildInputs;
+  };
+
+  # One package at a time, see "No tokio" in README.md.
+  program =
+    package: name:
+    buildRustPackage (
+      common
+      // {
+        pname = "she3list-${package}";
+        cargoPackages = [ package ];
+        # `tests` below runs them, with GPUI's test support.
+        doCheck = false;
+        postFixup = ''
+          patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}
+        '';
+        meta = {
+          mainProgram = name;
+          license = lib.licenses.mit;
+          platforms = [ "x86_64-linux" ];
+        };
+      }
+    );
+
+  tested =
+    pname: cargoPackages:
+    buildRustPackage (
+      common
+      // testEnv
+      // {
+        inherit pname cargoPackages;
+        # Only this profile optimises GPUI and nothing else.
+        CARGO_PROFILE = "dev";
+        nativeCheckInputs = [ pkgs.dbus ];
+        installPhase = "touch $out";
+      }
+    );
+  tests = tested "she3list-ui-tests" crates;
+  selection = lib.concatMapStringsSep " " (name: "-p ${name}") crates;
+in
+{
+  packages = {
+    gallery = program "gallery" "gallery";
+    shell = program "shell" "she3list";
+  };
+
+  checks = {
+    ui-tests = tests;
+    # zbus with the features of the daemons and of the shell merged, as a build of
+    # the whole workspace has it: neither side may notice the other.
+    ui-beside-daemons = tested "she3list-ui-beside-daemons" [
+      "platform"
+      "shelllist-daemon-tokio"
+    ];
+    ui-clippy = craneLib.cargoClippy {
+      pname = "she3list-ui";
+      version = "0.1.0";
+      inherit (tests) src cargoArtifacts cargoVendorDir;
+      strictDeps = true;
+      nativeBuildInputs = [ pkgs.pkg-config ];
+      inherit buildInputs;
+      CARGO_PROFILE = "dev";
+      cargoExtraArgs = "--locked --offline ${selection}";
+      cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+    };
+    ui-format = craneLib.cargoFmt {
+      pname = "she3list-ui";
+      version = "0.1.0";
+      inherit (tests) src;
+      cargoExtraArgs = selection;
+    };
+  };
+
+  devShells = {
+    # What `./dev` uses. Apart from the default shell, because its LD_LIBRARY_PATH
+    # and Vulkan driver are no business of the daemons.
+    ui = pkgs.mkShell (
+      testEnv
+      // {
+        nativeBuildInputs = toolchain.packages ++ [
+          pkgs.dbus
+          pkgs.pkg-config
+        ];
+        inherit buildInputs;
+        CARGO_BUILD_JOBS = "6";
+      }
+    );
+    # Tools for nested/run: an isolated headless Hyprland to test in.
+    nested = pkgs.mkShell {
+      packages = [
+        pkgs.bubblewrap
+        pkgs.dbus
+        pkgs.foot
+        pkgs.grim
+        pkgs.jq
+        pkgs.labwc
+        pkgs.wl-clipboard
+      ];
+      LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+    };
+  };
+}

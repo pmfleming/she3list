@@ -23,6 +23,7 @@ let
   ];
   # Patched third-party crates; see daemons/clip/vendor/README.md.
   vendor = root + "/daemons/clip/vendor";
+  manifests = folder: fileset.fileFilter (file: file.name == "Cargo.toml") (root + "/${folder}");
 in
 rec {
   # Changes only when a manifest or the lockfile changes.
@@ -32,10 +33,11 @@ rec {
       fileset = fileset.unions [
         (root + "/Cargo.toml")
         (root + "/Cargo.lock")
-        (fileset.fileFilter (file: file.name == "Cargo.toml") (root + "/framework"))
-        (fileset.difference (fileset.fileFilter (file: file.name == "Cargo.toml") (root + "/daemons")) (
-          root + "/daemons/clip/vendor"
-        ))
+        (manifests "framework")
+        (fileset.difference (manifests "daemons") vendor)
+        (manifests "store")
+        (manifests "ui")
+        (manifests "lenses/tv/crates")
       ];
     };
     # Registry crates compile against these patched crates, so the dependency

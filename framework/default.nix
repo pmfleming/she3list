@@ -17,7 +17,7 @@ let
       workspace = import ./nix/workspace-source.nix { inherit pkgs craneLib root; };
     in
     {
-      inherit workspace;
+      inherit workspace craneLib;
       inherit (toolchain) rustPlatform;
       buildRustPackage = import ./nix/build-rust-package.nix {
         inherit pkgs craneLib workspace;

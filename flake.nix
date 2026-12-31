@@ -1,5 +1,5 @@
 {
-  description = "she3list: desktop shell daemons and their framework";
+  description = "she3list: a desktop shell for Hyprland, its daemons and their framework";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   # Only bt-daemon uses this: a newer, coherent BlueZ/PipeWire/WirePlumber set.
@@ -87,10 +87,24 @@
         lib.concatMapAttrs (
           name: daemon:
           lib.mapAttrs' (
-            key: value: lib.nameValuePair (if key == "default" then "${name}-daemon" else "${name}-${key}") value
+            key: value:
+            lib.nameValuePair (if key == "default" then "${name}-daemon" else "${name}-${key}") value
           ) (daemon.${output} or { })
         ) daemons;
-      packages = framework.packages // publish "packages";
+
+      ui = import ./ui {
+        inherit pkgs;
+        inherit (framework) toolchain;
+        inherit (framework.buildersFor pkgs) craneLib buildRustPackage;
+      };
+
+      packages =
+        framework.packages
+        // publish "packages"
+        // ui.packages
+        // {
+          default = ui.packages.shell;
+        };
 
       app = package: {
         type = "app";
@@ -112,6 +126,7 @@
       checks.${system} =
         framework.checks
         // publish "checks"
+        // ui.checks
         // {
           inherit (packages)
             app-daemon
@@ -119,10 +134,12 @@
             bar-locationGeoclue
             bt-daemon
             clip-daemon
+            gallery
             localBuild
             nm-connectParityProbe
             nm-daemon
             protocolBindings
+            shell
             storage-daemon
             update-daemon
             ;
@@ -188,8 +205,13 @@
               RUST_BACKTRACE = "1";
             };
         in
-        {
-          default = shell { inherit pkgs; };
+        ui.devShells
+        // {
+          default = shell {
+            inherit pkgs;
+            # The lens signs approvals with ssh-keygen, and so do its tests.
+            extraPackages = [ pkgs.openssh ];
+          };
           # The audio stack that bt-daemon is packaged and deployed with.
           bt = shell {
             pkgs = audioPkgs;
