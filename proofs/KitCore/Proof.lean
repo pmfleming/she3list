@@ -13583,6 +13583,13 @@ noncomputable def escaped (e : core.engine.Engine) : core.input.Handled := if Fo
 theorem escaped_yes {e} (h : FoldsAway e) : escaped e = .Used := by unfold escaped; rw [if_pos h]
 theorem escaped_no {e} (h : ¬ FoldsAway e) : escaped e = .ToShell := by unfold escaped; rw [if_neg h]
 
+theorem OnlyAKey.with_todo {e x : core.engine.Engine} (h : OnlyAKey e x) (t) : OnlyAKey e { x with todo := t } := by
+  unfold OnlyAKey at h ⊢
+  exact congrArg (fun y : core.engine.Engine => ({ y with todo := t } : core.engine.Engine)) h
+theorem OnlyAKey.with_out {e x : core.engine.Engine} (h : OnlyAKey e x) (o) : OnlyAKey e { x with out := o } := by
+  unfold OnlyAKey at h ⊢
+  exact congrArg (fun y : core.engine.Engine => ({ y with out := o } : core.engine.Engine)) h
+
 /-- What Escape in the list leads to. -/
 structure Outwards (e x : core.engine.Engine) : Prop where
   edit : x.edit = none
@@ -13590,13 +13597,14 @@ structure Outwards (e x : core.engine.Engine) : Prop where
   view : x.view = e.view
   focus : x.focus = .List
   selected : x.selected = e.selected
+  rest : OnlyAKey e x
   out : x.out.val = []
   todo : todos x.todo = []
   after : todos x.after = []
-  shut : (FoldsAway e → x.shut = true) ∧ (¬ FoldsAway e → x.shut = e.shut)
+  shut : (FoldsAway e → x.shut = true ∧ x.memory = WithShut e.memory true) ∧ (¬ FoldsAway e → x.shut = e.shut ∧ x.memory = e.memory)
 theorem Kept.outwards (q : Gh) (e) : Kept q (Outwards e) where
   step x t T r _ h h1 _ _ := by rw [h.todo] at h1; cases h1
-  same x T h h1 := { h with todo := by dsimp only; rw [h1, h.todo] }
+  same x T h h1 := { h with todo := by dsimp only; rw [h1, h.todo], rest := h.rest.with_todo T }
   back x T A h _ h1 _ _ := absurd h.after h1
   last x r _ h _ _ _ hr := by rw [hr h.edit]; exact h
 
@@ -13617,10 +13625,10 @@ theorem escape_user {e : core.engine.Engine} (p : core.input.Press) (h : Rest e)
   have hmarks : ∀ c ∈ s.view.commands.val, c.on_esc = false := by subst hs; exact hm
   have same : (¬ FoldsAway e) → Outwards e s := by
     intro hn; subst hs
-    exact ⟨he, rfl, rfl, hf, rfl, hr.out, ht1, ht2, fun h => absurd h hn, fun _ => rfl⟩
-  have folds : FoldsAway e → ∀ m, Outwards e { s with shut := true, memory := m } := by
-    intro hy m; subst hs
-    exact ⟨he, rfl, rfl, hf, rfl, hr.out, ht1, ht2, fun _ => rfl, fun h => absurd hy h⟩
+    exact ⟨he, rfl, rfl, hf, rfl, rfl, hr.out, ht1, ht2, fun h => absurd h hn, fun _ => ⟨rfl, rfl⟩⟩
+  have folds : FoldsAway e → Outwards e { s with shut := true, memory := WithShut s.memory true } := by
+    intro hy; subst hs
+    exact ⟨he, rfl, rfl, hf, rfl, rfl, hr.out, ht1, ht2, fun _ => ⟨rfl, rfl⟩, fun h => absurd hy h⟩
   have hshape : s.view = e.view ∧ s.shut = e.shut := by subst hs; exact ⟨rfl, rfl⟩
   unfold core.engine.Engine.user core.engine.keys.Engine.key
   simp only [h1, bind_ok', uncurry_any, Bool.false_eq_true, if_false]
@@ -13701,7 +13709,7 @@ theorem escape_user {e : core.engine.Engine} (p : core.input.Press) (h : Rest e)
       | false =>
         have hy : FoldsAway e := ⟨by rw [hr2]; simp, hp1, hsh, hp2⟩
         simp only [bind_ok', if_true, not_false_eq_true, decide_true, Bool.false_eq_true]
-        exact T.ok ⟨folds hy _, (escaped_yes hy).symm⟩
+        exact T.ok ⟨folds hy, (escaped_yes hy).symm⟩
 
 theorem contract_kit_focus_escape :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
@@ -13709,7 +13717,9 @@ theorem contract_kit_focus_escape :
         press.key = .Escape → press.alt = false → press.ctrl = false →
           core.engine.Engine.handle e now (.Key press) = ok (o, e') →
             o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
-              e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut) := by
+              e'.selected = e.selected ∧ OnlyAKey e e' ∧
+              (FoldsAway e → o.handled = .Used ∧ e'.shut = true ∧ e'.memory = WithShut e.memory true) ∧
+              (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut ∧ e'.memory = e.memory) := by
   intro e e' now p o h hf hc hm h1 h2 h3 he
   obtain ⟨hr, hw, ht1, ht2, htd⟩ := h.ready
   obtain ⟨n, y, hu⟩ := handle_key he h.2
@@ -13722,7 +13732,7 @@ theorem contract_kit_focus_escape :
   · rw [hw] at h7; exact h7.elim
   dsimp only at h6 h7 h8
   subst h8
-  refine ⟨by rw [h7]; exact h9.out, by rw [h6]; dsimp only; rw [h9.todo]; rfl, h9.state, h9.view, h9.focus, h9.selected, fun hy => ⟨hd.trans (escaped_yes hy), h9.shut.1 hy⟩, fun hn => ⟨hd.trans (escaped_no hn), h9.shut.2 hn⟩⟩
+  refine ⟨by rw [h7]; exact h9.out, by rw [h6]; dsimp only; rw [h9.todo]; rfl, h9.state, h9.view, h9.focus, h9.selected, h9.rest.with_out _, fun hy => ⟨hd.trans (escaped_yes hy), h9.shut.1 hy⟩, fun hn => ⟨hd.trans (escaped_no hn), h9.shut.2 hn⟩⟩
 
 /-! ## Eng19 -/
 
@@ -20057,18 +20067,13 @@ theorem contract_kit_draft_not_lost :
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
-  rcases h7 with h7 | h7 | ⟨-, d, k, f, h9, h10, h11, h12, -⟩ | ⟨f, h9, h10, -, h11, -, h12⟩ | ⟨c, h9, h10⟩ | ⟨t, h9, -⟩ | ⟨h9, h10⟩
+  rcases h7 with h7 | h7 | ⟨-, d, k, f, h9, h10, h11, h12, h13, -, h14, -⟩ | ⟨f, h9, h10, -, h11, -, h12⟩ | ⟨c, h9, h10⟩ | ⟨t, h9, -⟩ | ⟨h9, h10⟩
   · exact ev h7
   · dsimp only at h7; rw [h4.out] at h7
     rcases h7 with ⟨_, h7⟩ | h7 | h7 | ⟨_, _, h7⟩ <;> cases h7
-  · refine Or.inl ⟨by dsimp only at h9; rw [h9]; simp, ?_⟩
-    rcases core.engine.focus.Engine.field_id.sp e' with ⟨r, h13, -⟩ | ⟨h, -⟩
-    · rw [h13, core.engine.focus.Engine.field_id.kp e' r h13]
-      dsimp only at h10 h11
-      rw [h10]; simp [h11, h12]
-    · exact h.elim
+  · exact Or.inl ⟨by dsimp only at h9; rw [h9]; simp, k, f, h10, h11, h12, h14⟩
   · exact Or.inr (Or.inr (Or.inl ⟨f, h9, h10, h11, h12⟩))
-  · refine Or.inr (Or.inl ⟨c, ?_, h9.1⟩)
+  · refine Or.inr (Or.inl ⟨c, ?_, h9.1, h9.2.1⟩)
     rcases h10 with h10 | ⟨-, h10⟩ | ⟨-, h10⟩
     · exact Or.inr (Or.inl h10)
     · exact Or.inr (Or.inr (Or.inl h10))

@@ -65,7 +65,7 @@ theorem contract_kit_draft_esc :
                     ∃ g, e'.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok (Began d) :=
   sorry
 
-/-- kit.draft.not_lost: A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open, waits behind something, is shown as refused, was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost. -/
+/-- kit.draft.not_lost: A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open or waits behind something, in both cases with the value it had, or it is shown as refused, or the panel was told of a newer value of the field, or its field was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost. -/
 theorem contract_kit_draft_not_lost :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
           (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
@@ -197,14 +197,16 @@ theorem contract_kit_focus_edit :
           e.focus = .Field ∧ ∃ k f, e.field = some k ∧ e.view.fields.val[k.val]? = some f ∧ ∀ on, f.control ≠ .Switch on :=
   sorry
 
-/-- kit.focus.escape: Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else happens. This is for a list that no question, settings or log lies over, and where no command is marked for Escape. -/
+/-- kit.focus.escape: Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else changes: the waiting drafts, the search and the bar's message stay as they are, and only what every key ends is over, such as the bar's words about what the pointer is on. This is for a list that no question, settings or log lies over, and where no command is marked for Escape. -/
 theorem contract_kit_focus_escape :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
           e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
             press.key = .Escape → press.alt = false → press.ctrl = false →
               core.engine.Engine.handle e now (.Key press) = ok (o, e') →
                 o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
-                  e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut) :=
+                  e'.selected = e.selected ∧ OnlyAKey e e' ∧
+                  (FoldsAway e → o.handled = .Used ∧ e'.shut = true ∧ e'.memory = WithShut e.memory true) ∧
+                  (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut ∧ e'.memory = e.memory) :=
   sorry
 
 /-- kit.focus.exists: A marked field exists, and so does the selected row. -/
@@ -214,7 +216,7 @@ theorem contract_kit_focus_exists :
           (∀ r, e.selected = some r → ∃ x ∈ e.view.rows.val, x.id = r) :=
   sorry
 
-/-- kit.focus.in_sight: What the user does never takes the marker out of sight. -/
+/-- kit.focus.in_sight: What the user does never takes the marker out of sight, if no question was open. This is for a panel that does nothing of its own before it has answered, and for a last drawing that asks for no field to be opened at once. A marker that is on the fields where there is none counts as in sight. -/
 theorem contract_kit_focus_in_sight :
     ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
           User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e' :=
