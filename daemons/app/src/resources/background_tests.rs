@@ -1,0 +1,350 @@
+use super::{ResourceSampler, provider::ProcessStat, test_provider::TestProvider};
+use crate::{
+    catalog::Catalog,
+    history::{HistoryStore, now_milliseconds},
+    hyprland::Snapshot,
+    service::query::{QueryParams, page},
+    settings::SettingsStore,
+};
+use std::{collections::HashMap, sync::Arc, time::Instant};
+
+fn process(parent: u32, start: u64) -> ProcessStat {
+    ProcessStat {
+        parent_pid: parent,
+        start_ticks: start,
+        total_ticks: 10,
+        major_faults: 0,
+        thread_count: 1,
+    }
+}
+
+/// A sampler over a fixture of `(pid, parent, start)` processes and their
+/// owning cgroups.
+fn fixture(
+    processes: &[(u32, u32, u64)],
+    cgroups: &[(u32, &str)],
+) -> (Arc<TestProvider>, ResourceSampler) {
+    let provider = Arc::new(TestProvider::default());
+    {
+        let mut state = provider.state();
+        state.processes = processes
+            .iter()
+            .map(|&(pid, parent, start)| (pid, process(parent, start)))
+            .collect();
+        state.cgroups = cgroups
+            .iter()
+            .map(|&(pid, cgroup)| (pid, cgroup.into()))
+            .collect();
+    }
+    let sampler = ResourceSampler {
+        provider: provider.clone(),
+        ..Default::default()
+    };
+    (provider, sampler)
+}
+
+fn catalog() -> anyhow::Result<(tempfile::TempDir, Catalog)> {
+    let dir = tempfile::tempdir()?;
+    for (id, shortcut) in [
+        ("org.example.App", false),
+        ("org.example.Other", false),
+        ("org.example.Shortcut", true),
+    ] {
+        std::fs::write(
+            dir.path().join(format!("{id}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec=true\nX-Shelllist-LaunchOnly={shortcut}\n"
+            ),
+        )?;
+    }
+    std::fs::write(
+        dir.path().join("org.example.Bus.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Bus\nDBusActivatable=true\n",
+    )?;
+    let catalog = Catalog::from_paths(vec![dir.path().into()]);
+    Ok((dir, catalog))
+}
+
+#[test]
+fn windowless_apps_are_discovered_published_and_added_to_history() -> anyhow::Result<()> {
+    let (_dir, catalog) = catalog()?;
+    let (provider, mut sampler) = fixture(
+        &[
+            (42, 1, 100),
+            (43, 1, 101), // Independent roots initially sharing a launcher.
+            (50, 1, 200),
+            (99, 1, 1),
+        ],
+        &[
+            (42, "/app-launcher.service"),
+            (43, "/app-launcher.service"),
+            (50, "/org.example.Bus.service/worker"),
+            (99, "/user.slice/app-org.example.Shortcut@12345678.service"),
+        ],
+    );
+    provider.state().system_ticks = 100;
+    let windows = HashMap::from([("org.example.App.desktop".into(), vec![42])]);
+    let initial = sampler.sample_for_applications(&windows, &catalog, &Default::default());
+    let usage = initial.usage_for_application("org.example.App.desktop", []);
+    assert_eq!(
+        usage.compute.process_count, 1,
+        "unrelated launcher siblings stay unowned"
+    );
+    assert_eq!(usage.measurement.attribution_method, "process-tree");
+    sampler.previous_sample = Some(Instant::now() - std::time::Duration::from_secs(2));
+    {
+        let mut state = provider.state();
+        state.system_ticks += 100;
+        state.processes.get_mut(&42).unwrap().total_ticks += 20;
+        for pid in [42, 43] {
+            state.cgroups.insert(
+                pid,
+                "/user.slice/app-org.example.App@12345678.service".into(),
+            );
+        }
+    }
+    let snapshot = sampler.sample_for_applications(&HashMap::new(), &catalog, &Default::default());
+    assert_eq!(
+        snapshot.target_roots.len(),
+        2,
+        "launch-only scopes must not claim resources"
+    );
+    assert_eq!(
+        snapshot
+            .usage_for_application("org.example.Bus.desktop", [])
+            .compute
+            .process_count,
+        1
+    );
+    assert_eq!(
+        snapshot.cgroup_path_by_root[&50],
+        "/org.example.Bus.service"
+    );
+    let usage = snapshot.usage_for_application("org.example.App.desktop", []);
+    assert_eq!(usage.compute.process_count, 2);
+    assert_eq!(usage.compute.cpu_percent, 20.0);
+    let result = page(
+        &catalog,
+        &Snapshot::default(),
+        &snapshot,
+        &SettingsStore::default(),
+        &QueryParams {
+            query: String::new(),
+            category: String::new(),
+            generation: 0,
+            limit: 100,
+        },
+        HashMap::new(),
+        0,
+    );
+    let app = result
+        .applications
+        .iter()
+        .find(|app| app.identity.id == "org.example.App.desktop")
+        .unwrap();
+    assert!(app.runtime.running);
+    assert_eq!(app.runtime.running_count, 0);
+    assert_eq!(app.runtime.resources.compute.process_count, 2);
+    let mut history = HistoryStore::load(None);
+    for (id, roots) in snapshot.target_roots() {
+        history.record(
+            id,
+            now_milliseconds() - 30_000,
+            snapshot.interval_seconds(),
+            &snapshot.usage_for_target(id, roots.iter().copied()),
+        )?;
+    }
+    let points = history
+        .query_window("org.example.App.desktop", None, None, None, 100)?
+        .points;
+    // A sample can straddle a history bucket boundary. Verify the complete
+    // recorded interval and attribution rather than a wall-clock-dependent count.
+    assert!(!points.is_empty());
+    assert_eq!(
+        points.iter().map(|point| point.duration_ms).sum::<u64>(),
+        (snapshot.interval_seconds() * 1000.0).round() as u64
+    );
+    assert!(
+        points
+            .iter()
+            .all(|point| point.resources.compute.process_count == 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn ownership_follows_window_reassignment_and_survives_parent_exit_but_not_pid_reuse()
+-> anyhow::Result<()> {
+    let (_dir, catalog) = catalog()?;
+    let (provider, mut sampler) = fixture(&[(42, 1, 100)], &[]);
+    let windows = HashMap::from([("org.example.App.desktop".into(), vec![42])]);
+    sampler.sample_for_applications(&windows, &catalog, &Default::default());
+    let overlapping = HashMap::from([
+        ("org.example.App.desktop".into(), vec![42]),
+        ("org.example.Other.desktop".into(), vec![42]),
+    ]);
+    let shared = sampler.sample_for_applications(&overlapping, &catalog, &Default::default());
+    assert_eq!(shared.target_roots(), &overlapping);
+    assert!(
+        shared
+            .usage_for_application("org.example.App.desktop", [])
+            .measurement
+            .resources_shared
+    );
+    let windows = HashMap::from([("org.example.Other.desktop".into(), vec![42])]);
+    let reassigned = sampler.sample_for_applications(&windows, &catalog, &Default::default());
+    assert_eq!(reassigned.target_roots(), &windows);
+    provider.state().processes.insert(43, process(42, 101));
+    sampler.sample_for_applications(&windows, &catalog, &Default::default());
+    provider.state().processes.remove(&42);
+    provider.state().processes.get_mut(&43).unwrap().parent_pid = 1;
+    let background =
+        sampler.sample_for_applications(&HashMap::new(), &catalog, &Default::default());
+    assert_eq!(
+        background
+            .usage_for_application("org.example.Other.desktop", [])
+            .compute
+            .process_count,
+        1
+    );
+    provider.state().processes.get_mut(&43).unwrap().start_ticks = 999;
+    let reused = sampler.sample_for_applications(&HashMap::new(), &catalog, &Default::default());
+    assert!(reused.target_roots().is_empty());
+    assert_ne!(background.runtime_revision(), reused.runtime_revision());
+    Ok(())
+}
+
+#[test]
+fn separately_owned_child_applications_are_not_charged_to_the_parent() -> anyhow::Result<()> {
+    let (_dir, catalog) = catalog()?;
+    let (_, mut sampler) = fixture(
+        &[
+            (42, 1, 100),
+            (43, 42, 101),
+            (44, 43, 102),
+            (45, 44, 103),
+            (46, 45, 104),
+        ],
+        &[
+            (42, "/app-org.example.App.service"),
+            (43, "/app-org.example.Other.service"),
+            (45, "/app-org.example.App.service/reclaimed"),
+        ],
+    );
+    let snapshot = sampler.sample_for_applications(&HashMap::new(), &catalog, &Default::default());
+    for (id, count) in [
+        ("org.example.App.desktop", 3),
+        ("org.example.Other.desktop", 2),
+    ] {
+        let usage = snapshot.usage_for_application(id, []);
+        assert_eq!(usage.compute.process_count, count, "{id}");
+        assert!(!usage.measurement.resources_shared);
+    }
+    Ok(())
+}
+
+#[test]
+fn verified_migrated_ownership_unifies_resources_without_borrowing_whole_host_scopes()
+-> anyhow::Result<()> {
+    let (_dir, catalog) = catalog()?;
+    let (provider, mut sampler) = fixture(
+        &[
+            (42, 1, 100),
+            (43, 42, 101),
+            (44, 42, 102),
+            (50, 1, 200),
+            (51, 50, 201),
+            (99, 1, 999),
+        ],
+        &[
+            (42, "/app-org.example.Other-42.scope"),
+            (43, "/app-org.example.App@123.service"),
+            (44, "/app-org.example.Other-42.scope"),
+            (50, "/app-org.example.Other-50.scope"),
+            (51, "/app-org.example.Other-50.scope"),
+            // Another process sharing the migrated scope is not a descendant.
+            (99, "/app-org.example.Other-42.scope"),
+        ],
+    );
+    let mut ownership = crate::ownership::Ownership::default();
+    ownership.remember("org.example.App.desktop", [(42, 100)]);
+    let reconcile = |ownership: &mut crate::ownership::Ownership| {
+        let state = provider.state();
+        ownership.reconcile(
+            &catalog,
+            &state
+                .processes
+                .iter()
+                .map(|(&pid, stat)| {
+                    (
+                        pid,
+                        crate::process::Process {
+                            parent: stat.parent_pid,
+                            start: stat.start_ticks,
+                            cgroup: state.cgroups.get(&pid).cloned(),
+                        },
+                    )
+                })
+                .collect(),
+        );
+    };
+    reconcile(&mut ownership);
+    // Both launchers can exist in the catalog. A previous generic attribution
+    // must disappear, not survive in KnownRoots and charge the same PID twice.
+    sampler.sample_for_applications(&HashMap::new(), &catalog, &Default::default());
+    let snapshot =
+        sampler.sample_for_applications(&HashMap::new(), &catalog, &ownership.snapshot());
+    let app = snapshot.usage_for_application("org.example.App.desktop", []);
+    let host = snapshot.usage_for_application("org.example.Other.desktop", []);
+    assert_eq!(app.compute.process_count, 3);
+    assert_eq!(host.compute.process_count, 3);
+    assert_eq!(app.measurement.attribution_method, "process-tree");
+    assert!(!app.measurement.resources_shared);
+    assert!(!host.measurement.resources_shared);
+    // Window closure does not forget the app, and a late audio helper joins it.
+    {
+        let mut state = provider.state();
+        state.processes.insert(45, process(42, 103));
+        state
+            .cgroups
+            .insert(45, "/app-org.example.Other-42.scope".into());
+    }
+    reconcile(&mut ownership);
+    let snapshot =
+        sampler.sample_for_applications(&HashMap::new(), &catalog, &ownership.snapshot());
+    assert_eq!(
+        snapshot
+            .usage_for_application("org.example.App.desktop", [])
+            .compute
+            .process_count,
+        4
+    );
+    assert_eq!(
+        snapshot
+            .usage_for_application("org.example.Other.desktop", [])
+            .compute
+            .process_count,
+        3
+    );
+    // Ambiguous verified roots and same-scope helpers are not charged to either
+    // application. The early helper's independent App service still identifies it.
+    ownership.remember("org.example.Other.desktop", [(42, 100)]);
+    reconcile(&mut ownership);
+    let snapshot =
+        sampler.sample_for_applications(&HashMap::new(), &catalog, &ownership.snapshot());
+    assert_eq!(
+        snapshot
+            .usage_for_application("org.example.App.desktop", [])
+            .compute
+            .process_count,
+        1
+    );
+    assert_eq!(
+        snapshot
+            .usage_for_application("org.example.Other.desktop", [])
+            .compute
+            .process_count,
+        3
+    );
+    Ok(())
+}
