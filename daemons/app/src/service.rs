@@ -488,6 +488,7 @@ impl ApplicationService {
         params: ResourceHistoryParams,
     ) -> anyhow::Result<ApplicationResourceHistory> {
         self.mark_resource_demand();
+        self.storage.opened(HISTORY_WAIT).await;
         // A caller that goes away in the middle of a write leaves it to the next one.
         let page = self
             .history
@@ -515,6 +516,7 @@ impl ApplicationService {
         params: EnergyOverviewParams,
     ) -> anyhow::Result<ApplicationEnergyOverview> {
         self.mark_resource_demand();
+        self.storage.opened(HISTORY_WAIT).await;
         let until_ms = now_milliseconds();
         let since_ms = params.since_ms.min(until_ms);
         let mut history = self.history.lock().await;
@@ -620,6 +622,9 @@ impl ApplicationService {
 
 /// How long the start waits for a database that is being opened.
 const OPENING_WAIT: Duration = Duration::from_secs(1);
+/// How long somebody who asks for the past waits for a database that is being opened. The
+/// start does not: a launcher without its past is better than none.
+const HISTORY_WAIT: Duration = Duration::from_secs(3);
 /// How long the end may take: after a write with an unknown outcome the database is opened
 /// again, and what is queued is finished.
 const CLOSING_WAIT: Duration = Duration::from_secs(5);
