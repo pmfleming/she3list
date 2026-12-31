@@ -1,7 +1,8 @@
-# she3list proofs
+# Proofs
 
-Lean proofs about she3list's Rust code. The code and the contracts are in the
-she3list repository; only proofs live here.
+Lean proofs about the Rust code of this repository, and the owner's signatures. The
+contracts stand on the code itself, as `#[contract]`; see
+[`lenses/tv/README.md`](../lenses/tv/README.md).
 
 Each verified crate has one folder:
 
@@ -9,33 +10,38 @@ Each verified crate has one folder:
 |---|---|---|
 | `Model.lean` | Charon and Aeneas | The Rust code as Lean definitions. Never edited. |
 | `Spec.lean` | `tv prove` | The contracts from the Rust source, as theorems without proofs. Never edited. |
-| `Definitions/`, `Models/` | `tv prove` | Hand-written definitions and library models, copied from the project repository. Never edited here. |
+| `Definitions/`, `Models/` | `tv prove` | Hand-written definitions and library models, copied from the crate. Never edited here. |
 | `Proof.lean` | A person or an agent | The same theorems, proved. Imports `Model` and `Definitions`, never `Spec`. |
 
 `tv prove` overwrites everything but `Proof.lean`, and no check reads the other
-files back, so editing them changes nothing.
+files back, so editing them changes nothing. Commit them with the code they were made
+from.
+
+[`approvals/`](approvals/README.md) holds the approvals that the owner has signed.
 
 ## Check a crate
 
-In the crate's folder in the she3list repository:
+At the root of the repository, for all crates or for some contracts:
 
 ```
 tv prove
+tv prove kit.focus.one
 ```
 
-It finds this repository beside a folder above the crate, or takes it from
-`--proofs`. Exit code 0 means that every contract is proved. The results and every
-document go into the ledger.
+It finds this folder by itself; `TV_PROOFS` or `--proofs` names another. Exit code 0
+means that every contract is proved. The results and every document go into the ledger.
+The samples `focus-sample` and `undo-sample` are workspaces of their own: run it in
+their folders in `lenses/tv/examples`.
 
 ## Work on a proof
 
 Run `tv prove` once; without a `Proof.lean` it writes the other files and stops.
-Then:
+Then, in this folder:
 
 ```
-nix develop <she3list>/lenses/tv/toolchain   # Lean, and AENEAS_LEAN
+nix develop ../lenses/tv/toolchain           # Lean, and AENEAS_LEAN
 mkdir -p .lake && cp "$AENEAS_LEAN/package-overrides.json" .lake/
-lake build
+lake build KitCore
 ```
 
 The overrides file points Lake at the compiled Aeneas library in the Nix store,
