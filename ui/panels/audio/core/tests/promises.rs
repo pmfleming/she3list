@@ -666,6 +666,19 @@ fn a_mute_comes_back_after_its_level() {
     assert_eq!(only(&give_back(&mut m)).want, Want::Mute(true));
 }
 
+/// `audio.level.back`: with today's daemon a step is done when it is told, not when it is
+/// answered. Until then Escape has something to bring back.
+#[test]
+fn a_step_that_was_not_told_yet_is_brought_back() {
+    let mut state = state(vec![output("Box"), microphone("Desk")], "Box", "Desk");
+    state.whole = false;
+    let mut m = panel_of(state);
+    m.take(at(0));
+    let turn = key(&mut m, up());
+    done(&mut m, 1, &turn);
+    assert_eq!(only(&give_back(&mut m)).want, Want::Step(-5));
+}
+
 /// `audio.mute.moves`, also right after Escape has asked for the mute again.
 #[test]
 fn a_level_moved_after_escape_sounds() {

@@ -72,6 +72,8 @@ pub struct Wait {
     pub sent: u32,
     /// It was answered, but no message has shown it yet.
     pub said: bool,
+    /// A message has shown a change of it since the first request.
+    pub told: bool,
     /// Something else is wanted since that request.
     pub again: bool,
     /// It is said when it is done.
@@ -212,6 +214,7 @@ impl Model {
             ask: ask.number,
             sent: level,
             said: false,
+            told: false,
             again: false,
             tells,
             until: self.now.ms.saturating_add(ANSWER_MS),
@@ -381,8 +384,9 @@ impl Model {
             return false;
         }
         let level = self.told_level(wait.id);
-        // Its steps may end elsewhere than they were counted here.
-        if self.whole && level != Some(wait.level) {
+        // The steps of a daemon that is not whole may end elsewhere than they were counted
+        // here. But they do something.
+        if level != Some(wait.level) && (self.whole || !wait.told) {
             return false;
         }
         match wait.muted {

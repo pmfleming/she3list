@@ -234,8 +234,28 @@ impl Model {
         self.choose_after(&before);
         self.look_at_doubts(&before);
         self.look_at_errand(turn);
+        self.note_told_of_levels(&before);
         self.look_at_levels(turn);
         self.look_at_gate(turn);
+    }
+
+    /// Something is told of a level that was asked for.
+    fn note_told_of_levels(&mut self, before: &Before) {
+        let mut waits = Vec::new();
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                let mut told = wait.told;
+                if let (Some(old), Some(new)) = (was(before, wait.id), self.thing(wait.id)) {
+                    told = told
+                        || new.told.level != old.told.level
+                        || new.told.muted != old.told.muted;
+                }
+                waits.push(crate::hand::Wait { told, ..*wait });
+            }
+            i = i.saturating_add(1);
+        }
+        self.waits = waits;
     }
 
     /// The microphones were told since they were asked to shut. While something is in
