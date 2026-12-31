@@ -67,7 +67,7 @@ As packages, with tests in a sandbox:
 nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
-nix build .#checks.x86_64-linux.{app,bar,clip}-api
+nix build .#checks.x86_64-linux.{app,bar,clip,nm}-api
 nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
