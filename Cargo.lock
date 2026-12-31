@@ -4982,6 +4982,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-net",
+ "env_logger",
+ "frame",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "kit",
+ "kit-core",
+ "log",
+ "platform",
+ "sample",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

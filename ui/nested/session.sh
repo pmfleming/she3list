@@ -56,10 +56,26 @@ start() {
   done
   echo "the stand did not start" >&2; exit 1
 }
+# start_shell: runs the shell itself and waits until it answers. From then on
+# `state` and `expect` ask it instead of the stand.
+start_shell() {
+  state() { "$SHE3LIST" status 2> /dev/null | sed -n "s/^$1: //p"; }
+  "$SHE3LIST" >&2 & shell=$!
+  for _ in $(seq 100); do
+    if [ -n "$(state bars)" ] && hyprctl layers | grep -q she3list-bar; then sleep 0.3; return; fi
+    sleep 0.1
+  done
+  echo "the shell did not start" >&2; exit 1
+}
+# How big the shell's panel is on the screen, such as 1040x656, or nothing.
+panel_size() {
+  hyprctl layers -j | jq -r '[.[].levels[][] | select(.namespace == "she3list-panel") | "\(.w)x\(.h)"] | join(" ")'
+}
 # A window that writes what is typed into it to $typed after Return.
 typed=$XDG_RUNTIME_DIR/typed
 other_window() { foot sh -c "cat > $typed" >&2 & sleep 1.5; }
 . "$script"
 
 "$STAND" quit > /dev/null 2>&1
+"$SHE3LIST" quit > /dev/null 2>&1
 [ $failures = 0 ]

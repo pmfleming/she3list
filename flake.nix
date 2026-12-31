@@ -1,5 +1,5 @@
 {
-  description = "she3list user interface: platform layer, kit and gallery";
+  description = "she3list user interface: platform layer, kit, frame, gallery and shell";
 
   inputs = {
     # The same channel as the she3list workspace. flake.lock says which revision.
@@ -77,7 +77,7 @@
         // {
           inherit dummySrc;
           pname = "she3list-ui-release";
-          buildPhaseCargoCommand = "cargoWithProfile build --locked -p gallery";
+          buildPhaseCargoCommand = "cargoWithProfile build --locked -p gallery -p shell";
           doCheck = false;
         }
       );
@@ -95,29 +95,35 @@
           doCheck = false;
         }
       );
-      gallery = craneLib.buildPackage (
-        common
-        // {
-          inherit src;
-          pname = "she3list-gallery";
-          cargoArtifacts = release;
-          cargoExtraArgs = "--locked -p gallery";
-          doCheck = false;
-          postFixup = ''
-            patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/gallery
-          '';
-          meta.mainProgram = "gallery";
-        }
-      );
+      # One package at a time: together they would get each other's features, see
+      # "No tokio" in ui/README.md.
+      program =
+        package: name:
+        craneLib.buildPackage (
+          common
+          // {
+            inherit src;
+            pname = "she3list-${package}";
+            cargoArtifacts = release;
+            cargoExtraArgs = "--locked -p ${package}";
+            doCheck = false;
+            postFixup = ''
+              patchelf --add-rpath ${lib.makeLibraryPath runtimeLibs} $out/bin/${name}
+            '';
+            meta.mainProgram = name;
+          }
+        );
+      gallery = program "gallery" "gallery";
+      shell = program "shell" "she3list";
     in
     {
       packages.${system} = {
-        inherit gallery;
-        default = gallery;
+        inherit gallery shell;
+        default = shell;
       };
 
       checks.${system} = {
-        inherit gallery;
+        inherit gallery shell;
         format = craneLib.cargoFmt { inherit src; pname = "she3list-ui"; version = "0.1.0"; };
         clippy = craneLib.cargoClippy (
           common

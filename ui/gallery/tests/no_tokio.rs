@@ -30,7 +30,7 @@ fn has_tokio(tree: &str) -> bool {
 /// Its tests included.
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
-    for package in ["platform", "kit", "gallery"] {
+    for package in ["platform", "kit", "frame", "sample", "gallery", "shell"] {
         let tree = tree(&["--edges=all", "-p", package]);
         assert!(tree.lines().any(|it| it.starts_with("gpui ")), "{package}");
         assert!(
@@ -38,6 +38,14 @@ fn no_crate_of_the_shell_has_tokio() {
             "{package} has tokio; `cargo tree -p {package} -i tokio`"
         );
     }
+}
+
+/// The engine depends on nothing at all, and GPUI least of all: that is why it can
+/// be proved.
+#[test]
+fn the_engine_stands_alone() {
+    let tree = tree(&["--edges=normal,build", "-p", "kit-core"]);
+    assert_eq!(tree.lines().count(), 1, "{tree}");
 }
 
 /// The check can see tokio where it is.
@@ -51,7 +59,7 @@ fn the_neighbour_has_tokio() {
 /// major version than GPUI does, or be built apart from the shell.
 #[test]
 fn no_member_gives_tokio_to_the_crates_of_gpui() {
-    let shell = tree(&["-p", "gallery"]);
+    let shell = tree(&["-p", "shell"]);
     let ours = |line: &&str| {
         let name = line.split(' ').next();
         matches!(name, Some("ashpd" | "oo7")) || line.starts_with("zbus v5")

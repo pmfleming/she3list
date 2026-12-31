@@ -9,6 +9,7 @@ members = [
     "ui/frame",
     "ui/sample",
     "ui/gallery",
+    "ui/shell",
     "checks/neighbour",
 ]
 

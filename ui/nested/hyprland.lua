@@ -5,3 +5,4 @@ hl.config({
   animations = { enabled = false },
 })
 hl.bind("SUPER + F9", hl.dsp.global("she3list-stand:panel"))
+hl.bind("SUPER + F10", hl.dsp.global("she3list:panel"))

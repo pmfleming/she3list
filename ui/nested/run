@@ -5,11 +5,13 @@
 # session's X display there). The host's Hyprland binary is used, so it behaves like the real
 # desktop.
 #
-#   ./dev cargo build -p gallery --examples
+#   ./dev cargo build -p gallery --bins --examples
+#   ./dev cargo build -p shell
 #   nix develop .#nested -c ui/nested/run              all scripts in tests/
 #   nix develop .#nested -c ui/nested/run panel text   some of them
 #
-# STAND= tests another build of the stand. NEST_JOBS= says how many run at once.
+# STAND= tests another build of the stand, and SHE3LIST= one of the shell.
+# NEST_JOBS= says how many run at once.
 #
 # labwc is the parent because Hyprland cannot start headless without a card.
 # Everything started here ends with the sandbox, whatever happens to the script.
@@ -18,12 +20,13 @@ here=$(dirname "$(readlink -f "$0")")
 root=$(dirname "$(dirname "$here")")
 export STAND=${STAND:-$root/target/debug/examples/stand}
 export DRIVER=${DRIVER:-$root/target/debug/examples/nested_input}
-for program in "$STAND" "$DRIVER"; do
+export SHE3LIST=${SHE3LIST:-$root/target/debug/she3list}
+for program in "$STAND" "$DRIVER" "$SHE3LIST"; do
   [ -x "$program" ] || { echo "missing: $program" >&2; exit 2; }
 done
 # They may lie in /tmp, which the sandbox does not see.
 shown=()
-for program in "$STAND" "$DRIVER"; do
+for program in "$STAND" "$DRIVER" "$SHE3LIST"; do
   folder=$(dirname "$(dirname "$program")")
   shown+=(--ro-bind "$folder" "$folder")
 done
