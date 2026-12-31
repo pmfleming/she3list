@@ -120,7 +120,7 @@ async fn nothing_happens_until_somebody_chooses() {
             let case = format!("{wrong}, {copies:?}");
             let root = tempfile::tempdir().unwrap();
             break_it(root.path(), wrong, copies).await;
-            let before = contents(root.path());
+            let mut before = contents(root.path());
             let store = start(root.path(), alpha());
             let found = broken(&store, "alpha").await;
             assert_eq!(found.problem, problem, "{case}");
@@ -158,6 +158,9 @@ async fn nothing_happens_until_somebody_chooses() {
             let store = start(root.path(), alpha());
             assert_eq!(broken(&store, "alpha").await.problem, problem, "{case}");
             assert!(store.shutdown(SOON).await);
+            // One more: that a person is asked.
+            let note = root.path().join(format!("{}.asked", stem("alpha")));
+            before.insert(note.clone(), std::fs::read(&note).unwrap());
             assert!(before == contents(root.path()), "{case}: a file changed");
         }
     }
