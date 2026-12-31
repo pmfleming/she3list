@@ -9,9 +9,9 @@
 //! she3list quit
 //! ```
 //!
-//! The panels are `sample`, which is meant when none is named, `media` and
-//! `time-weather`. It offers Hyprland a global shortcut for each, `she3list:panel`,
-//! `she3list:media` and `she3list:time-weather`. Which keys press them is up to
+//! The panels are `sample`, which is meant when none is named, `media`, `time-weather`
+//! and `battery`. It offers Hyprland a global shortcut for each, `she3list:panel` for the
+//! first one and `she3list:media` and so on for the others. Which keys press them is up to
 //! Hyprland's configuration: `hl.dsp.global("she3list:media")`.
 //!
 //! It takes the keyboard only with `SHE3LIST_KEYBOARD=take`. Without that, bars and

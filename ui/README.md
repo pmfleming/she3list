@@ -205,7 +205,7 @@ that panel brought to the kit.
 # Everything without a compositor:
 ./dev cargo test -p client -p client-gpui -p frame -p gallery \
     -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+    -p time-weather -p time-weather-core -p battery -p battery-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
@@ -466,7 +466,7 @@ nix flake update                   # the newest Rust overlay, Hyprland tools, Me
 ./dev cargo update                 # the newest versions the requirements allow
 ./dev cargo test --no-fail-fast -p client -p client-gpui -p frame -p gallery \
     -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+    -p time-weather -p time-weather-core -p battery -p battery-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run

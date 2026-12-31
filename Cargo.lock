@@ -7378,6 +7378,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-net",
+ "battery",
  "env_logger",
  "frame",
  "futures",
