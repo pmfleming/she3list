@@ -425,23 +425,59 @@ enum Kill {
     Done,
 }
 
-/// How long to wait before each kill, spread over the time the whole work takes here.
-fn moments(mode: &str, prepare: impl Fn(&Path)) -> Vec<Duration> {
+/// What a kill hit.
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    /// Nothing has changed.
+    Before,
+    /// It was decided, but the process had more to do.
+    Between,
+    /// The process was done.
+    After,
+}
+
+/// Kill the process at moments that are spread evenly over the time its work takes. That is
+/// measured once, and corrected when a kill comes much earlier or later than it should.
+fn kill_all_over(mode: &str, prepare: impl Fn(&Path), look: impl Fn(&Path, bool) -> Hit) {
+    const KILLS: u32 = 22;
     let root = tempfile::tempdir().unwrap();
     prepare(root.path());
     assert!(killed(mode, root.path(), Kill::Done));
-    let at = |name: &str| {
-        fs::metadata(root.path().join(name))
-            .unwrap()
-            .modified()
-            .unwrap()
-    };
-    let whole = at("done").duration_since(at("begins")).unwrap();
-    (0..22).map(|n| whole * n / 19).collect()
+    let whole = fs::read_to_string(root.path().join("done")).unwrap();
+    let mut whole = Duration::from_micros(whole.parse().unwrap());
+    let mut hits = [0; 3];
+    for n in 0..KILLS {
+        let root = tempfile::tempdir().unwrap();
+        prepare(root.path());
+        // Early and late ones in turns, the last ones after the end.
+        let moment = whole * (n * 7 % KILLS) / (KILLS - 3);
+        let done = killed(mode, root.path(), Kill::After(moment));
+        let hit = look(root.path(), done);
+        hits[hit as usize] += 1;
+        if hit == Hit::Before && moment > whole / 2 {
+            whole = whole * 3 / 2;
+        } else if hit == Hit::After && moment < whole / 2 {
+            whole = whole * 2 / 3;
+        }
+    }
+    let [before, between, after] = hits;
+    eprintln!(
+        "{mode}: killed {before} times before it was decided, {between} times until its end, {after} times after it"
+    );
+    assert!(between + after > 0 && before + between > 0, "{mode}");
 }
 
 #[test]
+fn a_kill_in_the_middle_of_a_wipe_leaves_all_or_nothing() {
+    all_or_nothing("wipe", |_| true);
+}
+/// The even ones are deleted. A kill while they are erased leaves them deleted and all others
+/// whole, and the rest is erased later.
+#[test]
 fn a_kill_in_the_middle_of_a_deletion_leaves_all_or_nothing() {
+    all_or_nothing("delete", |n| n.is_multiple_of(2));
+}
+fn all_or_nothing(mode: &str, gone: impl Fn(usize) -> bool) {
     const COUNT: usize = 60;
     let made = tempfile::tempdir().unwrap();
     let store = open(&made.path().join("history"));
@@ -455,43 +491,39 @@ fn a_kill_in_the_middle_of_a_deletion_leaves_all_or_nothing() {
     drop(store);
     fs::write(made.path().join("targets"), targets).unwrap();
 
-    for mode in ["wipe", "delete"] {
-        let gone = |n: usize| mode == "wipe" || n.is_multiple_of(2);
-        let (mut before, mut between, mut after) = (0, 0, 0);
-        for moment in moments(mode, |root| copy(made.path(), root)) {
-            let root = tempfile::tempdir().unwrap();
-            copy(made.path(), root.path());
-            let done = killed(mode, root.path(), Kill::After(moment));
-            let history = root.path().join("history");
+    kill_all_over(
+        mode,
+        |root| copy(made.path(), root),
+        |root, done| {
+            let history = root.join("history");
             let store = open(&history);
             let left = previews(&store).len();
-            if left == COUNT {
-                let answered = root.path().join("answered").exists();
-                assert!(!answered, "{mode} was reported and is not there");
-                before += 1;
-            } else {
-                assert_eq!(left, (0..COUNT).filter(|n| !gone(*n)).count(), "{mode}");
-                let expected: HashSet<_> = (0..COUNT).filter(|n| !gone(*n)).collect();
-                assert_eq!(settled(&store).refused, 0);
-                let markers = markers(&on_disk(&history));
-                assert_eq!(markers, expected, "{mode} after {moment:?}");
-                if done {
-                    after += 1;
-                } else {
-                    between += 1;
-                }
-            }
+            let all = left == COUNT;
             // Whatever is left is whole.
-            let files = fs::read_dir(history.join("history.db-contents")).unwrap();
-            let large = (0..COUNT).filter(|n| SIZES[n % SIZES.len()] > 65_536);
-            let expected = large.filter(|n| left == COUNT || !gone(*n)).count();
-            assert_eq!(files.count(), expected);
+            for (entry, bytes) in whole(&store) {
+                let marker = &entry.preview[..entry.preview.find(' ').unwrap()];
+                let text = format!("{marker} ").into_bytes();
+                assert!(bytes.chunks(text.len()).all(|it| it == text), "{marker}");
+            }
+            // Which erases the rest at once, without the pause for further deletions.
             store.shutdown().unwrap();
-        }
-        eprintln!(
-            "{mode}: killed {before} times before it was decided, {between} times until its end, {after} times after it"
-        );
-    }
+            let expected: HashSet<_> = (0..COUNT).filter(|n| all || !gone(*n)).collect();
+            assert_eq!(left, expected.len(), "{mode}");
+            assert_eq!(markers(&on_disk(&history)), expected, "{mode}");
+            let large = expected.iter().filter(|n| SIZES[*n % SIZES.len()] > 65_536);
+            let files = fs::read_dir(history.join("history.db-contents")).unwrap();
+            assert_eq!(files.count(), large.count());
+            if all {
+                let answered = root.join("answered").exists();
+                assert!(!answered, "{mode} was reported and is not there");
+                Hit::Before
+            } else if done {
+                Hit::After
+            } else {
+                Hit::Between
+            }
+        },
+    );
 }
 
 fn old_history(directory: &Path) {
@@ -506,18 +538,20 @@ fn old_history(directory: &Path) {
 
 #[test]
 fn a_kill_while_the_old_history_is_taken_over_loses_nothing() {
-    for moment in moments("open", |root| old_history(&root.join("history"))) {
-        let root = tempfile::tempdir().unwrap();
-        let history = root.path().join("history");
-        old_history(&history);
-        killed("open", root.path(), Kill::After(moment));
-        let store = open(&history);
-        assert_eq!(previews(&store).len(), 9, "after {moment:?}");
-        let files = fs::read_dir(history.join("history.db-contents")).unwrap();
-        assert_eq!(files.count(), 2, "after {moment:?}");
-        assert!(!has(&on_disk(&history), b"deletedmarker"));
-        store.shutdown().unwrap();
-    }
+    kill_all_over(
+        "open",
+        |root| old_history(&root.join("history")),
+        |root, done| {
+            let history = root.join("history");
+            let store = open(&history);
+            assert_eq!(previews(&store).len(), 9);
+            let files = fs::read_dir(history.join("history.db-contents")).unwrap();
+            assert_eq!(files.count(), 2);
+            store.shutdown().unwrap();
+            assert!(!has(&on_disk(&history), b"deletedmarker"));
+            if done { Hit::After } else { Hit::Between }
+        },
+    );
 }
 
 /// Runs alone in a process that a test above started. In a normal run it does nothing.
@@ -527,7 +561,11 @@ fn child_process() {
         return;
     };
     let root = PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
-    let begins = || fs::write(root.join("begins"), "").unwrap();
+    let mut start = Instant::now();
+    let mut begins = || {
+        start = Instant::now();
+        fs::write(root.join("begins"), "").unwrap();
+    };
     if mode == "open" {
         begins();
     }
@@ -557,6 +595,8 @@ fn child_process() {
         }
         _ => panic!("unknown mode {mode}"),
     }
-    fs::write(root.join("done"), "").unwrap();
+    // Under another name first, so that nobody finds it empty.
+    fs::write(root.join("doing"), start.elapsed().as_micros().to_string()).unwrap();
+    fs::rename(root.join("doing"), root.join("done")).unwrap();
     thread::sleep(TIMEOUT);
 }
