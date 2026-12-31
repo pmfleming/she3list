@@ -371,6 +371,7 @@ impl World {
 /// What the daemon takes for the session bus. Behind it is the bus, or nobody.
 pub struct Door {
     visitors: watch::Receiver<usize>,
+    open: JoinHandle<()>,
 }
 
 impl Door {
@@ -380,7 +381,7 @@ impl Door {
         let address = std::env::var(INSIDE).unwrap();
         let start = address.strip_prefix("unix:path=").unwrap();
         let bus = start.split(',').next().unwrap().to_owned();
-        tokio::spawn(async move {
+        let open = tokio::spawn(async move {
             // They go with it.
             let mut inside = JoinSet::new();
             while let Ok((mut visitor, _)) = listener.accept().await {
@@ -395,11 +396,17 @@ impl Door {
                 });
             }
         });
-        Self { visitors }
+        Self { visitors, open }
     }
 
     pub async fn is_knocked_at(&mut self) {
         self.visitors.wait_for(|count| *count > 0).await.unwrap();
+    }
+
+    /// Whoever went through it has lost the bus, and nobody gets there any more.
+    pub async fn shut(self) {
+        self.open.abort();
+        let _ = self.open.await;
     }
 }
 

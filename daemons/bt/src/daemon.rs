@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use bt_api::{
     API, BUS_NAME, OBJECT_PATH,
     replies::{Cancelled, ErrorCode, Refusal, RequestKind, answer, refused, success},
@@ -294,15 +294,20 @@ async fn serve(
         .context("join Bluetooth socket listener")
         .and_then(|result| result)
     });
+    let mut lost = Ok(());
     let ended = tokio::select! {
         biased;
         () = stop => None,
+        () = connection.closed() => {
+            lost = Err(anyhow!("the connection to the session bus is lost"));
+            None
+        }
         ended = &mut works => Some(ended),
     };
     ending.begin();
     let result = match ended {
         Some(result) => result,
-        None => works.await,
+        None => lost.and(works.await),
     };
     // First nobody can ask for more, and the calls that are still being answered end. They
     // get no answer, as when the process ends. Only then the rest: a call must not find one

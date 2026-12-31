@@ -144,6 +144,21 @@ fn a_start_on_a_silent_bus_fails() {
     });
 }
 
+/// The session bus goes away. Nobody can reach the daemon there again, nor would it get its
+/// name back: it ends with an error, and whoever started it starts it again.
+#[test]
+fn a_daemon_without_its_bus_ends() {
+    alone_behind_a_door("a_daemon_without_its_bus_ends", async |world| {
+        let baseline = world.baseline().await;
+        let door = Door::new(&world, true);
+        let daemon = Daemon::start(&world).await;
+        door.shut().await;
+        let error = end_of(daemon.run).await.unwrap_err().to_string();
+        assert_eq!(error, "the connection to the session bus is lost");
+        world.nothing_is_left(&baseline).await;
+    });
+}
+
 /// The daemon offers to receive files, and obexd does not answer that when it stops.
 #[test]
 fn a_silent_obexd_does_not_hold_up_a_stop() {
