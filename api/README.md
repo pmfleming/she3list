@@ -129,7 +129,8 @@ On the wire, keys are sorted, because a `serde_json::Value` sorts them. GPUI swi
 packages in one call, so the same crate could write another text in the user interface.
 
 * Envelopes and events are sorted explicitly in `shelllist-daemon-core`. A daemon that
-  builds JSON around it (`json!(..).to_string()`) is not covered.
+  builds JSON around it (`json!(..).to_string()`) is not covered. In `bar`, the test
+  `the_daemon_is_built_without_preserve_order` fails when that would matter.
 * The tests of an api crate switch the feature **on** (a dev-dependency), and one
   test fails if it is off. The tests of the daemon run **without** it. Both compare the
   same frozen file.

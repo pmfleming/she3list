@@ -80,6 +80,10 @@
 //! to every package in the same call. So replies, refusals, events and the entries of the
 //! contract are sorted here when they are made. `serde_json::to_string` of a type from
 //! here is **not** what is sent.
+//!
+//! This holds for what this crate gives. The daemons still change some of it, such as the
+//! state of a monitor that failed, and leave the order to `serde_json`. So they are never
+//! built with the feature, and a test in `bar-daemon-core` fails when they are.
 
 pub mod activity;
 pub mod component;

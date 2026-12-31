@@ -1191,6 +1191,15 @@ async fn messages() -> Vec<(String, String)> {
     lines.all
 }
 
+/// The daemon changes messages after `bar-api` sorted them, and leaves the order to
+/// `serde_json`. So it must never be built with the feature `preserve_order`, which GPUI
+/// turns on for every package in the same call.
+#[test]
+fn the_daemon_is_built_without_preserve_order() {
+    let sorted = json!({"b": 1, "a": 2}).to_string();
+    assert_eq!(sorted, r#"{"a":2,"b":1}"#, "preserve_order is on");
+}
+
 #[tokio::test]
 async fn every_message_keeps_its_exact_text() {
     let path = concat!(
