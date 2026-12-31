@@ -94,6 +94,9 @@ pub struct ApplicationService {
     software_revision: Arc<AtomicU64>,
     /// The catalog may differ from the stored one.
     catalog_changed: Arc<Notify>,
+    /// Held while the catalog is stored. `true`: whoever did so last stopped waiting, and
+    /// the store may still be at it.
+    catalog_stores: Mutex<bool>,
     state_changes: broadcast::Sender<StateRevision>,
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
@@ -169,6 +172,7 @@ impl ApplicationService {
             software_refresh: Mutex::new(()),
             software_revision: Arc::new(AtomicU64::new(0)),
             catalog_changed: Arc::default(),
+            catalog_stores: Mutex::default(),
             state_changes,
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
@@ -194,20 +198,20 @@ impl ApplicationService {
                 service.stop.subscribe(),
             )),
             tokio::spawn(until_shutdown(
-                watcher::track_state(Arc::downgrade(&service)),
+                watcher::track_state(Arc::downgrade(service)),
                 service.stop.subscribe(),
             )),
-            tokio::spawn(track_resources(Arc::downgrade(&service))),
+            tokio::spawn(track_resources(Arc::downgrade(service))),
             tokio::spawn(until_shutdown(
-                software::track(Arc::downgrade(&service)),
-                service.stop.subscribe(),
-            )),
-            tokio::spawn(until_shutdown(
-                persistence::track(Arc::downgrade(&service)),
+                software::track(Arc::downgrade(service)),
                 service.stop.subscribe(),
             )),
             tokio::spawn(until_shutdown(
-                service_units::track(Arc::downgrade(&service)),
+                persistence::track(Arc::downgrade(service)),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(until_shutdown(
+                service_units::track(Arc::downgrade(service)),
                 service.stop.subscribe(),
             )),
         ];

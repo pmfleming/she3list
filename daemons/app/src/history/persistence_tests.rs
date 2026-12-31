@@ -289,9 +289,18 @@ async fn retention_deletes_resource_and_energy_rows_that_are_too_old() -> anyhow
     store.finished.extend([
         energy(now - ENERGY_RETENTION_MILLISECONDS - 1),
         energy(now - ENERGY_RETENTION_MILLISECONDS + 60_000),
-        Bucket::Resources("gone".into(), point(now - RETENTION_MILLISECONDS - 1)),
-        Bucket::Resources("app".into(), point(now - RETENTION_MILLISECONDS - 1)),
-        Bucket::Resources("app".into(), point(now - RETENTION_MILLISECONDS + 60_000)),
+        Bucket::Resources(
+            "gone".into(),
+            Box::new(point(now - RETENTION_MILLISECONDS - 1)),
+        ),
+        Bucket::Resources(
+            "app".into(),
+            Box::new(point(now - RETENTION_MILLISECONDS - 1)),
+        ),
+        Bucket::Resources(
+            "app".into(),
+            Box::new(point(now - RETENTION_MILLISECONDS + 60_000)),
+        ),
     ]);
     // What is too old is not shown, whether it was deleted already or not.
     let page = store.query_window("app", None, None, None, 10).await?;

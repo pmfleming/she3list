@@ -148,6 +148,15 @@ impl Daemon {
         within(wait).await.unwrap().clone()
     }
 
+    /// The first moments are `without` too, when nobody has tried yet.
+    async fn until_opening_failed(&self) -> Persistence {
+        let mut changes = self.service.subscribe_persistence();
+        let failed = |now: &Persistence| now.detail != "the database is being opened";
+        let now = within(changes.wait_for(failed)).await.unwrap().clone();
+        assert_eq!(now.state, State::Without);
+        now
+    }
+
     async fn until_category(&self, category: &str) {
         within(async {
             while self.category().await != category {
@@ -192,7 +201,7 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     faults.always(Fault::Open);
     let daemon = Daemon::start_on(directory, faults).await;
     let mut states = daemon.service.subscribe_state();
-    let without = daemon.until(State::Without).await;
+    let without = daemon.until_opening_failed().await;
     assert!(without.retrying && without.question.is_none());
     daemon.runs_without_its_database().await;
     let before = daemon.service.revisions().await;
@@ -216,13 +225,7 @@ async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
     let faults = Faults::default();
     faults.always(Fault::Open);
     let daemon = Daemon::start_on(Arc::new(tempfile::tempdir().unwrap()), faults).await;
-    within(async {
-        let mut changes = daemon.service.subscribe_persistence();
-        let failed = |now: &Persistence| now.detail != "the database is being opened";
-        changes.wait_for(failed).await.unwrap();
-    })
-    .await;
-    assert_eq!(daemon.service.persistence().state, State::Without);
+    daemon.until_opening_failed().await;
     daemon.runs_without_its_database().await;
     daemon.faults.clear();
     daemon.until(State::Ready).await;
@@ -257,6 +260,51 @@ async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
         assert_eq!(later.observed_at, catalog.observed_at);
     }
     again.stop().await;
+}
+
+/// Whoever stores the catalog goes away at some moment, and another one comes at once with a
+/// newer catalog. What is stored in the end is the newer one and nothing of the first.
+#[tokio::test]
+async fn a_catalog_that_was_cut_off_does_not_mix_with_the_next() {
+    let daemon = Daemon::start().await;
+    let service = &daemon.service;
+    let observed = |name: &str| {
+        let editor =
+            json!({"scope": "system", "name": "editor", "version": name, "desktop_ids": [EDITOR]});
+        let observations = json!({
+            "schema_version": 1,
+            "applications": {"available": true, "total": 1, "packages": [editor]},
+            "tools": [{"tool": name, "text": "x".repeat(300_000)}],
+        });
+        Arc::new(serde_json::from_value(observations).unwrap())
+    };
+    for polls in 0..12 {
+        for name in [format!("first {polls}"), format!("second {polls}")] {
+            let catalog = Arc::clone(&*service.catalog.read().await);
+            let settings = Arc::clone(&*service.settings.read().await);
+            let mut held = service.software.lock().await;
+            let cache = held.as_mut().unwrap();
+            cache.observations = observed(&name);
+            cache.current(&catalog, &settings);
+            drop(held);
+            let mut storing = std::pin::pin!(service.store_catalog());
+            if name.starts_with("first") {
+                for _ in 0..polls {
+                    if futures::poll!(storing.as_mut()).is_ready() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            } else {
+                within(storing).await.unwrap();
+                let loaded = crate::software::store::load(&service.storage)
+                    .await
+                    .unwrap();
+                assert_eq!(loaded.observations.unwrap().tools[0]["tool"], name);
+            }
+        }
+    }
+    daemon.stop().await;
 }
 
 /// How the database is broken before the daemon starts.

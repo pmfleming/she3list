@@ -111,13 +111,24 @@ impl ApplicationService {
         Ok(())
     }
 
-    async fn store_catalog(&self) -> Result<(), String> {
+    /// One at a time, and each with the newest catalog: the transactions of two would mix,
+    /// and the last one would vouch for the records of both.
+    pub(super) async fn store_catalog(&self) -> Result<(), String> {
+        let mut cut_off = self.catalog_stores.lock().await;
         let (Some(snapshot), observations) = self.catalog_to_store().await else {
             return Ok(());
         };
-        catalog_store::save(&self.storage, &snapshot, &observations)
-            .await
-            .map_err(|error| catalog_unavailable(format!("{error:#}")))
+        let after_the_last = *cut_off;
+        *cut_off = true;
+        let stored = async {
+            if after_the_last {
+                catalog_store::begin_again(&self.storage).await?;
+            }
+            catalog_store::save(&self.storage, &snapshot, &observations).await
+        };
+        let stored = stored.await;
+        *cut_off = false;
+        stored.map_err(|error| catalog_unavailable(format!("{error:#}")))
     }
 
     async fn catalog_to_store(

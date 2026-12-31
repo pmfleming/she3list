@@ -91,7 +91,7 @@ struct PendingBuckets {
 /// A finished bucket of one application.
 #[derive(Debug, Clone)]
 enum Bucket {
-    Resources(String, ResourceHistoryPoint),
+    Resources(String, Box<ResourceHistoryPoint>),
     Energy(String, EnergyHistoryPoint),
 }
 
@@ -284,7 +284,7 @@ impl History {
         self.finished.extend(
             points
                 .into_iter()
-                .map(|point| Bucket::Resources(id.clone(), point)),
+                .map(|point| Bucket::Resources(id.clone(), Box::new(point))),
         );
         self.save().await
     }
@@ -308,7 +308,7 @@ impl PendingBuckets {
             .extract_if(|_, p| p.timestamp_ms.saturating_add(BUCKET_MILLISECONDS) <= now)
         {
             if let Some(point) = pending.finish() {
-                finished.push_back(Bucket::Resources(id, point));
+                finished.push_back(Bucket::Resources(id, Box::new(point)));
             }
         }
         for (id, pending) in self
@@ -375,7 +375,7 @@ impl PendingBuckets {
         if self.resources.get(id).is_some_and(done)
             && let Some(point) = self.resources.remove(id).and_then(PendingPoint::finish)
         {
-            finished.push_back(Bucket::Resources(id.to_owned(), point));
+            finished.push_back(Bucket::Resources(id.to_owned(), Box::new(point)));
         }
     }
 }

@@ -82,8 +82,9 @@ async fn cancelled_history_caller_loses_nothing() -> anyhow::Result<()> {
         .record("app", t + 1000, 1.0, &ResourceUsage::default())
         .await?;
     for polls in 0..20 {
-        let mut asked =
-            Box::pin(service.resource_history(serde_json::from_str(r#"{"target_id":"app"}"#)?));
+        let mut asked = std::pin::pin!(
+            service.resource_history(serde_json::from_str(r#"{"target_id":"app"}"#)?)
+        );
         for _ in 0..polls {
             if futures::poll!(asked.as_mut()).is_ready() {
                 break;

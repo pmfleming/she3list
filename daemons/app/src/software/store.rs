@@ -92,6 +92,15 @@ pub(crate) async fn put_preference(
     storage.write(vec![statement]).await.map(drop)
 }
 
+/// Wait until a write that nobody waited for has ended, because this one is behind it, and
+/// have the next [`save`] compare every record.
+pub(crate) async fn begin_again(storage: &Storage) -> Result<()> {
+    storage
+        .write(vec![sql!("DELETE FROM app__catalog")])
+        .await?;
+    Ok(())
+}
+
 /// Bring the stored catalog up to this one. Of several transactions the first says that
 /// the catalog is incomplete and the last that it is complete, so whoever is stopped in
 /// between only has to begin again.

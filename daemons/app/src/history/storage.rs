@@ -44,7 +44,7 @@ pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Vec<St
         match bucket {
             Bucket::Resources(id, point) => {
                 let target = targets.get_mut(id).context("a planned application")?;
-                statements.extend(put_point(id, point.clone(), target, &mut points)?);
+                statements.extend(put_point(id, (**point).clone(), target, &mut points)?);
             }
             Bucket::Energy(id, point) => {
                 statements.push(put_energy(id, point, &mut energy)?);
