@@ -5,6 +5,8 @@
 #[cfg(kani)]
 mod verification;
 
+use tv_contract::contract;
+
 /// First byte of every frame.
 pub const MAGIC: u8 = 0x53;
 
@@ -41,15 +43,18 @@ pub fn encode(header: Header) -> Option<[u8; 4]> {
 }
 
 /// Reads a header from the front of `buf`; `None` means it is short or malformed.
-///
-/// # Contract FRAME-1
-///
-/// Promise: for every header that `encode` accepts, `decode` returns it unchanged.
-///
-/// # Contract FRAME-2
-///
-/// Promise: for every buffer of up to 6 bytes, `decode` never panics, and it
-/// accepts exactly the buffers whose first four bytes `encode` can produce.
+#[contract(
+    id = "frame.round_trip",
+    promise = "For every header that `encode` accepts, `decode` returns it unchanged; `encode` refuses exactly the bodies that are too long.",
+    statement = "∀ h, match encode(h) { Some(b) => decode(b) == Some(h), None => h.body_len > MAX_BODY }",
+    tier = T3,
+)]
+#[contract(
+    id = "frame.decode.canonical",
+    promise = "For every buffer of up to 6 bytes, `decode` never panics, and what it accepts is exactly what `encode` writes.",
+    statement = "∀ b, len(b) ≤ 6 → decode(b) == Some(h) → encode(h) == Some(b[..4])",
+    tier = T3,
+)]
 pub fn decode(buf: &[u8]) -> Option<Header> {
     if buf.len() < 4 || buf[0] != MAGIC {
         return None;

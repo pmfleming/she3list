@@ -14,9 +14,10 @@ fn any_header() -> Header {
     Header { kind, body_len: kani::any() }
 }
 
-/// FRAME-1: encoding then decoding gives the header back.
+/// Encoding then decoding gives the header back.
+#[tv_contract::verifies("frame.round_trip")]
 #[kani::proof]
-fn frame_1_round_trip() {
+fn round_trip() {
     let header = any_header();
     let encoded = encode(header);
     kani::cover!(encoded.is_some(), "some header is accepted");
@@ -27,10 +28,11 @@ fn frame_1_round_trip() {
     }
 }
 
-/// FRAME-2: decoding any buffer of 0 to 6 bytes never panics, and what it accepts
+/// Decoding any buffer of 0 to 6 bytes never panics, and what it accepts
 /// is exactly what `encode` writes.
+#[tv_contract::verifies("frame.decode.canonical", category = conformance)]
 #[kani::proof]
-fn frame_2_decode_total_and_canonical() {
+fn decode_is_total_and_canonical() {
     let buf: [u8; 6] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= buf.len());

@@ -1,8 +1,8 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -51,7 +51,7 @@
- /// Promise: for every buffer of up to 6 bytes, `decode` never panics, and it
- /// accepts exactly the buffers whose first four bytes `encode` can produce.
+@@ -56,7 +56,7 @@
+     tier = T3,
+ )]
  pub fn decode(buf: &[u8]) -> Option<Header> {
 -    if buf.len() < 4 || buf[0] != MAGIC {
 +    if buf.len() < 3 || buf[0] != MAGIC {

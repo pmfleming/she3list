@@ -1,8 +1,8 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -34,7 +34,7 @@
- ///     ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val)
- /// ```
+     tier = T4,
+ )]
  pub fn focus_next(cur: usize, len: usize) -> usize {
 -    if cur < len && cur + 1 < len {
 +    if cur < len && cur + 1 <= len {

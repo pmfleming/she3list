@@ -1,6 +1,6 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -68,7 +68,7 @@
+@@ -67,7 +67,7 @@
      if len == 0 {
          0
      } else if cur == 0 || cur > len {

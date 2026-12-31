@@ -1,0 +1,19 @@
+[package]
+name = "undo-sample"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "An undo stack, proved on top of a hand-written model of Vec::pop"
+publish = false
+
+# Standalone: the proof pipeline copies this folder and the packages it needs.
+[workspace]
+
+[dependencies]
+tv-contract = { path = "../../crates/tv-contract" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+overflow-checks = true

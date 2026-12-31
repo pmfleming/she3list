@@ -6,8 +6,11 @@ license = "MIT"
 description = "Keyboard focus arithmetic, proved in Lean through Charon and Aeneas"
 publish = false
 
-# Standalone: the proof pipeline copies this folder and builds it on its own.
+# Standalone: the proof pipeline copies this folder and the packages it needs.
 [workspace]
+
+[dependencies]
+tv-contract = { path = "../../crates/tv-contract" }
 
 [lints.rust]
 unsafe_code = "forbid"
