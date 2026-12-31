@@ -393,7 +393,8 @@ The named tests are the proof; the random ones look for what nobody thought of. 
 notice every fault. With one rule taken out at a time, these were not noticed in ten runs,
 and only the named test holds them: that a microphone which was to be *shut* stays in doubt
 when it is told again; that every opening is remembered whose microphone went, not only the
-last; that a daemon which is not whole may open another microphone while it tells of both;
+last; that a daemon which is not whole may open another microphone while it tells of both; that
+after a reading the microphones are known before anything is said of their levels;
 and that the 30% are counted from a quieter level that is told after the answer.
 
 | Name | Promise | |

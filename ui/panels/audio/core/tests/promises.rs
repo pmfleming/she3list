@@ -972,6 +972,17 @@ fn an_opening_may_hit_the_microphone_that_is_in_use_by_then() {
     tell(&mut m, 4, state);
     assert_eq!(gates(&m), [Gate::Unsure, Gate::Open]);
 
+    // The other one is in use only after the panel has given up.
+    for (whole, other) in [(true, Gate::Shut), (false, Gate::Unsure)] {
+        let mut state = State { whole, ..room() };
+        let mut m = panel_of(state.clone());
+        m.wish(at(1), Wish::Gate);
+        m.pass(at(1 + ANSWER_MS));
+        state.microphone = Some(text("key Buds ear"));
+        tell(&mut m, 6000, state);
+        assert_eq!(gates(&m), [Gate::Unsure, other]);
+    }
+
     // The answer comes after the panel has given up.
     for reply in [Reply::Refused, Reply::Done] {
         let mut m = panel();
