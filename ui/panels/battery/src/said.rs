@@ -451,6 +451,7 @@ impl Voice<'_> {
     pub fn why(&self, why: Why) -> String {
         self.say(match why {
             Why::Down => "The service does not answer",
+            Why::Away => "The service is away · try again",
             Why::NothingYet => "Nothing is known yet",
             Why::NoBattery => "No battery here",
             Why::NoLimits => "This battery has no limits",

@@ -54,6 +54,8 @@ pub enum Wish {
 pub enum Why {
     /// The daemon does not answer.
     Down,
+    /// It went away a moment ago.
+    Away,
     /// Nothing was told yet.
     NothingYet,
     /// There is no battery.

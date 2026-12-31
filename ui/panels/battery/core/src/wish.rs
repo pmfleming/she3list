@@ -183,6 +183,9 @@ impl Model {
         if self.is_down() && wish != Wish::Read {
             return Some(Why::Down);
         }
+        if self.gone.is_some() && wish != Wish::Drop {
+            return Some(Why::Away);
+        }
         if wish == Wish::Drop {
             return if self.failure().is_some() {
                 None

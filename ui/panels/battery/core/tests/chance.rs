@@ -16,7 +16,7 @@ use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, span, total};
 use battery_core::levels::{Line, levels_fit, reserve_fits};
-use battery_core::model::{ANSWER_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
+use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
 use battery_core::news::Turn;
 use battery_core::past::{Range, Spot, ago_of, span_of};
 use battery_core::seam::*;
@@ -605,6 +605,10 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
     // battery.count.daemon
     prop_assert!(!m.is_down() || m.errands.iter().all(|e| e.ask.want == Want::Read));
     prop_assert_eq!(m.is_down(), m.bottom() == Bottom::Down);
+    // battery.down.moment
+    if let Some(gone) = m.gone {
+        prop_assert!(!m.is_down() && gone > m.now.ms && gone <= m.now.ms + GONE_MS);
+    }
     // battery.past.walk
     if let Some(Draft::Moment(place)) = m.draft {
         prop_assert!(place < m.places().max(1));
@@ -676,6 +680,7 @@ proptest! {
                     "{event:?} asks for {ask:?}");
                 // battery.down.quiet
                 prop_assert!(!m.is_down() || ask.want == Want::Read);
+                prop_assert!(m.gone.is_none());
             }
             before.pass(now);
             // battery.count.still

@@ -15,7 +15,7 @@ use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
 use battery_core::levels::{Line, Rule};
-use battery_core::model::{ANSWER_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS};
+use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS};
 use battery_core::past::{Range, Spot, ago_of};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
@@ -828,12 +828,44 @@ fn a_clock_that_is_set_breaks_nothing() {
     assert_eq!(m.width(), HOUR + 10 * MINUTE);
 }
 
+/// `battery.down.moment`
+#[test]
+fn a_daemon_that_is_only_started_again_is_not_missed() {
+    let mut m = panel_of(plugged());
+    let turn = m.wish(start(), Wish::Protect);
+    let off = want(&turn);
+    let shown = m.battery.clone();
+    let turn = m.hear(start(), News::Down);
+    assert_eq!((turn.says, turn.asks.len()), (None, 0));
+    let turn = m.pass(after(GONE_MS - 1));
+    assert_eq!(turn.says, None);
+    assert_eq!(m.battery, shown, "what was told last is still there");
+    assert_eq!(m.why(Wish::Awake), Some(Why::Away), "nobody would hear it");
+    // A second notice does not make the moment longer.
+    m.hear(after(GONE_MS - 1), News::Down);
+    assert_eq!(m.due(), Some(start().ms + GONE_MS));
+    // It is back, and its first message shows that the wish was done.
+    let mut now = plugged();
+    done(&mut now, &off);
+    let turn = m.hear(after(GONE_MS - 1), News::Told(now));
+    assert_eq!(turn.says, Some(Word::Done(off)));
+    assert_eq!(want(&turn), Want::Past, "the history is read anew");
+    assert_eq!(m.why(Wish::Awake), None);
+    m.pass(after(GONE_MS));
+    assert!(!m.is_down());
+    // Before anything was told there is nothing to keep.
+    let mut m = Model::new(Range::Hours, Period::Week);
+    assert_eq!(m.hear(start(), News::Down).says, Some(Word::Gone));
+    assert!(m.is_down());
+}
+
 /// `battery.down.quiet`
 #[test]
 fn a_daemon_that_is_away_is_not_asked() {
     let mut m = panel_of(plugged());
     m.wish(start(), Wish::Pause);
-    let turn = m.hear(start(), News::Down);
+    m.hear(start(), News::Down);
+    let turn = m.pass(after(GONE_MS));
     assert_eq!(turn.says, Some(Word::Gone));
     assert!(m.errands.is_empty());
     assert_eq!(m.bottom(), Bottom::Down);

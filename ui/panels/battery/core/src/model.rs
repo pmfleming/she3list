@@ -13,6 +13,9 @@ pub const ANSWER_MS: u64 = 10_000;
 pub const WORK_MS: u64 = 60_000;
 /// So long after the answer a message has to show that it was done.
 pub const SHOW_MS: u64 = 5_000;
+/// When the daemon goes away, what it told last is shown for so long: most of the time it is
+/// only started again.
+pub const GONE_MS: u64 = 1_000;
 /// Energy that was added up is good for so long.
 pub const USED_MS: u64 = 60_000;
 
@@ -134,6 +137,8 @@ pub struct Model {
     pub now: Now,
     /// The daemon.
     pub service: Service,
+    /// It went away a moment ago. When this comes and it is not back, it does not answer.
+    pub gone: Option<u64>,
     /// The battery, if there is one.
     pub battery: Option<Battery>,
     /// The power modes, if they are known.
@@ -188,6 +193,7 @@ impl Model {
                 offset: 0,
             },
             service: Service::New,
+            gone: None,
             battery: None,
             modes: None,
             sleep: None,
@@ -439,6 +445,9 @@ impl Model {
                 }
             }
             i = i.saturating_add(1);
+        }
+        if let Some(gone) = self.gone {
+            due = sooner(due, gone);
         }
         if let Some(count) = self.count {
             // When the shown second changes.

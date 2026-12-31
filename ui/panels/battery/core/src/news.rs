@@ -2,7 +2,9 @@
 
 use crate::charge::Zone;
 use crate::clock::between;
-use crate::model::{Errand, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind};
+use crate::model::{
+    Errand, GONE_MS, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind,
+};
 use crate::seam::{Ask, Battery, News, Now, Outlook, Pack, Point, Reply, Rest, Told, Used, Want};
 use crate::show::Word;
 use crate::wish::tune_of;
@@ -150,6 +152,11 @@ impl Model {
         }
         self.look_at_sums(&mut turn);
         self.settle_draft();
+        if let Some(gone) = self.gone {
+            if self.now.ms >= gone {
+                self.go_down(&mut turn);
+            }
+        }
         turn
     }
 
@@ -238,21 +245,60 @@ impl Model {
             }
             News::Answer { ask, reply } => self.hear_answer(ask, reply, &mut turn),
             News::Down => {
-                if self.is_down() {
-                    return turn;
+                match self.service {
+                    Service::Down => {}
+                    // There is nothing to keep.
+                    Service::New => self.go_down(&mut turn),
+                    Service::Well => self.go_away(&mut turn),
                 }
-                self.service = Service::Down;
-                self.errands = Vec::new();
-                self.trouble = None;
-                self.count = None;
-                self.ended = false;
-                self.draft = None;
-                self.past_of = None;
-                turn.asks = Vec::new();
-                turn.says = Some(Word::Gone);
             }
         }
         turn
+    }
+
+    /// The daemon went away. What it told stays for a moment. What was only read is read
+    /// again when it is back; of the rest its next message shows whether it was done.
+    fn go_away(&mut self, turn: &mut Turn) {
+        turn.asks = Vec::new();
+        if self.gone.is_some() {
+            return;
+        }
+        self.gone = Some(self.now.ms.saturating_add(GONE_MS));
+        self.past_of = None;
+        let shown = self.now.ms.saturating_add(SHOW_MS);
+        let mut left: Vec<Errand> = Vec::new();
+        let mut i = 0;
+        while i < self.errands.len() {
+            if let Some(errand) = self.errands.get(i) {
+                match errand.ask.want {
+                    Want::Read | Want::Past | Want::Used(_) => {}
+                    _ => left.push(Errand {
+                        ask: errand.ask,
+                        said: true,
+                        until: Some(match errand.until {
+                            Some(until) if until < shown => until,
+                            _ => shown,
+                        }),
+                    }),
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        self.errands = left;
+    }
+
+    /// The daemon does not answer.
+    fn go_down(&mut self, turn: &mut Turn) {
+        self.service = Service::Down;
+        self.gone = None;
+        self.errands = Vec::new();
+        self.trouble = None;
+        self.count = None;
+        self.ended = false;
+        self.draft = None;
+        self.past_of = None;
+        turn.asks = Vec::new();
+        turn.says = Some(Word::Gone);
     }
 
     /// Takes the request with this number out of the list, if it still waits.
@@ -283,6 +329,7 @@ impl Model {
         }
         let new = self.service == Service::New;
         self.service = Service::Well;
+        self.gone = None;
         let was = self.level();
         let mut battery = told.battery;
         if let Some(battery) = &mut battery {

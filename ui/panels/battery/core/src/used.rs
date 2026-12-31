@@ -166,6 +166,7 @@ impl Model {
     fn shows_sums(&self) -> bool {
         self.open
             && self.service == Service::Well
+            && self.gone.is_none()
             && self.battery.is_some()
             && self.page == Page::Used
             && self.row == Row::Battery
