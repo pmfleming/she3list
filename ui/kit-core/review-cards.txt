@@ -1,0 +1,94 @@
+# The review cards of kit-core: subject | category | what it covers, in plain words.
+# review-cards.sh puts them into a ledger. A card is for people and is never evidence.
+kit.step.total|panic_freedom|For every engine that any panel and any inputs can lead to, one more step always gives a result. It does not panic, no number overflows, and its loops end, also the loop that works off what is still to do. One case is left open: a list with more entries than the machine can count.
+kit.step.not_now|behaviour|When the engine answers "not now", it told no effect, and the engine afterwards is the same in every part except the clock, which went forward or stayed.
+kit.step.when|behaviour|The engine answers "not now" in exactly two situations: it waits for a drawing and gets something else, or it waits for an answer and gets neither the answer nor an act of the panel. In every other situation it takes the input.
+kit.step.one_question|invariant|Among the effects of one step, only the last one can need something from the caller. If it is a wish for a drawing, the engine then waits for the drawing of that state; if it needs an answer, the engine waits for the answer.
+kit.step.awaits|refinement|What the outcome of a step says the engine waits for is what the engine itself says when it is asked afterwards.
+kit.focus.one|invariant|Whenever the engine is at rest and the marker is in the search or in the list, no field is marked and none is being edited.
+kit.focus.exists|invariant|Whenever the engine is at rest, a marked field is one of the fields that are drawn, and a selected row is one of the rows that are drawn.
+kit.focus.edit|invariant|Whenever the engine is at rest and something is being edited, the marker is on a field, that field exists, and it is not a switch.
+kit.focus.search|invariant|Two things. At rest, the marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only when there is one. Without that condition it is not true: a state can ask to start in the search and then be drawn without one.
+kit.focus.stop|behaviour|Looking for the next field for Tab always ends. A field it finds can be seen and used, and is not being saved, unless it is the field that is already marked. If it finds none, every field that could be used is being saved.
+kit.draft.esc|behaviour|Esc without Alt or Ctrl during an edit ends the edit, saves nothing, and leaves the marker and the state where they are. The field again shows the value the edit began with, if its control can hold that value. It says nothing about Esc in a question or in the log, where Esc leaves.
+kit.draft.valid|invariant|Whatever the user does, if a save is told, there is a field with that name, and the field itself does not call the saved value wrong. It covers the user's inputs without acts of the panel, and drawings in which no two fields have the same name.
+kit.draft.owner|refinement|After a value is kept for a thing and a field, looking there finds that value, and looking for any other thing or field finds what was found before.
+kit.save.ends|invariant|After time has gone on to a moment and everything that follows is done, every save still on its way ends after that moment. It covers any answers and acts of the panel on the way. It leaves out the very last millisecond that the clock can show.
+kit.save.one_by_one|invariant|If the panel's service takes one save after another, then of any two saves on their way one ends before the other begins.
+kit.save.waits|invariant|If the panel itself never draws a field as being saved or as waiting, then a field that is shown as waiting is always also shown as being saved. It holds after every step, not only at rest.
+kit.command.asleep|invariant|Whatever the user does, a command that is told to run is in the drawing the user saw, and it did not sleep there. It takes drawings in which no two commands have the same name.
+kit.command.question|invariant|While a question is open, a key runs only commands that belong to the question. It takes drawings in which no two commands have the same name.
+kit.command.two_presses|invariant|While the page cannot be seen, a letter with Alt or Ctrl runs a command that is only on the page in just two cases: Enter does the same, or the panel marked the command as direct. It takes drawings in which no two commands have the same name.
+kit.bar.refusal_first|behaviour|If the message in the bar explains a refusal, the bar shows that message, outside questions and outside countdowns that speak in the bar.
+kit.bar.order|refinement|Outside questions, countdowns and bars that hold, what the bar shows is the first of seven possible sentences that has something to say, in the promised order, and the sentence at rest if none has.
+kit.find.shown|refinement|The function that decides whether a row is shown always ends, and says yes in exactly the cases that the promise names. It compares letters as they are; making them small is the task of the caller.
+kit.find.sift|refinement|After a search the rows are the same rows in the same order. Only their mark "hidden" is set, by the rule of the contract about shown rows, and the number returned is the number of rows not hidden.
+kit.find.rank|refinement|After ranking, the list holds exactly the same rows, and they are ordered by rank and, where that is equal, by their place in the panel's list. The one thing that can stop it is a list too long for memory.
+kit.field.slider|invariant|Putting a value into a slider, or pressing any key on it, always ends, and a slider whose value was inside its limits keeps limits and a value inside them.
+kit.field.choice|invariant|Putting a value into a choice, or pressing any key on it, always ends, and afterwards either nothing is chosen or one of its options.
+kit.field.pair|behaviour|For limits below 2^62, moving a mark of a pair always ends, and gives two marks inside the limits with at least the distance between them. The mark in the hand goes as near to where it is asked as that allows, and the other one moves only when it is pushed.
+kit.field.typed|invariant|Typing a digit always gives a number from -999 to 9999, whatever number was there before.
+kit.field.address|invariant|A key on an address always ends. The held part stays one of the five, and all other parts keep their value.
+kit.ruler.clamp|refinement|The function gives the value itself if it is inside the limits, and otherwise the nearer limit.
+kit.ruler.forward|invariant|On a ruler whose stops go up, the place of a larger value is never before the place of a smaller one. It covers all numbers a value can have.
+kit.ruler.nearest|refinement|Among the values that can be reached from the lower limit in whole steps, the function finds one that is nearest to the hand, and of equally near ones the smallest. It always ends.
+kit.ruler.even|behaviour|For limits and steps below 2^61, the result is a whole number of steps above the lower limit, and lies at most half a step above the upper one.
+kit.layout.width|behaviour|A panel is 453 or 1040 pixels wide, and for the two shapes that do not fold, folding makes no difference.
+kit.layout.scale|invariant|The scale is a fraction that is never above one, and with it the panel is no wider than the room, if there is any room.
+kit.layout.scroll_mark|behaviour|For sizes below 2^31, a scroll mark appears exactly if the content is more than two pixels longer than its window. It is at least 24 pixels long and starts at least 4 from the top, and in windows of 32 pixels or more it ends at least 4 from the bottom.
+kit.layout.in_view|behaviour|For sizes below 2^31 and windows of at least 40 pixels, the whole line of 36 pixels lies inside the window after the list has scrolled.
+kit.fit.ways|behaviour|The list of ways to write a sentence is never empty and begins with the whole sentence in the largest size. The one thing that can stop it is a sentence too long for memory.
+kit.stack.lifo|refinement|The list of things to do behaves like a stack: putting on, taking off and looking at the top do what they do on a plain list, for every list.
+kit.plain.around|behaviour|One step in a ring of n places goes to the next or the previous place, and from the end to the beginning and back.
+kit.plain.place_in|refinement|The function finds the first place of a number in a list, and finds nothing exactly if the number is not there.
+kit.plain.alike|refinement|Comparing two optional things says yes exactly if both are the same, for every kind of thing whose own comparison is real equality.
+kit.text.same|refinement|Comparing, copying and cutting texts does what these words say, and always ends, for texts of every length a computer can hold.
+kit.clock.take_out|refinement|Taking one save out of the list gives back exactly that save and leaves the others in their order; for a place that does not exist nothing changes.
+kit.value.eq|refinement|The hand-written comparison of values and of owners is real equality, and the copy of a value is the value.
+a_pair_keeps_its_distance|behaviour|Eight moves of a pair with distances worked out by hand: far apart, exactly at the distance, one beyond it, and at both ends of the line.
+a_pair_pushes_by_key_too|behaviour|Five presses of arrow keys on a pair in the sample panel, each with the two values that must be shown afterwards.
+a_pull_away_counts_past_sixty_pixels|behaviour|A slider that is dragged gives up only when the hand is more than 60 pixels away. Tried at 0, 60 and 61 pixels, and with a hand that comes back.
+numbers_are_typed_digit_by_digit|behaviour|Typing and deleting digits, with results worked out by hand, among them numbers below zero and the largest and smallest numbers there are.
+an_address_is_typed_part_by_part|behaviour|Typing an address key by key: when three digits lead on, what dots, slash, arrows and Backspace do, and which addresses are called wrong.
+rulers_place_and_find_values|behaviour|Places on an even and an uneven ruler, the value nearest to the hand, rounding of halves, and hands beyond both ends, with results worked out by hand.
+rulers_bear_any_number|panic_freedom|Rulers with the largest and smallest numbers there are. Nothing overflows, and the results stay inside the limits.
+panels_and_lists_have_their_sizes|behaviour|The widths of the four shapes, the scale, the size and place of the scroll mark, and how far a list scrolls, with numbers worked out by hand.
+a_sentence_gets_shorter_step_by_step|behaviour|One sentence with a long name, and the order in which it is made smaller and shorter until it fits.
+there_is_always_a_way_to_write_it|behaviour|An empty sentence and one of forty letters without a space still have ways to be written, and each way is no longer than the one before.
+saves_go_one_after_another|behaviour|Two saves in a panel whose service takes one at a time: which field is shown as saving and which as waiting, to the millisecond. A service without that limit takes both together.
+owners_are_told_apart|behaviour|Eight owners of drafts are each equal to themselves and to no other.
+a_search_ranks_names|behaviour|The ranks of seven names for one word, and the order of five rows, with a quiet row last and equal rows in the panel's order.
+a_pair_always_fits|invariant|Twenty thousand made-up pairs, each moved by both marks: limits and distance hold, and the mark that is not held moves only when pushed.
+a_ruler_never_turns_back|invariant|Three thousand made-up rulers: places never go backwards, and the chosen value is the nearest one that can be reached.
+what_is_drawn_stays_inside|invariant|Fifty thousand made-up sizes: the scroll mark, the chosen line and the scaled panel stay inside their windows.
+a_ranking_only_reorders|invariant|Two thousand made-up lists: ranking puts them in order and loses or doubles no row.
+what_is_kept_for_one_thing_stays_with_it|invariant|Values kept for four owners and two fields: each is found where it was kept, and keeping one changes no other.
+a_click_right_after_a_gesture_means_nothing|behaviour|A press on a command 79 milliseconds after a drag does nothing; 80 milliseconds after it, it works.
+waits_end_on_the_dot|behaviour|Three waits end at exactly the promised millisecond: how long a message stands, how long Alt is held before the keys light up, and the pause after Enter has answered a question. Each is tried one millisecond before and on the dot.
+the_engine_does_what_the_original_did|conformance|Replays recorded sessions of the original engine step by step and compares what the engine shows, says and asks after each step. The recordings are in the crate.
+the_marker_is_on_one_real_thing|invariant|Six hundred made-up sessions of two hundred steps: after each step the marker is on one thing that exists, and what is being edited can be edited.
+the_user_never_loses_the_marker|invariant|Made-up sessions: after what the user does, the marker can still be seen. The sample panel never lets a search box fall asleep in the same state, and exactly that case breaks the rule; see the contract kit.focus.in_sight.
+tab_goes_to_fields_that_can_be_used|behaviour|Made-up sessions: the field that Tab would go to can be seen and used and is not being saved.
+values_stay_inside_their_limits|invariant|Made-up sessions: after each step, sliders, choices, pairs, numbers and addresses hold values that their limits allow.
+a_draft_is_never_lost_in_silence|invariant|Made-up sessions: after each step a changed draft is still there, was saved, or the panel or the bar told of it. The sample panel has no command that leaves the log for a third state, and exactly that case breaks the rule; see the contract kit.draft.not_lost.
+commands_run_only_when_they_may|invariant|Made-up sessions: the user runs no command that sleeps, none behind a question, and none on a folded page with one press.
+esc_brings_the_old_value_back|behaviour|Made-up sessions: Esc during an edit brings the earlier value back and saves nothing.
+no_wrong_value_is_saved|invariant|Made-up sessions: no save the user causes carries a value that its field calls wrong.
+a_refusal_is_said_first|behaviour|Made-up sessions: while there is a reason for a refusal to tell, the bar tells it, outside questions and countdowns.
+time_can_be_cut_anywhere|invariant|Made-up sessions: letting time pass in one piece or in two gives the same engine and the same effects. The sample panel has no countdown that leads to another countdown, and exactly that case breaks the rule; see the contract kit.time.cut.
+every_save_comes_to_an_end|invariant|Made-up sessions: no save is still on its way after its time, and saves of a service that takes one at a time do not overlap.
+a_careless_host_breaks_nothing|panic_freedom|Eight hundred sessions with a panel that sends anything at any time, even with a clock that runs backwards. Nothing panics or runs for ever, and what cannot be taken now changes nothing.
+the_index_names_every_contract|specification_sanity|The table in SPECS.md names exactly the contracts that stand in the code, and no two contracts have the same name.
+keys_and_commands|conformance|The checks of the original engine about keys and commands, ported one by one: what is pressed, and the state and the bar that must follow.
+questions|conformance|The checks of the original engine about questions, ported one by one, among them countdowns, refusals and codes that are typed.
+drafts_and_saves|conformance|The checks of the original engine about drafts and saves, ported one by one, among them failed saves and Esc.
+the_service|conformance|The checks of the original engine about the service behind a panel, ported one by one: stopped, starting, and found again.
+settings_and_log|conformance|The checks of the original engine about the settings and the log, ported one by one: opening, closing and coming back to where one was.
+the_search|conformance|The checks of the original engine about the search, ported one by one: typing, hiding rows, choosing a kind and leaving the search.
+a_pointed_sentence_follows_its_words|behaviour|While the pointer rests on something, the bar's sentence about it changes when the words of that thing change.
+a_draft_behind_the_log_is_lost_when_the_log_opens_again|behaviour|Shows that the contract kit.draft.not_lost does not hold today. A draft waits behind the log, a command leads from the log to a third state, and there F1 opens the log again. The draft is gone, and neither the panel nor the bar tells of it.
+the_marker_stays_in_a_search_that_fell_asleep|behaviour|Shows that the contract kit.focus.in_sight does not hold today. A command leads to the same state, whose search box is now drawn asleep, and the marker stays in a search that is not open.
+a_countdown_after_a_countdown_starts_at_the_end_of_the_piece|behaviour|Shows that the contract kit.time.cut does not hold today. A countdown leads to another countdown; with three seconds in one piece the second has 100 seconds left, with a cut in between it has 99.
+kit.draft.not_lost|invariant|There is no proof, because the engine breaks this rule in at least one case: a draft that waits behind the log is dropped without a word when F1 opens the log again from a third state. The original engine does the same. The test about the log that opens again plays the case.
+kit.focus.in_sight|invariant|There is no proof, because the engine breaks this rule in at least one case: a command leads to the same state, whose search box is now drawn asleep, and the marker stays in a search that is not open. The test about the search that fell asleep plays the case.
+kit.time.cut|refinement|There is no proof, because the engine breaks this rule in at least one case: when one countdown leads to another, the second starts at the end of the piece of time in which the first ran out. The test about a countdown after a countdown plays the case.
