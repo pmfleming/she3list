@@ -60,6 +60,8 @@ macro_rules! run_backend {
     }};
 }
 
+type Searches = HashMap<Option<String>, (u64, Search)>;
+
 #[derive(Clone, Default)]
 pub struct HistoryBackend {
     config: Arc<Config>,
@@ -73,7 +75,7 @@ pub struct HistoryBackend {
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
     /// The last search of each caller, with the generation it was asked for.
-    searches: Arc<Mutex<HashMap<Option<String>, (u64, Search)>>>,
+    searches: Arc<Mutex<Searches>>,
 }
 
 impl HistoryBackend {
@@ -183,7 +185,7 @@ impl HistoryBackend {
         self.store()?.search_page(search, query.offset, query.limit)
     }
 
-    fn searches(&self) -> std::sync::MutexGuard<'_, HashMap<Option<String>, (u64, Search)>> {
+    fn searches(&self) -> std::sync::MutexGuard<'_, Searches> {
         let searches = self.searches.lock();
         searches.unwrap_or_else(std::sync::PoisonError::into_inner)
     }

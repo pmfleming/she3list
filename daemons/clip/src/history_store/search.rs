@@ -146,7 +146,7 @@ impl HistoryStore {
         drop(recent);
         thread::Builder::new()
             .name("clipboard-search".into())
-            .spawn(move || run.to_the_end())
+            .spawn(move || run.run_to_end())
             .map_err(operation_error)?;
         Ok(Search(shared))
     }
@@ -258,7 +258,7 @@ impl Drop for Run {
 }
 
 impl Run {
-    fn to_the_end(self) {
+    fn run_to_end(self) {
         loop {
             match self.pass() {
                 Err(Stopped::Changed) => {}
@@ -584,7 +584,7 @@ mod tests {
             ]
             .concat();
             store.insert("text/plain", &content).unwrap();
-            for text in [format!("nädel{n}"), format!("del{n}..."), format!("..nä")] {
+            for text in [format!("nädel{n}"), format!("del{n}..."), "..nä".to_owned()] {
                 assert!(page(&store, &text).0 > 0, "{text}");
             }
             assert_eq!(page(&store, &format!("nädel{n}")).0, 1);
