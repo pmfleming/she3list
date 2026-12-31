@@ -595,7 +595,9 @@ fn with_settings(state: StateId) -> View {
 /// A draft of state 1 waits behind the settings.
 fn behind_the_settings(draw: &dyn Fn(StateId) -> View) -> Engine {
     let mut panel = panel(false, false);
-    panel.states[1].settings = true;
+    if let Some(state) = panel.states.get_mut(1) {
+        state.settings = true;
+    }
     let mut e = start(panel, draw);
     type_b(&mut e, 1, draw);
     turn(&mut e, 1, Input::Act(Act::Settings(None)), draw);
