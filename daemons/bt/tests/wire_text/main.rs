@@ -29,7 +29,10 @@ use tokio::{
 use zbus::Connection;
 
 mod bluez;
+mod bus;
 mod obexd;
+#[path = "../in_process/profiles.rs"]
+mod profiles;
 #[path = "../../src/test_bus.rs"]
 mod test_bus;
 
@@ -103,20 +106,21 @@ impl Transcript {
         steady
     }
 
-    fn check(&self) {
+    /// `record` is the variable with the file to write instead.
+    fn check(&self, frozen: &str, record: &str) {
         let sent: String = self
             .messages
             .iter()
             .map(|(name, text)| format!("{name}\t{text}\n"))
             .collect();
-        if let Some(file) = std::env::var_os("BT_WIRE_RECORD") {
+        if let Some(file) = std::env::var_os(record) {
             std::fs::write(file, sent).unwrap();
             return;
         }
-        for (sent, frozen) in sent.lines().zip(FROZEN.lines()) {
+        for (sent, frozen) in sent.lines().zip(frozen.lines()) {
             assert_eq!(sent, frozen);
         }
-        assert_eq!(sent.lines().count(), FROZEN.lines().count());
+        assert_eq!(sent.lines().count(), frozen.lines().count());
     }
 }
 
@@ -987,21 +991,7 @@ impl Story {
     where
         B: serde::Serialize + zbus::DynamicType + Send + Sync + 'static,
     {
-        let (name, path) = self.radio.agent.lock().unwrap().clone().unwrap();
-        let bluez = self.bluez.clone();
-        tokio::spawn(async move {
-            let interface = Some("org.bluez.Agent1");
-            let answer = bluez
-                .call_method(Some(name.as_str()), path, interface, method, &body)
-                .await?;
-            // A PIN is a string, a passkey a number, and a yes nothing.
-            let body = answer.body();
-            Ok(match body.signature().to_string().as_str() {
-                "s" => body.deserialize::<String>()?,
-                "u" => body.deserialize::<u32>()?.to_string(),
-                _ => String::new(),
-            })
-        })
+        ask_agent(&self.bluez, &self.radio, method, body)
     }
 
     async fn pairing(&mut self) {
@@ -1285,6 +1275,27 @@ impl OnBus {
 
 type Answer = tokio::task::JoinHandle<zbus::Result<String>>;
 
+fn ask_agent<B>(bluez: &Connection, radio: &Radio, method: &'static str, body: B) -> Answer
+where
+    B: serde::Serialize + zbus::DynamicType + Send + Sync + 'static,
+{
+    let (name, path) = radio.agent.lock().unwrap().clone().unwrap();
+    let bluez = bluez.clone();
+    tokio::spawn(async move {
+        let interface = Some("org.bluez.Agent1");
+        let answer = bluez
+            .call_method(Some(name.as_str()), path, interface, method, &body)
+            .await?;
+        // A PIN is a string, a passkey a number, and a yes nothing.
+        let body = answer.body();
+        Ok(match body.signature().to_string().as_str() {
+            "s" => body.deserialize::<String>()?,
+            "u" => body.deserialize::<u32>()?.to_string(),
+            _ => String::new(),
+        })
+    })
+}
+
 async fn call_obex_agent<B>(bus: &Connection, method: &str, body: &B) -> zbus::Result<()>
 where
     B: serde::Serialize + zbus::DynamicType,
@@ -1302,6 +1313,30 @@ fn adapter(snapshot: &Value, address: &str) -> String {
     adapter["key"].as_str().unwrap().into()
 }
 
+/// The daemon's program with nothing of the host in its environment.
+fn program(bus: &Bus, home: &Path, command: &str) -> Command {
+    let built = env!("CARGO_BIN_EXE_bt-daemon").into();
+    let mut program = Command::new(std::env::var_os("BT_WIRE_PROGRAM").unwrap_or(built));
+    program
+        .arg(command)
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", home)
+        .env("BT_DAEMON_STATE_DIR", home.join("state"))
+        .env("BT_DAEMON_DOWNLOAD_DIR", home.join("downloads"))
+        .env("BT_DAEMON_FAST_PAIR_METADATA", home.join("no-models.json"))
+        .env("BT_DAEMON_OBEX_INCOMING", "1")
+        .env("PIPEWIRE_REMOTE", "bt-daemon-test-no-server")
+        .env(
+            "RUST_LOG",
+            std::env::var("RUST_LOG").unwrap_or("off".into()),
+        )
+        .stdout(Stdio::null());
+    program
+}
+
 #[tokio::test]
 async fn every_message_keeps_its_exact_text_on_the_socket() {
     let files = tempfile::tempdir().unwrap();
@@ -1315,27 +1350,7 @@ async fn every_message_keeps_its_exact_text_on_the_socket() {
     };
     let bluez = bluez::start(&bus, &radio).await;
     let obexd = obexd::start(&bus).await;
-    let _daemon = Process(
-        Command::new(env!("CARGO_BIN_EXE_bt-daemon"))
-            .arg("daemon")
-            .env_clear()
-            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
-            .env("HOME", &home)
-            .env("XDG_RUNTIME_DIR", &home)
-            .env("BT_DAEMON_STATE_DIR", home.join("state"))
-            .env("BT_DAEMON_DOWNLOAD_DIR", home.join("downloads"))
-            .env("BT_DAEMON_FAST_PAIR_METADATA", home.join("no-models.json"))
-            .env("BT_DAEMON_OBEX_INCOMING", "1")
-            .env("PIPEWIRE_REMOTE", "bt-daemon-test-no-server")
-            .env(
-                "RUST_LOG",
-                std::env::var("RUST_LOG").unwrap_or("off".into()),
-            )
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+    let _daemon = Process(program(&bus, &home, "daemon").spawn().unwrap());
     let mut caller = Caller::new(&home).await;
     caller
         .until("bluetooth.snapshot", |it| it["ok"] == true)
@@ -1373,5 +1388,5 @@ async fn every_message_keeps_its_exact_text_on_the_socket() {
     story.audio().await;
     story.scans().await;
     story.endings().await;
-    story.transcript.check();
+    story.transcript.check(FROZEN, "BT_WIRE_RECORD");
 }

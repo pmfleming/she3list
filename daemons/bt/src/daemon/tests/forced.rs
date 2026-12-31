@@ -30,29 +30,52 @@ use crate::daemon::{
 const EPOCH: &str = "00000000-0000-4000-8000-000000000001";
 const EPOCH_BEFORE: &str = "00000000-0000-4000-8000-000000000002";
 
+/// The same events as D-Bus carries them: the keys outside `data` are in another order.
+const FROZEN_ON_THE_BUS: &str = include_str!("../../../test_support/wire-forced-bus-v2.txt");
+
 #[derive(Default)]
-struct Transcript(Vec<String>);
+struct Transcript {
+    socket: Vec<String>,
+    bus: Vec<String>,
+}
 
 impl Transcript {
     fn keep(&mut self, name: &str, message: &Value) {
-        self.0.push(format!("{name}\t{message}"));
+        self.socket.push(format!("{name}\t{message}"));
+    }
+
+    fn event(&mut self, note: &str, stream: &str, named: Named) {
+        self.event_of(note, stream, named, ("", ""));
+    }
+
+    /// `own` is a random identity in the event, and what stands for it.
+    fn event_of(&mut self, note: &str, stream: &str, named: Named, own: (&str, &str)) {
+        let (name, data) = named;
+        let event = Event::new(stream, &name, "subscription-1", data);
+        let line = |text: String| match own {
+            ("", _) => format!("event {stream} {note}\t{text}"),
+            (own, steady) => format!("event {stream} {note}\t{}", text.replace(own, steady)),
+        };
+        self.bus.push(line(event.clone().into_bus_text()));
+        self.socket.push(line(event.into_value().to_string()));
     }
 
     fn check(&self) {
         if let Some(path) = std::env::var_os("BT_WIRE_RECORD") {
-            std::fs::write(path, self.0.join("\n") + "\n").unwrap();
+            std::fs::write(path, self.socket.join("\n") + "\n").unwrap();
             return;
         }
-        let frozen = FROZEN_FORCED_TEXT.lines().collect::<Vec<_>>();
-        for (message, frozen) in self.0.iter().zip(&frozen) {
-            assert_eq!(message, frozen);
+        for (sent, frozen) in [
+            (&self.socket, FROZEN_FORCED_TEXT),
+            (&self.bus, FROZEN_ON_THE_BUS),
+        ] {
+            let frozen = frozen.lines().collect::<Vec<_>>();
+            for (message, frozen) in sent.iter().zip(&frozen) {
+                assert_eq!(message, frozen);
+            }
+            assert_eq!(sent.len(), frozen.len());
         }
-        assert_eq!(self.0.len(), frozen.len());
     }
-}
-
-fn event(stream: &str, (name, data): Named) -> Value {
-    Event::new(stream, &name, "subscription-1", data).into_value()
 }
 
 /// A daemon state at a fixed place, so that the text holds no random epoch.
@@ -301,8 +324,8 @@ async fn snapshots(kept: &mut Transcript) {
     daemon.snapshots.send_replace(next.clone());
     let reply = call(&daemon, "bluetooth.snapshot", json!({})).await;
     kept.keep("reply bluetooth.snapshot after an epoch", &reply);
-    let changed = event(stream, subscription::snapshot_event(next, "changed"));
-    kept.keep("event bluetooth.changed changed after an epoch", &changed);
+    let changed = subscription::snapshot_event(next, "changed");
+    kept.event("changed after an epoch", stream, changed);
 
     daemon
         .snapshots
@@ -310,7 +333,7 @@ async fn snapshots(kept: &mut Transcript) {
     let reply = call(&daemon, "bluetooth.snapshot", json!({})).await;
     kept.keep("error bluetooth.snapshot loading", &reply);
     let loading = subscription::snapshot_event(state(SharedSnapshot::Loading), "subscribed");
-    kept.keep("event bluetooth.changed loading", &event(stream, loading));
+    kept.event("loading", stream, loading);
 }
 
 async fn sound(kept: &mut Transcript) {
@@ -335,11 +358,8 @@ async fn sound(kept: &mut Transcript) {
             "subscribed",
         ),
     ] {
-        let sent = event(
-            stream::AUDIO,
-            subscription::audio_event(state(value), phase),
-        );
-        kept.keep(&format!("event bluetooth.audio.changed {name}"), &sent);
+        let sent = subscription::audio_event(state(value), phase);
+        kept.event(name, stream::AUDIO, sent);
     }
 
     let failed = || Some("persist: disk is full".to_string());
@@ -406,7 +426,7 @@ fn gaps(kept: &mut Transcript) {
     ] {
         let lagged = BroadcastEvent::<()>::Lagged(7);
         let gap = subscription::broadcast_event(lagged, |()| None).unwrap();
-        kept.keep(&format!("event {stream} gap"), &event(stream, gap));
+        kept.event("gap", stream, gap);
     }
 }
 
@@ -453,13 +473,12 @@ async fn stages(kept: &mut Transcript) {
     let id = receipt["data"]["operation"]["request_id"].as_str().unwrap();
     loop {
         let update = events.recv().await.unwrap().event;
-        let (name, stage) = (update.event.clone(), update.stage.clone());
-        let text = event(stream::OPERATION, subscription::operation_event(update)).to_string();
-        let message = serde_json::from_str(&text.replace(id, "operation-1")).unwrap();
-        if name == "completed" {
+        if update.event == "completed" {
             break;
         }
-        kept.keep(&format!("event bluetooth.operation {stage}"), &message);
+        let stage = update.stage.clone();
+        let update = subscription::operation_event(update);
+        kept.event_of(&stage, stream::OPERATION, update, (id, "operation-1"));
     }
 }
 
@@ -504,10 +523,8 @@ async fn pairing(kept: &mut Transcript) {
     let key = daemon.pairing.device_key("hci0", bluer::Address::any());
     tokio::time::sleep(std::time::Duration::from_secs(61)).await;
     for name in ["requested", "cancelled too late"] {
-        let update = events.recv().await.unwrap();
-        let text = event(stream::PAIRING, subscription::pairing_event(update)).to_string();
-        let message = serde_json::from_str(&text.replace(&key, "device-lantern")).unwrap();
-        kept.keep(&format!("event pairing.request {name}"), &message);
+        let update = subscription::pairing_event(events.recv().await.unwrap());
+        kept.event_of(name, stream::PAIRING, update, (&key, "device-lantern"));
     }
     drop(asked);
 }
