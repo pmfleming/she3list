@@ -454,7 +454,9 @@ critical one above low for low.
 
 Each is named by its test in `core/tests/promises.rs`; those marked P are also tried on
 random input in `core/tests/chance.rs`. Those marked D are about the drawing and are tested
-in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
+in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one. There the panel is
+also worked at random (`play`). Whether a key was kept that had to be is judged by what stands
+on the screen, the clock and what the owner did (`Onlooker`), and not by the guard itself.
 
 | Name | Promise | |
 |---|---|---|
