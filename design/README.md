@@ -46,8 +46,7 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 | The signs `turn`, `to-now`, `compass`, `find-again`, `sky`, `snow`, `feels`, `wind`, `rain`, `lowest`; the pictures `sun`, `moon` and all that begin with `sky-` | Drawn in the design of the Time and weather panel. They were not part of the comparison. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin not established: every icon in the last two lines of the table.** The likely origin is
-that they were drawn for this design, because its rules ask for that, but no
-record says so. The owner should confirm it before the repository is published.
-Material Symbols was not compared: its icons are filled outlines, not strokes, so
-the method does not apply.
+**Origin of the icons in the last two lines of the table:** the owner confirmed on
+31 December 2026 that they were drawn for this design. They are published under
+this repository's licence. Material Symbols was not compared: its icons are filled
+outlines, not strokes, so the method does not apply.
