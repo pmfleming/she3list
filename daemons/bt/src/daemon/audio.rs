@@ -91,8 +91,8 @@ fn select_profile(
 
 pub(super) struct Change {
     parameter: &'static str,
-    unavailable_code: &'static str,
-    unavailable_message: &'static str,
+    pub(super) unavailable_code: &'static str,
+    pub(super) unavailable_message: &'static str,
     select: SelectOperation,
 }
 
@@ -177,7 +177,7 @@ pub(super) async fn apply_change(
 }
 
 // Refresh failure must not hide a successfully applied profile or a failed policy save.
-fn applied_response(
+pub(super) fn applied_response(
     mut response: Value,
     remember: bool,
     persistence_error: Option<String>,

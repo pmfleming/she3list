@@ -242,7 +242,7 @@ async fn forward_events_filtered<T>(
     tracing::warn!(%subscription_id, %stream, "subscription event source closed");
 }
 
-fn broadcast_fields<T: Serialize>(
+pub(super) fn broadcast_fields<T: Serialize>(
     update: &BroadcastEvent<T>,
     event_name: fn(&T) -> &str,
 ) -> (&str, EventBody) {
@@ -279,7 +279,7 @@ async fn forward_snapshots<T: Clone>(
     .await;
 }
 
-fn snapshot_fields(
+pub(super) fn snapshot_fields(
     state: Published<SharedSnapshot>,
     event: &'static str,
 ) -> (&'static str, EventBody) {
@@ -298,7 +298,10 @@ fn snapshot_fields(
     (event, body)
 }
 
-fn audio_fields(state: Published<Value>, event: &'static str) -> (&'static str, EventBody) {
+pub(super) fn audio_fields(
+    state: Published<Value>,
+    event: &'static str,
+) -> (&'static str, EventBody) {
     let mut envelope = state.response();
     let (event, mut body) = if envelope["ok"].as_bool() == Some(true) {
         let devices = envelope

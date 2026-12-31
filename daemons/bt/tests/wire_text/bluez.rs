@@ -1,0 +1,400 @@
+//! A made-up BlueZ on the private bus: two adapters and a few devices that exist nowhere.
+//!
+//! No device offers a vendor channel or Fast Pair, because the daemon opens kernel sockets
+//! for these, past the bus and on the real radio of the machine.
+use std::sync::{Arc, Mutex, MutexGuard};
+use zbus::{
+    Connection, DBusError, ObjectPath, OwnedObjectPath, fdo, message::Header,
+    object_server::SignalEmitter,
+};
+
+use super::test_bus::Bus;
+
+pub const STUDY: &str = "/org/bluez/hci0";
+pub const ATTIC: &str = "/org/bluez/hci1";
+
+#[derive(Debug, DBusError)]
+#[zbus(prefix = "org.bluez.Error")]
+pub enum Error {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    AuthenticationFailed(String),
+    AuthenticationTimeout(String),
+    DoesNotExist(String),
+    Failed(String),
+    InvalidArguments(String),
+    NotReady(String),
+}
+
+/// What the next connection attempt of any device comes to.
+#[derive(Clone, Copy)]
+pub enum Connects {
+    Well,
+    With(fn(String) -> Error),
+    /// Not until the caller gives up.
+    Never,
+}
+
+#[derive(Clone)]
+pub struct Radio {
+    pub connects: Arc<Mutex<Connects>>,
+    /// Where the daemon's pairing agent is: the name of its connection and its path.
+    pub agent: Arc<Mutex<Option<(String, OwnedObjectPath)>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+struct AgentManager(Radio);
+
+#[zbus::interface(name = "org.bluez.AgentManager1")]
+impl AgentManager {
+    fn register_agent(
+        &self,
+        path: OwnedObjectPath,
+        _capability: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) {
+        *lock(&self.0.agent) = Some((header.sender().unwrap().to_string(), path));
+    }
+    fn unregister_agent(&self, _path: ObjectPath<'_>) {}
+}
+
+pub struct Adapter {
+    address: &'static str,
+    alias: String,
+    powered: bool,
+    discoverable: bool,
+    pairable: bool,
+    discoverable_timeout: u32,
+    pairable_timeout: u32,
+    /// Stays on once it was started, as if another program scanned too. When a scan
+    /// really ends is not for the caller to know.
+    discovering: Mutex<bool>,
+    /// Says that it scans, and does not.
+    deaf: bool,
+}
+
+#[zbus::interface(name = "org.bluez.Adapter1")]
+impl Adapter {
+    async fn start_discovery(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        if !self.deaf {
+            *lock(&self.discovering) = true;
+            self.discovering_changed(&emitter).await?;
+        }
+        Ok(())
+    }
+    fn stop_discovery(&self) {}
+    fn set_discovery_filter(&self, _filter: std::collections::HashMap<String, zbus::OwnedVariant>) {
+    }
+    async fn remove_device(
+        &self,
+        device: OwnedObjectPath,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> Result<(), Error> {
+        server.remove::<Device, _>(device).await?;
+        Ok(())
+    }
+
+    #[zbus(property)]
+    fn address(&self) -> &str {
+        self.address
+    }
+    #[zbus(property)]
+    fn address_type(&self) -> &str {
+        "public"
+    }
+    #[zbus(property)]
+    fn alias(&self) -> &str {
+        &self.alias
+    }
+    #[zbus(property)]
+    fn set_alias(&mut self, value: String) {
+        self.alias = value;
+    }
+    #[zbus(property)]
+    fn powered(&self) -> bool {
+        self.powered
+    }
+    #[zbus(property)]
+    fn set_powered(&mut self, value: bool) {
+        self.powered = value;
+    }
+    #[zbus(property)]
+    fn discoverable(&self) -> bool {
+        self.discoverable
+    }
+    #[zbus(property)]
+    fn set_discoverable(&mut self, value: bool) {
+        self.discoverable = value;
+    }
+    #[zbus(property)]
+    fn pairable(&self) -> bool {
+        self.pairable
+    }
+    #[zbus(property)]
+    fn set_pairable(&mut self, value: bool) {
+        self.pairable = value;
+    }
+    #[zbus(property)]
+    fn discoverable_timeout(&self) -> u32 {
+        self.discoverable_timeout
+    }
+    /// Refuses thirteen, for a patch that ends in the middle.
+    #[zbus(property)]
+    fn set_discoverable_timeout(&mut self, value: u32) -> fdo::Result<()> {
+        if value == 13 {
+            return Err(fdo::Error::Failed("not thirteen".into()));
+        }
+        self.discoverable_timeout = value;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn pairable_timeout(&self) -> u32 {
+        self.pairable_timeout
+    }
+    #[zbus(property)]
+    fn set_pairable_timeout(&mut self, value: u32) {
+        self.pairable_timeout = value;
+    }
+    #[zbus(property)]
+    fn discovering(&self) -> bool {
+        *lock(&self.discovering)
+    }
+    #[zbus(property)]
+    fn modalias(&self) -> &str {
+        "usb:vFFFFp0001d0001"
+    }
+}
+
+/// What the methods change. The properties below read it.
+#[derive(Default)]
+struct Link {
+    paired: bool,
+    connected: bool,
+}
+
+pub struct Device {
+    name: &'static str,
+    icon: &'static str,
+    radio: Radio,
+    link: Mutex<Link>,
+    alias: String,
+    trusted: bool,
+    blocked: bool,
+    wake_allowed: bool,
+    rssi: i16,
+}
+
+impl Device {
+    fn new(radio: &Radio, name: &'static str, icon: &'static str, paired: bool) -> Self {
+        Self {
+            name,
+            icon,
+            radio: radio.clone(),
+            link: Mutex::new(Link {
+                paired,
+                connected: false,
+            }),
+            alias: name.into(),
+            trusted: false,
+            blocked: false,
+            wake_allowed: false,
+            rssi: -50,
+        }
+    }
+    async fn connects(&self, emitter: &SignalEmitter<'_>) -> Result<(), Error> {
+        let next = *lock(&self.radio.connects);
+        match next {
+            Connects::Well => {}
+            Connects::With(error) => return Err(error("made up".into())),
+            Connects::Never => std::future::pending().await,
+        }
+        lock(&self.link).connected = true;
+        Ok(self.connected_changed(emitter).await?)
+    }
+    pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
+        let rssi = std::collections::HashMap::from([("RSSI", zbus::Variant::from(self.rssi))]);
+        let interface = "org.bluez.Device1".try_into().unwrap();
+        fdo::Properties::properties_changed(emitter, interface, rssi, (&[]).into())
+            .await
+            .unwrap();
+    }
+}
+
+#[zbus::interface(name = "org.bluez.Device1")]
+impl Device {
+    async fn pair(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> Result<(), Error> {
+        lock(&self.link).paired = true;
+        Ok(self.paired_changed(&emitter).await?)
+    }
+    async fn connect(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.connects(&emitter).await
+    }
+    async fn disconnect(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        lock(&self.link).connected = false;
+        Self::disconnected(&emitter, "org.bluez.Reason.Local", "Connection terminated").await?;
+        Ok(self.connected_changed(&emitter).await?)
+    }
+    #[zbus(signal)]
+    async fn disconnected(
+        emitter: &SignalEmitter<'_>,
+        reason: &str,
+        message: &str,
+    ) -> zbus::Result<()>;
+
+    #[zbus(property)]
+    fn name(&self) -> &str {
+        self.name
+    }
+    #[zbus(property)]
+    fn alias(&self) -> &str {
+        &self.alias
+    }
+    /// An empty alias gives the name back, as in BlueZ.
+    #[zbus(property)]
+    fn set_alias(&mut self, value: String) {
+        self.alias = if value.is_empty() {
+            self.name.into()
+        } else {
+            value
+        };
+    }
+    #[zbus(property)]
+    fn address_type(&self) -> &str {
+        "random"
+    }
+    #[zbus(property)]
+    fn icon(&self) -> &str {
+        self.icon
+    }
+    #[zbus(property)]
+    fn paired(&self) -> bool {
+        lock(&self.link).paired
+    }
+    #[zbus(property)]
+    fn bonded(&self) -> bool {
+        lock(&self.link).paired
+    }
+    #[zbus(property)]
+    fn connected(&self) -> bool {
+        lock(&self.link).connected
+    }
+    #[zbus(property)]
+    fn trusted(&self) -> bool {
+        self.trusted
+    }
+    #[zbus(property)]
+    fn set_trusted(&mut self, value: bool) {
+        self.trusted = value;
+    }
+    #[zbus(property)]
+    fn blocked(&self) -> bool {
+        self.blocked
+    }
+    #[zbus(property)]
+    fn set_blocked(&mut self, value: bool) {
+        self.blocked = value;
+    }
+    #[zbus(property)]
+    fn wake_allowed(&self) -> bool {
+        self.wake_allowed
+    }
+    #[zbus(property)]
+    fn set_wake_allowed(&mut self, value: bool) {
+        self.wake_allowed = value;
+    }
+    #[zbus(property)]
+    fn services_resolved(&self) -> bool {
+        true
+    }
+    #[zbus(property)]
+    fn legacy_pairing(&self) -> bool {
+        false
+    }
+    #[zbus(property)]
+    fn modalias(&self) -> &str {
+        "bluetooth:vFFFFp0002d0100"
+    }
+    #[zbus(property, name = "UUIDs")]
+    fn uuids(&self) -> Vec<&str> {
+        // Object push and audio sink, by their assigned numbers.
+        vec![
+            "00001105-0000-1000-8000-00805f9b34fb",
+            "0000110b-0000-1000-8000-00805f9b34fb",
+        ]
+    }
+    #[zbus(property, name = "RSSI")]
+    fn rssi(&self) -> i16 {
+        self.rssi
+    }
+}
+
+struct Battery(u8);
+
+#[zbus::interface(name = "org.bluez.Battery1")]
+impl Battery {
+    #[zbus(property)]
+    fn percentage(&self) -> u8 {
+        self.0
+    }
+}
+
+/// The path of a device, with the last byte of its address. The addresses are of the
+/// locally administered kind, which no maker is given.
+pub fn device(adapter: &str, last: &str) -> String {
+    format!("{adapter}/dev_02_00_00_00_00_{last}")
+}
+
+pub async fn start(bus: &Bus, radio: &Radio) -> Connection {
+    let adapter = |address, alias: &str, powered| Adapter {
+        address,
+        alias: alias.into(),
+        powered,
+        discoverable: false,
+        pairable: true,
+        discoverable_timeout: 180,
+        pairable_timeout: 0,
+        discovering: Mutex::new(false),
+        deaf: false,
+    };
+    let lantern = device(STUDY, "01");
+    let mut attic = adapter("02:00:00:00:00:A1", "Attic", false);
+    attic.deaf = true;
+    bus.builder()
+        .serve_at("/", fdo::ObjectManager)
+        .serve_at("/org/bluez", AgentManager(radio.clone()))
+        .serve_at(STUDY, adapter("02:00:00:00:00:A0", "Study", true))
+        .serve_at(ATTIC, attic)
+        .serve_at(
+            lantern.as_str(),
+            Device::new(radio, "Paper Lantern", "audio-headset", true),
+        )
+        .serve_at(lantern.as_str(), Battery(70))
+        .serve_at(
+            device(STUDY, "02"),
+            Device::new(radio, "Tin Keyboard", "input-keyboard", false),
+        )
+        .serve_at(
+            device(STUDY, "03"),
+            Device::new(radio, "Glass Speaker", "audio-card", false),
+        )
+        .serve_at(
+            device(ATTIC, "04"),
+            Device::new(radio, "Attic \"Bell\" é", "phone", true),
+        )
+        .name("org.bluez")
+        .build()
+        .await
+        .unwrap()
+}

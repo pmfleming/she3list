@@ -326,6 +326,15 @@ impl PairingBroker {
         id
     }
 
+    /// A passkey question nobody answers; dropping the future takes it back.
+    #[cfg(test)]
+    pub(crate) fn pretend_asked(self: &Arc<Self>) -> impl Future<Output = ReqResult<u32>> {
+        let (sender, receiver) = oneshot::channel();
+        let pending = PendingResponse::Passkey(sender);
+        let id = self.insert_request("passkey", "hci0", Address::any(), pending, None, None);
+        self.wait_for_response(id, receiver)
+    }
+
     async fn wait_for_response<T>(
         self: &Arc<Self>,
         request_id: String,

@@ -21,6 +21,7 @@ use super::{
 };
 
 mod adapter;
+mod forced;
 mod routing;
 mod socket;
 
@@ -118,11 +119,15 @@ impl BluetoothBackend for TestBackend {
 
     async fn device_operation(
         &self,
-        _: &str,
+        key: &str,
         _: DeviceOperation,
         _: &Value,
         progress: OperationProgress,
     ) -> Result<Snapshot> {
+        if key == "device-every-stage" {
+            progress("powering-on");
+            progress("waiting-for-audio");
+        }
         progress("connecting");
         if self.complete {
             self.snapshot().await

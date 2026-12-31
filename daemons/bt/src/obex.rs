@@ -263,6 +263,15 @@ impl IncomingBroker {
         false
     }
 
+    #[cfg(test)]
+    pub async fn pretend_active(&self, request_id: &str) {
+        let (sender, _) = oneshot::channel();
+        self.cancellations
+            .lock()
+            .await
+            .insert(request_id.into(), sender);
+    }
+
     async fn cancel_authorizations(&self) {
         for (_, pending) in self
             .pending

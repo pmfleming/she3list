@@ -16,6 +16,7 @@ pub(super) struct Effects {
     calls: StdMutex<Vec<(String, AdapterOperation, Value)>>,
     fail: Option<AdapterOperation>,
     pub(super) fail_snapshot: bool,
+    pub(super) panics: bool,
     block_once: AtomicBool,
     started: Notify,
     release: Notify,
@@ -28,6 +29,7 @@ impl Effects {
         operation: AdapterOperation,
         params: &Value,
     ) -> Result<()> {
+        assert!(!self.panics, "made up");
         self.calls
             .lock()
             .unwrap()

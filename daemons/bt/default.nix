@@ -20,6 +20,7 @@
       ./test_support
       ./resource
       ./tests/startup_signal.rs
+      ./tests/wire_text
     ];
     nativeBuildInputs = with pkgs; [
       llvmPackages.libclang

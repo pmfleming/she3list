@@ -31,6 +31,18 @@ impl<T> Published<T> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn marked(value: T, epoch: &str, revision: u64, before: Option<&str>) -> Self {
+        Self {
+            value,
+            watermark: Watermark {
+                epoch: epoch.into(),
+                revision,
+                previous_epoch: before.map(str::to_owned),
+            },
+        }
+    }
+
     pub(super) fn watermark(&self) -> Value {
         json!(self.watermark)
     }
