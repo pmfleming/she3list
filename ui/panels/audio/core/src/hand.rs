@@ -506,9 +506,8 @@ impl Model {
     /// What was asked was done, and yet something quieter is told: somebody else has set
     /// that. It is what is heard now.
     fn lowered(&self, id: ThingId) -> Option<u32> {
-        let told = self.told_level(id)?;
-        match self.wait(id) {
-            Some(wait) if wait.said && wait.told && told < wait.sent => Some(told),
+        match (self.told_level(id), self.wait(id)) {
+            (Some(told), Some(wait)) if wait.said && wait.told && told < wait.sent => Some(told),
             _ => None,
         }
     }
