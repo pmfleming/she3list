@@ -418,6 +418,7 @@ impl Desk {
         });
         assert!(wrong.is_empty(), "after {step}: {}", wrong.join("\n  "));
         let says = self.says();
+        assert!(!says.is_empty(), "after {step}: nothing at the bottom");
         let shown = self.look(|it| {
             let rows = it.engine().view().rows.iter();
             let rows = rows.map(|row| (row.id.0, !row.hidden));
@@ -1028,6 +1029,19 @@ fn a_refused_time_is_red_where_it_was_set() {
     }
 }
 
+/// A battery whose parts nobody has told is not one without anything to say.
+#[test]
+fn a_battery_without_packs_is_not_known_but_there() {
+    let mut desk = Desk::open();
+    desk.keys("right f9")
+        .change(|it| it.battery().packs.clear());
+    assert_eq!(desk.says(), "Its health is not known");
+    desk.keys("f7");
+    assert_eq!(desk.says(), "No charge limits on this battery");
+    desk.keys("alt-b");
+    assert_eq!(desk.asked(), []);
+}
+
 /// A field that the daemon refuses goes back to what holds, also where the marker is.
 #[test]
 fn what_is_refused_goes_back() {
@@ -1176,7 +1190,7 @@ const PULLS: &[&str] = &[
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
     let afternoon = Pretend::afternoon();
-    let what = chance.below(19);
+    let what = chance.below(21);
     println!("  news {what}");
     let number = chance.below(101) as u32;
     match what {
@@ -1250,14 +1264,18 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
             if let Some(battery) = &mut it.told.battery {
                 match what {
                     14 => battery.percent = number,
+                    19 => battery.packs.clear(),
+                    20 => battery.flow = Some(i64::MAX),
                     15 => {
                         battery.plugged = !battery.plugged;
                         battery.flow = Some(if battery.plugged { 20_000 } else { -9_000 });
                     }
                     _ if battery.packs.len() > 1 => battery.packs.truncate(1),
                     _ => {
-                        let mut other = battery.packs[0].clone();
-                        (other.id, other.key) = (PackId(1), letters("BAT1"));
+                        let mut other = afternoon.told.battery.unwrap().packs.remove(0);
+                        if !battery.packs.is_empty() {
+                            (other.id, other.key) = (PackId(1), letters("BAT1"));
+                        }
                         battery.packs.push(other);
                     }
                 }

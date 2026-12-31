@@ -274,9 +274,11 @@ impl Pretend {
 
     /// Where charging stops now.
     fn goal(battery: &Battery) -> u32 {
-        let pack = &battery.packs[0];
-        match pack.limits {
-            Some(limits) if limits.on && !pack.once && pack.calibrates.is_none() => limits.stop,
+        match battery.packs.first() {
+            Some(pack) if !pack.once && pack.calibrates.is_none() => match pack.limits {
+                Some(limits) if limits.on => limits.stop,
+                _ => 100,
+            },
             _ => 100,
         }
     }
@@ -311,7 +313,9 @@ impl Pretend {
             return;
         };
         let goal = Self::goal(battery);
-        let pack = &battery.packs[0];
+        let Some(pack) = battery.packs.first() else {
+            return;
+        };
         let resume = match pack.limits {
             Some(limits) if goal != 100 => limits.resume,
             _ => 100,
@@ -347,8 +351,10 @@ impl Pretend {
             all += full;
             held += energy.clamp(0, full);
         }
-        let percent = (held * 100 + all / 2) / all.max(1);
-        battery.percent = percent.clamp(0, 100) as u32;
+        if all > 0 {
+            let percent = (held * 100 + all / 2) / all;
+            battery.percent = percent.clamp(0, 100) as u32;
+        }
         self.settle();
         self.guard(now);
     }

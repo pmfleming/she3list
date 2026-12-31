@@ -343,6 +343,24 @@ mod tests {
     use crate::board::{HIGH, LOWEST};
 
     proptest! {
+        /// `slider.value.back`, on the ruler and with the steps of this panel: from every
+        /// pixel that is nearer to a step than to another one leads the way to it.
+        #[test]
+        fn a_place_near_a_step_is_that_step(at in 0..=STEPS.len(), aside in -0.49..0.49f32) {
+            let all: Vec<u32> = STEPS.into_iter().chain([0]).collect();
+            let place = |at: usize| RULER.at(all[at]);
+            let here = place(at);
+            let room = if aside < 0. {
+                at.checked_sub(1).map_or(20., |it| here - place(it))
+            } else {
+                all.get(at + 1).map_or(20., |_| place(at + 1) - here)
+            };
+            // A hand can hold each of them.
+            prop_assert!(room >= 4., "{room} beside {}", all[at]);
+            prop_assert_eq!(step_at(here + aside * room), all[at]);
+            prop_assert_eq!(step_at(here.round()), all[at]);
+        }
+
         /// No part of the page is over another, and all of it is there without scrolling.
         #[test]
         fn the_parts_of_the_page_have_room(high in LOWEST..=HIGH, blocked: bool) {

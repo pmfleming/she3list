@@ -764,7 +764,11 @@ impl Voice<'_> {
             let share = holds(pack)?;
             Some(self.fill("{} holds {}%", &[&string(&pack.key), &share]))
         });
-        known.fold(String::new(), |all, one| self.both(all, one))
+        let known = known.fold(String::new(), |all, one| self.both(all, one));
+        if known.is_empty() {
+            return self.say("Its health is not known");
+        }
+        known
     }
 
     fn used_at_rest(&self) -> String {
