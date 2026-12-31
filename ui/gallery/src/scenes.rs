@@ -113,20 +113,39 @@ pub fn scenes() -> Vec<Scene> {
     let states = sample::SCENES
         .into_iter()
         .map(|name| state(name, Instead::new()));
-    parts.into_iter().chain(states).collect()
+    let media = media::SCENES
+        .into_iter()
+        .map(|name| media_state(name, Instead::new()));
+    parts.into_iter().chain(states).chain(media).collect()
 }
 
-/// A state of the sample panel, as a scene. `instead` has other words for it.
-pub fn state(name: &'static str, instead: Instead) -> Scene {
-    let narrow = matches!(name, "shut" | "solo" | "log");
+/// A state of the Media panel, as a scene.
+pub fn media_state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "collapsed" | "other" | "search");
+    Scene {
+        name: format!("state-media-{name}").into(),
+        size: panel_size(narrow),
+        build: Rc::new(move |_, cx| media::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
+}
+
+/// The size of a panel, or of its list alone.
+fn panel_size(narrow: bool) -> Size<Pixels> {
     let width = if narrow {
         tokens::size::LIST_WIDTH
     } else {
         tokens::size::PANEL_WIDTH
     };
+    size(width, tokens::size::PANEL_HEIGHT)
+}
+
+/// A state of the sample panel, as a scene. `instead` has other words for it.
+pub fn state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "shut" | "solo" | "log");
     Scene {
         name: format!("state-{name}").into(),
-        size: size(width, tokens::size::PANEL_HEIGHT),
+        size: panel_size(narrow),
         build: Rc::new(move |_, cx| sample::open(name, instead.clone(), cx)),
         steps: if name == "alt" {
             // On the button that drops the thing.

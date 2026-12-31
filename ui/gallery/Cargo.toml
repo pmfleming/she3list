@@ -14,6 +14,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
 kit = { path = "../kit" }
+media = { path = "../panels/media" }
 platform = { path = "../platform" }
 sample = { path = "../sample" }
 
