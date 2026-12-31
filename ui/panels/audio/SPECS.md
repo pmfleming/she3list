@@ -1,0 +1,357 @@
+# The Audio panel
+
+What sounds, where, how loud, and whether a microphone is open. One row for each output,
+each microphone and each program that plays or listens. The page of each is one picture,
+in which sound always goes from left to right: where it comes from, the thing itself, its
+level as a fan of waves, and where it goes. This file was written before the code. It says
+what the panel shows, what it asks of the daemon, and what it promises.
+
+The panel has three parts:
+
+| Part | What it is |
+|---|---|
+| `core` (`audio-core`) | What the panel knows and decides, as plain Rust: levels, mute, the list, what is asked. It knows nothing of GPUI, of the wire or of the clock on the wall. |
+| `src` (`audio`) | The panel described to the frame, in words, signs and pictures. |
+| `src/pretend.rs` | A made-up daemon for the gallery, the tests and the shell until the real one is connected. |
+
+Words used here. A **device** is an output or a microphone. A **thing** is a device or a
+program. A device is **in use** if sound goes there, or is taken from there, unless a
+program was told otherwise. The **level** is a number of percent. A program **follows**
+if it goes wherever the sound goes, and **stays** if it is kept on one output. A program
+**listens** if it takes sound from a microphone. A headset is in **call quality** while its
+microphone is used; else it is in music quality. A daemon is **whole** if it can do what
+section 2 lists; today's is not.
+
+## 1. What the panel shows
+
+### States
+
+The gallery has a picture of each, `state-audio-<name>`.
+
+| Name | What it is | What is special in it |
+|---|---|---|
+| `collapsed` | As the panel opens | Only the list. The output in use is chosen. |
+| `main` | The output in use | Nothing plays; the fan of waves is its level. |
+| `editing` | The level is in the hand | A dotted wave marks where it was. "Heard at once · was 85%". |
+| `muted` | The output is muted | Grey waves, the number keeps the level. |
+| `input` | The microphone, shut | |
+| `open` | The microphone, open | The way to those who listen is lit; a small line shows what is heard. |
+| `buds` | A headset is in use | Two programs play on it. |
+| `pickmic` | A headset's microphone, not in use | The line at the bottom says that the headset drops to call quality. |
+| `calls` | Call quality | Sand, dotted. Alt N leads back to music quality. |
+| `pick` | Another output | Dashed ways show what would move there. |
+| `app` | A program is being sent to another output | The marker is on the goals. |
+| `appmuted` | A muted program | |
+| `many` | Long names, eight programs | Seven places on a picture; "1 more ↓". The name in the head is cut after two lines, a tip has all of it. |
+| `search` | Words are looked for, in the narrow list | |
+| `nomatch` | Nothing has these words | |
+| `gone` | The headset in use was switched off | Amber: where the sound is now, and that the microphone is shut. Its row is gone. |
+| `asked` | Another output was asked for | A wave runs under the search until the daemon shows it. |
+| `unsure` | The microphone was to be shut, and nobody knows whether it is | Amber everywhere; the switch is neither on nor off. |
+| `unsureout` | A level was asked for, and nobody knows whether it holds | "85 % ?" |
+| `none` | No output | |
+| `today`, `todaymic` | What today's daemon can say and do | Two rows, steps of 5. |
+| `refreshing` | Everything is read again | All stays usable. |
+| `settings` | The settings | Four switches. |
+| `messages` | What the panel has said, the second tab of the settings | |
+| `down` | The daemon does not answer | |
+
+The design has one more, `away`: a headset that is known and not connected. The owner
+decided that only connected devices are listed, so there is no such row. For the same reason
+the group *Not here* is gone, and in the settings *Show not connected* and *Show empty
+sockets*. A socket with nothing in it is a device that is not connected.
+
+### The line over the list
+
+| Part | Key | What it does |
+|---|---|---|
+| Search | any letter | Looks through names, connections and kinds, titles and what is said of a row ("muted", "open", "paused", "bluetooth", "output"). |
+| Read again | F5 | Asks for everything anew. |
+| Switch | Alt W | On while a microphone is open. Off shuts **every** microphone; on opens only the one in use. If nobody knows whether one is open it is amber, neither on nor off, and can only shut. |
+| Settings | Alt Enter | |
+
+### A row
+
+From the left: the picture, with a green dot if it is in use; the name; signs; what it is
+now.
+
+| Group | Order | Right end |
+|---|---|---|
+| Outputs | the one in use, then those that were there first | the level; "Muted" |
+| Microphone, or Microphones | the same | "Open", "Shut", "Open?", or "Opening", "Shutting" |
+| Programs | those that were there first | the level; "Muted"; "Paused" |
+
+| Sign | Meaning |
+|---|---|
+| an ear | It listens; or somebody listens to this microphone. |
+| a pin | It stays on one output, or waits for it. |
+| a telephone, amber | It is in call quality. |
+
+A level nobody knows is "–". A level that was asked for and not confirmed is amber, with a
+question mark. A group without rows has no heading, but *Outputs* always has one: that
+there is none is worth knowing.
+
+### The page
+
+**Head.** The picture, the name, and what it is now ("In use", "Not in use", "Follows …",
+"Stays on …", "Asked for"), with a dot: green if sound can go there, amber if something is
+wrong. A tip has the whole name.
+
+The large button is what Enter does:
+
+| It is | Button |
+|---|---|
+| a device in use | Alt T, *Set level* |
+| another device | Alt O, *Use* |
+| a program | Alt E, *Send* |
+| nothing found | Escape, *Clear* |
+| no thing at all, or the daemon does not answer | Alt R, *Read again*, *Ask again* |
+
+Beside it:
+
+| Key | What it does | It sleeps when |
+|---|---|---|
+| Alt Q | Quieter by 5% | 0% already; no level is known; it was not confirmed. |
+| Alt L | Louder by 5%. Ends the mute of an output or a program. | 100% or more already, and not muted. |
+| Alt U | Mutes, or lets it sound again | It is a microphone: Alt W. |
+| Alt B | Opens the Bluetooth panel at it | It is no Bluetooth device. |
+| Alt A | Opens the full mixer | never |
+
+**In the narrow list the first press of Alt Q, Alt L or Alt U opens the page and names
+the command; the second does it.** That is the rule of all panels; the design has them
+act at once. Alt B, Alt A and the letter of the large button act at once.
+
+These work on every page and have no button of their own, or one elsewhere:
+
+| Key | What it does | Where it is seen |
+|---|---|---|
+| Alt O, Alt T, Alt E | Use, Set level, Send | on the large button, when it is that |
+| Alt N | Back to music quality: another microphone is used, shut | under the picture of what is in call quality |
+| Alt K | Reads what was not confirmed | in the line at the bottom |
+| Alt R | Reads again | on the large button, when the daemon does not answer |
+
+Every sleeping command says why.
+
+**The picture of an output.** On the left the programs that play, each on a seat. A line
+goes from those that play here into the output; it is as thick as the program is loud, and
+grey if nothing is heard of it. Those that play elsewhere stand there without a line; if the
+output is not in use, dashed lines show who would move here. In the middle the output, on
+the right its level and the switch for its sound.
+
+**The picture of a microphone.** The microphone, its level, a gate, and those who listen.
+The gate says *Open*, *Shut* or *Open?*. While the microphone is open and somebody
+listens, a small line shows how much is heard; the panel itself never listens.
+
+**The picture of a program.** The program, its level, the switch, and where it can go:
+*Follows*, then every output. If it waits for an output that is not here, that one stands
+among them, pale. This is no row: it is what is known of the program.
+
+There are seven seats on a picture at most. What is more is counted at the end of the
+column, "3 more ↓"; the arrows, the wheel and a press on the count bring it in.
+
+### The level
+
+| Hand or key | What it does |
+|---|---|
+| Alt T, or Enter on the marked field | Takes the level into the hand. |
+| ← ↓, → ↑ | 5% down, 5% up. With Shift 20%. |
+| Home, End | 0%, 100%. |
+| digits | Type a level. It is only asked for with Enter. A digit that would lead above 100 begins a new number. |
+| Backspace | Takes the last digit back. |
+| Enter, Tab | Keep it. |
+| Escape | Brings back what was there, the mute too. |
+| Alt Q, Alt L | 5% down or up, without taking it into the hand. |
+| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. |
+
+A level is heard while it is moved. Moving the level of an output or a program ends its
+mute; that of a microphone does not open it. Typing does not change anything before Enter.
+
+Above 100% the sound is amplified and can be distorted. The panel never asks for more than
+100%. If something else has set it, the panel shows the true number, all waves are bright,
+*louder* sleeps, and *quieter* goes to 100%.
+
+At 0% nothing is heard, but that is not the same as muted: the switch is on, and the number
+is 0.
+
+### Sending a program
+
+Alt E on a program, or a press on a goal. ↑ and ↓ go through the goals, Enter sends it.
+On the page of an output a program can be pulled from its seat onto the output. On every
+seat of a program a press goes to that program's row.
+
+### Changes by others
+
+The daemon tells what changes elsewhere: a volume key, another program, a headset that is
+switched off. The panel follows.
+
+- If the output or the microphone in use goes, the line at the bottom is amber and says
+  where the sound is now and how the microphone stands.
+- For 700 ms after such a change Enter and the letters do nothing but say what changed: a
+  key that was meant for the old output must not act on the new one. Shutting a microphone
+  works always.
+- For 700 ms after a microphone was shut, the first Alt W does not open it. The same for
+  the sound of something that was muted elsewhere.
+
+### The settings
+
+*General* has four switches of WirePlumber: *Call quality for earbuds* (off: their
+microphones cannot be used), *Pause when output goes*, *Mute when Bluetooth goes*, *Mute
+when unplugged*. *Messages*, F1, has what the panel has said.
+
+### The line at the bottom
+
+The first of these that holds:
+
+1. The service does not answer.
+2. What is under way: a change, a microphone that opens or shuts, a level that was asked
+   for.
+3. What was not confirmed. A microphone before a level.
+4. No output.
+5. What went, and what followed.
+6. What the chosen thing does: "2 programs play here", "Muted, keeps 60%", "Follows …".
+
+## 2. What the panel needs, and what the daemon has
+
+The daemon is `bar-daemon`. The names are those of
+`daemons/bar/crates/bar-daemon-core/src` (`audio.rs`, `api/audio.rs`) and
+`daemons/bar/crates/bar-audio-native/src/controller.rs`, which speaks to PipeWire.
+
+**The old panel read nothing from PipeWire by itself.** There is no
+`Quickshell.Services.Pipewire` anywhere in the QML. Its Audio row came from the daemon's
+state and had at most two entries. The volume keys went through the old shell
+(`GlobalShortcut` → `audio.adjust`), and for everything else it started another program, a
+mixer. So all that is missing below is missing in the daemon; nothing was lost on the
+way.
+
+One message carries everything: `audio.changed` with an `AudioState`, first in the
+snapshot under `audio`. The daemon watches the nodes `Audio/Sink` and `Audio/Source`, the
+devices, and the metadata that say which are in use. It does not watch streams, which are
+the programs.
+
+### What it tells
+
+| The panel needs | In the core | The daemon's field | How to map it, and what is missing |
+|---|---|---|---|
+| The outputs | `State::things`, `Kind::Output` | `sink_name`, `sink_description` | **Only the one in use.** Needs: every `Audio/Sink` that is connected. |
+| The microphones | `Kind::Microphone` | `source_name`, `source_description` | The same for `Audio/Source`. Monitors of outputs are not microphones and must be left out. |
+| Which one it is | `Told::key` | `sink_name`, `source_name` | The name of the node. It stays the same over a restart. |
+| What it is called, whole | `Told::name`, `Told::full` | the descriptions | A short name is **missing**: descriptions of built-in devices are long and technical. `node.nick`, or the name of the port, may do. |
+| How it is connected, what it looks like | `Link`, `Shape` | **missing** | From the device: `device.bus`, `device.form-factor`, and the port. |
+| Which are in use | `State::output`, `microphone` | `available`, `input_available` | |
+| Whether a socket is empty | it is not told at all | **missing** | The panel lists only what is connected. The daemon has to leave out ports whose `available` is `no`, and profiles without such a port. |
+| The level of an output | `Told::level` | `volume_percent: u8` | Of the output in use. It is cut at 100, so **a level above 100% is told as 100**; it should be told as it is. **While `available` is false, or `error` is set, it is 0 and means nothing**: map it to `None`. |
+| The level of a microphone | `Told::level` | **missing** | |
+| Muted | `Told::muted` | `muted`, `input_muted` | `false` also if nothing is known; map it to `None` when `available` or `input_available` is false. |
+| The programs | `Kind::Program` | **missing** | Streams: name, title, level, mute, whether it is paused, whether it plays or listens. |
+| What a program sounds on, and takes its sound from | `Told::at`, `Told::hears` | **missing** | From the links. |
+| Whether it stays on an output | `Told::goal` | **missing** | The metadata `target.object`, and the name of an output that is not here. |
+| Which microphone belongs to which headset | `Told::pair` | **missing** | Both nodes have the same device. |
+| Call quality | `Told::call` | **missing** in `bar-daemon` | The profile of the headset. `bt-daemon` knows it: `selectedAudio.active_profile_key`. |
+| How much is heard | `News::Heard` | **missing** | Peaks of the microphone in use, about ten a second, and **only while a program listens**: measuring opens the microphone too. |
+| The four settings | `State::settings` | **missing** | WirePlumber's `bluetooth.autoswitch-to-headset-profile`, `node.stream.pause-playback`-like and the two `mute-on-…-playback-removed` settings. |
+| The daemon does not answer | `News::Down` | no connection; `error` | `error` is a sentence while PipeWire is not there. It means the same to the panel. |
+| Whether something asked was done | `News::Answer` | the reply | **Missing:** codes. Every error is `audio-operation-failed` with a sentence, so a time-out, which may have worked, cannot be told from a refusal. |
+
+### What it asks
+
+Each request has a number; the answer comes back with it. After the answer the panel waits
+until a message shows the change.
+
+| The panel asks | In the core | The daemon's method | What is missing |
+|---|---|---|---|
+| Read everything | `Want::Read` | the snapshot | A method that reads anew and then answers. |
+| A level | `Want::Level` | **missing** | One exact level for any thing, by its name, together with its mute, in one step. |
+| Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. |
+| Mute an output or a program | `Want::Mute` | `audio.setMuted {muted}` | Only of the output in use. |
+| Shut every microphone | `Want::Shut` | `audio.setInputMuted {muted: true}` | It shuts only the one in use. **Another one that is open stays open.** |
+| Open the one in use | `Want::Open` | `audio.setInputMuted {muted: false}` | It should name the microphone, so that a change in between cannot open another one. |
+| Use another output | `Want::Use` | **missing** | Sets the default output. |
+| Use another microphone | `Want::Use` | **missing** | In one step: mute the new one, set it as the default, mute the one before. A microphone must not be open for a moment in between. |
+| Send a program | `Want::Send` | **missing** | Sets or clears `target.object` of the stream. |
+| Back to music quality | `Want::Use` of another microphone | **missing** | Needs nothing more, if WirePlumber switches the profile. |
+| A setting | `Want::Set` | **missing** | Writes a setting of WirePlumber, and keeps it. |
+| The mixer | nothing, the shell opens it | the old shell started it | The shell has to know which program that is. |
+| The Bluetooth panel | nothing, the shell opens it | | There is no such panel yet; until then the panel only says so. |
+
+**With today's daemon the panel is `today` and `todaymic`:** the output and the microphone in
+use, steps of 5, both mutes. `State::whole` is `false`, and everything else says "The
+service does not pass this on yet".
+
+## 3. How what moves with the clock is computed
+
+The core never asks what time it is. Every call has a `Now` with two numbers: `ms` only
+goes up, `utc` is the clock on the wall and is only used for the times in *Messages*.
+`Model::due` is the next moment at which something happens by itself.
+
+| What | From when | How long |
+|---|---|---|
+| An answer is waited for | the request | 5 s (`ANSWER_MS`), reading everything 10 s (`READ_MS`) |
+| A message is waited for that shows what was done | the answer | 2 s (`SHOW_MS`) |
+| Keys do nothing after a change by others | the message | 700 ms (`GUARD_MS`) |
+| A microphone that was shut is not opened by the next press | the same | 700 ms |
+| What is heard is shown | the last `News::Heard` | 1.5 s (`HEARD_MS`), then the line is empty |
+
+A level in the hand goes to the daemon at once. While an answer is on its way nothing more
+is sent for that thing; the last level is sent when it comes. So the daemon never has more
+than one level of one thing to do, however fast the hand is.
+
+What the daemon tells while a level is in the hand does not move the hand. If it is not an
+answer to the hand, somebody else has set it: then Escape brings back that one.
+
+## 4. What the panel promises
+
+Each is named by its test in `core/tests/promises.rs`; those marked P are also tried on
+random events in `core/tests/chance.rs`. Those marked D are about the drawing and are
+tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without a window.
+
+| Name | Promise | |
+|---|---|---|
+| `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
+| `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
+| `audio.level.step` | Louder never makes it quieter and quieter never louder, also above 100%. | P |
+| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
+| `audio.level.hand` | What the daemon tells does not move a level that is in the hand. | P |
+| `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. | |
+| `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
+| `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
+| `audio.mute.apart` | Muted and 0% are told apart: muting keeps the level, and a level of 0 does not mute. | P |
+| `audio.mute.moves` | Moving the level of an output or a program ends its mute; that of a microphone never opens it. | P |
+| `audio.mic.known` | A microphone is called shut only if the daemon has told so and nothing says otherwise. | P |
+| `audio.mic.shut` | Shutting is never refused while a microphone is open or may be, and is about every microphone. | P |
+| `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
+| `audio.mic.again` | A press right after a microphone was shut does not open it. | |
+| `audio.list.here` | Only what is connected has a row, and it has one. | P |
+| `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
+| `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
+| `audio.ask.one` | One change is under way at a time, beside the microphone's and the levels. | P |
+| `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
+| `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
+| `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
+| `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until it is read again or told. | |
+| `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so; only shutting a microphone works. | P |
+| `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
+| `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
+| `fan.level.back` | The place of a level on the fan leads back to that level. | D P |
+| `fan.hand.keeps` | Taking hold beside the bright wave does not move it. | P |
+| `flow.seats.apart` | No two seats touch, and all stay on the picture. | D P |
+
+## 5. Questions for the owner
+
+1. **Alt B and Alt A act at once in the narrow list.** They open something else and change
+   nothing, and the design has them so. The decision was about quieter, louder and mute.
+   Shall these two need two presses as well?
+2. **What is louder than 100%?** The panel shows it and never asks for it. Do you want to
+   go above 100% from here, for a recording that is too quiet?
+3. **A socket with nothing in it is not listed**, as a device that is not connected. The
+   design had a setting for it. Is that what you meant?
+4. **A level is heard while it is moved.** With Escape it goes back, but it was loud for a
+   moment. End at once takes it to 100%. Is that right for headphones, or shall a jump of
+   more than, say, 30% wait for Enter?
+5. **Shall Alt W shut a microphone that only one program uses,** if that is not the one in
+   use? It shuts every one now.
+6. **Which program is the full mixer?** The old shell had it written down. The shell can
+   start it when somebody says which.
+7. **Steps of 5%** are those of the old shell. The volume keys are not part of this panel;
+   they should take the same steps.
+8. **Who drew the pictures of the devices and programs?** They are used as the design has
+   them, as those of the other panels are; see `design/README.md`.
