@@ -1,7 +1,7 @@
 //! Several real processes on one database: what only they can show.
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -21,8 +21,14 @@ impl Other {
     /// `hold` begins a write transaction and stays in it; `idle` only has the
     /// store open.
     fn start(command: &str, root: &Path) -> Self {
+        Self::numbered(command, root, 1)
+    }
+
+    /// `commit` commits one transaction with this number.
+    fn numbered(command: &str, root: &Path, number: i64) -> Self {
         let mut child = Command::new(PROGRAM)
             .arg(command)
+            .args(["--seed", &number.to_string()])
             .arg("--dir")
             .arg(root)
             .stdout(Stdio::piped())
@@ -110,6 +116,63 @@ async fn a_stalled_writer_elsewhere_is_waited_for_only_so_long() {
     add(&notes, "after").await.unwrap();
     assert_eq!(noted(), [0]);
     assert_eq!(count(&notes).await, 2);
+}
+
+/// The first process to open the file has its own idea of what is in the log.
+/// It must not make it everybody's when it needs a connection: what the others
+/// have committed would be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_process_forgets_nothing_the_others_commit() {
+    let root = tempfile::tempdir().unwrap();
+    // The last writer before a cold start was killed while writing to the log.
+    drop(Other::numbered("commit", root.path(), 101));
+    let log = root.path().join("data/she3list.db-wal");
+    let mut log = std::fs::File::options().append(true).open(log).unwrap();
+    log.write_all(&[7; 5000]).unwrap();
+    let store = start(root.path());
+    let notes = ready(&store).await;
+    add(&notes, "first").await.unwrap();
+    let theirs = store.reader(ReadOnly {
+        name: "w0",
+        identity: "w0",
+        versions: 1..=1,
+    });
+    let there = sql!("SELECT count(*) FROM w0__head");
+    for number in 2..6 {
+        let other = Other::numbered("commit", root.path(), 100 + number);
+        add(&notes, "between").await.unwrap();
+        // More at once than there are connections, and one for a snapshot.
+        let long = "SELECT count(*) FROM notes__all x, notes__all y, \
+                    (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50000) \
+                    SELECT i FROM n)";
+        // The first times only the snapshot: a read might stop the test before
+        // the loss is noticed.
+        let read = async || match number {
+            2 | 3 => Ok(Vec::new()),
+            _ => notes.query(sql!(long)).await,
+        };
+        let (a, b, c, d, e, f, snapshot) = tokio::join!(
+            read(),
+            read(),
+            read(),
+            read(),
+            read(),
+            read(),
+            store.snapshot()
+        );
+        for read in [a, b, c, d, e, f] {
+            read.unwrap();
+        }
+        snapshot.result.unwrap();
+        add(&notes, "after").await.unwrap();
+        // Whoever cleans up after this one empties the log.
+        drop(other);
+        drop(Other::start("hold", root.path()));
+        add(&notes, "and on").await.unwrap();
+        let rows = theirs.query(there.clone()).await.unwrap();
+        assert_eq!(rows[0].integer(0), Some(number), "committed elsewhere");
+    }
+    assert!(store.health().last_recovery.is_none());
 }
 
 /// While the turn of a killed writer is unfinished, a process does not join the

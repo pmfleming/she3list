@@ -271,6 +271,24 @@ pub fn hold(directory: &Path) {
     });
 }
 
+/// Commit one transaction to `w0`, say so, and keep the store open.
+pub fn commit(directory: &Path, tx: i64) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let store = Store::start(config(directory), vec![registration(0)]);
+        let namespace = store.namespace("w0");
+        let ready = namespace.ready_within(Duration::from_secs(30)).await;
+        let statements = statements(0, tx, 3, 1000);
+        ready
+            .expect("ready")
+            .write(statements)
+            .await
+            .expect("write");
+        println!("ready");
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    });
+}
+
 /// Start the store without namespaces, use it, and end it completely.
 pub fn with_store<T>(directory: &Path, body: impl FnOnce(&Store) -> T) -> T {
     let store = Store::start(config(directory), Vec::new());

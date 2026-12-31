@@ -30,6 +30,7 @@ pub fn quick_config(directory: impl Into<PathBuf>) -> StoreConfig {
         retry: Duration::from_millis(50),
         poll: Duration::from_millis(50),
         snapshot_interval: None,
+        several_in_one_process: true,
         ..StoreConfig::new(directory)
     }
 }

@@ -8,7 +8,7 @@ use crate::error::EngineError;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
 };
 use turso::{
@@ -81,6 +81,16 @@ fn classify(error: LimboError) -> EngineError {
     }
 }
 
+/// Tells whether a database that was closed is really gone. Every connection
+/// keeps its database alive.
+pub(crate) struct Trace(Weak<core::Database>);
+
+impl Trace {
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
 impl Database {
     pub(crate) fn open(path: &Path, mode: Mode) -> Result<Self, EngineError> {
         let path = path
@@ -99,6 +109,10 @@ impl Database {
                 .map(Self)
                 .map_err(classify)
         })
+    }
+
+    pub(crate) fn trace(&self) -> Trace {
+        Trace(Arc::downgrade(&self.0))
     }
 
     /// A connection that never touches the log on its own account: when the

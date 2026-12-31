@@ -23,19 +23,13 @@ use store_logic::lifecycle::Waiting;
 const READERS: usize = 4;
 
 /// All connections of a process: those of the readers, one for snapshots and
-/// one that writes. They are made together when the file is opened.
+/// one that writes. They are made together when the file is opened, and never
+/// later (`Opened::connections`).
 pub(crate) const CONNECTIONS: usize = READERS + 2;
-
-#[derive(Default)]
-struct Readers {
-    idle: Vec<Connection>,
-    /// Thrown away after a failure. Made again when somebody needs one.
-    missing: usize,
-}
 
 pub(crate) struct Live {
     // Dropped in this order: connections, then the database and its lock.
-    readers: Mutex<Readers>,
+    idle: Mutex<Vec<Connection>>,
     returned: Condvar,
     active: Mutex<Vec<Connection>>,
     for_snapshots: Connection,
@@ -87,23 +81,16 @@ impl From<EngineError> for Unread {
 }
 
 /// A reader's connection, which `close` can interrupt. It goes back to the
-/// others at the end, unless something is wrong with it.
+/// others at the end. If something is wrong with it, everything is closed soon.
 struct Borrowed<'a> {
     live: &'a Live,
     connection: Connection,
-    broken: bool,
 }
 
 impl Drop for Borrowed<'_> {
     fn drop(&mut self) {
         locked(&self.live.active).retain(|other| !Arc::ptr_eq(other, &self.connection));
-        let mut readers = locked(&self.live.readers);
-        if self.broken || engine::in_transaction(&self.connection) {
-            readers.missing += 1;
-        } else {
-            readers.idle.push(self.connection.clone());
-        }
-        drop(readers);
+        locked(&self.live.idle).push(self.connection.clone());
         self.live.returned.notify_one();
     }
 }
@@ -131,7 +118,7 @@ impl Live {
             }
         }
         Ok(Self {
-            readers: Mutex::new(Readers { idle, missing: 0 }),
+            idle: Mutex::new(idle),
             returned: Condvar::new(),
             active: Mutex::default(),
             for_snapshots,
@@ -166,7 +153,7 @@ impl Live {
         }
         self.check_open()?;
         self.config.faults.fail(Fault::Read)?;
-        let mut borrowed = self.borrow(self.config.read_limit)?;
+        let borrowed = self.borrow(self.config.read_limit)?;
         let connection = &borrowed.connection;
         // Until the last statement has ended.
         let _reading = turns::reading(&self.layout, self.config.read_limit)?;
@@ -182,38 +169,32 @@ impl Live {
                 .map_err(Unread::from)
                 .and_then(|_| self.read_on(connection, expected.as_ref(), statements, deadline));
         }
-        borrowed.broken = matches!(&result, Err(unread) if unread.damage.is_some());
+        if let Err(unread) = &mut result
+            && unread.damage.is_none()
+            && engine::in_transaction(connection)
+        {
+            unread.damage = Some("a read could not be ended".into());
+        }
         result
     }
 
     /// Wait for a connection that nobody reads with.
     fn borrow(&self, limit: Duration) -> Result<Borrowed<'_>, ReadError> {
         let started = Instant::now();
-        let mut readers = locked(&self.readers);
+        let mut idle = locked(&self.idle);
         let connection = loop {
             self.check_open()?;
-            if let Some(connection) = readers.idle.pop() {
+            if let Some(connection) = idle.pop() {
                 break connection;
             }
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 return Err(ReadError::TimedOut);
             }
-            if readers.missing > 0 {
-                readers.missing -= 1;
-                drop(readers);
-                match self.replacement(left) {
-                    Ok(connection) => break connection,
-                    Err(error) => {
-                        locked(&self.readers).missing += 1;
-                        return Err(error.into());
-                    }
-                }
-            }
             // Not for longer, so that a closing store is noticed.
-            readers = self
+            idle = self
                 .returned
-                .wait_timeout(readers, left.min(Duration::from_millis(50)))
+                .wait_timeout(idle, left.min(Duration::from_millis(50)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         };
@@ -221,18 +202,7 @@ impl Live {
         Ok(Borrowed {
             live: self,
             connection,
-            broken: false,
         })
-    }
-
-    fn replacement(&self, limit: Duration) -> Result<Connection, EngineError> {
-        let connection = {
-            let _alone = turns::connecting(&self.layout, limit)?;
-            self.opened.database.connect()?
-        };
-        let _reading = turns::reading(&self.layout, limit)?;
-        configure(&connection, &self.config)?;
-        Ok(connection)
     }
 
     fn read_on(

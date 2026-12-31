@@ -1,6 +1,7 @@
 //! What this crate relies on in Turso, checked on the bare engine. When
 //! the engine is upgraded, this says first what has changed.
 use std::{
+    panic::AssertUnwindSafe,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -315,22 +316,26 @@ fn canary_a_sound_database_panics_once_after_a_large_write_was_killed() {
     }
     let image = root.path().join("b.db");
     crash(&path, &image);
-    let write = |id: i32| {
+    let mut opened = std::sync::Weak::new();
+    let mut write = |id: i32| {
         let database = open(&image, OpenFlags::default(), true).unwrap();
+        opened = Arc::downgrade(&database);
         let connection = database.connect().unwrap();
         connection
             .execute(format!("INSERT INTO a__t VALUES({id},'next',0)"))
             .unwrap();
         cell(&connection, "PRAGMA integrity_check")
     };
-    let panic = std::panic::catch_unwind(|| write(5000)).expect_err("the fault is gone");
+    let panic =
+        std::panic::catch_unwind(AssertUnwindSafe(|| write(5000))).expect_err("the fault is gone");
     let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
         message.contains("must increase monotonically"),
         "another panic: {message}"
     );
-    let again = std::panic::catch_unwind(|| write(5001)).expect("only once");
+    let again = std::panic::catch_unwind(AssertUnwindSafe(|| write(5001))).expect("only once");
     assert_eq!(again, "ok");
+    assert_eq!(opened.strong_count(), 0, "a panic leaves nothing open");
     let database = open(&image, OpenFlags::default(), true).unwrap();
     let connection = database.connect().unwrap();
     let count = |which: &str| {
@@ -348,9 +353,9 @@ fn canary_a_sound_database_panics_once_after_a_large_write_was_killed() {
 /// A process that opened the database after a crash, and so read the log
 /// itself, frees the reader slots of its own running transactions whenever it
 /// makes another connection. The transaction panics when it ends, and until
-/// then a checkpoint elsewhere does not see it. When this is fixed, `live.rs`
-/// may connect whenever it likes: then delete `connecting` in `src/turns.rs`
-/// and `Opened::connections` in `src/session.rs`.
+/// then a checkpoint elsewhere does not see it. When this and the next one are
+/// fixed, connections may be made whenever they are needed: then delete
+/// `Opened::connections` and `Only` in `src/session.rs`.
 #[test]
 fn canary_connecting_frees_the_reader_slots_of_the_same_process() {
     let root = tempfile::tempdir().unwrap();
@@ -379,6 +384,44 @@ fn canary_connecting_frees_the_reader_slots_of_the_same_process() {
         message.contains("reader slot released by non-owner"),
         "another panic: {message}"
     );
+}
+
+/// The same process, if it was the first to open the file, also replaces the
+/// shared index of the log by what it knows itself. What another process has
+/// committed is not in there, and the next checkpoint throws it away, without
+/// a word from the integrity check.
+#[test]
+fn canary_connecting_forgets_what_other_processes_committed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (_database, _connection) = filled(&path, 10, true);
+    let kept = |name: &str, connect_later: bool| {
+        let image = root.path().join(name);
+        crash(&path, &image);
+        std::fs::remove_file(format!("{}-tshm", image.display())).unwrap();
+        let database = open(&image, OpenFlags::default(), true).unwrap();
+        let connect = || {
+            let connection = database.connect().unwrap();
+            connection.wal_auto_actions_disable();
+            connection
+        };
+        let ours = connect();
+        let early = (!connect_later).then(connect);
+        rows(&ours, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        let other = join(&image, "UPDATE a__t SET v='theirs' WHERE id=5").wait();
+        assert!(other.unwrap().success());
+        ours.execute("INSERT INTO a__log(v) VALUES('ours')")
+            .unwrap();
+        let late = connect_later.then(connect);
+        ours.execute("INSERT INTO a__log(v) VALUES('ours')")
+            .unwrap();
+        rows(&ours, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        assert_eq!(cell(&ours, "PRAGMA integrity_check"), "ok");
+        drop((early, late));
+        cell(&ours, "SELECT v FROM a__t WHERE id=5") == "theirs"
+    };
+    assert!(kept("b.db", false), "the workaround works");
+    assert!(!kept("c.db", true), "the fault is gone");
 }
 
 /// Databases on which a writer was killed after it had written its COMMIT to
@@ -451,11 +494,12 @@ fn append(path: &Path, bytes: &[u8]) {
     std::io::Write::write_all(&mut file, bytes).unwrap();
 }
 
-/// Another process that opens the file and ends.
-fn join(path: &Path) -> std::process::Child {
+/// Another process that opens the file, runs `sql`, and ends.
+fn join(path: &Path, sql: &str) -> std::process::Child {
     std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "joining_process"])
         .env("TURSO_FACTS_JOIN", path)
+        .env("TURSO_FACTS_SQL", sql)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap()
@@ -466,7 +510,12 @@ fn join(path: &Path) -> std::process::Child {
 fn joining_process() {
     if let Some(path) = std::env::var_os("TURSO_FACTS_JOIN") {
         let database = open(Path::new(&path), OpenFlags::default(), true).unwrap();
-        drop(database.connect().unwrap());
+        let connection = database.connect().unwrap();
+        connection.wal_auto_actions_disable();
+        let sql = std::env::var("TURSO_FACTS_SQL").unwrap();
+        if !sql.is_empty() {
+            connection.execute(sql).unwrap();
+        }
     }
 }
 
@@ -485,7 +534,7 @@ fn canary_a_process_that_joins_makes_readers_miss_the_log() {
         reader.execute("BEGIN").unwrap();
         assert_eq!(read(0), "new");
         append(&path, commit);
-        let mut other = join(&path);
+        let mut other = join(&path, "");
         let (mut id, mut wrong) = (0, 0);
         while other.try_wait().unwrap().is_none() {
             id = (id + 1009) % ROWS;
@@ -524,7 +573,7 @@ fn canary_a_half_built_index_loses_what_was_committed() {
         assert_eq!(cell(&survivor, whole), ROWS.to_string());
         append(&path, &killed.commits[0]);
         let (before, _) = index(&path);
-        let mut other = join(&path);
+        let mut other = join(&path, "");
         while index(&path).0 >= before && other.try_wait().unwrap().is_none() {}
         other.kill().unwrap();
         other.wait().unwrap();

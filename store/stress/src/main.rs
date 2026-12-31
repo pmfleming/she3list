@@ -168,6 +168,7 @@ fn main() -> ExitCode {
         Some("probe") => large::probe(&options),
         Some("hold") => hold(&options),
         Some("idle") => idle(&options),
+        Some("commit") => commit(&options),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -217,6 +218,12 @@ fn worker(options: &Options) -> ExitCode {
 /// Take the write lock and sit on it until killed. For the tests.
 fn hold(options: &Options) -> ExitCode {
     store_layer::hold(&options.data());
+    ExitCode::SUCCESS
+}
+
+/// Commit one transaction, numbered by the seed. For the tests.
+fn commit(options: &Options) -> ExitCode {
+    store_layer::commit(&options.data(), options.seed as i64);
     ExitCode::SUCCESS
 }
 

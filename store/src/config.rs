@@ -31,6 +31,8 @@ pub struct StoreConfig {
     /// How often old rows are deleted when nothing is written.
     pub sweep_interval: Duration,
     pub cache_kib: u32,
+    /// Only for tests, where several stores play several processes.
+    pub(crate) several_in_one_process: bool,
     pub(crate) faults: Faults,
 }
 
@@ -48,6 +50,7 @@ impl StoreConfig {
             snapshots_kept: 5,
             sweep_interval: Duration::from_secs(60 * 60),
             cache_kib: 1024,
+            several_in_one_process: false,
             faults: Faults::default(),
         }
     }

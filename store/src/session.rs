@@ -9,13 +9,15 @@ use crate::{
     error::EngineError,
     faults::{Fault, Faults},
     files::{self, Create, Layout, Lock, SIDE_FILES, beside},
-    live::CONNECTIONS,
+    live::{CONNECTIONS, locked},
     snapshots,
 };
 use std::{
+    collections::BTreeMap,
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use store_logic::{
@@ -83,14 +85,72 @@ impl RecoveryRecord {
 }
 
 pub(crate) struct Opened {
-    /// Made while nobody could have a transaction open, which is the only safe
-    /// moment (`turns::connecting`).
+    /// All that this process will ever have. On 0.8.4 the process that opened
+    /// the file first replaces the shared index of the log, whenever it makes
+    /// another connection, by what it knows itself. What other processes have
+    /// committed is missing there, and the next checkpoint throws it away. It
+    /// also frees the reader slots of its own running transactions.
     pub(crate) connections: Vec<Connection>,
-    pub(crate) database: Database,
+    // Kept for as long as the connections.
+    _database: Database,
     /// Which file this is, to notice when the name points to another one.
     pub(crate) file: (u64, u64),
     // Dropped after the database.
     _session: Lock,
+    _only: Only,
+}
+
+/// The directories this process has open, or has closed without the engine
+/// letting go. A second store on the same one, or the engine's old view of it,
+/// would make connections when the process has some already.
+static IN_USE: Mutex<BTreeMap<PathBuf, Holder>> = Mutex::new(BTreeMap::new());
+
+enum Holder {
+    Store,
+    Engine(engine::Trace),
+}
+
+struct Only {
+    directory: Option<PathBuf>,
+    database: Option<engine::Trace>,
+}
+
+impl Only {
+    fn one(config: &StoreConfig, layout: &Layout) -> Result<Self, NotOpened> {
+        let mut only = Self {
+            directory: None,
+            database: None,
+        };
+        if config.several_in_one_process {
+            return Ok(only);
+        }
+        let directory = fs::canonicalize(&layout.directory)?;
+        let mut in_use = locked(&IN_USE);
+        let refusal = match in_use.get(&directory) {
+            Some(Holder::Store) => "this process has the database open already, in another store",
+            Some(Holder::Engine(trace)) if trace.is_alive() => {
+                "the engine did not let go of the closed database; restart this process"
+            }
+            Some(Holder::Engine(_)) | None => {
+                in_use.insert(directory.clone(), Holder::Store);
+                only.directory = Some(directory);
+                return Ok(only);
+            }
+        };
+        Err(NotOpened::new(Waiting::Unavailable, refusal))
+    }
+}
+
+impl Drop for Only {
+    fn drop(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            let mut in_use = locked(&IN_USE);
+            match self.database.take().filter(engine::Trace::is_alive) {
+                Some(trace) => in_use.insert(directory, Holder::Engine(trace)),
+                None => in_use.remove(&directory),
+            };
+        }
+    }
 }
 
 impl Opened {
@@ -225,6 +285,7 @@ pub(crate) fn open(
 ) -> Result<Opened, NotOpened> {
     config.faults.fail(Fault::Open)?;
     files::private_directory(&layout.directory)?;
+    let mut only = Only::one(config, layout)?;
     let version = engine::version()?;
     let busy = || {
         let detail = "another process has been opening or recovering the database for too long";
@@ -273,9 +334,10 @@ pub(crate) fn open(
                 let _nobody_reads =
                     Lock::exclusive_within(&layout.readers(), config.busy_wait / 2, &stopping)?
                         .ok_or_else(|| NotOpened::new(Waiting::Opening, READING))?;
-                let attempt = || {
+                let mut attempt = || {
                     engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
                     let database = open_main(&main)?;
+                    only.database = Some(database.trace());
                     if alone {
                         settle_in(layout, &database, version)?;
                         // The log is empty, whatever the last writer left.
@@ -286,7 +348,7 @@ pub(crate) fn open(
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok((database, connections))
                 };
-                match insist(attempt) {
+                match insist(&mut attempt) {
                     Ok((database, connections)) => {
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
@@ -297,9 +359,10 @@ pub(crate) fn open(
                         };
                         return Ok(Opened {
                             connections,
-                            database,
+                            _database: database,
                             file: identity(&main)?,
                             _session: held.ok_or_else(busy)?,
+                            _only: only,
                         });
                     }
                     Err(error) => match (session, error.alarm()) {
