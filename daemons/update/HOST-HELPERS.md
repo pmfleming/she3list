@@ -79,15 +79,8 @@ Passed:
 
 ### Current-worktree limitation
 
-A fresh `local-build preflight /etc/nixos` still refuses unrelated untracked files:
-
-```text
-nm-daemon/docs/quality-five-followup.md
-shelllist/activity/NotificationValidation.qml
-shelllist/docs/daemon-opportunities-2026-10-08.md
-shelllist/docs/qml-maintenance-2026-10-08.md
-shelllist/qml/Shelllist/Ui/ChoiceEditSession.qml
-```
+At the time, a fresh `local-build preflight /etc/nixos` refused five unrelated
+untracked files, one in the checkout of nm-daemon and four in that of Shelllist.
 
 These were neither staged nor ignored. Frozen-graph success is **not** validation
 of subsequent concurrent project changes. Resolve tracking through those owners,
