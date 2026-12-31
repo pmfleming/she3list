@@ -44,9 +44,10 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 | `playing` | `play`, filled. |
 | `back30`, `on30`, `bar`, `film`, `book`, `sound`, `blip`, `disc`, `aim`, `go`, `sound-to`, `dead`; the pictures `film`, `podcast`, `book` | Drawn for this repository for the Media panel, under its licence. They were not part of the comparison. |
 | The signs `turn`, `to-now`, `compass`, `find-again`, `sky`, `snow`, `feels`, `wind`, `rain`, `lowest`; the pictures `sun`, `moon` and all that begin with `sky-` | Drawn in the design of the Time and weather panel. They were not part of the comparison. |
+| The signs `auto`, `calibrate`, `cell`, `charge-full`, `critical`, `cup`, `days`, `fast`, `flake`, `hash`, `health`, `levels`, `linked`, `look`, `low`, `ranks`, `scales`, `shield-off`, `sleep-both`, `stops`, `trickle`; the pictures `balanced`, `hibernate`, `padlock`, `performance`, `saver`, `suspend` | Drawn in the design of the Battery panel. They were not part of the comparison. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin not established: every icon in the last two lines of the table.** The likely origin is
+**Origin not established: every icon in the last three lines of the table.** The likely origin is
 that they were drawn for this design, because its rules ask for that, but no
 record says so. The owner should confirm it before the repository is published.
 Material Symbols was not compared: its icons are filled outlines, not strokes, so
