@@ -81,7 +81,7 @@ impl Audio {
         }
     }
 
-    fn row_look(&self, thing: &Thing) -> RowData {
+    pub(crate) fn row_look(&self, thing: &Thing) -> RowData {
         let model = &self.model;
         let (art, hue) = portrait_of(thing);
         let mut row = RowData::new(thing.id.0, art, hue, string(&thing.told.name));

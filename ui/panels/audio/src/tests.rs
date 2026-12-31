@@ -4,12 +4,15 @@
 //! panel at random.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use audio_core::gate::Gate;
+use audio_core::level::LEAP;
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
+use audio_core::show::Stage;
 use audio_core::text::Text;
 use frame::Looks as _;
 use frame::PanelView;
@@ -18,8 +21,10 @@ use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
 };
+use kit::Sign;
 use kit::fan::Waves;
 use kit::flow;
+use kit::row::Fact;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::Value;
 use kit_core::core::ids::{FieldId, StateId};
@@ -30,17 +35,21 @@ use crate::ids::*;
 use crate::panel::{Audio, Item};
 use crate::picture;
 use crate::pretend::Pretend;
+use crate::said::Hears;
 use crate::source::Source;
 
 /// The made-up daemon, and a list of what it was asked.
 struct Watched {
     daemon: Rc<RefCell<Pretend>>,
     asked: Rc<RefCell<Vec<Ask>>>,
+    /// The same, for [`Desk::check`].
+    levels: Rc<RefCell<Vec<Ask>>>,
 }
 
 impl Source for Watched {
     fn ask(&mut self, now: u64, ask: Ask) {
         self.asked.borrow_mut().push(ask.clone());
+        self.levels.borrow_mut().push(ask.clone());
         self.daemon.borrow_mut().ask(now, ask);
     }
     fn utc(&self, now: u64) -> i64 {
@@ -60,12 +69,26 @@ impl Source for Watched {
     }
 }
 
+/// What the last check has seen of the levels: `audio.level.leap` is about what was asked
+/// before.
+#[derive(Default)]
+struct Loud {
+    /// The level that was asked for last of a thing, or told.
+    last: HashMap<String, u32>,
+    /// What the hand held, and the level that Escape brings back.
+    hand: Option<(String, u32)>,
+    /// What the hand has let go. It may be asked for only later.
+    meant: HashMap<String, u32>,
+}
+
 struct Desk {
     app: TestAppContext,
     window: AnyWindowHandle,
     view: Entity<PanelView<Audio>>,
     daemon: Rc<RefCell<Pretend>>,
     asked: Rc<RefCell<Vec<Ask>>>,
+    levels: Rc<RefCell<Vec<Ask>>>,
+    loud: Loud,
 }
 
 impl Drop for Desk {
@@ -88,9 +111,11 @@ impl Desk {
         let told = daemon.told();
         let daemon = Rc::new(RefCell::new(daemon));
         let asked = Rc::<RefCell<Vec<Ask>>>::default();
+        let levels = Rc::<RefCell<Vec<Ask>>>::default();
         let source = Box::new(Watched {
             daemon: daemon.clone(),
             asked: asked.clone(),
+            levels: levels.clone(),
         });
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
@@ -110,6 +135,8 @@ impl Desk {
             view,
             daemon,
             asked,
+            levels,
+            loud: Loud::default(),
         };
         desk.wait(1);
         desk
@@ -367,6 +394,121 @@ impl Desk {
         (x, kit::fan::MIDDLE)
     }
 
+    /// `audio.level.leap`: nothing is asked to be more than 30% louder than it was asked
+    /// to be last, or told, unless the hand has let go of it or brings it back.
+    fn check_levels(&mut self, step: &str) {
+        let asked: Vec<_> = self.levels.borrow_mut().drain(..).collect();
+        let mut loud = std::mem::take(&mut self.loud);
+        let (last, hand, waits) = self.look(|it| {
+            let model = &it.panel().model;
+            let key = |id| model.thing(id).map(|it| string(&it.told.key));
+            let last = model.things.iter().filter_map(|it| {
+                let told = model.told_level(it.id);
+                let last = match model.wait(it.id) {
+                    Some(wait) if wait.said && wait.told => told.map(|it| it.min(wait.sent)),
+                    Some(wait) => Some(wait.sent),
+                    None => told,
+                };
+                Some((string(&it.told.key), last?))
+            });
+            let hand = model.hand.and_then(|it| Some((key(it.id)?, it.was)));
+            let waits = model.waits.iter();
+            let waits = waits.filter_map(|it| Some((key(it.id)?, it.level)));
+            (
+                last.collect::<HashMap<_, _>>(),
+                hand,
+                waits.collect::<HashMap<_, _>>(),
+            )
+        });
+        let brings_back = loud.hand.take();
+        if let Some((key, _)) = &brings_back
+            && hand.as_ref().is_none_or(|it| it.0 != *key)
+        {
+            loud.meant.remove(key);
+            loud.meant
+                .extend(waits.get_key_value(key).map(|(a, b)| (a.clone(), *b)));
+        }
+        for ask in asked {
+            let key = string(&ask.key);
+            let last = loud.last.get(&key).copied();
+            let to = match ask.want {
+                Want::Level { to, .. } => to,
+                Want::Step(by) => (i64::from(last.unwrap()) + by).clamp(0, 100) as u32,
+                _ => continue,
+            };
+            let last = last.expect("only a level that was told can be changed");
+            let meant = loud.meant.remove(&key).is_some_and(|it| to <= it);
+            let back = brings_back
+                .as_ref()
+                .is_some_and(|it| it.0 == key && to <= it.1);
+            assert!(
+                to <= last + LEAP || meant || back,
+                "after {step}: {key} goes from {last}% to {to}%"
+            );
+            loud.last.insert(key, to);
+        }
+        (loud.last, loud.hand) = (last, hand);
+        self.loud = loud;
+    }
+
+    /// `audio.mic.known`: all that is seen of a microphone says what `gate` says, and what
+    /// is open is not called shut.
+    fn check_microphones(&self, step: &str) {
+        self.look(|it| {
+            let audio = it.panel();
+            let model = &audio.model;
+            if model.stage() != Stage::Things {
+                return;
+            }
+            let mut any = false;
+            for thing in &model.things {
+                let id = thing.id;
+                let name = string(&thing.told.name);
+                if thing.told.kind == Kind::Program {
+                    let hears = audio.voice().heard_by(thing);
+                    let gate = model
+                        .hears(thing)
+                        .map(|it| (model.gate(it), model.level(it)));
+                    let silent = match gate {
+                        Some((gate, level)) => {
+                            gate == Gate::Shut || gate == Gate::Open && level == Some(0)
+                        }
+                        None => thing.told.hears.is_none(),
+                    };
+                    assert_eq!(hears == Hears::Nothing, silent, "after {step}: {name}");
+                    continue;
+                }
+                if thing.told.kind != Kind::Microphone {
+                    continue;
+                }
+                let shut = model.gate(id) == Gate::Shut;
+                any |= !shut;
+                assert!(
+                    !shut || thing.told.muted == Some(true),
+                    "after {step}: {name}"
+                );
+                let turns = model.turning.is_some_and(|it| it.id == id);
+                let end = audio.row_look(thing).fact;
+                let says = matches!(&end, Fact::Told(Sign::MicOff, ..));
+                assert_eq!(
+                    says,
+                    shut && !turns && !thing.told.empty,
+                    "after {step}: {end:?}"
+                );
+                if model.chosen != Some(id) {
+                    continue;
+                }
+                let scene = audio.scene_of(thing).gate.expect("a microphone has a gate");
+                assert_eq!(scene.open == Some(false), shut, "after {step}: {name}");
+                let waves = audio.fan(thing, LEVEL).waves;
+                assert_eq!(waves == Waves::Quiet, shut, "after {step}: {name}");
+            }
+            if any {
+                assert_ne!(audio.command(GATE).on, Some(false), "after {step}");
+            }
+        });
+    }
+
     /// The record, the engine and the screen say the same.
     fn check(&mut self, step: &str) {
         // What is due stays ahead. Otherwise the panel would wake without an end, or say
@@ -468,6 +610,8 @@ impl Desk {
             wrong
         });
         assert!(wrong.is_empty(), "after {step}: {}", wrong.join("; "));
+        self.check_levels(step);
+        self.check_microphones(step);
         let says = self.says();
         let shown = self.look(|it| {
             let rows = it.engine().view().rows.iter();
