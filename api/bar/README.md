@@ -25,7 +25,7 @@ had before the row moved.
 | 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | done |
 | 5 | Battery | `power-daemon` | `battery.*` (11) | `battery.changed` | yes, except the texts for display; the operations read by hand | done |
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | yes | done |
-| 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | yes; the types are next to code that reads files | planned |
+| 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | yes; the types are next to code that reads files | done |
 | 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | planned |
 | 9 | Notifications | `notification-daemon` | `notifications.*` (19) | `notifications.changed`, `notifications.active.changed` | yes; three requests inside functions | planned |
 | 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |

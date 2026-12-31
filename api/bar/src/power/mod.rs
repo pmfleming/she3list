@@ -3,3 +3,4 @@
 pub mod battery;
 pub mod operations;
 pub mod profile;
+pub mod sleep;

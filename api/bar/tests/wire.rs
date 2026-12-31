@@ -10,7 +10,7 @@ use bar_api::{
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods,
-    power::{battery, operations, profile},
+    power::{battery, operations, profile, sleep},
     read_body, read_result,
     replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
     snapshot, status, stream,
@@ -149,6 +149,14 @@ typed!(
     profile::ResumeAutomatic,
     profile::SetBatteryAware,
     profile::SetActionEnabled,
+    sleep::Lock,
+    sleep::Suspend,
+    sleep::Hibernate,
+    sleep::SetKeepAwake,
+    sleep::SetPolicy,
+    sleep::Idle,
+    sleep::CancelCritical,
+    sleep::SetCriticalPolicy,
 );
 
 fn typed(name: &str) -> Option<&'static Method> {
@@ -160,8 +168,6 @@ const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
     stream::COMPOSITOR,
-    stream::POWER_SLEEP,
-    stream::SLEEP_POLICY,
     stream::DISPLAY_POLICY,
     stream::NOTIFICATIONS,
     stream::NOTIFICATION_ACTIVE,
@@ -325,6 +331,7 @@ const CLOSED: &[&str] = &[
     "effective_place",
     "places",
     "schedule",
+    "policy",
     "capabilities",
     "item",
 ];
@@ -400,7 +407,9 @@ fn the_example_of_every_method_is_a_call() {
             })+
         };
     }
-    examples!(snapshot, status, activity, battery, operations, profile);
+    examples!(
+        snapshot, status, activity, battery, operations, profile, sleep
+    );
 }
 
 #[test]

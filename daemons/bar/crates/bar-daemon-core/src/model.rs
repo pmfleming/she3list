@@ -14,6 +14,9 @@ pub(crate) use bar_api::power::battery::{
 pub(crate) use bar_api::power::profile::{
     BatteryAutomationState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState,
 };
+pub(crate) use bar_api::power::sleep::{
+    PowerSleepState, SleepInhibitor, SleepOperation, SleepPolicyState,
+};
 pub(crate) use bar_api::status::media::{
     MediaContentType, MediaContentTypeSource, MediaControlMode, MediaPlayer, MediaSource,
     MediaSourceService, MediaState,
@@ -39,7 +42,7 @@ pub(crate) struct BarSnapshot {
     pub power_profile: PowerProfileState,
     pub power_sleep: PowerSleepState,
     #[serde(default)]
-    pub sleep_policy: crate::sleep_policy::SleepPolicyState,
+    pub sleep_policy: SleepPolicyState,
     #[serde(default)]
     pub display_policy: crate::display_policy::DisplayPolicyState,
     pub osd_hardware: OsdHardwareState,
@@ -65,47 +68,6 @@ pub(crate) struct CompositorState {
     /// None until a successful observation; retained (but unavailable) on error.
     pub animations_enabled: Option<bool>,
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PowerSleepState {
-    pub available: bool,
-    pub can_suspend: String,
-    pub can_hibernate: String,
-    pub preparing_for_sleep: bool,
-    /// Monotonic within this daemon lifetime; survives telemetry refreshes.
-    #[serde(default)]
-    pub resume_generation: u64,
-    #[serde(default)]
-    pub operation: SleepOperation,
-    pub lock_before_sleep: bool,
-    /// True only when logind reports this daemon's temporary sleep inhibitor.
-    #[serde(default)]
-    pub keep_awake: bool,
-    pub inhibitors: Vec<SleepInhibitor>,
-    #[serde(default)]
-    pub diagnostics: crate::sleep::diagnostics::SleepDiagnostics,
-    pub error: Option<String>,
-}
-
-/// Public sleep outcome data; tracking and lease ownership stay in the sleep domain.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SleepOperation {
-    pub id: u64,
-    pub action: String,
-    pub phase: String,
-    pub job: Option<String>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SleepInhibitor {
-    pub what: String,
-    pub who: String,
-    pub why: String,
-    pub mode: String,
-    pub uid: u32,
-    pub pid: u32,
 }
 
 pub(crate) use shelllist_update_status::api::UpdateState;

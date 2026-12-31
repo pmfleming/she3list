@@ -337,7 +337,7 @@ impl StateStore {
             .await;
     }
 
-    pub(crate) async fn update_lid(&self, lid: crate::sleep_policy::lid::LidState) {
+    pub(crate) async fn update_lid(&self, lid: bar_api::power::sleep::LidState) {
         self.update_policy_part(lid, |s| &mut s.lid).await;
     }
 
@@ -542,7 +542,7 @@ mod tests {
     async fn sleep_policy_refresh_cannot_overwrite_independent_lid_ownership() {
         let store = StateStore::default();
         let stale = store.snapshot().await.sleep_policy;
-        let lid = crate::sleep_policy::lid::LidState {
+        let lid = bar_api::power::sleep::LidState {
             closed: Some(false),
             available: true,
             managed: false,

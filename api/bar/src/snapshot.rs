@@ -8,7 +8,11 @@ use crate::{
     Published,
     activity::{ActivityState, location::TimezoneState},
     events,
-    power::{battery::BatteryState, profile::PowerProfileState},
+    power::{
+        battery::BatteryState,
+        profile::PowerProfileState,
+        sleep::{PowerSleepState, SleepPolicyState},
+    },
     replies::success,
     status::{
         audio::AudioState, brightness::BrightnessState, media::MediaState,
@@ -69,6 +73,8 @@ states! {
     Media(MediaState) in media, stream::MEDIA;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     PowerProfile(PowerProfileState) in power_profile, stream::POWER_PROFILE, schema;
+    PowerSleep(PowerSleepState) in power_sleep, stream::POWER_SLEEP;
+    SleepPolicy(SleepPolicyState) in sleep_policy, stream::SLEEP_POLICY;
     Theme(ThemeRoles) in theme, stream::THEME, schema;
     Timezone(TimezoneState) in timezone, stream::TIMEZONE;
 }

@@ -221,8 +221,8 @@ impl ApiService {
             method if power::profile::Method::parse(method).is_some() => {
                 answer!(power::profile, &self.effects, method, params)
             }
-            method if method.starts_with("powerSleep.") => {
-                sleep::dispatch(&self.state, method, params).await
+            method if power::sleep::Method::parse(method).is_some() => {
+                answer!(power::sleep, &sleep::SleepApi(&self.state), method, params)
             }
             _ => unsupported_method(method),
         }

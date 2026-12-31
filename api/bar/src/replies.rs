@@ -57,6 +57,12 @@ codes! {
     BatteryOperationInactive = "battery-operation-inactive",
     BatteryOperationFailed = "battery-operation-failed",
     PowerProfileOperationFailed = "power-profile-operation-failed",
+    PowerSleepOperationFailed = "power-sleep-operation-failed",
+    KeepAwakeFailed = "keep-awake-failed",
+    AutomaticSleepFailed = "automatic-sleep-failed",
+    SleepPolicyFailed = "sleep-policy-failed",
+    CriticalBatteryPolicyFailed = "critical-battery-policy-failed",
+    CriticalBatteryCancelFailed = "critical-battery-cancel-failed",
     OperationActive = "operation-active",
     OperationNotFound = "operation-not-found",
     /// It may have been done or not. Read the state before trying again.

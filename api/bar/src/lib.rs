@@ -143,5 +143,6 @@ modules!(
     activity,
     power::battery,
     power::operations,
-    power::profile
+    power::profile,
+    power::sleep
 );
