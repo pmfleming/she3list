@@ -1,7 +1,7 @@
 //! What a caller hears that asks wrongly. The parameters are sent as text over D-Bus:
 //! a line on the socket is JSON as a whole, so broken or missing parameters are only
 //! possible there, and the daemon reads both the same way.
-use super::{PROFILE, Result, Rig, Sent, call, json, steady};
+use super::{Context, Duration, PROFILE, Result, Rig, Sent, Value, call, json, steady};
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, ErrorSource};
 use crate::protocol::Method;
 
@@ -380,7 +380,7 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("operation.status", "wrong type", r#"{"request_id":7}"#),
 ];
 
-/// Accepted without parameters, and then something happens that takes time.
+/// Accepted without parameters, and then something happens that takes time: see [`starts`].
 const STARTS: &[&str] = &["wifi.scan", "network.statistics.watch", "hotspot.start"];
 
 pub(super) fn record(sent: &mut Sent) -> Result<()> {
@@ -423,8 +423,27 @@ pub(super) fn record(sent: &mut Sent) -> Result<()> {
             &json!({"operation":"delete","path":PROFILE}).to_string(),
         )?,
     );
+    starts(&rig, sent)?;
     codes(sent);
     rig.finish()
+}
+
+/// Empty text is no parameters for these too. What they started is given up at once.
+fn starts(rig: &Rig, sent: &mut Sent) -> Result<()> {
+    for method in STARTS {
+        let reply = call(rig, method, "")?;
+        sent.push((format!("reply {method} empty text"), steady(&reply)));
+        let started: Value = serde_json::from_str(&reply)?;
+        let id = started["data"]["result"]["request_id"]
+            .as_str()
+            .context("nothing started")?;
+        let _: String = rig.dbus()?.call("Cancel", &(id,))?;
+        let waiting = rig
+            .runtime
+            .wait_for_tasks(&[id.to_owned()], Duration::from_secs(5));
+        assert!(waiting.is_empty(), "{waiting:?} did not end");
+    }
+    Ok(())
 }
 
 /// Every code, operation and source, in the envelope of a refusal.

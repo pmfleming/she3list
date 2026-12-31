@@ -237,6 +237,9 @@ fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
 /// Empty parameters are those of a method that needs none.
 #[test]
 fn parameters_can_be_left_out_where_they_always_could() {
+    for name in ["wifi.scan", "network.statistics.watch", "hotspot.start"] {
+        assert!(Request::decode_text(name, "").is_ok(), "{name}");
+    }
     for (name, text) in messages().filter(|(name, _)| name.ends_with(" empty text")) {
         let method = name.split(' ').nth(1).unwrap();
         let read = Request::decode_text(method, "");
