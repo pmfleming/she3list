@@ -10,6 +10,7 @@ members = [
     "ui/sample",
     "ui/gallery",
     "ui/shell",
+    "ui/panels/media",
     "ui/panels/media/core",
     "checks/neighbour",
 ]

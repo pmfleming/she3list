@@ -1833,6 +1833,7 @@ dependencies = [
  "image",
  "kit",
  "log",
+ "media",
  "platform",
  "rustix",
  "sample",
@@ -3200,6 +3201,17 @@ checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
 dependencies = [
  "cfg-if",
  "digest",
+]
+
+[[package]]
+name = "media"
+version = "0.1.0"
+dependencies = [
+ "frame",
+ "gpui",
+ "kit",
+ "kit-core",
+ "media-core",
 ]
 
 [[package]]
