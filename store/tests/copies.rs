@@ -699,7 +699,10 @@ async fn an_empty_start_that_fails_goes_on_without_a_question() {
 /// has not agreed to an empty start.
 #[tokio::test(flavor = "multi_thread")]
 async fn trying_again_does_not_finish_what_has_touched_nothing() {
-    for copies in WITHOUT {
+    for (copies, wrong) in WITHOUT
+        .into_iter()
+        .flat_map(|copies| ["a bad page", "no bytes"].map(|wrong| (copies, wrong)))
+    {
         let root = tempfile::tempdir().unwrap();
         with_secret(root.path(), copies).await;
         let main = main_file(root.path());
@@ -712,7 +715,7 @@ async fn trying_again_does_not_finish_what_has_touched_nothing() {
         let store = Store::start(config, alpha(copies));
         let found = broken(&store, "alpha").await;
         assert_eq!(found.problem, Problem::Unclear);
-        damage_file(&main).unwrap();
+        spoil(&main, wrong);
         let before = std::fs::read(&main).unwrap();
         let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
         let Err(NotDone::StillBroken(found)) = again else {

@@ -675,7 +675,14 @@ pub(crate) fn open(
         (None, None) => None,
     };
     let asked = wish.asked || files::present(&layout.asked())?;
-    let mut chosen = choice_now(request, asked, earlier, look(layout)?);
+    // A file of no bytes is no database, but it is the file that he was asked
+    // about, and nothing has happened to it.
+    let there = if files::present(&main)? {
+        MainFile::Present
+    } else {
+        look(layout)?
+    };
+    let mut chosen = choice_now(request, asked, earlier, there);
     if let (Chosen::Keep, Some(begun)) = (chosen, &begun) {
         begun.clone().take_back(layout)?;
     }
