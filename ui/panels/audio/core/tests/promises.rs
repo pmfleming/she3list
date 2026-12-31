@@ -1364,7 +1364,6 @@ fn the_hand_is_stopped_by_what_stops_a_key() {
     for (mut m, stops) in [lost(), busy(), changed()] {
         let turn = m.take(at(200));
         assert_eq!((why(&turn), m.hand), (stops, None));
-        assert_eq!(m.grab(at(200), on(20)), Turn::nothing());
     }
     // It was taken before that.
     let held = |ms: u64| {

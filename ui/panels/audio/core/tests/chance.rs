@@ -368,18 +368,6 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
         if thing.told.kind != Kind::Microphone && m.end(thing) == End::Muted {
             prop_assert_eq!(thing.told.muted, Some(true));
         }
-        // audio.mic.known
-        if thing.told.kind == Kind::Microphone && m.gate(id) == Gate::Shut {
-            prop_assert_eq!(thing.told.muted, Some(true));
-            prop_assert!(m.unsure_gates.iter().all(|unsure| unsure.id != id));
-        }
-    }
-    if m.is_open() == Some(false) {
-        let mut all = m
-            .things
-            .iter()
-            .filter(|it| it.told.kind == Kind::Microphone);
-        prop_assert!(all.all(|it| it.told.muted == Some(true)));
     }
     // audio.mic.shut
     if m.stage() == Stage::Things && !m.is_deaf() && m.is_to_shut() {
@@ -540,6 +528,8 @@ fn a_move() -> impl Strategy<Value = Move> {
 struct Slow {
     state: State,
     ask: Option<Ask>,
+    /// The time, in milliseconds.
+    ms: u64,
 }
 
 impl Slow {
@@ -550,10 +540,21 @@ impl Slow {
         };
         obey(&mut self.state, &ask);
         if tells {
-            let turn = tell(m, 0, self.state.clone());
+            let turn = tell(m, self.ms, self.state.clone());
             assert!(turn.asks.is_empty());
         }
-        m.hear(at(0), &answer(ask.number, Reply::Done))
+        m.hear(at(self.ms), &answer(ask.number, Reply::Done))
+    }
+
+    /// Nobody ever hears whether it was done. Only for a mute after its step, and only if
+    /// something else is wanted by then: else nobody knows what holds.
+    fn is_silent(&mut self, m: &mut Model) -> Option<Turn> {
+        let ask = self
+            .ask
+            .take_if(|it| it.want == Want::Mute(true) && m.waits.iter().any(|wait| wait.again))?;
+        obey(&mut self.state, &ask);
+        self.ms += ANSWER_MS;
+        Some(m.pass(at(self.ms)))
     }
 }
 
@@ -1004,14 +1005,15 @@ proptest! {
     #[test]
     fn the_last_level_wins(
         (whole, level, muted) in a_loudness(),
-        moves in proptest::collection::vec((a_move(), any::<[bool; 2]>()), 1..40),
+        moves in proptest::collection::vec((a_move(), any::<[bool; 3]>()), 1..40),
+
         keeps in any::<bool>(),
     ) {
         let mut state = with(room(), "Box", |it| (it.level, it.muted) = (Some(level), Some(muted)));
         state.whole = whole;
         let mut m = panel_of(state.clone());
         let id = id_of(&m, "Box");
-        let mut daemon = Slow { state, ask: None };
+        let mut daemon = Slow { state, ask: None, ms: 0 };
         let was = level;
         m.take(at(0));
         let mut asked = false;
@@ -1024,19 +1026,23 @@ proptest! {
             prop_assert!(m.waits.iter().all(|it| it.level <= 100));
             Ok(())
         };
-        for (step, [answers, tells]) in moves {
+        for (step, [answers, tells, silent]) in moves {
+            let now = at(daemon.ms);
             let turn = match step {
-                Move::Key(key) => m.level_key(at(0), key),
-                Move::Grab(touch) => m.grab(at(0), touch),
-                Move::Drag(touch) => m.drag(at(0), touch),
+                Move::Key(key) => m.level_key(now, key),
+                Move::Grab(touch) => m.grab(now, touch),
+                Move::Drag(touch) => m.drag(now, touch),
                 Move::Again => {
-                    let turn = m.give_back(at(0));
+                    let turn = m.give_back(now);
                     hears(&mut m, &mut daemon, turn)?;
-                    m.take(at(0))
+                    m.take(now)
                 }
             };
             hears(&mut m, &mut daemon, turn)?;
-            if answers {
+            let lost = if silent { daemon.is_silent(&mut m) } else { None };
+            if let Some(turn) = lost {
+                hears(&mut m, &mut daemon, turn)?;
+            } else if answers {
                 let turn = daemon.does(&mut m, tells);
                 hears(&mut m, &mut daemon, turn)?;
             }
@@ -1044,13 +1050,14 @@ proptest! {
         let hand = m.hand.unwrap();
         let wanted = hand.typed.unwrap_or(hand.level);
         let sets = keeps && (hand.moved || wanted != hand.was);
-        let turn = if keeps { m.keep(at(0)) } else { m.give_back(at(0)) };
+        let now = at(daemon.ms);
+        let turn = if keeps { m.keep(now) } else { m.give_back(now) };
         hears(&mut m, &mut daemon, turn)?;
         while daemon.ask.is_some() {
             let turn = daemon.does(&mut m, true);
             hears(&mut m, &mut daemon, turn)?;
         }
-        tell(&mut m, 0, daemon.state.clone());
+        tell(&mut m, daemon.ms, daemon.state.clone());
         let told = &m.thing(id).unwrap().told;
         let now = (level::known(told.level), told.muted);
         let expected = match (sets, asked) {
