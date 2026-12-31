@@ -1005,6 +1005,62 @@ fn the_hand_is_stopped_by_what_stops_a_key() {
     assert_eq!(only(&turn).want, Want::Read);
 }
 
+/// `audio.choice.here`
+#[test]
+fn an_open_choice_has_only_what_is_here() {
+    let goal = |name: &str| Goal {
+        key: text(&format!("key {name}")),
+        name: text(name),
+    };
+    let waits = || with(room(), "Radio", |it| it.goal = Some(goal("Hall")));
+    let aims = || {
+        let mut m = panel_of(waits());
+        choose(&mut m, "Radio");
+        m.take_aim();
+        assert_eq!(m.aim, Some(Goes::Away));
+        m
+    };
+    // What it waits for comes: the marker is still on that.
+    let mut m = aims();
+    let mut state = waits();
+    state.things.push(output("Hall"));
+    tell(&mut m, 1, state);
+    assert_eq!(m.aim, Some(Goes::To(id_of(&m, "Hall"))));
+    assert_eq!(m.send_aim(at(2)), Turn::nothing(), "it goes there already");
+    // It does not wait any more, or it does not play.
+    let mut m = aims();
+    tell(&mut m, 1, room());
+    assert_eq!(m.aim, Some(Goes::Follows));
+    let mut m = aims();
+    tell(&mut m, 1, with(waits(), "Radio", |it| it.plays = false));
+    assert_eq!(m.aim, None);
+    // Another output that was looked at goes.
+    let mut m = aims();
+    m.aim = Some(Goes::To(id_of(&m, "Screen")));
+    tell(&mut m, 1, without(waits(), &["Screen"]));
+    assert_eq!(m.aim, None);
+
+    // The marked program stays, but only listens from now on, or only plays.
+    let mut both = room();
+    let at = Some(text("key Box"));
+    let talk = listener("Talk", "Desk");
+    let plays = true;
+    both.things.push(Told { plays, at, ..talk });
+    let stops: [(&str, fn(&mut Told)); 2] = [
+        ("Box", |it| it.plays = false),
+        ("Desk", |it| it.listens = false),
+    ];
+    for (device, stop) in stops {
+        let mut m = panel_of(both.clone());
+        choose(&mut m, device);
+        m.look = Some(id_of(&m, "Talk"));
+        tell(&mut m, 1, both.clone());
+        assert!(m.look.is_some());
+        tell(&mut m, 2, with(both.clone(), "Talk", stop));
+        assert_eq!(m.look, None, "{device}");
+    }
+}
+
 /// `audio.seats.seen`
 #[test]
 fn seven_have_a_seat() {

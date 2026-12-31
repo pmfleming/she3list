@@ -418,13 +418,9 @@ impl Model {
             i = i.saturating_add(1);
         }
         self.waits = waits;
-        if let Some(Goes::To(id)) = self.aim {
-            if self.thing(id).is_none() {
-                self.aim = None;
-            }
-        }
+        self.aim = self.still_a_goal();
         if let Some(id) = self.look {
-            if self.thing(id).is_none() {
+            if !self.whole || !holds(&self.beside(), id) {
                 self.look = None;
             }
         }
@@ -453,6 +449,22 @@ impl Model {
         }
         if !is_some_and_listens(self) {
             self.heard = None;
+        }
+    }
+
+    /// The place that is looked at for the chosen program, if it can still go there.
+    fn still_a_goal(&self) -> Option<Goes> {
+        let (Some(aim), Some(thing)) = (self.aim, self.this()) else {
+            return None;
+        };
+        if !self.whole || thing.told.kind != Kind::Program || !thing.told.plays {
+            return None;
+        }
+        match aim {
+            Goes::To(id) if self.kind(id) != Some(Kind::Output) => None,
+            // The place where it waits to go is where it goes, once that is here.
+            Goes::Away => Some(self.goes(thing)),
+            _ => Some(aim),
         }
     }
 

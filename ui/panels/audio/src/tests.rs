@@ -412,6 +412,13 @@ impl Desk {
                     wrong.push(format!("{field:?} is open: {open:?}, held: {held}"));
                 }
             }
+            // What is marked can be chosen.
+            let marked = [model.look.map(Item::Program), model.aim.map(Item::Goal)];
+            for item in marked.into_iter().flatten() {
+                if state == MAIN && !panel.items().contains(&item) {
+                    wrong.push(format!("{item:?} is marked and has no seat"));
+                }
+            }
             if let Some(pull) = panel.pull {
                 let seats = panel.items();
                 if open != Some(PLAYS) || engine.gesture().is_none() {

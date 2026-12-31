@@ -345,6 +345,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. The hand on the waves and F5 are no exception; once the daemon is certainly gone F5 asks again. | P |
 | `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so, nor does the hand on the waves; only shutting a microphone works. | P |
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
+| `audio.choice.here` | While a program or a place to go to is being chosen, the marked one is among those that can be chosen. If it goes, the choice is closed; if what a program waits for comes, the marker is on that. | P |
 | `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
 | `fan.level.back` | The place of a level on the fan leads back to that level. | D P |
 | `fan.hand.near` | How far the hand is said to be from a wave is how far it is. Only a strip beside the last wave, and one beside the first, count as on it; the corners beside their ends are empty. | D P |
