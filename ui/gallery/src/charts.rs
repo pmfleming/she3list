@@ -49,6 +49,7 @@ fn chart(id: u32, cx: &App) -> ChartData {
         filled: true,
         told: Vec::new(),
         marker: Some(17.5),
+        ..ChartData::default()
     }
 }
 

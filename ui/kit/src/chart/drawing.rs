@@ -416,6 +416,37 @@ fn rounded([x, y, w, h]: [f32; 4], round: f32) -> Vec<Step> {
     ]
 }
 
+/// The part of a box with round corners that lies between two places along it. GPUI
+/// cuts a picture only at whole boxes.
+pub fn slice([x, y, w, h]: [f32; 4], round: f32, (from, to): (f32, f32)) -> Vec<Step> {
+    let (right, bottom) = (x + w, y + h);
+    let (from, to) = (from.max(x), to.min(right));
+    if to <= from {
+        return Vec::new();
+    }
+    // How far the edge has turned in at a place.
+    let turned = |at: f32| {
+        let beyond = (x + round - at).max(at - (right - round)).clamp(0., round);
+        round - (round * round - beyond * beyond).max(0.).sqrt()
+    };
+    let mut places = vec![from];
+    let mut at = from.floor() + 1.;
+    while at < to {
+        if at <= x + round || at >= right - round {
+            places.push(at);
+        }
+        at += 1.;
+    }
+    places.push(to);
+    let over = places.iter().map(|at| Step::Line((*at, y + turned(*at))));
+    let under = places.iter().rev();
+    let under = under.map(|at| Step::Line((*at, bottom - turned(*at))));
+    let mut steps: Vec<_> = over.chain(under).collect();
+    steps[0] = Step::To((from, y + turned(from)));
+    steps.push(Step::Close);
+    steps
+}
+
 /// A circle, in four pieces from the right on.
 pub fn circle((x, y): Spot, r: f32) -> Vec<Step> {
     vec![
@@ -469,5 +500,33 @@ impl RenderOnce for Drawing {
             layers.push(flat(painted));
         }
         div().relative().size_full().children(layers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn a_slice_stays_in_its_box_and_between_its_places(
+            w in 60.0..500f32, h in 50.0..200f32, round in 0.0..25f32,
+            from in -20.0..520f32, on in 0.0..520f32,
+        ) {
+            let steps = slice([10., 20., w, h], round, (from, from + on));
+            for step in steps {
+                let (Step::To((x, y)) | Step::Line((x, y))) = step else { continue };
+                prop_assert!(x >= from.max(10.) - 0.01 && x <= (from + on).min(10. + w) + 0.01);
+                prop_assert!(y >= 20. - 0.01 && y <= 20. + h + 0.01);
+                // Out of the corners.
+                let (dx, dy) = (
+                    (10. + round - x).max(x - (10. + w - round)).max(0.),
+                    (20. + round - y).max(y - (20. + h - round)).max(0.),
+                );
+                prop_assert!(dx.hypot(dy) <= round + 0.01);
+            }
+        }
     }
 }
