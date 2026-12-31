@@ -5,15 +5,16 @@ mod garden;
 
 use garden::Desk;
 use kit_core::core::field::{
-    Control, FieldKey, Mark, Took, moved_pair, shorter_number, typed_number,
+    Control, FieldKey, Mark, Took, Value, moved_pair, shorter_number, typed_number,
 };
 use kit_core::core::find::{Row, rank, score};
 use kit_core::core::fit::{Part, SIZES, ways};
-use kit_core::core::ids::{RowId, StateId};
+use kit_core::core::ids::{FieldId, RowId, StateId};
+use kit_core::core::input::{Input, Target};
 use kit_core::core::layout::{
     LIST_WIDTH, OPEN_WIDTH, ScrollMark, centred, kept_in_view, scale, scroll_mark, width,
 };
-use kit_core::core::memory::Owner;
+use kit_core::core::memory::{Memory, Owner};
 use kit_core::core::ruler::{PERCENT, Point, Stop, clamp, even, nearest, place};
 use kit_core::core::view::Shape;
 use kit_core::desk::words::{letters, string};
@@ -439,4 +440,225 @@ fn a_search_ranks_names() {
     // Without a search the panel's order comes back.
     rank(&mut rows, &[]);
     assert_eq!(order(&rows), [0, 1, 2, 3, 4]);
+}
+
+/// A generator of our own, so that every run is the same.
+fn next(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn from_to(seed: &mut u64, low: i64, high: i64) -> i64 {
+    low + (next(seed) % (high - low + 1) as u64) as i64
+}
+
+#[test]
+fn a_pair_always_fits() {
+    let mut s = 3;
+    for _ in 0..20_000 {
+        let min = from_to(&mut s, -50, 50);
+        let gap = from_to(&mut s, 0, 20);
+        let max = min + gap + from_to(&mut s, 0, 100);
+        let lower = from_to(&mut s, min, max - gap);
+        let upper = from_to(&mut s, lower + gap, max);
+        let to = from_to(&mut s, -300, 300);
+        for mark in [Mark::Lower, Mark::Upper] {
+            let (a, b) = moved_pair((lower, upper), mark, to, (min, max), gap);
+            assert!(min <= a && b <= max && b - a >= gap);
+            match mark {
+                Mark::Lower => {
+                    assert_eq!(a, clamp(to, min, max - gap));
+                    assert!(b == upper || (b > upper && b - a == gap));
+                }
+                Mark::Upper => {
+                    assert_eq!(b, clamp(to, min + gap, max));
+                    assert!(a == lower || (a < lower && b - a == gap));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_ruler_never_turns_back() {
+    let mut s = 4;
+    for _ in 0..3000 {
+        let mut stops = vec![];
+        let (mut value, mut percent) = (from_to(&mut s, -20, 20), 0);
+        for _ in 0..from_to(&mut s, 0, 5) {
+            stops.push(Stop { value, percent });
+            value += from_to(&mut s, 1, 60);
+            percent += from_to(&mut s, 0, 40) as i32;
+        }
+        let min = from_to(&mut s, -30, 100);
+        let max = min + from_to(&mut s, 0, 90);
+        for v in min..max {
+            assert!(place(&stops, v) <= place(&stops, v + 1), "{stops:?} at {v}");
+        }
+        let step = from_to(&mut s, 1, 12);
+        let at = point(from_to(&mut s, -20, 420) as i32, 400);
+        // The nearest one is one of the steps, and none is nearer; those
+        // before it are all farther away.
+        let got = nearest(&stops, at, min, max, step);
+        let far = |v| (place(&stops, v) - at.percent()).abs();
+        assert!(got >= min && got <= max && (got - min) % step == 0);
+        let mut v = min;
+        while v <= max {
+            assert!(far(got) <= far(v) && (v >= got || far(got) < far(v)));
+            v += step;
+        }
+        let got = even(at, min, max, step);
+        assert!(got >= min && 2 * (got - max) <= step && (got - min) % step == 0);
+    }
+}
+
+#[test]
+fn what_is_drawn_stays_inside() {
+    let mut s = 5;
+    for _ in 0..50_000 {
+        let mut some = |high| from_to(&mut s, 0, high) as u32;
+        let (window, content, scroll) = (some(900), some(5000), some(5000));
+        match scroll_mark(window, content, scroll) {
+            None => assert!(window == 0 || content <= window + 2),
+            Some(m) => {
+                assert!(content > window + 2 && m.length >= 24 && m.top >= 4);
+                assert!(window < 32 || m.top + m.length <= window - 4);
+            }
+        }
+        let line = some(5000);
+        let window = window + 40;
+        let to = kept_in_view(line, window, scroll);
+        assert!(to <= line && line + 36 <= to + window);
+        let to = centred(line, 36, window, content);
+        assert!(to <= content.saturating_sub(window));
+        let (wide, room) = (some(3000), some(3000));
+        let (a, b) = scale(wide, room);
+        assert!(a <= b && b > 0);
+        assert!(room == 0 || wide as u64 * a as u64 <= room as u64 * b as u64);
+    }
+}
+
+#[test]
+fn a_ranking_only_reorders() {
+    let mut s = 6;
+    let names = ["fan", "infant", "old fan", "lamp", "fan two", "mist"];
+    for _ in 0..2000 {
+        let n = from_to(&mut s, 0, 9) as usize;
+        let mut rows: Vec<Row> = (0..n)
+            .map(|i| {
+                let name = letters(names[from_to(&mut s, 0, 5) as usize]);
+                Row {
+                    id: RowId(i as u32),
+                    text: name.clone(),
+                    name,
+                    words: vec![],
+                    kinds: vec![],
+                    quiet: from_to(&mut s, 0, 3) == 0,
+                    helper: false,
+                    allowed: true,
+                    leads_to: None,
+                    enter: None,
+                    heading: 0,
+                    place: i,
+                    hidden: false,
+                }
+            })
+            .collect();
+        for i in 1..n {
+            rows.swap(i, from_to(&mut s, 0, i as i64) as usize);
+        }
+        rank(&mut rows, &[letters("fan")]);
+        let value = |r: &Row| {
+            let quiet = if r.quiet { 9 } else { 0 };
+            score(&r.name, &letters("fan"), &letters("fan")) + quiet
+        };
+        let order: Vec<(u32, usize)> = rows.iter().map(|r| (value(r), r.place)).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        let mut places: Vec<usize> = rows.iter().map(|r| r.place).collect();
+        places.sort();
+        assert_eq!(places, (0..n).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn what_is_kept_for_one_thing_stays_with_it() {
+    let owners = [
+        Owner::Settings,
+        Owner::Row(None),
+        Owner::Row(Some(RowId(1))),
+        Owner::Thing(1),
+    ];
+    let mut memory = Memory::new();
+    let mut n = 0;
+    for owner in owners {
+        for field in [FieldId(1), FieldId(2)] {
+            let before = memory.clone();
+            n += 1;
+            memory.keep(owner, field, Value::Amount(n));
+            memory.keep(owner, field, Value::Amount(n + 100));
+            for o in owners {
+                for f in [FieldId(1), FieldId(2)] {
+                    let here = o == owner && f == field;
+                    let wanted = if here {
+                        Some(Value::Amount(n + 100))
+                    } else {
+                        before.value(o, f)
+                    };
+                    assert_eq!(memory.value(o, f), wanted);
+                }
+            }
+        }
+    }
+}
+
+/// What the hand does right after a gesture is the browser's own click.
+#[test]
+fn a_click_right_after_a_gesture_means_nothing() {
+    for (wait, state) in [("79", "main"), ("80", "ask")] {
+        let mut desk = Desk::open("main");
+        let ask = desk
+            .engine
+            .view()
+            .commands
+            .iter()
+            .find(|c| c.goto == Some(kit_core::core::view::Goto::State(garden::state("ask"))));
+        let ask = ask.expect("a command that asks").id;
+        desk.run(&format!("drag:level/100 drop wait:{wait}"));
+        desk.input(Input::Press(Target::Command(ask)));
+        assert_eq!(desk.state(), state, "{wait} ms after");
+    }
+}
+
+/// The three waits: how long a message stands, how long Alt is held before
+/// the keys light up, and the pause after Enter has answered a question.
+#[test]
+fn waits_end_on_the_dot() {
+    let mut desk = Desk::open("main");
+    desk.run("edit:level Right row:lamp");
+    assert!(desk.engine.message().is_some());
+    desk.run("wait:2599");
+    assert!(desk.engine.message().is_some());
+    desk.run("wait:1");
+    assert!(desk.engine.message().is_none());
+
+    desk.input(Input::Alt(true));
+    desk.run("wait:249");
+    assert!(!desk.engine.keys_are_lit());
+    desk.run("wait:1");
+    assert!(desk.engine.keys_are_lit());
+    desk.input(Input::Alt(false));
+    assert!(!desk.engine.keys_are_lit());
+
+    for (wait, works) in [("399", false), ("400", true)] {
+        let mut desk = Desk::open("main");
+        desk.run(&format!("go:ask Enter wait:{wait}"));
+        assert!(!desk.engine.asks());
+        desk.garden.heard.clear();
+        desk.run("Enter");
+        let acts = !desk.garden.heard.is_empty();
+        assert_eq!(acts, works, "Enter {wait} ms after the answer");
+    }
 }

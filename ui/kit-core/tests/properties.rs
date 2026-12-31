@@ -501,6 +501,125 @@ fn a_draft_is_never_lost_in_silence() {
     });
 }
 
+/// The commands that were run, as they stood before.
+fn commands_run<'a>(before: &'a Desk, after: &Desk) -> Vec<&'a Command> {
+    let all = &before.engine.view().commands;
+    let heard = after.garden.heard.iter();
+    heard
+        .filter_map(|e| match e {
+            Effect::Command { id, .. } => all.iter().find(|c| c.id == *id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A command that sleeps is never run, a question keeps its keys, and a
+/// letter whose command is only on the folded page needs two presses.
+#[test]
+fn commands_run_only_when_they_may() {
+    let (mut by_key, mut folded) = (0, 0);
+    walk(1200, 200, |before, after, _| {
+        let e = &before.engine;
+        let narrow = e.is_shut() && e.view().has_page && !e.asks();
+        let Some(Input::Key(p)) = after.last else {
+            for c in commands_run(before, after) {
+                so(!c.asleep, "a sleeping command ran")?;
+            }
+            return Ok(());
+        };
+        // The first press opens the page.
+        if narrow && p.alt && matches!(p.key, Key::Char(_)) && !after.engine.is_shut() {
+            folded += 1;
+        }
+        for c in commands_run(before, after) {
+            by_key += 1;
+            so(!c.asleep, "a sleeping command ran")?;
+            so(
+                !e.asks() || c.place == Place::Question,
+                "a key reached behind the question",
+            )?;
+            let page = matches!(c.place, Place::Page | Place::Tab(_));
+            if narrow && page && (p.alt || p.ctrl) && matches!(p.key, Key::Char(_)) {
+                so(c.primary || c.direct, "one press ran a folded command")?;
+            }
+        }
+        Ok(())
+    });
+    assert!(
+        by_key > 1000 && folded > 10,
+        "{by_key} runs, {folded} folded"
+    );
+}
+
+/// Esc brings the value back that the edit began with, and saves nothing.
+#[test]
+fn esc_brings_the_old_value_back() {
+    let mut seen = 0;
+    walk(1200, 200, |before, after, _| {
+        let (was, is) = (&before.engine, &after.engine);
+        let Some(Input::Key(p)) = after.last else {
+            return Ok(());
+        };
+        let (Some(edit), Some(place)) = (was.edit(), was.field_place()) else {
+            return Ok(());
+        };
+        if p.key != Key::Escape || p.alt || p.ctrl || was.asks() {
+            return Ok(());
+        }
+        seen += 1;
+        let saved = after.garden.heard.iter();
+        let mut saved = saved.filter(|e| matches!(e, Effect::Save(..)));
+        so(saved.next().is_none(), "Esc has saved something")?;
+        so(is.edit().is_none(), "the edit is still open")?;
+        so(is.state() == was.state(), "Esc went somewhere")?;
+        let old = edit.mixed.as_ref().unwrap_or(&edit.before);
+        let now = is.view().fields[place].control.value();
+        so(now == *old, "the old value did not come back")
+    });
+    assert!(seen > 200, "Esc was pressed {seen} times");
+}
+
+/// What the user does saves no value that its field refuses.
+#[test]
+fn no_wrong_value_is_saved() {
+    let mut seen = 0;
+    walk(1200, 200, |before, after, _| {
+        for e in &after.garden.heard {
+            let Effect::Save(id, value) = e else {
+                continue;
+            };
+            let fields = before.engine.view().fields.iter();
+            for f in fields.filter(|f| f.id == *id) {
+                let mut control = f.control.clone();
+                control.put(value.clone());
+                seen += 1;
+                so(!control.wrong(), "a wrong value was saved")?;
+            }
+        }
+        Ok(())
+    });
+    assert!(seen > 500, "{seen} saves");
+}
+
+/// Why something was refused is said before anything else, except that a
+/// question first names a wrong value and a countdown keeps the bar.
+#[test]
+fn a_refusal_is_said_first() {
+    let mut seen = 0;
+    walk(1200, 200, |_, after, _| {
+        let e = &after.engine;
+        let Some(w) = e.message().filter(|w| w.tone == Tone::Why) else {
+            return Ok(());
+        };
+        if e.asks() || e.view().countdown.is_some() || e.view().bar.told {
+            return Ok(());
+        }
+        seen += 1;
+        so(e.line().say == w.say, "something else is said")
+    });
+    assert!(seen > 1000, "{seen} refusals");
+}
+
 /// Time may come in one piece or in several.
 #[test]
 fn time_can_be_cut_anywhere() {
@@ -552,6 +671,16 @@ fn every_save_comes_to_an_end() {
             count(&desk.engine, |f| f.waits && !f.saving) == 0,
             "a field waits without a save",
         )?;
+        // Nothing that is due is left behind, and a `single` panel's saves do
+        // not run at the same time.
+        let busy = &desk.engine.memory().busy;
+        for (i, b) in busy.iter().enumerate() {
+            so(b.until > desk.now, "a save is due and not done")?;
+            for c in &busy[i + 1..] {
+                let apart = b.until <= c.queued_until || c.until <= b.queued_until;
+                so(apart || !desk.engine.panel().single, "two saves at once")?;
+            }
+        }
         let mut desk = desk.clone();
         desk.now += 1_000_000;
         desk.input(Input::Tick);
