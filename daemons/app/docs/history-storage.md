@@ -59,15 +59,31 @@ energy of one reading at each end, which is a minute's at most.
 
 ### What it costs
 
-Forty made-up applications. Reading was measured with the release build and seven
-processes for each application, storing with `measure_recording` in
-`src/history/measure_tests.rs` (the daemon's own code is not optimised there, so its
-processor time is too high).
+**In the real process,** the release build with its own clocks and forty made-up applications
+of seven processes each, on a busy computer (`measure_recorded_…` in
+`tests/session/measure.rs`). The second column is the version before readings were joined,
+when almost each one became a point of its own.
+
+| For each hour | Somebody watches, not joined | Somebody watches | Nobody watches |
+|---|---|---|---|
+| Measured for | 75 s | 20 minutes | 11 minutes |
+| Points of each application | 1872 | 240 | 60 |
+| Between two points | -229 to 39 ms | nothing | nothing |
+| Readings | 1680 | 1638 | 60 |
+| Written | 178 MB | 39 MB | 4 MB |
+| Processor time of the whole daemon | 109 s | 121 s | 10 s |
+
+In the first 75 s it was 20 MB for each hour instead of 178 MB. More is written when the file
+is larger, so these are the figures of a new file. Reading is most of the processor time while
+somebody watches, and joining the points does not change that.
+
+**For whole hours and days** the same is simulated, with readings that follow each other
+without a gap (`measure_recording` in `src/history/measure_tests.rs`). The daemon's own code
+is not optimised there, so its processor time is too high. "Before" is one reading a minute,
+kept as four points.
 
 | For each hour | Before, nobody watches | Now, nobody watches | Now, somebody watches |
 |---|---|---|---|
-| Readings | 60 | 60 | 1800 |
-| Processor time for reading, 37 to 52 ms each time | 2 to 3 s | 2 to 3 s | 67 to 95 s |
 | Points of each application | 240 | 60 | 240 |
 | Written, first hour in an empty file | 46 MB | 9 MB | 84 MB |
 | Written, average of a day | 75 MB | 21 MB | not measured |
