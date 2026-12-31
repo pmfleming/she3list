@@ -1,5 +1,5 @@
 //! The whole daemon, on threads of its own.
-use std::time::Duration;
+use std::{pin::Pin, time::Duration};
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -9,13 +9,24 @@ use tokio::{
 };
 
 use super::serve;
-use crate::{Config, bluez::RecoveringBackend, pairing::PairingBroker};
+use crate::{Config, bluez::RecoveringBackend, pairing::PairingBroker, task::within};
 
-/// How long what was told to end may take before it is broken off.
-const STOP_LIMIT: Duration = Duration::from_secs(1);
-/// The same for work that nobody can break off: files, and what PipeWire was asked. The
-/// longest wait for an answer of PipeWire is of eight seconds.
-const BLOCKING_LIMIT: Duration = Duration::from_secs(15);
+/// How long a stop may take. The daemon gets the first part. The rest is for work that
+/// nobody can break off: files, and what PipeWire was asked. The longest wait for an answer
+/// of PipeWire is of eight seconds.
+#[derive(Clone, Copy)]
+struct Limits {
+    daemon: Duration,
+    all: Duration,
+}
+
+/// `TimeoutStopSec` of the unit is longer.
+const LIMITS: Limits = Limits {
+    daemon: Duration::from_secs(20),
+    all: Duration::from_secs(30),
+};
+/// How long the tasks may take that were told to end.
+const TASKS_LIMIT: Duration = Duration::from_secs(1);
 /// `bluer` never ends two idle tasks of a session with BlueZ, nor closes its connection. If
 /// the session was given up while it began, there may be fewer.
 const LEFT_BY_BLUER: usize = 2;
@@ -24,30 +35,61 @@ const LEFT_BY_BLUER: usize = 2;
 ///
 /// `stop` also ends a start that still waits for the bus or for obexd. The daemon runs on
 /// threads of its own, and they end with it: when this returns, no task, thread, socket or
-/// bus connection of the daemon is left. What BlueZ or obexd has not answered a few seconds
-/// after the stop is broken off then, as when a process ends; a question to PipeWire is
-/// waited for. Whoever drops this instead of waiting for it ends the daemon as well, but
-/// without the usual clean-up.
+/// bus connection of the daemon is left.
+///
+/// This returns within 30 seconds of the stop, and usually at once. From the stop on nobody
+/// is answered any more. Each thing that the daemon has to end gets a few seconds, 20 in all;
+/// what BlueZ or obexd has not answered by then is broken off, as when a process ends. The
+/// remaining time is for a question to PipeWire and for the disk. What did not end in time is
+/// in the log. Only a thread that hangs in such work can be left then, until the process ends.
+///
+/// Whoever drops this instead of waiting for it ends the daemon as well, but without the usual
+/// clean-up.
+///
+/// # Errors
+/// Why the daemon did not start, or could not go on: the connection to the session bus is
+/// lost, for instance. It has ended then as after a stop.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    bounded(LIMITS, |stop| whole(config, stop), stop).await
+}
+
+/// The stop as the daemon sees it. It drops this as soon as it begins to end, for whatever
+/// reason: from then on the time runs.
+pub(super) type Stop = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+async fn bounded<D>(
+    limits: Limits,
+    daemon: impl FnOnce(Stop) -> D,
+    stop: impl Future<Output = ()>,
+) -> Result<()>
+where
+    D: Future<Output = (Result<()>, usize)> + Send + 'static,
+{
     let threads = Threads::start()?;
     let (ask, asked) = oneshot::channel::<()>();
-    let mut daemon = threads.runtime().spawn(whole(config, async move {
+    let (works, ends) = oneshot::channel::<()>();
+    let mut daemon = threads.runtime().spawn(daemon(Box::pin(async move {
+        let _works = works;
         let _ = asked.await;
-    }));
-    let ended = tokio::select! {
-        ended = &mut daemon => ended,
-        () = stop => {
-            drop(ask);
-            daemon.await
-        }
+    })));
+    tokio::select! {
+        () = stop => drop(ask),
+        _ = ends => {}
+    }
+    let limit = Instant::now() + limits.all;
+    let ended = within(limits.daemon, "the daemon", &mut daemon).await;
+    daemon.abort();
+    let sessions = match &ended {
+        Some(Ok((_, sessions))) => *sessions,
+        _ => 0,
     };
-    let sessions = ended.as_ref().map_or(0, |(_, sessions)| *sessions);
-    threads.end(sessions * LEFT_BY_BLUER).await;
+    threads.end(sessions * LEFT_BY_BLUER, limit).await;
+    let ended = ended.context("bt-daemon was broken off before it had ended")?;
     ended.context("bt-daemon broke down")?.0
 }
 
 /// Returns, with the result, how many sessions with BlueZ were begun.
-async fn whole(config: Config, stop: impl Future<Output = ()>) -> (Result<()>, usize) {
+async fn whole(config: Config, stop: Stop) -> (Result<()>, usize) {
     let backend = match RecoveringBackend::load(&config) {
         Ok(backend) => backend,
         Err(error) => return (Err(error), 0),
@@ -77,11 +119,12 @@ impl Threads {
             .expect("the threads run until they are ended")
     }
 
-    /// Waits until no more than `expected` tasks are left, and then ends every thread.
-    async fn end(mut self, expected: usize) {
+    /// Waits until no more than `expected` tasks are left, and then ends every
+    /// thread, until `limit`.
+    async fn end(mut self, expected: usize, limit: Instant) {
         let metrics = self.runtime().metrics();
-        let limit = Instant::now() + STOP_LIMIT;
-        while metrics.num_alive_tasks() > expected && Instant::now() < limit {
+        let settled = Instant::now() + TASKS_LIMIT;
+        while metrics.num_alive_tasks() > expected && Instant::now() < settled {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let left = metrics.num_alive_tasks();
@@ -90,9 +133,8 @@ impl Threads {
         }
         let Some(runtime) = self.0.take() else { return };
         let ended = tokio::task::spawn_blocking(move || {
-            let since = std::time::Instant::now();
-            runtime.shutdown_timeout(BLOCKING_LIMIT);
-            since.elapsed() < BLOCKING_LIMIT
+            runtime.shutdown_timeout(limit.saturating_duration_since(Instant::now()));
+            Instant::now() < limit
         });
         if !ended.await.unwrap_or(false) {
             tracing::warn!("blocking work has outlived the stop of bt-daemon");
@@ -106,5 +148,45 @@ impl Drop for Threads {
         if let Some(runtime) = self.0.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The daemon hangs, and so does a thread of it. The stop still has an end.
+    #[tokio::test]
+    async fn a_stop_ends_whatever_the_daemon_does() {
+        let limits = Limits {
+            daemon: Duration::from_millis(50),
+            all: Duration::from_millis(200),
+        };
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let daemon = |stop: Stop| async move {
+            tokio::task::spawn_blocking(move || released.recv());
+            stop.await;
+            std::future::pending().await
+        };
+        let ended = bounded(limits, daemon, std::future::ready(())).await;
+        let error = ended.unwrap_err().to_string();
+        assert_eq!(error, "bt-daemon was broken off before it had ended");
+        // The thread was still there.
+        release.send(()).unwrap();
+    }
+
+    /// The time runs from the moment at which the daemon begins to end, also by itself.
+    #[tokio::test]
+    async fn a_daemon_that_ends_by_itself_has_no_more_time() {
+        let limits = Limits {
+            daemon: Duration::from_millis(50),
+            all: Duration::from_millis(200),
+        };
+        let daemon = |stop: Stop| async move {
+            drop(stop);
+            std::future::pending().await
+        };
+        let ended = bounded(limits, daemon, std::future::pending()).await;
+        assert!(ended.is_err());
     }
 }

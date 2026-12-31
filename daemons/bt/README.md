@@ -45,6 +45,13 @@ also while it waits for the bus or for obexd to start; `src/main.rs` is the prog
 around it, and `src/config.rs` says which folders it uses. Bugs that callers can see and that
 are left for now have a test each, whose name begins with `bug_`: `grep -rn "fn bug_"`.
 
+From a stop on nobody is answered any more, on D-Bus or on the socket. A stop has an end:
+every wait has a limit, all of them together 30 seconds, and `TimeoutStopSec` of the unit is
+40. What did not end in time is in the log. When the connection to the session bus is lost,
+the daemon ends with an error and the unit starts it again. `.bt-daemon.sock.lock` stays in
+the runtime folder after a stop: without it, two daemons that start at that moment could both
+take the socket.
+
 | Process | Runs as | What is in it |
 |---|---|---|
 | `bt-daemon daemon` | the user, in the session | everything: BlueZ over D-Bus, the pairing agent, PipeWire (a thread), files over obexd, the headphone protocols, the socket and D-Bus |

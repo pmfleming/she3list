@@ -283,6 +283,34 @@ fn a_search_has_ended_when_the_daemon_has() {
     });
 }
 
+/// The daemon stops, and BlueZ is slow with what a caller on the socket leaves behind. By
+/// then nobody on the bus is answered any more, and the caller does not hold up the stop.
+#[test]
+fn a_daemon_that_stops_answers_nobody() {
+    alone("a_daemon_that_stops_answers_nobody", async |world| {
+        let baseline = world.baseline().await;
+        let mut daemon = Daemon::start(&world).await;
+        let search = ScanParams::Start {
+            adapter_key: Some(daemon.study()),
+            timeout_ms: 60_000,
+        };
+        ask::<Scan>(&mut daemon.caller, &search).await.unwrap();
+        world.radio.held.hold("Modalias");
+        daemon.stop.send(()).unwrap();
+        until("a refusal", async || {
+            let reply = world.ask_on_the_bus::<GetRequests>(&json!({}));
+            reply.await.unwrap().is_err()
+        })
+        .await;
+        assert!(
+            world.home.join("bt-daemon.sock").exists(),
+            "only at the end"
+        );
+        end_of(daemon.run).await.unwrap();
+        world.has_no_trace(&baseline).await;
+    });
+}
+
 /// BlueZ has not yet said that it searches when the daemon stops.
 #[test]
 fn a_search_that_does_not_begin_does_not_hold_up_a_stop() {

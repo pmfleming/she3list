@@ -22,6 +22,7 @@ use crate::{
     identity::DeviceIdentityRegistry,
     management::ManagementStore,
     pairing::PairingBroker,
+    task::within,
 };
 
 use super::BluezBackend;
@@ -47,6 +48,9 @@ impl Drop for Candidate {
 
 /// How long the end of the daemon waits for BlueZ.
 const STOP_LIMIT: Duration = Duration::from_secs(3);
+/// The same for its own tasks, which take no time to end, and for the disk.
+const QUICK: Duration = Duration::from_secs(1);
+const SAVE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Rebuilds the BlueZ backend and pairing agent when the BlueZ bus owner changes.
 /// Callers receive typed unavailability errors while recovery is in progress.
@@ -132,8 +136,8 @@ impl RecoveringBackend {
     /// Ends the watch over BlueZ and everything that runs for it.
     pub(crate) async fn shutdown(&self, pairing: &PairingBroker) -> Result<()> {
         // First: BlueZ still hears that nobody will confirm.
-        pairing.shutdown().await;
-        self.recovery.shutdown().await;
+        within(QUICK, "the prompts", pairing.shutdown()).await;
+        within(QUICK, "the watch over BlueZ", self.recovery.shutdown()).await;
         self.available.store(false, Ordering::Release);
         let stopped = tokio::time::timeout(STOP_LIMIT, self.stop_generation()).await;
         if stopped.is_err() {
@@ -146,10 +150,14 @@ impl RecoveringBackend {
             if let Some(previous) = previous {
                 previous.abort();
             }
-            self.agent.lock().await.take();
+            if let Ok(mut agent) = self.agent.try_lock() {
+                agent.take();
+            }
         }
-        // Last: until here something may have been learned.
-        self.identities.flush().await
+        // Last: until here something may have been learned. The disk may be busy.
+        within(SAVE_LIMIT, "the known devices", self.identities.flush())
+            .await
+            .context("the known devices were not saved in time")?
     }
 
     fn invalidate(&self, pairing: &PairingBroker) {

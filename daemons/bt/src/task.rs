@@ -42,6 +42,23 @@ impl Stopping {
     }
 }
 
+/// Waits for the end of `what`, and leaves it if that does not come within `limit`: a stop
+/// of the daemon waits for nothing without a limit.
+pub(crate) async fn within<T>(
+    limit: Duration,
+    what: &str,
+    end: impl Future<Output = T>,
+) -> Option<T> {
+    let ended = tokio::time::timeout(limit, end).await;
+    if ended.is_err() {
+        tracing::warn!(
+            ?limit,
+            "{what} did not end in time; bt-daemon stops without it"
+        );
+    }
+    ended.ok()
+}
+
 /// Tasks that end by themselves, and get the time to do so when the daemon stops.
 #[derive(Default)]
 pub(crate) struct Finishing(Mutex<Tasks>);

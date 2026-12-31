@@ -225,7 +225,8 @@ impl Adapter {
         *lock(&self.discovering)
     }
     #[zbus(property)]
-    fn modalias(&self) -> &str {
+    async fn modalias(&self) -> &str {
+        self.held.pass("Modalias").await;
         "usb:vFFFFp0001d0001"
     }
 }

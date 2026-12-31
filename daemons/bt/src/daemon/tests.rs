@@ -199,6 +199,7 @@ fn daemon(
             audio_snapshots,
             obex,
             stopping: Default::default(),
+            leaving: Default::default(),
         },
         receiver,
         scan_receiver,

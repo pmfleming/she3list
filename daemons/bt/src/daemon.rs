@@ -7,9 +7,14 @@ use bt_api::{
 };
 use shelllist_daemon_tokio::OwnedTaskRegistry;
 use tokio::sync::{Mutex, broadcast, watch};
-use zbus::{connection, message::Header, object_server::SignalEmitter};
+use zbus::{connection, fdo, message::Header, object_server::SignalEmitter};
 
-use crate::{Config, backend::BluetoothBackend, pairing::PairingBroker, task::Stopping};
+use crate::{
+    Config,
+    backend::BluetoothBackend,
+    pairing::PairingBroker,
+    task::{Stopping, within},
+};
 
 mod audio;
 mod fixture;
@@ -35,6 +40,13 @@ use self::{
 
 /// How long the session bus may take to let the daemon in.
 const BUS_LIMIT: Duration = Duration::from_secs(10);
+/// How long the end of the daemon waits for what takes no time, unless something is wrong.
+const QUICK: Duration = Duration::from_secs(1);
+/// The same for what callers on the socket have left: BlueZ or obexd may have to be told.
+const SOCKET_LIMIT: Duration = Duration::from_secs(3);
+/// The same for all that runs in the daemon, side by side.
+const WORK_LIMIT: Duration = Duration::from_secs(3);
+const STOPPED: &str = "bt-daemon has stopped";
 /// The owner of the scans of a caller without a name. Both the bus and the socket give one.
 const NAMELESS: &str = "internal";
 
@@ -51,7 +63,10 @@ pub struct BluetoothDaemon {
     snapshots: watch::Sender<Published<SharedSnapshot>>,
     audio_snapshots: watch::Sender<Published<SharedAudio>>,
     obex: Arc<ObexCoordinator>,
+    /// The daemon stops. From then on nobody is answered.
     stopping: Stopping,
+    /// It has waited long enough for the end of what callers on the socket have left.
+    leaving: Stopping,
 }
 
 impl BluetoothDaemon {
@@ -133,20 +148,20 @@ impl BluetoothDaemon {
         params_json: &str,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
-    ) -> String {
+    ) -> fdo::Result<String> {
         let admitted =
             match self
                 .boundary
                 .call(header.sender().map(|s| s.as_str()), method, params_json)
             {
                 Ok(admitted) => admitted,
-                Err(response) => return response,
+                Err(response) => return Ok(response),
             };
         tracing::info!(%method, "D-Bus request received");
         let owner = header.sender().map(|sender| sender.as_str());
         let response = self.answer_text(method, params_json, owner, Some(connection));
         let response = self.stopping.unless(response).await;
-        response.map_or_else(String::new, |response| admitted.encode(&response))
+        Ok(admitted.encode(&response.ok_or_else(stopped)?))
     }
 
     async fn subscribe(
@@ -154,39 +169,47 @@ impl BluetoothDaemon {
         streams: Vec<String>,
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> String {
+    ) -> fdo::Result<String> {
         let admitted = match self
             .boundary
             .subscribe(header.sender().map(|s| s.as_str()), &streams)
         {
             Ok(admitted) => admitted,
-            Err(response) => return response,
+            Err(response) => return Ok(response),
         };
         let Some(sender) = header.sender().map(|sender| sender.to_owned()) else {
-            return refused(nameless()).to_string();
+            return Ok(refused(nameless()).to_string());
         };
         let response = subscription::start(self, streams, sender, emitter);
         let response = self.stopping.unless(response).await;
-        response.map_or_else(String::new, |response| admitted.encoded(response))
+        Ok(admitted.encoded(response.ok_or_else(stopped)?))
     }
 
-    async fn cancel(&self, request_id: &str, #[zbus(header)] header: Header<'_>) -> String {
+    async fn cancel(
+        &self,
+        request_id: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
         let admitted = match self
             .boundary
             .cancel(header.sender().map(|s| s.as_str()), request_id)
         {
             Ok(admitted) => admitted,
-            Err(response) => return response,
+            Err(response) => return Ok(response),
         };
         let owner = header.sender().map(ToString::to_string);
         let response = self.cancel_owned(request_id, owner.as_deref());
         let response = self.stopping.unless(response).await;
-        response.map_or_else(String::new, |response| admitted.encoded(response))
+        Ok(admitted.encoded(response.ok_or_else(stopped)?))
     }
 
     #[zbus(signal)]
     async fn event(emitter: &SignalEmitter<'_>, stream: &str, event_json: &str)
     -> zbus::Result<()>;
+}
+
+fn stopped() -> fdo::Error {
+    fdo::Error::Failed(STOPPED.into())
 }
 
 fn nameless() -> Refusal {
@@ -218,7 +241,7 @@ async fn serve(
     backend: Arc<dyn BluetoothBackend>,
     pairing: Arc<PairingBroker>,
     config: &Config,
-    stop: impl Future<Output = ()>,
+    mut stop: run::Stop,
 ) -> Result<()> {
     let mut changes = backend.subscribe_changes();
     let (snapshots, _) = watch::channel(Published::new(SharedSnapshot::Loading));
@@ -226,7 +249,7 @@ async fn serve(
     let (audio_events, _) = broadcast::channel(32);
     let operations = OperationCoordinator::new(Arc::clone(&backend));
     let scans = ScanCoordinator::new(Arc::clone(&backend));
-    let stopping = Stopping::default();
+    let (stopping, leaving) = (Stopping::default(), Stopping::default());
     let obex = ObexCoordinator::new(Arc::clone(&backend), config, stopping.clone());
 
     let mut audio_changes = audio_events.subscribe();
@@ -246,8 +269,9 @@ async fn serve(
         audio_snapshots: audio_snapshots.clone(),
         obex: Arc::clone(&obex),
         stopping: stopping.clone(),
+        leaving: leaving.clone(),
     };
-    let mut stop = std::pin::pin!(stop);
+
     let connection = tokio::select! {
         biased;
         () = &mut stop => return Ok(()),
@@ -256,12 +280,11 @@ async fn serve(
     // Only now, so that a start that fails does not leave its thread behind.
     let audio_monitor = audio::Monitor::start(audio_events)?;
 
-    let ending = Stopping::default();
     let mut works = std::pin::pin!(async {
         // The daemon owns this connection even when the optional OBEX agent is disabled.
         // Moving its last handle into activate() releases our bus name on that path.
         let active = obex.activate(connection.clone());
-        if ending.unless(active).await.is_none() {
+        if stopping.unless(active).await.is_none() {
             return Ok(());
         }
         // Claim the service name before probing BlueZ or PipeWire. Clients can
@@ -288,7 +311,7 @@ async fn serve(
         tokio::spawn(socket::listen(
             connection.clone(),
             runtime_dir,
-            ending.clone(),
+            stopping.clone(),
         ))
         .await
         .context("join Bluetooth socket listener")
@@ -304,28 +327,46 @@ async fn serve(
         }
         ended = &mut works => Some(ended),
     };
-    ending.begin();
-    let result = match ended {
-        Some(result) => result,
-        None => lost.and(works.await),
-    };
-    // First nobody can ask for more, and the calls that are still being answered end. They
-    // get no answer, as when the process ends. Only then the rest: a call must not find one
-    // half of the daemon without the other.
+    // First nobody can ask for more on the bus, and the calls that are still being answered
+    // end. They get no answer, as when the process ends.
+    stopping.begin();
     // Not dropped but closed: what is exported on it holds it too, and with it the name.
-    if let Err(error) = connection.clone().close().await {
+    let closed = within(QUICK, "the session bus", connection.clone().close()).await;
+    if let Some(Err(error)) = closed {
         tracing::warn!(%error, "could not close the session bus connection");
     }
-    stopping.stop().await;
+    // Then the same on the socket, and there the daemon also ends what the callers leave.
+    let result = match ended {
+        Some(result) => result,
+        None => {
+            let left = within(SOCKET_LIMIT, "what callers have left", &mut works).await;
+            leaving.begin();
+            let left = match left {
+                Some(result) => Some(result),
+                None => within(QUICK, "the socket", works).await,
+            };
+            lost.and(left.unwrap_or(Ok(())))
+        }
+    };
+    // Only now the rest: a call must not find one half of the daemon without the other.
+    within(QUICK, "the calls", async {
+        leaving.stop().await;
+        stopping.stop().await;
+    })
+    .await;
     // It holds the connection that it is exported on, through the watch over subscribers.
     let exported = connection.object_server();
-    let _ = exported.remove::<BluetoothDaemon, _>(OBJECT_PATH).await;
-    subscriptions.shutdown().await;
-    tasks.shutdown().await;
-    obex.shutdown().await;
-    operations.shutdown().await;
-    scans.shutdown().await;
-    audio_monitor.stop().await;
+    let removed = exported.remove::<BluetoothDaemon, _>(OBJECT_PATH);
+    let _ = within(QUICK, "the object on the bus", removed).await;
+    // Those that have a farewell of their own to say wait for that no longer than a second.
+    tokio::join!(
+        within(WORK_LIMIT, "the subscriptions", subscriptions.shutdown()),
+        within(WORK_LIMIT, "the snapshots", tasks.shutdown()),
+        within(WORK_LIMIT, "the files", obex.shutdown()),
+        within(WORK_LIMIT, "the operations", operations.shutdown()),
+        within(WORK_LIMIT, "the searches", scans.shutdown()),
+        within(WORK_LIMIT, "the watch over PipeWire", audio_monitor.stop()),
+    );
     result
 }
 
