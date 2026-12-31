@@ -1554,6 +1554,18 @@ fn an_open_field_gives_back_what_holds_now() {
     desk.keys("enter");
     assert_eq!(desk.asked(), []);
 
+    // Left with a press on another row: that does not count against the next change.
+    let mut desk = Desk::open();
+    desk.click("row-5").keys("right").mark(LID).keys("enter");
+    desk.click("row-0").click("row-5").mark(LID);
+    let was = desk.chosen(LID);
+    desk.keys("enter right enter");
+    let asked = desk.asked();
+    assert!(
+        matches!(asked[..], [Want::Idle(idle)] if idle.lid == LIDS[was + 1].0),
+        "{asked:?}"
+    );
+
     // A press on another option leaves the one that was moved, and is the one that counts.
     let mut desk = Desk::open();
     desk.keys("right").mark(RANGE).keys("enter right right");

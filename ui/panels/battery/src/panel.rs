@@ -2057,6 +2057,8 @@ impl Host for Battery {
             Effect::Editing(id) => {
                 self.open = Some(*id);
                 self.pointed = None;
+                // What it was left with came with that press, if the page still had it then.
+                self.stale = self.stale.filter(|stale| stale != id);
                 self.touched = self.is_touched(engine, *id);
                 if is_own(*id) {
                     self.take(*id);
