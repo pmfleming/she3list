@@ -9,10 +9,11 @@ use clip_api::{
     MAX_DELETE_ENTRIES, MAX_TEXT_BYTES, action,
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
-        PublishTextParams, QueryParams, SensitiveTextParams, SessionParams,
+        PublishTextParams, QueryParams, SearchParams, SensitiveTextParams, SessionParams,
     },
     replies::{
-        CommitReply, Edit, EditCancelled, ErrorCode, History, Next, Paste, Publication, Session,
+        CommitReply, Edit, EditCancelled, ErrorCode, History, Next, Paste, Publication, Search,
+        Session,
     },
 };
 use tokio::{process::Command, sync::Mutex};
@@ -25,7 +26,10 @@ use crate::{
         FileSelection, HistoryQuery, InteractiveScreenshot, MAX_QUERY_BYTES, MAX_QUERY_LIMIT,
         ScreenshotRegion, invalid_data as invalid, valid_dimensions, validate_files,
     },
-    model::{EntryDetails, EntryKind, EntryThumbnail, FilePreview, OperationResult, status},
+    model::{
+        EntryDetails, EntryKind, EntryThumbnail, FilePreview, OperationResult, SearchRequest,
+        status,
+    },
     owned::{Owned, lease_owners, release_owned, take_owned},
     session::SessionManager,
 };
@@ -115,35 +119,33 @@ impl ClipboardService {
         collapse_self_echoes: bool,
         owner: Option<&str>,
     ) -> Result<History, ApiError> {
-        if params.query.len() > MAX_QUERY_BYTES {
-            return Err(ApiError::validation("Search query exceeds 4096 bytes"));
-        }
-        if !(1..=MAX_QUERY_LIMIT).contains(&params.limit) {
-            return Err(ApiError::validation("limit must be between 1 and 200"));
-        }
+        validate_query(&params.query, params.limit)?;
         if params.cursor_mode {
             if params.offset != 0 {
                 return Err(ApiError::validation(
                     "Use next_cursor, not offsets, in cursor mode",
                 ));
             }
-            return self
-                .history_search
-                .query(&self.backend, params, owner, collapse_self_echoes)
-                .await;
+            let generation = params.generation;
+            let page =
+                self.history_search
+                    .query(&self.backend, params, owner, collapse_self_echoes);
+            return self.history_search.newest(owner, generation, page).await;
         }
         if params.cursor.is_some() {
             return Err(ApiError::validation("A cursor requires cursor mode"));
         }
+        let page = self.backend.query(HistoryQuery {
+            query: params.query,
+            generation: params.generation,
+            offset: params.offset,
+            limit: params.limit,
+            collapse_self_echoes,
+        });
+        let page = async { Ok(page.await?) };
         let page = self
-            .backend
-            .query(HistoryQuery {
-                query: params.query,
-                generation: params.generation,
-                offset: params.offset,
-                limit: params.limit,
-                collapse_self_echoes,
-            })
+            .history_search
+            .newest(owner, params.generation, page)
             .await?;
         Ok(History {
             total: page.total,
@@ -156,6 +158,48 @@ impl ClipboardService {
             next: Next::Offset {
                 next_offset: page.next_offset,
             },
+        })
+    }
+
+    pub(crate) async fn search(
+        &self,
+        params: SearchParams,
+        collapse_self_echoes: bool,
+        owner: Option<&str>,
+    ) -> Result<Search, ApiError> {
+        validate_query(&params.query, params.limit)?;
+        let page = self.backend.search(SearchRequest {
+            owner: owner.map(str::to_owned),
+            query: HistoryQuery {
+                query: params.query,
+                generation: params.generation,
+                offset: params.offset,
+                limit: params.limit,
+                collapse_self_echoes,
+            },
+        });
+        let page = page.await?;
+        let snapshot_revision = page.revision.to_string();
+        if params
+            .snapshot_revision
+            .is_some_and(|before| before != snapshot_revision)
+        {
+            return Err(ApiError::new(
+                ErrorCode::StaleCursor,
+                "Clipboard history changed; read the search from its first page",
+            ));
+        }
+        Ok(Search {
+            generation: params.generation,
+            revision: page.revision,
+            snapshot_revision,
+            offset: params.offset,
+            entries: page.entries,
+            current: page.current,
+            found: page.found,
+            searched: page.searched,
+            entries_total: page.entries_total,
+            complete: page.complete,
         })
     }
 
@@ -291,6 +335,7 @@ impl ClipboardService {
     }
 
     pub(crate) async fn release_owner(&self, owner: &str) {
+        self.backend.end_search(owner);
         self.sessions.release_owner(owner).await;
         release_owned(&mut *self.edits.lock().await, owner);
     }
@@ -304,6 +349,7 @@ impl ClipboardService {
 
     pub(crate) async fn owners(&self) -> Vec<String> {
         let mut owners = self.sessions.owners().await;
+        owners.extend(self.backend.search_owners());
         owners.extend(lease_owners(&*self.edits().await));
         owners
     }
@@ -685,7 +731,17 @@ fn selected_file(details: &EntryDetails, index: Option<usize>) -> Result<&FilePr
         .ok_or_else(|| ApiError::validation("file_index does not identify a clipboard file"))
 }
 
-pub(crate) fn validate_entry_id(id: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_query(query: &str, limit: usize) -> Result<(), ApiError> {
+    if query.len() > MAX_QUERY_BYTES {
+        return Err(ApiError::validation("Search query exceeds 4096 bytes"));
+    }
+    if !(1..=MAX_QUERY_LIMIT).contains(&limit) {
+        return Err(ApiError::validation("limit must be between 1 and 200"));
+    }
+    Ok(())
+}
+
+fn validate_entry_id(id: &str) -> Result<(), ApiError> {
     (!id.is_empty())
         .then_some(())
         .ok_or_else(|| ApiError::validation("entry_id is required"))

@@ -447,6 +447,15 @@ async fn history(daemon: &mut Recorder) {
     let mut last = first;
     last["cursor"] = page["history"]["next_cursor"].clone();
     daemon.call(&format!("{query} last-page"), last).await;
+    let search = "clipboard.history.search";
+    daemon
+        .call(&format!("{search} nothing"), json!({"query":"absent"}))
+        .await;
+    let first = json!({"generation":LARGE, "limit":2, "query":"\"É\" "});
+    let page = daemon.call(search, first).await;
+    let next =
+        json!({"offset":2, "limit":1, "snapshot_revision":page["search"]["snapshot_revision"]});
+    daemon.call(&format!("{search} next-page"), next).await;
     daemon
         .call("clipboard.history.revision", json!({"any":true}))
         .await;
@@ -643,7 +652,12 @@ async fn refusals(daemon: &mut Recorder) {
                 .refused(&format!("{method} {name}"), "validation-error", params)
                 .await;
         }
-        if !["clipboard.history.query", "clipboard.settings.update"].contains(method) {
+        let without_any = [
+            "clipboard.history.query",
+            "clipboard.history.search",
+            "clipboard.settings.update",
+        ];
+        if !without_any.contains(method) {
             daemon
                 .refused(&format!("{method} empty"), "validation-error", json!({}))
                 .await;
@@ -681,6 +695,26 @@ async fn refusals(daemon: &mut Recorder) {
             "history.query stale",
             "stale-cursor",
             json!({"cursor_mode":true, "cursor":"x"}),
+        ),
+        (
+            "history.search field",
+            "validation-error",
+            json!({"cursor":null}),
+        ),
+        (
+            "history.search limit",
+            "validation-error",
+            json!({"limit":0}),
+        ),
+        (
+            "history.search long",
+            "validation-error",
+            json!({"query":id(4097)}),
+        ),
+        (
+            "history.search stale",
+            "stale-cursor",
+            json!({"offset":1, "snapshot_revision":"1"}),
         ),
         ("history.other", "unsupported-method", json!({})),
         ("history.wipe.other", "unsupported-method", json!({})),
@@ -1068,7 +1102,11 @@ async fn record(directory: &Path) -> Vec<(String, String)> {
     for name in ["clipboard.history.changed", "clipboard.current.changed"] {
         daemon.event(&format!("{name} unavailable")).await;
     }
-    for name in ["clipboard.history.query", "clipboard.history.revision"] {
+    for name in [
+        "clipboard.history.query",
+        "clipboard.history.revision",
+        "clipboard.history.search",
+    ] {
         daemon
             .refused(&format!("{name} offline"), "backend-unavailable", json!({}))
             .await;

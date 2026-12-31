@@ -14,11 +14,12 @@ use crate::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
         EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot,
         OperationStatusParams, PauseParams, PublishTextParams, QueryParams, ScreenshotMode,
-        ScreenshotRegion, SensitiveTextParams, SessionParams, SettingsUpdate, WipeParams,
+        ScreenshotRegion, SearchParams, SensitiveTextParams, SessionParams, SettingsUpdate,
+        WipeParams,
     },
     replies::{
         Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, HistoryReply, PauseReply,
-        Reply, RevisionReply, Session, SettingsReply,
+        Reply, RevisionReply, SearchReply, Session, SettingsReply,
     },
     stream,
 };
@@ -77,6 +78,13 @@ shelllist_daemon_core::declare_api! {
         policy: READ, stream: stream::HISTORY,
         example: QueryParams { generation: 1, cursor_mode: true, ..QueryParams::default() },
         pagination: json!({"kind":"opaque-cursor", "request_field":"cursor", "response_field":"next_cursor", "revision_field":"snapshot_revision", "stale_error":"stale-cursor", "expires_seconds":120, "max_page_entries":crate::MAX_QUERY_LIMIT, "search_engine":"turso-fts", "offset_mode":"cursor_mode=false"}),
+    }
+    HistorySearch {
+        name: "clipboard.history.search", params: SearchParams, result: SearchReply, handler: history_search,
+        reply: Reply::Search, response_key: "search", whole_body: true,
+        policy: READ, stream: stream::HISTORY,
+        example: SearchParams { query: "invoice".into(), generation: 1, ..SearchParams::default() },
+        pagination: json!({"kind":"offset", "request_field":"offset", "revision_field":"snapshot_revision", "stale_error":"stale-cursor", "max_page_entries":crate::MAX_QUERY_LIMIT, "complete_field":"complete"}),
     }
     HistoryRevision {
         name: "clipboard.history.revision", params: Value, result: RevisionReply, handler: history_revision,

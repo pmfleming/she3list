@@ -12,12 +12,12 @@ use clip_api::{
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
         FileSelection, InteractiveScreenshot, OperationStatusParams, PauseParams,
-        PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams, SessionParams,
-        SettingsUpdate, WipeParams,
+        PublishTextParams, QueryParams, ScreenshotRegion, SearchParams, SensitiveTextParams,
+        SessionParams, SettingsUpdate, WipeParams,
     },
     replies::{
         self, Capture, Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, ErrorCode,
-        HistoryReply, PauseReply, Reply, RevisionReply, Session, SettingsReply,
+        HistoryReply, PauseReply, Reply, RevisionReply, SearchReply, Session, SettingsReply,
     },
     stream,
 };
@@ -36,6 +36,9 @@ mod history;
 mod operations;
 #[cfg(test)]
 mod recovery_tests;
+
+/// How often a search is repeated because the history changed before its page was labelled.
+const UNLOCKED_TRIES: usize = 3;
 
 /// An event before a subscription is known.
 #[derive(Clone, Debug)]
@@ -178,6 +181,15 @@ impl ApiService {
         };
         let revision = clock.observe(token)?;
         Ok((token, self.seal(revision)))
+    }
+
+    /// The seal of a page of the history at `token`, unless that has changed since.
+    async fn seal_if_current(&self, token: u64) -> Result<Option<Seal>, ApiError> {
+        let mut clock = self.history.lock().await;
+        if self.actions.change_token().await? != token {
+            return Ok(None);
+        }
+        Ok(Some(self.seal(clock.observe(token)?)))
     }
 
     fn seal(&self, revision: u64) -> Seal {
@@ -503,8 +515,20 @@ impl Handler for ApiService {
             .get()
             .map_err(settings_error)?
             .collapse_self_echoes;
-        // The lock orders clock observations with the snapshots they label. It is
-        // held for one storage round trip: the page carries its own revision.
+        // The lock orders clock observations with the snapshots they label: the page
+        // carries its own revision. A search takes long, and must not keep every other
+        // observation waiting. So its page is labelled afterwards, if it is still true.
+        if !params.query.trim().is_empty() {
+            for _ in 0..UNLOCKED_TRIES {
+                let history = self
+                    .actions
+                    .query(params.clone(), collapse, owner.as_deref())
+                    .await?;
+                if let Some(seal) = self.seal_if_current(history.revision).await? {
+                    return Ok(HistoryReply { history, seal });
+                }
+            }
+        }
         let mut clock = self.history.lock().await;
         let history = self
             .actions
@@ -512,6 +536,25 @@ impl Handler for ApiService {
             .await?;
         let seal = self.seal(clock.observe(history.revision)?);
         Ok(HistoryReply { history, seal })
+    }
+
+    async fn history_search(
+        &self,
+        params: SearchParams,
+        owner: Option<String>,
+    ) -> Result<SearchReply, ApiError> {
+        let settings = self.settings.get().map_err(settings_error)?;
+        let collapse = settings.collapse_self_echoes;
+        loop {
+            let search = self
+                .actions
+                .search(params.clone(), collapse, owner.as_deref())
+                .await?;
+            // As above. The search goes on meanwhile, so another try costs little.
+            if let Some(seal) = self.seal_if_current(search.revision).await? {
+                return Ok(SearchReply { search, seal });
+            }
+        }
     }
 
     async fn history_revision(

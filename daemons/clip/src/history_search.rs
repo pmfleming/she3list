@@ -4,7 +4,11 @@
 //! Cursors are not signed. Offset mode already lets any client read any page,
 //! so a MAC protected nothing; the scope digest and instance id only catch a
 //! cursor replayed against another query, owner or daemon process.
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
 
 use clip_api::{
     params::QueryParams,
@@ -12,7 +16,7 @@ use clip_api::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
 
 use crate::{
@@ -26,6 +30,8 @@ pub(crate) struct HistorySearch {
     instance: String,
     started: Instant,
     admission: Arc<Semaphore>,
+    /// The newest generation of each caller that waits for a page.
+    newest: Mutex<HashMap<String, watch::Sender<u64>>>,
 }
 impl Default for HistorySearch {
     fn default() -> Self {
@@ -33,6 +39,7 @@ impl Default for HistorySearch {
             instance: Uuid::new_v4().simple().to_string(),
             started: Instant::now(),
             admission: Arc::new(Semaphore::new(2)),
+            newest: Mutex::default(),
         }
     }
 }
@@ -105,6 +112,42 @@ impl HistorySearch {
         })
         .map_err(search_failed)
     }
+    /// Run a query until the caller asks for another text, which it does with every letter
+    /// it types. A search through a large history takes a while, and only the last one is
+    /// wanted: the ones before are given up, or the new one would have to wait for them.
+    pub(crate) async fn newest<T>(
+        &self,
+        owner: Option<&str>,
+        generation: u64,
+        query: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        let admitted = async {
+            let _permit = self.admission.acquire().await.map_err(search_failed)?;
+            query.await
+        };
+        let Some(owner) = owner else {
+            return admitted.await;
+        };
+        let mut newest = {
+            let mut callers = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            callers.retain(|_, it| it.receiver_count() > 0);
+            let caller = callers.entry(owner.to_owned()).or_default();
+            caller.send_if_modified(|it| {
+                let newer = generation > *it;
+                *it = generation.max(*it);
+                newer
+            });
+            caller.subscribe()
+        };
+        tokio::select! {
+            biased;
+            Ok(_) = newest.wait_for(|it| *it > generation) => {
+                Err(ApiError::new(ErrorCode::Busy, "A newer clipboard search took the place of this one"))
+            }
+            answer = admitted => answer,
+        }
+    }
+
     /// One storage round trip per page: the page carries the catalog revision
     /// it was read at, so no separate before/after revision reads are needed.
     pub(crate) async fn query(
@@ -114,11 +157,6 @@ impl HistorySearch {
         owner: Option<&str>,
         collapse: bool,
     ) -> Result<History, ApiError> {
-        let _permit = self
-            .admission
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::new(ErrorCode::Busy, "Clipboard search is busy"))?;
         let cursor = params
             .cursor
             .as_deref()

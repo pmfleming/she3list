@@ -18,6 +18,7 @@ use crate::{
 pub enum Reply {
     Session { session: Session },
     History(HistoryReply),
+    Search(SearchReply),
     Revision(RevisionReply),
     Entry { entry: EntryDetails },
     Thumbnail { thumbnail: EntryThumbnail },
@@ -80,6 +81,35 @@ pub enum Next {
     Offset {
         next_offset: Option<usize>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchReply {
+    pub search: Search,
+    #[serde(rename = "_history")]
+    pub seal: Seal,
+}
+
+/// A page of a search that may still run. It comes as soon as the page is full, or the
+/// search is over, or after a moment with what is there. What a search has found keeps its
+/// place while the history stays the same: only further entries come after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Search {
+    pub generation: u64,
+    pub revision: u64,
+    /// `revision` as text. Give it back with the request for the next page.
+    pub snapshot_revision: String,
+    pub offset: usize,
+    /// At most 200, and none of them has its content.
+    pub entries: Vec<EntrySummary>,
+    pub current: Option<EntrySummary>,
+    /// All that match so far, not only this page.
+    pub found: usize,
+    /// How many entries were searched, and how many there are.
+    pub searched: usize,
+    pub entries_total: usize,
+    /// Nothing more will be found: `found` is the total.
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
