@@ -74,8 +74,10 @@ fn runtime_has_no_legacy_engine_or_bootstrap_dependency() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for name in [
         "Cargo.toml",
-        "Cargo.lock",
-        "flake.nix",
+        "../../Cargo.toml",
+        "../../Cargo.lock",
+        "../../flake.nix",
+        "default.nix",
         "src/lib.rs",
         "src/main.rs",
         "packaging/systemd/clip-daemon.service",

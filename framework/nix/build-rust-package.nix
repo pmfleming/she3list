@@ -1,41 +1,38 @@
-# Small adapter for our existing buildRustPackage call sites. Runtime/test hooks
-# belong only to the real package; the dependency layer contains dummy targets.
-{ pkgs, craneLib }:
-args:
+# Build selected workspace packages, and only those, with crane.
+#
+# `cargoPackages` become `-p` flags on every Cargo call. Cargo merges features
+# across all the packages one call selects, so never pass `--workspace` here:
+# a daemon would then be compiled with features only another daemon asked for.
+# Runtime and test hooks belong only to the real package; the dependency layer
+# contains stub targets.
+{
+  pkgs,
+  craneLib,
+  workspace,
+  lockFile,
+}:
+args@{
+  cargoPackages,
+  members ? [ ],
+  files,
+  ...
+}:
 let
   inherit (pkgs) lib;
+  packageFlags = lib.concatMap (name: [
+    "-p"
+    name
+  ]) cargoPackages;
   cargoExtraArgs = "--locked --offline";
-  cargoBuildExtraArgs = lib.escapeShellArgs (args.cargoBuildFlags or [ ]);
-  cargoTestExtraArgs = lib.escapeShellArgs (
-    (args.cargoTestFlags or [ ]) ++ [ "--" ] ++ (args.checkFlags or [ ])
-  );
-  cargoVendorDir = craneLib.vendorCargoDeps {
-    cargoLock = args.cargoLock.lockFile;
-    # PipeWire's bindgen macro fallback otherwise writes beside read-only
-    # vendored sources and silently drops SPA_ID_INVALID / PW_ID_ANY. Keep
-    # generated files in Cargo's writable OUT_DIR (both bar and bt use these).
-    overrideVendorCargoPackage =
-      package: drv:
-      if
-        builtins.elem package.name [
-          "libspa-sys"
-          "pipewire-sys"
-        ]
-        && package.version == "0.10.0"
-      then
-        drv.overrideAttrs (old: {
-          postPatch = (old.postPatch or "") + ''
-            substituteInPlace build.rs --replace-fail \
-              '.clang_macro_fallback()' \
-              '.clang_macro_fallback().clang_macro_fallback_build_dir(std::env::var("OUT_DIR").unwrap())'
-          '';
-        })
-      else
-        drv;
-  };
+  cargoBuildExtraArgs = lib.escapeShellArgs (packageFlags ++ (args.cargoBuildFlags or [ ]));
+  testFlags = packageFlags ++ (args.cargoTestFlags or [ ]);
+  cargoTestExtraArgs = lib.escapeShellArgs (testFlags ++ [ "--" ] ++ (args.checkFlags or [ ]));
+  cargoVendorDir = craneLib.vendorCargoDeps { cargoLock = lockFile; };
   common =
     builtins.removeAttrs args [
-      "cargoLock"
+      "cargoPackages"
+      "members"
+      "files"
       "cargoBuildFlags"
       "cargoTestFlags"
       "checkFlags"
@@ -57,13 +54,17 @@ let
       builtins.removeAttrs common [
         "postInstall"
         "postFixup"
+        "postCheck"
         "installPhase"
         "HYPRIDLE_TEST_BIN"
         "meta"
       ]
       // {
-        # Compile test dependencies, but never execute dummy tests or real hooks.
-        cargoTestExtraArgs = lib.escapeShellArgs ((args.cargoTestFlags or [ ]) ++ [ "--no-run" ]);
+        dummySrc = workspace.dummy;
+        # Crane's default first runs `cargo check` over every workspace member.
+        buildPhaseCargoCommand = "cargoWithProfile build ${cargoExtraArgs} ${cargoBuildExtraArgs}";
+        # Compile test dependencies, but never execute stub tests or real hooks.
+        cargoTestExtraArgs = lib.escapeShellArgs (testFlags ++ [ "--no-run" ]);
       }
     ));
 in
@@ -71,6 +72,7 @@ craneLib.buildPackage (
   common
   // {
     inherit cargoArtifacts;
+    src = workspace.source { inherit members files; };
     passthru = (args.passthru or { }) // {
       # Explicitly retained by the deployment check cache, not the runtime closure.
       rebuildCache = [

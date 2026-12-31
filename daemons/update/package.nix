@@ -1,6 +1,8 @@
 {
   pkgs,
-  daemonSource,
+  # Workspace source builder and lockfile from the root flake.
+  workspace,
+  lockFile,
   hostName,
   username,
   manualInputs,
@@ -14,7 +16,15 @@
 }:
 let
   inherit (pkgs) lib;
-  expectedRust = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain.channel;
+  # Select these packages only: `--workspace` would merge in features that other
+  # daemons request.
+  packageFlags = lib.concatMap (name: [ "-p" name ]) [
+    "update-worker"
+    "shelllist-update-session"
+    "shelllist-update-status"
+    "shelllist-update-store"
+  ];
+  expectedRust = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain.channel;
   runtimeInputs = with pkgs; [
     coreutils
     git
@@ -64,11 +74,10 @@ let
       "out"
       "testSupport"
     ];
-    src = lib.fileset.toSource {
-      root = ./.;
-      fileset = lib.fileset.unions [
+    src = workspace.source {
+      members = [ "daemons/update" ];
+      files = lib.fileset.unions [
         ./Cargo.toml
-        ./Cargo.lock
         ./build.rs
         ./crates
         ./src
@@ -80,12 +89,9 @@ let
         ./nix/tool-updates.nix
       ];
     };
-    postUnpack = ''
-      cp -R --no-preserve=mode ${daemonSource} "$(dirname "$sourceRoot")/daemon-framework"
-    '';
-    cargoLock.lockFile = ./Cargo.lock;
-    cargoBuildFlags = [ "--workspace" ];
-    cargoTestFlags = [ "--workspace" ];
+    cargoLock = { inherit lockFile; };
+    cargoBuildFlags = packageFlags;
+    cargoTestFlags = packageFlags;
     nativeBuildInputs = [ pkgs.llvmPackages.libclang ];
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
     BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
@@ -105,10 +111,13 @@ let
     postCheck = ''
       fixture=$(find target -type f -path '*/release/examples/test-effects' -print -quit)
       test -n "$fixture"
+      fixture=$PWD/$fixture
+      pushd daemons/update
       python3 -B scripts/tests/rebuild-report.py
       bash scripts/tests/prune-nixos-generations.sh scripts/prune-nixos-generations.sh
       bash scripts/tests/deployment-lock.sh scripts "$fixture" "$UPDATE_WORKER_CONFIG_FILE"
       python3 -B scripts/tests/rebuild-sources.py scripts "$fixture" "$UPDATE_WORKER_CONFIG_FILE"
+      popd
     '';
     postInstall = ''
       ln -s update-worker $out/bin/delayed-nixos-update

@@ -2,7 +2,7 @@
 # compiling with a different compiler after a nixpkgs/host override.
 pkgs:
 let
-  expected = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain.channel;
+  expected = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain.channel;
   actual = {
     rustc = pkgs.rustc.version;
     cargo = pkgs.cargo.version;

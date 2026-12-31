@@ -1,0 +1,209 @@
+{
+  description = "she3list: desktop shell daemons and their framework";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  # Only bt-daemon uses this: a newer, coherent BlueZ/PipeWire/WirePlumber set.
+  # The Rust toolchain always comes from `nixpkgs`.
+  inputs.runtimeNixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.crane.url = "github:ipetkov/crane/47b6b27ed9a3a9181415e4367d0c30ab2a0e0250";
+
+  # Each daemon keeps its own expressions in daemons/<name>/default.nix. An
+  # output called `default` there is published as `<name>-daemon`, and any other
+  # output as `<name>-<output>`: for example `bt-daemon` and `bt-rssi-helper`.
+  #
+  # Every package selects its crates with `-p` (see
+  # framework/nix/build-rust-package.nix), so features do not leak between
+  # daemons. Do the same outside Nix: `cargo build --release -p bt-daemon`.
+  outputs =
+    inputs@{
+      nixpkgs,
+      runtimeNixpkgs,
+      crane,
+      ...
+    }:
+    let
+      inherit (nixpkgs) lib;
+      system = "x86_64-linux";
+      root = ./.;
+      pkgs = nixpkgs.legacyPackages.${system};
+      audioPkgs = pkgs.extend (
+        _final: _prev: {
+          inherit (runtimeNixpkgs.legacyPackages.${system}) bluez pipewire wireplumber;
+        }
+      );
+
+      framework = import ./framework {
+        inherit
+          nixpkgs
+          crane
+          system
+          pkgs
+          root
+          ;
+      };
+
+      daemonPackageSets = {
+        app = pkgs;
+        bar = pkgs;
+        bt = audioPkgs;
+        clip = pkgs;
+        nm = pkgs;
+        storage = pkgs;
+        update = pkgs;
+      };
+      daemons = lib.mapAttrs (
+        name: pkgs:
+        import (./daemons + "/${name}") {
+          inherit
+            nixpkgs
+            pkgs
+            system
+            root
+            ;
+          inherit (framework) buildersFor;
+          inherit (framework.buildersFor pkgs) buildRustPackage;
+          inherit (framework.packages) localBuild;
+          self = views.${name};
+        }
+      ) daemonPackageSets;
+      # What a daemon's own modules and checks see as their flake.
+      views = lib.mapAttrs (_: daemon: {
+        inherit inputs;
+        packages.${system} = daemon.packages;
+        lib = daemon.lib or { };
+        nixosModules = daemon.nixosModules or { };
+      }) daemons;
+
+      publish =
+        output:
+        lib.concatMapAttrs (
+          name: daemon:
+          lib.mapAttrs' (
+            key: value: lib.nameValuePair (if key == "default" then "${name}-daemon" else "${name}-${key}") value
+          ) (daemon.${output} or { })
+        ) daemons;
+      packages = framework.packages // publish "packages";
+
+      app = package: {
+        type = "app";
+        program = lib.getExe package;
+      };
+    in
+    {
+      packages.${system} = packages;
+
+      lib = lib.mapAttrs (_: daemon: daemon.lib) (lib.filterAttrs (_: daemon: daemon ? lib) daemons) // {
+        toolchain = import ./framework/nix/toolchain.nix;
+      };
+
+      nixosModules = publish "nixosModules";
+      homeManagerModules = publish "homeManagerModules";
+
+      # Some `nm-*` checks boot virtual machines. Build a check by name unless
+      # you mean to run them all.
+      checks.${system} =
+        framework.checks
+        // publish "checks"
+        // {
+          inherit (packages)
+            app-daemon
+            bar-daemon
+            bar-locationGeoclue
+            bt-daemon
+            clip-daemon
+            localBuild
+            nm-connectParityProbe
+            nm-daemon
+            protocolBindings
+            storage-daemon
+            update-daemon
+            ;
+        };
+
+      apps.${system} = lib.genAttrs [
+        "app-daemon"
+        "bar-daemon"
+        "bt-daemon"
+        "clip-daemon"
+        "hyprlandAcceptance"
+        "localBuild"
+        "nm-connectParityProbe"
+        "nm-daemon"
+        "protocolBindings"
+        "storage-daemon"
+      ] (name: app packages.${name});
+
+      formatter.${system} = pkgs.nixfmt-tree;
+
+      devShells.${system} =
+        let
+          shell =
+            {
+              pkgs,
+              extraPackages ? [ ],
+            }:
+            pkgs.mkShell {
+              packages =
+                framework.toolchain.packages
+                ++ (with pkgs; [
+                  binutils
+                  brightnessctl
+                  cargo-audit
+                  cargo-deny
+                  cargo-llvm-cov
+                  cargo-machete
+                  cargo-mutants
+                  cargo-shear
+                  clang
+                  dbus
+                  gawk
+                  git
+                  heaptrack
+                  jq
+                  just
+                  llvmPackages.libclang
+                  llvmPackages.llvm
+                  pipewire
+                  pkg-config
+                  python3
+                  python3Packages.diff-cover
+                  rust-analyzer
+                  systemd
+                  util-linux
+                ])
+                ++ extraPackages;
+              LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+              BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
+              LLVM_COV = "${pkgs.llvmPackages.llvm}/bin/llvm-cov";
+              LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+              HYPRIDLE_TEST_BIN = lib.getExe' packages.bar-managedHypridle "hypridle";
+              LOCATION_GEOCLUE_AGENT = "${packages.bar-locationGeoclue}/libexec/geoclue-2.0/demos/agent";
+              RUST_BACKTRACE = "1";
+            };
+        in
+        {
+          default = shell { inherit pkgs; };
+          # The audio stack that bt-daemon is packaged and deployed with.
+          bt = shell {
+            pkgs = audioPkgs;
+            extraPackages = [
+              audioPkgs.bluez
+              audioPkgs.wireplumber
+            ];
+          };
+          # Desktop programs for clip-daemon's live acceptance runs.
+          clip = shell {
+            inherit pkgs;
+            extraPackages = with pkgs; [
+              ghostty
+              grim
+              hyprland
+              quickshell
+              packages.clip-imageEditor
+              wayland-utils
+              wl-clipboard
+            ];
+          };
+        };
+    };
+}
