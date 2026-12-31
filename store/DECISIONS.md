@@ -88,7 +88,8 @@ The integrity check says `ok` after 3 and 5. What the crate does:
 - **All connections of a process are made when it opens the file**, under the gate,
   the write turn and the read lock: four for reading, one for snapshots, one for
   writing. More reads at once wait. If one cannot be used again, the file is closed
-  and opened again. One process has one `Store` for a directory; a second is refused.
+  and opened again. One process opens a file once: a second `Store` on the same file is
+  refused. With a file for each namespace, two with different namespaces are fine.
 - **A process does not join while the note is there.** It waits until one that has the
   file open has cleaned up, at most `poll` plus `retry` (7 s) if they are well. If they
   are all stopped it waits for them, and says so.
@@ -217,7 +218,7 @@ answer. The README has the types and an example. How it was decided:
   closes the old one and begins again. Before, it noted the file only afterwards, and took one
   that had come in between for the one it had open: the namespace was `Ready`, and what was
   written went into a file without a name. While the database is in use the same comparison is
-  made every `poll`, 2 s by default. A write that is confirmed between a replacement and the
+  made every `poll`, 5 s by default. A write that is confirmed between a replacement and the
   next comparison is lost with the file that was replaced.
 - **A handle does not outlive the database.** A `Ready` that a service has kept is refused once
   the database was gone, even if it is back. Otherwise a service that has not noticed writes

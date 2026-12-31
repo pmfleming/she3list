@@ -574,3 +574,49 @@ async fn the_log_is_emptied_without_disturbing_readers() {
     assert_eq!(rows[0].integer(0), Some(40 * (round as i64 + 2)));
     assert!(store.health().last_recovery.is_none());
 }
+
+/// Two stores in one process, each with a namespace of its own, as a daemon has
+/// that wants to keep two kinds of data apart. One goes, breaks and ends without
+/// the other. A third one with a namespace that is taken waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_process_may_have_a_store_for_each_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    // What a daemon has: the settings for tests let more pass.
+    let start = |name| {
+        let mut config = store::StoreConfig::new(root.path());
+        (config.retry, config.poll) = (Duration::from_millis(50), Duration::from_millis(50));
+        config.snapshot_interval = None;
+        Store::start(config, vec![notes(name, Overflow::Refuse)])
+    };
+    let (first, second) = (start("alpha"), start("beta"));
+    let alpha = ready(&first, "alpha").await;
+    let beta = ready(&second, "beta").await;
+    add(&alpha, "alpha", "one").await.unwrap();
+    add(&beta, "beta", "two").await.unwrap();
+    assert_eq!(first.health().files.len(), 1);
+    let not_here = second.namespace("alpha").ready().err().unwrap();
+    assert_eq!(not_here.why, Why::NotRegistered);
+
+    // A snapshot, a question and an end are each store's own.
+    first.snapshot().await.result.unwrap();
+    assert!(snapshots(root.path(), "beta").is_empty());
+    let garbage = root.path().join("garbage");
+    std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+    std::fs::rename(&garbage, main_file(root.path(), "alpha")).unwrap();
+    broken(&first, "alpha").await;
+    assert_eq!(second.namespace("beta").broken(), None);
+    add(&beta, "beta", "three").await.unwrap();
+
+    // The same namespace twice: the second one waits until the first has ended.
+    let third = start("beta");
+    until("it is refused", || {
+        let state = third.namespace("beta").state();
+        state == Some(State::Waiting(Waiting::OwnedElsewhere))
+    })
+    .await;
+    assert!(first.shutdown(SOON).await);
+    add(&beta, "beta", "four").await.unwrap();
+    assert!(second.shutdown(SOON).await);
+    let handle = ready(&third, "beta").await;
+    assert_eq!(bodies(&handle, "beta").await, ["two", "three", "four"]);
+}

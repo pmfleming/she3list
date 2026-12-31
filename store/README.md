@@ -82,8 +82,8 @@ match namespace.ready() {
 
 ## What a daemon does to use the store
 
-**1. Open.** One `Store` in the whole process, with every namespace it writes; normally
-one. All daemons use the same directory and leave `files` as it is. `Store::start` returns
+**1. Open.** Normally one `Store` in the whole process, with every namespace it writes. [Two
+are possible](#two-stores-in-one-process), if each has its own namespaces. All daemons use the same directory and leave `files` as it is. `Store::start` returns
 at once. Start serving without waiting for it, and keep the live state in memory: the
 daemon has to work without a store, for minutes or for ever.
 
@@ -209,6 +209,26 @@ or for good if the database is deleted. The store never looks inside, so the dae
 - an `Uncertain` write (`Fault::CommitUnheard`, `Fault::CommitLost`) is neither repeated
   nor assumed;
 - the largest batch it can produce stays inside its limits.
+
+## Two stores in one process
+
+One `Store` with several namespaces is enough to keep them apart on disk: each has its own
+file, writer thread, snapshots and question. A daemon may still start a `Store` for each, for
+example so that nothing in its code can mix up two kinds of data. Then, with a file for each
+namespace:
+
+- Both get the same directory. Each registers only its own namespaces.
+- `health()`, `snapshot()`, `request_check()` and `shutdown()` are about one store. So the
+  daemon asks both, shows both, and shuts both down before it ends, at the same time and not
+  one after the other, because each may take the whole limit.
+- Neither knows the other's namespaces: `namespace()` of the wrong store answers
+  `NotRegistered`.
+- The same namespace in both does not work: the second waits as `OwnedElsewhere`, as it would
+  in another process, until the first store has ended. A daemon that starts its store anew
+  first waits for `shutdown()` of the old one.
+
+In the shared file there is one `Store` for a process, and a second one on the same directory
+is refused as long as the first has the file open. That includes one that only reads.
 
 ## What changed for a daemon in the last week of 2026
 

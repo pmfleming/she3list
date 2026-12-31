@@ -332,3 +332,30 @@ async fn a_process_that_only_reads_stays() {
         assert!(guest.health().open, "{:?}", guest.health());
     }
 }
+
+/// A second store in the same process on the shared file is refused, although
+/// it has another namespace, until the first one has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_process_has_one_store_on_the_shared_file() {
+    let root = tempfile::tempdir().unwrap();
+    // What a daemon has: the settings for tests let more pass.
+    let start = |name| {
+        let mut config = store::StoreConfig::new(root.path());
+        config.files = store::Files::Shared;
+        (config.retry, config.snapshot_interval) = (Duration::from_millis(50), None);
+        Store::start(config, vec![notes(name, Overflow::Refuse)])
+    };
+    let first = start("alpha");
+    let alpha = ready(&first, "alpha").await;
+    let second = start("beta");
+    until("it is refused", || {
+        second.health().detail.contains("in another store")
+    })
+    .await;
+    let error = second.namespace("beta").ready().err().unwrap();
+    assert_eq!(error.why, Why::Waiting(Waiting::Unavailable));
+    add(&alpha, "alpha", "one").await.unwrap();
+    assert!(first.shutdown(SOON).await);
+    let beta = ready(&second, "beta").await;
+    add(&beta, "beta", "two").await.unwrap();
+}
