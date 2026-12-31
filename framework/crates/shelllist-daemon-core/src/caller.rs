@@ -146,7 +146,7 @@ impl ServerMessage {
 #[derive(Debug)]
 pub enum WireError {
     /// The daemon refused, and says why.
-    Refused(ApiError),
+    Refused(Box<ApiError>),
     /// It speaks another protocol or version. Versions are not negotiated.
     OtherApi {
         protocol: String,
@@ -197,7 +197,7 @@ pub fn read_body<T: DeserializeOwned>(api: ApiIdentity, reply: &str) -> Result<T
     let reply: Reply = serde_json::from_str(reply)?;
     check(api, reply.protocol, reply.version)?;
     if let Some(error) = reply.error {
-        return Err(WireError::Refused(error));
+        return Err(WireError::Refused(Box::new(error)));
     }
     let data = reply.data.ok_or(WireError::Missing("data"))?;
     Ok(serde_json::from_str(data.get())?)

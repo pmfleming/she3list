@@ -302,7 +302,7 @@ mod tests {
         assert!(Request::decode("missing", json!({})).is_err());
         assert!(Request::decode("test.count", json!({"count":"wrong"})).is_err());
         let request = Request::decode("test.count", json!({"count":4})).unwrap();
-        let mut future = Box::pin(request.dispatch(&Api, None));
+        let mut future = std::pin::pin!(request.dispatch(&Api, None));
         assert_eq!(
             future
                 .as_mut()
