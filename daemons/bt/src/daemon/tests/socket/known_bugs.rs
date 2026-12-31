@@ -1,11 +1,8 @@
 //! Bugs that are known and left, because to mend them changes what callers see. Each
 //! test shows one as it is, and says what would be right. Whoever mends it turns it round.
 use super::*;
-use crate::{
-    daemon::BluetoothDaemon,
-    obex::{failed, outgoing},
-};
-use bt_api::{replies::ErrorCode, requests::ObexEvent};
+use crate::{daemon::BluetoothDaemon, obex::outgoing};
+use bt_api::requests::ObexEvent;
 use futures::StreamExt;
 
 impl Rig {
@@ -59,43 +56,6 @@ async fn bug_an_offered_file_is_not_announced_on_the_socket() -> anyhow::Result<
     tokio::time::sleep(Duration::from_millis(200)).await;
     let reply = call(&mut client, "bluetooth.requests.snapshot", json!({})).await?;
     assert_eq!(reply["ok"], true, "an event came before the reply");
-    rig.stop().await;
-    Ok(())
-}
-
-/// A transfer fails: obexd says so first, without a reason, and the daemon then says why.
-/// Right would be one event with the reason. After the first event that ends a request the
-/// socket drops the rest, so that its callers never learn the reason.
-#[tokio::test]
-async fn bug_the_reason_of_a_failed_transfer_is_lost_on_the_socket() -> anyhow::Result<()> {
-    let mut rig = Rig::new().await;
-    let proxy = rig.proxy().await?;
-    let mut bus = on_the_bus(&proxy).await?;
-    let mut client = rig.client().await;
-    watch_transfers(&mut client).await?;
-    // There is no obexd here. The socket only asks whether the connection was given the
-    // identity, so that of an operation does as well.
-    let started = connect(&mut client, "device-opaque").await?;
-    let id = request_id(&started);
-    let sent = outgoing(id, "device-opaque", "star.txt", 7);
-    let ended = ObexEvent {
-        event: "failed".into(),
-        status: "error".into(),
-        ..sent.clone()
-    };
-    rig.publish(ended).await;
-    let why = ErrorCode::ObexTransferFailed.error("the other side went away");
-    rig.publish(failed(sent, why)).await;
-    for reason in [Value::Null, "the other side went away".into()] {
-        let event = tokio::time::timeout(Duration::from_secs(5), bus.next()).await?;
-        assert_eq!(event.unwrap()["data"]["error"]["message"], reason);
-    }
-    let event = next(&mut client).await?;
-    assert_eq!(event["event"]["event"], "failed", "{event}");
-    assert!(event["event"]["data"]["error"].is_null());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let reply = call(&mut client, "bluetooth.requests.snapshot", json!({})).await?;
-    assert_eq!(reply["ok"], true, "the reason came before the reply");
     rig.stop().await;
     Ok(())
 }

@@ -13,12 +13,13 @@ use bt_api::{
     params::ObexSend, read_result,
 };
 use bt_daemon::Config;
+use futures::StreamExt;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -242,6 +243,26 @@ impl World {
                 .await?;
             reply.body().deserialize()
         })
+    }
+
+    /// What D-Bus gives a subscriber.
+    pub async fn events_on_the_bus(
+        &self,
+        stream: &'static str,
+    ) -> mpsc::UnboundedReceiver<serde_json::Value> {
+        let (name, path, interface) = (bt_api::BUS_NAME, bt_api::OBJECT_PATH, bt_api::INTERFACE);
+        let daemon = zbus::Proxy::new(&self.stranger, name, path, interface);
+        let mut signals = daemon.await.unwrap().receive_signal("Event").await.unwrap();
+        let reply = self.ask_the_bus("Subscribe", &(vec![stream],));
+        assert!(reply.await.unwrap().unwrap().contains(r#""ok":true"#));
+        let (events, received) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(signal) = signals.next().await {
+                let (_, text): (String, String) = signal.body().deserialize().unwrap();
+                let _ = events.send(serde_json::from_str(&text).unwrap());
+            }
+        });
+        received
     }
 
     /// A device begins to pair, and BlueZ asks the daemon to confirm the number.
@@ -477,6 +498,13 @@ where
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// The next line that the daemon writes.
+pub async fn line(stream: &mut BufReader<UnixStream>) -> serde_json::Value {
+    let mut line = String::new();
+    stream.read_line(&mut line).await.unwrap();
+    serde_json::from_str(&line).unwrap()
 }
 
 pub async fn tell(stream: &mut BufReader<UnixStream>, message: &impl Serialize) {

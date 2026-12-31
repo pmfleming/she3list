@@ -25,6 +25,7 @@ mod obexd;
 #[path = "../../src/test_bus.rs"]
 mod test_bus;
 
+mod known_bugs;
 mod profiles;
 mod world;
 
