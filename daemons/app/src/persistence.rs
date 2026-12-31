@@ -64,6 +64,9 @@ pub(crate) struct Storage {
     /// How long each write took, for the measurements.
     #[cfg(test)]
     times: Mutex<Vec<Duration>>,
+    /// A fault that strikes after so many writes.
+    #[cfg(test)]
+    armed: Mutex<Option<(u32, testing::Fault, testing::Faults)>>,
 }
 
 impl Storage {
@@ -78,6 +81,8 @@ impl Storage {
             generation: AtomicU64::new(1),
             #[cfg(test)]
             times: Mutex::default(),
+            #[cfg(test)]
+            armed: Mutex::default(),
         })
     }
 
@@ -136,6 +141,8 @@ impl Storage {
         let ready = self.ready()?;
         // Whoever stops waiting does not hear of an uncertain write. The next one who asks
         // is told that the namespace is fenced, and the caretaker opens it again.
+        #[cfg(test)]
+        self.strike_in_its_turn();
         #[cfg(test)]
         let began = std::time::Instant::now();
         let result = ready.write(statements).await;
@@ -316,6 +323,18 @@ pub(crate) mod testing {
             store.snapshot().await.result.unwrap();
         }
 
+        pub(super) fn strike_in_its_turn(&self) {
+            let mut armed = self.armed.lock().unwrap();
+            match &mut *armed {
+                Some((0, fault, faults)) => {
+                    faults.once(*fault);
+                    *armed = None;
+                }
+                Some((writes, ..)) => *writes -= 1,
+                None => {}
+            }
+        }
+
         /// Say how long the writes since the last call took, and forget them.
         pub(crate) fn print_times(&self, what: &str) {
             let mut times = std::mem::take(&mut *self.times.lock().unwrap());
@@ -349,6 +368,11 @@ pub(crate) mod testing {
                 faults,
                 directory,
             }
+        }
+
+        /// Let so many more writes succeed, and then this happen.
+        pub(crate) fn strike_after(&self, writes: u32, fault: Fault) {
+            *self.storage.armed.lock().unwrap() = Some((writes, fault, self.faults.clone()));
         }
 
         pub(crate) async fn ready(&self) {

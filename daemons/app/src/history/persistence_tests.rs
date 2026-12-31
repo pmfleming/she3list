@@ -194,7 +194,7 @@ async fn a_gap_of_hours_is_stored_in_small_transactions() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// The third of several transactions fails. What was stored before it stays, and the rest
+/// The third of five transactions fails. What was stored before it stays, and the rest
 /// follows without a second copy of anything.
 #[tokio::test]
 async fn a_gap_whose_middle_fails_is_completed_later() -> anyhow::Result<()> {
@@ -202,9 +202,9 @@ async fn a_gap_whose_middle_fails_is_completed_later() -> anyhow::Result<()> {
         let (fixture, mut store) = history().await;
         let end = now_milliseconds() / 60_000 * 60_000;
         // A bucket that is half full when the gap begins.
-        let start = end - 5 * 3_600_000;
+        let start = end - 10 * 3_600_000;
         store.record("app", start + 5000, 5.0, &usage()).await?;
-        fixture.faults.once(fault);
+        fixture.strike_after(2, fault);
         let mut large = usage();
         large.storage.disk_read_bytes = 7_000_001;
         large.energy.energy_mwh = 50.0;
@@ -212,9 +212,16 @@ async fn a_gap_whose_middle_fails_is_completed_later() -> anyhow::Result<()> {
         let first = store.record("app", end, seconds, &large).await;
         assert!(first.is_err(), "{fault:?}");
         fixture.ready().await;
+        assert_eq!(written(&fixture), 2, "{fault:?}");
+        let there = points(&fixture).await;
+        assert!(there > BATCH_BUCKETS as i64, "{fault:?}: {there}");
         store.flush(true).await?;
+        assert_eq!(
+            written(&fixture),
+            if fault == Fault::CommitUnheard { 4 } else { 5 }
+        );
         let page = store.query_window("app", None, None, None, 10_000).await?;
-        assert_eq!(page.points.len(), 5 * 240, "{fault:?}");
+        assert_eq!(page.points.len(), 10 * 240, "{fault:?}");
         let bytes: u64 = page
             .points
             .iter()
