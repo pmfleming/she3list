@@ -1207,26 +1207,29 @@ fn no_more_is_kept_than_can_be_shown() {
         (LONGEST, Some(&u32::from('…')))
     );
 
-    // One that is not kept is open: the switch shuts it too, and says so.
-    state.things.reverse();
-    let last = state
-        .things
-        .iter()
-        .rposition(|it| it.name == text("Microphone 9999"));
-    state.things[last.unwrap()].muted = Some(false);
+    // More are open than are kept: the switch shuts those too, and says so.
+    let all = |state: &mut State, muted| {
+        let open = state
+            .things
+            .iter_mut()
+            .filter(|it| it.kind == Kind::Microphone);
+        open.take(100).for_each(|it| it.muted = muted);
+    };
+    all(&mut state, Some(false));
     tell(&mut m, 6, state.clone());
-    assert_eq!((m.is_open(), m.count_open()), (Some(true), 1));
+    assert_eq!((m.is_open(), m.count_open()), (Some(true), 100));
+    assert_eq!(m.rest.open, 60);
     let shut = m.wish(at(7), Wish::Gate);
     assert_eq!(only(&shut).want, Want::Shut);
     done(&mut m, 8, &shut);
     assert_eq!(tell(&mut m, 9, state.clone()).says, vec![]);
-    state.things[last.unwrap()].muted = None;
+    all(&mut state, None);
     tell(&mut m, 10, state.clone());
     assert_eq!(m.is_open(), None);
-    state.things[last.unwrap()].muted = Some(true);
+    all(&mut state, Some(true));
     assert!(matches!(
         said(&tell(&mut m, 11, state)),
-        Some(Word::Shut(_, 1))
+        Some(Word::Shut(_, 100))
     ));
 
     // A key that is longer than any is none.
