@@ -85,7 +85,7 @@ now.
 |---|---|
 | an ear | It listens; or somebody listens to this microphone. |
 | a pin | It stays on one output, or waits for it. |
-| a telephone, amber | It is in call quality. |
+| a headset, amber | It is in call quality. |
 
 A level nobody knows is "–". A level that was asked for and not confirmed is amber, with a
 question mark. A group without rows has no heading, but *Outputs* always has one: that
@@ -365,6 +365,7 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 | While a level is in the hand its number is blue. | It keeps its colour until it is let go. | Blue means "asked for"; what is in the hand is what the hand says. |
 | Enter "saves" a level and a goal. | It "keeps" the one and "sends" the other. | A level is heard already; nothing is saved. |
 | The dashes of a line have square ends. | Round ones. | The drawings of the kit have only those. |
+| With today's daemon the empty search says "Search devices". | "Search sound". | The frame asks for these words once, before any data is there. |
 | The mixer and the Bluetooth panel open. | "No mixer is known yet", "There is no Bluetooth panel yet". | They are not there. |
 
 ## 6. Questions for the owner
