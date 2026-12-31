@@ -48,8 +48,8 @@ nix develop -c cargo test --locked -p app-api
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
 
 # User interface
-./dev cargo test --locked -p frame -p gallery -p kit -p kit-core \
-    -p media -p media-core -p platform -p sample -p shell \
+./dev cargo test --locked -p client -p client-gpui -p frame -p gallery \
+    -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
     -p time-weather -p time-weather-core
 ./dev cargo build --locked -p gallery --bins --examples
 ./dev cargo build --locked -p shell
@@ -67,7 +67,7 @@ nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
 nix build .#checks.x86_64-linux.app-api
-nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons}
+nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
 `nix flake check` does all of that and also boots the `nm-*` virtual machines.

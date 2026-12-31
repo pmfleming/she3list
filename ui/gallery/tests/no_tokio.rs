@@ -48,7 +48,14 @@ fn has_tokio(tree: &str) -> bool {
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
     let packages = members("ui");
-    for known in ["shell", "gallery", "media-core", "time-weather-core"] {
+    for known in [
+        "shell",
+        "gallery",
+        "client",
+        "client-gpui",
+        "media-core",
+        "time-weather-core",
+    ] {
         assert!(packages.iter().any(|it| it == known), "{packages:?}");
     }
     for package in &packages {

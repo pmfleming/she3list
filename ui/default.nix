@@ -4,12 +4,16 @@
   toolchain,
   craneLib,
   buildRustPackage,
+  # The finished daemon, for the client to talk to.
+  appDaemon,
 }:
 let
   inherit (pkgs) lib;
   # Every crate below this folder, and where it is. ui/gallery/tests/no_tokio.rs keeps
   # tokio out of them.
   folders = {
+    client = "client";
+    client-gpui = "client-gpui";
     frame = "frame";
     gallery = "gallery";
     kit = "kit";
@@ -23,8 +27,10 @@ let
     time-weather-core = "panels/time-weather/core";
   };
   crates = lib.attrNames folders;
-  # The macro of the contracts in kit-core, and what it is made of.
-  contracts = [
+  # From elsewhere: the messages of a real daemon, which the client's tests speak, and
+  # the macro of the contracts in kit-core with what it is made of.
+  borrowed = [
+    "api/app"
     "lenses/tv/crates/tv-contract"
     "lenses/tv/crates/tv-contract-syntax"
     "lenses/tv/crates/tv-policy"
@@ -53,11 +59,11 @@ let
 
   common = {
     version = "0.1.0";
-    members = map (folder: "ui/${folder}") (lib.attrValues folders) ++ contracts;
+    members = map (folder: "ui/${folder}") (lib.attrValues folders) ++ borrowed;
     files = lib.fileset.unions (
       [ ../design ]
       ++ map (folder: ./. + "/${folder}") (lib.attrValues folders)
-      ++ map (folder: ../. + "/${folder}") contracts
+      ++ map (folder: ../. + "/${folder}") borrowed
     );
     nativeBuildInputs = [ pkgs.pkg-config ];
     inherit buildInputs;
@@ -124,6 +130,11 @@ in
           "--test"
           "bus"
         ];
+    # The client against the real daemon, in a session that the test makes. Two builds,
+    # because the two must never share one.
+    ui-client-real-daemon =
+      (tested "she3list-ui-client-real-daemon" [ "client" ] [ "--test" "real_daemon" ]).overrideAttrs
+        { SHE3LIST_APP_DAEMON = lib.getExe appDaemon; };
     ui-clippy = craneLib.cargoClippy {
       pname = "she3list-ui";
       version = "0.1.0";
