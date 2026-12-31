@@ -1,0 +1,110 @@
+use super::{AuthorizationDecision, IncomingBroker, ObexEvent, authorization::Prompt};
+use crate::{
+    backend::{
+        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
+        ObexTarget, OperationProgress,
+    },
+    model::Snapshot,
+};
+use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::{broadcast, oneshot};
+
+struct Offline;
+macro_rules! offline_backend {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)+) => {
+        #[async_trait::async_trait]
+        impl BluetoothBackend for Offline {
+            fn subscribe_changes(&self) -> broadcast::Receiver<()> { broadcast::channel(1).1 }
+            $(async fn $name(&self, $($arg:$ty),*) -> anyhow::Result<$result> {
+                let _ = ($($arg,)*);
+                Err(BackendErrorKind::Unavailable.error("hardware is unavailable in lifecycle tests"))
+            })+
+        }
+    };
+}
+offline_backend! {
+    fn snapshot() -> Snapshot;
+    fn set_powered(adapter_key: Option<&str>, powered: bool) -> Snapshot;
+    fn set_scanning(adapter_key: Option<&str>, enabled: bool) -> Snapshot;
+    fn adapter_operation(adapter_key: &str, operation: AdapterOperation, params: &Value) -> ();
+    fn update_management(params: &Value) -> Snapshot;
+    fn update_device_policy(device_key: &str, params: &Value) -> Snapshot;
+    fn obex_target(device_key: &str) -> ObexTarget;
+    fn obex_remote(source: &str, destination: &str) -> ObexRemote;
+    fn device_operation(device_key: &str, operation: DeviceOperation, params: &Value, progress: OperationProgress) -> Snapshot;
+}
+
+fn broker() -> (Arc<IncomingBroker>, broadcast::Receiver<ObexEvent>) {
+    let (events, receiver) = broadcast::channel(16);
+    (IncomingBroker::new(Arc::new(Offline), events), receiver)
+}
+fn pending(broker: &IncomingBroker, id: &str) -> oneshot::Receiver<AuthorizationDecision> {
+    let (sender, receiver) = oneshot::channel();
+    broker.pending.lock().unwrap().insert(id.into(), sender);
+    receiver
+}
+
+#[tokio::test]
+async fn cancellation_is_request_scoped_for_authorizations_and_active_transfers() {
+    let (broker, mut events) = broker();
+    let (cancel, transfer_cancelled) = oneshot::channel();
+    let (other, mut other_receiver) = oneshot::channel();
+    broker
+        .cancellations
+        .lock()
+        .await
+        .extend([("active".into(), cancel), ("other".into(), other)]);
+    let cancelled = pending(&broker, "cancel");
+    let accepted = pending(&broker, "accept");
+    assert!(broker.cancel_transfer("cancel").await);
+    assert!(matches!(
+        cancelled.await.unwrap(),
+        AuthorizationDecision::Cancel
+    ));
+    assert!(broker.respond("cancel", true).await.is_err());
+    assert!(!broker.cancel_transfer("cancel").await);
+    assert!(broker.cancel_transfer("active").await);
+    transfer_cancelled.await.unwrap();
+    assert!(matches!(
+        other_receiver.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    broker.respond("accept", true).await.unwrap();
+    assert!(matches!(
+        accepted.await.unwrap(),
+        AuthorizationDecision::Accept
+    ));
+    let first = pending(&broker, "first");
+    let second = pending(&broker, "second");
+    broker.cancel_authorizations().await;
+    for decision in [first, second] {
+        assert!(matches!(
+            decision.await.unwrap(),
+            AuthorizationDecision::Cancel
+        ));
+    }
+    assert!(broker.respond("first", true).await.is_err());
+    assert!(broker.respond("second", true).await.is_err());
+    assert!(!broker.cancel_transfer("missing").await);
+    assert!(matches!(
+        other_receiver.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    // Callback abandonment also retires its prompt, without disturbing transfers.
+    let receiver = pending(&broker, "cancelled-callback");
+    let mut event = ObexEvent::outgoing("cancelled-callback", "opaque-peer", "file.txt", 0);
+    event.direction = "incoming".into();
+    let prompt = Prompt {
+        broker: &broker,
+        event,
+    };
+    drop(prompt);
+    assert!(receiver.await.is_err());
+    let terminal = events.recv().await.unwrap();
+    assert_eq!(terminal.event, "cancelled");
+    assert_eq!(terminal.status, "cancelled");
+    assert_eq!(terminal.request_id, "cancelled-callback");
+    assert!(broker.respond("cancelled-callback", true).await.is_err());
+    assert!(events.try_recv().is_err());
+}

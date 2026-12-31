@@ -1,0 +1,301 @@
+use super::daemon;
+use crate::{
+    daemon::{self as api_daemon, socket::Service},
+    test_bus::Bus,
+};
+use serde_json::{Value, json};
+use shelllist_daemon_tokio::{JsonlListener, JsonlSocketConfig};
+use std::{sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    sync::oneshot,
+};
+
+mod late_owner;
+mod operation;
+mod probe;
+
+struct Rig {
+    bus: Bus,
+    directory: tempfile::TempDir,
+    connection: zbus::Connection,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+}
+impl Rig {
+    async fn new() -> Self {
+        let bus = Bus::new();
+        let (daemon, _, _) = daemon(false);
+        let connection = bus
+            .builder()
+            .name(api_daemon::BUS_NAME)
+            .serve_at(api_daemon::OBJECT_PATH, daemon)
+            .build()
+            .await
+            .unwrap();
+        let mut rig = Self {
+            bus,
+            directory: tempfile::tempdir().unwrap(),
+            connection,
+            stop: None,
+            task: None,
+        };
+        rig.start().await;
+        rig
+    }
+    fn path(&self) -> std::path::PathBuf {
+        self.directory.path().join("bt-daemon.sock")
+    }
+    async fn start(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            self.directory.path(),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let listener = JsonlListener::bind(self.directory.path(), "bt-daemon")
+            .await
+            .unwrap();
+        let service = Arc::new(Service::new(&self.connection).await.unwrap());
+        let (stop, stopped) = oneshot::channel();
+        self.task = Some(tokio::spawn(listener.serve(
+            service,
+            crate::client::BluetoothCorrelation,
+            JsonlSocketConfig::default(),
+            async {
+                let _ = stopped.await;
+            },
+        )));
+        self.stop = Some(stop);
+    }
+    async fn stop(&mut self) {
+        let _ = self.stop.take().unwrap().send(());
+        tokio::time::timeout(Duration::from_secs(5), self.task.take().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    async fn client(&self) -> BufReader<UnixStream> {
+        BufReader::new(UnixStream::connect(self.path()).await.unwrap())
+    }
+    async fn proxy(&self) -> zbus::Result<zbus::Proxy<'static>> {
+        zbus::Proxy::new_owned(
+            self.bus.connection().await,
+            api_daemon::BUS_NAME,
+            api_daemon::OBJECT_PATH,
+            api_daemon::INTERFACE,
+        )
+        .await
+    }
+}
+
+async fn bus_call(proxy: &zbus::Proxy<'_>, method: &str, params: &Value) -> anyhow::Result<Value> {
+    bus_rpc(proxy, "Call", &(method, params.to_string())).await
+}
+
+async fn bus_rpc(
+    proxy: &zbus::Proxy<'_>,
+    method: &str,
+    body: &(impl serde::Serialize + zbus::DynamicType),
+) -> anyhow::Result<Value> {
+    let response: String = proxy.call(method, body).await?;
+    Ok(serde_json::from_str(&response)?)
+}
+async fn send(client: &mut BufReader<UnixStream>, value: Value) -> std::io::Result<()> {
+    client
+        .get_mut()
+        .write_all(format!("{value}\n").as_bytes())
+        .await
+}
+async fn next(client: &mut BufReader<UnixStream>) -> anyhow::Result<Value> {
+    let mut line = String::new();
+    assert!(tokio::time::timeout(Duration::from_secs(5), client.read_line(&mut line)).await?? > 0);
+    Ok(serde_json::from_str(&line)?)
+}
+async fn call(
+    client: &mut BufReader<UnixStream>,
+    method: &str,
+    params: Value,
+) -> anyhow::Result<Value> {
+    send(
+        client,
+        json!({"op":"call","id":"call","method":method,"params":params}),
+    )
+    .await?;
+    Ok(next(client).await?["response"].take())
+}
+/// Starts a connect operation for `key` and returns the call response.
+async fn connect(client: &mut BufReader<UnixStream>, key: &str) -> anyhow::Result<Value> {
+    let params = json!({"key":key, "operation":"connect"});
+    call(client, "bluetooth.device.operation", params).await
+}
+async fn bus_connect(proxy: &zbus::Proxy<'_>, key: &str) -> anyhow::Result<Value> {
+    let params = json!({"key":key, "operation":"connect"});
+    bus_call(proxy, "bluetooth.device.operation", &params).await
+}
+/// Sends a transport-level cancel and returns its response envelope.
+async fn cancel(client: &mut BufReader<UnixStream>, request_id: &str) -> anyhow::Result<Value> {
+    send(
+        client,
+        json!({"op":"cancel", "id":"cancel", "request_id":request_id}),
+    )
+    .await?;
+    Ok(next(client).await?["response"].take())
+}
+fn request_id(started: &Value) -> &str {
+    started["data"]["operation"]["request_id"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn snapshot_reads_and_events_share_atomic_state_on_both_transports() -> anyhow::Result<()> {
+    let mut rig = Rig::new().await;
+    let proxy = rig.proxy().await?;
+    for (stream, method) in [
+        (api_daemon::CHANGED_STREAM, "bluetooth.snapshot"),
+        (api_daemon::AUDIO_STREAM, "bluetooth.audio.snapshot"),
+    ] {
+        let mut peer = rig.client().await;
+        send(
+            &mut peer,
+            json!({"op":"subscribe","id":"sub","streams":[stream]}),
+        )
+        .await?;
+        assert_eq!(next(&mut peer).await?["kind"], "response");
+        let initial = next(&mut peer).await?;
+        let captured_read = call(&mut peer, method, json!({})).await?;
+        assert_eq!(
+            captured_read["data"]["state"],
+            initial["event"]["data"]["state"]
+        );
+        let interface = rig
+            .connection
+            .object_server()
+            .interface::<_, api_daemon::BluetoothDaemon>(api_daemon::OBJECT_PATH)
+            .await
+            .unwrap();
+        {
+            let daemon = interface.get().await;
+            if stream == api_daemon::CHANGED_STREAM {
+                api_daemon::Published::update(
+                    &daemon.snapshots,
+                    api_daemon::SharedSnapshot::Unavailable(Arc::new("test-unavailable".into())),
+                );
+            } else {
+                api_daemon::Published::update(
+                    &daemon.audio_snapshots,
+                    crate::api::error("audio-unavailable", "test-unavailable".into()),
+                );
+            }
+        }
+        let update = next(&mut peer).await?;
+        assert_eq!(update["event"]["event"], "unavailable");
+        let read = call(&mut peer, method, json!({})).await?;
+        assert_eq!(read, bus_call(&proxy, method, &json!({})).await?);
+        assert_eq!(read["data"]["state"], update["event"]["data"]["state"]);
+        assert_eq!(
+            read["data"]["state"]["epoch"],
+            captured_read["data"]["state"]["epoch"]
+        );
+        assert_eq!(
+            read["data"]["state"]["revision"].as_u64().unwrap(),
+            captured_read["data"]["state"]["revision"].as_u64().unwrap() + 1
+        );
+        assert_eq!(captured_read["ok"], true);
+        assert_eq!(read["ok"], false);
+    }
+    rig.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn socket_and_bus_share_dispatch_and_disconnect_cancels_only_socket_owned_work()
+-> anyhow::Result<()> {
+    let mut rig = Rig::new().await;
+    let proxy = rig.proxy().await?;
+    let mut a = rig.client().await;
+    let mut b = rig.client().await;
+    let bus_snapshot = bus_call(&proxy, "bluetooth.snapshot", &json!({})).await?;
+    assert_eq!(
+        call(&mut a, "bluetooth.snapshot", json!({})).await?,
+        bus_snapshot
+    );
+    let operation = connect(&mut a, "device-socket").await?;
+    let id = request_id(&operation);
+    assert_eq!(
+        bus_rpc(&proxy, "Cancel", &(id,)).await?["error"]["code"],
+        "request-not-found"
+    );
+    assert_eq!(
+        cancel(&mut b, id).await?["error"]["code"],
+        "request-not-found"
+    );
+    assert_eq!(
+        call(
+            &mut a,
+            "bluetooth.scan",
+            json!({"enabled":true,"timeout_ms":60000})
+        )
+        .await?["ok"],
+        true
+    );
+    let bus_scan = bus_call(
+        &proxy,
+        "bluetooth.scan",
+        &json!({"enabled":true,"timeout_ms":60000}),
+    )
+    .await?;
+    let bus_id = bus_scan["data"]["scan"]["request_id"].as_str().unwrap();
+    let route = json!({"consumerId":"view","localId":"sub","generation":1,"kind":"subscription"});
+    send(
+        &mut a,
+        json!({"op":"subscribe","id":"sub","streams":["bluetooth.changed"],"route":route}),
+    )
+    .await?;
+    assert_eq!(next(&mut a).await?["route"], route);
+    let event = next(&mut a).await?;
+    assert_eq!(event["event"]["event"], "subscribed");
+    assert_eq!(event["route"], route);
+    drop(a);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let state = call(&mut b, "bluetooth.requests.snapshot", json!({})).await?;
+            // Operation snapshots are now caller-private; a foreign empty list
+            // is not evidence of cleanup. Re-admission on the same device is.
+            let admitted = connect(&mut b, "device-socket").await?;
+            if admitted["ok"] == true {
+                assert_eq!(cancel(&mut b, request_id(&admitted)).await?["ok"], true);
+            } else {
+                assert_eq!(admitted["error"]["code"], "device-busy");
+            }
+            if admitted["ok"] == true
+                && state["data"]["requests"]["scans"]["active"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+                    == 1
+            {
+                break Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
+    assert_eq!(bus_rpc(&proxy, "Cancel", &(bus_id,)).await?["ok"], true);
+    rig.stop().await;
+    let mut end = String::new();
+    assert_eq!(b.read_line(&mut end).await.unwrap(), 0);
+    rig.start().await;
+    let mut reopened = rig.client().await;
+    send(
+        &mut reopened,
+        json!({"op":"subscribe","id":"fresh","streams":["bluetooth.changed"]}),
+    )
+    .await?;
+    next(&mut reopened).await?;
+    assert_eq!(next(&mut reopened).await?["event"]["event"], "subscribed");
+    drop(reopened);
+    rig.stop().await;
+    Ok(())
+}

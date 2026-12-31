@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shelllist · Noise control overlay tray</title>
+<style>
+:root{color-scheme:dark;--page:#0d1014;--panel:#191d20;--raised:#272b32;--text:#dfe5ed;--muted:#aab6c7;--accent:#a5c6ff;--selected:#3c485e;--line:#3e4652;--green:#a6d89a}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px/1.55 system-ui,sans-serif}main{max-width:1580px;margin:auto;padding:36px 32px 60px}h1{font-size:clamp(28px,4vw,42px);line-height:1.15;letter-spacing:-.035em;margin:12px 0 18px}h2{font-size:22px;letter-spacing:-.02em;margin:6px 0 14px}h3{font-size:16px;margin:0 0 10px}p{color:var(--muted);margin:8px 0 16px}.intro{max-width:900px;font-size:17px}.eyebrow{color:var(--accent);font-size:11px;text-transform:uppercase;letter-spacing:.16em;font-weight:650}button,select{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:8px;background:var(--raised);padding:8px 13px}button:hover{background:#333c49}button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}[hidden]{display:none!important}.layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:28px;align-items:start;margin-top:26px}.viewport{width:100%;overflow:hidden;position:relative;background:#111519;border-radius:22px;aspect-ratio:1300/1125}.canvas{position:absolute;top:0;left:0;width:1300px;height:1125px;transform-origin:top left;font-family:"Roboto Flex",Roboto,Arial,sans-serif;color:#d3deec;line-height:1.3}.source{position:absolute;inset:0;width:1300px;height:1125px;user-select:none;pointer-events:none}.layers{position:absolute;inset:0;pointer-events:none}.layers>*{pointer-events:auto}.hero-trigger{position:absolute;left:1142px;top:245px;width:125px;height:139px;background:transparent;border:1px solid transparent;border-radius:12px;padding:0}.hero-trigger:hover{background:#a5c6ff12;border-color:#a5c6ff80}.hero-trigger .chevron{position:absolute;right:4px;bottom:1px;color:var(--accent);font-size:18px}.secondary{position:absolute;left:1123px;top:114px;width:44px;height:44px;border:1.5px solid #66717f;border-radius:50%;background:#262c33;padding:10px;display:grid;place-items:center}.secondary svg{width:24px;height:24px;color:#c1d0e5}.secondary .key-badge{position:absolute;right:-2px;top:-1px;border-radius:7px;background:var(--accent);color:#12345c;font-size:14px;width:25px;height:25px;display:grid;place-items:center;transform:translate(35%,-5%)}.secondary[aria-expanded="true"]{background:#3c485e;border-color:var(--accent)}.secondary[aria-disabled="true"],.hero-trigger[aria-disabled="true"]{opacity:.5;cursor:default}.mode-image{position:absolute;left:1144px;top:250px;width:121px;height:132px;background:#111519;pointer-events:none}.art{position:relative;display:block;overflow:hidden;width:121px;height:107px;margin:auto}.art img{position:absolute;width:188px;height:188px;max-width:none;left:-33px;top:-30px}.mode-image .mode-label{display:block;text-align:center;font-size:15px;font-weight:600}
+/* Fixed overlay: battery row begins at y=177; Audio begins at y=390.
+   No element is inserted into layout, translated, cropped or pushed down. */
+.tray{position:absolute;left:584px;top:177px;width:679px;height:207px;padding:12px 14px;background:#1c222a;border:1px solid #697f9f;border-radius:16px;z-index:4;box-shadow:0 6px 16px #0003}.tray-heading{height:25px;display:flex;align-items:center;justify-content:space-between;margin:0 0 9px}.tray-heading strong{font-size:17px;font-weight:500}.tray-heading span{font-size:13px;color:#afbed2;margin-left:auto;margin-right:12px}.close-tray{padding:0;width:28px;height:28px;font-size:23px;line-height:1;border:0;background:transparent;border-radius:50%}.tiles{display:flex;gap:8px}.tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;width:25%;height:146px;background:#252d38;border:1px solid transparent;padding:5px;border-radius:10px;font-size:16px;line-height:1.15}.tile .mini-art{position:relative;overflow:hidden;width:89px;height:87px;flex-shrink:0}.mini-art img{position:absolute;width:138px;height:138px;left:-24px;top:-22px}.tile .name{white-space:nowrap;font-size:15px}.tile small{display:block;font-size:12px;color:var(--green);margin-top:6px;min-height:14px}.tile.active{background:#354359}.tile.candidate{border-color:var(--accent);outline:1px solid var(--accent)}.tile:focus{outline:2px solid var(--accent);outline-offset:-2px}.feedback{position:absolute;left:600px;top:850px;max-width:640px;color:var(--accent);font-size:15px;background:#171e28;border:1px solid #4b5e79;padding:8px 12px;border-radius:8px;z-index:5}.feedback.error{color:#ffb4ab;border-color:#98645f}.toolbar{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}.toolbar button,.toolbar label,.toolbar select{font-size:12px}.toolbar label{color:var(--muted);display:flex;gap:6px;align-items:center}.toolbar select{background:var(--panel);border:1px solid var(--line);padding:6px;border-radius:6px}.caption{font-size:12px;margin-top:12px}aside h3{margin-top:24px}aside h3:first-child{margin-top:0}aside p{font-size:14px}.delta{border-left:2px solid var(--accent);padding:2px 0 2px 14px;margin:20px 0}.delta p{margin:6px 0}.unchanged{color:var(--green)}kbd{display:inline-block;font:11px/1.6 ui-monospace,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--panel);color:var(--text)}.rules{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:32px;border-top:1px solid var(--line);padding-top:24px}.rules ul{padding-left:18px;color:var(--muted);font-size:14px}.rules li{margin-bottom:9px}.baseline{border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:30px}.baseline summary{cursor:pointer;font-weight:600}.baseline img{display:block;width:min(100%,950px);height:auto;margin:20px auto 0}footer{font-size:12px;color:var(--muted);border-top:1px solid var(--line);margin-top:30px;padding-top:20px}code{font-size:12px;overflow-wrap:anywhere}
+@media(max-width:1000px){.layout{grid-template-columns:1fr}.layout aside{display:grid;grid-template-columns:1fr 1fr;gap:20px}.layout aside h3{margin-top:0}.delta{margin-top:0}.viewport{border-radius:14px}.rules{grid-template-columns:1fr}}
+@media(max-width:600px){main{padding:26px 16px}.layout aside{display:block}.layout aside h3{margin-top:18px}.intro{font-size:15px}}
+</style>
+</head>
+<body><main>
+<div class="eyebrow">Shelllist · Bluetooth · Refined design</div>
+<h1>One tray. Over the battery row. Nothing moves.</h1>
+<p class="intro">Click the existing noise-control artwork, or use the new secondary <strong>Noise control</strong> button with <kbd>Alt</kbd> + <kbd>C</kbd>. Both reveal the same four-mode tray across the existing battery row, temporarily covering the battery images.</p>
+<div class="layout"><div>
+<div class="viewport"><div class="canvas">
+<img class="source" src="anc-mode-designs-assets/current-bluetooth.png" alt="Current Buds view with the existing battery row above the Audio card. Proposed noise-control tray overlays that row without moving the interface.">
+<div class="layers">
+<div class="mode-image" hidden><span class="art"><img alt=""></span><span class="mode-label"></span></div>
+<button class="hero-trigger" tabindex="-1" title="Change noise control" aria-label="Noise control: Ambient. Choose mode" aria-haspopup="menu" aria-controls="noise-tray" aria-expanded="true"><span class="chevron" aria-hidden="true">⌄</span></button>
+<button class="secondary" tabindex="-1" title="Noise control (Alt+C)" aria-label="Noise control" aria-keyshortcuts="Alt+C" aria-haspopup="menu" aria-controls="noise-tray" aria-expanded="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M6 20c0-8 12-8 12 0M5 5c-3 3-3 6 0 9M19 5c3 3 3 6 0 9"/></svg><span class="key-badge" aria-hidden="true">C</span></button>
+<div class="tray" id="noise-tray"><div class="tray-heading"><strong>Noise control</strong><span>← → choose · Enter select · Esc close</span><button class="close-tray" tabindex="-1" aria-label="Close noise-control tray" title="Close (Esc)">×</button></div><div class="tiles" role="menu" aria-label="Noise control modes"></div></div>
+<div class="feedback" role="status" aria-live="polite" hidden></div>
+</div>
+</div></div>
+<div class="toolbar"><button id="toggle">Close tray</button><button id="compare" aria-pressed="false">Show unchanged screenshot</button><button id="reset">Reset demo</button><label>Response <select id="response"><option value="success">Success</option><option value="failure">Failure</option></select></label></div>
+<p class="caption">Shown open for review. Close it, then click the original Ambient icon or press Alt+C to reopen. Only the noise-control interactions are live.</p>
+</div><aside>
+<div class="delta"><h3>Mouse entry</h3><p>Click the existing noise-control image or label. The tray covers the battery images and current-mode artwork while you choose.</p></div>
+<div><h3>Keyboard entry</h3><p><kbd>Alt</kbd> + <kbd>C</kbd> activates a new secondary Noise control command beside the existing reconnect and forget buttons. It opens the same tray and focuses the active mode.</p><p>The secondary button is also clickable. Like other Shelllist commands, it is not an editable-field Tab stop.</p></div>
+<div><h3 class="unchanged">No layout movement</h3><p>The battery row retains its dimensions underneath. The Audio card, Profile, Multipoint, On connection, device list and bottom tabs never move.</p><p>Close the tray and the battery images reappear in exactly the same place.</p></div>
+<div><h3>Choose, then dismiss</h3><p>Click a mode, or use arrows then Enter. Escape, × or an outside click cancels without changing the mode. Closing restores the preceding focus when appropriate.</p></div>
+</aside></div>
+<div class="rules">
+<section><h2>Command → chooser, not a new form row</h2><ul>
+<li><strong>Closed:</strong> today’s layout, a subtle chevron on the existing mode artwork, plus the new secondary command. No extra vertical space.</li>
+<li><strong>Open:</strong> an overlay anchored to the battery row’s existing bounds. No height animation, card insertion or scroll jump.</li>
+<li><strong>Navigation:</strong> Left/Right (also Up/Down) move the candidate. Tab/Shift+Tab cycle inside the open chooser, matching menu traversal—not field-save behavior. Enter/Space selects. Escape discards.</li>
+<li><strong>Focus:</strong> the active mode is focused on entry. A check marks device-confirmed state; the focus outline marks the candidate. Browsing alone never sends a command.</li>
+<li><strong>Secondary command:</strong> register Noise control with <code>accessKey: "C"</code> in Shelllist’s shared action system. Scope it to the selected device’s available noise controls and respect modal guards. Show the C badge with the existing Alt-held hints, not permanently.</li>
+<li><strong>Small surfaces:</strong> fit the chooser inside the same hero bounds; adapt tile/image sizes or scroll horizontally rather than pushing Audio down.</li>
+</ul></section>
+<section><h2>State and lifecycle</h2><ul>
+<li>Use the existing four labels and image assets: Ambient (<code>transparent</code>), Adaptive, Noise cancellation and Off.</li>
+<li>Populate from reported <code>available_modes</code>; disable modes absent from <code>settable_modes</code>. Skip disabled targets during keyboard navigation.</li>
+<li>On selection, close the tray and restore the battery row immediately. Keep the previous mode artwork until the provider confirms the change. Prevent duplicate requests while pending.</li>
+<li>On failure, preserve reported state and show an explanation. Reopen with the same icon or Alt+C for an explicit retry.</li>
+<li>On disconnect, device/tab change or loss of capability, close any unsubmitted chooser. Do not reopen it for a late response. Already submitted commands are not undone by dismissal.</li>
+<li>The prototype shows shortcut badges continuously because the supplied screenshot already shows D/R/F. Production uses Shelllist’s existing hint timing.</li>
+</ul></section>
+</div>
+<details class="baseline"><summary>Original screenshot · unmodified</summary><img src="anc-mode-designs-assets/current-bluetooth.png" alt="Original Shelllist screenshot supplied by the user, with two battery rings and Ambient artwork above the Audio card."></details>
+<footer><strong>Design prototype, not a QML implementation.</strong> The original screenshot remains a single unchanged background. All additions are absolutely positioned overlays. Assets are from Shelllist’s existing noise-control artwork. The overlay surface approximates the screenshot’s translucent palette. Responses are simulated; no Bluetooth access. Keep <code>anc-mode-designs-assets/</code> beside this file. If your browser intercepts Alt+C, click the C secondary button to try the identical route.</footer>
+<noscript><p>Enable JavaScript to populate the tray and try the interactions.</p></noscript>
+</main>
+<script>
+'use strict';
+const asset='anc-mode-designs-assets/';
+const modes=[{id:'transparent',name:'Ambient',file:'ambient.png'},{id:'adaptive',name:'Adaptive',file:'adaptive.png'},{id:'noise-cancelling',name:'Noise cancellation',file:'noise-cancellation.png'},{id:'off',name:'Off',file:'off.png'}];
+const $=selector=>document.querySelector(selector);
+const tray=$('.tray'),tiles=$('.tiles'),hero=$('.hero-trigger'),secondary=$('.secondary'),feedback=$('.feedback'),layers=$('.layers');
+let active='transparent',candidate=active,open=true,pending=false,comparing=false,timer=null,returnFocus=secondary;
+tiles.innerHTML=modes.map(m=>`<button class="tile" role="menuitemradio" aria-checked="false" tabindex="-1" data-mode="${m.id}"><span class="mini-art"><img src="${asset+m.file}" alt=""></span><span class="name">${m.name}</span><small aria-hidden="true"></small></button>`).join('');
+const options=[...tiles.querySelectorAll('.tile')];
+function tell(text,error=false){feedback.hidden=!text;feedback.textContent=text;feedback.classList.toggle('error',error);}
+function render(){
+ tray.hidden=!open;layers.hidden=comparing;
+ for(const trigger of [hero,secondary]){trigger.setAttribute('aria-expanded',String(open));trigger.setAttribute('aria-disabled',String(pending));}
+ hero.setAttribute('aria-label',`Noise control: ${modes.find(m=>m.id===active).name}. Choose mode`);
+ const image=$('.mode-image'),mode=modes.find(m=>m.id===active);image.hidden=active==='transparent';image.querySelector('img').src=asset+mode.file;image.querySelector('.mode-label').textContent=mode.name;
+ for(const b of options){const current=b.dataset.mode===active;b.classList.toggle('active',current);b.classList.toggle('candidate',open&&b.dataset.mode===candidate);b.setAttribute('aria-checked',String(current));b.querySelector('small').textContent=current?'✓ Active':'';}
+ $('#toggle').textContent=open?'Close tray':'Open tray';$('#toggle').disabled=pending||comparing;
+ $('#compare').textContent=comparing?'Return to design':'Show unchanged screenshot';$('#compare').setAttribute('aria-pressed',String(comparing));
+}
+function focusCandidate(){options.find(b=>b.dataset.mode===candidate).focus({preventScroll:true});}
+function show(origin){
+ if(pending||comparing)return;
+ if(!open)returnFocus=origin||document.activeElement;
+ else if(!tray.contains(document.activeElement))returnFocus=origin||document.activeElement;
+ open=true;candidate=active;render();focusCandidate();
+}
+function close(restore=true){
+ if(!open)return;
+ open=false;candidate=active;render();
+ if(restore&&returnFocus instanceof HTMLElement&&returnFocus.isConnected)returnFocus.focus({preventScroll:true});
+}
+function save(){
+ if(!open||pending)return;
+ const target=candidate,failed=$('#response').value==='failure';
+ close();
+ if(target===active){tell('Already active. No command sent.');return;}
+ pending=true;render();tell(`Switching to ${modes.find(m=>m.id===target).name}…`);
+ timer=setTimeout(()=>{pending=false;timer=null;if(failed){tell(`Could not switch. Still ${modes.find(m=>m.id===active).name}. Reopen noise control to retry.`,true);}else{active=target;tell(`Confirmed: ${modes.find(m=>m.id===active).name} · simulated device response`);}render();},700);
+}
+hero.addEventListener('click',()=>show(hero));
+secondary.addEventListener('click',()=>show(secondary));
+$('.close-tray').addEventListener('click',()=>close());
+options.forEach(b=>b.addEventListener('click',()=>{candidate=b.dataset.mode;save();}));
+$('#toggle').addEventListener('click',()=>open?close():show($('#toggle')));
+// The production shortcut belongs to the selected-device action registry,
+// not a global event listener. This document contains just one device demo.
+document.addEventListener('keydown',e=>{
+ if(e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&e.key.toLowerCase()==='c'){
+  if(comparing)return;e.preventDefault();if(!e.repeat)show(document.activeElement);return;
+ }
+ if(!open||comparing)return;
+ // Do not capture keys in the explanatory document or simulation controls.
+ if(!tray.contains(e.target)&&e.target!==hero&&e.target!==secondary)return;
+ if(e.key==='Escape'){e.preventDefault();close();}
+ else if(e.key==='Enter'||e.key===' '){
+  if(e.target===$('.close-tray'))return;
+  e.preventDefault();if(!e.repeat)save();
+ }else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','Tab'].includes(e.key)){
+  e.preventDefault();const i=modes.findIndex(m=>m.id===candidate);
+  const backwards=e.key==='ArrowLeft'||e.key==='ArrowUp'||(e.key==='Tab'&&e.shiftKey);
+  const next=e.key==='Home'?0:e.key==='End'?modes.length-1:(i+(backwards?-1:1)+modes.length)%modes.length;
+  candidate=modes[next].id;render();focusCandidate();
+ }
+});
+document.addEventListener('pointerdown',e=>{
+ if(open&&!comparing&&!tray.contains(e.target)&&!hero.contains(e.target)&&!secondary.contains(e.target)&&!e.target.closest('.toolbar'))close(false);
+});
+tray.addEventListener('focusout',()=>queueMicrotask(()=>{
+ if(open&&!tray.contains(document.activeElement)&&document.activeElement!==hero&&document.activeElement!==secondary)close(false);
+}));
+$('#compare').addEventListener('click',()=>{close(false);comparing=!comparing;render();});
+$('#reset').addEventListener('click',()=>{clearTimeout(timer);timer=null;active=candidate='transparent';pending=comparing=false;open=true;returnFocus=secondary;$('#response').value='success';tell('');render();});
+const viewport=$('.viewport'),canvas=$('.canvas');
+const resize=()=>canvas.style.transform=`scale(${viewport.clientWidth/1300})`;
+new ResizeObserver(resize).observe(viewport);resize();render();
+</script>
+</body></html>
