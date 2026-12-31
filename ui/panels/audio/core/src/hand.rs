@@ -5,7 +5,7 @@
 //! the last of it is sent when the answer comes. So the daemon never has a queue, and the
 //! last level that was wanted is the last one that is asked for.
 
-use crate::level::{FAR, STEP, louder, quieter, settable, shorter, typed};
+use crate::level::{FAR, MOST, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
 use crate::news::Turn;
 use crate::seam::{Kind, Now, Reply, ThingId, Want};
@@ -16,8 +16,20 @@ use crate::wish::Wish;
 pub const NEAR: u32 = 7;
 /// Pulled further away than this from every wave, the level is what it was.
 pub const AWAY: u32 = 28;
-/// So many percent beside the bright wave the hand still holds that one.
-pub const BESIDE: i64 = 6;
+/// So many percent beside the bright wave the hand is on another one: the waves stand 5
+/// apart.
+pub const BESIDE: i64 = 3;
+
+/// The level for a hand that took hold so far beside it. Towards both ends that gets less,
+/// so that every level can be reached.
+fn level_beside(at: u32, beside: i64) -> u32 {
+    let at = settable(at) as i64;
+    let (down, up) = (at.saturating_neg(), (MOST as i64).saturating_sub(at));
+    let beside = if beside > up { up } else { beside };
+    let beside = if beside < down { down } else { beside };
+    let level = at.saturating_sub(beside);
+    if level < 0 { 0 } else { settable(level as u32) }
+}
 
 /// A level in the hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -539,7 +551,7 @@ impl Model {
             LevelKey::Step { up: true, far } => self.move_to(louder(from, by(far)), turn),
             LevelKey::Step { up: false, far } => self.move_to(quieter(from, by(far)), turn),
             LevelKey::Least => self.move_to(0, turn),
-            LevelKey::Most => self.move_to(crate::level::MOST, turn),
+            LevelKey::Most => self.move_to(MOST, turn),
             LevelKey::Digit(digit) => {
                 let typed = Some(typed(hand.typed, digit));
                 self.hand = Some(Hand { typed, ..hand });
@@ -586,7 +598,9 @@ impl Model {
             return turn;
         }
         let gap = (touch.level as i64).saturating_sub(hand.level as i64);
-        let keeps = gap < BESIDE && gap > BESIDE.saturating_neg();
+        // The first wave and the last one are always meant as such.
+        let ends = touch.level == 0 || touch.level >= MOST;
+        let keeps = gap == 0 || !ends && gap < BESIDE && gap > BESIDE.saturating_neg();
         self.hand = Some(Hand {
             beside: Some(if keeps { gap } else { 0 }),
             typed: None,
@@ -608,10 +622,7 @@ impl Model {
             return turn;
         };
         let level = match touch {
-            Some(touch) if touch.off <= AWAY => {
-                let level = (touch.level as i64).saturating_sub(beside);
-                if level < 0 { 0 } else { level as u32 }
-            }
+            Some(touch) if touch.off <= AWAY => level_beside(touch.level, beside),
             _ => hand.was,
         };
         if settable(level) != hand.level {

@@ -12,7 +12,7 @@
 mod common;
 
 use audio_core::gate::Gate;
-use audio_core::hand::{BESIDE, LevelKey, Mutes, NEAR, Touch};
+use audio_core::hand::{AWAY, BESIDE, LevelKey, Mutes, NEAR, Touch};
 use audio_core::level;
 use audio_core::model::{ANSWER_MS, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service};
 use audio_core::news::Turn;
@@ -755,10 +755,20 @@ proptest! {
             // fan.hand.keeps
             if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
                 && touch.off <= NEAR
+                && !matches!(touch.level, 0 | 100)
                 && i64::from(touch.level).abs_diff(i64::from(hand.level)) < BESIDE as u64
             {
                 prop_assert_eq!(m.hand.map(|it| it.level), Some(hand.level));
                 prop_assert_eq!(&turn.asks, &vec![]);
+            }
+            // fan.hand.reaches
+            if let (Event::Drag(Some(touch)), Some(hand)) = (event, m.hand)
+                && matches!(touch.level, 0 | 100)
+                && touch.off <= AWAY
+                && then.is_pulled()
+                && turn.says.is_empty()
+            {
+                prop_assert_eq!(level::settable(hand.level), touch.level);
             }
             // audio.level.typed
             if let Event::Key(LevelKey::Digit(_) | LevelKey::Back) = event {

@@ -251,25 +251,23 @@ fn the_hand_lets_go_when_its_thing_goes() {
 fn taking_hold_beside_the_level_does_not_move_it() {
     let mut m = panel();
     m.take(m.now);
-    let turn = m.grab(at(1), on(64));
+    let turn = m.grab(at(1), on(62));
     assert!(m.is_pulled());
     assert_eq!((m.hand.unwrap().level, turn), (60, Turn::nothing()));
     // It moves with the hand from there on.
-    let turn = m.drag(at(2), on(74));
+    let turn = m.drag(at(2), on(72));
     assert_eq!(level_of(&turn), 70);
     // Pulled away, it is what it was; and back.
     let far = Some(Touch { level: 90, off: 60 });
     m.drag(at(3), far);
     assert_eq!(m.hand.unwrap().level, 60);
-    m.drag(at(4), on(84));
+    m.drag(at(4), on(82));
     assert_eq!(m.hand.unwrap().level, 80);
 
-    // Not even a mute ends by that, nor by a hand that is right on the wave.
-    for level in [58, 60] {
-        let mut m = panel_of(with(room(), "Box", |it| it.muted = Some(true)));
-        m.take(at(0));
-        assert_eq!(m.grab(at(1), on(level)), Turn::nothing());
-    }
+    // Not even a mute ends by that.
+    let mut m = panel_of(with(room(), "Box", |it| it.muted = Some(true)));
+    m.take(at(0));
+    assert_eq!(m.grab(at(1), on(60)), Turn::nothing());
 
     // Far from the level the hand takes it at once; beside every wave it holds nothing.
     let mut m = panel();
@@ -281,6 +279,42 @@ fn taking_hold_beside_the_level_does_not_move_it() {
     let turn = m.grab(at(3), on(20));
     assert!(m.is_pulled());
     assert_eq!(level_of(&turn), 20);
+}
+
+/// `fan.hand.reaches`
+#[test]
+fn a_pull_reaches_both_ends() {
+    let held = |from| {
+        let mut m = panel();
+        m.take(at(0));
+        assert_eq!(m.grab(at(0), on(from)), Turn::nothing());
+        m
+    };
+    for from in [58, 59, 60, 61, 62] {
+        let mut m = held(from);
+        let mut last = 60;
+        for to in from..=100 {
+            m.drag(at(0), on(to));
+            let level = m.hand.unwrap().level;
+            assert!(
+                (last..=last + 2).contains(&level),
+                "from {from} at {to}: {level}"
+            );
+            last = level;
+        }
+        assert_eq!(last, 100, "from {from}");
+        for to in (0..=from).rev() {
+            m.drag(at(0), on(to));
+        }
+        assert_eq!(m.hand.unwrap().level, 0, "from {from}");
+    }
+    // A press on the wave beside the bright one is meant for that, and one on the last wave
+    // for 100%.
+    for (from, to) in [(60, 65), (60, 55), (98, 100), (2, 0)] {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = Some(from)));
+        m.take(at(0));
+        assert_eq!(level_of(&m.grab(at(0), on(to))), to as u32);
+    }
 }
 
 // ---- Mute ----
