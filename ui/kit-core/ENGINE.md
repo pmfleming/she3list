@@ -196,6 +196,11 @@ Decided by the owner on 31 December 2026. `kit.js` still does the old thing in a
 
 Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
 
+Two things a panel has to be ready for:
+
+- **One Escape can tell two things about one field: first `DraftLost`, then `Discarded`.** This happens when what was typed stays in the field although the edit is over: the field may not be able to hold the old value any more, or the edit began with a value that had been refused. So what a panel does at each of the two must be safe to do twice, and it must not take for granted that the field shows the old value again. What the field holds now is in `Engine::view`.
+- **A build with debug assertions, as every test is, stops at a drawing that gives two fields or two commands the same name.** `desk::drive` looks at every drawing. A build for use does not look, and there the engine takes one for the other.
+
 ## 15. Questions
 
 Disagreements between the engine and the written design, and places where the engine does something the design forbids. "Run" means I tried it on the original engine. No scripted check covers a case unless it says so.
