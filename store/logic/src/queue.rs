@@ -1,0 +1,185 @@
+//! Admission to a namespace's write queue, and whose turn it is.
+
+/// What a full queue does. Chosen once, when the namespace is registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    /// For logs: make room by dropping the oldest entries, and count them.
+    DropOldest,
+    /// For data that must not be lost silently: tell the caller.
+    Refuse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub jobs: usize,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Accept,
+    /// Drop the oldest queued job, then ask again.
+    DropOldest,
+    RefuseFull,
+    /// The job alone exceeds the limit; dropping others would not help.
+    RefuseTooLarge,
+}
+
+/// Decide about one incoming job, given what is queued now.
+pub fn admit(rule: Overflow, limits: Limits, jobs: usize, bytes: u64, incoming: u64) -> Admission {
+    if incoming > limits.bytes || limits.jobs == 0 {
+        return Admission::RefuseTooLarge;
+    }
+    // `bytes` never exceeds the limit, and `incoming` does not either, so the
+    // subtraction cannot wrap.
+    if jobs < limits.jobs && bytes <= limits.bytes - incoming {
+        return Admission::Accept;
+    }
+    match rule {
+        Overflow::DropOldest if jobs > 0 => Admission::DropOldest,
+        Overflow::DropOldest | Overflow::Refuse => Admission::RefuseFull,
+    }
+}
+
+/// The first namespace with work among those from `from` up to, not
+/// including, `to`.
+fn first_with_work(has_work: &[bool], from: usize, to: usize) -> Option<usize> {
+    let mut index = from;
+    while index < to && index < has_work.len() {
+        if has_work[index] {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The next namespace to serve: the first one with work after `last`, going
+/// round. A namespace with work therefore waits for at most one turn of each
+/// of the others.
+pub fn next_turn(has_work: &[bool], last: usize) -> Option<usize> {
+    let count = has_work.len();
+    let after = if last < count { last + 1 } else { 0 };
+    match first_with_work(has_work, after, count) {
+        Some(index) => Some(index),
+        None => first_with_work(has_work, 0, after),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterBusy {
+    /// Put the job back at the head of its queue.
+    KeepQueued,
+    /// Tell the caller that nothing was written.
+    Report,
+}
+
+/// Another process held the write lock for the whole bounded wait, so the
+/// transaction never began. Data that may be dropped may also wait in its
+/// bounded queue; data that may not be lost silently is reported at once.
+pub fn after_busy(rule: Overflow, resumable: bool) -> AfterBusy {
+    match rule {
+        Overflow::DropOldest if resumable => AfterBusy::KeepQueued,
+        Overflow::DropOldest | Overflow::Refuse => AfterBusy::Report,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    const LIMITS: Limits = Limits { jobs: 3, bytes: 10 };
+
+    /// The loop the store runs around `admit`.
+    fn enqueue(rule: Overflow, queue: &mut Vec<u64>, incoming: u64) -> (Admission, usize) {
+        let mut dropped = 0;
+        loop {
+            match admit(rule, LIMITS, queue.len(), queue.iter().sum(), incoming) {
+                Admission::Accept => {
+                    queue.push(incoming);
+                    return (Admission::Accept, dropped);
+                }
+                Admission::DropOldest => {
+                    queue.remove(0);
+                    dropped += 1;
+                }
+                refusal => return (refusal, dropped),
+            }
+        }
+    }
+
+    /// Every sequence of five jobs, for both rules: the limits always hold,
+    /// `Refuse` never drops, and `DropOldest` refuses only the impossible.
+    #[test]
+    fn limits_hold_for_every_short_sequence() {
+        const SIZES: [u64; 6] = [0, 1, 4, 9, 10, 11];
+        for rule in [Overflow::DropOldest, Overflow::Refuse] {
+            for code in 0..6_usize.pow(5) {
+                let (mut code, mut queue) = (code, Vec::new());
+                for _ in 0..5 {
+                    let incoming = SIZES[code % 6];
+                    code /= 6;
+                    let before = queue.clone();
+                    let (admission, dropped) = enqueue(rule, &mut queue, incoming);
+                    assert!(
+                        queue.len() <= LIMITS.jobs && queue.iter().sum::<u64>() <= LIMITS.bytes
+                    );
+                    match rule {
+                        Overflow::Refuse => assert_eq!(dropped, 0),
+                        Overflow::DropOldest => {
+                            assert_eq!(admission == Admission::Accept, incoming <= LIMITS.bytes);
+                        }
+                    }
+                    // Only the oldest go, and only when the new job is taken.
+                    if admission == Admission::Accept {
+                        assert_eq!(&queue[..queue.len() - 1], &before[dropped..]);
+                    } else {
+                        assert_eq!(queue, before);
+                    }
+                }
+            }
+        }
+    }
+
+    /// For every pattern of up to six busy namespaces, each one with work is
+    /// served within one round, whoever was served last.
+    #[test]
+    fn nobody_waits_longer_than_one_round() {
+        for count in 1..=6_usize {
+            for pattern in 0..1_usize << count {
+                let work: Vec<bool> = (0..count).map(|bit| pattern >> bit & 1 == 1).collect();
+                for last in 0..count + 2 {
+                    let mut turn = last;
+                    let mut served = Vec::new();
+                    for _ in 0..count {
+                        match next_turn(&work, turn) {
+                            Some(next) => {
+                                assert!(work[next]);
+                                served.push(next);
+                                turn = next;
+                            }
+                            None => assert_eq!(pattern, 0),
+                        }
+                    }
+                    for (index, has_work) in work.iter().enumerate() {
+                        assert!(
+                            !has_work || served.contains(&index),
+                            "{work:?} after {last}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_droppable_data_waits_for_a_busy_file() {
+        assert_eq!(
+            after_busy(Overflow::DropOldest, true),
+            AfterBusy::KeepQueued
+        );
+        assert_eq!(after_busy(Overflow::DropOldest, false), AfterBusy::Report);
+        assert_eq!(after_busy(Overflow::Refuse, true), AfterBusy::Report);
+    }
+}

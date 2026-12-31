@@ -1,0 +1,325 @@
+//! What this crate relies on in Turso, checked on the bare engine. When
+//! the engine is upgraded, this says first what has changed.
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use turso::core::{
+    self, Connection, Database, DatabaseOpts, OpenFlags, OpenOptions, SqliteDialect, StepResult,
+    UnixIO, Value,
+};
+
+fn open(path: &Path, flags: OpenFlags, multiprocess: bool) -> core::Result<Arc<Database>> {
+    let options = OpenOptions::new(Arc::new(SqliteDialect))
+        .flags(flags)
+        .db_opts(DatabaseOpts::new().with_multiprocess_wal(multiprocess));
+    Database::open(Arc::new(UnixIO::new()?), path.to_str().unwrap(), options)
+}
+
+fn rows(connection: &Arc<Connection>, sql: &str) -> Result<Vec<Vec<Value>>, String> {
+    let text = |error: core::LimboError| error.to_string();
+    let mut statement = connection.prepare(sql).map_err(text)?;
+    statement.run_collect_rows().map_err(text)
+}
+
+fn cell(connection: &Arc<Connection>, sql: &str) -> String {
+    rows(connection, sql).unwrap()[0][0].to_string()
+}
+
+const SCHEMA: [&str; 7] = [
+    "PRAGMA synchronous=FULL",
+    "CREATE TABLE a__t(id INTEGER PRIMARY KEY, v TEXT NOT NULL, ts INTEGER) STRICT",
+    "CREATE INDEX a__i ON a__t(ts)",
+    "CREATE TABLE a__log(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)",
+    "CREATE TRIGGER a__tr AFTER INSERT ON a__t BEGIN INSERT INTO a__log(v) VALUES (NEW.v); END",
+    "PRAGMA application_id=1234",
+    "PRAGMA user_version=7",
+];
+
+fn filled(path: &Path, count: usize, multiprocess: bool) -> (Arc<Database>, Arc<Connection>) {
+    let database = open(path, OpenFlags::default(), multiprocess).unwrap();
+    let connection = database.connect().unwrap();
+    for sql in SCHEMA {
+        connection.execute(sql).unwrap();
+    }
+    connection.execute("BEGIN IMMEDIATE").unwrap();
+    for index in 0..count {
+        let body = "x".repeat(100);
+        let sql = format!("INSERT INTO a__t VALUES({index},'row {index} {body}',{index})");
+        connection.execute(sql).unwrap();
+    }
+    connection.execute("COMMIT").unwrap();
+    (database, connection)
+}
+
+/// `VACUUM INTO` copies a consistent state while another connection has a
+/// write open, in single-process and in multi-process mode, and the copy
+/// passes the integrity check with its schema and version numbers intact.
+#[test]
+fn vacuum_into_copies_a_consistent_state() {
+    for multiprocess in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (database, writer) = filled(&root.path().join("a.db"), 3000, multiprocess);
+        writer.execute("BEGIN IMMEDIATE").unwrap();
+        writer
+            .execute("INSERT INTO a__t VALUES(-1,'uncommitted',0)")
+            .unwrap();
+        let other = database.connect().unwrap();
+        let copy = root.path().join("copy.db");
+        let vacuum = format!("VACUUM INTO '{}'", copy.display());
+        rows(&other, &vacuum).unwrap();
+        assert!(rows(&other, &vacuum).is_err(), "it must not replace a file");
+        writer.execute("COMMIT").unwrap();
+        assert!(rows(&writer, "BEGIN").is_ok() && rows(&writer, &vacuum).is_err());
+
+        let copied = open(&copy, OpenFlags::ReadOnly, false).unwrap();
+        let copied = copied.connect().unwrap();
+        assert_eq!(cell(&copied, "PRAGMA integrity_check"), "ok");
+        assert_eq!(cell(&copied, "SELECT count(*) FROM a__t"), "3000");
+        assert_eq!(cell(&copied, "SELECT count(*) FROM a__log"), "3000");
+        assert_eq!(cell(&copied, "PRAGMA application_id"), "1234");
+        assert_eq!(cell(&copied, "PRAGMA user_version"), "7");
+        let kinds = "SELECT group_concat(name) FROM (SELECT name FROM sqlite_schema \
+                     WHERE name LIKE 'a\\_\\_%' ESCAPE '\\' ORDER BY name)";
+        assert_eq!(cell(&copied, kinds), "a__i,a__log,a__t,a__tr");
+        assert!(
+            copied.execute("DELETE FROM a__t").is_err(),
+            "it was opened read-only"
+        );
+    }
+}
+
+/// A page that was overwritten anywhere is found. A flipped bit inside a value
+/// is not: there are no checksums.
+#[test]
+fn the_integrity_check_finds_an_overwritten_page() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (database, connection) = filled(&path, 3000, false);
+    rows(&connection, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    drop((database, connection));
+    let good = std::fs::read(&path).unwrap();
+    let sound = |bytes: &[u8]| {
+        let copy = root.path().join("bad.db");
+        std::fs::write(&copy, bytes).unwrap();
+        // The engine may also panic on nonsense; this crate contains that.
+        std::panic::catch_unwind(|| -> Result<bool, String> {
+            let text = |error: core::LimboError| error.to_string();
+            let database = open(&copy, OpenFlags::ReadOnly, false).map_err(text)?;
+            let connection = database.connect().map_err(text)?;
+            let found = rows(&connection, "PRAGMA integrity_check")?;
+            Ok(found.len() == 1 && found[0][0].to_string() == "ok")
+        })
+        .is_ok_and(|checked| checked == Ok(true))
+    };
+    assert!(sound(&good));
+    for page in (0..good.len() / 4096).step_by(5) {
+        for fill in [0_u8, 0xff, 0x5a] {
+            let mut bad = good.clone();
+            bad[page * 4096..(page + 1) * 4096].fill(fill);
+            assert!(
+                !sound(&bad),
+                "page {page} filled with {fill:#x} went unnoticed"
+            );
+        }
+    }
+    let mut flipped = good.clone();
+    let value = flipped
+        .windows(8)
+        .position(|part| part == b"xxxxxxxx")
+        .unwrap();
+    flipped[value + 4] = b'y';
+    assert!(sound(&flipped), "Turso has learned to find this; use it");
+}
+
+/// The engine stops a statement by itself, and the transaction can still be
+/// rolled back.
+#[test]
+fn a_statement_can_be_given_a_time_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let (_database, connection) = filled(&root.path().join("a.db"), 1, true);
+    connection.execute("BEGIN IMMEDIATE").unwrap();
+    let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) \
+                   INSERT INTO a__log(v) SELECT i FROM n";
+    let mut statement = connection.prepare(endless).unwrap();
+    statement.set_query_timeout_override(Some(Some(Duration::from_millis(100))));
+    let started = Instant::now();
+    let ended = loop {
+        match statement.step().unwrap() {
+            StepResult::IO | StepResult::Yield => statement._io().step().unwrap(),
+            StepResult::Sleep { duration } => std::thread::sleep(duration),
+            other => break matches!(other, StepResult::Interrupt),
+        }
+    };
+    assert!(
+        ended && started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(statement);
+    if !connection.get_auto_commit() {
+        connection.execute("ROLLBACK").unwrap();
+    }
+    assert_eq!(cell(&connection, "SELECT count(*) FROM a__log"), "1");
+}
+
+// Canaries. Each passes while the engine has a fault that this crate works
+// around, and fails when the fault is gone. Then delete the canary and the
+// code it names.
+
+/// A crash image: the files as they are while the database is open.
+fn crash(path: &Path, to: &Path) {
+    for suffix in ["", "-wal", "-tshm"] {
+        let name = |path: &Path| format!("{}{suffix}", path.display());
+        if Path::new(&name(path)).exists() {
+            std::fs::copy(name(path), name(to)).unwrap();
+        }
+    }
+}
+
+/// `VACUUM INTO` copies what its connection saw last, not what is there.
+/// Fixed upstream in 1565c512ca. Then delete the look before `VACUUM INTO` in
+/// `src/snapshots.rs`.
+#[test]
+fn canary_vacuum_into_takes_no_snapshot_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (database, writer) = filled(&root.path().join("a.db"), 10, true);
+    let other = database.connect().unwrap();
+    assert_eq!(cell(&other, "SELECT count(*) FROM a__t"), "10");
+    writer
+        .execute("INSERT INTO a__t VALUES(100,'later',0)")
+        .unwrap();
+    let copy = root.path().join("copy.db");
+    rows(&other, &format!("VACUUM INTO '{}'", copy.display())).unwrap();
+    let copied = open(&copy, OpenFlags::ReadOnly, false).unwrap();
+    let copied = copied.connect().unwrap();
+    assert_eq!(
+        cell(&copied, "SELECT count(*) FROM a__t"),
+        "10",
+        "the fault is gone"
+    );
+}
+
+/// A path with a quotation mark cannot be written into `VACUUM INTO`, however
+/// it is escaped. Then delete the filter on `partial` in `src/snapshots.rs`.
+#[test]
+fn canary_vacuum_into_cannot_take_a_quotation_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let (_database, connection) = filled(&root.path().join("a.db"), 1, true);
+    let copy = root.path().join("it's.db");
+    let escaped = copy.display().to_string().replace('\'', "''");
+    let _ = rows(&connection, &format!("VACUUM INTO '{escaped}'"));
+    assert!(!copy.exists(), "the fault is gone");
+}
+
+/// The first process to open the file after a crash believes the shared index
+/// about the log instead of verifying it: turso#12615. Then stop deleting
+/// `-tshm` in `check_main` in `src/session.rs`.
+#[test]
+fn canary_a_damaged_log_is_believed_after_a_crash() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (_database, connection) = filled(&path, 1, true);
+    connection
+        .execute("INSERT INTO a__t VALUES(100,'marker',0)")
+        .unwrap();
+    let image = root.path().join("b.db");
+    crash(&path, &image);
+    let log = format!("{}-wal", image.display());
+    let mut bytes = std::fs::read(&log).unwrap();
+    let last = bytes
+        .windows(6)
+        .rposition(|part| part == b"marker")
+        .unwrap();
+    bytes[last..last + 6].copy_from_slice(b"wrong!");
+    std::fs::write(&log, bytes).unwrap();
+    let wrong = "SELECT count(*) FROM a__log WHERE v='wrong!'";
+    let found = |path: &Path| {
+        let database = open(path, OpenFlags::default(), true).unwrap();
+        cell(&database.connect().unwrap(), wrong)
+    };
+    let without = root.path().join("c.db");
+    crash(&image, &without);
+    std::fs::remove_file(format!("{}-tshm", without.display())).unwrap();
+    assert_eq!(found(&without), "0", "the workaround works");
+    assert_eq!(found(&image), "1", "the fault is gone");
+}
+
+/// Pages that a transaction spilled into the log before its process was
+/// killed stop the next writer: turso#9005. A writer killed while committing
+/// leaves the same. Then drop `cache_spill=OFF` in `configure_writer` in
+/// `src/engine.rs`, if memory matters, and the cleaning up in `begin` in
+/// `src/turns.rs`.
+#[test]
+fn canary_a_dead_writers_spilled_pages_stop_the_next() {
+    let survives = |spill: &str, first: &[&str]| {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.db");
+        let (_database, connection) = filled(&path, 1, true);
+        connection.execute("PRAGMA cache_size=20").unwrap();
+        connection
+            .execute(format!("PRAGMA cache_spill={spill}"))
+            .unwrap();
+        connection.execute("BEGIN IMMEDIATE").unwrap();
+        for index in 0..500 {
+            let body = "y".repeat(1000);
+            connection
+                .execute(format!(
+                    "INSERT INTO a__t VALUES({},'{body}',0)",
+                    1000 + index
+                ))
+                .unwrap();
+        }
+        let image = root.path().join("b.db");
+        crash(&path, &image);
+        std::panic::catch_unwind(|| {
+            let database = open(&image, OpenFlags::default(), true).unwrap();
+            let connection = database.connect().unwrap();
+            for sql in first {
+                rows(&connection, sql).unwrap();
+            }
+            connection
+                .execute("INSERT INTO a__t VALUES(5000,'next',0)")
+                .unwrap();
+        })
+        .is_ok()
+    };
+    assert!(survives("OFF", &[]), "the workaround works");
+    let cleaning = [
+        "BEGIN IMMEDIATE",
+        "ROLLBACK",
+        "PRAGMA wal_checkpoint(TRUNCATE)",
+    ];
+    assert!(survives("ON", &cleaning), "the cleaning up works");
+    assert!(!survives("ON", &[]), "the fault is gone");
+}
+
+/// The async wrapper runs a whole statement inside one poll, so a timeout
+/// around it interrupts nothing. When that changes, `src/engine.rs` can use
+/// the wrapper instead of `turso::core`.
+#[test]
+fn canary_a_timeout_around_the_wrapper_interrupts_nothing() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let elapsed = runtime.block_on(async {
+        let database = turso::Builder::new_local(":memory:").build().await.unwrap();
+        let connection = database.connect().unwrap();
+        let long = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000000) \
+                    SELECT count(*) FROM n";
+        let started = Instant::now();
+        let limit = Duration::from_millis(10);
+        let _ = tokio::time::timeout(limit, async {
+            let mut rows = connection.query(long, ()).await.unwrap();
+            rows.next().await.unwrap().is_some()
+        })
+        .await;
+        started.elapsed()
+    });
+    assert!(
+        elapsed > Duration::from_millis(60),
+        "the fault is gone: {elapsed:?}"
+    );
+}

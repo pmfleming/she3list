@@ -1,0 +1,824 @@
+//! The one thread per process that writes. It also opens, prepares, sweeps and
+//! closes, so nothing else in the process ever has to coordinate with it.
+//!
+//! No code of a service runs here. A batch is data, and an interactive
+//! transaction sends its statements one by one, so a service that hangs loses
+//! its transaction and nothing else.
+use crate::{
+    config::Registration,
+    engine::{self, Connection, Output},
+    error::{EngineError, WriteError},
+    faults::Fault,
+    files::{self, Lock},
+    guard::{self, Allowed},
+    live::Live,
+    namespaces::{self, NotPrepared},
+    session,
+    shared::{Begun, Command, Job, Next, Shared, Work, Written},
+    snapshots::{self, SnapshotRecord},
+    turns,
+};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, OnceLock, mpsc},
+    time::{Duration, Instant},
+};
+use store_logic::{
+    commit::{Settled, Step, settle},
+    lifecycle::{self, Event, State, Trouble, Waiting},
+    log::{Emptying, emptying},
+    queue::{AfterBusy, after_busy},
+    recovery::{Suspicion, must_leave, suspect},
+    retention,
+};
+use tokio::sync::oneshot;
+
+/// How many false alarms this process may raise before it gives up its store.
+const FALSE_ALARMS: u32 = 3;
+/// Rows deleted by one sweep, at least.
+const SWEEP_ROWS: u64 = 2000;
+
+/// Why the open database must be closed.
+enum Leave {
+    Stop,
+    /// An outcome is unknown, or the engine lost its footing.
+    Reopen(String),
+    /// Damage was met or reported.
+    Recover(String),
+}
+
+/// How a transaction ended.
+enum End {
+    Committed,
+    /// `BEGIN` failed: nothing was attempted.
+    NotBegun(EngineError),
+    RolledBack(WriteError),
+    Uncertain(String),
+}
+
+struct Ended<T> {
+    end: End,
+    /// What the body returned, if it got that far.
+    value: Option<T>,
+    leave: Option<Leave>,
+}
+
+/// A body that must be rolled back, and whether the file is suspect.
+struct Undo {
+    error: WriteError,
+    damage: Option<String>,
+}
+
+impl From<EngineError> for Undo {
+    fn from(error: EngineError) -> Self {
+        let damage = match &error {
+            EngineError::Unreadable(message) => Some(message.clone()),
+            _ => None,
+        };
+        Self {
+            error: error.into(),
+            damage,
+        }
+    }
+}
+
+impl From<WriteError> for Undo {
+    fn from(error: WriteError) -> Self {
+        Self {
+            error,
+            damage: None,
+        }
+    }
+}
+
+struct Upkeep {
+    ownership: Option<Lock>,
+    changed_since_sweep: u64,
+    last_change: u64,
+    last_sweep_ms: Option<i64>,
+    /// More rows are due for deletion now.
+    pending: bool,
+}
+
+pub(crate) struct Writer {
+    shared: Arc<Shared>,
+    upkeep: Vec<Upkeep>,
+    /// The file this process last called damaged, and how often that turned
+    /// out to be wrong.
+    suspected: Option<(u64, u64)>,
+    false_alarms: u32,
+}
+
+impl Writer {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        let upkeep = shared
+            .inner()
+            .slots
+            .iter()
+            .map(|_| Upkeep {
+                ownership: None,
+                changed_since_sweep: 0,
+                last_change: 0,
+                last_sweep_ms: None,
+                pending: false,
+            })
+            .collect();
+        Self {
+            shared,
+            upkeep,
+            suspected: None,
+            false_alarms: 0,
+        }
+    }
+
+    pub(crate) fn run(mut self) {
+        let config = self.shared.config.clone();
+        loop {
+            if self.shared.stopping() {
+                break;
+            }
+            let ran = catch_unwind(AssertUnwindSafe(|| self.session()));
+            let (pause, waiting, detail) = match ran.unwrap_or_else(|_| self.collapse()) {
+                Ok(Leave::Stop) => break,
+                Ok(Leave::Reopen(detail)) => (Duration::ZERO, Waiting::Reopening, detail),
+                Ok(Leave::Recover(detail)) => {
+                    // Others need a moment to see the marker as well.
+                    (Duration::from_millis(50), Waiting::Recovery, detail)
+                }
+                Err(failure) => (config.retry, failure.waiting, failure.detail),
+            };
+            tracing::warn!(?waiting, detail, "the database is closed");
+            self.shared.file_closed(waiting, &detail);
+            self.shared.pause(Instant::now() + pause);
+        }
+        self.shared
+            .file_closed(Waiting::Unavailable, "the store was shut down");
+        // Let go of the namespaces before anyone hears that this has ended.
+        self.upkeep.clear();
+        self.shared.attend(|inner| inner.stopped = true);
+    }
+
+    /// The writer panicked. The connection is gone, and with it whatever was
+    /// not committed; the namespace being served cannot know which it was.
+    fn collapse(&self) -> Result<Leave, session::NotOpened> {
+        tracing::error!("the store's writer panicked");
+        if let Some(live) = self.shared.set_live(None) {
+            live.close();
+        }
+        let index = self.shared.inner().last_turn;
+        if index < self.upkeep.len() {
+            self.shared
+                .event(index, Event::UncertainWrite, "the writer failed");
+        }
+        Err(session::NotOpened {
+            waiting: Waiting::Unavailable,
+            detail: "the writer failed and is starting again".into(),
+        })
+    }
+
+    /// From opening the database to closing it.
+    fn session(&mut self) -> Result<Leave, session::NotOpened> {
+        let shared = Arc::clone(&self.shared);
+        let config = &shared.config;
+        if suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp {
+            return Err(session::NotOpened {
+                waiting: Waiting::Unavailable,
+                detail: "this process keeps finding damage that a check does not confirm".into(),
+            });
+        }
+        let opened = session::open(config, &shared.layout, || shared.stopping())?;
+        // The same file again means the check found nothing wrong with it.
+        if let Some(suspected) = self.suspected.take() {
+            self.false_alarms = if suspected == opened.file {
+                self.false_alarms + 1
+            } else {
+                0
+            };
+        }
+        let connection = {
+            let _reading = turns::reading(&shared.layout, config.busy_wait)?;
+            let connection = opened.database.connect()?;
+            engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+            connection
+        };
+        let file = opened.file;
+        let live = Arc::new(Live::new(opened, config.clone(), shared.layout.clone()));
+        shared.set_live(Some(Arc::clone(&live)));
+        shared.attend(|inner| {
+            inner.open = true;
+            inner.damage = None;
+            inner.detail.clear();
+        });
+        let leave = self.serve(&connection, &live);
+        shared.set_live(None);
+        drop(connection);
+        live.close();
+        if let Leave::Recover(reason) = &leave {
+            // `serve` leaves for a marker of others as well.
+            if !session::marked(&shared.layout) {
+                self.suspected = Some(file);
+                session::raise_marker(&shared.layout, reason)?;
+            }
+        }
+        Ok(leave)
+    }
+
+    fn serve(&mut self, connection: &Connection, live: &Arc<Live>) -> Leave {
+        let mut next_tick = Instant::now();
+        loop {
+            let until = if self.upkeep.iter().any(|slot| slot.pending) {
+                Instant::now()
+            } else {
+                next_tick
+            };
+            let leave = match self.shared.next(until) {
+                Next::Stop => Some(Leave::Stop),
+                Next::Damage(reason) => Some(Leave::Recover(reason)),
+                Next::Job(index, job) => self
+                    .perform(connection, index, job)
+                    .or_else(|| self.tidy(connection)),
+                Next::Tick => {
+                    let leave = self.tick(connection, live);
+                    next_tick = Instant::now() + self.shared.config.poll;
+                    leave
+                }
+            };
+            if let Some(leave) = leave {
+                return leave;
+            }
+        }
+    }
+
+    /// Empty the log when it is time to.
+    fn tidy(&self, connection: &Connection) -> Option<Leave> {
+        match turns::tidy(
+            connection,
+            &self.shared.layout,
+            self.shared.config.busy_wait,
+        ) {
+            Ok(()) | Err(EngineError::Busy) => None,
+            Err(EngineError::Unreadable(message)) => Some(Leave::Recover(message)),
+            Err(error) => Some(Leave::Reopen(format!(
+                "the log could not be emptied: {error}"
+            ))),
+        }
+    }
+
+    fn registration(&self, index: usize) -> (Arc<Registration>, store_logic::lifecycle::Namespace) {
+        let inner = self.shared.inner();
+        let slot = &inner.slots[index];
+        (Arc::clone(&slot.registration), slot.core)
+    }
+
+    /// Everything that is not a write.
+    fn tick(&mut self, connection: &Connection, live: &Arc<Live>) -> Option<Leave> {
+        let replaced = live.opened.replaced(&self.shared.layout);
+        if must_leave(session::marked(&self.shared.layout), replaced) {
+            return Some(Leave::Recover(if replaced {
+                "the database file was deleted or replaced".into()
+            } else {
+                "recovery was asked for".into()
+            }));
+        }
+        if emptying(files::length(&self.shared.layout.log())) == Emptying::CloseEverywhere {
+            let reason = "the log has grown too long";
+            // Raised here, so that a sound file does not count as a false alarm.
+            return Some(match session::raise_marker(&self.shared.layout, reason) {
+                Ok(()) => Leave::Recover(reason.into()),
+                Err(error) => Leave::Reopen(error.to_string()),
+            });
+        }
+        for index in 0..self.upkeep.len() {
+            let (registration, core) = self.registration(index);
+            if lifecycle::wants_preparing(core)
+                && let Some(leave) = self.prepare(connection, index, &registration)
+            {
+                return Some(leave);
+            }
+            let (_, core) = self.registration(index);
+            if lifecycle::usable(core)
+                && let Some(leave) = self.sweep(connection, index, &registration)
+            {
+                return Some(leave);
+            }
+        }
+        self.start_snapshot(live);
+        self.tidy(connection)
+    }
+
+    fn prepare(
+        &mut self,
+        connection: &Connection,
+        index: usize,
+        registration: &Registration,
+    ) -> Option<Leave> {
+        let shared = Arc::clone(&self.shared);
+        if self.upkeep[index].ownership.is_none() {
+            match Lock::exclusive(&shared.layout.ownership(registration.name)) {
+                Ok(Some(lock)) => self.upkeep[index].ownership = Some(lock),
+                Ok(None) => {
+                    let detail = "another process writes this namespace";
+                    shared.event(index, Event::OwnershipRefused, detail);
+                    return None;
+                }
+                Err(error) => {
+                    shared.event(
+                        index,
+                        Event::FileClosed(Waiting::Unavailable),
+                        &error.to_string(),
+                    );
+                    return None;
+                }
+            }
+        }
+        shared.event(
+            index,
+            Event::OwnershipTaken,
+            "the namespace is being prepared",
+        );
+        let deadline = Instant::now() + shared.config.migration_limit;
+        match namespaces::prepare(
+            connection,
+            registration,
+            (&shared.layout, shared.config.busy_wait),
+            deadline,
+        ) {
+            Ok(()) => shared.event(index, Event::Prepared, ""),
+            Err(NotPrepared::Rejected(refusal, detail)) => {
+                shared.event(index, Event::Rejected(refusal), &detail);
+            }
+            Err(NotPrepared::Later(EngineError::Unreadable(message))) => {
+                return Some(Leave::Recover(message));
+            }
+            Err(NotPrepared::Later(error)) => {
+                // Still waiting; the next tick tries again. A transaction that
+                // could not be closed needs a new connection.
+                let detail = error.to_string();
+                shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                if engine::in_transaction(connection) || error != EngineError::Busy {
+                    return Some(Leave::Reopen(detail));
+                }
+            }
+        }
+        None
+    }
+
+    fn perform(&mut self, connection: &Connection, index: usize, job: Job) -> Option<Leave> {
+        let (registration, _) = self.registration(index);
+        let leave = match job.work {
+            Work::Batch { statements, reply } => {
+                let mut changed = 0;
+                let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+                    for statement in &statements {
+                        self.shared.config.faults.fail(Fault::Damage)?;
+                        changed += engine::run(
+                            connection,
+                            &statement.sql,
+                            &statement.values,
+                            Some(deadline),
+                        )?
+                        .changed;
+                    }
+                    self.close_body(connection, &registration, changed)
+                });
+                if matches!(&ended.end, End::NotBegun(EngineError::Busy))
+                    && after_busy(registration.overflow, reply.is_none()) == AfterBusy::KeepQueued
+                {
+                    let work = Work::Batch { statements, reply };
+                    self.shared.requeue(
+                        index,
+                        Job {
+                            work,
+                            bytes: job.bytes,
+                        },
+                    );
+                    let event = Event::Trouble(Trouble::FileBusy);
+                    self.shared
+                        .event(index, event, "another process holds the file");
+                    return None;
+                }
+                let result = self.settled(index, &ended.end, changed);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result.map(|()| Written {
+                        rows_changed: changed,
+                    }));
+                }
+                ended.leave
+            }
+            Work::Transaction { granted } => {
+                self.interact(connection, index, &registration, granted)
+            }
+        };
+        if leave.is_none() && self.upkeep[index].changed_since_sweep > 0 {
+            return self.sweep(connection, index, &registration);
+        }
+        leave
+    }
+
+    /// The last checks inside a transaction, just before `COMMIT`.
+    fn close_body(
+        &self,
+        connection: &Connection,
+        registration: &Registration,
+        changed: u64,
+    ) -> Result<(), Undo> {
+        if changed > 0 {
+            namespaces::check_caps(connection, registration)?;
+        }
+        self.shared.config.faults.fail(Fault::Write)?;
+        Ok(())
+    }
+
+    /// Run one transaction from `BEGIN` to its settled end.
+    fn transact<T>(
+        &self,
+        connection: &Connection,
+        limit: Duration,
+        body: impl FnOnce(Instant) -> Result<T, Undo>,
+    ) -> Ended<T> {
+        let faults = &self.shared.config.faults;
+        // The wait for other processes is bounded by the busy timeout. The
+        // time limit starts once the lock is ours.
+        let turn = match turns::begin(
+            connection,
+            &self.shared.layout,
+            self.shared.config.busy_wait,
+        ) {
+            Ok(turn) => turn,
+            Err(error) => {
+                let leave = match &error {
+                    EngineError::Busy => None,
+                    EngineError::Unreadable(message) => Some(Leave::Recover(message.clone())),
+                    other => Some(Leave::Reopen(other.to_string())),
+                };
+                return Ended {
+                    end: End::NotBegun(error),
+                    value: None,
+                    leave,
+                };
+            }
+        };
+        let (value, undo) = match body(Instant::now() + limit) {
+            Ok(value) => (Some(value), None),
+            Err(undo) => (None, Some(undo)),
+        };
+        let (mut commit, mut rollback) = (Step::NotTried, Step::NotTried);
+        let mut detail = String::new();
+        let mut step = |result: Result<Output, EngineError>| match result {
+            Ok(_) => Step::Succeeded,
+            Err(error) => {
+                detail = error.to_string();
+                Step::Failed
+            }
+        };
+        assert!(!faults.strikes(Fault::Panic), "injected fault: Panic");
+        if undo.is_none() {
+            commit = step(if faults.strikes(Fault::CommitLost) {
+                Err(EngineError::Other("injected fault: CommitLost".into()))
+            } else {
+                engine::run(connection, "COMMIT", &[], None)
+                    .and_then(|output| faults.fail(Fault::CommitUnheard).map(|()| output))
+            });
+        } else if engine::in_transaction(connection) {
+            rollback = step(
+                faults
+                    .fail(Fault::Rollback)
+                    .and_then(|()| engine::run(connection, "ROLLBACK", &[], None)),
+            );
+        } else {
+            // The engine has already rolled back, and no COMMIT was sent.
+            rollback = Step::Succeeded;
+        }
+        let settled = settle(commit, rollback);
+        if settled != Settled::Uncertain {
+            turn.finish();
+        }
+        match settled {
+            Settled::Committed => {
+                // A log that others may read is not worth keeping open.
+                match files::protect(&self.shared.layout.main()) {
+                    Ok(()) => Ended {
+                        end: End::Committed,
+                        value,
+                        leave: None,
+                    },
+                    Err(error) => Ended {
+                        end: End::Committed,
+                        value,
+                        leave: Some(Leave::Reopen(error.to_string())),
+                    },
+                }
+            }
+            Settled::RolledBack => {
+                let undo = undo.unwrap_or_else(|| WriteError::Failed("rolled back".into()).into());
+                Ended {
+                    end: End::RolledBack(undo.error),
+                    value: None,
+                    leave: undo.damage.map(Leave::Recover),
+                }
+            }
+            Settled::Uncertain => Ended {
+                end: End::Uncertain(detail.clone()),
+                value,
+                leave: Some(Leave::Reopen(format!(
+                    "a write had an unknown outcome: {detail}"
+                ))),
+            },
+        }
+    }
+
+    /// Record how a transaction ended and say it to the caller.
+    fn settled(&mut self, index: usize, end: &End, changed: u64) -> Result<(), WriteError> {
+        let shared = &self.shared;
+        let trouble = |error: &WriteError| match error {
+            WriteError::TimedOut => Trouble::TransactionsTimeOut,
+            WriteError::FileBusy => Trouble::FileBusy,
+            _ => Trouble::WritesFail,
+        };
+        match end {
+            End::Committed => {
+                let upkeep = &mut self.upkeep[index];
+                upkeep.changed_since_sweep = upkeep.changed_since_sweep.saturating_add(changed);
+                upkeep.last_change = changed;
+                let drained = shared.inner().slots[index].queue.is_empty();
+                shared.event(index, Event::Committed { drained }, "");
+                Ok(())
+            }
+            End::NotBegun(error) => {
+                let error = WriteError::from(error.clone());
+                shared.event(index, Event::Trouble(trouble(&error)), &error.to_string());
+                Err(error)
+            }
+            End::RolledBack(error) => {
+                shared.event(index, Event::Trouble(trouble(error)), &error.to_string());
+                Err(error.clone())
+            }
+            End::Uncertain(detail) => {
+                shared.event(index, Event::UncertainWrite, detail);
+                Err(WriteError::Uncertain(detail.clone()))
+            }
+        }
+    }
+
+    /// Serve one interactive transaction until it ends or its time is up.
+    fn interact(
+        &mut self,
+        connection: &Connection,
+        index: usize,
+        registration: &Registration,
+        granted: oneshot::Sender<Result<Begun, WriteError>>,
+    ) -> Option<Leave> {
+        if granted.is_closed() {
+            return None;
+        }
+        let mut granted = Some(granted);
+        let mut changed = 0;
+        let (mut abandoned, mut unclaimed) = (false, false);
+        let mut rolled_back = None;
+        let mut converse = |receive: &mpsc::Receiver<Command>, deadline: Instant| {
+            let mut bytes = 0_u64;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let (statement, reply) = match receive.recv_timeout(left) {
+                    Ok(Command::Run(statement, reply)) => (statement, reply),
+                    Ok(Command::Commit(reply)) => {
+                        return match self.close_body(connection, registration, changed) {
+                            Ok(()) => Ok(reply),
+                            Err(undo) => {
+                                let _ = reply.send(Err(undo.error.clone()));
+                                Err(undo)
+                            }
+                        };
+                    }
+                    Ok(Command::Rollback(reply)) => {
+                        abandoned = true;
+                        rolled_back = Some(reply);
+                        return Err(WriteError::Failed("rolled back by the caller".into()).into());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Err(WriteError::TimedOut.into()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        abandoned = true;
+                        return Err(WriteError::Failed("the caller went away".into()).into());
+                    }
+                };
+                bytes = bytes.saturating_add(statement.bytes());
+                let result = if bytes > registration.max_transaction_bytes {
+                    Err(Undo::from(WriteError::TooLarge))
+                } else if let Err(reason) =
+                    guard::check(&statement.sql, registration.name, Allowed::Write)
+                {
+                    Err(WriteError::NotAllowed(reason).into())
+                } else {
+                    self.shared
+                        .config
+                        .faults
+                        .fail(Fault::Damage)
+                        .and_then(|()| {
+                            engine::run(
+                                connection,
+                                &statement.sql,
+                                &statement.values,
+                                Some(deadline),
+                            )
+                        })
+                        .map_err(Undo::from)
+                };
+                match result {
+                    Ok(output) => {
+                        changed += output.changed;
+                        let _ = reply.send(Ok(output));
+                    }
+                    Err(undo) => {
+                        let _ = reply.send(Err(undo.error.clone()));
+                        // A refused statement leaves the transaction usable.
+                        // Late, damaged or oversized ones end it.
+                        let ends = undo.damage.is_some()
+                            || matches!(undo.error, WriteError::TimedOut | WriteError::TooLarge)
+                            || !engine::in_transaction(connection);
+                        if ends {
+                            return Err(undo);
+                        }
+                    }
+                }
+            }
+        };
+        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+            let (commands, receive) = mpsc::sync_channel(1);
+            let reason = Arc::new(OnceLock::new());
+            let begun = Begun {
+                commands,
+                ended: Arc::clone(&reason),
+            };
+            if let Some(granted) = granted.take()
+                && granted.send(Ok(begun)).is_err()
+            {
+                unclaimed = true;
+                return Err(WriteError::Failed("the caller went away".into()).into());
+            }
+            let result = converse(&receive, deadline);
+            if let Err(undo) = &result {
+                let _ = reason.set(undo.error.clone());
+            }
+            drop(receive);
+            result
+        });
+        let result = if (abandoned || unclaimed) && matches!(ended.end, End::RolledBack(_)) {
+            // The caller's own choice is not a failure of the store.
+            Ok(())
+        } else {
+            self.settled(index, &ended.end, changed)
+        };
+        if let Some(granted) = granted {
+            let error = result.clone().err().unwrap_or(WriteError::FileBusy);
+            let _ = granted.send(Err(error));
+        }
+        if let Some(reply) = rolled_back {
+            let _ = reply.send(result.clone());
+        }
+        if let Some(reply) = ended.value {
+            let _ = reply.send(result.map(|()| Written {
+                rows_changed: changed,
+            }));
+        }
+        ended.leave
+    }
+
+    /// Delete surplus rows if it is time to, in a transaction of its own, so
+    /// that no service's write can fail because of old rows.
+    fn sweep(
+        &mut self,
+        connection: &Connection,
+        index: usize,
+        registration: &Registration,
+    ) -> Option<Leave> {
+        let now = files::now_ms();
+        let interval =
+            i64::try_from(self.shared.config.sweep_interval.as_millis()).unwrap_or(i64::MAX);
+        let smallest = registration
+            .limits
+            .iter()
+            .map(|limit| limit.max_rows())
+            .min();
+        let upkeep = &mut self.upkeep[index];
+        let due = store_logic::due(upkeep.last_sweep_ms, now, interval);
+        let slack = retention::slack(smallest.unwrap_or(0));
+        if !upkeep.pending && !retention::sweep_now(upkeep.changed_since_sweep, slack, due) {
+            return None;
+        }
+        // Always more than the last write brought in, so a sweep catches up.
+        let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
+        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+            Ok(namespaces::sweep(connection, registration, most, deadline)?)
+        });
+        let upkeep = &mut self.upkeep[index];
+        match ended.end {
+            End::Committed => {
+                upkeep.pending = ended.value == Some(true);
+                upkeep.changed_since_sweep = 0;
+                upkeep.last_sweep_ms = Some(now);
+            }
+            End::NotBegun(_) | End::RolledBack(_) | End::Uncertain(_) => {
+                // Deleting old rows twice does no harm, so nothing is fenced.
+                // Try again at the next tick, not at once.
+                upkeep.pending = false;
+                upkeep.last_sweep_ms = None;
+                if let End::RolledBack(error) = ended.end {
+                    let event = Event::Trouble(Trouble::WritesFail);
+                    self.shared
+                        .event(index, event, &format!("deleting old rows: {error}"));
+                }
+            }
+        }
+        ended.leave
+    }
+
+    /// Start a snapshot beside the writer if one is due or was asked for.
+    fn start_snapshot(&self, live: &Arc<Live>) {
+        let config = &self.shared.config;
+        let interval = config
+            .snapshot_interval
+            .map(|interval| i64::try_from(interval.as_millis()).unwrap_or(i64::MAX));
+        let mut inner = self.shared.inner();
+        let asked = !inner.snapshot_requests.is_empty();
+        if inner.snapshot_running || inner.stop_by.is_some() {
+            return;
+        }
+        if !asked {
+            // A failed attempt is repeated sooner, but not at every tick.
+            let due = interval.is_some_and(|interval| {
+                let now = files::now_ms();
+                let attempted = snapshots::last(&self.shared.layout).map(|last| last.attempted_ms);
+                store_logic::due(snapshots::newest_ms(&self.shared.layout), now, interval)
+                    && store_logic::due(attempted, now, interval.min(600_000))
+            });
+            // An empty database is not worth a snapshot.
+            let used = inner.slots.iter().any(|slot| slot.core.state == State::Ok);
+            if !due || !used {
+                return;
+            }
+        }
+        inner.snapshot_running = true;
+        let requests = std::mem::take(&mut inner.snapshot_requests);
+        drop(inner);
+        let (shared, live) = (Arc::clone(&self.shared), Arc::clone(live));
+        let only_if_due = if asked { None } else { interval };
+        let work = move || {
+            let take = AssertUnwindSafe(|| take_snapshot(&shared, live, only_if_due, requests));
+            if catch_unwind(take).is_err() {
+                tracing::error!("taking a snapshot panicked");
+            }
+            shared.attend(|inner| inner.snapshot_running = false);
+        };
+        let started = std::thread::Builder::new()
+            .name("store-snapshot".into())
+            .spawn(work);
+        if let Err(error) = started {
+            tracing::error!(%error, "no thread for the snapshot");
+            self.shared.inner().snapshot_running = false;
+        }
+    }
+}
+
+fn take_snapshot(
+    shared: &Shared,
+    live: Arc<Live>,
+    only_if_due: Option<i64>,
+    requests: Vec<oneshot::Sender<SnapshotRecord>>,
+) {
+    let config = &shared.config;
+    let deadline = Instant::now() + config.open_wait;
+    let taken = loop {
+        let taken = live.with_connection(|connection| {
+            snapshots::take(
+                &shared.layout,
+                connection,
+                config.snapshots_kept,
+                only_if_due,
+                &config.faults,
+            )
+        });
+        match taken {
+            // Another process is at it. Whoever asked wants one from now.
+            Ok(None) if !requests.is_empty() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => break other,
+        }
+    };
+    drop(live);
+    let failed = |error: String| SnapshotRecord {
+        attempted_ms: files::now_ms(),
+        result: Err(error),
+    };
+    let (record, damage) = match taken {
+        Ok(Some(taken)) => (taken.record, taken.damaged),
+        Ok(None) => (failed("another process is taking a snapshot".into()), None),
+        Err(error) => (failed(error.to_string()), None),
+    };
+    for request in requests {
+        let _ = request.send(record.clone());
+    }
+    if damage.is_some() {
+        shared.attend(|inner| inner.damage = damage);
+    }
+}
