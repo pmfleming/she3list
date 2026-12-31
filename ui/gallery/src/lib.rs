@@ -5,6 +5,7 @@
 //! nothing may be: the pictures are part of the public repository.
 
 pub mod demo;
+mod parts;
 mod scenes;
 
 pub use scenes::{Scene, scenes};

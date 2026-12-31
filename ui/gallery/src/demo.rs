@@ -7,9 +7,9 @@ use gpui::{
     ParentElement as _, Render, ScrollHandle, Styled as _, Window, div,
 };
 use kit::button::ButtonData;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, FieldState};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
-use kit::head::{ListHead, PageBody, PageHead};
+use kit::head::{ListHead, PageBody, PageHead, Tile};
 use kit::list::{Item, List, show_row};
 use kit::row::{Fact, RowData, Work};
 use kit::scroll::ScrollArea;
@@ -145,7 +145,7 @@ impl Demo {
             lit: false,
             status: StatusData {
                 text: "Ready".into(),
-                enter: Some("Connect".into()),
+                enter: Some(("Connect".into(), true)),
                 ..Default::default()
             },
             list: ScrollHandle::new(),
@@ -248,6 +248,7 @@ pub fn tabs() -> Vec<TabData> {
         id,
         sign,
         name: name.into(),
+        key: None,
         mark: None,
         asleep: None,
     };
@@ -291,11 +292,13 @@ impl Render for Demo {
                 letter: Some("W".into()),
             }),
             buttons: vec![ButtonData::new(32, Sign::Gear, "Settings").key("Alt ↵")],
+            busy: false,
             lit: self.lit,
             reporter: reporter.clone(),
         };
         let list = List::new(items(&self.rows), &self.list, &reporter)
             .chosen(Some(self.chosen), !self.folded)
+            .marked(true)
             .lit(self.lit);
         let frame = Frame::new(head, list, self.status.clone());
         let row = self.rows.iter().find(|row| row.id == self.chosen);
@@ -304,16 +307,17 @@ impl Render for Demo {
             Some(row) => {
                 let editing = |field: &Entity<TextField>| {
                     if field.focus_handle(cx).is_focused(window) {
-                        FieldState::Editing
+                        Marker::Open
                     } else {
-                        FieldState::Rest
+                        Marker::None
                     }
                 };
-                let field = |id, sign, name: &'static str, shape, state| FieldData {
+                let field = |id, sign, name: &'static str, shape, marker| FieldData {
                     id,
                     sign,
                     name: name.into(),
-                    state,
+                    marker,
+                    trouble: Trouble::None,
                     shape,
                 };
                 let switch = |id, on| {
@@ -326,13 +330,13 @@ impl Render for Demo {
                     };
                     Switch::new(data, &reporter)
                 };
-                let (rest, end) = (FieldState::Rest, FieldShape::End);
+                let (rest, end) = (Marker::None, FieldShape::End);
                 let head = PageHead {
-                    icon: row.icon,
-                    hue: row.hue,
+                    tile: Tile::Icon(row.icon, row.hue),
                     name: row.name.clone(),
-                    state: Some(("Paired".into(), Tone::Plain)),
+                    state: Some(("Paired".into(), Some(Tone::Plain))),
                     main: Some(ButtonData::new(10, Sign::Bt, "Connect").key("C")),
+                    enter: true,
                     seats: seats(),
                     lit: self.lit,
                     reporter: reporter.clone(),
@@ -344,7 +348,7 @@ impl Render for Demo {
                         &reporter,
                     ))
                     .child(FieldRow::new(
-                        field(2, Sign::Vol, "Default output", end, FieldState::Marked),
+                        field(2, Sign::Vol, "Default output", end, Marker::On),
                         switch(2, false),
                         &reporter,
                     ));
@@ -383,12 +387,12 @@ impl Render for Demo {
                     .size_full()
                     .child(head)
                     .child(ScrollArea::new("page", &self.page, body));
-                let tabs = Tabs::new(tabs(), self.tab, &reporter).key("Ctrl Tab", false);
+                let tabs = Tabs::new(tabs(), Some(self.tab), &reporter).key("Ctrl Tab", false);
                 frame.page(page, Some(tabs))
             }
         };
         keys(&self.focus, move |press, window, cx| {
-            demo.update(cx, |demo, cx| demo.key(press, window, cx))
+            demo.update(cx, |demo, cx| demo.key(press.into(), window, cx))
         })
         .size_full()
         .child(frame)
