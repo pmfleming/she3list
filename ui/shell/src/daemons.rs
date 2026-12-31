@@ -1,5 +1,6 @@
 //! Where the daemons will be connected. Nothing is here yet: the sample panel has
-//! no daemon, its service is a clock (`ui/sample`).
+//! no daemon, its service is a clock (`ui/sample`), and the Media panel has a made-up
+//! one (`media::Pretend`).
 //!
 //! What belongs here is one client for each daemon's socket:
 //!
@@ -16,6 +17,11 @@
 //! * **What the person did** comes out of the engine as effects, and the panel's
 //!   `Host::hear` is where they are sent from. It gets the sending half of a
 //!   bounded channel, never the socket.
+//!
+//! The Media panel shows how the last two look. What it asks for goes to a
+//! `media::Source`, which a client implements with that sending half in it. What the
+//! client hears is turned into `media_core::seam::News` and handed to `media::tell`.
+//! `ui/panels/media/SPECS.md` says which message becomes what.
 //!
 //! `shell::start` is where the clients are started, and the `Shell` keeps them: they
 //! live as long as it does, whether or not a panel is open.

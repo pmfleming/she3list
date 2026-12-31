@@ -5015,6 +5015,7 @@ dependencies = [
  "kit",
  "kit-core",
  "log",
+ "media",
  "platform",
  "sample",
 ]

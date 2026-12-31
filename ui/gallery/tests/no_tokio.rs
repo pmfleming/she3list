@@ -30,7 +30,10 @@ fn has_tokio(tree: &str) -> bool {
 /// Its tests included.
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
-    for package in ["platform", "kit", "frame", "sample", "gallery", "shell"] {
+    let packages = [
+        "platform", "kit", "frame", "sample", "media", "gallery", "shell",
+    ];
+    for package in packages {
         let tree = tree(&["--edges=all", "-p", package]);
         assert!(tree.lines().any(|it| it.starts_with("gpui ")), "{package}");
         assert!(
@@ -41,11 +44,13 @@ fn no_crate_of_the_shell_has_tokio() {
 }
 
 /// The engine depends on nothing at all, and GPUI least of all: that is why it can
-/// be proved.
+/// be proved. The same goes for what a panel knows and decides.
 #[test]
-fn the_engine_stands_alone() {
-    let tree = tree(&["--edges=normal,build", "-p", "kit-core"]);
-    assert_eq!(tree.lines().count(), 1, "{tree}");
+fn the_cores_stand_alone() {
+    for package in ["kit-core", "media-core"] {
+        let tree = tree(&["--edges=normal,build", "-p", package]);
+        assert_eq!(tree.lines().count(), 1, "{tree}");
+    }
 }
 
 /// The check can see tokio where it is.

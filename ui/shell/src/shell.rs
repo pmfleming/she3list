@@ -1,28 +1,25 @@
-//! The bars, the panel that is open, and what opens and closes it.
+//! The bars, the panel that is open, and what opens and closes panels.
 
 use std::path::PathBuf;
 
-use frame::{FrameEvent, PanelView};
+use frame::FrameEvent;
 use futures::channel::mpsc::Sender;
 use gpui::layer_shell::{Anchor, Layer};
 use gpui::{App, AppContext as _, DisplayId, Entity, Global, Pixels, QuitMode, Task, px, size};
 use kit::seam::Key;
-use kit_core::core::engine::Focus;
 use platform::bars::{BarSpec, Bars, Edge};
 use platform::events::listen;
 use platform::panel::{Panel, PanelEvent};
 use platform::safety::KeyboardPermit;
 use platform::shortcuts::{Shortcut, ShortcutEvent, Shortcuts};
 use platform::surface::{Input, Margin, Spec};
-use sample::Gear;
 
 use crate::bar::Bar;
 use crate::link::{self, Asked, Command};
+use crate::panels::{About, NAMES, Panels, Which};
 
 /// The program's name in Hyprland's configuration, before the colon.
 const APP: &str = "she3list";
-/// The shortcut that opens the panel, after it.
-const PANEL: &str = "panel";
 
 const BAR: Pixels = px(48.);
 /// Between a panel, the edge and the bar.
@@ -31,8 +28,10 @@ const HEIGHT: Pixels = px(815.);
 
 struct Shell {
     bars: Option<Entity<Bars>>,
-    /// Lives on while it is closed, so that it opens at once and as it was left.
-    view: Entity<PanelView<Gear>>,
+    panels: Panels,
+    /// The panel that is open, or was open last.
+    which: Which,
+    /// Its window.
     panel: Option<Entity<Panel>>,
     /// Where it was opened last.
     display: Option<DisplayId>,
@@ -70,29 +69,42 @@ fn spec(width: Pixels, display: Option<DisplayId>) -> Spec {
     }
 }
 
-pub fn is_open(cx: &App) -> bool {
+/// Which panel is open.
+fn opened(cx: &App) -> Option<Which> {
     // The bars are drawn before the shell is all there.
-    let Some(TheShell(shell)) = cx.try_global() else {
-        return false;
-    };
-    let panel = shell.read(cx).panel.as_ref();
-    panel.is_some_and(|it| it.read(cx).is_open())
+    let TheShell(shell) = cx.try_global()?;
+    let shell = shell.read(cx);
+    let panel = shell.panel.as_ref()?;
+    panel.read(cx).is_open().then_some(shell.which)
 }
 
-/// Opens the panel on `display`, or where the person is working.
-fn open(display: Option<DisplayId>, cx: &mut App) {
-    if is_open(cx) {
-        return;
+/// The panels, for the bars, and whether each is open.
+pub fn panels(cx: &App) -> Vec<(About, bool)> {
+    let Some(TheShell(shell)) = cx.try_global() else {
+        return Vec::new();
+    };
+    let open = opened(cx);
+    let about = shell.read(cx).panels.about().into_iter().enumerate();
+    about.map(|(at, it)| (it, open == Some(at))).collect()
+}
+
+/// Opens a panel on `display`, or where the person is working. There is one at a
+/// time: another one closes.
+fn open(which: Which, display: Option<DisplayId>, cx: &mut App) {
+    match opened(cx) {
+        Some(it) if it == which => return,
+        Some(_) => close(cx),
+        None => {}
     }
     let entity = shell(cx);
-    let (view, bars) = {
-        let shell = entity.read(cx);
+    let panel = entity.update(cx, |shell, cx| {
         let bars = shell.bars.as_ref().map(|it| it.read(cx).windows(cx));
-        (shell.view.clone(), bars.unwrap_or_default())
-    };
-    let spec = spec(view.read(cx).width(), display);
-    let permit = KeyboardPermit::from_environment();
-    let panel = Panel::open(spec, permit, bars, view, cx);
+        // The panel may change its width while it opens, which is not news then.
+        shell.which = which;
+        shell.panel = None;
+        let bars = bars.unwrap_or_default();
+        shell.panels.open(which, spec, display, bars, cx)
+    });
     cx.subscribe(&panel, |_, event, cx| {
         if let PanelEvent::Closed(reason) = event {
             let closed = format!("{reason:?}");
@@ -117,16 +129,16 @@ fn close(cx: &mut App) {
     }
 }
 
-/// Opens the panel, or closes it.
-pub fn toggle(display: Option<DisplayId>, cx: &mut App) {
-    if is_open(cx) {
+/// Opens a panel, or closes it.
+pub fn toggle(which: Which, display: Option<DisplayId>, cx: &mut App) {
+    if opened(cx) == Some(which) {
         close(cx);
     } else {
-        open(display, cx);
+        open(which, display, cx);
     }
 }
 
-/// Their button shows whether the panel is open.
+/// Their buttons show which panel is open.
 fn redraw_bars(shell: &Shell, cx: &mut App) {
     let bars = shell.bars.as_ref().map(|it| it.read(cx).windows(cx));
     for bar in bars.unwrap_or_default() {
@@ -137,12 +149,15 @@ fn redraw_bars(shell: &Shell, cx: &mut App) {
     }
 }
 
-fn on_frame(event: FrameEvent, cx: &mut App) {
+fn on_frame(which: Which, event: FrameEvent, cx: &mut App) {
     match event {
         // Any other key that nobody wanted has no meaning outside the panel.
         FrameEvent::Unused(press) if press.key == Key::Escape => cx.defer(close),
         FrameEvent::Unused(_) => {}
         FrameEvent::Width(width) => cx.defer(move |cx| {
+            if opened(cx) != Some(which) {
+                return;
+            }
             let shell = shell(cx).read(cx);
             let spec = spec(width, shell.display);
             if let Some(panel) = shell.panel.clone() {
@@ -163,14 +178,7 @@ fn status(cx: &App) -> String {
     let mut bars: Vec<String> = bars.iter().flatten().map(ToString::to_string).collect();
     bars.sort();
     let panel = shell.panel.as_ref().map(|it| it.read(cx));
-    let engine = shell.view.read(cx).engine();
-    let at = match engine.focus() {
-        _ if engine.asks() => "question",
-        _ if engine.edit().is_some() => "edit",
-        Focus::Search => "search",
-        Focus::List => "list",
-        Focus::Field => "field",
-    };
+    let stands = shell.panels.stands(shell.which, cx);
     let shortcuts = match &shell.shortcuts {
         Ok(_) => "offered",
         Err(error) => error,
@@ -181,13 +189,14 @@ fn status(cx: &App) -> String {
         ("permit", permit.to_string()),
         ("shortcuts", shortcuts.to_owned()),
         ("panel", panel.is_some_and(Panel::is_open).to_string()),
+        ("which", NAMES[shell.which].to_owned()),
         (
             "grabbing",
             panel.is_some_and(Panel::is_grabbing).to_string(),
         ),
         ("closed", shell.closed.clone()),
-        ("at", at.to_owned()),
-        ("rows", engine.shown_rows().to_string()),
+        ("at", stands.at.to_owned()),
+        ("rows", stands.rows.to_string()),
     ]
     .map(|(name, value)| format!("{name}: {value}\n"))
     .concat()
@@ -196,9 +205,9 @@ fn status(cx: &App) -> String {
 fn command(command: Command, cx: &mut App) -> String {
     match command {
         Command::Status => return status(cx),
-        Command::Open => open(None, cx),
+        Command::Open(which) => open(which, None, cx),
         Command::Close => close(cx),
-        Command::Toggle => toggle(None, cx),
+        Command::Toggle(which) => toggle(which, None, cx),
         Command::Quit => cx.quit(),
     }
     "ok\n".into()
@@ -211,18 +220,22 @@ pub fn start(socket: PathBuf, cx: &mut App) {
     platform::init(cx);
     kit::init(cx).expect("the font is in the program");
 
-    let view = cx.new(sample::gear);
-    cx.subscribe(&view, |_, event, cx| on_frame(*event, cx))
-        .detach();
-    let shortcut = Shortcut {
-        id: PANEL.into(),
-        description: "Open or close the panel".into(),
-    };
+    let panels = Panels::new(on_frame, cx);
+    let about = panels.about();
+    let offered = about.iter().map(|it| Shortcut {
+        id: it.shortcut.into(),
+        description: it.does.into(),
+    });
+    let offered: Vec<_> = offered.collect();
     let shortcuts = Shortcuts::offer(
         APP,
-        &[shortcut],
-        |event, cx| match event {
-            ShortcutEvent::Pressed(_) => toggle(None, cx),
+        &offered,
+        move |event, cx| match event {
+            ShortcutEvent::Pressed(id) => {
+                if let Some(which) = about.iter().position(|it| *id == *it.shortcut) {
+                    toggle(which, None, cx);
+                }
+            }
             ShortcutEvent::Released(_) => {}
             ShortcutEvent::Lost(error) => {
                 log::error!("the shortcuts are gone: {error}");
@@ -233,7 +246,7 @@ pub fn start(socket: PathBuf, cx: &mut App) {
     )
     .map_err(|error| format!("{error:#}").replace('\n', " "));
     if let Err(error) = &shortcuts {
-        // The bar and `she3list toggle` still open the panel.
+        // The bar and `she3list toggle` still open the panels.
         log::error!("no shortcuts: {error}");
     }
     let timer = cx.background_executor().clone();
@@ -244,7 +257,8 @@ pub fn start(socket: PathBuf, cx: &mut App) {
     });
     let entity = cx.new(|_| Shell {
         bars: None,
-        view,
+        panels,
+        which: 0,
         panel: None,
         display: None,
         closed: "never".into(),

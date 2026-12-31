@@ -6,3 +6,4 @@ hl.config({
 })
 hl.bind("SUPER + F9", hl.dsp.global("she3list-stand:panel"))
 hl.bind("SUPER + F10", hl.dsp.global("she3list:panel"))
+hl.bind("SUPER + F11", hl.dsp.global("she3list:media"))

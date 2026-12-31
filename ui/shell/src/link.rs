@@ -1,7 +1,7 @@
 //! Asking the running shell for something, over a socket in the user's runtime
 //! folder, which nobody else can enter.
 //!
-//! One word per connection, and a few lines back. This is for scripts and tests;
+//! One command per connection, and a few lines back. This is for scripts and tests;
 //! the daemons are another matter, see [`crate::daemons`].
 
 use std::io::{Read as _, Write as _};
@@ -16,33 +16,50 @@ use futures::future::{Either, select};
 use futures::{AsyncReadExt as _, AsyncWriteExt as _, SinkExt as _};
 use gpui::BackgroundExecutor;
 
+use crate::panels::{NAMES, Which};
+
 /// What can be asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    Open,
+    Open(Which),
+    /// Whichever is open.
     Close,
-    Toggle,
+    Toggle(Which),
     Status,
     Quit,
 }
 
 impl Command {
-    const ALL: [(&str, Self); 5] = [
-        ("open", Self::Open),
-        ("close", Self::Close),
-        ("toggle", Self::Toggle),
-        ("status", Self::Status),
-        ("quit", Self::Quit),
-    ];
-
-    pub fn parse(word: &str) -> Option<Self> {
-        let found = Self::ALL.iter().find(|(name, _)| *name == word);
-        found.map(|(_, command)| *command)
+    /// What it is as text: a word, and for some the name of a panel after it. Without
+    /// a name the first panel is meant.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split(' ');
+        let (word, name) = (words.next()?, words.next());
+        if words.next().is_some() {
+            return None;
+        }
+        let which = match name {
+            Some(name) => NAMES.iter().position(|it| *it == name)?,
+            None => 0,
+        };
+        match (word, name) {
+            ("open", _) => Some(Self::Open(which)),
+            ("toggle", _) => Some(Self::Toggle(which)),
+            ("close", None) => Some(Self::Close),
+            ("status", None) => Some(Self::Status),
+            ("quit", None) => Some(Self::Quit),
+            _ => None,
+        }
     }
 
-    fn name(self) -> &'static str {
-        let found = Self::ALL.iter().find(|(_, command)| *command == self);
-        found.map_or("", |(name, _)| name)
+    fn text(self) -> String {
+        match self {
+            Self::Open(which) => format!("open {}", NAMES[which]),
+            Self::Toggle(which) => format!("toggle {}", NAMES[which]),
+            Self::Close => "close".into(),
+            Self::Status => "status".into(),
+            Self::Quit => "quit".into(),
+        }
     }
 }
 
@@ -110,7 +127,7 @@ async fn answer(mut stream: UnixStream, commands: &mut Sender<Asked>) {
 pub fn ask(path: &Path, command: Command) -> Result<String> {
     let mut stream =
         std::os::unix::net::UnixStream::connect(path).context("she3list does not run")?;
-    writeln!(stream, "{}", command.name())?;
+    writeln!(stream, "{}", command.text())?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     Ok(answer)
@@ -125,12 +142,15 @@ mod tests {
 
     #[test]
     fn commands_have_one_name_each() {
-        for (name, command) in Command::ALL {
-            assert_eq!(Command::parse(name), Some(command));
-            assert_eq!(command.name(), name);
+        for text in ["close", "status", "quit", "open media", "toggle sample"] {
+            let command = Command::parse(text).unwrap();
+            assert_eq!(command.text(), text);
+            assert!(text.len() < LONGEST);
         }
-        assert_eq!(Command::parse(""), None);
-        assert_eq!(Command::parse("Open"), None);
+        assert_eq!(Command::parse("toggle"), Some(Command::Toggle(0)));
+        for text in ["", "Open", "open nothing", "close media", "open media now"] {
+            assert_eq!(Command::parse(text), None, "{text}");
+        }
     }
 
     /// Runs what is ready until `done`. The socket is real and wakes the executor
@@ -160,7 +180,7 @@ mod tests {
         };
         let _serving = cx.update(|cx| {
             listen(cx, 1, source, |(command, reply): Asked, _| {
-                let _ = reply.send(format!("{} heard", command.name()));
+                let _ = reply.send(format!("{} heard", command.text()));
             })
         });
         run(cx, || {
