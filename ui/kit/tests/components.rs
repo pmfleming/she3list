@@ -294,9 +294,9 @@ impl Render for Typing {
 
 #[gpui::test]
 fn the_owner_sees_every_key_before_the_text(cx: &mut TestAppContext) {
-    let (typing, cx) = cx.add_window_view(|window, cx| Typing {
+    let (typing, cx) = cx.add_window_view(|_, cx| Typing {
         focus: cx.focus_handle(),
-        field: cx.new(|cx| TextField::new(window, cx)),
+        field: cx.new(|cx| TextField::new(cx)),
         keys: Rc::default(),
     });
     let (focus, field, heard) = typing.read_with(cx, |typing, _| {

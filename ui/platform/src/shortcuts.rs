@@ -42,8 +42,11 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// Offers `shortcuts` under the name `app` and calls `each` for every event.
-    /// Fails when Hyprland is not there, or when another program, such as a
-    /// second copy of this one, already offers one of them.
+    /// Fails when the compositor has no such shortcuts.
+    ///
+    /// A second copy of the program may offer the same ones: Hyprland 0.57 then
+    /// sends each press to both, though the protocol promises an error. So the
+    /// shell itself must see to it that it runs once.
     pub fn offer(
         app: &str,
         shortcuts: &[Shortcut],

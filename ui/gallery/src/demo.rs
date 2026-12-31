@@ -42,6 +42,8 @@ pub struct Demo {
     status: StatusData,
     list: ScrollHandle,
     page: ScrollHandle,
+    /// A field that was pressed and gets the focus with the next drawing.
+    pressed: Option<FocusHandle>,
 }
 
 /// Rows in every state.
@@ -115,16 +117,16 @@ pub fn items(rows: &[RowData]) -> Vec<Item> {
 
 impl Demo {
     /// The panel as it opens.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            TextField::new(window, cx)
+            TextField::new(cx)
                 .placeholder("Search examples")
                 .label("Search")
                 .spec(text::SEARCH)
         });
-        let name = cx.new(|cx| TextField::new(window, cx).label("Name"));
+        let name = cx.new(|cx| TextField::new(cx).label("Name"));
         let code = cx.new(|cx| {
-            TextField::new(window, cx)
+            TextField::new(cx)
                 .secret()
                 .placeholder("Six digits")
                 .label("Code")
@@ -148,19 +150,18 @@ impl Demo {
             },
             list: ScrollHandle::new(),
             page: ScrollHandle::new(),
+            pressed: None,
         };
         for field in [&demo.search, &demo.name, &demo.code] {
-            cx.subscribe_in(field, window, |_, field, event, window, cx| {
+            cx.subscribe(field, |demo, field, event, cx| {
                 if *event == TextFieldEvent::Pressed {
-                    let focus = field.focus_handle(cx);
-                    window.focus(&focus, cx);
+                    demo.pressed = Some(field.focus_handle(cx));
                 }
                 cx.notify();
             })
             .detach();
         }
-        demo.show_name(window, cx);
-        window.focus(&demo.focus, cx);
+        demo.show_name(cx);
         demo
     }
 
@@ -174,24 +175,23 @@ impl Demo {
         &self.code
     }
 
-    fn show_name(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_name(&self, cx: &mut Context<Self>) {
         let row = self.rows.iter().find(|row| row.id == self.chosen);
         let name = row.map(|row| row.name.clone()).unwrap_or_default();
-        self.name
-            .update(cx, |field, cx| field.set_text(&name, window, cx));
+        self.name.update(cx, |field, cx| field.set_text(&name, cx));
     }
 
-    fn choose(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&mut self, id: Id, cx: &mut Context<Self>) {
         self.chosen = id;
         show_row(&self.list, &items(&self.rows), id);
-        self.show_name(window, cx);
+        self.show_name(cx);
     }
 
     fn event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Event::Press(part) = event else { return };
         match part {
             Part::Row(id) if id == self.chosen => self.folded = !self.folded,
-            Part::Row(id) => self.choose(id, window, cx),
+            Part::Row(id) => self.choose(id, cx),
             Part::Tab(id) => self.tab = id,
             Part::Field(NAME, _) => window.focus(&self.name.focus_handle(cx), cx),
             Part::Field(CODE, _) => window.focus(&self.code.focus_handle(cx), cx),
@@ -222,11 +222,18 @@ impl Demo {
         let at = self.rows.iter().position(|row| row.id == self.chosen);
         let next = at.and_then(|at| at.checked_add_signed(step));
         if let Some(id) = next.and_then(|at| self.rows.get(at)).map(|row| row.id) {
-            self.choose(id, window, cx);
+            self.choose(id, cx);
             cx.notify();
         }
         KeyAnswer::Used
     }
+}
+
+/// A panel with its page folded away.
+pub fn folded(cx: &mut Context<Demo>) -> Demo {
+    let mut demo = Demo::new(cx);
+    demo.folded = true;
+    demo
 }
 
 impl gpui::Focusable for Demo {
@@ -263,6 +270,9 @@ pub fn tabs() -> Vec<TabData> {
 
 impl Render for Demo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(field) = self.pressed.take() {
+            window.focus(&field, cx);
+        }
         let demo = cx.entity();
         let listener = demo.clone();
         let reporter = Reporter::new(move |event, window, cx| {

@@ -1,5 +1,7 @@
 //! GPUI without a compositor: the real text system and the real renderer.
 
+#![allow(dead_code, reason = "each test program uses a part of it")]
+
 use std::sync::Arc;
 
 use gallery::Scene;
@@ -14,14 +16,19 @@ impl Render for Root {
     }
 }
 
-/// An application that can draw into memory.
-pub fn context() -> HeadlessAppContext {
+/// An application that can draw into memory, without the kit.
+pub fn plain() -> HeadlessAppContext {
     let text = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(
+    HeadlessAppContext::with_platform(
         text,
         Arc::new(kit::assets::Assets),
         gpui_platform::current_headless_renderer,
-    );
+    )
+}
+
+/// The same with the kit's font.
+pub fn context() -> HeadlessAppContext {
+    let mut cx = plain();
     cx.update(|cx| {
         kit::init(cx).expect("the font");
         // Pictures must not depend on the time.

@@ -38,7 +38,7 @@ pub enum TextFieldEvent {
     Pressed,
 }
 
-/// The field. Make one with `cx.new(|cx| TextField::new(window, cx))`.
+/// The field. Make one with `cx.new(|cx| TextField::new(cx))`.
 pub struct TextField {
     focus: FocusHandle,
     buffer: Buffer,
@@ -48,6 +48,9 @@ pub struct TextField {
     ink: Option<Hsla>,
     editable: bool,
     dragging: bool,
+    /// At the last drawing. A field may move to a new window when its panel is
+    /// reopened, so it cannot rely on the focus events of one window.
+    was_focused: bool,
     layout: Option<(ShapedLine, Bounds<Pixels>)>,
     /// How far the text is scrolled left so the caret stays visible.
     scroll: Pixels,
@@ -57,17 +60,10 @@ impl EventEmitter<TextFieldEvent> for TextField {}
 
 impl TextField {
     /// An empty field.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        cx.on_blur(&focus, window, |field, _, cx| {
-            field.buffer.unmark();
-            field.dragging = false;
-            cx.notify();
-        })
-        .detach();
-        cx.on_focus(&focus, window, |_, _, cx| cx.notify()).detach();
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus,
+            focus: cx.focus_handle(),
+            was_focused: false,
             buffer: Buffer::default(),
             placeholder: SharedString::default(),
             label: SharedString::default(),
@@ -120,16 +116,16 @@ impl TextField {
     }
 
     /// Replaces the text from outside; reports nothing.
-    pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
-        window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
 
     /// Selects a range of bytes, `0..usize::MAX` for everything.
-    pub fn select(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.buffer.select(range);
-        self.moved(window, cx);
+        cx.emit(TextFieldEvent::Moved);
+        cx.notify();
     }
 
     /// Draws the text in another colour, such as that of a failure.
@@ -186,7 +182,10 @@ impl TextField {
                     .place(if collapse { selection.end } else { after }, extend);
                 self.moved(window, cx);
             }
-            Edit::All => self.select(0..usize::MAX, window, cx),
+            Edit::All => {
+                self.buffer.select(0..usize::MAX);
+                self.moved(window, cx);
+            }
             Edit::Copy => self.copy(cx),
             _ if !self.editable => {}
             Edit::Cut => {
@@ -435,7 +434,8 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editable {
+        // Hyprland passes on what an input method sends after it was switched off.
+        if self.editable && !self.buffer.is_secret() {
             let range = range.map(|range| self.buffer.from_utf16(range));
             self.buffer.compose(range, text, selected);
             self.changed(window, cx);
@@ -565,7 +565,8 @@ impl Element for Line {
         let shown = |range: Range<usize>| {
             field.buffer.to_shown(range.start)..field.buffer.to_shown(range.end)
         };
-        let marked = shown(field.buffer.marked().unwrap_or(0..0));
+        let marked = field.buffer.marked().filter(|_| focused);
+        let marked = shown(marked.unwrap_or(0..0));
         let selected = shown(field.buffer.selection());
         let text: SharedString = if empty {
             field.placeholder.clone()
@@ -631,6 +632,11 @@ impl Element for Line {
             )
         });
         self.0.update(cx, |field, _| {
+            if field.was_focused && !focused {
+                field.buffer.unmark();
+                field.dragging = false;
+            }
+            field.was_focused = focused;
             field.scroll = scroll;
             field.layout = Some((line.clone(), bounds));
         });
@@ -714,7 +720,7 @@ mod tests {
         build: impl FnOnce(TextField) -> TextField,
     ) -> (Entity<Holder>, Entity<TextField>, &mut VisualTestContext) {
         let (holder, cx) = cx.add_window_view(|window, cx| {
-            let field = cx.new(|cx| build(TextField::new(window, cx)));
+            let field = cx.new(|cx| build(TextField::new(cx)));
             window.focus(&field.focus_handle(cx), cx);
             cx.subscribe(&field, |holder: &mut Holder, _, event, _| {
                 holder.events.push(*event);
@@ -780,6 +786,7 @@ mod tests {
             field.update(cx, |field, cx| {
                 assert!(!field.accepts_text_input(window, cx));
                 assert_eq!(field.text_for_range(0..9, &mut None, window, cx), None);
+                field.replace_and_mark_text_in_range(None, "x", None, window, cx);
             });
         });
         cx.simulate_keystrokes("ctrl-v");
@@ -863,9 +870,9 @@ mod tests {
     #[gpui::test]
     fn a_locked_field_can_be_copied_only(cx: &mut TestAppContext) {
         let (_, field, cx) = show(cx, |field| field);
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             field.update(cx, |field, cx| {
-                field.set_text("fixed", window, cx);
+                field.set_text("fixed", cx);
                 field.set_editable(false, cx);
             });
         });

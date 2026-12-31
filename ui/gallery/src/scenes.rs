@@ -43,18 +43,14 @@ pub fn scenes() -> Vec<Scene> {
         build,
     };
     vec![
-        scene("frame", 1040., 815., |window, cx| {
-            cx.new(|cx| Demo::new(window, cx)).into()
-        }),
-        scene("frame-folded", 453., 815., |window, cx| {
-            demo(window, cx, |demo| demo.folded = true)
+        scene("frame", 1040., 815., |_, cx| cx.new(Demo::new).into()),
+        scene("frame-folded", 453., 815., |_, cx| {
+            demo(cx, |demo| demo.folded = true)
         }),
         // Too narrow for a page: the list stands alone though a page is given.
-        scene("frame-narrow", 600., 400., |window, cx| {
-            cx.new(|cx| Demo::new(window, cx)).into()
-        }),
-        scene("frame-lit", 1040., 500., |window, cx| {
-            demo(window, cx, |demo| demo.lit = true)
+        scene("frame-narrow", 600., 400., |_, cx| cx.new(Demo::new).into()),
+        scene("frame-lit", 1040., 500., |_, cx| {
+            demo(cx, |demo| demo.lit = true)
         }),
         scene("frame-over", 1040., 500., |_, cx| view(cx, question)),
         scene("frame-empty", 453., 300., |_, cx| view(cx, empty)),
@@ -99,9 +95,9 @@ fn view(cx: &mut App, draw: fn(&mut Window, &mut App) -> AnyElement) -> AnyView 
     cx.new(|_| Still(draw)).into()
 }
 
-fn demo(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Demo)) -> AnyView {
+fn demo(cx: &mut App, change: impl FnOnce(&mut Demo)) -> AnyView {
     let view = cx.new(|cx| {
-        let mut demo = Demo::new(window, cx);
+        let mut demo = Demo::new(cx);
         change(&mut demo);
         demo
     });
@@ -273,8 +269,8 @@ fn fields(window: &mut Window, cx: &mut App) -> AnyView {
     ];
     let texts = texts.map(|text| {
         cx.new(|cx| {
-            let mut field = TextField::new(window, cx);
-            field.set_text(text, window, cx);
+            let mut field = TextField::new(cx);
+            field.set_text(text, cx);
             field
         })
     });
@@ -351,34 +347,34 @@ struct Texts(Vec<Entity<TextField>>);
 fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
     let mut field = |change: fn(&mut TextField, &mut Window, &mut Context<TextField>)| {
         cx.new(|cx| {
-            let mut field = TextField::new(window, cx).placeholder("Placeholder");
+            let mut field = TextField::new(cx).placeholder("Placeholder");
             change(&mut field, window, cx);
             field
         })
     };
     let mut texts = vec![
         field(|_, _, _| {}),
-        field(|field, window, cx| {
-            field.set_text("some words selected", window, cx);
-            field.select(5..10, window, cx);
+        field(|field, _, cx| {
+            field.set_text("some words selected", cx);
+            field.select(5..10, cx);
         }),
         field(|field, window, cx| {
-            field.set_text("before after", window, cx);
-            field.select(7..7, window, cx);
+            field.set_text("before after", cx);
+            field.select(7..7, cx);
             field.replace_and_mark_text_in_range(None, "composed", Some(4..4), window, cx);
         }),
     ];
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(window, cx).secret();
-        field.set_text("example secret", window, cx);
-        field.select(0..7, window, cx);
+        let mut field = TextField::new(cx).secret();
+        field.set_text("example secret", cx);
+        field.select(0..7, cx);
         field
     }));
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(window, cx);
+        let mut field = TextField::new(cx);
         let long = "a line that is much longer than the box it stands in, up to here";
-        field.set_text(long, window, cx);
-        field.select(usize::MAX..usize::MAX, window, cx);
+        field.set_text(long, cx);
+        field.select(usize::MAX..usize::MAX, cx);
         field
     }));
     if let Some(field) = active.and_then(|at| texts.get(at)) {
@@ -450,9 +446,9 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
 
 fn empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
-    let search = window.use_keyed_state("search", cx, |window, cx| {
-        let mut field = TextField::new(window, cx).spec(text::SEARCH);
-        field.set_text("no such thing", window, cx);
+    let search = window.use_keyed_state("search", cx, |_, cx| {
+        let mut field = TextField::new(cx).spec(text::SEARCH);
+        field.set_text("no such thing", cx);
         field
     });
     let head = ListHead {

@@ -9,11 +9,10 @@ publish = false
 description = "Every kit component in every state, with made-up data"
 
 [dependencies]
-anyhow.workspace = true
 env_logger = "0.11"
-futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+log.workspace = true
 kit = { path = "../kit" }
 platform = { path = "../platform" }
 
@@ -22,13 +21,15 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rustix = { version = "1", features = ["fs"] }
+anyhow.workspace = true
+async-net = "2"
+futures.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
 wayland-client = "0.31.15"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = "0.8.0"
-zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
+zbus.workspace = true
 
 [lints]
 workspace = true

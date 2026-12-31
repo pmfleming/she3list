@@ -45,10 +45,10 @@ impl Connection {
             );
         }
         let mut state = State { events };
-        // A name that is taken is a protocol error, which arrives by now.
-        queue.roundtrip(&mut state).with_context(|| {
-            format!("Hyprland refused the shortcuts of {app:?}; does it run twice?")
-        })?;
+        // An error of the protocol arrives by now.
+        queue
+            .roundtrip(&mut state)
+            .with_context(|| format!("Hyprland refused the shortcuts of {app:?}"))?;
         let stop = eventfd(0, EventfdFlags::CLOEXEC)?;
         let stopped = stop.try_clone()?;
         let thread = std::thread::Builder::new()

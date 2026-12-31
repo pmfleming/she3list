@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Runs test scripts, each inside its own headless Hyprland, cut off from the
+# session: no display card, no host D-Bus, no network, its own process space, its
+# own runtime folder and its own /tmp (or it would overwrite the lock of the
+# session's X display there). The host's Hyprland binary is used, so it behaves like the real
+# desktop.
+#
+#   ./dev cargo build -p gallery --examples
+#   nix develop .#nested -c ui/nested/run              all scripts in tests/
+#   nix develop .#nested -c ui/nested/run panel text   some of them
+#
+# STAND= tests another build of the stand. NEST_JOBS= says how many run at once.
+#
+# labwc is the parent because Hyprland cannot start headless without a card.
+# Everything started here ends with the sandbox, whatever happens to the script.
+set -u
+here=$(dirname "$(readlink -f "$0")")
+root=$(dirname "$(dirname "$here")")
+export STAND=${STAND:-$root/target/debug/examples/stand}
+export DRIVER=${DRIVER:-$root/target/debug/examples/nested_input}
+for program in "$STAND" "$DRIVER"; do
+  [ -x "$program" ] || { echo "missing: $program" >&2; exit 2; }
+done
+# The real file: the wrapper on PATH has capabilities a sandbox does not allow.
+hyprland=$(readlink -f "${HYPRLAND:-/run/current-system/sw/bin/Hyprland}")
+
+one() {
+  local name=$1 run code
+  run=$(mktemp -d "${TMPDIR:-/tmp}/she3list-nest.XXXXXX")
+  chmod 700 "$run"; mkdir "$run/home"; touch "$run/she3list-nested"
+  timeout "${NEST_TIMEOUT:-120}" bwrap --dev-bind / / --dev /dev \
+    --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 \
+    --unshare-net --tmpfs /tmp --setenv TMPDIR /tmp --tmpfs /run/user --bind "$run" /run/user/1000 \
+    --tmpfs /run/systemd --tmpfs /run/dbus --die-with-parent --unshare-pid --proc /proc \
+    --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv HYPRLAND_INSTANCE_SIGNATURE \
+    --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv NOTIFY_SOCKET \
+    --unsetenv XDG_CONFIG_HOME --unsetenv XDG_CACHE_HOME --unsetenv XDG_DATA_HOME \
+    --setenv HOME /run/user/1000/home --setenv XDG_RUNTIME_DIR /run/user/1000 \
+    --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 --setenv HYPRLAND_NO_RT 1 \
+    --setenv HYPRLAND "$hyprland" --setenv SHE3LIST_NESTED 1 --setenv SHE3LIST_KEYBOARD take \
+    dbus-run-session -- bash "$here/session.sh" "$here/tests/$name.sh" \
+    > "$run/out" 2> "$run/noise"
+  code=$?
+  { echo "== $name"; cat "$run/out"; [ $code = 0 ] || tail -n 25 "$run/noise"; } >&3
+  rm -rf "$run"
+  return $code
+}
+
+exec 3>&1
+names=("$@")
+[ $# -gt 0 ] || names=($(cd "$here/tests" && ls -- *.sh | sed 's/\.sh$//'))
+running=0 failed=0
+for name in "${names[@]}"; do
+  [ -f "$here/tests/$name.sh" ] || { echo "no such script: $name" >&2; exit 2; }
+  one "$name" &
+  running=$((running + 1))
+  if [ $running -ge "${NEST_JOBS:-3}" ]; then wait -n || failed=$((failed + 1)); running=$((running - 1)); fi
+done
+while [ $running -gt 0 ]; do wait -n || failed=$((failed + 1)); running=$((running - 1)); done
+echo "== ${#names[@]} scripts, $failed failed"
+[ $failed = 0 ]
