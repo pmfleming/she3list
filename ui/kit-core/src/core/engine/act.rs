@@ -90,11 +90,7 @@ impl Engine {
                 }
             }
             Act::KeyUsed => {
-                let news = match &self.word {
-                    Some(w) => w.tone == Tone::Ok,
-                    None => false,
-                };
-                if news {
+                if self.has_good_news() {
                     self.word = None;
                 }
             }
@@ -325,6 +321,14 @@ impl Engine {
                 }
             }
             i = i.saturating_add(1);
+        }
+    }
+
+    /// Does the message tell that something worked?
+    fn has_good_news(&self) -> bool {
+        match &self.word {
+            Some(w) => w.tone == Tone::Ok,
+            None => false,
         }
     }
 }

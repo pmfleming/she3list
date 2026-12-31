@@ -59,10 +59,7 @@ impl Engine {
             self.edit = None;
             return true;
         }
-        let before = match &f.good {
-            Some(good) => good.clone(),
-            None => f.control.value(),
-        };
+        let before = f.last_good();
         let mixed = if f.mixed {
             Some(f.control.value())
         } else {
@@ -77,11 +74,7 @@ impl Engine {
 
     /// The last message goes, unless it tells what was left unchanged.
     fn clear_word(&mut self) {
-        let keep = match &self.word {
-            Some(w) => w.left.is_some(),
-            None => false,
-        };
-        if !keep {
+        if self.left_word().is_none() {
             self.word = None;
         }
     }
@@ -283,15 +276,7 @@ impl Engine {
         }
         let name = f.name;
         let after = self.left_name();
-        let says = if f.secret || f.control.is_note() {
-            Say::Saved { after, name }
-        } else {
-            Say::Became {
-                after,
-                name,
-                value: spoken(f),
-            }
-        };
+        let says = says_saved(f, after);
         let owner = self.owner();
         let queued = if self.panel.single {
             self.memory.free_at.saturating_sub(self.now)
@@ -428,10 +413,7 @@ impl Engine {
         let Some(f) = self.view.fields.get(place) else {
             return None;
         };
-        let chosen = match &f.control {
-            Control::Words { chosen, .. } => Some(*chosen),
-            _ => None,
-        };
+        let chosen = f.control.selection();
         Some(Carried {
             owner: self.owner(),
             field: f.id,
@@ -499,5 +481,21 @@ pub(super) fn kind_value(only: Option<KindId>) -> Value {
     match only {
         Some(KindId(n)) => Value::Pick(Some(OptionId(n))),
         None => Value::Pick(Some(OptionId(0))),
+    }
+}
+
+/// What is said once a save is done.
+fn says_saved(f: &crate::core::field::Field, after: Option<Label>) -> Say {
+    if f.secret || f.control.is_note() {
+        Say::Saved {
+            after,
+            name: f.name,
+        }
+    } else {
+        Say::Became {
+            after,
+            name: f.name,
+            value: spoken(f),
+        }
     }
 }

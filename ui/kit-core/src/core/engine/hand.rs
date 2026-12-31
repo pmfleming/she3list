@@ -231,16 +231,8 @@ impl Engine {
         if !self.field_seen(place) || !self.is_ready(place) {
             return;
         }
-        let own = match self.view.fields.get(place) {
-            Some(f) => match f.control {
-                Control::Own { .. } => true,
-                Control::Slider { .. } | Control::Pair { .. } | Control::Address { .. } => {
-                    grip.picture
-                }
-                _ if grip.picture => true,
-                _ => return,
-            },
-            None => return,
+        let Some(own) = self.reads_itself(place, grip.picture) else {
+            return;
         };
         self.enter_once(place);
         self.gesture = Some(Gesture {
@@ -288,62 +280,52 @@ impl Engine {
         if self.edit.is_none() || !is(self.field, place) {
             return;
         }
-        let new = match &f.control {
-            Control::Slider {
-                min,
-                max,
-                step,
-                stops,
-                ..
-            } => {
-                let away = grip.beyond > AWAY_PX;
-                let to = if stops.is_empty() {
-                    Value::Amount(even(grip.point, *min, *max, *step))
-                } else {
-                    Value::Amount(nearest(stops, grip.point, *min, *max, *step))
-                };
-                self.hold_away(away);
-                match (&self.edit, away) {
-                    (Some(e), true) => e.before.clone(),
-                    _ => to,
-                }
-            }
-            Control::Address { parts, .. } => {
-                let mut parts = *parts;
-                if let Some(p) = parts.get_mut(4) {
-                    // Between 0 and 32.
-                    *p = Some(grip.point.share(32) as u32);
-                }
-                Value::Address(parts)
-            }
-            Control::Pair {
-                lower,
-                upper,
-                min,
-                max,
-                gap,
-                stops,
-                ..
-            } => {
-                let to = nearest(stops, grip.point, *min, *max, 1);
-                let mark = match g.mark {
-                    Some(m) => m,
-                    None => {
-                        let at = grip.point.percent();
-                        if place_apart(stops, *lower, at) < place_apart(stops, *upper, at) {
-                            Mark::Lower
-                        } else {
-                            Mark::Upper
-                        }
-                    }
-                };
-                let (a, b) = moved_pair((*lower, *upper), mark, to, (*min, *max), *gap);
-                self.hold_mark(place, mark);
-                Value::Pair(a, b)
-            }
-            _ => return,
+        let away = grip.beyond > AWAY_PX;
+        let Some((new, mark)) = under_the_hand(&f.control, g.mark, grip.point) else {
+            return;
         };
-        self.put(place, new);
+        if let Some(mark) = mark {
+            self.hold_mark(place, mark);
+        }
+        if !self.slides(place) {
+            self.put(place, new);
+            return;
+        }
+        // Pulled far away, a slider shows its old value again.
+        self.hold_away(away);
+        match (away, self.value_before()) {
+            (true, Some(before)) => self.put(place, before),
+            _ => self.put(place, new),
+        }
+    }
+
+    /// The value the open edit began with.
+    fn value_before(&self) -> Option<Value> {
+        match &self.edit {
+            Some(e) => Some(e.before.clone()),
+            None => None,
+        }
+    }
+
+    /// Does the panel read the hand on this field by itself? `None` if a
+    /// field of this kind cannot be dragged.
+    fn reads_itself(&self, place: usize, picture: bool) -> Option<bool> {
+        let Some(f) = self.view.fields.get(place) else {
+            return None;
+        };
+        match &f.control {
+            Control::Own { .. } => Some(true),
+            Control::Slider { .. } | Control::Pair { .. } | Control::Address { .. } => {
+                Some(picture)
+            }
+            _ => {
+                if picture {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// Remembers whether the hand is too far away.
@@ -379,14 +361,18 @@ impl Engine {
             self.drop_edit();
             return;
         }
-        let acts = match self.view.fields.get(g.field) {
-            Some(f) => f.acts,
-            None => false,
-        };
-        if g.own && !acts && !self.is_changed() {
+        if g.own && !self.acts_at(g.field) && !self.is_changed() {
             self.edit = None;
         } else if !is(self.zone_at(g.field), Zone::Question) {
             self.save();
+        }
+    }
+
+    /// Is the field at this place a slider?
+    fn slides(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => matches!(f.control, Control::Slider { .. }),
+            None => false,
         }
     }
 }
@@ -398,5 +384,69 @@ fn place_apart(stops: &[crate::core::ruler::Stop], v: i64, at: i128) -> i128 {
         p.saturating_sub(at)
     } else {
         at.saturating_sub(p)
+    }
+}
+
+/// The value a field gets when the hand is at this point of its line, and the
+/// mark of a pair that is in the hand. `held` is the mark that was taken
+/// before.
+fn under_the_hand(
+    control: &Control,
+    held: Option<Mark>,
+    point: crate::core::ruler::Point,
+) -> Option<(Value, Option<Mark>)> {
+    match control {
+        Control::Slider {
+            min,
+            max,
+            step,
+            stops,
+            ..
+        } => {
+            if stops.is_empty() {
+                Some((Value::Amount(even(point, *min, *max, *step)), None))
+            } else {
+                Some((
+                    Value::Amount(nearest(stops, point, *min, *max, *step)),
+                    None,
+                ))
+            }
+        }
+        Control::Address { parts, .. } => {
+            let mut parts = *parts;
+            if let Some(p) = parts.get_mut(4) {
+                // Between 0 and 32.
+                *p = Some(point.share(32) as u32);
+            }
+            Some((Value::Address(parts), None))
+        }
+        Control::Pair {
+            lower,
+            upper,
+            min,
+            max,
+            gap,
+            stops,
+            ..
+        } => {
+            let to = nearest(stops, point, *min, *max, 1);
+            let mark = match held {
+                Some(m) => m,
+                None => nearer_mark(stops, *lower, *upper, point.percent()),
+            };
+            let (a, b) = moved_pair((*lower, *upper), mark, to, (*min, *max), *gap);
+            Some((Value::Pair(a, b), Some(mark)))
+        }
+        _ => None,
+    }
+}
+
+/// The mark of a pair that stands nearer to a point; the upper one if both
+/// are as near.
+fn nearer_mark(stops: &[crate::core::ruler::Stop], lower: i64, upper: i64, at: i128) -> Mark {
+    if place_apart(stops, lower, at) < place_apart(stops, upper, at) {
+        Mark::Lower
+    } else {
+        Mark::Upper
     }
 }

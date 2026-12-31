@@ -134,10 +134,7 @@ impl Engine {
         let Some(place) = self.view.row_place(row) else {
             return;
         };
-        let leads_to = match self.view.rows.get(place) {
-            Some(r) => r.leads_to,
-            None => None,
-        };
+        let leads_to = self.row_leads_to(place);
         self.leave();
         let waited = self.lost();
         let left = if waited.is_some() {
@@ -316,5 +313,13 @@ impl Engine {
         }
         self.leave_for_search();
         self.memory.stays = self.selected;
+    }
+
+    /// The state that is drawn when the row at a place is chosen.
+    fn row_leads_to(&self, place: usize) -> Option<StateId> {
+        match self.view.rows.get(place) {
+            Some(r) => r.leads_to,
+            None => None,
+        }
     }
 }

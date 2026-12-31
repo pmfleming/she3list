@@ -238,11 +238,7 @@ impl Engine {
             return;
         }
         self.focus = Focus::Search;
-        let end = Selection::at(self.search_text.len());
-        self.search_chosen = match &self.search_before {
-            Some((text, chosen)) if same(text, &self.search_text) => *chosen,
-            _ => end,
-        };
+        self.search_chosen = self.caret_again();
     }
 
     /// The same, with this chosen part.
@@ -373,6 +369,24 @@ impl Engine {
                 None => None,
             },
             _ => None,
+        }
+    }
+
+    /// The chosen part the search had before a drawing, if the text is the
+    /// same; otherwise the end of the text.
+    fn caret_again(&self) -> Selection {
+        match &self.search_before {
+            Some((text, chosen)) if same(text, &self.search_text) => *chosen,
+            _ => Selection::at(self.search_text.len()),
+        }
+    }
+
+    /// Does the field at this place do something, instead of holding a
+    /// setting?
+    pub(super) fn acts_at(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.acts,
+            None => false,
         }
     }
 }

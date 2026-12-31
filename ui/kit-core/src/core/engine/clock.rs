@@ -113,11 +113,7 @@ impl Engine {
     fn begun(&mut self) {
         let mut i = 0;
         while i < self.memory.busy.len() {
-            let turn = match self.memory.busy.get(i) {
-                Some(b) if b.queued_until <= self.now => Some((b.owner, b.field)),
-                _ => None,
-            };
-            if let Some((owner, field)) = turn {
+            if let Some((owner, field)) = self.whose_turn(i) {
                 if let Some(place) = self.owned_field(owner, field) {
                     if let Some(f) = self.view.fields.get_mut(place) {
                         f.waits = false;
@@ -205,6 +201,14 @@ impl Engine {
     pub(super) fn time_is_up(&mut self) {
         if let Some(q) = self.view.question {
             self.go(q.esc);
+        }
+    }
+
+    /// Whose save this is, if its turn has come.
+    fn whose_turn(&self, i: usize) -> Option<(super::Owner, super::FieldId)> {
+        match self.memory.busy.get(i) {
+            Some(b) if b.queued_until <= self.now => Some((b.owner, b.field)),
+            _ => None,
         }
     }
 }

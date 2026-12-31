@@ -531,6 +531,14 @@ impl Control {
         matches!(self, Control::Own { .. })
     }
 
+    /// The chosen part of a text.
+    pub fn selection(&self) -> Option<Selection> {
+        match self {
+            Control::Words { chosen, .. } => Some(*chosen),
+            _ => None,
+        }
+    }
+
     /// Is it a note of several lines?
     pub fn is_note(&self) -> bool {
         matches!(self, Control::Words { note: true, .. })
@@ -849,6 +857,22 @@ pub struct Field {
 }
 
 impl Field {
+    /// The last value that was not refused.
+    pub fn last_good(&self) -> Value {
+        match &self.good {
+            Some(good) => good.clone(),
+            None => self.control.value(),
+        }
+    }
+
+    /// The panel's own word for its failed save.
+    pub fn failure(&self) -> Option<Label> {
+        match &self.failed {
+            Some(failed) => failed.says,
+            None => None,
+        }
+    }
+
     /// Must its value not be saved?
     pub fn wrong(&self) -> bool {
         if self.control.judges() {

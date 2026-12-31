@@ -121,20 +121,7 @@ impl Engine {
 
     /// The first save that is on its way.
     fn says_saving(&self) -> Option<Spoke> {
-        let mut name = match self.memory.busy.get(0) {
-            Some(b) => Some(b.name),
-            None => None,
-        };
-        let mut i = 0;
-        while name.is_none() && i < self.view.fields.len() {
-            if let Some(f) = self.view.fields.get(i) {
-                if f.saving {
-                    name = Some(f.name);
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        match name {
+        match self.first_saving() {
             Some(n) => Some((Source::Saving, Say::Saving(n), Tone::Busy)),
             None => None,
         }
@@ -146,20 +133,14 @@ impl Engine {
             return None;
         };
         match self.view.fields.get(i) {
-            Some(f) => {
-                let own = match &f.failed {
-                    Some(failed) => failed.says,
-                    None => None,
-                };
-                Some((
-                    Source::Failure,
-                    match own {
-                        Some(l) => Say::Own(l),
-                        None => Say::NotSaved(f.name),
-                    },
-                    Tone::Err,
-                ))
-            }
+            Some(f) => Some((
+                Source::Failure,
+                match f.failure() {
+                    Some(l) => Say::Own(l),
+                    None => Say::NotSaved(f.name),
+                },
+                Tone::Err,
+            )),
             None => None,
         }
     }
@@ -521,6 +502,23 @@ impl Engine {
             Some(f) => Some(f.name),
             None => None,
         }
+    }
+
+    /// The name of the first field whose save is on its way.
+    fn first_saving(&self) -> Option<Label> {
+        if let Some(b) = self.memory.busy.get(0) {
+            return Some(b.name);
+        }
+        let mut i = 0;
+        while i < self.view.fields.len() {
+            if let Some(f) = self.view.fields.get(i) {
+                if f.saving {
+                    return Some(f.name);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
     }
 }
 

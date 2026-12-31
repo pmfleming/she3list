@@ -1,7 +1,7 @@
 //! Running commands, by key, by Enter or by hand.
 
 use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
-use crate::core::field::{Control, Zone, copied, wrong_part};
+use crate::core::field::{Control, Value, Zone, copied, wrong_part};
 use crate::core::ids::CommandId;
 use crate::core::plain::{around, at, is, place_in};
 use crate::core::text::Letter;
@@ -404,15 +404,7 @@ impl Engine {
         let Some(place) = self.failed_field() else {
             return;
         };
-        let wanted = match self.view.fields.get(place) {
-            Some(f) => match &f.failed {
-                Some(failed) => copied(&failed.wanted),
-
-                None => None,
-            },
-            None => None,
-        };
-        if let Some(v) = wanted {
+        if let Some(v) = self.wanted_at(place) {
             self.put(place, v);
         }
         self.commit(place);
@@ -423,14 +415,7 @@ impl Engine {
         let Some(place) = self.failed_field() else {
             return;
         };
-        let failed = match self.view.fields.get_mut(place) {
-            Some(f) => f.failed.take(),
-            None => None,
-        };
-        let theirs = match failed {
-            Some(f) => f.theirs,
-            None => None,
-        };
+        let theirs = self.take_theirs(place);
         let kept = theirs.is_some();
         if let Some(v) = theirs {
             self.put(place, v);
@@ -456,11 +441,7 @@ impl Engine {
     pub(super) fn refuse(&mut self) -> bool {
         let mut i = 0;
         while i < self.view.fields.len() {
-            let wrong = match self.view.fields.get(i) {
-                Some(f) => f.zone == Zone::Question && f.wrong(),
-                None => false,
-            };
-            if wrong {
+            if self.asks_and_is_wrong(i) {
                 self.edit = None;
                 self.enter(i);
                 if let Some(f) = self.view.fields.get_mut(i) {
@@ -571,6 +552,36 @@ impl Engine {
         match self.view.tab_place(id) {
             Some(place) => place_in(tabs, place),
             None => None,
+        }
+    }
+
+    /// What a failed save had asked for.
+    fn wanted_at(&self, place: usize) -> Option<Value> {
+        match self.view.fields.get(place) {
+            Some(f) => match &f.failed {
+                Some(failed) => copied(&failed.wanted),
+                None => None,
+            },
+            None => None,
+        }
+    }
+
+    /// The failure goes. Gives back what somebody else has saved.
+    fn take_theirs(&mut self, place: usize) -> Option<Value> {
+        let Some(f) = self.view.fields.get_mut(place) else {
+            return None;
+        };
+        match f.failed.take() {
+            Some(failed) => failed.theirs,
+            None => None,
+        }
+    }
+
+    /// Does the field at a place belong to a question, with a wrong value?
+    fn asks_and_is_wrong(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.zone == Zone::Question && f.wrong(),
+            None => false,
         }
     }
 }

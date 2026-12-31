@@ -373,10 +373,7 @@ impl Engine {
         };
         match p.key {
             Key::Tab => {
-                let acts = match self.view.fields.get(place) {
-                    Some(f) => f.acts,
-                    None => false,
-                };
+                let acts = self.acts_at(place);
                 self.todo.push(super::Then::NextField {
                     from: place,
                     drawing: self.drawing,

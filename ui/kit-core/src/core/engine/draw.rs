@@ -75,11 +75,7 @@ impl Engine {
         self.lent = false;
         self.laid = None;
         self.alt_since = None;
-        self.search_text = match &self.view.search {
-            Some(s) => copy(&s.text),
-
-            None => Vec::new(),
-        };
+        self.search_text = self.drawn_text();
         self.search_chosen = Selection::at(self.search_text.len());
         self.counting = match self.view.countdown {
             Some(c) => Some(Counting {
@@ -422,5 +418,13 @@ impl Engine {
             left: None,
             until: self.now.saturating_add(ms),
         });
+    }
+
+    /// The text the search box is drawn with.
+    fn drawn_text(&self) -> crate::core::text::Text {
+        match &self.view.search {
+            Some(s) => copy(&s.text),
+            None => Vec::new(),
+        }
     }
 }
