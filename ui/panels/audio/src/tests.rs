@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use audio_core::gate::Gate;
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
 use audio_core::text::Text;
@@ -17,6 +18,7 @@ use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
 };
+use kit::fan::Waves;
 use kit::flow;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::Value;
@@ -599,9 +601,23 @@ fn nothing_shows_a_microphone_as_shut_while_it_opens() {
         let gate = audio.scene_of(audio.model.this().unwrap()).gate.unwrap();
         assert_eq!((gate.open, &gate.word[..]), (None, "Opening"));
         assert_eq!(picture::through(&gate), flow::Flow::Unsure);
+        let waves = audio.fan(audio.model.this().unwrap(), LEVEL).waves;
+        assert_ne!(waves, Waves::Quiet, "grey is what is shut");
     });
     desk.wait(600);
     assert_eq!(desk.look(|view| view.panel().model.is_open()), Some(true));
+    // Nor after nobody has answered.
+    let mut desk = Desk::open();
+    desk.daemon.borrow_mut().reply = None;
+    desk.choose("Laptop microphone")
+        .keys("enter alt-w")
+        .wait(6000);
+    desk.look(|view| {
+        let audio = view.panel();
+        let mic = audio.model.this().unwrap();
+        assert_eq!(audio.model.gate(mic.id), Gate::Unsure);
+        assert_ne!(audio.fan(mic, LEVEL).waves, Waves::Quiet);
+    });
 }
 
 /// The setting is one of the panel. The daemon hears nothing of it.

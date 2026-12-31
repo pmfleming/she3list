@@ -415,12 +415,14 @@ impl Audio {
         }
     }
 
-    fn fan(&self, thing: &Thing, id: FieldId) -> FanData {
+    pub(crate) fn fan(&self, thing: &Thing, id: FieldId) -> FanData {
         let model = &self.model;
         let microphone = thing.told.kind == Kind::Microphone;
         let level = model.level(thing.id);
         let muted = thing.told.muted == Some(true);
         let paused = thing.told.paused;
+        // Whether a microphone is shut is known to nobody but `gate`.
+        let shut = microphone && model.gate(thing.id) == Stands::Shut;
         let hand = model.hand.filter(|it| it.id == thing.id);
         let unsure = model.is_level_unsure(thing.id);
         let name = [&self.voice().name(thing.id)[..]];
@@ -434,7 +436,7 @@ impl Audio {
             hue: portrait_of(thing).1,
             level,
             waves: match () {
-                () if muted || paused => Waves::Quiet,
+                () if shut || muted && !microphone || paused => Waves::Quiet,
                 () if thing.told.call && thing.told.kind != Kind::Program => Waves::Poor,
                 () => Waves::Plain,
             },
