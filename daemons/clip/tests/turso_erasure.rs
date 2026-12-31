@@ -425,59 +425,104 @@ enum Kill {
     Done,
 }
 
-/// What a kill hit.
-#[derive(Clone, Copy, PartialEq)]
+/// What a kill hit, by what it left on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 enum Hit {
     /// Nothing has changed.
     Before,
-    /// It was decided, but the process had more to do.
-    Between,
+    /// There is a part of something new, and the old is still what counts.
+    Begun,
+    /// The new is what counts, but the process had more to do.
+    Decided,
     /// The process was done.
     After,
 }
+/// What the files say about putting a new database into the place of the old one.
+fn replacing(history: &Path) -> Hit {
+    if history.join("history.db-ready").exists() {
+        Hit::Decided
+    } else if history.join("history.db-new").exists() {
+        Hit::Begun
+    } else {
+        Hit::Before
+    }
+}
 
 /// Kill the process at moments that are spread evenly over the time its work takes. That is
-/// measured once, and corrected when a kill comes much earlier or later than it should.
-fn kill_all_over(mode: &str, prepare: impl Fn(&Path), look: impl Fn(&Path, bool) -> Hit) {
+/// measured once, and corrected when a kill comes much earlier or later than it should. Then
+/// go on until each of `wanted` was hit too, or this would have tested nothing.
+fn kill_all_over(
+    mode: &str,
+    wanted: &[Hit],
+    prepare: impl Fn(&Path),
+    look: impl Fn(&Path, bool) -> Hit,
+) {
     const KILLS: u32 = 22;
-    let root = tempfile::tempdir().unwrap();
-    prepare(root.path());
-    assert!(killed(mode, root.path(), Kill::Done));
-    let whole = fs::read_to_string(root.path().join("done")).unwrap();
-    let mut whole = Duration::from_micros(whole.parse().unwrap());
-    let mut hits = [0; 3];
-    for n in 0..KILLS {
+    const MOST: u32 = 400;
+    let kill = |after| {
         let root = tempfile::tempdir().unwrap();
         prepare(root.path());
+        let done = killed(mode, root.path(), after);
+        (look(root.path(), done), root)
+    };
+    let (last, root) = kill(Kill::Done);
+    assert_eq!(last, Hit::After);
+    let whole = fs::read_to_string(root.path().join("done")).unwrap();
+    let mut whole = Duration::from_micros(whole.parse().unwrap());
+    let mut hits = Vec::new();
+    for n in 0..KILLS {
         // Early and late ones in turns, the last ones after the end.
         let moment = whole * (n * 7 % KILLS) / (KILLS - 3);
-        let done = killed(mode, root.path(), Kill::After(moment));
-        let hit = look(root.path(), done);
-        hits[hit as usize] += 1;
+        let (hit, _) = kill(Kill::After(moment));
+        hits.push((hit, moment));
         if hit == Hit::Before && moment > whole / 2 {
             whole = whole * 3 / 2;
         } else if hit == Hit::After && moment < whole / 2 {
             whole = whole * 2 / 3;
         }
     }
-    let [before, between, after] = hits;
+    for wanted in wanted {
+        while !hits.iter().any(|(hit, _)| hit == wanted) {
+            let count = hits.len() as u32;
+            assert!(
+                count < MOST,
+                "{mode}: no kill came when it was {wanted:?}: {hits:?}"
+            );
+            // Somewhere between the last one that was too early and the first that was too
+            // late, or around both if the machine is in no mood to be measured.
+            let moments = |late: bool| {
+                hits.iter()
+                    .filter(move |(hit, _)| if late { hit > wanted } else { hit < wanted })
+                    .map(|(_, moment)| *moment)
+            };
+            let early = moments(false).max().unwrap_or_default();
+            let late = moments(true).min().unwrap_or(whole);
+            let (from, to) = (early.min(late) * 9 / 10, early.max(late) * 11 / 10);
+            let moment = from + (to - from) * (count * 7 % 19) / 18;
+            hits.push((kill(Kill::After(moment)).0, moment));
+        }
+    }
+    let count = |wanted| hits.iter().filter(|(hit, _)| *hit == wanted).count();
     eprintln!(
-        "{mode}: killed {before} times before it was decided, {between} times until its end, {after} times after it"
+        "{mode}: killed {} times before anything was done, {} before it was decided, {} until its end, {} after it",
+        count(Hit::Before),
+        count(Hit::Begun),
+        count(Hit::Decided),
+        count(Hit::After)
     );
-    assert!(between + after > 0 && before + between > 0, "{mode}");
 }
 
 #[test]
 fn a_kill_in_the_middle_of_a_wipe_leaves_all_or_nothing() {
-    all_or_nothing("wipe", |_| true);
+    all_or_nothing("wipe", &[Hit::Begun, Hit::Decided], |_| true);
 }
 /// The even ones are deleted. A kill while they are erased leaves them deleted and all others
 /// whole, and the rest is erased later.
 #[test]
 fn a_kill_in_the_middle_of_a_deletion_leaves_all_or_nothing() {
-    all_or_nothing("delete", |n| n.is_multiple_of(2));
+    all_or_nothing("delete", &[Hit::Decided], |n| n.is_multiple_of(2));
 }
-fn all_or_nothing(mode: &str, gone: impl Fn(usize) -> bool) {
+fn all_or_nothing(mode: &str, wanted: &[Hit], gone: impl Fn(usize) -> bool) {
     const COUNT: usize = 60;
     let made = tempfile::tempdir().unwrap();
     let store = open(&made.path().join("history"));
@@ -493,9 +538,11 @@ fn all_or_nothing(mode: &str, gone: impl Fn(usize) -> bool) {
 
     kill_all_over(
         mode,
+        wanted,
         |root| copy(made.path(), root),
         |root, done| {
             let history = root.join("history");
+            let replacing = replacing(&history);
             let store = open(&history);
             let left = previews(&store).len();
             let all = left == COUNT;
@@ -516,11 +563,15 @@ fn all_or_nothing(mode: &str, gone: impl Fn(usize) -> bool) {
             if all {
                 let answered = root.join("answered").exists();
                 assert!(!answered, "{mode} was reported and is not there");
-                Hit::Before
+                assert!(
+                    replacing < Hit::Decided,
+                    "{mode} was decided and is not there"
+                );
+                replacing
             } else if done {
                 Hit::After
             } else {
-                Hit::Between
+                Hit::Decided
             }
         },
     );
@@ -540,16 +591,24 @@ fn old_history(directory: &Path) {
 fn a_kill_while_the_old_history_is_taken_over_loses_nothing() {
     kill_all_over(
         "open",
+        &[Hit::Begun, Hit::Decided],
         |root| old_history(&root.join("history")),
         |root, done| {
             let history = root.join("history");
+            // In the header: the layout of the file that has the name.
+            let layout = fs::read(history.join("history.db")).map(|it| it[60..64] == [0, 0, 0, 3]);
+            let hit = match (done, layout) {
+                (true, _) => Hit::After,
+                (_, Ok(true)) => Hit::Decided,
+                _ => replacing(&history),
+            };
             let store = open(&history);
             assert_eq!(previews(&store).len(), 9);
             let files = fs::read_dir(history.join("history.db-contents")).unwrap();
             assert_eq!(files.count(), 2);
             store.shutdown().unwrap();
             assert!(!has(&on_disk(&history), b"deletedmarker"));
-            if done { Hit::After } else { Hit::Between }
+            hit
         },
     );
 }

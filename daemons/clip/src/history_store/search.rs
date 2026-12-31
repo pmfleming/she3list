@@ -788,22 +788,61 @@ mod tests {
         assert_eq!(page(&store, "made-up").0, LISTED + 52);
     }
 
+    /// A search that has a whole list still before it, and the storage thread kept busy, so
+    /// that it cannot go on.
+    fn caught(store: &HistoryStore) -> (Search, std::sync::mpsc::Sender<()>) {
+        let mut caught = None;
+        until("a search is caught in the middle", || {
+            store.forget_searches();
+            let search = store.search("made-up", false).unwrap();
+            block_on(search.found(1));
+            let busy = hold(store);
+            if search.shared.progress.borrow().searched < 2 * LISTED {
+                caught = Some((search, busy));
+            }
+            caught.is_some()
+        });
+        caught.unwrap()
+    }
     #[test]
     fn a_wipe_and_the_end_of_the_store_end_every_search() {
         let (_directory, store) = store();
-        for n in 0..LISTED {
-            store
-                .insert("text/plain", format!("made-up {n}").as_bytes())
-                .unwrap();
-        }
-        let search = store.search("made-up", false).unwrap();
-        block_on(search.found(1));
-        store.wipe().unwrap();
+        let fill = || {
+            for n in 0..3 * LISTED {
+                let text = format!("made-up {n}");
+                store.insert("text/plain", text.as_bytes()).unwrap();
+            }
+        };
+        fill();
+        let (search, busy) = caught(&store);
+        let known = Arc::downgrade(&store.recent().0[0].verdicts);
+        let wiping = store.clone();
+        let wipe = thread::spawn(move || wiping.wipe());
+        until("the wipe has begun", || store.recent().0.is_empty());
+        // Only the thread still has the text and what it has found out.
+        assert_eq!(known.strong_count(), 1);
+        drop(busy);
+        wipe.join().unwrap().unwrap();
+        until("the thread has gone", || known.strong_count() == 0);
         assert!(store.recent().0.is_empty());
-        assert_eq!(page(&store, "made-up").0, 0);
-        let search = store.search("else", false).unwrap();
-        store.shutdown().unwrap();
+        let left = store.search_page(&search, 0, 10).unwrap().unwrap();
+        assert_eq!((left.found, left.complete, left.entries), (0, true, vec![]));
+
+        fill();
+        let (search, busy) = caught(&store);
+        let known = store.recent().0[0].verdicts.clone();
+        let ending = store.clone();
+        let end = thread::spawn(move || ending.shutdown());
+        until("the end has begun", || {
+            store.inner.submission.lock().unwrap().sender.is_none()
+        });
+        drop(busy);
+        end.join().unwrap().unwrap();
+        // Whoever waits for it is told, and the thread is gone.
         block_on(search.found(usize::MAX));
+        assert!(!search.shared.progress.borrow().complete);
+        assert!(store.search_page(&search, 0, 10).is_err());
+        until("the thread has gone", || Arc::strong_count(&known) == 2);
         assert!(store.search("else", false).is_err());
     }
 
