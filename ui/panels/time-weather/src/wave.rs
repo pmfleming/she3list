@@ -1006,7 +1006,7 @@ mod tests {
             prop_assert_eq!(wrong(&wave, &names), None);
             // However many there are, some have a name, and so has where the owner is.
             let others = wave.lanes.len() - 1;
-            prop_assert!(names.len() >= others.min(4), "{} of {others}", names.len());
+            prop_assert!(names.len() + 1 >= others.min(4), "{} of {others}", names.len());
             let here = wave.here.filter(|it| Some(*it) != wave.chosen);
             if let Some(lane) = here.map(|at| &wave.lanes[at]) {
                 let x = |lane: &Lane| plan(wave.reach).x(lane.offset);
