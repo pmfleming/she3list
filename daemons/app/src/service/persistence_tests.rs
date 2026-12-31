@@ -138,13 +138,10 @@ impl Daemon {
     async fn runs_without_preferences(&self) {
         assert_eq!(self.category().await, "code", "the default of its entry");
         let error = self.catalog_error().await.unwrap();
-        assert!(
-            error.starts_with("software catalog store unavailable: "),
-            "{error}"
-        );
+        assert!(error.starts_with("preferences unavailable: "), "{error}");
         let refused = self.set_category("text").await.unwrap_err().to_string();
         assert!(
-            refused.starts_with("software catalog store unavailable: ")
+            refused.starts_with("preferences unavailable: ")
                 && refused.ends_with("; preferences cannot be saved"),
             "{refused}"
         );

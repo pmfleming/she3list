@@ -12,8 +12,8 @@ use store::{NotDone, Unavailable, Why};
 /// When something could not be read although the database is there.
 const RETRY: Duration = Duration::from_secs(30);
 
-fn catalog_unavailable(reason: impl std::fmt::Display) -> String {
-    format!("software catalog store unavailable: {reason}")
+fn preferences_unavailable(reason: impl std::fmt::Display) -> String {
+    format!("preferences unavailable: {reason}")
 }
 
 fn read_error(error: store::ReadError) -> String {
@@ -24,7 +24,10 @@ fn read_error(error: store::ReadError) -> String {
 }
 
 fn not_saved(why: impl std::fmt::Display) -> anyhow::Error {
-    anyhow::anyhow!("{}; preferences cannot be saved", catalog_unavailable(why))
+    anyhow::anyhow!(
+        "{}; preferences cannot be saved",
+        preferences_unavailable(why)
+    )
 }
 
 /// A change that may or may not be stored. It must not be told as a refusal.
@@ -89,7 +92,7 @@ impl ApplicationService {
     /// only being opened.
     pub(super) fn catalog_trouble(&self) -> Option<String> {
         let error = self.databases.preferences.ready().err()?;
-        (!comes_soon(&error)).then(|| catalog_unavailable(reason(&error)))
+        (!comes_soon(&error)).then(|| preferences_unavailable(reason(&error)))
     }
 
     /// Whatever there is to do for the databases: tell the shell about them, and read the
