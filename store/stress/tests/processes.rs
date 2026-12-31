@@ -104,11 +104,40 @@ async fn a_stalled_writer_elsewhere_is_waited_for_only_so_long() {
         assert_eq!(count(&notes).await, 1);
     }
     let noted = || std::fs::read(root.path().join("data/she3list.write.lock")).unwrap();
+    // Read before the kill: afterwards somebody may already have cleaned up.
+    assert_eq!(noted(), [1], "the writer's note");
     drop(holder);
-    assert_eq!(noted(), [1], "the dead writer's note");
     add(&notes, "after").await.unwrap();
     assert_eq!(noted(), [0]);
     assert_eq!(count(&notes).await, 2);
+}
+
+/// While the turn of a killed writer is unfinished, a process does not join the
+/// others: the engine would build the shared index again under their feet. One
+/// of them cleans up first, even if it never writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_joins_only_after_the_others_have_cleaned_up() {
+    let root = tempfile::tempdir().unwrap();
+    let idle = Other::start("idle", root.path());
+    let holder = Other::start("hold", root.path());
+    idle.signal(Signal::STOP);
+    drop(holder);
+    let noted = || std::fs::read(root.path().join("data/she3list.write.lock")).unwrap();
+    assert_eq!(noted(), [1], "nobody was there to clean up");
+    let store = start(root.path());
+    let started = Instant::now();
+    while !store.health().detail.contains("a writer was killed") {
+        assert!(started.elapsed() < SOON, "{:?}", store.health());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!store.health().open, "{:?}", store.health());
+    assert_eq!(noted(), [1]);
+    idle.signal(Signal::CONT);
+    let notes = ready(&store).await;
+    add(&notes, "joined").await.unwrap();
+    assert_eq!(count(&notes).await, 1);
+    assert!(store.health().last_recovery.is_none());
 }
 
 /// Nobody replaces the file while a process that does not answer has it open.
@@ -182,9 +211,13 @@ async fn another_process_may_change_the_schema() {
 }
 
 fn stress(arguments: &[&str]) {
+    judged("run", arguments);
+}
+
+fn judged(command: &str, arguments: &[&str]) {
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(PROGRAM)
-        .arg("run")
+        .arg(command)
         .arg("--dir")
         .arg(root.path())
         .args(arguments)
@@ -233,4 +266,32 @@ fn a_file_damaged_under_running_processes_is_restored() {
     let mut arguments = vec!["--layer", "store", "--seconds", "12", "--workers", "4"];
     arguments.extend(damage);
     stress(&arguments);
+}
+
+/// Large transactions, with the kills aimed at their COMMIT.
+fn large(case: &str) {
+    let size = ["--large-mib", "2", "--rounds", "15", "--limit", "10"];
+    let mut arguments = vec!["--case", case];
+    arguments.extend(size);
+    judged("large", &arguments);
+}
+
+#[test]
+fn a_killed_large_write_costs_the_survivors_nothing() {
+    large("survivor");
+}
+
+#[test]
+fn a_process_may_join_after_a_killed_large_write() {
+    large("joiner");
+}
+
+#[test]
+fn a_killed_large_write_is_whole_or_absent_after_a_cold_start() {
+    large("cold");
+}
+
+#[test]
+fn cleaning_up_after_a_killed_large_write_may_be_killed_too() {
+    large("cleanup");
 }
