@@ -17,6 +17,7 @@ members = [
   "store",
   "store/logic",
   "store/stress",
+  "ui/client",
   "ui/frame",
   "ui/gallery",
   "ui/kit",

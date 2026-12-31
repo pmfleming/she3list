@@ -1,0 +1,368 @@
+//! The shell's side of a daemon's socket.
+//!
+//! One [`Client`] is one connection to one daemon. It sends typed requests, gives back
+//! typed results or the daemon's own refusals, and holds subscriptions. When the daemon
+//! goes, it says so, tries again, and asks for its subscriptions anew.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use app_api::{API, SOCKET, events::Event, methods::Revision, stream};
+//! use client::{Client, Options, Update, session_socket};
+//!
+//! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
+//! let (client, work) = Client::new(Options::new(API, session_socket(SOCKET)?));
+//! // On any executor. Dropping it ends the client.
+//! spawn(Box::pin(work));
+//!
+//! let mut changes = client.subscribe(&[stream::APPLICATIONS], Event::parse);
+//! while let Some(update) = changes.next().await {
+//!     match update {
+//!         // Both mean: read the state anew.
+//!         Update::Began | Update::Missed(_) => {
+//!             let asked = client.call::<Revision>(&serde_json::json!({}), Duration::from_secs(5));
+//!             println!("{:?}", asked.await);
+//!         }
+//!         Update::Event(event) => println!("{:?}", event.data),
+//!         Update::Away(why) => println!("the daemon is away: {why}"),
+//!         Update::Refused(error) => println!("no such stream: {error}"),
+//!     }
+//! }
+//! # Some(())
+//! # }
+//! ```
+//!
+//! It works with every `api` crate: the methods made by `declare_api!`, the crate's
+//! `API` and `SOCKET`, and the function that reads its events.
+//!
+//! # How it is built
+//!
+//! `machine` decides everything about requests, subscriptions and pauses, `inbox` what
+//! happens to events that nobody reads, and `lines` cuts bytes into messages. These
+//! three know no socket, no clock and no executor, and are tested alone. `shared` joins
+//! the machine with those who wait. `link` is the only part that touches a socket. It
+//! uses `async-io`, which GPUI brings along: one thread waits for all sockets and timers
+//! of the process, and any executor can run the task.
+//!
+//! No type of GPUI is here. The crate `client-gpui` connects the two.
+
+mod error;
+mod inbox;
+mod lines;
+mod link;
+mod machine;
+mod shared;
+
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures::channel::oneshot;
+use futures::{FutureExt as _, Stream};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use shelllist_daemon_core::read_result;
+pub use shelllist_daemon_core::{ApiError, ApiIdentity, Call, WireError};
+
+pub use error::{Error, NotSent, Unknown, Why};
+pub use inbox::Update;
+pub use machine::Presence;
+
+use inbox::{Inbox, Post};
+use machine::{CallId, SubId};
+use shared::{Shared, Typed, Watch, call_line, poll_update};
+
+/// How much a client holds and how long it waits. The defaults fit the daemons.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Requests that the daemon has at the same time. The daemons turn away what is
+    /// above 8 for one connection. More of them wait here.
+    pub in_flight: usize,
+    /// Requests that wait. One more is answered [`NotSent::Busy`].
+    pub waiting: usize,
+    /// The same in bytes. A single request may be larger.
+    pub waiting_bytes: usize,
+    /// The longest request.
+    pub request_bytes: usize,
+    /// The longest line from the daemon. A longer one ends the connection.
+    pub line_bytes: usize,
+    /// Events of a subscription that wait for their reader. When there are more, all
+    /// that wait become one [`Update::Missed`].
+    pub events: usize,
+    /// The same in bytes of their text. A single event may be larger.
+    pub event_bytes: usize,
+    /// Milliseconds before the first new attempt. It doubles each time.
+    pub first_pause: u64,
+    /// Milliseconds between attempts at the most.
+    pub longest_pause: u64,
+    /// Milliseconds a connection has to last for the pauses to start from the first.
+    pub steady: u64,
+    /// Milliseconds in which the daemon has to answer a subscription. Longer than the 30
+    /// seconds after which a daemon gives up by itself.
+    pub patience: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            in_flight: 8,
+            waiting: 64,
+            waiting_bytes: 4 * 1024 * 1024,
+            request_bytes: shelllist_daemon_core::DEFAULT_JSONL_REQUEST_BYTES,
+            line_bytes: 32 * 1024 * 1024,
+            events: 256,
+            event_bytes: 4 * 1024 * 1024,
+            first_pause: 100,
+            longest_pause: 10_000,
+            steady: 10_000,
+            patience: 35_000,
+        }
+    }
+}
+
+/// Which daemon, and where.
+#[derive(Debug, Clone)]
+pub struct Options {
+    api: ApiIdentity,
+    socket: PathBuf,
+    limits: Limits,
+}
+
+impl Options {
+    /// `api` is the constant `API` of the daemon's `api` crate.
+    #[must_use]
+    pub fn new(api: ApiIdentity, socket: impl Into<PathBuf>) -> Self {
+        Self {
+            api,
+            socket: socket.into(),
+            limits: Limits::default(),
+        }
+    }
+
+    /// With other limits.
+    #[must_use]
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+}
+
+/// Where a daemon of this session listens. `name` is the constant `SOCKET` of its `api`
+/// crate. `None` without `XDG_RUNTIME_DIR`.
+#[must_use]
+pub fn session_socket(name: &str) -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(Path::new(&runtime).join(format!("{name}.sock")))
+}
+
+/// Shared by everything that needs the connection. When the last has gone, it ends.
+struct Handle(Arc<Shared>);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+/// One connection to one daemon. Clones share it; the daemons take few connections, so
+/// one client is enough for all panels of a daemon.
+///
+/// No method waits.
+#[derive(Clone)]
+pub struct Client(Arc<Handle>);
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut it = formatter.debug_struct("Client");
+        it.field("api", &self.0.0.api());
+        it.field("presence", &self.presence()).finish()
+    }
+}
+
+impl Client {
+    /// The client, and the work that it needs somebody to run: a future for a background
+    /// executor. It connects at once and ends when the last clone, subscription and
+    /// request have gone. If it is dropped before, the client has stopped, and says so
+    /// to everybody.
+    pub fn new(options: Options) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let shared = Arc::new(Shared::new(options.api, options.limits));
+        let work = link::drive(shared.clone(), options.socket);
+        (Self(Arc::new(Handle(shared))), work)
+    }
+
+    fn shared(&self) -> &Shared {
+        &self.0.0
+    }
+
+    /// Calls the method `C`. The request is on its way when this returns; the future is
+    /// for the answer, which comes within `patience` in any case. Dropping it lets the
+    /// request go: it is not sent if it still waits, but a daemon that has it already
+    /// goes on with it.
+    ///
+    /// A request is never sent twice.
+    pub fn call<C: Call>(&self, params: &C::Params, patience: Duration) -> Asked<C::Result>
+    where
+        C::Params: Serialize,
+        C::Result: DeserializeOwned + Send + 'static,
+    {
+        let shared = self.shared();
+        let id = CallId(shared.new_id());
+        let (sender, answer) = oneshot::channel();
+        match call_line::<C>(id, params, shared.limits().request_bytes) {
+            Ok(line) => {
+                let api = shared.api();
+                let done = move |reply: shared::Reply| {
+                    let result =
+                        reply.and_then(|it| read_result::<C>(api, it.get()).map_err(Error::from));
+                    // Whoever asked may have gone.
+                    let _ = sender.send(result);
+                };
+                shared.call(id, line, patience, Box::new(done));
+            }
+            Err(why) => {
+                let _ = sender.send(Err(Error::NotSent(why)));
+            }
+        }
+        Asked {
+            answer,
+            open: Some((self.0.clone(), id)),
+        }
+    }
+
+    /// Subscribes to `streams`, and again whenever the daemon has come back. `read` is
+    /// the function of the `api` crate that reads its events, such as
+    /// `app_api::events::Event::parse`.
+    ///
+    /// Dropping the subscription ends it.
+    pub fn subscribe<E: Send + 'static>(
+        &self,
+        streams: &[&str],
+        read: impl Fn(&str) -> Result<Option<E>, WireError> + Send + Sync + 'static,
+    ) -> Subscription<E> {
+        let shared = self.shared();
+        let id = SubId(shared.new_id());
+        let limits = shared.limits();
+        let post = Arc::new(Post::new(Inbox::new(limits.events, limits.event_bytes)));
+        let reader = Typed {
+            post: post.clone(),
+            read,
+        };
+        let streams = streams.iter().map(|&it| it.into()).collect();
+        shared.subscribe(id, streams, Arc::new(reader));
+        Subscription {
+            post,
+            handle: self.0.clone(),
+            id,
+        }
+    }
+
+    /// Whether the daemon is there.
+    #[must_use]
+    pub fn presence(&self) -> Presence {
+        self.shared().presence()
+    }
+
+    /// The presence now, and whenever it changes. A slow reader gets the last only.
+    #[must_use]
+    pub fn presences(&self) -> Presences {
+        let id = self.shared().new_id();
+        Presences {
+            watch: self.shared().watch(id),
+            handle: self.0.clone(),
+            id,
+        }
+    }
+
+    /// Tries soon if the daemon is away, and not only after the pause: for a person who
+    /// opens a panel or presses "Try again". Calling it often does no harm.
+    pub fn hurry(&self) {
+        self.shared().hurry();
+    }
+}
+
+/// The answer to a request, when it comes. See [`Client::call`].
+#[must_use = "dropping it lets the request go"]
+pub struct Asked<R> {
+    answer: oneshot::Receiver<Result<R, Error>>,
+    open: Option<(Arc<Handle>, CallId)>,
+}
+
+impl<R> Future for Asked<R> {
+    type Output = Result<R, Error>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.answer.poll_unpin(cx).map(|answer| {
+            self.open = None;
+            // Without an answer only if reading it has panicked.
+            answer.unwrap_or(Err(Error::Unknown(Unknown::Stopped)))
+        })
+    }
+}
+
+impl<R> Drop for Asked<R> {
+    fn drop(&mut self) {
+        if let Some((handle, id)) = self.open.take() {
+            handle.0.let_go(id);
+        }
+    }
+}
+
+/// The events of some streams. See [`Client::subscribe`].
+#[must_use = "dropping it ends the subscription"]
+pub struct Subscription<E> {
+    post: Arc<Post<Inbox<E>>>,
+    handle: Arc<Handle>,
+    id: SubId,
+}
+
+impl<E> Subscription<E> {
+    /// The next update. `None` when the client has stopped. Nothing is lost if the
+    /// future is dropped.
+    pub async fn next(&mut self) -> Option<Update<E>> {
+        std::future::poll_fn(|cx| poll_update(&self.post, cx)).await
+    }
+}
+
+impl<E> Stream for Subscription<E> {
+    type Item = Update<E>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        poll_update(&self.post, cx)
+    }
+}
+
+impl<E> Drop for Subscription<E> {
+    fn drop(&mut self) {
+        self.handle.0.unsubscribe(self.id);
+    }
+}
+
+/// See [`Client::presences`].
+#[must_use]
+pub struct Presences {
+    watch: Arc<Watch>,
+    handle: Arc<Handle>,
+    id: u64,
+}
+
+impl Presences {
+    /// The next presence. `None` when the client has stopped.
+    pub async fn next(&mut self) -> Option<Presence> {
+        std::future::poll_fn(|cx| self.watch.poll(cx, Option::take)).await
+    }
+}
+
+impl Stream for Presences {
+    type Item = Presence;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.watch.poll(cx, Option::take)
+    }
+}
+
+impl Drop for Presences {
+    fn drop(&mut self) {
+        self.handle.0.unwatch(self.id);
+    }
+}
