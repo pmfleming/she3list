@@ -109,10 +109,14 @@ impl Model {
             return;
         };
         let mut found = None;
-        if let (Some(adrift), Some(thing)) = (&self.adrift, self.thing(id)) {
-            if !self.whole || same(&adrift.key, &thing.told.key) {
-                found = Some((adrift.ask, adrift.after));
+        let mut i = 0;
+        while i < self.adrift.len() {
+            if let (Some(adrift), Some(thing)) = (self.adrift.get(i), self.thing(id)) {
+                if !self.whole || same(&adrift.key, &thing.told.key) {
+                    found = Some((adrift.ask, adrift.after));
+                }
             }
+            i = i.saturating_add(1);
         }
         if !self.whole {
             let mut i = 0;
@@ -143,13 +147,11 @@ impl Model {
     /// The daemon has answered something that nobody waits for any more. `false` if that
     /// is not about a microphone.
     pub(crate) fn hear_late(&mut self, ask: u32, reply: Reply) -> bool {
-        let mut found = false;
-        if let Some(adrift) = &self.adrift {
-            found = adrift.ask == ask;
+        let asked = self.adrift.len();
+        if reply != Reply::Unknown {
+            self.end_adrift(ask);
         }
-        if found && reply != Reply::Unknown {
-            self.adrift = None;
-        }
+        let mut found = self.adrift.len() < asked;
         let gates = std::mem::take(&mut self.unsure_gates);
         let mut i = 0;
         while i < gates.len() {
@@ -174,7 +176,39 @@ impl Model {
             }
             i = i.saturating_add(1);
         }
+        // Another request may still come to the same one.
+        self.note_who_may_open();
         found
+    }
+
+    /// Nobody has to wait for this request any more.
+    fn end_adrift(&mut self, ask: u32) {
+        let mut all = std::mem::take(&mut self.adrift);
+        while let Some(adrift) = all.pop() {
+            if adrift.ask != ask {
+                self.adrift.push(adrift);
+            }
+        }
+    }
+
+    /// The microphone with this key has gone before the request had an answer.
+    pub(crate) fn note_adrift(&mut self, key: &Text, ask: u32, after: u32) {
+        self.end_adrift(ask);
+        self.adrift.push(Adrift {
+            key: copy(key),
+            ask,
+            after,
+        });
+    }
+
+    /// Everything was read by a request that was made after these.
+    pub(crate) fn end_adrift_before(&mut self, ask: u32) {
+        let mut all = std::mem::take(&mut self.adrift);
+        while let Some(adrift) = all.pop() {
+            if !is_later(ask, adrift.after) {
+                self.adrift.push(adrift);
+            }
+        }
     }
 
     /// The microphone that is being opened has gone. `true` if there was one.
@@ -187,11 +221,7 @@ impl Model {
         }
         self.turning = None;
         if !turning.said {
-            self.adrift = Some(Adrift {
-                key: copy(key),
-                ask: turning.ask,
-                after: turning.ask,
-            });
+            self.note_adrift(key, turning.ask, turning.ask);
         }
         true
     }
@@ -374,7 +404,6 @@ impl Model {
         let Some(turning) = self.turning else {
             return;
         };
-        self.hear_late(turning.ask, reply);
         match reply {
             Reply::Done => {
                 self.turning = Some(Turning {
@@ -382,10 +411,12 @@ impl Model {
                     until: self.now.ms.saturating_add(SHOW_MS),
                     ..turning
                 });
+                self.hear_late(turning.ask, reply);
                 self.look_at_gate(turn);
             }
             Reply::Refused => {
                 self.turning = None;
+                self.hear_late(turning.ask, reply);
                 turn.say(if turning.open && !is(self.microphone, turning.id) {
                     Word::NothingOpened
                 } else {
@@ -428,7 +459,7 @@ impl Model {
             // that nobody has confirmed.
             self.turning = None;
             self.unsure_gates = Vec::new();
-            self.adrift = None;
+            self.adrift = Vec::new();
             self.shut = self.now.ms.saturating_add(GUARD_MS);
             turn.say(Word::Shut(self.name(turning.id), turning.count));
         }

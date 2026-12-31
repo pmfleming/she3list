@@ -767,6 +767,22 @@ fn an_opening_waits_for_a_microphone_that_went() {
     tell(&mut m, 3, room());
     assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
 
+    // Two of them, one after the other, and the first one is in use again.
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    tell(
+        &mut m,
+        2,
+        State {
+            microphone: Some(text("key Buds ear")),
+            ..gone()
+        },
+    );
+    m.wish(at(3), Wish::Gate);
+    tell(&mut m, 4, without(gone(), &["Buds", "Buds ear"]));
+    tell(&mut m, 5, room());
+    assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
+
     // Today's daemon opens the one that is in use instead.
     let mut m = panel_of(State {
         whole: false,

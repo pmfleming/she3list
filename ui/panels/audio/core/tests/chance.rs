@@ -800,7 +800,9 @@ impl Truth {
         // news: nobody could tell.
         let read = m.reading.map(|it| it.ask);
         let mut sent = self.sent.iter();
-        let news = sent.any(|(reply, state)| state.is_some() && reply.map(|it| it.0) != read);
+        let news = sent.any(|(reply, state)| {
+            state.is_some() && reply.is_none_or(|(ask, _)| Some(ask) != read)
+        });
         let wrongly = how == Done::Wrongly && !self.told && !news;
         let mut done = !matches!(how, Done::Refused | Done::Silently(false));
         if done && !wrongly {

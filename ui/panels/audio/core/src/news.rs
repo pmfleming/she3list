@@ -4,7 +4,7 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Adrift, Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
     Service, Thing, Went, holds, is, is_later, place_in, with_key, with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
@@ -277,7 +277,7 @@ impl Model {
         };
         let mut old = false;
         if let Some(reading) = self.reading {
-            let doubts = !self.unsure_gates.is_empty() || self.adrift.is_some();
+            let doubts = !self.unsure_gates.is_empty() || !self.adrift.is_empty();
             old = doubts && !is_later(reading.ask, turning.ask);
         }
         self.turning = Some(crate::gate::Turning {
@@ -609,21 +609,19 @@ impl Model {
         self.choose_quietly(next);
     }
 
-    /// Of the microphones that were to be opened, those that have gone. `true` if one of
-    /// them was still being opened.
+    /// Nothing is in doubt of a microphone that has gone, but an opening may still come.
+    /// `true` if it was just being opened.
     fn let_go_of_openings(&mut self, before: &Before) -> bool {
+        let gates = std::mem::take(&mut self.unsure_gates);
         let mut i = 0;
-        while i < self.unsure_gates.len() {
-            if let Some(unsure) = self.unsure_gates.get(i) {
-                let gone = self.thing(unsure.id).is_none();
-                if let (true, true, Some(ask), Some(old)) =
-                    (gone, unsure.open, unsure.ask, was(before, unsure.id))
-                {
-                    self.adrift = Some(Adrift {
-                        key: copy(&old.told.key),
-                        ask,
-                        after: unsure.after,
-                    });
+        while i < gates.len() {
+            if let Some(unsure) = gates.get(i) {
+                match (self.thing(unsure.id), unsure.ask, was(before, unsure.id)) {
+                    (None, Some(ask), Some(old)) if unsure.open => {
+                        self.note_adrift(&old.told.key, ask, unsure.after);
+                    }
+                    (None, ..) => {}
+                    _ => self.unsure_gates.push(*unsure),
                 }
             }
             i = i.saturating_add(1);
@@ -644,15 +642,15 @@ impl Model {
         while i < self.unsure_gates.len() {
             if let Some(unsure) = self.unsure_gates.get(i) {
                 let now = self.muted(unsure.id);
-                let mut knows = self.thing(unsure.id).is_none();
+                let mut knows = false;
                 if unsure.open {
                     // Only that it is open shows it done, and only after the answer: until
                     // then it may be done at any moment.
-                    knows = knows || (unsure.ask.is_none() && now == Some(false));
+                    knows = unsure.ask.is_none() && now == Some(false);
                 } else if let Some(old) = was(before, unsure.id) {
                     // That it is told again after nobody knew it is no change.
                     let known = now.is_some() && old.told.muted.is_some();
-                    knows = knows || (known && now != old.told.muted);
+                    knows = known && now != old.told.muted;
                 }
                 if !knows {
                     gates.push(*unsure);
@@ -743,11 +741,7 @@ impl Model {
         // First of all what is known of the microphones: of a level it is said how its
         // microphone stands.
         let mut read = Turn::nothing();
-        if let Some(adrift) = &self.adrift {
-            if is_later(reading.ask, adrift.after) {
-                self.adrift = None;
-            }
-        }
+        self.end_adrift_before(reading.ask);
         let gates = std::mem::take(&mut self.unsure_gates);
         let mut i = 0;
         while i < gates.len() {

@@ -212,8 +212,8 @@ pub struct Model {
     pub reading: Option<Reading>,
     /// See [`UnsureGate`]. One for each microphone at most.
     pub unsure_gates: Vec<UnsureGate>,
-    /// See [`Adrift`]. The last one.
-    pub adrift: Option<Adrift>,
+    /// See [`Adrift`]. One for each request at most.
+    pub adrift: Vec<Adrift>,
     /// See [`UnsureLevel`]. One for each thing at most.
     pub unsure_levels: Vec<UnsureLevel>,
     /// What went last. It is told until something else is done.
@@ -337,7 +337,7 @@ impl Model {
             turning: None,
             reading: None,
             unsure_gates: Vec::new(),
-            adrift: None,
+            adrift: Vec::new(),
             unsure_levels: Vec::new(),
             went: None,
             guard: 0,
