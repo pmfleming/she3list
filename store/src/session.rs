@@ -593,6 +593,9 @@ pub(crate) fn open(
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
+                        if layout.with_contents {
+                            files::private_directory(&layout.contents())?;
+                        }
                         // Only now: until here a person could still need them.
                         if let Err(error) = snapshots::forget(layout) {
                             tracing::error!(%error, "copies that may not be kept are left");
@@ -833,7 +836,7 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     record.chosen = Some(Request::RestoreSnapshot);
     clear_the_place(layout, &mut record, faults)?;
     for path in &picked.damaged {
-        files::move_aside(path, |moved| {
+        files::move_aside(path, false, |moved| {
             add_new(&mut record.bad_snapshots, moved);
             record.keep(layout, false)
         })?;
@@ -870,13 +873,15 @@ fn clear_the_place(
     record: &mut RecoveryRecord,
     faults: &Faults,
 ) -> Result<(), EngineError> {
+    // The rows of a snapshot may name some of them.
+    let contents_too = record.chosen != Some(Request::RestoreSnapshot);
     record.deleted |= layout.copies == Copies::Never;
     record.keep(layout, false)?;
     if layout.copies == Copies::Never {
-        files::delete(&layout.main())?;
+        files::delete(&layout.main(), contents_too)?;
         return faults.fail(Fault::RecoveryPanicsHalfway);
     }
-    files::move_aside(&layout.main(), |moved| {
+    files::move_aside(&layout.main(), contents_too, |moved| {
         add_new(&mut record.moved_aside, moved);
         record.keep(layout, false)
     })?;

@@ -202,14 +202,14 @@ impl Shared {
                 reads: Arc::new(Semaphore::new(1)),
             });
         }
+        let own = slots.first().filter(|_| only.is_some());
+        let own = own.map(|slot| Arc::clone(&slot.registration));
         Self {
             layout: Layout {
                 directory: config.directory.clone(),
                 only,
-                copies: slots
-                    .first()
-                    .filter(|_| only.is_some())
-                    .map_or(Copies::Snapshots, |slot| slot.registration.copies),
+                copies: own.as_ref().map_or(Copies::Snapshots, |own| own.copies),
+                with_contents: own.is_some_and(|own| own.contents),
             },
             config,
             inner: Mutex::new(Inner {

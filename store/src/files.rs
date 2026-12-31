@@ -18,6 +18,8 @@ pub(crate) struct Layout {
     pub(crate) only: Option<&'static str>,
     /// What may be kept beside it.
     pub(crate) copies: Copies,
+    /// The namespace has a directory for large contents.
+    pub(crate) with_contents: bool,
 }
 
 /// Part of the name of every file that was rejected and kept.
@@ -29,6 +31,16 @@ const MOVING: &str = ".moving";
 /// What Turso puts beside a database: the log, and the memory it shares
 /// between processes.
 pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-tshm"];
+
+/// The directory for contents that are too large for rows. Named like a side
+/// file, so that it is moved and deleted together with its database.
+const CONTENTS: &str = "-contents";
+
+/// Everything that may belong to a database, in the order in which it is moved
+/// or deleted.
+fn whole_set() -> impl Iterator<Item = &'static str> {
+    std::iter::once("").chain(SIDE_FILES).chain([CONTENTS])
+}
 
 impl Layout {
     /// What the names of this file and of everything that belongs to it begin
@@ -53,6 +65,9 @@ impl Layout {
     }
     pub(crate) fn main(&self) -> PathBuf {
         self.named("db")
+    }
+    pub(crate) fn contents(&self) -> PathBuf {
+        beside(&self.main(), CONTENTS)
     }
     pub(crate) fn log(&self) -> PathBuf {
         beside(&self.main(), "-wal")
@@ -292,7 +307,7 @@ fn aside(main: &Path, stamp: i64, suffix: &str) -> PathBuf {
 /// What exists of a set that was moved aside.
 fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for suffix in std::iter::once("").chain(SIDE_FILES) {
+    for suffix in whole_set() {
         let path = aside(main, stamp, suffix);
         if present(&path)? {
             found.push(path);
@@ -313,7 +328,7 @@ fn begin_move(main: &Path) -> io::Result<i64> {
         && present(&aside(main, stamp, ""))?
     {
         let mut free = true;
-        for suffix in SIDE_FILES {
+        for suffix in whole_set().skip(1) {
             let both = present(&beside(main, suffix))? && present(&aside(main, stamp, suffix))?;
             free &= !both;
         }
@@ -343,14 +358,18 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
 /// recognised and follow it the next time, while a database without its log
 /// would open and silently miss its last writes.
 ///
+/// The large contents go along if there will be no row any more that names them.
+/// A snapshot has such rows, so when one is restored they stay.
+///
 /// `note` is told the new names while it is still written down that a move is
 /// under way. If it is interrupted, the next one is told them again.
 pub(crate) fn move_aside(
     main: &Path,
+    contents_too: bool,
     note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
 ) -> io::Result<()> {
     let stamp = begin_move(main)?;
-    for suffix in std::iter::once("").chain(SIDE_FILES) {
+    for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
         move_one(main, stamp, suffix)?;
     }
     if let Some(directory) = main.parent() {
@@ -362,8 +381,8 @@ pub(crate) fn move_aside(
 
 /// Delete a database that may not be kept, and whatever belongs to it. The main
 /// file goes first, for the same reason.
-pub(crate) fn delete(main: &Path) -> io::Result<()> {
-    for suffix in std::iter::once("").chain(SIDE_FILES) {
+pub(crate) fn delete(main: &Path, contents_too: bool) -> io::Result<()> {
+    for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
         remove(&beside(main, suffix))?;
         if let Some(directory) = main.parent() {
             sync_directory(directory)?;
@@ -372,9 +391,15 @@ pub(crate) fn delete(main: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Delete a file that may be missing.
+/// Delete a file, or a directory with all that is in it. It may be missing, and
+/// links are not followed.
 pub(crate) fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match removed {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -593,7 +618,7 @@ mod tests {
 
     fn moved(main: &Path) -> io::Result<Vec<PathBuf>> {
         let mut told = Vec::new();
-        move_aside(main, |moved| {
+        move_aside(main, true, |moved| {
             told.extend_from_slice(moved);
             Ok(())
         })?;
@@ -683,7 +708,7 @@ mod tests {
         fs::write(&main, "main")?;
         fs::write(beside(&main, "-wal"), "log")?;
         let mut first = Vec::new();
-        let unheard = move_aside(&main, |moved| {
+        let unheard = move_aside(&main, true, |moved| {
             first.extend_from_slice(moved);
             Err(io::Error::other("killed"))
         });

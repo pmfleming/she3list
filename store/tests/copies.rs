@@ -304,3 +304,101 @@ async fn a_shared_file_cannot_promise_it() {
         store.snapshot().await.result.unwrap();
     }
 }
+
+/// The files that a service keeps in the directory for large contents.
+fn large(ready: &store::Ready) -> Vec<String> {
+    let entries = std::fs::read_dir(ready.contents().unwrap()).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The place for large contents belongs to the database: it is there when the
+/// database is, private, and an empty start takes it away, to where the database
+/// went or for good. A restore leaves it, because the old rows name its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_contents_go_where_the_database_goes() {
+    use std::os::unix::fs::MetadataExt;
+    for (copies, request) in [
+        (Copies::Snapshots, Some(Request::RestoreSnapshot)),
+        (Copies::Snapshots, Some(Request::StartEmpty)),
+        (Copies::OnlyDamaged, None),
+        (Copies::Never, None),
+    ] {
+        for fault in [None, Some(Fault::RecoveryPanicsHalfway)] {
+            let case = format!("{copies:?} {request:?} {fault:?}");
+            let root = tempfile::tempdir().unwrap();
+            let own = || {
+                vec![
+                    notes("alpha", Overflow::Refuse)
+                        .copies(copies)
+                        .with_contents(),
+                ]
+            };
+            let faults = Faults::default();
+            let store = Store::start(config(root.path()).with_faults(&faults), own());
+            let handle = ready(&store, "alpha").await;
+            let place = handle.contents().unwrap();
+            assert_eq!(std::fs::metadata(&place).unwrap().mode() & 0o777, 0o700);
+            std::fs::write(place.join("digest"), SECRET).unwrap();
+            add(&handle, "alpha", "digest").await.unwrap();
+            if copies == Copies::Snapshots {
+                store.snapshot().await.result.unwrap();
+            }
+            // It stays through a closing and a check.
+            store.request_check("a look").unwrap();
+            until("it is looked at", || !store.health().open).await;
+            assert_eq!(large(&ready(&store, "alpha").await), ["digest"]);
+
+            fault.into_iter().for_each(|fault| faults.once(fault));
+            std::fs::remove_file(main_file(root.path())).unwrap();
+            if let Some(request) = request {
+                let found = broken(&store, "alpha").await;
+                let done = answer(&store, "alpha", found.found_ms, request).await;
+                assert_eq!(done.is_err(), fault.is_some(), "{case}");
+            }
+            until("it is replaced", || store.health().last_recovery.is_some()).await;
+            let handle = ready(&store, "alpha").await;
+            assert_eq!(handle.contents().unwrap(), place);
+            let restored = request == Some(Request::RestoreSnapshot);
+            let expected: &[&str] = if restored { &["digest"] } else { &[] };
+            assert_eq!(large(&handle), expected, "{case}");
+            assert_eq!(bodies(&handle, "alpha").await, expected, "{case}");
+            let set_aside = store.health().set_aside;
+            let moved = |path: &&PathBuf| path.join("digest").exists();
+            let kept = usize::from(!restored && copies != Copies::Never);
+            assert_eq!(set_aside.iter().filter(moved).count(), kept, "{case}");
+            if kept == 1 {
+                let record = store.health().last_recovery.unwrap();
+                assert!(record.moved_aside.iter().any(|path| moved(&path)), "{case}");
+                // Whoever may keep nothing from now on loses that as well.
+                assert!(store.shutdown(SOON).await);
+                let store = start(root.path(), alpha(Copies::Never));
+                ready(&store, "alpha").await;
+                assert!(store.health().set_aside.is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+/// Nobody has it who did not ask for it, and the shared file cannot offer it.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_contents_are_asked_for() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha(Copies::Snapshots));
+    assert_eq!(ready(&store, "alpha").await.contents(), None);
+    let names = std::fs::read_dir(root.path()).unwrap();
+    let mut names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(names.all(|name| !name.contains("contents")));
+    let other = tempfile::tempdir().unwrap();
+    let mut config = quick_config(other.path());
+    config.files = Files::Shared;
+    let store = Store::start(
+        config,
+        vec![notes("alpha", Overflow::Refuse).with_contents()],
+    );
+    let error = store.namespace("alpha").ready().err().unwrap();
+    assert!(error.detail.contains("large contents"), "{error}");
+}

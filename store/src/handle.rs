@@ -8,7 +8,7 @@ use crate::{
     shared::{Begun, Command, Job, Shared, Work, Written},
     statement::{Row, Statement},
 };
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use store_logic::{
     lifecycle::{self, Event, State},
     recovery::Request,
@@ -148,6 +148,21 @@ impl Namespace {
 }
 
 impl Ready {
+    /// The directory for large contents, if it was asked for
+    /// ([`crate::Registration::with_contents`]). Only this user can read it, and it is
+    /// there whenever this handle works.
+    ///
+    /// The store never looks inside. Write a file completely, with `sync_all`
+    /// under a temporary name and a rename, before the row that names it; delete
+    /// the row before the file. Then a crash leaves at most a file that no row
+    /// names, and the service deletes those when it starts. After a snapshot was
+    /// restored there can also be rows whose file is gone: snapshots do not
+    /// contain these files.
+    pub fn contents(&self) -> Option<PathBuf> {
+        let layout = &self.shared.layout;
+        layout.with_contents.then(|| layout.contents())
+    }
+
     fn check(&self, statements: &[Statement]) -> Result<u64, WriteError> {
         let registration = Arc::clone(&self.shared.inner().slots[self.index].registration);
         let mut bytes = 0_u64;

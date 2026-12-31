@@ -146,6 +146,11 @@ pub struct Registration {
     /// Copies of earlier times that this setting does not allow are deleted when
     /// the database is opened.
     pub copies: Copies,
+    /// A directory for contents that are too large for rows, at
+    /// [`crate::Ready::contents`]. No by default. It belongs to the database:
+    /// only the owner gets it, and it goes where the database goes when that is
+    /// replaced by an empty one. It needs a file for each namespace.
+    pub contents: bool,
 }
 
 impl Registration {
@@ -164,12 +169,19 @@ impl Registration {
             write_cache_kib: 1024,
             max_transaction_bytes: 32 << 20,
             copies: Copies::Snapshots,
+            contents: false,
         }
     }
 
     /// Set what the store keeps beside the database.
     pub fn copies(mut self, copies: Copies) -> Self {
         self.copies = copies;
+        self
+    }
+
+    /// Have a directory for large contents.
+    pub fn with_contents(mut self) -> Self {
+        self.contents = true;
         self
     }
 
@@ -202,6 +214,13 @@ impl Registration {
             return Some(
                 "a namespace without snapshots needs a file of its own: a snapshot of a shared \
                  one holds the data of all namespaces"
+                    .into(),
+            );
+        }
+        if files == Files::Shared && self.contents {
+            return Some(
+                "a directory for large contents needs a file for each namespace: a shared one is \
+                 replaced for all namespaces together"
                     .into(),
             );
         }
