@@ -560,11 +560,13 @@ impl Engine {
     )]
     pub fn handle(&mut self, now: u64, input: Input) -> Outcome {
         let before = self.now;
-        if now > self.now {
-            self.now = now;
-        }
+        // While the engine waits, its clock stands still: what it does then
+        // belongs to the moment of the input it is still busy with.
         if matches!(self.awaits(), Awaits::Nothing) {
             self.just_left = None;
+            if now > self.now {
+                self.now = now;
+            }
         }
         let handled = match (self.awaits(), input) {
             (Awaits::Drawing(state), Input::Drawn(view)) => {
@@ -749,7 +751,7 @@ impl Engine {
                 bad,
             } => self.looked(state, drawing, words, service, bad),
             Then::PointerOff => self.pointed = None,
-            Then::Until(time) => self.until(time),
+            Then::Until(time) => self.time_goes_on(time),
             Then::SayLater(say, tone) => {
                 if self.word.is_none() {
                     self.say(say, tone);

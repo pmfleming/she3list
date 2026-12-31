@@ -911,3 +911,48 @@ fn the_user_keeps_the_marker_in_sight() {
         )
     });
 }
+
+// ---- time ----
+
+/// Time arrives in one piece or in two: the engine and what it told are the
+/// same.
+#[test]
+fn time_may_come_in_any_pieces() {
+    let all = runs(60_000);
+    for seed in all {
+        let Some(mut run) = Run::new(seed, true) else {
+            continue;
+        };
+        for step in 0..1 + run.r.below(8) {
+            let first = run.now + run.r.below(4000);
+            let last = match run.r.below(3) {
+                0 => first + run.r.of(&[0, 450, 1000, 1600, 2000, 2600, 3000]),
+                1 => first + run.r.below(6000),
+                _ => {
+                    let busy = run.engine.memory().busy.iter();
+                    busy.map(|b| b.until).fold(first, u64::max)
+                }
+            };
+            let (mut once, mut twice) = (run.engine.clone(), run.engine.clone());
+            let whole = run.turn(&mut once, last, Input::Tick, false);
+            let begun = run.turn(&mut twice, first, Input::Tick, false);
+            let ended = run.turn(&mut twice, last, Input::Tick, false);
+            if let (Some(whole), Some(mut begun), Some(ended)) = (whole, begun, ended) {
+                begun.extend(ended);
+                assert!(
+                    whole == begun && once == twice,
+                    "seed {seed}, step {step}: {first}, then {last}"
+                );
+            }
+            if run.r.p(50) {
+                run.now += run.r.of(&[1, 100, 450, 600, 1000, 1500, 3000]);
+            }
+            let input = aimed(&mut run.r, &run.engine);
+            let mut next = run.engine.clone();
+            if run.turn(&mut next, run.now, input, true).is_none() {
+                break;
+            }
+            run.engine = next;
+        }
+    }
+}

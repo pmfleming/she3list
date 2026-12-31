@@ -77,6 +77,22 @@ impl Engine {
         }
     }
 
+    /// Time goes on, once everything else is done that was left to do.
+    pub(super) fn time_goes_on(&mut self, time: u64) {
+        if !self.after.is_empty() {
+            self.todo.push(Then::Until(time));
+            self.put_back();
+            return;
+        }
+        // What this same piece of time has left unchanged: its message may be
+        // gone before anybody has read it, so the panel hears of it.
+        if let Some(l) = self.just_left.take() {
+            self.tell(Effect::DraftLost(l.field));
+        }
+        self.choose_all();
+        self.until(time);
+    }
+
     /// Time goes on to `time`. What is due happens in its order, each at its
     /// own moment.
     pub(super) fn until(&mut self, time: u64) {
@@ -180,10 +196,11 @@ impl Engine {
             return false;
         };
         self.counting = None;
+        // What is due at the same moment as a second comes before it.
         let mut limit = time;
         if let Some((at, _)) = self.due() {
-            if at < limit {
-                limit = at;
+            if at <= limit {
+                limit = at.saturating_sub(1);
             }
         }
         let more = match limit.saturating_sub(self.now).checked_div(1000) {

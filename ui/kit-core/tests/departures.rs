@@ -10,7 +10,8 @@ use kit_core::core::input::{Act, Awaits, Effect, Input, Key, Press, Spot, Target
 use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
 use kit_core::core::view::{
-    Bar, Chord, Command, Goto, Homes, Look, Panel, Place, Role, SearchBox, Shape, StateFacts, View,
+    Bar, Chord, Command, Countdown, Goto, Homes, Look, Panel, Place, Question, Role, SearchBox,
+    Shape, StateFacts, View,
 };
 
 const NAME: Label = Label(0);
@@ -444,4 +445,71 @@ fn the_log_gives_no_marker_to_a_field_on_a_closed_tab() {
     turn(&mut e, 2, key(Key::F(1)), &draw(Zone::Page));
     turn(&mut e, 3, key(Key::Escape), &draw(Zone::Tab(TabId(1))));
     assert_eq!((e.state(), e.focus()), (StateId(1), Focus::List));
+}
+
+// ---- a countdown starts when the one before it ran out ----
+
+/// A question with a countdown, which then leads to `next`.
+fn counts(seconds: u32, next: u32) -> View {
+    let mut view = empty();
+    view.question = Some(Question {
+        says: NAME,
+        esc: Goto::State(StateId(next)),
+        firm: None,
+    });
+    view.countdown = Some(Countdown {
+        seconds,
+        in_bar: false,
+    });
+    view
+}
+
+/// A question counts one second and then leads to one that counts a hundred.
+/// In the original the second count starts when the clock is next heard, here
+/// at the moment the first ran out. So it is all the same in how many pieces
+/// the time arrives.
+#[test]
+fn a_countdown_starts_when_the_one_before_it_ran_out() {
+    let draw = |state: StateId| {
+        if state.0 == 1 {
+            counts(1, 2)
+        } else {
+            counts(100, 1)
+        }
+    };
+    let mut all = vec![];
+    for pieces in [
+        &[3000][..],
+        &[1500, 3000],
+        &[1000, 3000],
+        &[999, 1001, 3000],
+    ] {
+        let mut e = start(panel(false, false), &draw);
+        for now in pieces {
+            turn(&mut e, *now, Input::Tick, &draw);
+        }
+        assert_eq!((e.state(), e.seconds_left()), (StateId(2), Some(98)));
+        all.push(e);
+    }
+    assert!(all.iter().all(|e| *e == all[0]));
+}
+
+/// While the engine waits for a drawing its clock stands still. The next input
+/// brings it up to date.
+#[test]
+fn the_clock_stands_still_while_the_engine_waits() {
+    let draw = |state: StateId| {
+        let mut view = empty();
+        if state.0 == 1 {
+            view.commands = vec![leads_to(2)];
+        }
+        view
+    };
+    let mut e = start(panel(false, false), &draw);
+    e.handle(1, command());
+    let out = e.handle(1, Input::Answered);
+    assert_eq!(out.awaits, Awaits::Drawing(StateId(2)));
+    e.handle(700, Input::Drawn(Box::new(counts(2, 2))));
+    turn(&mut e, 1001, Input::Tick, &draw);
+    assert_eq!(e.seconds_left(), Some(1));
 }
