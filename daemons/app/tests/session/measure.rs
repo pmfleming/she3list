@@ -11,7 +11,7 @@ use app_api::model::ResourceHistoryPoint;
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -51,45 +51,48 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
         seed(&after, "app__resource_points", epochs, true).await?;
     }
 
-    let mut starts = Vec::new();
+    // One start says little: the same build differs by several megabytes.
+    let (mut starts, mut pages) = (Vec::new(), Vec::new());
+    let (mut fresh, mut used) = (Vec::new(), Vec::new());
     for start in 0..STARTS {
+        if start > 0 {
+            session.terminate().await?;
+        }
         let began = Instant::now();
         session.start_after_shutdown().await?;
         starts.push(began.elapsed());
-        if start + 1 < STARTS {
-            session.terminate().await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let process = process(&session)?;
+        fresh.push(memory(&process)?);
+        let proxy = session.proxy().await?;
+        for round in 0..8 {
+            let target = format!("app-{:04}.desktop", round % APPLICATIONS);
+            let began = Instant::now();
+            let params = json!({"target_id": target, "limit": 1000});
+            let reply = call(&proxy, "applications.history", params).await?;
+            let points = &reply["data"]["history"]["points"];
+            anyhow::ensure!(points.as_array().map(Vec::len) == Some(1000), "{reply}");
+            pages.push(began.elapsed());
         }
+        used.push(memory(&process)?);
     }
-    starts.sort();
+    println!("start until answered: {}", middle(&mut starts));
+    println!("a page of 1000 points of 5700: {}", middle(&mut pages));
+    println!("anonymous MB, 3 s after the start: {}", middle(&mut fresh));
     println!(
-        "start until answered: median {:?}, all {starts:?}",
-        starts[STARTS / 2]
+        "anonymous MB, after 8 pages of history: {}",
+        middle(&mut used)
     );
-    let process = Path::new("/proc").join(session.daemon_pid()?.as_raw_pid().to_string());
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    memory(&process, "after the start")?;
+    // Asked for something, the daemon measures often for a while. Then it is idle.
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let process = process(&session)?;
     let ticks = processor(&process)?;
-    tokio::time::sleep(Duration::from_secs(30)).await;
-    let used = processor(&process)? - ticks;
-    println!("idle: {used} ticks of 10 ms in 30 s");
-    memory(&process, "idle")?;
-    let proxy = session.proxy().await?;
-    let mut times = Vec::new();
-    for round in 0..20 {
-        let target = format!("app-{:04}.desktop", round % APPLICATIONS);
-        let began = Instant::now();
-        let params = json!({"target_id": target, "limit": 1000});
-        let reply = call(&proxy, "applications.history", params).await?;
-        let points = &reply["data"]["history"]["points"];
-        anyhow::ensure!(points.as_array().map(Vec::len) == Some(1000), "{reply}");
-        times.push(began.elapsed());
-    }
-    times.sort();
+    tokio::time::sleep(Duration::from_secs(20)).await;
     println!(
-        "a page of 1000 points of 5700: median {:?}, longest {:?}",
-        times[10], times[19]
+        "idle: {} ticks of 10 ms in 20 s",
+        processor(&process)? - ticks
     );
-    memory(&process, "after 20 pages of history")?;
+    println!("anonymous MB, idle after that: {}", memory(&process)?);
     session.terminate().await?;
     for file in [
         before,
@@ -192,21 +195,26 @@ fn payload(point: &ResourceHistoryPoint, short: bool) -> Result<String> {
     Ok(serde_json::to_string(point)?)
 }
 
-fn memory(process: &Path, when: &str) -> Result<()> {
+fn process(session: &Session) -> Result<PathBuf> {
+    Ok(Path::new("/proc").join(session.daemon_pid()?.as_raw_pid().to_string()))
+}
+
+fn middle<T: Ord + std::fmt::Debug>(values: &mut [T]) -> String {
+    values.sort();
+    let (first, last) = (&values[0], &values[values.len() - 1]);
+    format!(
+        "median {:?}, {first:?} to {last:?}",
+        values[values.len() / 2]
+    )
+}
+
+/// What the process has for itself, in megabytes. The program file is not counted: the
+/// builds share it with each other, or not.
+fn memory(process: &Path) -> Result<u64> {
     let rollup = fs::read_to_string(process.join("smaps_rollup"))?;
-    let of = |name: &str| {
-        let line = rollup.lines().find(|line| line.starts_with(name));
-        line.and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .unwrap_or_default()
-            / 1024
-    };
-    println!(
-        "memory {when}: {} MB resident, {} MB of its own (PSS), {} MB anonymous",
-        of("Rss:"),
-        of("Pss:"),
-        of("Anonymous:")
-    );
-    Ok(())
+    let line = rollup.lines().find(|line| line.starts_with("Anonymous:"));
+    let size = line.and_then(|line| line.split_whitespace().nth(1));
+    Ok(size.context("anonymous memory")?.parse::<u64>()? / 1024)
 }
 
 fn processor(process: &Path) -> Result<u64> {
