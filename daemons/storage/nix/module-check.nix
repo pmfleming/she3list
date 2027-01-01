@@ -42,6 +42,11 @@ assert daemon.unitConfig.StartLimitIntervalSec == 0;
 assert daemon.serviceConfig.Restart == "on-failure";
 assert daemon.serviceConfig.RestartSteps == 4;
 assert !(daemon.serviceConfig ? BusName);
+# No switch stops it, which would clean when that is switched on.
+assert !daemon.restartIfChanged && !daemon.stopIfChanged;
+assert nixpkgs.lib.hasInfix "X-RestartIfChanged=false" (
+  host.systemd.user.units."storage-daemon.service".text
+);
 # Long enough for the 45 seconds of the cleanup at the end.
 assert daemon.serviceConfig.TimeoutStopSec == "60s";
 assert configuration.home == "/home/owner";

@@ -58,6 +58,11 @@ in
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
+      # A switch restarts the units of a user that have changed. This one may be
+      # armed: it cleans when it is stopped, and an upgrade is not the end of a
+      # session. The new version begins with the next session.
+      restartIfChanged = false;
+      stopIfChanged = false;
       environment.STORAGE_DAEMON_CONFIG = "/etc/storage-daemon.json";
       unitConfig = {
         ConditionUser = cfg.user;
