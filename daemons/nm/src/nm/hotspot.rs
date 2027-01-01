@@ -1,3 +1,9 @@
+use crate::model::{
+    ActiveState, HotspotCapabilities, HotspotDevice, HotspotSecurity, HotspotSecurityExt,
+    HotspotShare, HotspotStartResult, HotspotStartStatus, HotspotStatus, HotspotStopResult,
+    HotspotStopStatus, HotspotUnavailableReason, WifiBand, WifiBandExt, WifiMode, display_ssid,
+    ssid_hex, validate_ssid_bytes, wifi_qr_payload,
+};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -11,11 +17,6 @@ use super::{
     NM_ACTIVE_CONNECTION_STATE_ACTIVATED, Nm, WIFI_IFACE, owned_value,
 };
 use crate::error::{DomainError, ErrorOperation, check_cancellation};
-use crate::model::{
-    HotspotCapabilities, HotspotDevice, HotspotSecurity, HotspotShare, HotspotStartResult,
-    HotspotStatus, HotspotStopResult, HotspotUnavailableReason, WifiBand, display_ssid, ssid_hex,
-    validate_ssid_bytes, wifi_qr_payload,
-};
 use crate::random::{random_passphrase, random_uuid_v4};
 use crate::variant::{insert_optional_value, setting, value_list, value_map};
 
@@ -130,7 +131,7 @@ impl Nm {
         let status = self.hotspot_status()?;
         let (Some(active_connection), Some(ssid)) = (status.active_connection, status.ssid) else {
             return Ok(HotspotStopResult {
-                status: "noop",
+                status: HotspotStopStatus::Noop,
                 message: "No hotspot is running".to_string(),
                 ssid: None,
                 device_iface: None,
@@ -150,7 +151,7 @@ impl Nm {
             self.remove_hotspot_profile(&profile_path);
         }
         Ok(HotspotStopResult {
-            status: "stopped",
+            status: HotspotStopStatus::Stopped,
             message: format!("Hotspot {ssid} stopped"),
             ssid: Some(ssid),
             device_iface: status.device_iface,
@@ -336,7 +337,7 @@ impl Nm {
     ) -> HotspotStartResult {
         let share = HotspotShare {
             ssid: resolved.ssid.clone(),
-            auth_type: request.security.qr_auth_type(),
+            auth_type: request.security.qr_auth_type().into(),
             hidden: request.hidden,
             qr_payload: wifi_qr_payload(
                 request.security.qr_auth_type(),
@@ -346,7 +347,7 @@ impl Nm {
             ),
         };
         HotspotStartResult {
-            status: "started",
+            status: HotspotStartStatus::Started,
             message: format!("Hotspot {} is running", resolved.ssid),
             generated_passphrase: resolved.generated_passphrase,
             generated_ssid: resolved.generated_ssid,
@@ -364,7 +365,7 @@ impl Nm {
                 profile_path: Some(profile_path.to_string()),
                 active_connection: Some(active_path.to_string()),
                 state: Some(NM_ACTIVE_CONNECTION_STATE_ACTIVATED),
-                state_name: Some("activated"),
+                state_name: Some(ActiveState::Activated),
                 share: Some(share),
             },
         }
@@ -601,12 +602,18 @@ fn capability_bands(capabilities: u32) -> Vec<WifiBand> {
     bands
 }
 
-fn wifi_mode_name(mode: u32) -> &'static str {
+fn wifi_mode_name(mode: u32) -> WifiMode {
     match mode {
-        1 => "adhoc",
-        2 => "infrastructure",
-        3 => "access-point",
-        4 => "mesh",
-        _ => "unknown",
+        1 => WifiMode::Adhoc,
+        2 => WifiMode::Infrastructure,
+        3 => WifiMode::AccessPoint,
+        4 => WifiMode::Mesh,
+        _ => WifiMode::Unknown,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_words_for_the_modes_are_the_frozen_ones() {
+    crate::test_support::same_codes("codes WifiMode", wifi_mode_name);
 }

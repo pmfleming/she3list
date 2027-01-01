@@ -4,61 +4,17 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, anyhow, bail};
+use bt_api::{
+    model::{DevicePolicy, ManagementPolicy},
+    params::{DevicePolicyChange, LaunchState, ManagementChange, Param},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
-use crate::state;
+use crate::{Config, state};
 
-const POLICY_VERSION: u8 = 1;
 const RUNTIME_VERSION: u8 = 1;
 const DEVICE_POLICY_VERSION: u8 = 1;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// Persistent global Bluetooth startup and reconnect defaults.
-pub struct ManagementPolicy {
-    #[serde(default = "default_policy_version")]
-    pub version: u8,
-    #[serde(default = "default_launch_state")]
-    pub launch_state: String,
-    #[serde(default = "default_true")]
-    pub reconnect_on_resume: bool,
-    #[serde(default = "default_true")]
-    pub trust_after_pair: bool,
-    #[serde(default)]
-    pub preferred_adapter_key: String,
-    #[serde(default)]
-    pub show_blocked_devices: bool,
-    #[serde(default)]
-    pub show_recent_devices: bool,
-}
-
-impl Default for ManagementPolicy {
-    fn default() -> Self {
-        Self {
-            version: POLICY_VERSION,
-            launch_state: default_launch_state(),
-            reconnect_on_resume: true,
-            trust_after_pair: true,
-            preferred_adapter_key: String::new(),
-            show_blocked_devices: false,
-            show_recent_devices: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-/// Effective per-device policy after applying overrides to global defaults.
-#[cfg_attr(test, derive(Deserialize))]
-pub struct DevicePolicy {
-    pub reconnect_on_resume: bool,
-    pub trust_after_pair: bool,
-    pub power_on_connect: bool,
-    pub wait_for_services: bool,
-    pub fast_pair_controls_enabled: bool,
-    pub audio_route_on_connect: String,
-    pub preferred_audio_profile_key: Option<String>,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct DevicePolicyOverrides {
@@ -95,7 +51,7 @@ impl Default for DevicePolicyFile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// Minimal persisted observations used to restore adapter power and connections.
 /// Kept independent of presentation snapshots to avoid a policy/model dependency cycle.
 pub struct RuntimeState {
@@ -123,17 +79,69 @@ pub struct ManagementStore {
     runtime_path: Option<PathBuf>,
     device_policy_path: Option<PathBuf>,
     policy: Mutex<ManagementPolicy>,
-    runtime: Mutex<RuntimeState>,
+    runtime: Mutex<Runtime>,
     device_policies: Mutex<DevicePolicyFile>,
 }
 
+/// The saved observations, and which of them are still asked of BlueZ.
+#[derive(Default)]
+struct Runtime {
+    saved: RuntimeState,
+    asked: HashMap<Fact, Asked>,
+    /// Goes up with every answer, so that an observation can be older than one.
+    answers: u64,
+    requests: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Fact {
+    Powered(String),
+    Connected(String),
+}
+
+/// Who asked for what and has no answer yet, in that order, and when the last answer came.
+#[derive(Default)]
+struct Asked {
+    open: Vec<(u64, bool)>,
+    answered: u64,
+}
+
+/// When somebody began to look. What was answered after that may not be in what they saw.
+#[derive(Clone, Copy)]
+pub struct Since(u64);
+
+/// Something BlueZ is asked for. Until this is gone, no observation changes what is saved
+/// of it. If it goes without an answer, BlueZ may still do it.
+#[must_use = "what was asked is open only as long as this lives"]
+pub struct Expected<'a> {
+    store: &'a ManagementStore,
+    request: u64,
+    facts: Vec<Fact>,
+}
+
+impl Expected<'_> {
+    /// With the answer of BlueZ. After a refusal it is again as somebody else has asked who
+    /// still waits, perhaps for the opposite.
+    pub fn answered<T>(self, answer: Result<T>) -> Result<T> {
+        if answer.is_err() {
+            self.store.refused(self.request, &self.facts);
+        }
+        answer
+    }
+}
+
+impl Drop for Expected<'_> {
+    fn drop(&mut self) {
+        self.store.ended(self.request, &self.facts);
+    }
+}
+
 impl ManagementStore {
-    pub fn load_default() -> Result<Self> {
-        let directory = state::directory()?;
+    pub fn configured(config: &Config) -> Result<Self> {
         Self::load(
-            Some(directory.join("management-policy.json")),
-            Some(directory.join("runtime-state.json")),
-            Some(directory.join("device-policy.json")),
+            Some(config.state_file("management-policy.json")?),
+            Some(config.state_file("runtime-state.json")?),
+            Some(config.state_file("device-policy.json")?),
         )
     }
 
@@ -144,7 +152,7 @@ impl ManagementStore {
             runtime_path: None,
             device_policy_path: None,
             policy: Mutex::new(ManagementPolicy::default()),
-            runtime: Mutex::new(RuntimeState::default()),
+            runtime: Mutex::default(),
             device_policies: Mutex::new(DevicePolicyFile::default()),
         }
     }
@@ -156,7 +164,7 @@ impl ManagementStore {
     ) -> Result<Self> {
         let policy: ManagementPolicy =
             load_state(policy_path.as_deref(), "Bluetooth management policy")?;
-        if policy.version != POLICY_VERSION {
+        if policy.version != ManagementPolicy::VERSION {
             bail!(
                 "unsupported Bluetooth management policy version {}",
                 policy.version
@@ -183,7 +191,10 @@ impl ManagementStore {
             runtime_path,
             device_policy_path,
             policy: Mutex::new(policy),
-            runtime: Mutex::new(runtime),
+            runtime: Mutex::new(Runtime {
+                saved: runtime,
+                ..Runtime::default()
+            }),
             device_policies: Mutex::new(device_policies),
         })
     }
@@ -192,13 +203,13 @@ impl ManagementStore {
         self.policy_lock().clone()
     }
 
-    pub fn update(&self, values: &Value) -> Result<ManagementPolicy> {
-        let object = values
-            .as_object()
-            .context("management update must be an object")?;
+    /// # Errors
+    /// Why the change that came is refused, or that it could not be saved.
+    pub fn update(&self, change: &Param<ManagementChange>) -> Result<ManagementPolicy> {
+        let change = change.get().map_err(refused)?;
         let mut policy = self.policy_lock();
         let mut updated = policy.clone();
-        updated.apply(object)?;
+        apply(&mut updated, change);
         self.persist_policy(&updated)?;
         *policy = updated.clone();
         Ok(updated)
@@ -213,17 +224,21 @@ impl ManagementStore {
             .effective(&global)
     }
 
-    pub fn update_device_policy(&self, device_key: &str, values: &Value) -> Result<DevicePolicy> {
-        let object = values
-            .as_object()
-            .context("device policy update must be an object")?;
+    /// # Errors
+    /// Why the change that came is refused, or that it could not be saved.
+    pub fn update_device_policy(
+        &self,
+        device_key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<DevicePolicy> {
+        let change = change.get().map_err(refused)?;
         let mut policies = self.device_policy_lock();
         let mut updated = policies
             .devices
             .get(device_key)
             .cloned()
             .unwrap_or_default();
-        updated.apply(object)?;
+        updated.apply(change);
         self.persist_device_change(
             &mut policies,
             device_key,
@@ -243,9 +258,83 @@ impl ManagementStore {
         }
     }
 
-    pub fn remember_snapshot(&self, snapshot: impl Into<RuntimeState>) {
-        let runtime = snapshot.into();
-        let mut current = self.runtime_lock();
+    /// To be called before one looks at BlueZ, for [`Self::remember_snapshot`].
+    pub fn observe(&self) -> Since {
+        Since(self.runtime_lock().answers)
+    }
+
+    /// Saves what was seen, but not of what was being asked at any time since then: it may
+    /// have been seen before BlueZ did it.
+    pub fn remember_snapshot(&self, since: Since, snapshot: impl Into<RuntimeState>) {
+        let mut runtime = self.runtime_lock();
+        let mut seen = snapshot.into();
+        for (fact, asked) in &runtime.asked {
+            if !asked.open.is_empty() || asked.answered > since.0 {
+                seen.set(fact, runtime.saved.get(fact));
+            }
+        }
+        self.remember(&mut runtime.saved, seen);
+    }
+
+    /// To be called before BlueZ is asked: nobody may be there any more to hear its answer,
+    /// and the next start must not undo what was asked.
+    pub fn expect_power(&self, adapter_keys: &[String], powered: bool) -> Expected<'_> {
+        let facts = adapter_keys.iter().cloned().map(Fact::Powered).collect();
+        self.expect(facts, powered)
+    }
+
+    /// The same for the end of a connection.
+    pub fn expect_disconnected(&self, device_key: &str) -> Expected<'_> {
+        self.expect(vec![Fact::Connected(device_key.to_owned())], false)
+    }
+
+    fn expect(&self, facts: Vec<Fact>, value: bool) -> Expected<'_> {
+        let mut runtime = self.runtime_lock();
+        runtime.requests += 1;
+        let request = runtime.requests;
+        let mut saved = runtime.saved.clone();
+        for fact in &facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.open.push((request, value));
+            saved.set(fact, Some(value));
+        }
+        self.remember(&mut runtime.saved, saved);
+        drop(runtime);
+        Expected {
+            store: self,
+            request,
+            facts,
+        }
+    }
+
+    fn refused(&self, request: u64, facts: &[Fact]) {
+        let mut runtime = self.runtime_lock();
+        let mut saved = runtime.saved.clone();
+        for fact in facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.open.retain(|(open, _)| *open != request);
+            if let Some((_, value)) = asked.open.last() {
+                saved.set(fact, Some(*value));
+            }
+        }
+        self.remember(&mut runtime.saved, saved);
+    }
+
+    fn ended(&self, request: u64, facts: &[Fact]) {
+        let mut runtime = self.runtime_lock();
+        runtime.answers += 1;
+        let answered = runtime.answers;
+        for fact in facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.answered = answered;
+            asked.open.retain(|(open, _)| *open != request);
+        }
+    }
+
+    fn remember(&self, current: &mut RuntimeState, runtime: RuntimeState) {
+        if *current == runtime {
+            return;
+        }
         if let Some(path) = &self.runtime_path
             && let Err(error) = state::write_json(path, &runtime, "Bluetooth runtime state")
         {
@@ -256,7 +345,7 @@ impl ManagementStore {
     }
 
     pub fn runtime(&self) -> RuntimeState {
-        self.runtime_lock().clone()
+        self.runtime_lock().saved.clone()
     }
 
     fn persist_device_change(
@@ -293,7 +382,7 @@ impl ManagementStore {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn runtime_lock(&self) -> MutexGuard<'_, RuntimeState> {
+    fn runtime_lock(&self) -> MutexGuard<'_, Runtime> {
         self.runtime
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -306,35 +395,35 @@ impl ManagementStore {
     }
 }
 
-impl ManagementPolicy {
-    fn apply(&mut self, object: &serde_json::Map<String, Value>) -> Result<()> {
-        for (name, value) in object {
-            let target = match name.as_str() {
-                "launch_state" => {
-                    let value = value.as_str().context("launch_state must be a string")?;
-                    validate_launch_state(value)?;
-                    self.launch_state = value.into();
-                    continue;
-                }
-                "preferred_adapter_key" => {
-                    self.preferred_adapter_key = value
-                        .as_str()
-                        .context("preferred_adapter_key must be a string")?
-                        .into();
-                    continue;
-                }
-                "reconnect_on_resume" => &mut self.reconnect_on_resume,
-                "trust_after_pair" => &mut self.trust_after_pair,
-                "show_blocked_devices" => &mut self.show_blocked_devices,
-                "show_recent_devices" => &mut self.show_recent_devices,
-                _ => bail!("unsupported management setting '{name}'"),
-            };
-            *target = value
-                .as_bool()
-                .with_context(|| format!("{name} must be a boolean"))?;
+fn apply(policy: &mut ManagementPolicy, change: &ManagementChange) {
+    fn set<T: Clone>(target: &mut T, value: Option<&T>) {
+        if let Some(value) = value {
+            target.clone_from(value);
         }
-        Ok(())
     }
+    if let Some(state) = change.launch_state {
+        policy.launch_state = state.as_str().into();
+    }
+    set(
+        &mut policy.preferred_adapter_key,
+        change.preferred_adapter_key.as_ref(),
+    );
+    set(
+        &mut policy.reconnect_on_resume,
+        change.reconnect_on_resume.as_ref(),
+    );
+    set(
+        &mut policy.trust_after_pair,
+        change.trust_after_pair.as_ref(),
+    );
+    set(
+        &mut policy.show_blocked_devices,
+        change.show_blocked_devices.as_ref(),
+    );
+    set(
+        &mut policy.show_recent_devices,
+        change.show_recent_devices.as_ref(),
+    );
 }
 
 impl DevicePolicyOverrides {
@@ -355,47 +444,31 @@ impl DevicePolicyOverrides {
         }
     }
 
-    fn apply(&mut self, object: &serde_json::Map<String, Value>) -> Result<()> {
-        for (name, value) in object {
-            let target = match name.as_str() {
-                "audio_route_on_connect" => {
-                    self.audio_route_on_connect = optional_value(
-                        value,
-                        name,
-                        |value| {
-                            value
-                                .as_str()
-                                .filter(|value| ["keep", "switch"].contains(value))
-                                .map(str::to_owned)
-                        },
-                        "keep, switch, or null",
-                    )?;
-                    continue;
-                }
-                "preferred_audio_profile_key" => {
-                    self.preferred_audio_profile_key = optional_value(
-                        value,
-                        name,
-                        |value| {
-                            value
-                                .as_str()
-                                .filter(|value| !value.is_empty())
-                                .map(str::to_owned)
-                        },
-                        "a non-empty string or null",
-                    )?;
-                    continue;
-                }
-                "reconnect_on_resume" => &mut self.reconnect_on_resume,
-                "trust_after_pair" => &mut self.trust_after_pair,
-                "power_on_connect" => &mut self.power_on_connect,
-                "wait_for_services" => &mut self.wait_for_services,
-                "fast_pair_controls_enabled" => &mut self.fast_pair_controls_enabled,
-                _ => bail!("unsupported per-device management setting '{name}'"),
-            };
-            *target = optional_value(value, name, Value::as_bool, "a boolean or null")?;
+    fn apply(&mut self, change: &DevicePolicyChange) {
+        fn set<T: Clone>(target: &mut Option<T>, value: Option<&Option<T>>) {
+            if let Some(value) = value {
+                target.clone_from(value);
+            }
         }
-        Ok(())
+        if let Some(route) = change.audio_route_on_connect {
+            self.audio_route_on_connect = route.map(|route| route.as_str().into());
+        }
+        set(
+            &mut self.preferred_audio_profile_key,
+            change.preferred_audio_profile_key.as_ref(),
+        );
+        for (target, value) in [
+            (&mut self.reconnect_on_resume, change.reconnect_on_resume),
+            (&mut self.trust_after_pair, change.trust_after_pair),
+            (&mut self.power_on_connect, change.power_on_connect),
+            (&mut self.wait_for_services, change.wait_for_services),
+            (
+                &mut self.fast_pair_controls_enabled,
+                change.fast_pair_controls_enabled,
+            ),
+        ] {
+            set(target, value.as_ref());
+        }
     }
 }
 
@@ -408,6 +481,29 @@ impl RuntimeState {
             version: RUNTIME_VERSION,
             adapter_power,
             connected_device_keys,
+        }
+    }
+
+    fn get(&self, fact: &Fact) -> Option<bool> {
+        match fact {
+            Fact::Powered(key) => self.adapter_power.get(key).copied(),
+            Fact::Connected(key) => Some(self.connected_device_keys.contains(key)),
+        }
+    }
+
+    fn set(&mut self, fact: &Fact, value: Option<bool>) {
+        if self.get(fact) == value {
+            return;
+        }
+        match (fact, value) {
+            (Fact::Powered(key), Some(powered)) => {
+                self.adapter_power.insert(key.clone(), powered);
+            }
+            (Fact::Powered(key), None) => {
+                self.adapter_power.remove(key);
+            }
+            (Fact::Connected(key), Some(true)) => self.connected_device_keys.push(key.clone()),
+            (Fact::Connected(key), _) => self.connected_device_keys.retain(|it| it != key),
         }
     }
 
@@ -428,49 +524,81 @@ fn load_state<T: DeserializeOwned + Default>(
         .map(|value| value.flatten().unwrap_or_default())
 }
 
-fn optional_value<T>(
-    value: &Value,
-    name: &str,
-    parse: impl FnOnce(&Value) -> Option<T>,
-    expected: &str,
-) -> Result<Option<T>> {
-    match value {
-        Value::Null => Ok(None),
-        value => parse(value)
-            .map(Some)
-            .with_context(|| format!("{name} must be {expected}")),
-    }
+fn refused(text: &str) -> anyhow::Error {
+    anyhow!(text.to_owned())
 }
 
 fn validate_launch_state(value: &str) -> Result<()> {
-    if ["remember", "enable", "disable"].contains(&value) {
-        Ok(())
-    } else {
+    if LaunchState::parse(value).is_none() {
         bail!("launch_state must be remember, enable, or disable")
     }
+    Ok(())
 }
 
-const fn default_policy_version() -> u8 {
-    POLICY_VERSION
-}
 const fn default_runtime_version() -> u8 {
     RUNTIME_VERSION
 }
 const fn default_device_policy_version() -> u8 {
     DEVICE_POLICY_VERSION
 }
-fn default_launch_state() -> String {
-    "remember".into()
-}
-const fn default_true() -> bool {
-    true
-}
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use bt_api::params::{DevicePolicyChange, DevicePolicyUpdate, ManagementChange, Param};
+    use serde_json::{Value, json};
 
-    use super::ManagementStore;
+    use super::{ManagementStore, RuntimeState};
+
+    fn all(change: Value) -> Param<ManagementChange> {
+        serde_json::from_value(change).unwrap()
+    }
+
+    fn one(mut change: Value) -> Param<DevicePolicyChange> {
+        change["key"] = json!("peer");
+        let update: DevicePolicyUpdate = serde_json::from_value(change).unwrap();
+        update.changes
+    }
+
+    /// One adapter and one device.
+    fn seen(powered: bool, connected: bool) -> RuntimeState {
+        let connected = connected.then(|| "peer".to_owned());
+        RuntimeState::observed(
+            [("adapter".to_owned(), powered)].into(),
+            connected.into_iter().collect(),
+        )
+    }
+
+    #[test]
+    fn what_is_seen_does_not_change_what_is_still_asked() {
+        let store = ManagementStore::in_memory();
+        store.remember_snapshot(store.observe(), seen(true, true));
+        let adapter = ["adapter".to_owned()];
+
+        let (off, apart) = (
+            store.expect_power(&adapter, false),
+            store.expect_disconnected("peer"),
+        );
+        let early = store.observe();
+        store.remember_snapshot(store.observe(), seen(true, true));
+        assert_eq!(store.runtime(), seen(false, false));
+
+        // Two who ask for opposite things: the last one counts, unless it is refused.
+        let on = store.expect_power(&adapter, true);
+        assert_eq!(store.runtime(), seen(true, false));
+        assert!(on.answered::<()>(Err(anyhow::anyhow!("no"))).is_err());
+        assert_eq!(store.runtime(), seen(false, false));
+        // Nobody waits for the last one any more, as at a stop. BlueZ may still do it.
+        drop(store.expect_power(&adapter, true));
+        assert_eq!(store.runtime(), seen(true, false));
+        drop(store.expect_power(&adapter, false));
+
+        // Who began to look before the answer came has nothing to say about it.
+        drop((off, apart));
+        store.remember_snapshot(early, seen(true, true));
+        assert_eq!(store.runtime(), seen(false, false));
+        store.remember_snapshot(store.observe(), seen(true, true));
+        assert_eq!(store.runtime(), seen(true, true));
+    }
 
     #[test]
     fn policy_updates_validate_persist_reset_and_roll_back_failed_saves() {
@@ -482,7 +610,7 @@ mod tests {
             json!({"unknown": true}),
             json!({"launch_state": "disable", "reconnect_on_resume": "yes"}),
         ] {
-            assert!(store.update(&invalid).is_err());
+            assert!(store.update(&all(invalid)).is_err());
             assert_eq!(store.policy(), super::ManagementPolicy::default());
         }
         let defaults = store.device_policy("peer");
@@ -496,7 +624,7 @@ mod tests {
             ("preferred_audio_profile_key", json!("profile"), json!("")),
         ] {
             let policy = store
-                .update_device_policy("peer", &json!({name: value}))
+                .update_device_policy("peer", &one(json!({name: value})))
                 .unwrap();
             assert_eq!(serde_json::to_value(&policy).unwrap()[name], value);
             store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
@@ -504,13 +632,13 @@ mod tests {
             assert_eq!(store.device_policy("other"), defaults);
             assert!(
                 store
-                    .update_device_policy("peer", &json!({name: invalid}))
+                    .update_device_policy("peer", &one(json!({name: invalid})))
                     .is_err()
             );
             assert_eq!(store.device_policy("peer"), policy);
             assert_eq!(
                 store
-                    .update_device_policy("peer", &json!({name: null}))
+                    .update_device_policy("peer", &one(json!({name: null})))
                     .unwrap(),
                 defaults
             );
@@ -519,29 +647,29 @@ mod tests {
             store
                 .update_device_policy(
                     "peer",
-                    &json!({"audio_route_on_connect": "switch", "unknown": true})
+                    &one(json!({"audio_route_on_connect": "switch", "unknown": true}))
                 )
                 .is_err()
         );
         assert_eq!(store.device_policy("peer"), defaults);
         let policy = store
-            .update_device_policy("peer", &json!({"trust_after_pair": false}))
+            .update_device_policy("peer", &one(json!({"trust_after_pair": false})))
             .unwrap();
         store
-            .update_device_policy("other", &json!({"trust_after_pair": false}))
+            .update_device_policy("other", &one(json!({"trust_after_pair": false})))
             .unwrap();
         // Failed updates and Forget must both leave the saved and live policy retryable.
         store.device_policy_path = Some(path.join("blocked.json"));
         for key in ["peer", "new"] {
             assert!(
                 store
-                    .update_device_policy(key, &json!({"fast_pair_controls_enabled": false}))
+                    .update_device_policy(key, &one(json!({"fast_pair_controls_enabled": false})))
                     .is_err()
             );
         }
         assert!(
             store
-                .update_device_policy("peer", &json!({"trust_after_pair": null}))
+                .update_device_policy("peer", &one(json!({"trust_after_pair": null})))
                 .is_err()
         );
         store.forget_device_policy("peer");
@@ -560,7 +688,9 @@ mod tests {
         assert_eq!(saved.device_policy("peer"), defaults);
         assert_eq!(saved.device_policy("other"), policy);
         let global = store
-            .update(&json!({"launch_state": "disable", "preferred_adapter_key": "adapter-opaque"}))
+            .update(&all(
+                json!({"launch_state": "disable", "preferred_adapter_key": "adapter-opaque"}),
+            ))
             .unwrap();
         assert_eq!(global.launch_state, "disable");
         assert_eq!(store.policy().preferred_adapter_key, "adapter-opaque");

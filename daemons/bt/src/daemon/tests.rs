@@ -5,22 +5,26 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, watch};
 
-use crate::{
-    backend::{
-        AdapterOperation, BluetoothBackend, DeviceOperation, ObexRemote, ObexTarget,
-        OperationProgress,
-    },
-    identity::DeviceIdentityRegistry,
+use bt_api::{
     model::{Adapter, Snapshot},
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+    replies::answer,
+    requests::ScanEvent,
+};
+
+use crate::{
+    backend::{BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
+    identity::DeviceIdentityRegistry,
     pairing::PairingBroker,
 };
 
 use super::{
     BluetoothDaemon, ObexCoordinator, OperationCoordinator, ScanCoordinator, SharedSnapshot,
-    operation::OperationEvent, scan::ScanEvent,
+    operation::Update,
 };
 
 mod adapter;
+mod forced;
 mod routing;
 mod socket;
 
@@ -80,25 +84,24 @@ impl BluetoothBackend for TestBackend {
         self.snapshot().await
     }
 
-    async fn adapter_operation(
-        &self,
-        key: &str,
-        operation: AdapterOperation,
-        params: &Value,
-    ) -> Result<()> {
+    async fn adapter_operation(&self, key: &str, operation: &AdapterOperation) -> Result<()> {
         if let Some(effects) = &self.adapter {
-            effects.apply(key, operation, params).await?;
+            effects.apply(key, operation).await?;
         }
         Ok(())
     }
 
-    async fn update_management(&self, _: &Value) -> Result<Snapshot> {
+    async fn update_management(&self, _: &Param<ManagementChange>) -> Result<Snapshot> {
         self.snapshot().await
     }
 
-    async fn update_device_policy(&self, key: &str, params: &Value) -> Result<Snapshot> {
-        // Exercise routing-key removal through the real settings validator.
-        crate::management::ManagementStore::in_memory().update_device_policy(key, params)?;
+    async fn update_device_policy(
+        &self,
+        key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<Snapshot> {
+        // The key of the device must not count as a setting.
+        crate::management::ManagementStore::in_memory().update_device_policy(key, change)?;
         self.snapshot().await
     }
 
@@ -118,11 +121,14 @@ impl BluetoothBackend for TestBackend {
 
     async fn device_operation(
         &self,
-        _: &str,
-        _: DeviceOperation,
-        _: &Value,
+        key: &str,
+        _: &DeviceOperation,
         progress: OperationProgress,
     ) -> Result<Snapshot> {
+        if key == "device-every-stage" {
+            progress("powering-on");
+            progress("waiting-for-audio");
+        }
         progress("connecting");
         if self.complete {
             self.snapshot().await
@@ -162,24 +168,26 @@ fn daemon(
     complete: bool,
 ) -> (
     BluetoothDaemon,
-    broadcast::Receiver<OperationEvent>,
+    broadcast::Receiver<Update>,
     broadcast::Receiver<ScanEvent>,
 ) {
     let backend = test_backend(complete, false, Arc::new(StdMutex::new(Vec::new())));
-    let operations = OperationCoordinator::new(Arc::clone(&backend));
+    let operations = OperationCoordinator::new(Arc::clone(&backend), Default::default());
     let receiver = operations.subscribe();
     let scans = ScanCoordinator::new(Arc::clone(&backend));
     let scan_receiver = scans.subscribe();
-    let obex = ObexCoordinator::new(Arc::clone(&backend));
+    let obex = ObexCoordinator::new(
+        Arc::clone(&backend),
+        &crate::Config::default(),
+        Default::default(),
+    );
     let (snapshots, _) = watch::channel(super::Published::new(SharedSnapshot::Available(
         Arc::new(Snapshot::default()),
     )));
-    let (audio_snapshots, _) = watch::channel(super::Published::new(
-        json!({ "ok": true, "data": { "audio_devices": [] } }),
-    ));
+    let (audio_snapshots, _) = watch::channel(super::Published::new(Ok(Vec::new())));
     (
         BluetoothDaemon {
-            boundary: shelllist_daemon_tokio::ServiceBoundary::new(crate::protocol::IDENTITY),
+            boundary: shelllist_daemon_tokio::ServiceBoundary::new(bt_api::API),
             backend,
             pairing: PairingBroker::new(DeviceIdentityRegistry::in_memory()),
             subscriptions: Arc::new(shelllist_daemon_tokio::OwnedTaskRegistry::default()),
@@ -190,33 +198,34 @@ fn daemon(
             snapshots,
             audio_snapshots,
             obex,
+            stopping: Default::default(),
+            leaving: Default::default(),
         },
         receiver,
         scan_receiver,
     )
 }
 
+/// What the caller `:owner` gets.
 async fn start_operation(daemon: &BluetoothDaemon, operation: &str) -> Value {
+    let params = json!({ "key": "device-opaque", "operation": operation });
     daemon
-        .operations
-        .start_owned(
-            json!({ "key": "device-opaque", "operation": operation }),
-            Some(":owner".into()),
-        )
+        .dispatch_call("bluetooth.device.operation", params, Some(":owner"), None)
         .await
 }
 
+async fn scan(scans: &ScanCoordinator, params: Value, owner: &str) -> Value {
+    let params = serde_json::from_value(params).unwrap();
+    answer(scans.start(params, owner).await.map(Into::into))
+}
+
+async fn stop(scans: &ScanCoordinator, request_id: Option<&str>) -> Value {
+    answer(scans.stop(request_id).await.map(Into::into))
+}
+
 async fn start_scan(scans: &ScanCoordinator, adapter: &str, timeout_ms: u64) -> Value {
-    scans
-        .start(
-            &json!({
-                "adapter_key": adapter,
-                "enabled": true,
-                "timeout_ms": timeout_ms
-            }),
-            ":test-owner",
-        )
-        .await
+    let params = json!({"adapter_key": adapter, "enabled": true, "timeout_ms": timeout_ms});
+    scan(scans, params, ":test-owner").await
 }
 
 fn stopped_calls(scanning: &ScanningCalls) -> Vec<(Option<String>, bool)> {
@@ -257,9 +266,10 @@ async fn operation_completion_and_cancellation_publish_one_recoverable_terminal_
             let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .event;
             assert_eq!(event.request_id, id);
-            assert!(["started", "progress", expected].contains(&event.event));
+            assert!(["started", "progress", expected].contains(&&*event.event));
             let terminal = event.event == expected;
             sequence.push(event);
             if terminal {
@@ -268,7 +278,10 @@ async fn operation_completion_and_cancellation_publish_one_recoverable_terminal_
         }
         if !cancelled {
             assert_eq!(
-                sequence.iter().map(|event| event.event).collect::<Vec<_>>(),
+                sequence
+                    .iter()
+                    .map(|event| &*event.event)
+                    .collect::<Vec<_>>(),
                 ["started", "progress", "completed"]
             );
             assert_eq!(sequence[1].stage, "connecting");
@@ -310,7 +323,7 @@ async fn lease_expiry_and_owner_loss_preserve_shared_adapters_until_the_last_sto
     for owner_lost in [false, true] {
         let scanning = Arc::new(StdMutex::new(Vec::new()));
         let scans = ScanCoordinator::new(test_backend(true, false, Arc::clone(&scanning)));
-        let global = scans.start(&json!({"timeout_ms": 1_000}), ":global").await;
+        let global = scan(&scans, json!({"timeout_ms": 1_000}), ":global").await;
         let targeted = start_scan(&scans, "adapter-1", 60_000).await;
         let mut events = scans.subscribe();
         if owner_lost {
@@ -337,13 +350,13 @@ async fn lease_expiry_and_owner_loss_preserve_shared_adapters_until_the_last_sto
         );
 
         scanning.lock().unwrap().clear();
-        scans.start(&json!({"timeout_ms": 60_000}), ":global").await;
+        scan(&scans, json!({"timeout_ms": 60_000}), ":global").await;
         assert_eq!(
-            scans.stop(Some("missing"), "cancelled").await["error"]["code"],
+            stop(&scans, Some("missing")).await["error"]["code"],
             "request-not-found"
         );
         assert!(stopped_calls(&scanning).is_empty());
-        assert_eq!(scans.stop(None, "cancelled").await["ok"], true);
+        assert_eq!(stop(&scans, None).await["ok"], true);
         assert_eq!(
             stopped_calls(&scanning),
             [
@@ -351,7 +364,7 @@ async fn lease_expiry_and_owner_loss_preserve_shared_adapters_until_the_last_sto
                 (Some("adapter-2".into()), false),
             ]
         );
-        assert_eq!(scans.snapshot().await["active"], json!([]));
+        assert!(scans.snapshot().await.active.is_empty());
     }
 }
 
@@ -368,16 +381,13 @@ async fn failed_scan_stop_is_reported_and_remains_retryable() {
             tokio::time::advance(std::time::Duration::from_millis(1_001)).await;
             let terminal = events.recv().await.unwrap();
             assert_eq!(terminal.request_id, request_id);
-            assert_eq!(
-                (terminal.event.as_str(), terminal.state.as_str()),
-                ("failed", "failed")
-            );
-            assert!(serde_json::to_value(terminal).unwrap()["error"].is_object());
+            assert_eq!((&*terminal.event, &*terminal.state), ("failed", "failed"));
+            assert!(terminal.error.is_some());
             tokio::time::advance(std::time::Duration::from_secs(2)).await;
             tokio::task::yield_now().await;
             assert_eq!(stopped_calls(&scanning).len(), 2);
         } else {
-            let stopped = scans.stop(Some(request_id), "cancelled").await;
+            let stopped = stop(&scans, Some(request_id)).await;
             assert_eq!(stopped["error"]["code"], "scan-stop-failed");
         }
         assert!(scans.contains(request_id).await);

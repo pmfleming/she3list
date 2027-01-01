@@ -23,14 +23,13 @@ fn main() -> Result<()> {
         );
         block_on(recover(&path))?;
     }
-    println!("PASS: Turso 0.8.4 SQL, FTS, 16/64 MiB BLOB, crash recovery, checkpoint");
+    println!("PASS: Turso 0.8.4 SQL, 16/64 MiB BLOB, crash recovery, checkpoint");
     Ok(())
 }
 
 async fn open(path: &Path) -> Result<(turso::Database, turso::Connection)> {
     let db = turso::Builder::new_local(path.to_str().unwrap())
         .with_io(turso::IoBackend::Syscall)
-        .experimental_index_method(true)
         .experimental_vacuum(true)
         .build()
         .await?;
@@ -50,8 +49,7 @@ async fn contract(path: &Path) -> Result<()> {
     let (_db, c) = open(path).await?;
     c.execute_batch("CREATE TABLE entries(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), favorite INTEGER NOT NULL CHECK(favorite IN(0,1)), sequence INTEGER NOT NULL UNIQUE, body TEXT NOT NULL) STRICT;
 CREATE INDEX history_order ON entries(favorite DESC, sequence DESC);
-CREATE TABLE payloads(id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, bytes BLOB NOT NULL) STRICT;
-CREATE INDEX text_fts ON entries USING fts(body);").await?;
+CREATE TABLE payloads(id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, bytes BLOB NOT NULL) STRICT;").await?;
     let mut insert = c
         .prepare("INSERT INTO entries VALUES(?1,1,0,?1,?2) RETURNING id")
         .await?;
@@ -84,22 +82,9 @@ CREATE INDEX text_fts ON entries USING fts(body);").await?;
             .await
             .is_err()
     );
-    let count = scalar(
-        &c,
-        "SELECT count(*) FROM entries WHERE fts_match(body,'clipboard')",
-    )
-    .await?;
-    ensure!(count == 1000);
     c.execute_batch("BEGIN IMMEDIATE; UPDATE entries SET body='changed' WHERE id=1; ROLLBACK;")
         .await?;
-    ensure!(
-        scalar(
-            &c,
-            "SELECT count(*) FROM entries WHERE fts_match(body,'token1')"
-        )
-        .await?
-            == 1
-    );
+    ensure!(scalar(&c, "SELECT count(*) FROM entries WHERE body='changed'").await? == 0);
     let mut plan = c.query("EXPLAIN QUERY PLAN SELECT id FROM entries ORDER BY favorite DESC,sequence DESC LIMIT 40", ()).await?;
     let mut indexed = false;
     while let Some(row) = plan.next().await? {
@@ -125,20 +110,6 @@ CREATE INDEX text_fts ON entries USING fts(body);").await?;
             started.elapsed().as_millis()
         );
     }
-    let start = Instant::now();
-    for _ in 0..100 {
-        let mut rows = c
-            .query(
-                "SELECT id FROM entries WHERE fts_match(body,'token999') LIMIT 40",
-                (),
-            )
-            .await?;
-        ensure!(rows.next().await?.unwrap().get::<i64>(0)? == 999);
-    }
-    println!(
-        "fts_selective_100_queries_ms={}",
-        start.elapsed().as_millis()
-    );
     c.execute_batch("BEGIN IMMEDIATE; DELETE FROM entries WHERE id IN (SELECT id FROM entries ORDER BY sequence DESC LIMIT -1 OFFSET 100); COMMIT;").await?;
     ensure!(scalar(&c, "SELECT count(*) FROM entries").await? == 100);
     ensure!(scalar(&c, "SELECT count(*) FROM payloads").await? == 0);

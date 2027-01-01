@@ -201,6 +201,9 @@ macro_rules! method_registry_entry {
 /// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`]. Only with it can
 /// `response_key` be left out, for a reply that has no such field.
 ///
+/// `params_optional: true` is for a protocol whose callers may send an empty text instead of
+/// parameters: [`Request::decode_text`] reads it as `{}`.
+///
 /// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
 /// whose contract was published by hand before it had types: the entry as it is, without
 /// its name. The types then need no schemas.
@@ -258,6 +261,7 @@ macro_rules! declare_api {
         $($variant:ident {
             name: $name:literal,
             params: $params:ty,
+            $(params_optional: $optional:literal,)?
             result: $result:ty,
             handler: $handler:ident,
             reply: $build:expr,
@@ -314,14 +318,32 @@ macro_rules! declare_api {
             }
         }
         /// A call that was read: the method and its parameters.
-        #[derive(Debug)]
         pub enum Request { $($variant($params)),+ }
+        /// Names the method only: parameters may carry a secret, and then have no `Debug`.
+        impl ::core::fmt::Debug for Request {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.write_str(match self { $(Self::$variant(_) => concat!(stringify!($variant), "(..)")),+ })
+            }
+        }
         impl Request {
             pub fn decode(name: &str, params: serde_json::Value) -> Result<Self, $crate::CallError> {
                 match Method::parse(name).ok_or($crate::CallError::UnknownMethod)? {
                     $(Method::$variant => serde_json::from_value(params)
                         .map(Self::$variant)
                         .map_err($crate::CallError::Params)),+
+                }
+            }
+            /// Reads the parameters from their text, for a protocol that tells its callers
+            /// where in it the mistake is: the error has the line and the column.
+            pub fn decode_text(name: &str, params: &str) -> Result<Self, $crate::CallError> {
+                match Method::parse(name).ok_or($crate::CallError::UnknownMethod)? {
+                    $(Method::$variant => {
+                        let optional = false $(|| $optional)?;
+                        let params = if optional && params.is_empty() { "{}" } else { params };
+                        serde_json::from_str(params)
+                            .map(Self::$variant)
+                            .map_err($crate::CallError::Params)
+                    })+
                 }
             }
             pub async fn dispatch<H: Handler>(
@@ -526,6 +548,7 @@ mod tests {
         assert_eq!(schemas["result_schema"]["required"], json!(["count"]));
         assert!(Request::decode("missing", json!({})).is_err());
         assert!(Request::decode("test.count", json!({"count":"wrong"})).is_err());
+        assert!(Request::decode_text("test.count", "4").is_err());
         let request = Request::decode("test.count", json!({"count":4})).unwrap();
         let mut future = std::pin::pin!(request.dispatch(&Api, None));
         assert_eq!(
@@ -579,7 +602,8 @@ mod tests {
                 error.to_string(),
                 "invalid type: string \"x\", expected u32"
             );
-            let request = Request::decode(Move::NAME, json!(4)).unwrap();
+            let request = Request::decode_text(Move::NAME, "4").unwrap();
+            assert_eq!(format!("{request:?}"), "Move(..)");
             let call = std::pin::pin!(request.dispatch(&Daemon, None));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             let std::task::Poll::Ready(Ok(body)) = Future::poll(call, &mut context) else {
@@ -588,6 +612,85 @@ mod tests {
             let reply = crate::success(TestDaemon::API, body).to_string();
             let moved = read_result::<Move>(TestDaemon::API, &reply).unwrap();
             assert_eq!(moved, Moved { from: 1, to: 4 });
+        }
+    }
+
+    /// Parameters that carry a secret can do without `Debug`, and a request does not
+    /// show them.
+    #[allow(
+        dead_code,
+        reason = "a daemon uses all that is declared, this test a part"
+    )]
+    mod secret {
+        use super::{TestDaemon, json};
+        use serde_json::Value;
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub struct Passphrase {
+            passphrase: String,
+        }
+        declare_api! {
+            daemons: [TestDaemon];
+            reply: Value;
+            Unlock {
+                name: "test.unlock", params: Passphrase, result: usize, handler: unlock,
+                reply: |length| json!(length), whole_body: true,
+                example: Passphrase { passphrase: "synthetic".into() },
+                registry: json!({}),
+            }
+        }
+        #[test]
+        fn the_debug_text_of_a_request_has_no_parameters() {
+            let request = Request::decode("test.unlock", Method::Unlock.example()).unwrap();
+            assert_eq!(format!("{request:?}"), "Unlock(..)");
+        }
+    }
+
+    /// Calls whose parameters are read from their text.
+    #[allow(
+        dead_code,
+        reason = "a daemon uses all that is declared, this test a part"
+    )]
+    mod text {
+        use super::{CallError, Params, TestDaemon, json};
+        use serde_json::Value;
+        declare_api! {
+            daemons: [TestDaemon];
+            reply: Value;
+            Count {
+                name: "test.count", params: Params, params_optional: true, result: u32,
+                handler: count, reply: |count| json!(count), whole_body: true,
+                example: Params { count: 1 },
+            }
+            Add {
+                name: "test.add", params: Params, result: u32, handler: add,
+                reply: |count| json!(count), whole_body: true, example: Params { count: 1 },
+            }
+        }
+        fn refusal(name: &str, params: &str) -> String {
+            match Request::decode_text(name, params) {
+                Err(CallError::Params(error)) => error.to_string(),
+                other => panic!("{other:?}"),
+            }
+        }
+        #[test]
+        fn a_mistake_in_the_text_is_told_with_its_place() {
+            let wrong = "invalid type: string \"x\", expected u32 at line 2 column 13";
+            assert_eq!(refusal("test.count", "{\n  \"count\":\"x\"}"), wrong);
+            let empty = "EOF while parsing a value at line 1 column 0";
+            assert_eq!(refusal("test.add", ""), empty);
+            assert!(matches!(
+                Request::decode_text("test.missing", "{}"),
+                Err(CallError::UnknownMethod)
+            ));
+        }
+        #[test]
+        fn only_a_method_that_says_so_takes_an_empty_text() {
+            let Ok(request) = Request::decode_text("test.count", "") else {
+                panic!("its parameters can be left out");
+            };
+            let Request::Count(Params { count: 0 }) = &request else {
+                panic!("nothing was said: {request:?}");
+            };
         }
     }
 

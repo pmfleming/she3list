@@ -11,7 +11,10 @@ let
     pname = "nm-daemon";
     version = "0.1.0";
     cargoPackages = [ "nm-daemon" ];
-    members = [ "daemons/nm" ];
+    members = [
+      "daemons/nm"
+      "api/nm"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./.cargo/config.toml
@@ -20,7 +23,9 @@ let
       ./test_support
       ./config
       ./data
+      ./tests/debug_logs.rs
       ./tests/startup_signal.rs
+      ../../api/nm
     ];
     # Cargo reads .cargo/config.toml from the directory it is started in, which
     # here is the workspace root, so the serial test setting is repeated.

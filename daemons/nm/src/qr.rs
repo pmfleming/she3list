@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use serde::Serialize;
+use nm_api::replies::{WifiQr, WifiQrAuth};
 
 use crate::error::{DomainError, ErrorOperation};
 use crate::model::{WepKeyType, validate_ssid_bytes};
@@ -71,42 +71,20 @@ fn wifi_qr_value(value: &str) -> String {
         .collect()
 }
 
-/// A validated `WIFI:` payload, ready to hand to a connect request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// A validated `WIFI:` payload, ready to hand to a connect request. It has no `Debug`: it
+/// carries a password.
 pub(crate) struct ParsedWifiQr {
-    pub(crate) ssid: String,
-    pub(crate) ssid_bytes: Vec<u8>,
-    pub(crate) ssid_hex: String,
-    /// Typed authentication: `open`, `wpa`, `sae`, or `wep`.
-    pub(crate) auth: WifiQrAuth,
-    /// Raw `T:` token as written in the payload.
-    pub(crate) auth_token: String,
-    pub(crate) hidden: bool,
-    pub(crate) has_password: bool,
-    /// Present only when the payload carried one; excluded from logs.
-    #[serde(skip_serializing)]
+    /// What may be shown and logged.
+    pub(crate) code: WifiQr,
     pub(crate) password: Option<String>,
-    /// Set when the WEP secret is a raw key rather than a passphrase.
-    pub(crate) wep_key_type: Option<WepKeyType>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum WifiQrAuth {
-    Open,
-    Wpa,
-    Sae,
-    Wep,
-}
-
-impl WifiQrAuth {
-    pub(crate) fn key_management_hint(self) -> Option<&'static str> {
-        match self {
-            Self::Open => None,
-            Self::Wpa => Some("wpa-psk"),
-            Self::Sae => Some("sae"),
-            Self::Wep => Some("wep"),
-        }
+pub(crate) fn key_management_hint(auth: WifiQrAuth) -> Option<&'static str> {
+    match auth {
+        WifiQrAuth::Open => None,
+        WifiQrAuth::Wpa => Some("wpa-psk"),
+        WifiQrAuth::Sae => Some("sae"),
+        WifiQrAuth::Wep => Some("wep"),
     }
 }
 
@@ -133,7 +111,7 @@ pub(crate) fn parse_wifi_qr(payload: &str) -> Result<ParsedWifiQr> {
     validate_password(auth, password.as_deref())?;
     let wep_key_type = (auth == WifiQrAuth::Wep)
         .then(|| wep_key_type_for(password.as_deref().unwrap_or_default()));
-    Ok(ParsedWifiQr {
+    let code = WifiQr {
         ssid_hex: crate::model::ssid_hex(&ssid_bytes),
         ssid,
         ssid_bytes,
@@ -144,9 +122,9 @@ pub(crate) fn parse_wifi_qr(payload: &str) -> Result<ParsedWifiQr> {
             Some("true") | Some("TRUE") | Some("True") | Some("1")
         ),
         has_password: password.is_some(),
-        password,
         wep_key_type,
-    })
+    };
+    Ok(ParsedWifiQr { code, password })
 }
 
 /// Splits `key:value;` fields, honouring MECARD backslash escapes and the
@@ -265,11 +243,11 @@ fn qr_error(message: impl Into<String>, field: &str) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{WifiQrAuth, parse_wifi_qr, wifi_qr_payload};
+    use super::{WifiQrAuth, key_management_hint, parse_wifi_qr, wifi_qr_payload};
     use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
     use crate::model::WepKeyType;
     fn parse_error(payload: &str) -> ErrorReport {
-        let error = parse_wifi_qr(payload).expect_err("rejected payload");
+        let error = parse_wifi_qr(payload).err().expect("rejected payload");
         ErrorReport::from_error(&error, ErrorOperation::Unknown)
     }
 
@@ -329,15 +307,15 @@ mod tests {
         ] {
             assert_eq!(wifi_qr_payload(auth, ssid, password, hidden), expected);
             let parsed = parse_wifi_qr(expected).unwrap();
-            assert_eq!(parsed.ssid, ssid);
+            assert_eq!(parsed.code.ssid, ssid);
             assert_eq!(parsed.password.as_deref(), password);
-            assert_eq!(parsed.hidden, hidden);
-            match parsed.auth {
-                WifiQrAuth::Sae => assert_eq!(parsed.auth.key_management_hint(), Some("sae")),
+            assert_eq!(parsed.code.hidden, hidden);
+            match parsed.code.auth {
+                WifiQrAuth::Sae => assert_eq!(key_management_hint(parsed.code.auth), Some("sae")),
                 WifiQrAuth::Wep => {
-                    assert_eq!(parsed.auth.key_management_hint(), Some("wep"));
+                    assert_eq!(key_management_hint(parsed.code.auth), Some("wep"));
                     assert_eq!(
-                        parsed.wep_key_type,
+                        parsed.code.wep_key_type,
                         Some(if password == Some("abcdef0123") {
                             WepKeyType::Key
                         } else {
@@ -347,7 +325,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let wire = serde_json::to_value(parsed).unwrap();
+            let wire = serde_json::to_value(parsed.code).unwrap();
             assert_eq!(wire["has_password"], password.is_some());
             assert!(wire.get("password").is_none());
         }
@@ -369,7 +347,7 @@ mod tests {
             ("WIFI:T:nopass;S:a:b;;", "a:b"),
         ] {
             let parsed = parse_wifi_qr(payload).unwrap();
-            assert_eq!(parsed.ssid, ssid);
+            assert_eq!(parsed.code.ssid, ssid);
             assert_eq!(parsed.password, None);
         }
     }

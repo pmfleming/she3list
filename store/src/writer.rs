@@ -6,21 +6,23 @@
 //! transaction sends its statements one by one, so a service that hangs loses
 //! its transaction and nothing else.
 use crate::{
-    config::Registration,
+    choice::{Broken, NotDone},
+    config::{Registration, TableLimit},
     engine::{self, Connection, Output},
-    error::{EngineError, WriteError},
-    faults::Fault,
-    files::{self, Layout, Lock},
+    error::{EngineError, Unavailable, Why, WriteError},
+    faults::{Fault, Faults},
+    files::{self, Identity, Layout, Lock, Mark},
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
-    session,
+    session::{self, Finding, Wish},
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
@@ -29,7 +31,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Suspicion, must_leave, suspect},
+    recovery::{Copies, Request, Suspicion, deletes, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -41,6 +43,9 @@ const SWEEP_ROWS: u64 = 2000;
 /// How long the first attempt to get a namespace's file waits for its owner. A
 /// process that was just killed is gone in a moment.
 const DYING: Duration = Duration::from_secs(1);
+/// How often the pause between two attempts to open an unclear file doubles.
+/// Each of them reads the whole file.
+const DOUBLINGS: u32 = 5;
 
 /// Why the open database must be closed.
 enum Leave {
@@ -112,12 +117,36 @@ struct Upkeep {
     pending: bool,
 }
 
+/// What the snapshots of a database that cannot be opened are worth. Finding out
+/// reads them completely, so it is remembered for as long as they do not change.
+#[derive(Default)]
+struct Offer {
+    seen: Vec<(PathBuf, Option<Mark>)>,
+    snapshot_ms: Option<i64>,
+    bad_snapshots: usize,
+}
+
+/// The question that is open.
+struct Question {
+    /// The file that it is about, if there is one, and how that looked.
+    file: Option<Mark>,
+    broken: Broken,
+}
+
 pub(crate) struct Writer {
     shared: Arc<Shared>,
     upkeep: Vec<Upkeep>,
+    question: Option<Question>,
+    offer: Option<Offer>,
+    /// The latest name that a question had. No two have the same.
+    asked_ms: i64,
+    /// Attempts to open an unclear file since somebody asked for one.
+    tries: u32,
     /// The file this process last called damaged, and how often that turned
     /// out to be wrong.
-    suspected: Option<(u64, u64)>,
+    suspected: Option<Identity>,
+    /// The file that this process had open last.
+    last: Option<Identity>,
     false_alarms: u32,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
@@ -140,7 +169,12 @@ impl Writer {
         Self {
             shared,
             upkeep,
+            question: None,
+            offer: None,
+            asked_ms: 0,
+            tries: 0,
             suspected: None,
+            last: None,
             false_alarms: 0,
             patience: DYING,
         }
@@ -164,17 +198,165 @@ impl Writer {
                     };
                     (pause, waiting, detail.to_owned())
                 }
-                Err(failure) => (config.retry, failure.waiting, failure.detail),
+                Err(mut failure) => {
+                    if let Some(finding) = failure.finding.take() {
+                        let Err(error) = self.note_question(finding.mark) else {
+                            self.await_choice(&finding, failure.detail);
+                            continue;
+                        };
+                        failure.waiting = Waiting::Unavailable;
+                        failure.detail.push_str(
+                            "; nobody is asked what to do yet, because that cannot be written \
+                             down: ",
+                        );
+                        failure.detail.push_str(&error.to_string());
+                    }
+                    (config.retry, failure.waiting, failure.detail)
+                }
             };
             tracing::warn!(?waiting, detail, "the database is closed");
             self.shared.file_closed(waiting, &detail);
+            self.keep_or_refuse(waiting, detail);
             self.shared.pause(Instant::now() + pause);
         }
-        self.shared
-            .file_closed(Waiting::Unavailable, "the store was shut down");
+        let detail = "the store was shut down";
+        self.shared.file_closed(Waiting::Unavailable, detail);
+        self.keep_or_refuse(Waiting::Unavailable, detail.into());
         // Let go of the namespaces before anyone hears that this has ended.
         self.upkeep.clear();
         self.shared.attend(|inner| inner.stopped = true);
+    }
+
+    /// The database is closed, and not because of a question. Others may be in
+    /// the way for a moment: then the question stays, and so does what somebody
+    /// has chosen, to be tried again, unless he has waited for too long. For any
+    /// other reason no choice helps, so there is no question, and whoever has
+    /// answered it hears why. The two never part: a choice without its question
+    /// would not be carried out, and nobody would hear of it.
+    fn keep_or_refuse(&mut self, waiting: Waiting, detail: String) {
+        let why = Unavailable {
+            why: Why::Waiting(waiting),
+            detail,
+        };
+        match waiting {
+            Waiting::Recovery | Waiting::Opening | Waiting::Reopening => {
+                if self.shared.overdue() {
+                    self.shared.settle(Err(why.into()));
+                }
+            }
+            Waiting::Choice
+            | Waiting::OwnedElsewhere
+            | Waiting::OtherEngine
+            | Waiting::Unavailable => {
+                self.question = None;
+                // First, so that nobody can answer it any more.
+                self.shared.inner().broken = None;
+                self.shared.settle(Err(why.into()));
+            }
+        }
+    }
+
+    /// Nobody is asked before that is on disk. Otherwise the next start, which
+    /// may come before the answer, would know nothing of the question, and
+    /// replace the database if that is what was laid down. If the question is
+    /// open already, it stays.
+    fn note_question(&self, about: Option<Mark>) -> Result<(), EngineError> {
+        let shared = &self.shared;
+        let faults = &shared.config.faults;
+        let noted = faults.fail(Fault::Question);
+        let noted = noted.and_then(|()| Ok(session::note_question(&shared.layout, about)?));
+        match noted {
+            Err(error) if self.question.is_some() => {
+                tracing::error!(%error, "a restart may replace the database without an answer");
+                Ok(())
+            }
+            noted => noted,
+        }
+    }
+
+    /// The database cannot be opened. Say why and what can be done, and go on
+    /// without it until somebody has chosen, the file has changed or, if that
+    /// may help, some time has passed.
+    fn await_choice(&mut self, finding: &Finding, detail: String) {
+        let shared = Arc::clone(&self.shared);
+        if shared.inner().asked.is_some() {
+            // It may have failed because of a snapshot.
+            self.offer = None;
+        }
+        let (snapshot_ms, bad_snapshots) = self.look_at_snapshots();
+        let file = finding.mark;
+        let same = self.question.take().filter(|open| {
+            open.file == file
+                && open.broken.problem == finding.problem
+                && open.broken.snapshot_ms == snapshot_ms
+        });
+        if same.is_none() {
+            self.asked_ms = files::now_ms().max(self.asked_ms + 1);
+        }
+        let broken = Broken {
+            found_ms: self.asked_ms,
+            problem: finding.problem,
+            detail,
+            last_write_ms: finding.last_write_ms,
+            snapshot_ms,
+            bad_snapshots,
+            deletes: deletes(shared.layout.copies, None),
+            copies: shared.layout.copies,
+        };
+        if same.is_none_or(|open| open.broken != broken) {
+            tracing::error!(?broken, "the database waits for a choice");
+        }
+        self.question = Some(Question {
+            file,
+            broken: broken.clone(),
+        });
+        shared.put_question(broken.clone(), |request| {
+            if request == Request::RestoreSnapshot && snapshot_ms.is_none() {
+                NotDone::NoSnapshot
+            } else {
+                NotDone::StillBroken(broken)
+            }
+        });
+        let until = finding.passing.then(|| {
+            let pause = shared.config.retry * 2_u32.pow(self.tries.min(DOUBLINGS));
+            Instant::now() + pause
+        });
+        self.tries = self.tries.saturating_add(1);
+        let main = shared.layout.main();
+        shared.await_choice(until, || Mark::of(&main) != finding.mark);
+        let tried_again =
+            shared.inner().asked.as_ref().map(|asked| asked.request) == Some(Request::TryAgain);
+        if tried_again || Mark::of(&main) != finding.mark {
+            (self.tries, self.false_alarms) = (0, 0);
+        }
+    }
+
+    /// When the newest good snapshot was taken, and how many are no use.
+    fn look_at_snapshots(&mut self) -> (Option<i64>, usize) {
+        let layout = &self.shared.layout;
+        let seen: Vec<_> = snapshots::list(layout)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|found| {
+                let mark = Mark::of(&found.path);
+                (found.path, mark)
+            })
+            .collect();
+        let known = self.offer.take().filter(|offer| offer.seen == seen);
+        let offer = known.unwrap_or_else(|| match session::pick(layout) {
+            Ok(picked) => Offer {
+                seen,
+                snapshot_ms: picked.good.map(|good| good.taken_ms),
+                bad_snapshots: picked.bad,
+            },
+            Err(error) => {
+                tracing::error!(%error, "the snapshots cannot be read");
+                Offer::default()
+            }
+        });
+        let answer = (offer.snapshot_ms, offer.bad_snapshots);
+        self.offer = Some(offer);
+        answer
     }
 
     /// The writer panicked. The connection is gone, and with it whatever was
@@ -183,11 +365,11 @@ impl Writer {
         tracing::error!("the store's writer panicked");
         if let Some(live) = self.shared.set_live(None) {
             live.close();
-        }
-        let index = self.shared.inner().last_turn;
-        if index < self.upkeep.len() {
-            self.shared
-                .event(index, Event::UncertainWrite, "the writer failed");
+            let index = self.shared.inner().last_turn;
+            if index < self.upkeep.len() {
+                self.shared
+                    .event(index, Event::UncertainWrite, "the writer failed");
+            }
         }
         Err(session::NotOpened::new(
             Waiting::Unavailable,
@@ -238,20 +420,34 @@ impl Writer {
     fn session(&mut self) -> Result<Leave, session::NotOpened> {
         let shared = Arc::clone(&self.shared);
         let config = &shared.config;
-        if suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp {
+        // Of a file of its own, nobody else can say whether it is sound. One that
+        // all processes share may well serve the others, so nobody is asked.
+        let distrusted = suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp;
+        if distrusted && shared.layout.only.is_none() {
             return Err(session::NotOpened::new(
                 Waiting::Unavailable,
-                "this process keeps finding damage that a check does not confirm",
+                session::DISTRUSTED,
             ));
         }
         match shared.layout.only {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let opened = session::open(config, &shared.layout, || shared.stopping());
+        // Without a question, the file was opened for him, and closed again
+        // before his namespace could be used. Whatever is wrong with it now, he
+        // has seen nothing of it. To look again is still what he wants.
+        let asked = self.question.is_some();
+        let request = shared.take_up();
+        let wish = Wish {
+            request: request.filter(|request| asked || *request == Request::TryAgain),
+            about: self.question.as_ref().and_then(|question| question.file),
+            asked,
+            distrusted,
+        };
+        let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
             // Nobody raises an alarm before the last one has been dealt with.
-            let file = session::identity(&shared.layout.main()).ok();
+            let file = Identity::of(&shared.layout.main()).ok();
             self.false_alarms = if file.is_some() && file == self.suspected {
                 self.false_alarms + 1
             } else {
@@ -260,6 +456,11 @@ impl Writer {
             self.suspected = file;
         }
         let mut opened = opened?;
+        (self.question, self.offer, self.tries) = (None, None, 0);
+        if distrusted {
+            // It is another file now.
+            self.false_alarms = 0;
+        }
         // The same file again means the check found nothing wrong with it.
         if let Some(suspected) = self.suspected.take() {
             self.false_alarms = if suspected == opened.file {
@@ -268,25 +469,54 @@ impl Writer {
                 0
             };
         }
+        // However short the file was closed: what a service remembers, and what
+        // it has queued, was about the one before.
+        let before = self.last.replace(opened.file);
+        if before.is_some_and(|before| before != opened.file) {
+            let detail = "another file has taken the place of the database";
+            shared.file_closed(Waiting::Opening, detail);
+        }
         let connection = {
-            let _reading = turns::reading(&shared.layout, config.busy_wait)?;
+            let stopping = || shared.stopping();
+            let _reading = turns::reading(&shared.layout, config.busy_wait, stopping)?;
             let connection = opened.connections.pop().ok_or_else(|| {
                 EngineError::Other("the database was opened without connections".into())
             })?;
-            engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+            // Several namespaces in one file have this connection together.
+            let largest = shared
+                .inner()
+                .slots
+                .iter()
+                .map(|slot| slot.registration.write_cache_kib)
+                .max();
+            let cache_kib = largest.unwrap_or(config.read_cache_kib);
+            engine::configure_writer(&connection, config.busy_wait, cache_kib)?;
             connection
         };
         let file = opened.file;
-        let live = Live::new(opened, config.clone(), shared.layout.clone())?;
+        let live = Live::new(opened, config.clone(), shared.layout.clone(), || {
+            shared.stopping()
+        })?;
+        #[cfg(test)]
+        let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
         shared.attend(|inner| {
             inner.open = true;
+            inner.broken = None;
             inner.damage = None;
             inner.detail.clear();
         });
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
+        // If the file has been replaced, its last writes are in the log only,
+        // and the next start asks about that.
+        if matches!(leave, Leave::Stop)
+            && !live.opened.replaced(&shared.layout)
+            && let Err(error) = turns::leave_no_log(&connection, &shared.layout)
+        {
+            tracing::warn!(%error, "the log stays beside the database");
+        }
         shared.set_live(None);
         drop(connection);
         live.close();
@@ -372,7 +602,7 @@ impl Writer {
             return Some(Leave::Recover(if replaced {
                 "the database file was deleted or replaced".into()
             } else {
-                "recovery was asked for".into()
+                "a check was asked for".into()
             }));
         }
         if emptying(files::length(&self.shared.layout.log())) == Emptying::CloseEverywhere {
@@ -395,8 +625,11 @@ impl Writer {
         }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
-            if lifecycle::wants_preparing(core)
-                && let Some(leave) = self.prepare(connection, index, &registration)
+            // Whoever has answered a question about the file wants his namespace
+            // back, also one that was disabled or fenced before.
+            let asked = self.shared.asked_through(index);
+            if (asked || lifecycle::wants_preparing(core))
+                && let Some(leave) = self.prepare(connection, index, &registration, asked)
             {
                 return Some(leave);
             }
@@ -411,17 +644,32 @@ impl Writer {
         self.tidy(connection)
     }
 
+    /// Make a namespace usable, or say why it is not. With `asked`, somebody
+    /// waits to hear that, and only once it is settled is he told and is the
+    /// namespace brought back: a request that fails brings nothing back.
     fn prepare(
         &mut self,
         connection: &Connection,
         index: usize,
         registration: &Registration,
+        asked: bool,
     ) -> Option<Leave> {
         let shared = Arc::clone(&self.shared);
+        let failed = |waiting: Waiting, detail: String| {
+            let why = Why::Waiting(waiting);
+            shared.settle(Err(Unavailable { why, detail }.into()));
+        };
+        // A fenced namespace stays fenced, but whoever has asked hears why.
+        let rejected = |refusal: Refusal, detail: String| {
+            shared.event(index, Event::Rejected(refusal), &detail);
+            if asked {
+                let why = Why::Disabled(refusal);
+                shared.settle(Err(Unavailable { why, detail }.into()));
+            }
+        };
         let fault = shared.inner().slots[index].fault.clone();
         if let Some(fault) = fault {
-            let event = Event::Rejected(Refusal::RegistrationInvalid);
-            shared.event(index, event, &fault);
+            rejected(Refusal::RegistrationInvalid, fault);
             return None;
         }
         if self.upkeep[index].ownership.is_none() {
@@ -430,14 +678,17 @@ impl Writer {
                 Ok(None) => {
                     let detail = "another process writes this namespace";
                     shared.event(index, Event::OwnershipRefused, detail);
+                    if asked {
+                        failed(Waiting::OwnedElsewhere, detail.into());
+                    }
                     return None;
                 }
                 Err(error) => {
-                    shared.event(
-                        index,
-                        Event::FileClosed(Waiting::Unavailable),
-                        &error.to_string(),
-                    );
+                    let detail = error.to_string();
+                    shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                    if asked && shared.overdue() {
+                        failed(Waiting::Unavailable, detail);
+                    }
                     return None;
                 }
             }
@@ -448,16 +699,32 @@ impl Writer {
             "the namespace is being prepared",
         );
         let deadline = Instant::now() + shared.config.migration_limit;
-        match namespaces::prepare(
-            connection,
-            registration,
-            (&shared.layout, shared.config.busy_wait),
-            deadline,
-        ) {
-            Ok(()) => shared.event(index, Event::Prepared, ""),
-            Err(NotPrepared::Rejected(refusal, detail)) => {
-                shared.event(index, Event::Rejected(refusal), &detail);
+        let faults = &shared.config.faults;
+        let prepared = faults
+            .fail(Fault::PrepareBusy)
+            .and_then(|()| faults.fail(Fault::PrepareErrs))
+            .map_err(NotPrepared::Later)
+            .and_then(|()| {
+                namespaces::prepare(
+                    connection,
+                    registration,
+                    (&shared.layout, shared.config.busy_wait),
+                    deadline,
+                )
+            });
+        match prepared {
+            Ok(()) => {
+                if asked {
+                    let because = "the service asked for a recovery";
+                    shared.event(index, Event::ReopenRequested, because);
+                    shared.event(index, Event::OwnershipTaken, because);
+                }
+                shared.event(index, Event::Prepared, "");
+                if asked {
+                    shared.settle(Ok(()));
+                }
             }
+            Err(NotPrepared::Rejected(refusal, detail)) => rejected(refusal, detail),
             Err(NotPrepared::Later(error)) => {
                 if let Some(reason) = error.alarm() {
                     return Some(Leave::Recover(reason));
@@ -466,6 +733,9 @@ impl Writer {
                 // could not be closed needs a new connection.
                 let detail = error.to_string();
                 shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                if asked && shared.overdue() {
+                    failed(Waiting::Unavailable, detail.clone());
+                }
                 if engine::in_transaction(connection) || error != EngineError::Busy {
                     return Some(Leave::Reopen(detail));
                 }
@@ -476,10 +746,12 @@ impl Writer {
 
     fn perform(&mut self, connection: &Connection, index: usize, job: Job) -> Option<Leave> {
         let (registration, _) = self.registration(index);
+        let faults = &self.shared.config.faults;
         let leave = match job.work {
             Work::Batch { statements, reply } => {
                 let mut changed = 0;
-                let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+                let limit = registration.transaction_limit;
+                let ended = self.transact(connection, limit, faults, |deadline| {
                     for statement in &statements {
                         self.shared.config.faults.fail(Fault::Damage)?;
                         changed += engine::run(
@@ -541,14 +813,15 @@ impl Writer {
         Ok(())
     }
 
-    /// Run one transaction from `BEGIN` to its settled end.
+    /// Run one transaction from `BEGIN` to its settled end. `faults` are those
+    /// that may strike it.
     fn transact<T>(
         &self,
         connection: &Connection,
         limit: Duration,
+        faults: &Faults,
         body: impl FnOnce(Instant) -> Result<T, Undo>,
     ) -> Ended<T> {
-        let faults = &self.shared.config.faults;
         // The wait for other processes is bounded by the busy timeout. The
         // time limit starts once the lock is ours.
         let turn = match turns::begin(
@@ -757,7 +1030,9 @@ impl Writer {
                 }
             }
         };
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        let limit = registration.transaction_limit;
+        let faults = &self.shared.config.faults;
+        let ended = self.transact(connection, limit, faults, |deadline| {
             let (commands, receive) = mpsc::sync_channel(1);
             let reason = Arc::new(OnceLock::new());
             let begun = Begun {
@@ -810,20 +1085,25 @@ impl Writer {
         let now = files::now_ms();
         let interval =
             i64::try_from(self.shared.config.sweep_interval.as_millis()).unwrap_or(i64::MAX);
-        let smallest = registration
-            .limits
-            .iter()
-            .map(|limit| limit.max_rows())
-            .min();
+        // Without a table that loses its old rows there is nothing to do.
+        let smallest = registration.limits.iter().filter_map(TableLimit::kept);
+        let smallest = smallest.min()?;
         let upkeep = &mut self.upkeep[index];
         let due = store_logic::due(upkeep.last_sweep_ms, now, interval);
-        let slack = retention::slack(smallest.unwrap_or(0));
+        let slack = retention::slack(smallest);
         if !upkeep.pending && !retention::sweep_now(upkeep.changed_since_sweep, slack, due) {
             return None;
         }
+        #[cfg(test)]
+        self.shared
+            .sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Always more than the last write brought in, so a sweep catches up.
         let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        // A fault that a test arms is meant for a service's write. This can run
+        // at any moment, also for another namespace, and would use it up.
+        let (limit, faults) = (registration.transaction_limit, Faults::default());
+        let ended = self.transact(connection, limit, &faults, |deadline| {
             Ok(namespaces::sweep(connection, registration, most, deadline)?)
         });
         let upkeep = &mut self.upkeep[index];
@@ -850,6 +1130,9 @@ impl Writer {
 
     /// Start a snapshot beside the writer if one is due or was asked for.
     fn start_snapshot(&self, live: &Arc<Live>) {
+        if self.shared.layout.copies != Copies::Snapshots {
+            return;
+        }
         let config = &self.shared.config;
         let interval = config
             .snapshot_interval
@@ -946,5 +1229,54 @@ fn take_snapshot(
     }
     if damage.is_some() {
         shared.attend(|inner| inner.damage = damage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Files, Overflow, Registration, Statement, Store, TableLimit, testing};
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
+
+    /// A small table that refuses rows has none to delete, so it does not make
+    /// the store look for old rows more often in the others.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_table_that_loses_rows_is_swept() {
+        let keep = TableLimit::KeepNewest {
+            table: "alpha__log",
+            order_by: "id",
+            max_rows: 1000,
+            max_age: None,
+        };
+        let refuse = |table, max_rows| TableLimit::RefuseBeyond { table, max_rows };
+        for files in [Files::PerNamespace, Files::Shared] {
+            // One sweep when the namespace is ready, and none for twenty rows.
+            for (limit, sweeps) in [(keep.clone(), 1), (refuse("alpha__log", 1000), 0)] {
+                let root = tempfile::tempdir().expect("directory");
+                let mut config = testing::quick_config(root.path());
+                config.files = files;
+                let own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                    .migration(
+                        "CREATE TABLE alpha__one(id INTEGER PRIMARY KEY) STRICT;
+                         CREATE TABLE alpha__log(id INTEGER PRIMARY KEY) STRICT;",
+                    )
+                    .limit(refuse("alpha__one", 1))
+                    .limit(limit);
+                let store = Store::start(config, vec![own]);
+                let namespace = store.namespace("alpha");
+                let ready = namespace.ready_within(Duration::from_secs(20)).await;
+                let ready = ready.expect("ready");
+                for _ in 0..20 {
+                    let row = Statement::new("INSERT INTO alpha__log DEFAULT VALUES", vec![]);
+                    ready.write(vec![row]).await.expect("written");
+                }
+                let shared = Arc::clone(&store.parts[0]);
+                assert!(store.shutdown(Duration::from_secs(20)).await);
+                let counted = shared.sweeps.load(Ordering::Relaxed);
+                assert_eq!(counted, sweeps, "{files:?}");
+            }
+        }
     }
 }

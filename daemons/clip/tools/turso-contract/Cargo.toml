@@ -12,5 +12,5 @@ path = "../../examples/turso_contract.rs"
 [dependencies]
 anyhow = "1"
 futures-lite = "2.6"
-turso = { workspace = true, features = ["fts"] }
+turso = { workspace = true }
 tempfile = "3"

@@ -11,7 +11,8 @@ use crate::cli::{
     Command, HotspotCommand, HotspotStartOptions, NetworkCommand, ProfileCommand, ScanOptions,
     VpnCommand, VpnConnectOptions, WifiCommand,
 };
-use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH, Method, Stream};
+use crate::protocol::{Method, Stream};
+use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
 mod safety;
 
@@ -39,7 +40,7 @@ pub(crate) async fn try_forward_command(command: &Command) -> Result<ForwardOutc
             return Ok(ForwardOutcome::Unavailable);
         }
     };
-    let proxy = Proxy::new(&connection, DBUS_BUS_NAME, DBUS_OBJECT_PATH, DBUS_INTERFACE)
+    let proxy = Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)
         .await
         .context("create nm-daemon D-Bus proxy")?;
     dispatch_forward(&proxy, command).await
@@ -239,7 +240,7 @@ async fn run_operation(
     let events = match proxy.receive_signal("Event").await {
         Ok(events) => events,
         Err(error) => {
-            tracing::debug!(%method, %error, "could not receive daemon events");
+            tracing::debug!(method = method.name(), %error, "could not receive daemon events");
             return Ok(unavailable());
         }
     };
@@ -351,8 +352,8 @@ fn parse_response(response_json: &str) -> Result<Value> {
     let value: Value =
         serde_json::from_str(response_json).context("parse nm-daemon response JSON")?;
     anyhow::ensure!(
-        value["protocol"] == crate::output::API_PROTOCOL
-            && value["version"] == crate::output::API_VERSION
+        value["protocol"] == nm_api::NAME
+            && value["version"] == nm_api::VERSION
             && value["ok"].is_boolean(),
         "invalid nm-daemon response envelope"
     );
@@ -398,8 +399,8 @@ fn event_error(event: &Value) -> Value {
         .map(|result| json!({ "result": result }))
         .unwrap_or_else(|| json!({}));
     json!({
-        "protocol": crate::output::API_PROTOCOL,
-        "version": crate::output::API_VERSION,
+        "protocol": nm_api::NAME,
+        "version": nm_api::VERSION,
         "ok": false,
         "error": {
             "code": event.pointer("/error/code").and_then(Value::as_str).unwrap_or(fallback_code),

@@ -7,7 +7,9 @@ policy IPC, fallback backend or Rust bootstrap exception remains.**
 
 This release deliberately starts a new history at
 `${XDG_DATA_HOME:-$HOME/.local/share}/clip-daemon/history/history.db`.
-Old history and favorites are not imported. Production activation is separate:
+The histories of Ringboard and of the QML shell are not imported, but a history that an earlier
+version of this daemon made is taken over at the first start; see
+[the store](src/history_store/README.md#an-older-history). Production activation is separate:
 see the installation and cutover notes in `docs/installation.md`. `docs/` holds
 local working notes that are not tracked in git, except
 [what a move to the project store takes](docs/move-to-the-project-store.md).
@@ -29,6 +31,7 @@ just check
 just storage-contract
 just backend-regressions
 just benchmark-history
+just benchmark-search
 just live-acceptance
 ```
 
@@ -48,6 +51,8 @@ physical-device power-loss or real-login test.
 
 - One exclusively locked storage-owner thread, 32 queued commands and a 128 MiB
   admitted-input budget. Reads select bounded metadata pages, not full payload catalogs.
+- Contents above 64 KiB are files of their own in `history.db-contents`, beside the
+  database. They are private, and their names say nothing about what is in them.
 - STRICT tables, foreign keys, indexed lookup/order, exact-byte deduplication,
   revision predicates and atomic retention/edit/favorite/delete/wipe transactions.
 - FULL synchronous commits; acknowledgements follow COMMIT. Ambiguous commits or
@@ -56,34 +61,111 @@ physical-device power-loss or real-login test.
 - Default retention: 1,000 regular entries, 100 favorites, 16 MiB per entry,
   256 MiB total payload. Hard per-entry ceiling: 64 MiB, including capture and
   settings. Byte pressure can evict favorites after regular entries.
-- Fresh/missing preferences default to **paused**. An unreadable or invalid file
-  fails closed without disabling the API: capture stays paused, retention adopts
-  the limits the store last enforced (nothing is pruned), `settings.get` reports
-  `load_error`, and the next pause/resume or settings update rewrites the file.
-  Explicitly resume capture through Shelllist. Existing valid pause/private intent
-  is respected; no native Ringboard settings are adopted.
+- **The limits are stored in the history** and nowhere else, with the choice whether the list
+  leaves out the picture that came of an entry. A history that has lost them, or has some that
+  no history can have, gets the default ones. Nothing is removed at the start then, but the
+  next recorded entry removes the oldest above them; `excess` in `settings.get` says how many
+  that is, so that higher limits can be set before. After `reset-store` the new history
+  has the default limits too, and `import-history` keeps to these.
+- **Whether to record** is one word, `on`, `paused` or `private`, in
+  `$XDG_STATE_HOME/clip-daemon/recording`. It is a file and not part of the database because it
+  is the person's choice and not the history's: it must be known also when the history cannot be
+  read, and hold on after a wipe, `reset-store` or a restored history. Without the file, or
+  with something else in it, recording is **paused** until somebody switches it on; `load_error`
+  in `settings.get` says so if the file is there but of no use.
 - Pause/private acknowledgement fences in-flight submissions. Resume skips the
   existing selection, so private-interval content is not replayed. Explicit copy,
   publication and edits remain independent of automatic capture.
 - Sensitive publication advertises exclusion markers and never writes history.
   Capture rejects entire sensitive offers, including markers after MIME overflow.
 
-Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
-no automatic destructive reset and no lossless rollback path. A store of schema 1 is
-migrated to 2 when it is opened. `export-history` and `import-history` carry content,
+### What is left after deleting
+
+- **A wipe** makes a new, empty database, and removes the old one with its log, all content
+  files, thumbnails, staged pictures and generated images, and every store that `reset-store`
+  moved aside. When it has answered, nothing of
+  the history is in a file of the daemon, unless it says so: if something could not be
+  removed, all the rest still is, the answer is `ok`, and its `warning` names what is left and
+  why. That may be a generated image whose folder others can write to, which has a second
+  name (a hard link), or in whose place there is another file: the daemon removes only what it
+  can prove to be its own. The next start tries again; a generated image
+  that is less than a minute old by then goes a minute later. A store that was moved aside
+  waits for the next wipe. Only one thing is not found: a generated image whose record is in
+  a store that was moved aside. It stays in `Pictures/Screenshots/clipboard-history`.
+  A wipe that answers with an error has removed nothing, unless the error says that the
+  outcome is unknown. Recording goes on after every wipe if it was on before.
+- **A wipe that is cut off is finished by the next start.** From the moment that the history is
+  empty until all the rest is done there is a file `history.db-wiping`. A start that finds it
+  clears the clipboard and removes what was made from the history before it records anything.
+  `reset-store` leaves that file where it is.
+- **A wipe clears the clipboard too**, whichever program owns it: the daemon sets the
+  selection of every seat to nothing, the compositor tells the owner, and the daemon looks
+  at every seat what came of it. What the daemon held of it in memory is dropped. If something
+  is left on a seat, was put back by another program, or if the compositor does not answer,
+  the `warning` says which of these it is. A compositor that does not answer within three
+  seconds is not asked to clear anything, so that it does not take later what was copied
+  since. What is copied after the wipe is recorded as ever, and what could not be cleared is
+  not recorded again when the daemon starts with it there. Not
+  cleared are the primary selection (the middle mouse button), which the daemon neither
+  records nor sets, and what other programs keep: text already pasted, or a clipboard manager
+  with a history of its own, which may also put it back later.
+- **Deleting one or some entries** takes them out of the history and removes their content
+  files and thumbnails before the answer. **It does not clean the database file:** the
+  engine does not overwrite what it deletes, so their text may stay there, with its preview
+  and digest, until something else happens to be written over it. The same goes for what an
+  entry said before it was edited, and for what the limits push out. Only a wipe leaves
+  nothing. The answers to a deletion, to an edit, and to a change of the limits that
+  removes entries say so, for whoever shows them to the person.
+- **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
+  or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
+  likes; so do snapshots and backups of the file system. Against that only an encrypted
+  disk helps. Archives of `export-history` are the person's own copies, and no wipe touches
+  them.
+
+### A damaged history
+
+If the history is found damaged when the daemon starts (an unknown schema, a cut off, emptied
+or changed file, or a log or contents without their database; also in the layout of schema 1
+or 2), nothing is deleted, replaced, moved or added, and
+**the daemon runs without a history**: publishing and settings work, nothing is recorded, and
+everything about the history is refused as `history-unavailable` with the reason, also a wipe.
+To switch recording on or to change the limits is refused with it too, and saves nothing.
+`settings.get` has it in `error` in the place of the limits, subscribers get `unavailable`, and the log says it
+once. This stays so until the person has decided and the daemon starts again; `reset-store`
+moves the damaged store aside. If the database is only busy, or the disk fails to read or
+write, the daemon ends with an error, and systemd starts it again.
+
+If the storage engine gives up on the history while the daemon runs, no request hangs: each
+is refused with the place in the engine where that happened, `settings.get` has it, and with the next thing to
+record the daemon ends with an error, so that systemd starts it again.
+
+What only shows later, in a part of the file that no start reads, is an error of the
+request that needs it. An entry whose content file is missing or was cut short stays in the
+list. It cannot be used, and only the person deletes it.
+
+There is no lossless rollback path. A store of schema 1 or 2 is
+copied into a new one of schema 3 when it is opened, and then removed. `export-history` and `import-history` carry content,
 MIME type and favorites over, but not ids. Newly committed history must
 still survive ordinary restarts.
 
 ## Search and API
 
-Search is a **Unicode-lowercased literal substring**, not fuzzy matching or a query
-language. SQL verifies matches against separate full-text content; native FTS
-trigrams narrow eligible candidates. Short/punctuation-only queries and oversized
-unindexed text fall back to SQL verification, not application-side payload scans.
+Search is a **literal piece of text** in either case, not fuzzy matching or a query
+language. There is no index: the texts are read, newest first, on a thread of their own,
+and in a full history of 100,000 entries a text that many of them have shows its first page
+after 10 to 60 ms. The whole search, and so a text that hardly any entry has, takes about a
+second. A caller has one search at a time: another text ends the one before, which is then
+answered with `superseded`, and nobody waits for it any more. A further page of the text
+before ends nothing. So a window with two views needs a connection for each. Eight searches
+can run at once; one more is refused as `busy`, and may be asked again.
 Pinned entries come first, then ordinary history; each group is ordered by
 recency. This ordering applies before pagination to both browsing and matching
 search results. Quotes, wildcards and punctuation are literal input.
 There is no accent stripping or canonical Unicode normalization.
+
+`clipboard.history.search` answers while the search runs: with what it has found so far, how
+much it has looked at, and whether it is complete. Asking again with the same text goes on
+with the same search. `clipboard.history.query` always waits for the exact total.
 
 `clipboard.history.query` accepts `cursor_mode: true` for owner/query/generation/
 revision-bound cursors (120-second expiry), or offsets for simple queries. Cursors
@@ -98,7 +180,7 @@ Useful commands:
 clip-daemon daemon
 clip-daemon store-status
 clip-daemon export-history ARCHIVE   # daemon stopped; before an engine upgrade
-clip-daemon reset-store              # moves the store aside, never deletes it
+clip-daemon reset-store              # moves the store aside; the next wipe deletes it
 clip-daemon import-history ARCHIVE   # daemon stopped
 clip-daemon debug protocol-registry
 clip-daemon client

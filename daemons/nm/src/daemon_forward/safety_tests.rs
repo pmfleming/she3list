@@ -15,8 +15,9 @@ use crate::sync_dbus::{Connection, Proxy, connection::Builder};
 use super::{ForwardOutcome, dispatch_forward, forward_connect, safety};
 use crate::cli::{Cli, Command, WifiCommand};
 use crate::error::{ErrorOperation, ErrorReport};
-use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH, Method, Stream};
+use crate::protocol::{Method, Stream};
 use crate::test_support::{bus::TestBus, workflows::isolated};
+use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
 #[derive(Clone, Copy)]
 enum Reply {
@@ -65,7 +66,7 @@ impl Service {
             .lock()
             .unwrap()
             .push(header.sender().unwrap().to_string());
-        if method == Method::OperationStatus.as_str() {
+        if method == Method::OperationStatus.name() {
             return Ok(self.status.lock().unwrap().clone());
         }
         // Model an effect accepted before the reply is lost. Never touch NM.
@@ -94,7 +95,7 @@ impl Service {
                 // owner's status read can recover the cached terminal result.
                 emitter
                     .emit(
-                        DBUS_INTERFACE,
+                        INTERFACE,
                         "Event",
                         &(Stream::WifiConnect.as_str(), "not JSON"),
                     )
@@ -126,7 +127,7 @@ impl Fixture {
         let status = Arc::new(Mutex::new(terminal_status().to_string()));
         let server = Builder::address(bus.address())
             .serve_at(
-                DBUS_OBJECT_PATH,
+                OBJECT_PATH,
                 Service {
                     reply,
                     effects: effects.clone(),
@@ -134,7 +135,7 @@ impl Fixture {
                     status: status.clone(),
                 },
             )
-            .name(DBUS_BUS_NAME)
+            .name(BUS_NAME)
             .build()?;
         let client = Builder::address(bus.address())
             .method_timeout(Duration::from_millis(500))
@@ -150,12 +151,7 @@ impl Fixture {
     }
 
     fn proxy(&self) -> Result<Proxy<'_>> {
-        Ok(Proxy::new(
-            &self.client,
-            DBUS_BUS_NAME,
-            DBUS_OBJECT_PATH,
-            DBUS_INTERFACE,
-        )?)
+        Ok(Proxy::new(&self.client, BUS_NAME, OBJECT_PATH, INTERFACE)?)
     }
 }
 
@@ -243,7 +239,7 @@ fn applied_but_unanswered_calls_never_fall_back() -> Result<()> {
                             result.is_err_and(|error| crate::output::is_reported_error(&error))
                         ),
                         _ => {
-                            assert_unknown(result, method.as_str());
+                            assert_unknown(result, method.name());
                         }
                     }
                     assert_eq!(fixture.effects.load(Ordering::SeqCst), 1);
@@ -269,7 +265,7 @@ fn absent_service_allows_direct_fallback_without_dispatch() -> Result<()> {
         || {
             let bus = TestBus::new()?;
             let connection = bus.connect()?;
-            let proxy = Proxy::new(&connection, DBUS_BUS_NAME, DBUS_OBJECT_PATH, DBUS_INTERFACE)?;
+            let proxy = Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)?;
             assert!(matches!(
                 connection.block_on(dispatch_forward(
                     proxy.inner(),
@@ -342,7 +338,7 @@ fn incomplete_or_foreign_status_keeps_outcome_unknown() -> Result<()> {
                         assert!(result.is_err_and(|error| crate::output::is_reported_error(&error)))
                     }
                     None => {
-                        let report = assert_unknown(result, Method::WifiConnectTarget.as_str());
+                        let report = assert_unknown(result, Method::WifiConnectTarget.name());
                         assert_eq!(report.details["request_id"], "connect-example");
                     }
                 }
@@ -370,11 +366,11 @@ fn recovery_is_pinned_to_acknowledging_daemon_not_replacement() -> Result<()> {
                 .client
                 .block_on(safety::call(proxy.inner(), Method::WifiConnectTarget, "{}"))?
                 .unwrap();
-            fixture._server.release_name(DBUS_BUS_NAME)?;
+            fixture._server.release_name(BUS_NAME)?;
             let replacement_owners = Arc::new(Mutex::new(Vec::new()));
             let _replacement = Builder::address(fixture._bus.address())
                 .serve_at(
-                    DBUS_OBJECT_PATH,
+                    OBJECT_PATH,
                     Service {
                         reply: Reply::Success,
                         effects: Arc::new(AtomicUsize::new(0)),
@@ -382,7 +378,7 @@ fn recovery_is_pinned_to_acknowledging_daemon_not_replacement() -> Result<()> {
                         status: Arc::new(Mutex::new(terminal_status().to_string())),
                     },
                 )
-                .name(DBUS_BUS_NAME)
+                .name(BUS_NAME)
                 .build()?;
             let recovered = fixture.client.block_on(safety::recover_terminal(
                 proxy.inner(),

@@ -148,6 +148,13 @@ pub(crate) fn version() -> Result<&'static str, EngineError> {
     }
 }
 
+/// How much of the database a connection keeps in memory. The engine takes no
+/// less than 200 pages.
+pub(crate) fn set_cache(connection: &Connection, kib: u32) -> Result<(), EngineError> {
+    let sql = format!("PRAGMA cache_size=-{kib}");
+    run(connection, &sql, &[], None).map(drop)
+}
+
 /// Settings of the connection that writes. Reading them back proves that the
 /// engine took them.
 pub(crate) fn configure_writer(
@@ -163,10 +170,10 @@ pub(crate) fn configure_writer(
         // enough for memory, and a writer killed after spilling would leave
         // frames there that stop every other writer (turso#9005).
         "PRAGMA cache_spill=OFF",
-        &format!("PRAGMA cache_size=-{cache_kib}"),
     ] {
         run(connection, sql, &[], None)?;
     }
+    set_cache(connection, cache_kib)?;
     if integer(connection, "PRAGMA synchronous", &[])? != Some(2)
         || integer(connection, "PRAGMA foreign_keys", &[])? != Some(1)
     {
@@ -183,12 +190,7 @@ pub(crate) fn configure_reader(
     cache_kib: u32,
 ) -> Result<(), EngineError> {
     connection.set_busy_timeout(busy_wait);
-    run(
-        connection,
-        &format!("PRAGMA cache_size=-{cache_kib}"),
-        &[],
-        None,
-    )?;
+    set_cache(connection, cache_kib)?;
     run(connection, "PRAGMA query_only=1", &[], None).map(drop)
 }
 
@@ -365,4 +367,24 @@ pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
 /// Whether this connection has a transaction open.
 pub(crate) fn in_transaction(connection: &Connection) -> bool {
     !connection.get_auto_commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine takes the cache that is asked for, and each connection its own.
+    #[test]
+    fn a_connection_gets_the_cache_that_is_set() {
+        let root = tempfile::tempdir().expect("directory");
+        let path = root.path().join("a.db");
+        let database = Database::open(&path, Mode::Private).expect("open");
+        let writer = database.connect().expect("connect");
+        let reader = database.connect().expect("connect");
+        configure_writer(&writer, Duration::ZERO, 64 << 10).expect("writer");
+        configure_reader(&reader, Duration::ZERO, 1 << 10).expect("reader");
+        let cache = |connection| integer(connection, "PRAGMA cache_size", &[]);
+        assert_eq!(cache(&writer), Ok(Some(-(64 << 10))));
+        assert_eq!(cache(&reader), Ok(Some(-(1 << 10))));
+    }
 }

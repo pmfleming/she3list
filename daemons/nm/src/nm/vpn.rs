@@ -5,6 +5,12 @@
 //! profiles are VPNs, which plugin serves them, whether activation will prompt
 //! for secrets, and the plugin's own state, banner, and typed failure reason.
 
+use crate::model::{
+    DisconnectStatus, NetworkConnectionSummary, SelectionKind, TypedReason, TypedReasonExt,
+    VpnActivationResult, VpnActiveStatus, VpnConnectStatus, VpnDisconnectResult, VpnProfileSummary,
+    VpnSelector, VpnState, VpnStatus, active_connection_state_reason, device_state_reason,
+    vpn_state_name, vpn_state_reason,
+};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -16,11 +22,6 @@ use super::{
     inventory::active_connection_state_name,
 };
 use crate::error::{DomainError, ErrorOperation, check_cancellation};
-use crate::model::{
-    NetworkConnectionSummary, SelectionKind, TypedReason, VpnActivationResult, VpnActiveStatus,
-    VpnDisconnectResult, VpnProfileSummary, VpnSelector, VpnStatus, active_connection_state_reason,
-    device_state_reason, vpn_state_name, vpn_state_reason,
-};
 use crate::variant::{setting, setting_string, value_string_map};
 
 const VPN_CONNECTION_IFACE: &str = "org.freedesktop.NetworkManager.VPN.Connection";
@@ -79,7 +80,7 @@ impl Nm {
             .with_context(|| format!("ActivateConnection for VPN profile {}", profile.id))?;
         match self.await_vpn_activation(&active_path, &profile.id, timeout, cancellation) {
             Ok(status) => Ok(VpnActivationResult {
-                status: "connected",
+                status: VpnConnectStatus::Connected,
                 message: format!("{} is connected", profile.id),
                 vpn: status,
             }),
@@ -102,7 +103,7 @@ impl Nm {
         });
         let Some(active) = active else {
             return Ok(VpnDisconnectResult {
-                status: "noop",
+                status: DisconnectStatus::Noop,
                 message: "No matching VPN connection is active".to_string(),
                 id: None,
                 uuid: None,
@@ -115,7 +116,7 @@ impl Nm {
             .call::<_, _, ()>("DeactivateConnection", &(path,))
             .with_context(|| format!("DeactivateConnection for VPN {}", active.id))?;
         Ok(VpnDisconnectResult {
-            status: "disconnected",
+            status: DisconnectStatus::Disconnected,
             message: format!("{} disconnected", active.id),
             id: Some(active.id),
             uuid: Some(active.uuid),
@@ -149,10 +150,7 @@ impl Nm {
                     ErrorOperation::VpnOperation,
                     "timed out waiting for the VPN to connect",
                 )
-                .with_detail(
-                    "vpn_state",
-                    status.vpn_state_name.unwrap_or(status.active_state_name),
-                )
+                .with_detail("vpn_state", state_word(&status))
                 .into());
             }
             std::thread::sleep(ACTIVATION_POLL);
@@ -173,7 +171,7 @@ impl Nm {
             return Err(vpn_activation_error(
                 profile_id,
                 vpn_state_reason(signal.reason),
-                vpn_state_name(signal.state),
+                vpn_state_name(signal.state).as_str(),
             ));
         }
         Err(DomainError::new(
@@ -220,11 +218,7 @@ impl Nm {
             specific_object: active.specific_object,
             devices: active.devices,
             activated_at_ms,
-            duration_ms: activated_at_ms.map(|at| {
-                crate::deadline::saturating_ms(
-                    crate::cache::now_ms().saturating_sub(u128::from(at)),
-                )
-            }),
+            duration_ms: activated_at_ms.map(|at| crate::cache::now_ms().saturating_sub(at)),
             default4: active.default4,
             default6: active.default6,
         }
@@ -322,20 +316,24 @@ fn vpn_failure(status: &VpnActiveStatus) -> Option<anyhow::Error> {
     };
     let reason = status
         .reason
+        .clone()
         .unwrap_or_else(|| active_connection_state_reason(0));
     // A disconnect the user asked for is not an activation failure.
     if !failed || (status.vpn_state == Some(NM_VPN_STATE_DISCONNECTED) && reason.expected()) {
         return None;
     }
-    Some(vpn_activation_error(
-        &status.id,
-        reason,
-        status.vpn_state_name.unwrap_or(status.active_state_name),
-    ))
+    Some(vpn_activation_error(&status.id, reason, state_word(status)))
+}
+
+/// The state of the VPN itself, or of its connection where it has no plugin.
+fn state_word(status: &VpnActiveStatus) -> &'static str {
+    status
+        .vpn_state_name
+        .map_or(status.active_state_name.as_str(), VpnState::as_str)
 }
 
 fn vpn_activation_error(id: &str, reason: TypedReason, state_name: &str) -> anyhow::Error {
-    let code = match reason.name {
+    let code = match reason.name.as_ref() {
         "no-secrets" => crate::error::ErrorCode::SecretRequired,
         "login-failed" => crate::error::ErrorCode::WrongPassword,
         _ => crate::error::ErrorCode::ActivationFailed,
@@ -459,7 +457,7 @@ mod tests {
             vpn_state_name: vpn_state.map(crate::model::vpn_state_name),
             reason: Some(vpn_state_reason(reason)),
             active_state,
-            active_state_name: "activating",
+            active_state_name: crate::model::ActiveState::Activating,
             profile_path: Some("/settings/2".to_string()),
             specific_object: None,
             devices: Vec::new(),

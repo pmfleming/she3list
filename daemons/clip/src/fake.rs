@@ -32,6 +32,8 @@ pub struct FakeBackend {
 pub(crate) struct TestHooks {
     fail_publication: bool,
     pub details_gate: Option<Arc<DetailsGate>>,
+    /// Something is written before every look at the revision; counts the looks.
+    pub restless: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub query_gate: Option<Arc<DetailsGate>>,
     pub operation_gate: Option<Arc<DetailsGate>>,
     operations: Option<Arc<TestOperations>>,
@@ -220,6 +222,12 @@ impl ClipboardBackend for FakeBackend {
     }
 
     async fn change_token(&self) -> BackendResult<u64> {
+        #[cfg(test)]
+        if let Some(looks) = &self.hooks.restless {
+            let looks = looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(looks < 1000, "nobody gives up");
+            return Ok(u64::MAX - 1000 + looks);
+        }
         Ok(self.entries()?.iter().map(|item| item.entry.revision).sum())
     }
 

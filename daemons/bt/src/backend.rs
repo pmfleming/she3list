@@ -2,10 +2,13 @@ use std::{error::Error, fmt, sync::Arc};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::Value;
 use tokio::sync::broadcast;
 
-use crate::model::Snapshot;
+use bt_api::{
+    model::Snapshot,
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+    replies::ErrorCode,
+};
 
 /// Thread-safe callback for non-sensitive operation stage names.
 pub type OperationProgress = Arc<dyn Fn(&'static str) + Send + Sync>;
@@ -22,22 +25,19 @@ pub enum BackendErrorKind {
 }
 
 impl BackendErrorKind {
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> ErrorCode {
         match self {
-            Self::Timeout => "timeout",
-            Self::DeviceUnavailable => "device-unavailable",
-            Self::Rejected => "rejected",
-            Self::Unavailable => "bluez-unavailable",
-            Self::InvalidInput => "validation-error",
-            Self::OperationFailed => "operation-failed",
+            Self::Timeout => ErrorCode::Timeout,
+            Self::DeviceUnavailable => ErrorCode::DeviceUnavailable,
+            Self::Rejected => ErrorCode::Rejected,
+            Self::Unavailable => ErrorCode::BluezUnavailable,
+            Self::InvalidInput => ErrorCode::ValidationError,
+            Self::OperationFailed => ErrorCode::OperationFailed,
         }
     }
 
     pub const fn retryable(self) -> bool {
-        matches!(
-            self,
-            Self::Timeout | Self::DeviceUnavailable | Self::Unavailable
-        )
+        matches!(self.code().retryable(), Some(true))
     }
 
     /// Wraps `message` as a classified failure of this kind.
@@ -70,134 +70,12 @@ impl fmt::Display for BackendError {
 
 impl Error for BackendError {}
 
-pub(crate) trait Params {
-    fn optional_bool(&self, name: &str) -> Result<Option<bool>>;
-    fn optional_string(&self, name: &str) -> Result<Option<&str>>;
-    fn require_bool(&self, name: &str) -> Result<bool>;
-    fn require_string(&self, name: &str) -> Result<&str>;
-    fn require_u32(&self, name: &str) -> Result<u32>;
-
-    fn require_strings(&self, first: &str, second: &str) -> Result<(&str, &str)> {
-        Ok((self.require_string(first)?, self.require_string(second)?))
-    }
+/// A parameter that the backend has come to. A wrong one is refused as wrong input.
+pub(crate) fn needed<T>(param: &Param<T>) -> Result<&T> {
+    param
+        .get()
+        .map_err(|refused| BackendErrorKind::InvalidInput.error(refused))
 }
-
-fn invalid_parameter(name: &str, expected: &str, optional: bool) -> anyhow::Error {
-    let qualifier = if optional {
-        "invalid optional"
-    } else {
-        "missing or invalid"
-    };
-    BackendErrorKind::InvalidInput.error(format!("{qualifier} {expected} parameter '{name}'"))
-}
-
-impl Params for Value {
-    fn optional_bool(&self, name: &str) -> Result<Option<bool>> {
-        match self.get(name) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::Bool(value)) => Ok(Some(*value)),
-            _ => Err(invalid_parameter(name, "boolean", true)),
-        }
-    }
-
-    fn optional_string(&self, name: &str) -> Result<Option<&str>> {
-        match self.get(name) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(value)) if !value.is_empty() => Ok(Some(value)),
-            _ => Err(invalid_parameter(name, "string", true)),
-        }
-    }
-
-    fn require_bool(&self, name: &str) -> Result<bool> {
-        self.get(name)
-            .and_then(Value::as_bool)
-            .ok_or_else(|| invalid_parameter(name, "boolean", false))
-    }
-
-    fn require_string(&self, name: &str) -> Result<&str> {
-        self.get(name)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| invalid_parameter(name, "string", false))
-    }
-
-    fn require_u32(&self, name: &str) -> Result<u32> {
-        self.get(name)
-            .and_then(Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| invalid_parameter(name, "unsigned integer", false))
-    }
-}
-
-macro_rules! operation_enum {
-    ($name:ident, $target:literal, {$($variant:ident => $value:literal),+ $(,)?}) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $name {
-            $($variant),+
-        }
-
-        impl $name {
-            pub const VALUES: &'static [&'static str] = &[$($value),+];
-
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $value),+
-                }
-            }
-        }
-
-        impl std::str::FromStr for $name {
-            type Err = BackendError;
-
-            fn from_str(value: &str) -> Result<Self, Self::Err> {
-                match value {
-                    $($value => Ok(Self::$variant),)+
-                    _ => Err(BackendError::new(
-                        BackendErrorKind::InvalidInput,
-                        format!("unsupported Bluetooth {} operation: {value}", $target),
-                    )),
-                }
-            }
-        }
-
-        impl TryFrom<&str> for $name {
-            type Error = BackendError;
-
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
-                value.parse()
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(self.as_str())
-            }
-        }
-    };
-}
-
-operation_enum!(AdapterOperation, "adapter", {
-    SetAlias => "set-alias",
-    SetDiscoverable => "set-discoverable",
-    SetPairable => "set-pairable",
-    SetDiscoverableTimeout => "set-discoverable-timeout",
-    SetPairableTimeout => "set-pairable-timeout",
-});
-
-operation_enum!(DeviceOperation, "device", {
-    Pair => "pair",
-    Connect => "connect",
-    Disconnect => "disconnect",
-    Remove => "remove",
-    SetTrusted => "set-trusted",
-    SetBlocked => "set-blocked",
-    SetWakeAllowed => "set-wake-allowed",
-    SetAlias => "set-alias",
-    ResetAlias => "reset-alias",
-    ProvisionFastPair => "provision-fast-pair",
-    SetMultipoint => "set-multipoint",
-    SetNoiseControl => "set-noise-control",
-});
 
 #[derive(Debug, Clone)]
 /// Local and remote transport addresses resolved from an opaque device key.
@@ -226,11 +104,14 @@ pub trait BluetoothBackend: Send + Sync {
     async fn adapter_operation(
         &self,
         adapter_key: &str,
-        operation: AdapterOperation,
-        params: &Value,
+        operation: &AdapterOperation,
     ) -> Result<()>;
-    async fn update_management(&self, params: &Value) -> Result<Snapshot>;
-    async fn update_device_policy(&self, device_key: &str, params: &Value) -> Result<Snapshot>;
+    async fn update_management(&self, change: &Param<ManagementChange>) -> Result<Snapshot>;
+    async fn update_device_policy(
+        &self,
+        device_key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<Snapshot>;
     /// Persist only, without reacquiring the caller-held device gate.
     fn remember_audio_profile(&self, _device_key: &str, _profile_key: &str) -> Result<()> {
         anyhow::bail!("audio profile persistence is unavailable")
@@ -240,33 +121,7 @@ pub trait BluetoothBackend: Send + Sync {
     async fn device_operation(
         &self,
         device_key: &str,
-        operation: DeviceOperation,
-        params: &Value,
+        operation: &DeviceOperation,
         progress: OperationProgress,
     ) -> Result<Snapshot>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{AdapterOperation, BackendErrorKind, DeviceOperation};
-
-    #[test]
-    fn operations_convert_the_same_way_by_parsing_and_by_try_from() {
-        for name in AdapterOperation::VALUES {
-            let operation = AdapterOperation::try_from(*name).unwrap();
-            assert_eq!(operation.as_str(), *name);
-            assert_eq!(name.parse::<AdapterOperation>().unwrap(), operation);
-        }
-        for name in DeviceOperation::VALUES {
-            let operation = DeviceOperation::try_from(*name).unwrap();
-            assert_eq!(operation.as_str(), *name);
-            assert_eq!(name.parse::<DeviceOperation>().unwrap(), operation);
-        }
-        let error = AdapterOperation::try_from("Set-Alias").unwrap_err();
-        assert_eq!(error.kind, BackendErrorKind::InvalidInput);
-        assert_eq!(
-            error.to_string(),
-            "unsupported Bluetooth adapter operation: Set-Alias"
-        );
-    }
 }

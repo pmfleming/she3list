@@ -2,7 +2,7 @@
 
 The contracts are in the code. Each stands as `#[contract(…)]` on the function or type it governs, with its name, its promise in plain words and its formal statement. That is the only place where they are written down, and `tv cards` shows them together with their proofs. What the statements of the engine talk about, such as `Rest` and `Turn`, is defined in `specs/engine.lean`.
 
-This file only adds what does not fit there: which tests try the same promise, how to read the statements, what is not true yet, and what is deliberately not promised. `tests/contracts.rs` checks that the table below names exactly the contracts in the code.
+This file only adds what does not fit there: which tests try the same promise, how to read the statements, and what is deliberately not promised. `tests/contracts.rs` checks that the table below names exactly the contracts in the code.
 
 `review-cards.txt` says for every proof and every test, in plain words, what it covers; `review-cards.sh` puts these cards into the ledger.
 
@@ -18,7 +18,7 @@ The rules behind the promises, with their sources in the design, are in `ENGINE.
 
 ## Which test tries which promise
 
-A test can show that a promise is false; it cannot show that it is true.
+A test can show that a promise is false; it cannot show that it is true. The tests in `tests/properties.rs` play made-up sessions on a sample panel. Those in `tests/anything.rs` make up the panel too, with drawings no real panel would have. `tests/departures.rs` plays the shortest case of each place where the engine departs from `kit.js`.
 
 | Contract | Seen to hold by |
 |---|---|
@@ -32,15 +32,16 @@ A test can show that a promise is false; it cannot show that it is true.
 | `kit.focus.edit` | `the_marker_is_on_one_real_thing` |
 | `kit.focus.search` | `the_marker_is_on_one_real_thing` |
 | `kit.focus.stop` | `tab_goes_to_fields_that_can_be_used` |
-| `kit.focus.in_sight` | `the_user_never_loses_the_marker` (the garden has no search box that falls asleep in the same state) |
-| `kit.draft.not_lost` | `a_draft_is_never_lost_in_silence` (the garden has no command that leaves the log for a third state) |
+| `kit.focus.in_sight` | `the_user_never_loses_the_marker`, `the_user_keeps_the_marker_in_sight`, `the_marker_leaves_a_search_that_fell_asleep` |
+| `kit.focus.escape` | `escape_in_the_list_always_leads_out`, `escape_in_the_list_leads_out_of_the_panel` |
+| `kit.draft.not_lost` | `a_draft_is_never_lost_in_silence`, `no_draft_is_lost_in_silence`, `a_draft_behind_the_log_outlives_a_second_log` |
 | `kit.draft.esc` | `esc_brings_the_old_value_back` |
 | `kit.draft.valid` | `no_wrong_value_is_saved` |
 | `kit.draft.owner` | `what_is_kept_for_one_thing_stays_with_it` |
 | `kit.save.ends` | `every_save_comes_to_an_end` |
 | `kit.save.one_by_one` | `every_save_comes_to_an_end` |
 | `kit.save.waits` | `every_save_comes_to_an_end` |
-| `kit.time.cut` | `time_can_be_cut_anywhere` (the garden has no question whose countdown leads to another countdown) |
+| `kit.time.cut` | `time_can_be_cut_anywhere`, `time_may_come_in_any_pieces`, `a_countdown_starts_when_the_one_before_it_ran_out` |
 | `kit.command.asleep` | `commands_run_only_when_they_may` |
 | `kit.command.question` | `commands_run_only_when_they_may` |
 | `kit.command.two_presses` | `commands_run_only_when_they_may` |
@@ -71,39 +72,30 @@ A test can show that a promise is false; it cannot show that it is true.
 | `kit.clock.take_out` | a helper: only its proof |
 | `kit.value.eq` | a helper: only its proof |
 
-## Three promises the code does not keep
+## Three promises the engine once broke
 
-These contracts are in the code as they were meant, and are not proved, because there is a case in which the engine breaks them. The tests on made-up cases do not reach these cases; `tests/counterexamples.rs` plays each one.
+Decided by the owner on 31 December 2026 and built the same day: the engine changed, and it now keeps all three. Their sentences stayed as they were then; those of `kit.draft.not_lost` and `kit.focus.in_sight` have since been written out more fully, and `kit.draft.not_lost` now also says that an open or waiting draft keeps its value. The original `kit.js` still breaks them; see "Where the engine departs from `kit.js`" in `ENGINE.md`.
 
-| Contract | The case |
+| Contract | What the engine does now |
 |---|---|
-| `kit.draft.not_lost` | A panel of its own (no settings) with a log. A field is edited and changed. F1 opens the log, and the draft waits behind it. A command in the log leads to a third state. There F1 opens the log again: what waited behind the first log is overwritten, and neither the bar nor the panel hears of it. |
-| `kit.focus.in_sight` | A state that starts in the search, with the marker there. A command leads to the same state, and the panel now draws the search box asleep. The marker stays in a search that is not open. |
-| `kit.time.cut` | A question counts down one second and then leads to another question that counts down a hundred. If the clock goes to 3 s in one piece, the second question has 100 s left. If it goes to 1.5 s first and then to 3 s, it has 99 s left. The second countdown starts at the time of the drawing, and that is the end of the piece, not the moment the first one ran out. |
-
-### What the owner decided (31 December 2026)
-
-In all three the engine changes and the contract stays as it is written. Until the
-engine is changed and the proofs are run again, the three stay unproved.
-
-| Contract | Decision |
-|---|---|
-| `kit.draft.not_lost` | A second F1 does not overwrite what already waits behind the log. The draft is still there when the log is left. |
-| `kit.focus.in_sight` | When the search box goes to sleep, the marker moves to the first thing that can be used, as it does when any other field goes to sleep. |
-| `kit.time.cut` | A countdown that follows another starts at the moment the first one ran out, however the clock's steps arrive. |
+| `kit.draft.not_lost` | A second F1 does not overwrite what already waits behind the log. The draft comes back when the log is left for a drawing that has its field. |
+| `kit.focus.in_sight` | When a drawing shows the search box asleep, the marker moves to the first thing that can be used. |
+| `kit.time.cut` | A countdown that follows another starts at the moment the first one ran out, in however many pieces the time arrives. |
 
 ## What is deliberately not promised
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).
-- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
+- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
+- **That a waiting draft learns the new value of its field.** `kit.draft.not_lost` speaks of the value that was typed, and `kit.draft.esc` of the value that the edit holds for Escape. That a draft which waited comes back with what its field holds now is built and tested (`a_waiting_draft_comes_back_over_news` and the tests beside it), but it is no contract.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
+- **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
 - **That what sleeps has a reason.** `asleep` and `why` are two parts of the data, and no promise joins them. `ui/frame` draws both and holds the panels to it.
 - **That a refusing panel is obeyed.** `Act::Put` and `Act::Set` may put a value into a field that the field itself calls wrong; then the bar says so.
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. On 31 December 2026 the whole core went through in one run of about eight minutes: 20,704 lines of Lean, no errors, and Lean 4.38.0-rc2 accepts the file. That showed that the core can be reasoned about.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 20,924 lines of Lean on 1 January 2027, no errors. On a quiet machine that takes about six minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
@@ -124,4 +116,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are not here but in the proof repository, in the folder `KitCore`. Since they were made, `Choice` and `SearchBox` have each got a part `why`. No function reads it, but the types are others now, so the proofs have to be checked again.
+The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`. No function of the core reads it, and no promise speaks of it.

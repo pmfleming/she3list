@@ -3,14 +3,12 @@ use super::{
     BluezDeviceState, CachedDevice, DeviceMetadata, ResolvedPresentation, device_capabilities,
     has_fast_pair_service, service_label, signal_level, signal_strength,
 };
-use crate::{
-    bluez::{link_signal, observations::Observation},
-    management::DevicePolicy,
-    model::{
-        Device, DeviceIdentity, DevicePresentation, DeviceServices, DeviceState, FastPairFeatures,
-        NoiseControl, RssiKind, Service,
-    },
+use bt_api::model::{
+    Device, DeviceIdentity, DevicePolicy, DevicePresentation, DeviceServices, DeviceState,
+    FastPairFeatures, NoiseControl, RssiKind, Service,
 };
+
+use crate::bluez::{link_signal, observations::Observation};
 
 pub(super) struct Context {
     pub key: String,
@@ -26,7 +24,7 @@ pub(super) struct Reading {
     pub features: Option<FastPairFeatures>,
     /// Noise control from a non-Fast Pair vendor channel; preferred when present.
     pub vendor_noise_control: Option<NoiseControl>,
-    pub last_disconnect: Option<crate::model::DeviceDisconnect>,
+    pub last_disconnect: Option<bt_api::model::DeviceDisconnect>,
 }
 
 pub(super) struct Signal {
@@ -118,9 +116,9 @@ pub(super) fn build(
         features
             .as_ref()
             .and_then(|features| features.noise_control.as_ref())
-            .map(NoiseControl::from_fast_pair)
+            .map(crate::presentation::fast_pair_noise_control)
     });
-    let icon_id = crate::model::icon_id(
+    let icon_id = crate::presentation::icon_id(
         &presentation.device_type,
         presentation.icon.as_deref(),
         &presentation.battery,

@@ -27,7 +27,7 @@ fn the_hazard_is_switched_on() {
 macro_rules! for_method {
     ($method:expr, $call:ident) => {
         for_method!(@ $method, $call: SessionBegin SessionEnd SessionHidden SessionWait
-            HistoryQuery HistoryRevision Details Thumbnail Action DeleteEntries EditBegin
+            HistoryQuery HistorySearch HistoryRevision Details Thumbnail Action DeleteEntries EditBegin
             EditCommit EditCancel SetPaused Screenshot Interactive PublishText
             PublishSensitive PublishFiles GetSettings UpdateSettings WipePrepare WipeCommit
             OperationStatus)

@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS approval (
 
 -- `seq` grows with every recording, so the proof in force is the one with the
 -- highest `seq`, also when an older text is recorded again. `location` says where
--- the file was, relative to the proof repository's parent.
+-- the file was, relative to the folder above the proofs.
 CREATE TABLE IF NOT EXISTS proof (
     id              INTEGER PRIMARY KEY,
     spec_id         TEXT NOT NULL,

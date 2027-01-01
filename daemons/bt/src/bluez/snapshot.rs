@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
+use bt_api::model::{
+    Adapter, Battery, Device, DeviceCapabilities, NoiseControl, RssiKind, Snapshot,
+};
+
 use crate::{
     fast_pair::{FAST_PAIR_SERVICE_UUID, MESSAGE_STREAM_UUID},
     identity::{DeviceIdentityRegistry, RememberedPresentationValues},
-    model::{
-        Adapter, Battery, Device, DeviceCapabilities, NoiseControl, RssiKind, Snapshot,
-        presentation_components, presentation_type,
-    },
+    presentation::{presentation_components, presentation_type},
 };
 
 use crate::time::unix_time_ms;
@@ -64,7 +65,8 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
         )
     });
     let powered = snapshot.adapters.iter().any(|adapter| adapter.powered);
-    snapshot.radio = crate::rfkill::radio_state(snapshot.adapters.len(), powered);
+    let switch = backend.radio_switch.as_ref();
+    snapshot.radio = crate::rfkill::radio_state(switch, snapshot.adapters.len(), powered);
     snapshot.management = backend.management.policy();
     tracing::debug!(
         adapters = snapshot.adapters.len(),
@@ -232,8 +234,11 @@ async fn vendor_readings(
     address: bluer::Address,
     service_data: Option<HashMap<bluer::Uuid, Vec<u8>>>,
     connected: bool,
-) -> (Option<crate::model::FastPairFeatures>, Option<NoiseControl>) {
-    let features = match backend.fast_pair.as_deref() {
+) -> (
+    Option<bt_api::model::FastPairFeatures>,
+    Option<NoiseControl>,
+) {
+    let features = match backend.providers.fast_pair.as_deref() {
         Some(provider) => {
             let service_data = service_data.as_ref();
             provider
@@ -242,7 +247,7 @@ async fn vendor_readings(
         }
         None => None,
     };
-    let noise_control = match backend.sony.as_deref() {
+    let noise_control = match backend.providers.sony.as_deref() {
         Some(provider) if connected => provider.noise_control(address).await,
         _ => None,
     };
@@ -345,18 +350,18 @@ async fn device_batteries(
     bluez_percentage: Option<u8>,
     backend: &BluezBackend,
 ) -> Vec<Battery> {
-    let mut component_battery = match (connected, backend.fast_pair.as_deref()) {
+    let mut component_battery = match (connected, backend.providers.fast_pair.as_deref()) {
         (true, Some(provider)) => provider.batteries(identity).await,
         _ => Vec::new(),
     };
-    if let (true, Some(provider)) = (connected, backend.maestro.as_deref()) {
+    if let (true, Some(provider)) = (connected, backend.providers.maestro.as_deref()) {
         supplement_components(&mut component_battery, provider.batteries(identity).await);
     }
     if !component_battery.is_empty() {
         return component_battery;
     }
     bluez_percentage
-        .map(Battery::bluez_aggregate)
+        .map(crate::presentation::bluez_battery)
         .into_iter()
         .collect()
 }
@@ -380,7 +385,7 @@ fn device_capabilities(
     blocked: bool,
     wake_allowed: Option<bool>,
     has_fast_pair: bool,
-    fast_pair: Option<&crate::model::FastPairFeatures>,
+    fast_pair: Option<&bt_api::model::FastPairFeatures>,
     vendor_noise_control: Option<&NoiseControl>,
 ) -> DeviceCapabilities {
     let (can_provision_fast_pair, can_set_multipoint, fast_pair_noise_control) =
@@ -424,7 +429,7 @@ fn fast_pair_capabilities(
     paired: bool,
     connected: bool,
     has_fast_pair: bool,
-    features: Option<&crate::model::FastPairFeatures>,
+    features: Option<&bt_api::model::FastPairFeatures>,
 ) -> (bool, bool, bool) {
     let Some(features) = features.filter(|_| paired && connected && has_fast_pair) else {
         return (false, false, false);
@@ -447,7 +452,7 @@ fn unsupported_reasons(
     can_provision_fast_pair: bool,
     can_set_multipoint: bool,
     can_set_noise_control: bool,
-) -> std::collections::HashMap<String, String> {
+) -> std::collections::BTreeMap<String, String> {
     [
         (paired, "pair", "Device is already paired"),
         (connected, "connect", "Device is already connected"),
