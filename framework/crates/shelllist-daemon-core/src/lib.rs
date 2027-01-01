@@ -1,8 +1,10 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
+mod call_shape;
 mod caller;
 mod contract;
 mod decimal;
+pub use call_shape::{CallShape, WatchShape};
 pub use caller::{
     ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
 };
