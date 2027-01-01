@@ -40,7 +40,7 @@ use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
 use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
-use crate::unsaid::{because, engine_says};
+use crate::unsaid::{Sleeper, engine_says};
 use crate::view::PanelView;
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
@@ -79,21 +79,26 @@ impl<P: Looks> PanelView<P> {
         self.panel.text(label).into()
     }
 
-    /// Why the thing of this name sleeps, for a component.
-    fn asleep(&self, asleep: bool, why: Option<Label>, name: Label) -> Option<Reason> {
-        asleep.then(|| because(&self.panel, why, &self.words(name)))
+    /// Why something sleeps, for the component that it is drawn as.
+    fn asleep(
+        &self,
+        (component, name): (&str, Label),
+        asleep: bool,
+        why: Option<Label>,
+    ) -> Option<Reason> {
+        asleep.then(|| Sleeper(component, &self.words(name)).because(&self.panel, why))
     }
 
     /// Why a field does not apply now.
     pub(crate) fn why_off(&self, field: &Field) -> Option<Reason> {
-        self.asleep(field.off, field.why, field.name)
+        self.asleep(("field", field.name), field.off, field.why)
     }
 
     /// Why nothing can be typed into the search now.
     pub(crate) fn why_no_search(&self) -> Option<Reason> {
         let search = self.engine.view().search.as_ref();
         let asleep = search.filter(|it| it.asleep);
-        asleep.map(|it| because(&self.panel, it.why, "Search"))
+        asleep.map(|it| Sleeper("list head", "Search").because(&self.panel, it.why))
     }
 
     /// Why nothing can be looked for now: what the engine answers to a press.
@@ -101,7 +106,7 @@ impl<P: Looks> PanelView<P> {
         let look = self.engine.view().bar.look;
         self.engine.look().asleep.then(|| match look.why {
             None => engine_says(&self.panel, &Say::StillLooking),
-            why => because(&self.panel, why, &self.words(command.name)),
+            why => Sleeper("button", &self.words(command.name)).because(&self.panel, why),
         })
     }
 
@@ -121,7 +126,12 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: self.asleep(command.asleep, command.why, name).or(look.dim),
+            asleep: self
+                .asleep(("button", name), command.asleep, command.why)
+                .or_else(|| {
+                    let dim = look.dim?;
+                    Some(Sleeper("button", &self.words(name)).counted(dim))
+                }),
             on,
             danger: look.danger,
             busy: look.busy,
@@ -181,7 +191,7 @@ impl<P: Looks> PanelView<P> {
                         part: Part::Command(command.id.0),
                         name: data.name,
                         position: data.on.map_or(Position::Unknown, position),
-                        asleep: self.asleep(command.asleep, command.why, command.name),
+                        asleep: self.asleep(("switch", command.name), command.asleep, command.why),
                         key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
@@ -388,7 +398,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 tab.marked.then_some(Mark::Unsaved)
             },
-            asleep: self.asleep(tab.asleep.is_some(), tab.asleep, tab.name),
+            asleep: self.asleep(("tab", tab.name), tab.asleep.is_some(), tab.asleep),
         });
         let open = view.open_tab.map(|tab| tab.0);
         Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
@@ -594,7 +604,7 @@ impl<P: Looks> PanelView<P> {
                             id: option.id.0,
                             name: self.words(option.name),
                             strip: self.panel.strip(field.id, option.id)?,
-                            asleep: self.asleep(option.asleep, option.why, option.name),
+                            asleep: self.asleep(("option", option.name), option.asleep, option.why),
                         })
                     });
                     let tiles = Tiles {
@@ -612,7 +622,7 @@ impl<P: Looks> PanelView<P> {
                     id: option.id.0,
                     icon: self.panel.option(field.id, option.id),
                     name: self.words(option.name),
-                    asleep: self.asleep(option.asleep, option.why, option.name),
+                    asleep: self.asleep(("option", option.name), option.asleep, option.why),
                 });
                 let wanted = match &field.failed {
                     Some(failed) => failed.wanted.as_ref(),

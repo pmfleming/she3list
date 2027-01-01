@@ -40,31 +40,43 @@ pub(crate) fn engine_says(texts: &impl Texts, say: &Say) -> Reason {
     Reason::counted(sentence(texts, say), words)
 }
 
-/// Why the thing of this name sleeps. If the panel has no proper reason, it is kept here
-/// that there was none.
-pub(crate) fn because(panel: &impl Looks, why: Option<Label>, name: &str) -> Reason {
-    let keep = |what: String| {
-        UNSAID.with_borrow_mut(|all| all.insert(format!("{name:?} sleeps {what}")));
-    };
-    let Some(why) = why else {
-        keep("without a reason".into());
-        return engine_says(&Called(name), &Say::NotAvailable(Label(0)));
-    };
-    let Some(reason) = panel.reason(why) else {
+/// What sleeps: which component it is drawn as, and its name.
+pub(crate) struct Sleeper<'a>(pub &'a str, pub &'a str);
+
+impl Sleeper<'_> {
+    fn keep(&self, what: &str) {
+        let Self(kind, name) = self;
+        UNSAID.with_borrow_mut(|all| all.insert(format!("the {kind} {name:?} sleeps {what}")));
+    }
+
+    /// Why it sleeps. If the panel has no proper reason, it is kept here that there was
+    /// none.
+    pub(crate) fn because(&self, panel: &impl Looks, why: Option<Label>) -> Reason {
+        let Some(why) = why else {
+            self.keep("without a reason");
+            return engine_says(&Called(self.1), &Say::NotAvailable(Label(0)));
+        };
+        if let Some(reason) = panel.reason(why) {
+            return self.counted(reason);
+        }
         let text = panel.text(why);
-        keep(format!(
+        self.keep(&format!(
             "because {text:?}, which was not made with `Words::why`"
         ));
         let words = reason::words(&text);
-        return Reason::counted(text, words);
-    };
-    if reason.words() > reason::MOST {
-        let (text, count, most) = (reason.text(), reason.words(), reason::MOST);
-        keep(format!(
-            "because {text:?}, which has {count} words and may have {most}"
-        ));
+        Reason::counted(text, words)
     }
-    reason
+
+    /// The same reason. If it is too long, that is kept here.
+    pub(crate) fn counted(&self, reason: Reason) -> Reason {
+        let (text, count, most) = (reason.text(), reason.words(), reason::MOST);
+        if count > most {
+            self.keep(&format!(
+                "because {text:?}, which has {count} words and may have {most}"
+            ));
+        }
+        reason
+    }
 }
 
 /// What was drawn asleep on this thread without a proper reason, since this was asked
@@ -102,7 +114,7 @@ mod tests {
     use kit_core::desk::Host;
     use kit_core::desk::words::Texts;
 
-    use super::{because, nothing_unsaid, unsaid};
+    use super::{Sleeper, nothing_unsaid, unsaid};
     use crate::looks::Looks;
     use crate::words::{Instead, Words};
 
@@ -137,7 +149,7 @@ mod tests {
     fn kept(why: impl FnOnce(&mut Words) -> Option<Label>) -> (String, Vec<String>) {
         let mut words = Words::new(Instead::new());
         let why = why(&mut words);
-        let drawn = because(&Panel(words), why, "Play");
+        let drawn = Sleeper("button", "Play").because(&Panel(words), why);
         (drawn.to_string(), unsaid())
     }
 
@@ -152,7 +164,7 @@ mod tests {
     fn what_has_no_reason_is_found() {
         let (drawn, kept) = kept(|_| None);
         assert_eq!(drawn, "Play is not available");
-        assert_eq!(kept, ["\"Play\" sleeps without a reason"]);
+        assert_eq!(kept, ["the button \"Play\" sleeps without a reason"]);
     }
 
     #[test]
@@ -175,7 +187,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the state \"off\": what sleeps says why")]
     fn what_is_kept_fails_a_test() {
-        because(&Panel(Words::new(Instead::new())), None, "Play");
+        Sleeper("button", "Play").because(&Panel(Words::new(Instead::new())), None);
         nothing_unsaid("the state \"off\"");
     }
 }
