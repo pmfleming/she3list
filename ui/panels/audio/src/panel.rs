@@ -766,6 +766,9 @@ impl Audio {
             it.help = Some(help);
             it.does = Some(w.label(does));
             it.acts = true;
+            // Tab keeps a level. Past the other two it does nothing: to keep those would send
+            // a program somewhere, or open the page of one.
+            it.tab_keeps = id == LEVEL;
             it
         };
         let mut all =
