@@ -4,6 +4,9 @@ Lean proofs about the Rust code of this repository, and the owner's signatures. 
 contracts stand on the code itself, as `#[contract]`; see
 [`lenses/tv/README.md`](../lenses/tv/README.md).
 
+On 1 January 2027 every contract of `kit-core` (49) and of `store-logic` (43) is proved.
+`tv status` says what holds now.
+
 Each verified crate has one folder:
 
 | File | Written by | Purpose |

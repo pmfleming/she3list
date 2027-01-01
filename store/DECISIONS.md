@@ -747,6 +747,6 @@ log is emptied.
 
 - An operation that starts a new file on request, for "Wipe everything" ("A wipe").
 - The owner decided on 31 December 2026, 17:21, that `store.queue.turns_go_round` is stated for
-  many turns. The new statement is `store.queue.nobody_is_passed_twice`. It has no proof yet,
+  many turns. The new statement is `store.queue.nobody_is_passed_twice`. It is proved,
   and its wording waits for the owner's approval; until then the old one stays beside it.
 - **Full-text search** and other experimental engine features.
