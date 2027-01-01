@@ -19,6 +19,7 @@ macro_rules! sources {
 /// know which file can change the bytes, so every one counts. A test compares the list with
 /// the folder.
 const CORE: &[(&str, &str)] = sources![
+    "api.rs",
     "caller.rs",
     "contract.rs",
     "decimal.rs",

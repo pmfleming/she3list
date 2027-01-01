@@ -204,6 +204,47 @@ macro_rules! method_registry_entry {
 /// `params_optional: true` is for a protocol whose callers may send an empty text instead of
 /// parameters: [`Request::decode_text`] reads it as `{}`.
 ///
+/// With `on: socket;` at its head the declaration is for the binary socket, and nothing in it
+/// is JSON. [`api`](crate::api) says what it makes:
+///
+/// ```
+/// use shelllist_daemon_core::{api::Daemon, declare_api, socket::{Fingerprint, ApiName, Opening}};
+///
+/// #[derive(Debug, Clone, Copy)]
+/// pub struct LampDaemon;
+/// impl Daemon for LampDaemon {
+///     // In an api crate this is `crate::OPENING`, see `on_socket!`.
+///     const OPENING: Opening = Opening {
+///         name: ApiName::new("lamp-api"),
+///         fingerprint: Fingerprint::from_bytes([0; 32]),
+///     };
+///     const SOCKET: &'static str = "lamp-daemon";
+/// }
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// pub enum NotSwitched { NoLamp, TooHot { degrees: u8 } }
+///
+/// declare_api! {
+///     on: socket;
+///     daemons: [LampDaemon];
+///     table: 0;
+///     methods {
+///         /// Turns the lamp on or off.
+///         Switch {
+///             name: "lamp.switch", params: bool, result: (), refuses: NotSwitched,
+///             handler: switch, example: true,
+///         }
+///     }
+///     streams {
+///         Brightness { name: "lamp.brightness", state: u8, example: 80, }
+///     }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Of a method, `refuses`, `then` (the stream that goes on after the answer), `policy` and
+/// `result_example` can be left out, in this order; of a stream `part` with `part_example`,
+/// `refuses` and `policy`. What follows is about the form for lines of JSON.
+///
 /// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
 /// whose contract was published by hand before it had types: the entry as it is, without
 /// its name. The types then need no schemas.
@@ -255,6 +296,9 @@ macro_rules! method_registry_entry {
 /// ```
 #[macro_export]
 macro_rules! declare_api {
+    (on: socket; $($table:tt)*) => {
+        $crate::declare_socket_api! { $($table)* }
+    };
     (
         daemons: $daemons:tt;
         reply: $reply:ty $(, published: $published:expr)?;

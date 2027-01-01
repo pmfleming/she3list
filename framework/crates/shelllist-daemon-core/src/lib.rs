@@ -1,5 +1,6 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
+pub mod api;
 mod caller;
 mod contract;
 mod decimal;
