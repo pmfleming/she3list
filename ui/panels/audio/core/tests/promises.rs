@@ -1161,6 +1161,30 @@ fn what_has_the_name_of_another_is_told_apart() {
     }
 }
 
+/// `audio.name.own`: a heading of the list, or another part of the panel, has a name too.
+#[test]
+fn what_is_called_as_a_part_of_the_panel_is_told_apart() {
+    let twin = |key: &str, set: &dyn Fn(&mut Told)| {
+        let m = panel_of(with(room(), key, set));
+        let of = |it: &&Thing| it.told.key == text(&format!("key {key}"));
+        m.things.iter().find(of).unwrap().twin
+    };
+    // What it is tells it from anything but the heading over its own kind.
+    assert_eq!(twin("Web", &|it| it.name = text("Sound")), Twin::Kind);
+    assert_eq!(twin("Web", &|it| it.name = text("Microphone")), Twin::Kind);
+    let heading = |link| {
+        twin("Desk", &move |it| {
+            (it.name, it.full, it.link) = (text("Microphone"), text("Reed M 2"), link);
+        })
+    };
+    assert_eq!(heading(Link::Usb), Twin::Link);
+    assert_eq!(heading(Link::Unknown), Twin::Full);
+    let nothing = twin("Web", &|it| {
+        (it.name, it.full) = (text("Programs"), text(""))
+    });
+    assert_eq!(nothing, Twin::Number(1));
+}
+
 /// `audio.name.own`: also what was told without a name has one.
 #[test]
 fn everything_has_a_name() {

@@ -1239,6 +1239,99 @@ fn two_of_one_name_are_told_apart_wherever_they_are_named() {
     assert!(named(&mut desk, "ListItem").contains(&"Desk monitor".to_owned()));
 }
 
+/// The pages of an output, of a microphone and of a program, and the settings, one after the
+/// other.
+fn leaf(desk: &mut Desk, mut look: impl FnMut(&mut Desk)) {
+    for key in ["buds", "mic", "burrow"] {
+        let id = desk.look(|it| {
+            let mut things = it.panel().model.things.iter();
+            things.find(|it| string(&it.told.key) == key).unwrap().id.0
+        });
+        desk.click(&format!("row-{id}")).keys("right");
+        look(desk);
+        desk.keys("escape");
+    }
+    desk.keys("alt-enter");
+    look(desk);
+    desk.keys("ctrl-tab");
+    look(desk);
+}
+
+/// `audio.name.own`: a device or a program can be called as a part of the panel is, such as
+/// the heading over it. This tries every name that the panel has of its own.
+#[test]
+fn what_is_called_as_a_part_of_the_panel_is_told_apart() {
+    let mut parts = std::collections::BTreeSet::new();
+    let mut desk = Desk::open();
+    let all = desk.look(|it| {
+        let things = it.panel().model.things.iter();
+        things.map(|it| string(&it.told.name)).collect::<Vec<_>>()
+    });
+    leaf(&mut desk, |desk| {
+        for (name, thing) in tree::named(&tree::tree(&mut desk.cx())) {
+            // What is only read is a sentence, and what has a name in it has that.
+            let read = ["Status", "Note"].contains(&tree::said(&thing, "role"));
+            if read || all.iter().any(|it| name.contains(it.as_str())) {
+                continue;
+            }
+            // A heading is told with how many stand under it.
+            let name = name.split(", ").next().unwrap();
+            parts.insert(name.to_owned());
+        }
+    });
+    parts.remove("");
+    // The heading over one alone, and a place on the picture.
+    parts.extend(["Microphone", "Follows"].map(str::to_owned));
+    for part in ["Outputs", "Programs", "Messages", "Sound settings"] {
+        assert!(parts.contains(part), "no {part}: {parts:?}");
+    }
+    for part in &parts {
+        for key in ["buds", "mic", "burrow"] {
+            let mut desk = Desk::open();
+            desk.change(|it| it.of(key).name = letters(part));
+            leaf(&mut desk, |desk| {
+                desk.check_names(&format!("{key} is called {part}"));
+                let row = desk.look(|it| {
+                    let audio = it.panel();
+                    let mut things = audio.model.things.iter();
+                    let thing = things.find(|it| string(&it.told.key) == key).unwrap();
+                    audio.row_look(thing).note
+                });
+                assert!(!row.is_empty(), "{key} is called {part}");
+            });
+        }
+    }
+    let mut desk = Desk::open();
+    desk.change(|it| {
+        it.of("mic").name = letters("Microphones");
+        it.of("burrow").name = letters("Programs");
+        it.of("burrow").full = letters("");
+    });
+    let names = tree::named(&tree::tree(&mut desk.cx()));
+    for name in ["Microphones, Built in", "Programs, No. 1"] {
+        assert!(names.iter().any(|it| it.0 == name), "no {name}: {names:?}");
+    }
+}
+
+/// `audio.name.own`: the place that a program waits for is not one that is here.
+#[test]
+fn a_place_that_is_not_here_is_told_from_one_of_its_name() {
+    let mut desk = Desk::open();
+    desk.change(|it| {
+        it.of("burrow").goal = Some(Goal {
+            key: letters("gone"),
+            name: letters(MONITOR),
+        });
+        it.changed();
+    });
+    desk.choose("Burrow").keys("right").check_names("it waits");
+    let names = tree::named(&tree::tree(&mut desk.cx()));
+    for name in ["Desk monitor", "Desk monitor, Not here"] {
+        let name = format!("Where Burrow plays: {name}");
+        assert!(names.iter().any(|it| it.0 == name), "no {name}: {names:?}");
+    }
+}
+
 // ---- Programs ----
 
 #[test]
@@ -1754,8 +1847,12 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
                 0 => it.listens(program),
                 1 => it.of(program).paused ^= true,
                 2 => it.of(program).muted = Some(true),
-                // Without a name nothing on the page looks different.
-                3 => it.of(program).name = letters(""),
+                // Without a name nothing on the page looks different. Or it is called as
+                // something of the panel is.
+                3 => {
+                    let names = ["", "Programs", "Sound", "Follows"];
+                    it.of(program).name = letters(names[other as usize % 4]);
+                }
                 4 => {
                     // It may only listen from now on, or only play.
                     let one = it.of(program);
@@ -1766,7 +1863,7 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
                     // The output need not be here.
                     it.of(program).goal = Some(Goal {
                         key: letters(device),
-                        name: letters(device),
+                        name: letters(if other % 4 == 0 { MONITOR } else { device }),
                     });
                     it.changed();
                 }
@@ -1849,6 +1946,14 @@ fn play(quarter: u64) {
             desk.change(|it| {
                 let things = it.things.iter_mut();
                 things.for_each(|it| it.name = letters("Plover"));
+            });
+        }
+        if round % 4 == 3 {
+            // They are called as the parts of the panel are.
+            desk.change(|it| {
+                let names = ["Outputs", "Microphones", "Programs", "Sound", "Microphone"];
+                let things = it.things.iter_mut().zip(names.into_iter().cycle());
+                things.for_each(|(it, name)| it.name = letters(name));
             });
         }
         for _ in 0..60 {

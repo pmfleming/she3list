@@ -5,6 +5,7 @@ use crate::hand::{Hand, Wait};
 use crate::level::known;
 use crate::seam::{Ask, Kind, Now, Setting, Settings, ThingId, Told, Want};
 use crate::text::{Text, copy, same};
+use crate::twin::{Taken, Twin};
 
 /// How long the daemon may take to answer, in milliseconds.
 pub const ANSWER_MS: u64 = 5000;
@@ -100,7 +101,7 @@ pub struct Thing {
     /// What was told of it.
     pub told: Told,
     /// What tells it from others of its name.
-    pub twin: crate::twin::Twin,
+    pub twin: Twin,
 }
 
 /// The daemon, as far as the panel knows.
@@ -265,6 +266,8 @@ pub struct Model {
     pub sockets: bool,
     /// The things, in the order of their rows. Not all have one: see [`Model::is_listed`].
     pub things: Vec<Thing>,
+    /// The names that the panel has for what it shows itself: see [`Model::take_names`].
+    pub taken: Vec<Taken>,
     /// See [`Rest`].
     pub rest: Rest,
     /// The output in use.
@@ -405,6 +408,7 @@ impl Model {
             },
             sockets: false,
             things: Vec::new(),
+            taken: Vec::new(),
             rest: Rest::nothing(),
             output: None,
             microphone: None,

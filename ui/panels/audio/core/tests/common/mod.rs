@@ -8,6 +8,7 @@ use audio_core::news::Turn;
 use audio_core::seam::*;
 use audio_core::show::Word;
 use audio_core::text::Text;
+use audio_core::twin::Taken;
 
 pub fn text(words: &str) -> Text {
     words.chars().map(u32::from).collect()
@@ -153,8 +154,28 @@ pub fn without(mut state: State, names: &[&str]) -> State {
 }
 
 /// A panel that has heard of this, and is open.
-pub fn panel_of(state: State) -> Model {
+/// What the panel calls its own.
+pub fn taken() -> Vec<Taken> {
+    let taken = |name, over| Taken {
+        name: text(name),
+        over,
+    };
+    vec![
+        taken("Programs", Some(Kind::Program)),
+        taken("Microphone", Some(Kind::Microphone)),
+        taken("Sound", None),
+    ]
+}
+
+/// A panel that has heard nothing yet.
+pub fn new_panel() -> Model {
     let mut m = Model::new(at(0));
+    m.take_names(taken());
+    m
+}
+
+pub fn panel_of(state: State) -> Model {
+    let mut m = new_panel();
     m.hear(at(0), &News::Told(state));
     m.open(at(0));
     m

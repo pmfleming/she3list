@@ -1,9 +1,9 @@
 //! Things of one name. A headset and its microphone are often called the same, a program can
 //! play twice, and two devices can be of one make. Who reads the list, or hears it read,
-//! has to know which is which.
+//! has to know which is which. A thing can also be called as something of the panel is.
 
 use crate::model::{Model, Thing};
-use crate::seam::{Link, Told};
+use crate::seam::{Kind, Link, Told};
 use crate::text::{Text, same, short_copy};
 
 /// What tells a thing from the others of its name.
@@ -20,6 +20,16 @@ pub enum Twin {
     Full,
     /// Nothing that was told. It is the first, the second and so on that came.
     Number(u32),
+}
+
+/// A name that the panel has given to something of its own.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Taken {
+    /// The name.
+    pub name: Text,
+    /// It stands over things of this kind, as the heading of a list does.
+    pub over: Option<Kind>,
 }
 
 /// What a thing is called. If no name was told, it is the whole name, and at last the
@@ -78,8 +88,40 @@ fn namesakes(things: &[Thing], first: &Thing) -> Vec<usize> {
     out
 }
 
-/// Does this tell every one of these from every other?
-fn tells_all(by: Twin, things: &[Thing], all: &[usize]) -> bool {
+/// Has the panel something of this name?
+fn is_taken(taken: &[Taken], name: &Text) -> bool {
+    let mut i = 0;
+    while i < taken.len() {
+        if let Some(one) = taken.get(i) {
+            if same(&one.name, name) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+/// Does this tell a thing from what the panel has of that name? That it is a microphone does
+/// not tell it from the heading of the microphones.
+fn tells_from(by: Twin, told: &Told, taken: &[Taken]) -> bool {
+    if by != Twin::Kind {
+        return true;
+    }
+    let mut i = 0;
+    while i < taken.len() {
+        if let Some(one) = taken.get(i) {
+            if one.over == Some(told.kind) && same(&one.name, &told.name) {
+                return false;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+/// Does this tell every one of these from every other, and from what the panel has?
+fn tells_all(by: Twin, things: &[Thing], all: &[usize], taken: &[Taken]) -> bool {
     let mut i = 0;
     while i < all.len() {
         let one = match all.get(i) {
@@ -89,7 +131,7 @@ fn tells_all(by: Twin, things: &[Thing], all: &[usize]) -> bool {
         let Some(one) = one else {
             return false;
         };
-        if !is_told(by, &one.told) {
+        if !is_told(by, &one.told) || !tells_from(by, &one.told, taken) {
             return false;
         }
         let mut k = 0;
@@ -125,15 +167,15 @@ fn number(things: &[Thing], all: &[usize], one: &Thing) -> u32 {
     count
 }
 
-/// What tells all of these apart.
-fn way(things: &[Thing], all: &[usize]) -> Twin {
-    if all.len() < 2 {
+/// What tells all of these apart. `alone`: nothing else has their name.
+fn way(things: &[Thing], all: &[usize], taken: &[Taken], alone: bool) -> Twin {
+    if alone {
         Twin::Alone
-    } else if tells_all(Twin::Kind, things, all) {
+    } else if tells_all(Twin::Kind, things, all, taken) {
         Twin::Kind
-    } else if tells_all(Twin::Link, things, all) {
+    } else if tells_all(Twin::Link, things, all, taken) {
         Twin::Link
-    } else if tells_all(Twin::Full, things, all) {
+    } else if tells_all(Twin::Full, things, all, taken) {
         Twin::Full
     } else {
         Twin::Number(0)
@@ -141,6 +183,11 @@ fn way(things: &[Thing], all: &[usize]) -> Twin {
 }
 
 impl Model {
+    /// The panel has these names for what it shows itself. Said once, before anything is told.
+    pub fn take_names(&mut self, taken: Vec<Taken>) {
+        self.taken = taken;
+    }
+
     /// Looks who has the name of another one.
     pub(crate) fn find_twins(&mut self) {
         let mut i = 0;
@@ -151,7 +198,12 @@ impl Model {
             };
             // The first of them speaks for all.
             if all.first() == Some(&i) {
-                let way = way(&self.things, &all);
+                let taken = match self.things.get(i) {
+                    Some(thing) => is_taken(&self.taken, &thing.told.name),
+                    None => false,
+                };
+                let alone = all.len() < 2 && !taken;
+                let way = way(&self.things, &all, &self.taken, alone);
                 self.tell_apart(&all, way);
             }
             i = i.saturating_add(1);

@@ -200,8 +200,10 @@ impl Audio {
         ]
         .map(|it| words.keep(it.into()));
         let utc = source.utc(0);
+        let mut model = Model::new(Now { ms: 0, utc });
+        model.take_names(crate::said::taken(&words));
         Self {
-            model: Model::new(Now { ms: 0, utc }),
+            model,
             words,
             notes: Vec::new(),
             seen: Cell::default(),
@@ -1415,7 +1417,7 @@ fn fields_of(view: &View) -> Vec<(FieldId, bool)> {
 }
 
 /// The switches of the settings.
-const SETTINGS: [(FieldId, Setting); 4] = [
+pub(crate) const SETTINGS: [(FieldId, Setting); 4] = [
     (CALLS, Setting::Calls),
     (PAUSE, Setting::Pause),
     (MUTE_BLUETOOTH, Setting::MuteBluetooth),

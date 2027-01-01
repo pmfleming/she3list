@@ -135,6 +135,9 @@ fn a_state() -> impl Strategy<Value = State> {
                     // Two of one name, and perhaps of one title.
                     6 => told.name = text("Web"),
                     5 => (told.name, told.full) = (text("Web"), text("Tides")),
+                    // Called as something of the panel is.
+                    4 => told.name = text("Programs"),
+                    3 => told.name = text("Sound"),
                     _ => {}
                 }
                 told.paused = paused;
@@ -146,6 +149,11 @@ fn a_state() -> impl Strategy<Value = State> {
             } else {
                 told.call = call && told.pair.is_some();
                 told.empty = empty;
+                match does {
+                    7 => told.name = text("Microphone"),
+                    6 => told.name = text("Sound"),
+                    _ => {}
+                }
             }
             things.push(told);
         }
@@ -362,7 +370,13 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
         prop_assert!(!a.told.name.is_empty());
         let same = m.things.iter().filter(|it| it.told.name == a.told.name);
         let mut same: Vec<_> = same.filter(|it| it.id != a.id).collect();
-        prop_assert_eq!(same.is_empty(), a.twin == Twin::Alone);
+        let own: Vec<_> = (m.taken.iter())
+            .filter(|it| it.name == a.told.name)
+            .collect();
+        prop_assert_eq!(same.is_empty() && own.is_empty(), a.twin == Twin::Alone);
+        // That it is a microphone does not tell it from the heading of those.
+        let over = own.iter().any(|it| it.over == Some(a.told.kind));
+        prop_assert!(!over || a.twin != Twin::Kind);
         same.retain(|b| match (a.twin, b.twin) {
             (Twin::Kind, Twin::Kind) => a.told.kind == b.told.kind,
             (Twin::Link, Twin::Link) => a.told.link == b.told.link,
@@ -986,7 +1000,7 @@ proptest! {
 
     #[test]
     fn whatever_happens_the_record_makes_sense(events in events()) {
-        let mut m = Model::new(at(0));
+        let mut m = new_panel();
         let mut told = state(Vec::new(), "", "");
         let mut last: Option<Ask> = None;
         let mut meant: Vec<(ThingId, u32)> = Vec::new();

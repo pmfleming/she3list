@@ -36,7 +36,7 @@ use kit_core::desk::words::string;
 use crate::ids::*;
 use crate::panel::{Audio, Item, Seen};
 use crate::picture::{self, About, Column, Gate, Ink, Place, Scene};
-use crate::said::Hears;
+use crate::said::{Hears, heading as heading_of};
 
 /// What stands for a thing, and its colour.
 fn portrait(kind: Kind, shape: Shape) -> (Art, Hue) {
@@ -334,7 +334,13 @@ impl Audio {
             Goes::Away => {
                 let goal = chosen.told.goal.as_ref();
                 let name = goal.map_or_else(String::new, |it| string(&it.name));
-                (Art::Unknown.into(), Hue::Stone, name, String::new())
+                // One that is here can be called the same.
+                let twin = |it: &Thing| string(&it.told.name) == name;
+                let note = match name == word("Follows") || model.things.iter().any(twin) {
+                    true => word("Not here"),
+                    false => String::new(),
+                };
+                (Art::Unknown.into(), Hue::Stone, name, note)
             }
             Goes::To(id) => {
                 let thing = model.thing(id);
@@ -830,14 +836,8 @@ impl Looks for Audio {
             let listed = self.model.listed();
             let of = |it: &&ThingId| self.model.kind(**it) == Some(kind);
             let count = listed.iter().filter(of).count();
-            let name = match kind {
-                Kind::Output => "Outputs",
-                Kind::Microphone if count == 1 => "Microphone",
-                Kind::Microphone => "Microphones",
-                Kind::Program => "Programs",
-            };
             HeadingLook {
-                name: self.words.show(name),
+                name: self.words.show(heading_of(kind, count)),
                 count: Some(match self.model.rest.of(kind) {
                     0 => count.to_string().into(),
                     more => {

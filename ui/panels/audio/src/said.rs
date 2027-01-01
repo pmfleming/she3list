@@ -5,13 +5,15 @@ use audio_core::model::{Doing, Errand, Goes, Model, NOBODY, Thing, Went};
 use audio_core::news::Turn;
 use audio_core::seam::{Kind, Link, Setting, ThingId};
 use audio_core::show::{Bottom, Why, Word};
-use audio_core::twin::Twin;
+use audio_core::twin::{Taken, Twin};
 use audio_core::wish::Wish;
 use frame::words::Words;
 use kit::because;
 use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
-use kit_core::desk::words::string;
+use kit_core::desk::words::{letters, string};
+
+use crate::panel::SETTINGS;
 
 /// The name of a setting.
 pub fn setting(setting: Setting) -> &'static str {
@@ -21,6 +23,50 @@ pub fn setting(setting: Setting) -> &'static str {
         Setting::MuteBluetooth => "Mute when Bluetooth goes",
         Setting::MuteUnplugged => "Mute when unplugged",
     }
+}
+
+/// The heading over things of this kind, of which there are so many.
+pub fn heading(kind: Kind, count: usize) -> &'static str {
+    match kind {
+        Kind::Output => "Outputs",
+        Kind::Microphone if count == 1 => "Microphone",
+        Kind::Microphone => "Microphones",
+        Kind::Program => "Programs",
+    }
+}
+
+/// What the panel calls its own parts, beside the headings and the settings. A device or a
+/// program can be called so too.
+const PARTS: [&str; 8] = [
+    "Sound",
+    "General",
+    "Messages",
+    "Follows",
+    "Search sound",
+    "Sound settings",
+    "Read the devices again",
+    "Show empty sockets",
+];
+
+/// The names that no thing has for itself: `audio.name.own`.
+pub fn taken(words: &Words) -> Vec<Taken> {
+    let taken = |name: &str, over| Taken {
+        name: letters(&words.say(name)),
+        over,
+    };
+    let headings = [
+        (Kind::Output, 2),
+        (Kind::Microphone, 1),
+        (Kind::Microphone, 2),
+        (Kind::Program, 2),
+    ];
+    let headings = headings.map(|(kind, count)| taken(heading(kind, count), Some(kind)));
+    let settings = SETTINGS.map(|(_, it)| setting(it));
+    let parts = PARTS.into_iter().chain(settings);
+    headings
+        .into_iter()
+        .chain(parts.map(|it| taken(it, None)))
+        .collect()
 }
 
 /// How something is connected.
@@ -97,7 +143,8 @@ impl Voice<'_> {
             }),
             Twin::Link => self.say(link(thing.told.link)),
             Twin::Full => string(&thing.told.full),
-            Twin::Number(number) => number.to_string(),
+            // With a word, because a heading is told with how many stand under it.
+            Twin::Number(number) => self.fill("No. {}", &[&number.to_string()]),
         }
     }
 
