@@ -96,3 +96,20 @@ fn the_name_of_a_field_comes_only_from_a_literal_or_the_socket() {
     let error = serde_json::from_str::<FieldName>(r#""hunter2""#).unwrap_err();
     assert!(!error.to_string().contains("hunter2"), "{error}");
 }
+
+#[test]
+fn an_answer_says_whether_it_is_a_result_without_its_types() {
+    let result: Answer<Vec<String>, WrongPassphrase> = Ok(vec!["a".into()]);
+    assert!(Body::write(&result, 100).unwrap().is_result());
+    assert!(
+        Body::write(&Ok::<(), Refused<Never>>(()), 1)
+            .unwrap()
+            .is_result()
+    );
+    for (refused, _) in all() {
+        let refusal: Answer<(), _> = Err(refused);
+        assert!(!Body::write(&refusal, 1000).unwrap().is_result());
+    }
+    assert!(!Body::default().is_result());
+    assert!(!Body::write(&7_u8, 1).unwrap().is_result());
+}

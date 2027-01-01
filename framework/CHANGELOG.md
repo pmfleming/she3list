@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Serve an api on the binary socket with `frames::FrameListener`, and call it from a command
+  line with `BlockingCaller`. A daemon has this door or the one for lines of JSON, at the
+  same path. `tests/sample_daemon.rs` of `shelllist-daemon-tokio` is a whole daemon to copy.
+
 - Declare an api for the binary socket with `declare_api!` and `on: socket;`: numbers,
   limits, types all the way and the tests that each type crosses the socket. The opening
   comes from `socket::build_script` and `on_socket!`; `sample-api` shows all of it. The form

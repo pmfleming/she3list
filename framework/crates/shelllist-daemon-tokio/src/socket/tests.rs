@@ -23,9 +23,9 @@ use tokio::{
     sync::{Notify, oneshot},
 };
 
-struct Directory(std::path::PathBuf);
+pub(crate) struct Directory(pub(crate) std::path::PathBuf);
 impl Directory {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let p = std::env::temp_dir().join(format!(
             "jsonl-socket-{}-{}",
             std::process::id(),

@@ -1,6 +1,7 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
 pub mod api;
+pub mod blocking_caller;
 #[expect(
     clippy::disallowed_types,
     clippy::disallowed_methods,
@@ -15,6 +16,7 @@ mod caller;
 )]
 mod contract;
 mod decimal;
+pub use blocking_caller::{BlockingCaller, CannotConnect, NoAnswer};
 pub use caller::{
     ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
 };
@@ -55,6 +57,8 @@ pub mod persistence;
     reason = "lines of JSON, until the last daemon has left them"
 )]
 mod protocol;
+mod read_buffer;
+pub use read_buffer::ReadBuffer;
 #[cfg(any(test, feature = "rules"))]
 pub mod rules;
 pub mod socket;

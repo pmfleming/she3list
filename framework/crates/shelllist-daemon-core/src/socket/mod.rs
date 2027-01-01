@@ -18,8 +18,18 @@
 //! have the high byte first. The header is outside the body, so one encoded event goes to
 //! all watchers.
 //!
-//! **The number.** The caller picks it, and uses it once on a connection. Answer, events and
-//! end carry it. A daemon that sees one twice closes the connection.
+//! **The number.** The caller picks it, and every one is higher than all before it on the
+//! connection. Answer, events and end carry it. A daemon that sees one that is not higher
+//! closes the connection: so none is used twice, and nobody keeps a list.
+//!
+//! **The order of frames for one number**, which ends with one last frame and nothing after it:
+//!
+//! - a call gets one `Answer`, or `Ended::Stopped` when the caller said `Stop` before it;
+//! - a watch gets `Event`s, the whole state first, and one `Ended`;
+//! - a call whose work goes on after its answer gets a result, and then what a watch gets. After
+//!   a refusal it gets nothing more.
+//!
+//! A `Stop` can cross with the last frame, and means nothing then.
 //!
 //! **Limits.** The reader asks for the limit of each header before it keeps any of the body:
 //! a function from a header to the most bytes, or to `None` if nobody expects it. In a
@@ -66,19 +76,13 @@
 //! there. `tests/socket/attributes.rs` shows each of them, and
 //! `src/rules.rs` and the tests that `declare_api!` writes keep them out of an api.
 //!
-//! # What is left open for the listener
+//! # Who decides the rest
 //!
-//! - **Deadlines.** For the opening above all: a program that speaks lines of JSON sends
-//!   fewer than 72 bytes and waits.
-//! - **Who may connect.** The user id is checked before the opening, as now.
-//! - **The order of frames for one number.** Meant is: a call gets one `Answer`; a watch
-//!   gets any number of `Event`s and one `Ended`; a call whose work goes on after its answer
-//!   gets both, one after the other. After a `Stop`, frames that were under way still come,
-//!   and `Ended` is the last. Whether a call can be stopped before its answer is open.
-//! - **How many** numbers, connections and unsent frames there may be, and when a slow reader
-//!   gets [`Event::Missed`] and when it is cut off.
-//! - **An answer over its limit.** The daemon finds that out in [`Body::write`] and sends
-//!   [`Unknown::TooLarge`]. If one arrives all the same, the caller takes it as unknown too.
+//! Deadlines, how many of each there may be, who may connect, and what happens to a slow
+//! reader are no matter of the bytes. Each of the three who use them says it in its own
+//! documentation: the listener in `frames` of `shelllist-daemon-tokio`, the caller for command
+//! lines in [`blocking_caller`](crate::blocking_caller), and the one of the shell in
+//! `ui/client`.
 mod body;
 mod event;
 mod fingerprint;

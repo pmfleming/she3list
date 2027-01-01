@@ -1,6 +1,6 @@
 //! The connection to one daemon as a state machine: which requests wait, which are out,
 //! which subscriptions hold, and when to try again. It reads no clock, opens no socket
-//! and knows no JSON. Times are milliseconds that only go up.
+//! and knows no encoding. Times are milliseconds that only go up.
 //!
 //! What it promises, and `tests` tries with random play:
 //!
@@ -9,6 +9,8 @@
 //! * An answer counts only for a request that is out on this connection.
 //! * Between two attempts to connect there is a pause, and it grows.
 //! * Every subscription is asked for anew on every connection.
+//! * A daemon of another build is not tried again, whoever asks for it, until there is
+//!   another one.
 //! * Nothing in here grows with what the daemon sends.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -41,11 +43,11 @@ pub enum Presence {
 
 /// What is to be written next.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Request {
+pub enum Request<S, N> {
     Call(CallId),
-    Subscribe(ControlId, Vec<String>),
-    /// The daemon's own name for the subscription that ends.
-    Cancel(ControlId, String),
+    Subscribe(ControlId, S),
+    /// The name of the subscription that ends.
+    Cancel(ControlId, N),
 }
 
 /// What somebody has to be told.
@@ -85,22 +87,25 @@ struct Call {
 }
 
 #[derive(Debug)]
-struct Sub {
-    streams: Vec<String>,
-    stage: Stage,
+struct Sub<S, N> {
+    /// What is asked for.
+    wanted: S,
+    stage: Stage<N>,
     /// Before it is asked for again after a refusal.
     pause: u64,
 }
 
 #[derive(Debug)]
-enum Stage {
+enum Stage<N> {
     Off,
     Asked,
-    /// The daemon's name for it.
-    On(String),
+    /// The name it has on this connection.
+    On(N),
     Refused {
         until: u64,
     },
+    /// Its reader has missed something and did not read that yet.
+    Held,
 }
 
 #[derive(Debug)]
@@ -110,8 +115,10 @@ struct Control {
     sub: Option<SubId>,
 }
 
+/// `S` is what a subscription asks for, and `N` the name it gets on a connection. In lines
+/// of JSON they are the streams and a text of the daemon's.
 #[derive(Debug)]
-pub struct Machine {
+pub struct Machine<S = Vec<String>, N = String> {
     limits: Limits,
     link: Link,
     presence: Presence,
@@ -126,10 +133,10 @@ pub struct Machine {
     /// What the daemon has and did not answer, also when nobody waits any more: it
     /// counts them too.
     out: BTreeSet<CallId>,
-    subs: BTreeMap<SubId, Sub>,
+    subs: BTreeMap<SubId, Sub<S, N>>,
     controls: BTreeMap<ControlId, Control>,
     /// Subscriptions that the daemon still holds and nobody wants.
-    cancels: Vec<String>,
+    cancels: Vec<N>,
     next_control: u64,
 }
 
@@ -137,10 +144,12 @@ pub struct Machine {
 const CONTROLS: usize = 8;
 /// Between two attempts that somebody asked for.
 const HASTE: u64 = 250;
+/// As a time: not by itself.
+const NEVER: u64 = u64::MAX;
 const FIRST_REFUSAL: u64 = 1_000;
 const LONGEST_REFUSAL: u64 = 60_000;
 
-impl Machine {
+impl<S: Clone, N> Machine<S, N> {
     pub fn new(limits: Limits) -> Self {
         Self {
             pause: limits.first_pause,
@@ -201,9 +210,9 @@ impl Machine {
         self.waiting_bytes -= call.bytes;
     }
 
-    pub fn subscribe(&mut self, id: SubId, streams: Vec<String>) {
+    pub fn subscribe(&mut self, id: SubId, wanted: S) {
         let sub = Sub {
-            streams,
+            wanted,
             stage: Stage::Off,
             pause: FIRST_REFUSAL,
         };
@@ -225,8 +234,18 @@ impl Machine {
         }
     }
 
-    /// Somebody has reason to believe that the daemon is there now.
+    /// Somebody has reason to believe that the daemon is there now. One of another build is
+    /// there, and trying it again does not change it.
     pub fn hurry(&mut self, now: u64) {
+        if let Link::Down { until } = self.link
+            && until != NEVER
+        {
+            self.another(now);
+        }
+    }
+
+    /// The daemon that was there is not there any more, or another one is.
+    pub fn another(&mut self, now: u64) {
         if let Link::Down { until } = &mut self.link {
             *until = (*until).min(now.max(self.attempt.saturating_add(HASTE)));
         }
@@ -236,7 +255,7 @@ impl Machine {
 
     /// Whether to connect now.
     pub fn connects(&mut self, now: u64) -> bool {
-        let due = matches!(self.link, Link::Down { until } if until <= now);
+        let due = matches!(self.link, Link::Down { until } if until <= now && until != NEVER);
         if due {
             self.link = Link::Connecting { since: now };
             self.attempt = now;
@@ -258,9 +277,12 @@ impl Machine {
         {
             self.pause = self.limits.first_pause;
         }
-        self.link = Link::Down {
-            until: now.saturating_add(self.pause),
+        // The same daemon gives the same answer, and another one is heard of.
+        let until = match why {
+            Why::Mismatch(_) => NEVER,
+            _ => now.saturating_add(self.pause),
         };
+        self.link = Link::Down { until };
         self.pause = self
             .pause
             .saturating_mul(2)
@@ -316,7 +338,7 @@ impl Machine {
     }
 
     /// What to write next. From here on nobody can say that it was not done.
-    pub fn next_request(&mut self, now: u64) -> Option<Request> {
+    pub fn next_request(&mut self, now: u64) -> Option<Request<S, N>> {
         if !matches!(self.link, Link::Up { .. }) {
             return None;
         }
@@ -326,8 +348,8 @@ impl Machine {
             let wanted = subs.find(|(_, sub)| matches!(sub.stage, Stage::Off));
             if let Some((id, sub)) = wanted {
                 sub.stage = Stage::Asked;
-                let (id, streams) = (*id, sub.streams.clone());
-                return Some(Request::Subscribe(self.control(now, Some(id)), streams));
+                let (id, wanted) = (*id, sub.wanted.clone());
+                return Some(Request::Subscribe(self.control(now, Some(id)), wanted));
             }
             if let Some(name) = self.cancels.pop() {
                 return Some(Request::Cancel(self.control(now, None), name));
@@ -356,7 +378,7 @@ impl Machine {
     }
 
     /// The daemon has given a subscription a name. Whose it is, if anybody still wants it.
-    pub fn accepted(&mut self, id: ControlId, name: String) -> Option<SubId> {
+    pub fn accepted(&mut self, id: ControlId, name: N) -> Option<SubId> {
         let Some(sub) = self.controls.remove(&id)?.sub else {
             self.cancels.push(name);
             return None;
@@ -371,24 +393,62 @@ impl Machine {
     /// reason may be that it is busy.
     pub fn refused(&mut self, now: u64, id: ControlId) -> Option<SubId> {
         let sub = self.controls.remove(&id)?.sub?;
-        let held = self.subs.get_mut(&sub)?;
-        held.stage = Stage::Refused {
-            until: now.saturating_add(held.pause),
-        };
-        held.pause = held.pause.saturating_mul(2).min(LONGEST_REFUSAL);
+        self.subs.get_mut(&sub)?.refuse(now);
         Some(sub)
     }
 
-    /// Who gets an event. One that does not say for which subscription it is goes to all
-    /// that have its stream.
-    pub fn event(&self, name: Option<&str>, stream: &str) -> Vec<SubId> {
-        let gets = |sub: &Sub| match (&sub.stage, name) {
-            (Stage::On(own), Some(name)) => own == name,
-            (Stage::On(_), None) => sub.streams.iter().any(|it| it == stream),
-            _ => false,
-        };
-        let subs = self.subs.iter().filter(|(_, sub)| gets(sub));
-        subs.map(|(id, _)| *id).collect()
+    // For a daemon whose subscriptions have an end of their own. `control` is there as long
+    // as the daemon has not accepted the subscription.
+
+    /// The daemon has ended it. It is asked for again after a while.
+    pub fn ended(&mut self, now: u64, id: SubId, control: Option<ControlId>) {
+        self.forget(control);
+        if let Some(sub) = self.subs.get_mut(&id) {
+            sub.refuse(now);
+        }
+    }
+
+    /// The daemon has ended it, and there will never be more.
+    pub fn finished(&mut self, id: SubId, control: Option<ControlId>) {
+        self.forget(control);
+        self.subs.remove(&id);
+    }
+
+    /// What comes for it is of no use. It is cancelled and asked for again after a while.
+    pub fn cut(&mut self, now: u64, id: SubId, control: Option<ControlId>, name: N) {
+        if let Some(sub) = self.cancel(id, control, name) {
+            sub.refuse(now);
+        }
+    }
+
+    /// Its reader is too slow. It is cancelled, and asked for again after [`Self::read_on`].
+    pub fn hold(&mut self, id: SubId, control: Option<ControlId>, name: N) {
+        if let Some(sub) = self.cancel(id, control, name) {
+            sub.stage = Stage::Held;
+        }
+    }
+
+    /// Whether it was held.
+    pub fn read_on(&mut self, id: SubId) -> bool {
+        let sub = self.subs.get_mut(&id);
+        let held = sub.filter(|sub| matches!(sub.stage, Stage::Held));
+        held.map(|sub| sub.stage = Stage::Off).is_some()
+    }
+
+    fn forget(&mut self, control: Option<ControlId>) {
+        if let Some(control) = control {
+            self.controls.remove(&control);
+        }
+    }
+
+    fn cancel(&mut self, id: SubId, control: Option<ControlId>, name: N) -> Option<&mut Sub<S, N>> {
+        self.forget(control);
+        let sub = self.subs.get_mut(&id);
+        // Whoever gave it up after it was accepted has done this already.
+        if sub.is_some() || control.is_some() {
+            self.cancels.push(name);
+        }
+        sub
     }
 
     // Time.
@@ -433,7 +493,7 @@ impl Machine {
     pub fn next_wake(&self) -> Option<u64> {
         let deadlines = self.calls.values().map(|it| it.deadline);
         let link = match self.link {
-            Link::Down { until } => Some(until),
+            Link::Down { until } => Some(until).filter(|it| *it != NEVER),
             _ => None,
         };
         let refused = self.subs.values().filter_map(|it| match it.stage {
@@ -442,6 +502,29 @@ impl Machine {
         });
         let wakes = deadlines.chain(link).chain(self.patience()).chain(refused);
         wakes.min()
+    }
+}
+
+impl<S, N> Sub<S, N> {
+    fn refuse(&mut self, now: u64) {
+        self.stage = Stage::Refused {
+            until: now.saturating_add(self.pause),
+        };
+        self.pause = self.pause.saturating_mul(2).min(LONGEST_REFUSAL);
+    }
+}
+
+impl Machine {
+    /// Who gets an event. One that does not say for which subscription it is goes to all
+    /// that have its stream.
+    pub fn event(&self, name: Option<&str>, stream: &str) -> Vec<SubId> {
+        let gets = |sub: &Sub<Vec<String>, String>| match (&sub.stage, name) {
+            (Stage::On(own), Some(name)) => own == name,
+            (Stage::On(_), None) => sub.wanted.iter().any(|it| it == stream),
+            _ => false,
+        };
+        let subs = self.subs.iter().filter(|(_, sub)| gets(sub));
+        subs.map(|(id, _)| *id).collect()
     }
 }
 

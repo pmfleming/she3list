@@ -11,6 +11,7 @@ use std::{
     fmt::Display,
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::anyhow;
@@ -281,6 +282,42 @@ pub(crate) async fn run_reporting<T>(
     }
 }
 
+/// Runs the clean-up of an owner that has gone, and waits for it until `timeout`. A slow
+/// one keeps running as abandoned work instead of being cut short.
+pub(crate) async fn bounded_cleanup(
+    owner: Arc<str>,
+    timeout: Duration,
+    abandoned: Arc<AbandonedWork>,
+    cleanup: impl Future<Output = ()> + Send + 'static,
+) {
+    let ticket = WorkTicket::new(
+        "socket disconnect",
+        "disconnected",
+        "-",
+        owner.clone(),
+        Some(abandoned),
+    );
+    let work_ticket = ticket.clone();
+    let mut cleanup = tokio::spawn(async move {
+        let (result, _settled) = run_reporting(&work_ticket, "socket disconnect", async {
+            cleanup.await;
+            Ok(())
+        })
+        .await;
+        result
+    });
+    match tokio::time::timeout(timeout, &mut cleanup).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => {
+            tracing::warn!(%owner, error = %format_args!("{error:#}"), "socket disconnect cleanup failed");
+        }
+        Ok(Err(error)) => tracing::warn!(%owner, %error, "socket disconnect cleanup task failed"),
+        Err(_) => {
+            ticket.detach("disconnect cleanup deadline");
+        }
+    }
+}
+
 pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     payload
         .downcast_ref::<&str>()
@@ -289,7 +326,7 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("non-string panic")
 }
 
-pub(crate) fn millis(duration: std::time::Duration) -> u64 {
+pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
