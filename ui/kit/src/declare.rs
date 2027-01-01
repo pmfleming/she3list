@@ -410,13 +410,22 @@ impl Described {
                 .aria_size_of_set(*of),
             Kind::List { count } => element.aria_size_of_set(*count),
             Kind::Row { chosen, .. } => element.aria_selected(*chosen),
-            Kind::Message { text, .. } => element.aria_description(text.clone()),
             _ => element,
         };
-        // GPUI cannot say that something sleeps, only why.
-        let element = match &self.asleep {
-            Asleep::Because(why) => element.aria_description(why.clone()),
-            Asleep::No | Asleep::Untold => element,
+        // GPUI cannot say that something sleeps, only why. It has one place for that and for
+        // the text of a message.
+        let text = match &self.kind {
+            Kind::Message { text, .. } => Some(text),
+            _ => None,
+        };
+        let why = match &self.asleep {
+            Asleep::Because(why) => Some(why),
+            Asleep::No | Asleep::Untold => None,
+        };
+        let element = match (text, why) {
+            (Some(text), Some(why)) => element.aria_description(format!("{text} · {why}")),
+            (Some(only), None) | (None, Some(only)) => element.aria_description(only.clone()),
+            (None, None) => element,
         };
         match (self.part, reporter) {
             (Some(part), Some(reporter)) => reporter.attach(element, part),

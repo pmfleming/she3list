@@ -1,8 +1,8 @@
 //! What components say of themselves, and what assistive technology hears of it.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render,
-    ScrollHandle, Styled as _, TestAppContext, Window, div, px,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollHandle, Styled as _, TestAppContext, Window, div, px,
 };
 use kit::address::{Address, AddressData};
 use kit::button::{Button, ButtonData, Place};
@@ -643,6 +643,22 @@ fn a_picture_says_what_it_shows(cx: &mut TestAppContext) {
             "Image label=Warmth value=12 to 19 degrees"
         ]
     );
+}
+
+/// A message has words of its own where the reason would stand.
+#[gpui::test]
+fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
+    let told = told(cx, |_, _| {
+        let kind = Kind::Message {
+            name: "Example disk".into(),
+            text: "It is full".into(),
+            tone: Tone::Warn,
+        };
+        let said = Described::new(kind).asleep(Some("Not now".into()));
+        vec![said.put_on(div().id("both"), None).into_any_element()]
+    });
+    let wanted = "Alert label=Example disk description=It is full · Not now";
+    assert_eq!(told, [wanted]);
 }
 
 /// The words of something that can only be read, after what they are about.
