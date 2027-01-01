@@ -72,8 +72,7 @@
 //! binary socket, and nothing of it is JSON. What differs:
 //!
 //! * Both sides are the same build, or nothing is asked: [`Why::Mismatch`] says so, and the
-//!   daemon is **not tried again** until another one listens there or
-//!   [`FrameClient::hurry`] is called.
+//!   daemon is **not tried again** until its socket is gone or another one.
 //! * The whole state comes by itself after each [`Update::Began`] and each
 //!   [`Update::Missed`], as an [`Update::Event`].
 //! * A request that is let go, or has no answer in time, is stopped.

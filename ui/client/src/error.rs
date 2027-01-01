@@ -32,9 +32,9 @@ pub enum Why {
         /// In which version.
         version: u32,
     },
-    /// It is another daemon, or another build of this one, and nothing was asked of it. It is
-    /// not tried again until it is gone, another daemon listens there, or somebody calls
-    /// [`crate::FrameClient::hurry`].
+    /// It is another daemon, or another build of this one, and nothing was asked of it. That is
+    /// a fault of the installation, where both are replaced together. It is not tried again
+    /// until it is gone or another daemon listens there.
     Mismatch(Mismatch),
 }
 
@@ -49,7 +49,9 @@ impl fmt::Display for Why {
             Self::OtherApi { protocol, version } => {
                 write!(formatter, "it speaks {protocol} {version}")
             }
-            Self::Mismatch(Mismatch::OtherBuild) => formatter.write_str("it is from another build"),
+            Self::Mismatch(Mismatch::OtherBuild) => {
+                formatter.write_str("the shell and this service are from different builds")
+            }
             Self::Mismatch(Mismatch::OtherApi) => formatter.write_str("another daemon is there"),
             Self::Mismatch(Mismatch::NotOurs) => {
                 formatter.write_str("something else listens there")

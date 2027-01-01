@@ -302,6 +302,12 @@ impl<W: Wire> Shared<W> {
         self.wake();
     }
 
+    pub(crate) fn another(&self) {
+        let now = self.now();
+        self.lock().machine.another(now);
+        self.wake();
+    }
+
     pub(crate) fn leave(&self) {
         self.lock().left = true;
         self.wake();
@@ -360,11 +366,7 @@ impl<W: Wire> Shared<W> {
     pub(crate) fn lost(&self, why: Why) {
         let before = self.presence();
         if before != Presence::Away(why.clone()) {
-            match why {
-                // Waiting does not help, so somebody has to know.
-                Why::Mismatch(_) => log::error!("{} cannot be used: {why}", self.wire.name()),
-                _ => log::info!("{} is away: {why}", self.wire.name()),
-            }
+            log::info!("{} is away: {why}", self.wire.name());
         }
         let now = self.now();
         self.change(|machine, words| machine.lost(now, why, words));

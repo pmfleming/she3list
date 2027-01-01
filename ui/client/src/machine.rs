@@ -9,7 +9,8 @@
 //! * An answer counts only for a request that is out on this connection.
 //! * Between two attempts to connect there is a pause, and it grows.
 //! * Every subscription is asked for anew on every connection.
-//! * A daemon that speaks another build is not tried again until somebody asks for it.
+//! * A daemon of another build is not tried again, whoever asks for it, until there is
+//!   another one.
 //! * Nothing in here grows with what the daemon sends.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -233,8 +234,18 @@ impl<S: Clone, N> Machine<S, N> {
         }
     }
 
-    /// Somebody has reason to believe that the daemon is there now.
+    /// Somebody has reason to believe that the daemon is there now. One of another build is
+    /// there, and trying it again does not change it.
     pub fn hurry(&mut self, now: u64) {
+        if let Link::Down { until } = self.link
+            && until != NEVER
+        {
+            self.another(now);
+        }
+    }
+
+    /// The daemon that was there is not there any more, or another one is.
+    pub fn another(&mut self, now: u64) {
         if let Link::Down { until } = &mut self.link {
             *until = (*until).min(now.max(self.attempt.saturating_add(HASTE)));
         }

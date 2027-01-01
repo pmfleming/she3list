@@ -46,7 +46,7 @@ pub fn frame_socket<D: Daemon>(_daemon: D) -> Option<PathBuf> {
 ///         // The whole state is the next event after both.
 ///         Update::Began | Update::Missed(_) => {}
 ///         Update::Event(lamp) => println!("{lamp:?}"),
-///         // `Why::Mismatch` among them: then the shell has to be started again.
+///         // `Why::Mismatch` among them: a fault of the installation.
 ///         Update::Away(why) => println!("the daemon is away: {why}"),
 ///         Update::Refused(error) => println!("no such stream: {error}"),
 ///     }
@@ -115,8 +115,7 @@ impl<D: Daemon> FrameClient<D> {
         socket: impl Into<PathBuf>,
         limits: Limits,
     ) -> (Self, impl Future<Output = ()> + Send + 'static) {
-        let opening = D::OPENING;
-        let shared = Arc::new(Shared::new(Framed { opening }, limits));
+        let shared = Arc::new(Shared::new(Framed::new(D::OPENING), limits));
         let work = link::drive(shared.clone(), socket.into());
         let client = Self {
             handle: Arc::new(Handle(shared)),
@@ -262,8 +261,8 @@ impl<D: Daemon> FrameClient<D> {
     }
 
     /// Tries soon if the daemon is away, and not only after the pause: for a person who opens
-    /// a panel or presses "Try again". Calling it often does no harm. It makes one attempt at
-    /// a daemon of another build.
+    /// a panel or presses "Try again". Calling it often does no harm. A daemon of another build
+    /// is there, and stays what it is: this does nothing then.
     pub fn hurry(&self) {
         self.shared().hurry();
     }

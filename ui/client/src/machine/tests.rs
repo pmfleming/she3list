@@ -171,7 +171,7 @@ fn a_subscription_nobody_wants_any_more_is_cancelled() {
 }
 
 #[test]
-fn another_build_is_tried_again_only_when_somebody_asks() {
+fn another_build_is_tried_again_only_when_it_is_another_daemon() {
     let mut machine = Machine::new(Limits::default());
     let why = Why::Mismatch(shelllist_daemon_core::socket::Mismatch::OtherBuild);
     for now in [0, 5_000] {
@@ -181,7 +181,9 @@ fn another_build_is_tried_again_only_when_somebody_asks() {
         assert!(!machine.connects(now + 1_000_000) && !machine.connects(u64::MAX));
         let away = NotSent::Away(why.clone());
         assert_eq!(machine.call(CallId(1), 1, u64::MAX), Err(away));
-        machine.hurry(5_000);
+        machine.hurry(now);
+        assert_eq!(machine.next_wake(), None, "asking does not change it");
+        machine.another(5_000);
     }
     assert_eq!(
         machine.next_wake(),

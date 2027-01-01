@@ -402,7 +402,7 @@ fn each_mismatch_is_told_as_a_type_and_nothing_is_asked() {
     for (theirs, mismatch, words) in [
         ([b'{'; OPENING_BYTES], Mismatch::NotOurs, "something else"),
         (other_api.encode(), Mismatch::OtherApi, "another daemon"),
-        (of_another_build(), Mismatch::OtherBuild, "another build"),
+        (of_another_build(), Mismatch::OtherBuild, "different builds"),
     ] {
         let place = Place::new();
         let listener = place.listen();
@@ -422,22 +422,37 @@ fn each_mismatch_is_told_as_a_type_and_nothing_is_asked() {
 
 /// With pauses of 10 to 20 milliseconds, a loop would come thirty times.
 #[test]
-fn another_build_is_not_tried_again_by_itself() {
+fn another_build_is_not_tried_again_until_it_is_another_daemon() {
+    // No other test has this one, because all of them share the log.
+    let seven = Opening {
+        fingerprint: Fingerprint::from_bytes([7; 32]),
+        ..OPENING
+    }
+    .encode();
     let place = Place::new();
     let listener = place.listen();
     let client = place.client();
-    answers_as(&listener, &of_another_build());
+    answers_as(&listener, &seven);
     let away = Presence::Away(Why::Mismatch(Mismatch::OtherBuild));
     becomes(&client, &away);
     nobody_comes(&listener, 6 * SOON);
     // Something else in the folder is no reason either.
     std::fs::write(place.0.path().join("other"), "").unwrap();
     nobody_comes(&listener, SOON);
-    // Somebody who asks gets one attempt.
+    // And somebody who asks does not change it.
     client.hurry();
-    answers_as(&listener, &of_another_build());
     nobody_comes(&listener, 4 * SOON);
     assert_eq!(client.presence(), away);
+    // A new daemon that is the same old build gets one attempt.
+    let listener = place.listen();
+    answers_as(&listener, &seven);
+    nobody_comes(&listener, 2 * SOON);
+    let fingerprints = (OPENING.fingerprint, "07".repeat(32));
+    let line = format!(
+        "its fingerprint is {1}, and the one of the shell {0}",
+        fingerprints.0, fingerprints.1
+    );
+    assert_eq!(logged(&line), 1, "once for both");
 
     // The right one comes.
     let listener = place.listen();
@@ -733,7 +748,12 @@ fn nothing_of_a_secret_is_in_the_log_or_in_an_error() {
     let why = Why::Mismatch(Mismatch::NotOurs);
     becomes(&client, &Presence::Away(why));
 
-    assert!(logged("is of no use") >= 2 && logged("ERROR sample-api cannot be used") >= 1);
+    assert!(
+        logged("is of no use") >= 2
+            && logged(
+                "ERROR sample-api cannot be used: not a socket of she3list; its fingerprint is none"
+            ) >= 1
+    );
     assert!(logged("sample-api is away: the connection broke") >= 1);
     for word in PASSPHRASE.split(' ') {
         assert!(!said.contains(word), "{said}");

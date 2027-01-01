@@ -1,9 +1,10 @@
 //! The connection itself: one task that connects, reads, writes and connects again. What
 //! the bytes are, a [`Wire`] says.
 //!
-//! A daemon of another build is not tried again after a pause: it would say the same each
-//! time. The task waits until the socket is another one or gone, which is how another daemon
-//! begins or this one ends, and the kernel tells of that. So there is no loop and no timer.
+//! A daemon of another build is a fault of the installation, and it would say the same each
+//! time. So it is not tried again, neither after a pause nor when somebody asks. The task
+//! waits until the socket is another one or gone, which is how another daemon begins or this
+//! one ends. The kernel tells of that.
 
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
@@ -24,6 +25,9 @@ use crate::shared::{Shared, Turn, Wire};
 
 /// After the daemon has stopped reading, for what it may still have to say.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// At the file of a socket, if the kernel does not tell of changes.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// Whatever way the task ends, nobody is left waiting.
 struct End<W: Wire>(Arc<Shared<W>>);
@@ -58,7 +62,7 @@ async fn run<W: Wire>(shared: &Shared<W>, path: &Path) {
         let another = async {
             if let Some(useless) = useless {
                 another(path, useless).await;
-                shared.hurry();
+                shared.another();
             }
             pending().await
         };
@@ -100,23 +104,22 @@ impl Socket {
     }
 }
 
-/// Waits until `useless` is not there any more. For ever, if the folder cannot be watched:
-/// then somebody has to ask for another attempt.
+/// Waits until `useless` is not there any more. It only looks at the file.
 async fn another(path: &Path, useless: Socket) {
-    let Some(folder) = watched(path) else {
-        return pending().await;
-    };
-    loop {
-        // After the watch has begun, so that nothing falls between the two.
-        if Socket::at(path) != useless {
-            return;
+    let folder = watched(path);
+    // After the watch has begun, so that nothing falls between the two.
+    while Socket::at(path) == useless {
+        let told = match &folder {
+            Some(folder) => folder.readable().await.is_ok(),
+            None => false,
+        };
+        if let (Some(folder), true) = (&folder, told) {
+            // Only that something has happened counts, and not what.
+            let mut events = [0; 4096];
+            while rustix::io::read(folder.get_ref(), &mut events).is_ok_and(|count| count > 0) {}
+        } else {
+            Timer::after(LOOK_AGAIN).await;
         }
-        if folder.readable().await.is_err() {
-            return pending().await;
-        }
-        // Only that something has happened counts, and not what.
-        let mut events = [0; 4096];
-        while rustix::io::read(folder.get_ref(), &mut events).is_ok_and(|count| count > 0) {}
     }
 }
 

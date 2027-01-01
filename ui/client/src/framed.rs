@@ -4,7 +4,8 @@
 //! # What it decides
 //!
 //! * **Both sides say who they are first**, and the daemon has [`Limits::opening`] for it. A
-//!   mismatch ends the attempt with [`Why::Mismatch`], and nothing was asked.
+//!   mismatch ends the attempt with [`Why::Mismatch`], and nothing was asked. The log has it
+//!   once for each daemon that it is, with the fingerprints of both.
 //! * **Numbers go up** on every connection, as the daemon wants it. A number is given when its
 //!   frame is written, not before.
 //! * **A request that nobody waits for is stopped.** What has begun may go on all the same.
@@ -23,7 +24,7 @@
 use std::collections::HashMap;
 use std::io::{self, IoSlice};
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_io::{Async, Timer};
@@ -31,8 +32,8 @@ use futures::{AsyncReadExt as _, AsyncWriteExt as _};
 use futures_lite::future::or;
 use shelllist_daemon_core::api::Watch;
 use shelllist_daemon_core::socket::{
-    Arrived, Body, CannotRead, Ended, Event, FrameReader, FromDaemon, Header as _, NotDone,
-    OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
+    Arrived, Body, CannotRead, Ended, Event, FrameReader, FromDaemon, Header as _, Mismatch,
+    NotDone, OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
 };
 
 use crate::Limits;
@@ -44,7 +45,36 @@ use crate::shared::{Listener, Pending, Shared, State, Wire};
 
 /// A daemon that speaks frames.
 pub(crate) struct Framed {
-    pub(crate) opening: Opening,
+    opening: Opening,
+    /// The last mismatch that the log has.
+    told: Mutex<Option<[u8; OPENING_BYTES]>>,
+}
+
+impl Framed {
+    pub(crate) const fn new(opening: Opening) -> Self {
+        Self {
+            opening,
+            told: Mutex::new(None),
+        }
+    }
+
+    /// Waiting does not help, so somebody has to know.
+    fn tell(&self, mismatch: Mismatch, theirs: [u8; OPENING_BYTES]) {
+        let before = (self.told.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(theirs);
+        if before == Some(theirs) {
+            return;
+        }
+        // What else was sent is not repeated: it can be anything.
+        let theirs = Opening::decode(&theirs).map(|it| it.fingerprint.to_string());
+        log::error!(
+            "{} cannot be used: {mismatch}; its fingerprint is {}, and the one of the shell {}",
+            self.opening.name.as_str(),
+            theirs.as_deref().unwrap_or("none"),
+            self.opening.fingerprint,
+        );
+    }
 }
 
 /// The most bytes of what may come for a number.
@@ -313,7 +343,10 @@ impl Wire for Framed {
             let read = stream.read_exact(&mut theirs).await;
             read.map_err(|error| broken(&error))?;
             // First this: a daemon that closes for a mismatch has sent its own block.
-            self.opening.check(&theirs).map_err(Why::Mismatch)?;
+            if let Err(mismatch) = self.opening.check(&theirs) {
+                self.tell(mismatch, theirs);
+                return Err(Why::Mismatch(mismatch));
+            }
             sent.map_err(|error| broken(&error))
         };
         let silence = async {
