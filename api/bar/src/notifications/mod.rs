@@ -31,53 +31,32 @@ pub struct PolicyRequest {
 }
 
 /// How long to be quiet while the screen is shared.
-pub use sharing_request::Request as SharingRequest;
-
-// Refusals name this type.
-mod sharing_request {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Request {
-        /// Of [`super::settings::Sharing`]; another one is refused.
-        pub generation: u64,
-        /// 15, 60, or 0 for until sharing ends.
-        pub minutes: u16,
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingRequest {
+    /// Of [`settings::Sharing`]; another one is refused.
+    pub generation: u64,
+    /// 15, 60, or 0 for until sharing ends.
+    pub minutes: u16,
 }
 
 /// The pointer is on the cards of a monitor, so they stay. It holds for three seconds.
-pub use reading_request::Request as ReadingRequest;
-
-// Refusals name this type.
-mod reading_request {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Request {
-        pub monitor: String,
-        pub reading: bool,
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadingRequest {
+    pub monitor: String,
+    pub reading: bool,
 }
 
 /// One of the actions that the daemon found in the text. The times say which version of
 /// the notification the user saw; another one is refused.
-pub use context_action_request::Request as ContextActionRequest;
-
-// Refusals name this type.
-mod context_action_request {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Request {
-        pub id: u32,
-        pub created_unix_ms: u64,
-        pub updated_unix_ms: u64,
-        pub key: String,
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextActionRequest {
+    pub id: u32,
+    pub created_unix_ms: u64,
+    pub updated_unix_ms: u64,
+    pub key: String,
 }
 
 /// All notifications, those of one app, or one of them.

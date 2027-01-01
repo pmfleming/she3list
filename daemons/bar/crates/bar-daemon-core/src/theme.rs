@@ -1,4 +1,4 @@
-//! Material role generation belongs to the daemon, not the QML render thread.
+//! Material role generation belongs to the daemon, not the shell.
 use std::collections::BTreeMap;
 
 pub(crate) use bar_api::status::theme::{ThemeRequest, ThemeRoles};

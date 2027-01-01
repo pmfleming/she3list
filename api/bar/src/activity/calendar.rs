@@ -50,8 +50,6 @@ pub struct ActivityDay {
     pub todo_ids: Vec<String>,
 }
 
-// Refusals name the types of the parameters, so they keep their names.
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RangeRequest {
     pub from_unix_ms: i64,

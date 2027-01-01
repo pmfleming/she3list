@@ -32,36 +32,3 @@ pub(crate) fn advance(publication: &mut Publication) {
         publication.revision += 1;
     }
 }
-
-/// Offline fixture identity only; preserve equivalence and lineage throughout
-/// each producer-generated fixture, rather than replacing live metadata.
-pub(crate) fn normalize(mut value: serde_json::Value) -> serde_json::Value {
-    fn walk(
-        value: &mut serde_json::Value,
-        epochs: &mut std::collections::BTreeMap<String, String>,
-    ) {
-        match value {
-            serde_json::Value::Object(fields) => {
-                if let Some(serde_json::Value::Object(state)) = fields.get_mut("_publication") {
-                    for key in ["epoch", "previous_epoch"] {
-                        if let Some(serde_json::Value::String(epoch)) = state.get_mut(key) {
-                            let next = format!("fixture-publication-{}", epochs.len() + 1);
-                            *epoch = epochs.entry(epoch.clone()).or_insert(next).clone();
-                        }
-                    }
-                }
-                for value in fields.values_mut() {
-                    walk(value, epochs);
-                }
-            }
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    walk(value, epochs);
-                }
-            }
-            _ => {}
-        }
-    }
-    walk(&mut value, &mut Default::default());
-    value
-}

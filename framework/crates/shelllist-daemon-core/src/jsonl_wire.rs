@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
+use std::fmt;
 
 #[path = "jsonl_request.rs"]
 mod request;
@@ -13,7 +14,6 @@ pub const MAX_JSONL_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 
 /// One client record. `Call` keeps its parameters as the JSON text the client
 /// sent: the socket hands them to the daemon without building a value tree.
-#[derive(Debug)]
 pub enum ClientRequest {
     Call {
         id: String,
@@ -37,6 +37,28 @@ pub enum ClientRequest {
     Shutdown {
         id: String,
     },
+}
+
+/// Without the parameters: a password can be among them.
+impl fmt::Debug for ClientRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, id, field): (_, _, Option<(_, &dyn fmt::Debug)>) = match self {
+            Self::Call { id, method, .. } => ("Call", id, Some(("method", method))),
+            Self::Subscribe { id, streams } => ("Subscribe", id, Some(("streams", streams))),
+            Self::Cancel { id, request_id } => ("Cancel", id, Some(("request_id", request_id))),
+            Self::Release { id } => ("Release", id, None),
+            Self::Shutdown { id } => ("Shutdown", id, None),
+        };
+        let mut text = formatter.debug_struct(name);
+        text.field("id", id);
+        if let Some((name, value)) = field {
+            text.field(name, value);
+        }
+        match self {
+            Self::Call { .. } => text.finish_non_exhaustive(),
+            _ => text.finish(),
+        }
+    }
 }
 
 impl PartialEq for ClientRequest {
@@ -176,8 +198,8 @@ pub fn shutdown_message(id: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientMessage, ClientRequest};
-    use serde_json::{Value, json};
+    use super::{ClientMessage, ClientRequest, ClientRoute, RouteKind};
+    use serde_json::{Value, json, value::RawValue};
 
     #[test]
     fn validates_route_kinds_and_identifier_bounds() -> serde_json::Result<()> {
@@ -202,263 +224,158 @@ mod tests {
         Ok(())
     }
 
-    /// Outcome of decoding one record: the request with its params as a
-    /// normalized value, or the exact error the socket reports.
-    fn outcome(input: &str) -> String {
-        match serde_json::from_str::<ClientMessage>(input) {
-            Err(error) => format!("Err({error})"),
-            Ok(message) => {
-                let request = match &message.request {
-                    ClientRequest::Call { id, method, params } => {
-                        format!(
-                            "call id={id} method={method} params={}",
-                            serde_json::from_str::<Value>(&params.to_string())
-                                .map_or_else(|_| format!("raw:{params}"), |v| v.to_string())
-                        )
-                    }
-                    ClientRequest::Subscribe { id, streams } => {
-                        format!("subscribe id={id} streams={streams:?}")
-                    }
-                    ClientRequest::Cancel { id, request_id } => {
-                        format!("cancel id={id} request_id={request_id}")
-                    }
-                    ClientRequest::Release { id } => format!("release id={id}"),
-                    ClientRequest::Shutdown { id } => format!("shutdown id={id}"),
-                };
-                format!(
-                    "Ok({request} route={:?} validate={:?})",
-                    message.route,
-                    message.validate()
-                )
-            }
-        }
+    fn read(text: &str) -> Result<ClientMessage, String> {
+        serde_json::from_str(text).map_err(|error| error.to_string())
     }
 
-    // Captured from the derived (flatten + internally tagged) decoder this
-    // replaced; messages and positions are part of protocol-error output.
     #[test]
-    fn record_decoding_matches_the_previous_decoder() {
-        for (input, expected) in [
+    fn a_request_is_read_by_its_operation() -> Result<(), String> {
+        let call = |params: &str| ClientRequest::Call {
+            id: "1".into(),
+            method: "m".into(),
+            params: RawValue::from_string(params.into()).unwrap(),
+        };
+        let subscribe = |streams: &[&str]| ClientRequest::Subscribe {
+            id: "1".into(),
+            streams: streams.iter().map(|it| (*it).into()).collect(),
+        };
+        let cancel = ClientRequest::Cancel {
+            id: "1".into(),
+            request_id: "r".into(),
+        };
+        let (release, shutdown) = (
+            ClientRequest::Release { id: "1".into() },
+            ClientRequest::Shutdown { id: "1".into() },
+        );
+        for (line, expected) in [
+            (r#"{"op":"call","id":"1","method":"m"}"#, call("null")),
+            // The parameters stay as they came, also where they are no number of Rust.
             (
-                r#"{"op":"call","id":"1","method":"m","params":{"b":1,"a":[1,2]}}"#,
-                r#"Ok(call id=1 method=m params={"a":[1,2],"b":1} route=None validate=Ok(()))"#,
+                r#"{"params":{"b": 1e400, "a":[]},"method":"m","id":"1","op":"call"}"#,
+                call(r#"{"b": 1e400, "a":[]}"#),
             ),
+            (r#"{"op":"subscribe","id":"1"}"#, subscribe(&[])),
             (
-                r#"{"op":"call","id":"1","method":"m"}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
+                r#"{"op":"subscribe","id":"1","streams":["a","b"]}"#,
+                subscribe(&["a", "b"]),
             ),
+            (r#"{"op":"cancel","id":"1","request_id":"r"}"#, cancel),
+            (r#"{"op":"release","id":"1"}"#, release),
+            // What belongs to another operation or to none is passed over.
             (
-                r#"{"op":"call","id":"1","method":"m","params":null}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
+                r#"{"op":"shutdown","id":"1","streams":5,"new":{}}"#,
+                shutdown,
             ),
-            (
-                r#"{"id":"1","method":"m"}"#,
-                r#"Err(missing field `op` at line 1 column 23)"#,
-            ),
-            (
-                r#"{"op":"bogus","id":"1"}"#,
-                r#"Err(unknown variant `bogus`, expected one of `call`, `subscribe`, `cancel`, `release`, `shutdown` at line 1 column 23)"#,
-            ),
-            (
-                r#"{"op":"call","method":"m"}"#,
-                r#"Err(missing field `id` at line 1 column 26)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1"}"#,
-                r#"Err(missing field `method` at line 1 column 22)"#,
-            ),
+        ] {
+            let message = read(line)?;
+            assert_eq!(message.request, expected, "{line}");
+            assert_eq!(message.route, None);
+            let value: Value = serde_json::from_str(line).unwrap_or_default();
+            if value.is_object() {
+                let message: ClientMessage = serde_json::from_value(value).unwrap();
+                assert_eq!(format!("{:?}", message.request), format!("{expected:?}"));
+            }
+        }
+        let routed = r#"{"op":"release","id":"1","route":{"consumerId":"c","localId":"l","generation":1,"kind":"control"}}"#;
+        let route = ClientRoute {
+            consumer_id: "c".into(),
+            local_id: "l".into(),
+            generation: 1,
+            kind: RouteKind::Control,
+        };
+        assert_eq!(read(routed)?.route, Some(route));
+        assert_eq!(
+            read(r#"{"op":"release","id":"1","route":null}"#)?.route,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_says_which_field_is_wrong() {
+        let ops =
+            "the field `op` is not one of `call`, `subscribe`, `cancel`, `release`, `shutdown`";
+        for (line, expected) in [
+            (r#"{"id":"1","method":"m"}"#, "missing field `op`"),
+            (r#"{"op":"call","method":"m"}"#, "missing field `id`"),
+            (r#"{"op":"call","id":"1"}"#, "missing field `method`"),
+            (r#"{"op":"cancel","id":"1"}"#, "missing field `request_id`"),
+            (r#"{"op":"bogus","id":5}"#, ops),
+            (r#"{"op":null,"id":"1"}"#, ops),
             (
                 r#"{"op":"call","id":5,"method":"m"}"#,
-                r#"Err(invalid type: integer `5`, expected a string at line 1 column 33)"#,
-            ),
-            (
-                r#"{"op":"subscribe","id":"1","streams":"x"}"#,
-                r#"Err(invalid type: string "x", expected a sequence at line 1 column 41)"#,
+                "the field `id` is not a text",
             ),
             (
                 r#"{"op":"subscribe","id":"1","streams":null}"#,
-                r#"Err(invalid type: null, expected a sequence at line 1 column 42)"#,
-            ),
-            (
-                r#"{"op":"subscribe","id":"1"}"#,
-                r#"Ok(subscribe id=1 streams=[] route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"cancel","id":"1"}"#,
-                r#"Err(missing field `request_id` at line 1 column 24)"#,
-            ),
-            (
-                r#"{"op":"cancel","id":"1","request_id":"r"}"#,
-                r#"Ok(cancel id=1 request_id=r route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"release","id":"1"}"#,
-                r#"Ok(release id=1 route=None validate=Err("release requires a consumer route"))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","route":{"consumerId":"c","localId":"l","generation":1,"kind":"call"}}"#,
-                r#"Ok(call id=1 method=m params=null route=Some(ClientRoute { consumer_id: "c", local_id: "l", generation: 1, kind: Call }) validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","route":{"consumerId":"c","localId":"l","generation":1,"kind":"call","x":1}}"#,
-                r#"Err(unknown field `x`, expected one of `consumerId`, `localId`, `generation`, `kind` at line 1 column 107)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","route":{"consumerId":"c","localId":"l","generation":1,"kind":"bogus"}}"#,
-                r#"Err(unknown variant `bogus`, expected one of `call`, `subscription`, `base-subscription`, `control` at line 1 column 104)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","id":"2","method":"m"}"#,
-                r#"Err(duplicate field `id` at line 1 column 44)"#,
-            ),
-            (
-                r#"{"op":"call","op":"call","id":"1","method":"m"}"#,
-                r#"Err(duplicate field `op` at line 1 column 47)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","route":null,"route":null}"#,
-                r#"Err(duplicate field `route` at line 1 column 55)"#,
-            ),
-            (
-                r#"[]"#,
-                r#"Err(invalid type: sequence, expected struct ClientMessage at line 1 column 0)"#,
-            ),
-            (
-                r#""x""#,
-                r#"Err(invalid type: string "x", expected struct ClientMessage at line 1 column 3)"#,
-            ),
-            (
-                r#"5"#,
-                r#"Err(invalid type: integer `5`, expected struct ClientMessage at line 1 column 1)"#,
-            ),
-            (
-                r#"null"#,
-                r#"Err(invalid type: null, expected struct ClientMessage at line 1 column 4)"#,
-            ),
-            (r#"{}"#, r#"Err(missing field `op` at line 1 column 2)"#),
-            (
-                r#"{"op":"call","id":"1","method":"m","params":{}"#,
-                r#"Err(EOF while parsing an object at line 1 column 46)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","extra":{"deep":[1,2,{"x":null}]}}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":0,"id":"1","method":"m"}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":7,"id":"1"}"#,
-                r#"Err(invalid value: integer `7`, expected variant index 0 <= i < 5 at line 1 column 17)"#,
-            ),
-            (
-                r#"{"op":null,"id":"1"}"#,
-                r#"Err(invalid type: null, expected variant identifier at line 1 column 20)"#,
-            ),
-            (
-                r#"{"op":"shutdown","id":"1","streams":5}"#,
-                r#"Ok(shutdown id=1 route=None validate=Ok(()))"#,
-            ),
-            // Changed: params stay text, so an out-of-range number is the daemon's
-            // validation error now, not a protocol error.
-            (
-                r#"{"op":"call","id":"1","method":"m","params":1e400}"#,
-                r#"Ok(call id=1 method=m params=raw:1e400 route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"subscribe","id":"1","streams":["a",1]}"#,
-                r#"Err(invalid type: integer `1`, expected a string at line 1 column 45)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","params":[1,2],"params":3}"#,
-                r#"Err(duplicate field `params` at line 1 column 61)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","route":{"consumerId":"c"}}"#,
-                r#"Err(missing field `localId` at line 1 column 61)"#,
-            ),
-            (
-                r#"{"op":"subscribe","id":"1","streams":["a"],"route":{"consumerId":"c","localId":"l","generation":1,"kind":"subscription"}}"#,
-                r#"Ok(subscribe id=1 streams=["a"] route=Some(ClientRoute { consumer_id: "c", local_id: "l", generation: 1, kind: Subscription }) validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m"}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m", "params" : { "x" : 1 } }"#,
-                r#"Ok(call id=1 method=m params={"x":1} route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"method":"m","id":"1","op":"call","params":"late"}"#,
-                r#"Ok(call id=1 method=m params="late" route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"subscribe","id":"1","streams":["a"],"streams":["b"]}"#,
-                r#"Err(duplicate field `streams` at line 1 column 59)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","streams":["a"],"streams":["b"]}"#,
-                r#"Ok(call id=1 method=m params=null route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"bogus","id":5}"#,
-                r#"Err(unknown variant `bogus`, expected one of `call`, `subscribe`, `cancel`, `release`, `shutdown` at line 1 column 21)"#,
-            ),
-            (
-                r#"{"id":5,"op":"bogus"}"#,
-                r#"Err(unknown variant `bogus`, expected one of `call`, `subscribe`, `cancel`, `release`, `shutdown` at line 1 column 21)"#,
-            ),
-            (
-                r#"{"op":"cancel","id":"1","request_id":7}"#,
-                r#"Err(invalid type: integer `7`, expected a string at line 1 column 39)"#,
+                "the field `streams` is not a list of names",
             ),
             (
                 r#"{"op":"call","id":"1","method":"m","route":5}"#,
-                r#"Err(invalid type: integer `5`, expected struct ClientRoute at line 1 column 44)"#,
+                "the field `route` is not a route",
             ),
             (
-                r#"{"op":"call","id":"1","method":null}"#,
-                r#"Err(invalid type: null, expected a string at line 1 column 36)"#,
+                r#"{"op":"call","id":"1","id":"2","method":"m"}"#,
+                "duplicate field `id`",
             ),
-            (
-                r#"{"op":"call","id":"1","method":"m","params":{"a":1}} "#,
-                r#"Ok(call id=1 method=m params={"a":1} route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m"} x"#,
-                r#"Err(trailing characters at line 1 column 37)"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","params":"🦀"}"#,
-                r#"Ok(call id=1 method=m params="🦀" route=None validate=Ok(()))"#,
-            ),
-            (
-                r#"{"op":"call","id":"1","method":"m","params":12345678901234567890123}"#,
-                r#"Ok(call id=1 method=m params=1.2345678901234568e+22 route=None validate=Ok(()))"#,
-            ),
+            (r#"["call","1","m"]"#, "the line is not a JSON record"),
+            ("no JSON", "the line is not a JSON record"),
         ] {
-            assert_eq!(outcome(input), expected, "{input}");
+            let refusal = read(line).unwrap_err();
+            assert!(refusal.starts_with(expected), "{line}: {refusal}");
+        }
+    }
+
+    /// The caller reads the refusal, and a log may have it. What was sent can be a password.
+    #[test]
+    fn a_refusal_never_repeats_what_was_sent() {
+        let call = json!({"op": "call", "id": "1", "method": "wifi.connect",
+            "params": {"password": "made-up-password"}})
+        .to_string();
+        let text = json!("made-up-password");
+        let number = json!(90_210_733);
+        let mut lines = vec![
+            json!(call).to_string(),
+            json!([call]).to_string(),
+            text.to_string(),
+            number.to_string(),
+            call[..call.len() - 3].to_owned(),
+            format!("{call} made-up-password"),
+            json!({"op": text, "id": "1"}).to_string(),
+            r#"{"op":"call","op":"made-up-password","id":"1","method":"m"}"#.into(),
+        ];
+        for (op, field, wrong) in [
+            ("call", "op", &number),
+            ("call", "id", &number),
+            ("call", "id", &json!([text])),
+            ("call", "method", &number),
+            ("subscribe", "streams", &text),
+            ("subscribe", "streams", &json!(["a", number])),
+            ("cancel", "request_id", &number),
+            ("call", "route", &text),
+            ("call", "route", &json!({"kind": text})),
+            ("call", "route", &json!({"consumerId": number})),
+            ("call", "route", &json!({"made-up-password": 1})),
+        ] {
+            let mut line = json!({"op": op, "id": "1", "method": "m", "request_id": "r"});
+            line[field] = wrong.clone();
+            lines.push(line.to_string());
+        }
+        for line in lines {
+            let refusal = read(&line).unwrap_err();
+            let quoted = refusal.contains("made-up-password") || refusal.contains("90210733");
+            assert!(!quoted, "{refusal}");
         }
     }
 
     #[test]
-    fn call_params_keep_the_client_text() -> serde_json::Result<()> {
-        let message: ClientMessage = serde_json::from_str(
-            r#"{"op":"call","id":"1","method":"m","params":{"b":1, "a":"\u00e9"}}"#,
-        )?;
-        let ClientRequest::Call { params, .. } = message.request else {
-            panic!("call expected");
-        };
-        assert_eq!(params.get(), r#"{"b":1, "a":"\u00e9"}"#);
-        // Value-built records (tests, fixtures) still decode.
-        let message: ClientMessage =
-            serde_json::from_value(json!({"op":"call","id":"1","method":"m"}))?;
-        let ClientRequest::Call { params, .. } = message.request else {
-            panic!("call expected");
-        };
-        assert_eq!(params.get(), "null");
-        Ok(())
+    fn a_message_does_not_print_its_parameters() {
+        let text =
+            r#"{"op":"call","id":"1","method":"m","params":{"password":"made-up-password"}}"#;
+        let message = read(text).unwrap();
+        for printed in [format!("{message:?}"), format!("{:?}", message.request)] {
+            assert!(printed.contains(r#"method: "m""#), "{printed}");
+            assert!(!printed.contains("password"), "{printed}");
+        }
     }
 }

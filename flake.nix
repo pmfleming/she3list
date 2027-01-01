@@ -145,7 +145,6 @@
             localBuild
             nm-connectParityProbe
             nm-daemon
-            protocolBindings
             shell
             storage-daemon
             update-daemon
@@ -161,7 +160,6 @@
         "localBuild"
         "nm-connectParityProbe"
         "nm-daemon"
-        "protocolBindings"
         "storage-daemon"
       ] (name: app packages.${name});
 

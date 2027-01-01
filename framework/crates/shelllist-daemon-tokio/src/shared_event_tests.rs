@@ -1,44 +1,27 @@
-//! Exact output records. The client parses these lines, so they stay
-//! byte-stable; the encoded paths must write what the value paths write.
+//! An event that all subscribers share is written once. A caller cannot tell it from one that
+//! was made for it, and it follows the same rules.
 use crate::transport_tests::route;
 use anyhow::Result;
 use serde_json::{Value, json, value::RawValue};
-use shelllist_daemon_core::{ApiIdentity, Correlation, RouteKind, wire::SharedEvent};
+use shelllist_daemon_core::{
+    ApiIdentity, Correlation, ReceivedEvent, RouteKind, ServerMessage, wire::SharedEvent,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::{BasicCorrelation, EventCorrelation, OutputCommand, OutputState, emit_command};
 
-// Captured from the output actor before encoded events existed.
-const GOLDEN: &[&str] = &[
-    r#"{"id":"view::sub","kind":"response","ok":true,"response":{"data":{"subscription":{"id":"s-1"}},"ok":true,"protocol":"bar-api","version":1},"route":{"consumerId":"view","generation":3,"kind":"subscription","localId":"same-local-id"}}"#,
-    r#"{"event":{"data":{"label":"é \"q\"\n","nested":{"a":[1.5,null,true],"z":1},"percentage":42},"event":"subscribed","protocol":"bar-api","stream":"battery.changed","subscription_id":"s-1","version":1},"kind":"event","route":{"consumerId":"view","generation":3,"kind":"subscription","localId":"same-local-id"},"stream":"battery.changed"}"#,
-    r#"{"event":{"data":{"percentage":43},"event":"changed","protocol":"bar-api","stream":"battery.changed","subscription_id":"s-1","version":1},"kind":"event","route":{"consumerId":"view","generation":3,"kind":"subscription","localId":"same-local-id"},"stream":"battery.changed"}"#,
-    r#"{"event":{"a":1,"b":2},"kind":"event","stream":"plain"}"#,
-    r#"{"kind":"response","id":"view::call","ok":true,"response":{"protocol":"bar-api","version":1,"ok":true,"data":{"z":1,"a":2}},"route":{"consumerId":"view","localId":"same-local-id","generation":3,"kind":"call"}}"#,
-    r#"{"error":"refused","id":"plain-call","kind":"response","ok":false}"#,
-    r#"{"error":"socket request reply unavailable; reconcile state, never replay effects","id":"view::call2","kind":"response","ok":false,"outcome":"outcome-unknown","route":{"consumerId":"view","generation":3,"kind":"call","localId":"same-local-id"}}"#,
-    r#"{"error":"missing field `op` at line 1 column 2","kind":"protocol-error"}"#,
-    r#"{"error":"gone","kind":"transport-error","outcome":"transport-generation-failure"}"#,
-    r#"{"id":"bye","kind":"response","ok":true,"response":{"shutdown":true}}"#,
-];
-
 const API: ApiIdentity = ApiIdentity::new("bar-api", 1);
 
-fn text(bytes: &[u8]) -> Vec<String> {
-    std::str::from_utf8(bytes)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
+fn lines(bytes: &[u8]) -> Vec<Value> {
+    let lines = std::str::from_utf8(bytes).unwrap().lines();
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 
 fn encoded(value: &Value) -> Arc<RawValue> {
     RawValue::from_string(value.to_string()).unwrap().into()
-}
-
-fn initial_data() -> Value {
-    json!({"percentage":42,"label":"é \"q\"\n","nested":{"z":1,"a":[1.5,null,true]}})
 }
 
 /// One bar-style event, either as a value tree or as a shared envelope.
@@ -75,66 +58,119 @@ fn acknowledgement(id: &str, route: Option<shelllist_daemon_core::ClientRoute>) 
     }
 }
 
-async fn records(shared: bool) -> Result<Vec<String>> {
-    let mut state = OutputState::new(BasicCorrelation, 8);
-    let mut bytes = Vec::new();
-    let call = route("view", 3, RouteKind::Call);
-    // An event before its acknowledgement is held, then follows the reply.
-    let commands = vec![
-        event(shared, "subscribed", "s-1", &initial_data()),
-        OutputCommand::Response {
-            id: "view::sub".into(),
-            result: Ok(
-                json!({"protocol":"bar-api","version":1,"ok":true,"data":{"subscription":{"id":"s-1"}}}),
-            ),
-            cancelled_request_id: None,
-            route: Some(route("view", 3, RouteKind::Subscription)),
-        },
-        event(shared, "changed", "s-1", &json!({"percentage":43})),
-        // Untracked: no subscription, no route.
-        OutputCommand::Event {
-            stream: "plain".into(),
-            event: json!({"b":2,"a":1}),
-        },
-        OutputCommand::EncodedResponse {
-            id: "view::call".into(),
-            response: RawValue::from_string(
-                r#"{"protocol":"bar-api","version":1,"ok":true,"data":{"z":1,"a":2}}"#.into(),
-            )?,
-            route: Some(call.clone()),
-        },
-        OutputCommand::Response {
-            id: "plain-call".into(),
-            result: Err("refused".into()),
-            cancelled_request_id: None,
-            route: None,
-        },
-        OutputCommand::RequestError {
-            id: "view::call2".into(),
-            outcome: "outcome-unknown",
-            message: "socket request reply unavailable; reconcile state, never replay effects"
-                .into(),
-            route: Some(call),
-        },
-        OutputCommand::ProtocolError("missing field `op` at line 1 column 2".into()),
-        OutputCommand::TransportError("gone".into()),
-        OutputCommand::Shutdown("bye".into()),
-    ];
-    for command in commands {
-        emit_command(&mut bytes, &mut state, command).await?;
-    }
-    Ok(text(&bytes))
-}
-
 #[tokio::test]
-async fn value_records_are_byte_stable() -> Result<()> {
-    assert_eq!(records(false).await?, GOLDEN);
+async fn an_early_event_waits_for_its_reply_and_goes_where_the_reply_went() -> Result<()> {
+    let owner = route("view", 3, RouteKind::Subscription);
+    let mut written = Vec::new();
+    for shared in [false, true] {
+        let mut state = OutputState::new(BasicCorrelation, 8);
+        let mut bytes = Vec::new();
+        let first =
+            json!({"percentage": 42, "label": "é \"q\"\n", "nested": {"a": [1.5, null, true]}});
+        let second = json!({"percentage": 43});
+        for command in [
+            event(shared, "subscribed", "s-1", &first),
+            acknowledgement("s-1", Some(owner.clone())),
+            event(shared, "changed", "s-1", &second),
+        ] {
+            emit_command(&mut bytes, &mut state, command).await?;
+        }
+        let text = std::str::from_utf8(&bytes)?;
+        let mut messages = text.lines().map(ServerMessage::parse);
+        let Some(Ok(ServerMessage::Response { route, result, .. })) = messages.next() else {
+            panic!("the reply comes first: {text}");
+        };
+        assert_eq!((route.as_ref(), result.is_ok()), (Some(&owner), true));
+        for (kind, data) in [("subscribed", &first), ("changed", &second)] {
+            let Some(Ok(ServerMessage::Event {
+                stream,
+                route,
+                event,
+            })) = messages.next()
+            else {
+                panic!("then the events: {text}");
+            };
+            assert_eq!(
+                (stream.as_str(), route.as_ref()),
+                ("battery.changed", Some(&owner))
+            );
+            let event = ReceivedEvent::parse(API, event.get()).unwrap();
+            assert_eq!(
+                (event.stream.as_str(), event.event.as_str()),
+                ("battery.changed", kind)
+            );
+            assert_eq!(event.subscription_id.as_deref(), Some("s-1"));
+            assert_eq!(&serde_json::from_str::<Value>(event.data.get())?, data);
+        }
+        assert!(messages.next().is_none());
+        written.push(lines(&bytes));
+    }
+    assert_eq!(written[0], written[1]);
     Ok(())
 }
 
+/// Each is told apart by its kind, and one that answers a request goes back to who asked.
 #[tokio::test]
-async fn shared_events_write_the_same_records_as_value_events() -> Result<()> {
-    assert_eq!(records(true).await?, GOLDEN);
+async fn what_is_no_event_says_what_it_is() -> Result<()> {
+    let call = route("view", 3, RouteKind::Call);
+    let mut state = OutputState::new(BasicCorrelation, 8);
+    let mut bytes = Vec::new();
+    let reply = r#"{"protocol":"bar-api","version":1,"ok":true,"data":{"z":1,"a":2}}"#;
+    for command in [
+        OutputCommand::EncodedResponse {
+            id: "call".into(),
+            response: RawValue::from_string(reply.into())?,
+            route: Some(call.clone()),
+        },
+        OutputCommand::RequestError {
+            id: "lost".into(),
+            outcome: "outcome-unknown",
+            message: "no reply".into(),
+            route: Some(call.clone()),
+        },
+        OutputCommand::ProtocolError("missing field `op`".into()),
+        OutputCommand::TransportError("gone".into()),
+        OutputCommand::Shutdown("bye".into()),
+    ] {
+        emit_command(&mut bytes, &mut state, command).await?;
+    }
+    let text = std::str::from_utf8(&bytes)?;
+    let messages: Result<Vec<_>, _> = text.lines().map(ServerMessage::parse).collect();
+    let messages = messages.unwrap();
+    let [
+        ServerMessage::Response {
+            id,
+            route,
+            result: Ok(given),
+        },
+        ServerMessage::Response {
+            id: lost,
+            route: asked,
+            result: Err(refusal),
+        },
+        ServerMessage::ProtocolError(wrong),
+        ServerMessage::TransportError(gone),
+        ServerMessage::Response {
+            id: bye,
+            route: None,
+            result: Ok(_),
+        },
+    ] = messages.as_slice()
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!((id.as_str(), given.get()), ("call", reply));
+    assert_eq!((route.as_ref(), asked.as_ref()), (Some(&call), Some(&call)));
+    assert_eq!(
+        (lost.as_str(), refusal.error.as_str()),
+        ("lost", "no reply")
+    );
+    assert_eq!(refusal.outcome.as_deref(), Some("outcome-unknown"));
+    assert_eq!(
+        (wrong.as_str(), gone.as_str()),
+        ("missing field `op`", "gone")
+    );
+    assert_eq!(bye, "bye");
     Ok(())
 }
 
@@ -176,10 +212,10 @@ async fn shared_untracked_events_carry_no_route() -> Result<()> {
         },
     )
     .await?;
-    let lines = text(&bytes);
+    let lines = lines(&bytes);
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[0], lines[1]);
-    assert!(!lines[0].contains("route"));
+    assert!(lines[0].get("route").is_none());
     Ok(())
 }
 
@@ -242,10 +278,10 @@ async fn shared_events_follow_cancellation_and_terminal_cleanup() -> Result<()> 
         },
     )
     .await?;
-    let lines = text(&bytes);
+    let lines = lines(&bytes);
     assert_eq!(lines.len(), 4, "{lines:?}");
-    assert!(lines[2].contains(r#""subscription_id":"live""#));
-    assert!(lines[3].contains(r#""request_id":"op""#));
+    assert_eq!(lines[2]["event"]["subscription_id"], "live");
+    assert_eq!(lines[3]["event"]["request_id"], "op");
     assert!(state.active_ids().is_empty());
     Ok(())
 }
@@ -277,7 +313,8 @@ async fn early_shared_events_age_out_and_abandoned_work_mutes_them() -> Result<(
             .await
             .is_err()
     );
-    assert!(text(&full)[0].contains(r#""kind":"transport-error""#));
+    let full = self::lines(&full);
+    assert_eq!(full[0]["kind"], "transport-error");
     // The reply of abandoned work names "late": its early event is dropped.
     emit_command(
         &mut bytes,
@@ -297,9 +334,9 @@ async fn early_shared_events_age_out_and_abandoned_work_mutes_them() -> Result<(
     emit_command(&mut bytes, &mut state, acknowledgement("orphan", None)).await?;
     emit_command(&mut bytes, &mut state, acknowledgement("late", None)).await?;
     emit_command(&mut bytes, &mut state, acknowledgement("fresh", None)).await?;
-    let lines = text(&bytes);
+    let lines = lines(&bytes);
     assert_eq!(lines.len(), 4, "{lines:?}");
-    assert!(lines[3].contains(r#""subscription_id":"fresh""#));
+    assert_eq!(lines[3]["event"]["subscription_id"], "fresh");
     assert_eq!(state.active_ids(), ["fresh"]);
     Ok(())
 }

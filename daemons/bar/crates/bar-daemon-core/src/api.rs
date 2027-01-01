@@ -41,7 +41,6 @@ mod sleep;
 mod tests;
 mod updates;
 
-pub(crate) use self::battery::apply_policy;
 use self::{
     activity::ActivityApi, battery::BatteryApi, effects::DesktopEffects,
     notifications::NotificationApi,

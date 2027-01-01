@@ -7,7 +7,6 @@ use serde::Serialize;
 use serde_json::{Value, to_value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::Instant;
 use tokio::sync::RwLock;
 
 mod events;
@@ -47,8 +46,7 @@ impl DomainData {
             encodings: std::sync::atomic::AtomicUsize::new(0),
         })
     }
-    /// The data as JSON text, encoded on first use. A value tree writes its
-    /// keys sorted, as the per-subscriber envelopes this replaces did.
+    /// The data as JSON text, encoded on first use and shared by all subscribers.
     pub(crate) fn encoded(&self) -> Arc<serde_json::value::RawValue> {
         self.encoded
             .get_or_init(|| {
@@ -175,18 +173,14 @@ impl StateStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn snapshot(&self) -> BarSnapshot {
-        let started = Instant::now();
-        let snapshot = self.healthy_snapshot(&*self.snapshot.read().await);
-        tracing::debug!(
-            latency_us = started.elapsed().as_micros() as u64,
-            "bar snapshot read"
-        );
-        snapshot
+        self.healthy_snapshot(&*self.snapshot.read().await)
     }
 
     /// Receiver registration and initial state share the commit lock. No update
     /// can fall between the initial projection and domain source registration.
+    #[cfg(test)]
     pub(crate) async fn snapshot_and_subscribe(&self) -> (BarSnapshot, DomainReceivers) {
         self.snapshot_and_subscribe_domains(crate::protocol::STREAMS)
             .await
@@ -201,6 +195,7 @@ impl StateStore {
         (self.healthy_snapshot(&snapshot), events)
     }
 
+    #[cfg(test)]
     pub(crate) fn subscribe(&self) -> DomainReceivers {
         self.subscribe_domains(crate::protocol::STREAMS)
     }

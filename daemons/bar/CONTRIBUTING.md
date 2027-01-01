@@ -22,6 +22,6 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 Run them from `daemons/bar`. `quality-fixtures.sh` names every bar crate; a
 `--workspace` run would cover every daemon in the repository.
 
-Changes to `bar-api` must update `test_support/bar-api-v1.json` and `../../api/bar/test_support/wire-v2.txt`, and preserve the protocol registry tests. The rules for changing a message are in `../../api/bar/src/lib.rs`. Keep system effects behind domain modules and add tests for policy and normalization logic that does not require desktop hardware.
+The messages of `bar-api` are types in `../../api/bar`, and the rules for changing one are in `../../api/bar/src/lib.rs`. A new message gets an example in `../../api/bar/src/examples.rs`, which the tests of both sides use. Keep system effects behind domain modules and add tests for policy and normalization logic that does not require desktop hardware.
 
 Use focused commits and document user-visible changes in `CHANGELOG.md`.

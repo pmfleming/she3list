@@ -13,7 +13,6 @@ path = "../../tools/agenda-turso-contract/main.rs"
 
 [features]
 # Explicit private graphical probes; not part of the package's --include-ignored suite.
-native-quickshell-socket = []
 native-workspace-handoff = []
 
 [dependencies]

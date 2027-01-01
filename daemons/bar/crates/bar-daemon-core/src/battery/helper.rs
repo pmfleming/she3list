@@ -175,18 +175,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn threshold_contract_uses_actual_isolated_helper_readback() {
+    async fn changed_thresholds_are_read_back_from_the_files() {
         let (_directory, writer) = writer(75, 80);
         assert_eq!(writer.get_charge_behaviour("BAT0").unwrap().0, "auto");
         assert!(writer.set_charge_behaviour("BAT0", "ship-mode").is_err());
         assert!(writer.set_thresholds("../../etc", 60, 80).is_err());
         assert!(writer.set_thresholds("BAT0", 80, 80).is_err());
         let result = writer.set_thresholds("BAT0", 60, 80).unwrap();
-        let fixture = crate::protocol::battery_contract_fixture().await;
-        let expected = &fixture["cases"]["battery.setThresholds"]["success"];
-        let state = serde_json::from_value(expected["data"]["battery"].clone()).unwrap();
+        // The caller learns what the files say now, not what it asked for.
+        let state = crate::model::BatteryState::default();
         let changed = crate::protocol::battery_wire::changed(Ok(state), Some(("BAT0", result)));
-        assert_eq!(crate::protocol::answer(changed), *expected);
+        let Some(outcome) = changed.ok().and_then(|changed| changed.operation) else {
+            panic!("no outcome");
+        };
+        assert_eq!(outcome.battery_id, "BAT0");
+        assert_eq!((outcome.start_percent, outcome.end_percent), (60, 80));
+        assert!(outcome.verified);
         assert_eq!(writer.get_thresholds("BAT0").unwrap(), (60, 80));
     }
 }

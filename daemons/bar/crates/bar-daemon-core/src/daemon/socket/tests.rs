@@ -15,8 +15,6 @@ use tokio::{
     net::UnixStream,
     time::{Duration, timeout},
 };
-#[cfg(feature = "native-quickshell-socket")]
-mod native;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 async fn request(peer: &mut BufReader<UnixStream>, value: Value, events: &mut Vec<Value>) -> Value {

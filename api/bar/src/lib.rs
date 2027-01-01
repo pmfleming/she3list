@@ -58,7 +58,7 @@
 //! # Changing a message
 //!
 //! The rules are those of `app-api`: a message may get more without a new version, and
-//! readers let pass what they do not know. Four things are different here:
+//! readers let pass what they do not know. Three things are different here:
 //!
 //! * A field of a **state** needs `#[serde(default)]` even inside the daemon, which reads
 //!   its own state back when a monitor failed.
@@ -67,29 +67,15 @@
 //! * Some types are closed, with `deny_unknown_fields`, because they are also parameters or
 //!   saved: places, the agenda, the policy of sleep, layouts and profiles of displays, the
 //!   settings of notifications. An older caller cannot read them with another field. A theme can only get colours.
-//! * Refusals of wrong parameters name the type (`expected struct MediaRequest`). So the
-//!   types of parameters keep their names, however they look.
 //!
-//! `test_support/wire-v2.txt` has the frozen text of every message. It is changed by hand
-//! and on purpose, never to make a test pass.
-//!
-//! # The order of the keys
-//!
-//! On the wire the keys of every object are sorted, because a [`serde_json::Value`] sorts
-//! them. GPUI turns on the feature `preserve_order`, which stops that, and Cargo gives it
-//! to every package in the same call. So replies, refusals, events and the entries of the
-//! contract are sorted here when they are made. `serde_json::to_string` of a type from
-//! here is **not** what is sent.
-//!
-//! This holds for what this crate gives. The daemons still change some of it, such as the
-//! state of a monitor that failed, and leave the order to `serde_json`. So they are never
-//! built with the feature, and a test in `bar-daemon-core` fails when they are.
+//! [`examples`] has a message of every kind with everything optional in it. The tests of
+//! both sides use it: `tests/messages.rs` here, and those of `bar-daemon-core`.
 
 pub mod activity;
 pub mod component;
 pub mod displays;
 pub mod events;
-pub mod fixtures;
+pub mod examples;
 pub mod notifications;
 pub mod params;
 pub mod power;
@@ -131,8 +117,8 @@ macro_rules! modules {
             [$($($module)::+::METHODS),+].into_iter().flatten().copied()
         }
 
-        /// The entry of a method in the published contract, with sorted keys. `None` for
-        /// a method that is not declared here.
+        /// The entry of a method in the published contract. `None` for a method that is
+        /// not declared here.
         pub fn method_entry(name: &str) -> Option<Value> {
             None$(.or_else(|| Some($($module)::+::Method::parse(name)?.registry_entry())))+
         }

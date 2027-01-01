@@ -428,3 +428,38 @@ async fn unplugging_the_last_external_restores_a_manually_disabled_laptop() {
     assert_eq!(*backend.calls.borrow(), [("eDP-1".to_string(), false)]);
     assert_eq!(reconciled.status, "internal");
 }
+
+#[test]
+fn a_display_is_sent_with_what_a_caller_would_have_to_work_out() {
+    let mut laptop = internal(true);
+    laptop.available_modes = vec!["1920x1200@60.00Hz".into()];
+    let mut desk = external();
+    desk.name = "DP-1".into();
+    (desk.width, desk.height) = (3840, 2160);
+    desk.refresh_rate = 59.94;
+    desk.available_modes = [
+        "3840x2160@59.940Hz",
+        "3840x2160@60.00Hz",
+        "2560x1440@120.00Hz",
+    ]
+    .map(Into::into)
+    .into();
+    let state = super::DisplayPolicyState {
+        outputs: vec![laptop, desk],
+        ..Default::default()
+    };
+    let sent = super::published(state);
+    assert_eq!(sent.docking_state, super::DockingState::Settled);
+    let [laptop, desk] = &sent.outputs[..] else {
+        panic!("{:?}", sent.outputs);
+    };
+    assert!(laptop.internal && !desk.internal);
+    assert!(laptop.supported && desk.supported);
+    assert_eq!(laptop.current_mode, "1920x1200@60.00Hz");
+    // The nearest rate, not the first of this size or the highest.
+    assert_eq!(desk.current_mode, "3840x2160@59.940Hz");
+    let mode = &desk.modes[0];
+    assert_eq!(mode.id, desk.current_mode);
+    assert_eq!((mode.width, mode.height, mode.rate), (3840, 2160, 59.94));
+    assert_eq!(mode.size, "3840x2160");
+}
