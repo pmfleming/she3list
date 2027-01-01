@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use shelllist_daemon_core::socket::{Body, CannotRead, CannotWrite};
+use shelllist_daemon_core::socket::{Body, CannotRead, CannotWrite, Secret};
 
 use crate::body;
 
@@ -118,7 +118,7 @@ struct Sent {
     plain: Shape,
     named: Shape,
     by_name: BTreeMap<String, String>,
-    hidden: String,
+    hidden: Secret<String>,
     number: u32,
     last: String,
 }
@@ -135,7 +135,7 @@ fn sent() -> Sent {
             number: -1,
         },
         by_name: [(secret(), secret())].into(),
-        hidden: secret(),
+        hidden: Secret::new(secret()),
         number: 7,
         last: secret(),
     }

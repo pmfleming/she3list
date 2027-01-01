@@ -35,6 +35,8 @@
 //! `body.rs` names the encoder. A body that is no value of its type does not end the stream,
 //! because the frame around it was whole. No error of this module has a byte of its input.
 //!
+//! **Secrets** are in a [`Secret`].
+//!
 //! # Attributes
 //!
 //! The encoder writes fields in their order, without names. Both sides must therefore agree
@@ -70,6 +72,7 @@ mod body;
 mod frame;
 mod opening;
 mod reader;
+mod secret;
 mod writer;
 
 pub use body::{Body, CannotRead, CannotWrite};
@@ -78,4 +81,5 @@ pub use opening::{
     ApiName, FINGERPRINT_BYTES, Fingerprint, MARK, Mismatch, NAME_BYTES, OPENING_BYTES, Opening,
 };
 pub use reader::{Arrived, FrameReader};
+pub use secret::Secret;
 pub use writer::Outgoing;

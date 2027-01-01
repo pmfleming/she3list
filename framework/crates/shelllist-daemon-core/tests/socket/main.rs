@@ -3,6 +3,7 @@ mod attributes;
 mod bodies;
 mod frames;
 mod opening;
+mod secrets;
 
 use shelllist_daemon_core::socket::{Arrived, Body, FrameReader, FromDaemon, Header};
 

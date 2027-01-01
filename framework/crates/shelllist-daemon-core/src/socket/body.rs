@@ -2,7 +2,7 @@
 //!
 //! This file alone names the encoder. To change it, change this file, and the line in
 //! `Cargo.toml` that the fingerprint reads.
-use std::fmt;
+use std::{cell::Cell, fmt};
 
 use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
@@ -72,6 +72,7 @@ impl std::error::Error for CannotRead {}
 impl Body {
     /// Writes a value, and stops as soon as it needs more than `most` bytes.
     pub fn write<T: Serialize + ?Sized>(value: &T, most: u32) -> Result<Self, CannotWrite> {
+        let _within = Within::enter();
         postcard::serialize_with_flavor(
             value,
             Bounded {
@@ -87,6 +88,7 @@ impl Body {
 
     /// Reads the value. All bytes must belong to it.
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, CannotRead> {
+        let _within = Within::enter();
         match postcard::take_from_bytes(&self.0) {
             Ok((value, [])) => Ok(value),
             Ok(_) => Err(CannotRead::TooLong),
@@ -152,4 +154,33 @@ impl postcard::ser_flavors::Flavor for Bounded {
     fn finalize(self) -> postcard::Result<Body> {
         Ok(self.body)
     }
+}
+
+thread_local! {
+    static WITHIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lasts while this codec writes or reads on this thread, also through a panic.
+struct Within {
+    before: bool,
+}
+
+impl Within {
+    fn enter() -> Self {
+        Self {
+            before: WITHIN.replace(true),
+        }
+    }
+}
+
+impl Drop for Within {
+    fn drop(&mut self) {
+        WITHIN.set(self.before);
+    }
+}
+
+/// Whether this codec is at work, and not some other format. What must not get into
+/// other formats asks this.
+pub(super) fn within_codec() -> bool {
+    WITHIN.get()
 }
