@@ -1,9 +1,11 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
+pub mod blocking_caller;
 mod call_shape;
 mod caller;
 mod contract;
 mod decimal;
+pub use blocking_caller::{BlockingCaller, CannotConnect, NoAnswer};
 pub use call_shape::{CallShape, WatchShape};
 pub use caller::{
     ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
