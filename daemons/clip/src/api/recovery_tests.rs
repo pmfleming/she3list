@@ -4,6 +4,10 @@ use crate::{
     fake::{DetailsGate, FakeBackend},
     history::HistoryBackend,
 };
+use clip_api::{
+    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
+    params::{PauseParams, QueryParams, WipeParams},
+};
 use serde_json::json;
 
 #[tokio::test]
@@ -171,36 +175,45 @@ async fn recording_goes_on_after_a_wipe_that_leaves_something_or_does_not_happen
             ),
         );
         api.initialize().await;
-        let ask = async |method: &str, params| {
-            let owner = Some("a".to_owned());
-            api.dispatch_owned(&format!("clipboard.{method}"), params, owner)
-                .await
+        let resume = PauseParams {
+            paused: false,
+            private_mode: false,
         };
-        let resume = json!({"paused":false, "private_mode":false});
-        assert_eq!(ask("capture.setPaused", resume).await["ok"], true);
+        let resumed = api.ask::<SetPaused>("a", &resume).await.unwrap();
+        assert!(!resumed.capture.paused);
         store.insert("text/plain", b"made-up").unwrap();
         if let Some(name) = stands_in_the_way {
             let place = directory.path().join(name);
             std::fs::create_dir_all(place.parent().unwrap()).unwrap();
             std::fs::write(place, b"made-up").unwrap();
         }
-        let prepared = ask("history.wipe.prepare", json!({})).await;
-        let id = &prepared["data"]["challenge"]["id"];
-        let commit = json!({"challenge_id":id, "response":"WIPE"});
-        let answer = ask("history.wipe.commit", commit).await;
-        assert_eq!(answer["ok"], case != "refused", "{answer}");
-        let warned = answer["data"]["operation"]["warning"].is_string();
-        assert_eq!(warned, case == "left", "{answer}");
+        let prepared = api.ask::<WipePrepare>("a", &json!({})).await.unwrap();
+        let commit = WipeParams {
+            challenge_id: prepared.id,
+            response: clip_api::WIPE.into(),
+        };
+        let answer = api.ask::<WipeCommit>("a", &commit).await;
+        let warned = answer.map(|it| it.result.warning.is_some());
+        let expected = match case {
+            "refused" => None,
+            _ => Some(case == "left"),
+        };
+        assert_eq!(
+            warned.as_ref().ok(),
+            expected.as_ref(),
+            "{case}: {warned:?}"
+        );
 
-        let capture = ask("settings.get", json!({})).await["data"]["capture"].clone();
-        assert_eq!(capture["verified"], true, "{case}: {capture}");
-        assert_eq!(capture["paused"], false, "{case}: {capture}");
+        let settings = api.ask::<GetSettings>("a", &json!({})).await.unwrap();
+        let capture = settings.capture;
+        assert!(capture.verified, "{case}: {capture:?}");
+        assert_eq!(capture.paused, Some(false), "{case}: {capture:?}");
         store
             .insert("text/plain", b"copied after the wipe")
             .unwrap();
-        let page = ask("history.query", json!({})).await;
+        let page = api.ask::<HistoryQuery>("a", &QueryParams::default()).await;
         let total = if case == "refused" { 2 } else { 1 };
-        assert_eq!(page["data"]["history"]["total"], total, "{case}");
+        assert_eq!(page.unwrap().history.total, total, "{case}");
         backend.shutdown().await.unwrap();
     }
 }

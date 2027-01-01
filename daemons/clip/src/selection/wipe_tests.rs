@@ -9,7 +9,12 @@ use crate::{
     settings::SettingsManager,
     wayland_test_server::{Listening, ONLY_ONE, is_the_only_one},
 };
-use serde_json::{Value, json};
+use clip_api::{
+    Call,
+    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
+    params::{PauseParams, QueryParams, WipeParams},
+};
+use serde_json::json;
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 
 /// Ends a hung test; nothing waits for this long.
@@ -47,19 +52,25 @@ impl Daemon {
         self.capture.shutdown().await.unwrap();
         self.backend.shutdown().await.unwrap();
     }
-    async fn ask(&self, method: &str, params: Value) -> Value {
-        let method = format!("clipboard.{method}");
-        let owner = Some("a".to_owned());
-        let answer = self.api.dispatch_owned(&method, params, owner).await;
-        assert_eq!(answer["ok"], true, "{method}: {answer}");
-        answer["data"].clone()
+    async fn ask<C: Call>(&self, params: &C::Params) -> C::Result
+    where
+        C::Params: serde::Serialize,
+        C::Result: serde::de::DeserializeOwned,
+    {
+        let answer = self.api.ask::<C>("a", params).await;
+        answer.unwrap_or_else(|error| panic!("{}: {error:?}", C::NAME))
+    }
+    async fn record(&self) {
+        let on = PauseParams {
+            paused: false,
+            private_mode: false,
+        };
+        assert!(!self.ask::<SetPaused>(&on).await.capture.paused);
     }
     async fn entries(&self) -> Vec<String> {
-        let page = self.ask("history.query", json!({})).await;
-        let entries = page["history"]["entries"].as_array().unwrap().iter();
-        entries
-            .map(|it| it["preview"].as_str().unwrap().to_owned())
-            .collect()
+        let page = self.ask::<HistoryQuery>(&QueryParams::default()).await;
+        let entries = page.history.entries.into_iter();
+        entries.map(|it| it.preview.to_string()).collect()
     }
     async fn recorded(&self, expected: &[&str]) {
         until(&format!("{expected:?} recorded"), async || {
@@ -69,10 +80,12 @@ impl Daemon {
     }
     /// The warning of the answer.
     async fn wipe(&self) -> Option<String> {
-        let challenge = self.ask("history.wipe.prepare", json!({})).await["challenge"].take();
-        let commit = json!({"challenge_id":challenge["id"], "response":"WIPE"});
-        let done = self.ask("history.wipe.commit", commit).await["operation"].take();
-        done["warning"].as_str().map(str::to_owned)
+        let challenge = self.ask::<WipePrepare>(&json!({})).await;
+        let commit = WipeParams {
+            challenge_id: challenge.id,
+            response: clip_api::WIPE.into(),
+        };
+        self.ask::<WipeCommit>(&commit).await.result.warning
     }
 }
 
@@ -127,8 +140,7 @@ async fn started_again(socket: &Path) {
     let screen = Listening::on(socket.to_owned());
     let folder = socket.parent().unwrap();
     let daemon = Daemon::start(folder).await;
-    let record = json!({"paused":false, "private_mode":false});
-    daemon.ask("capture.setPaused", record).await;
+    daemon.record().await;
     screen.copy(&[("text/plain", b"before the wipe")]);
     daemon.recorded(&["before the wipe"]).await;
     // A kill when the history is wiped, and nothing else yet.
@@ -156,8 +168,8 @@ async fn started_again(socket: &Path) {
     for _ in 0..2 {
         let daemon = Daemon::start(folder).await;
         // It is ready, so it has seen what is there.
-        let state = daemon.ask("settings.get", json!({})).await;
-        assert_eq!(state["capture"]["paused"], false);
+        let settings = daemon.ask::<GetSettings>(&json!({})).await;
+        assert_eq!(settings.capture.paused, Some(false));
         assert_eq!(daemon.entries().await, [""; 0]);
         assert!(screen.pastable().is_some());
         daemon.stop().await;
@@ -177,8 +189,7 @@ async fn wiped(socket: &Path) {
     let screen = Listening::on(socket.to_owned());
     let folder = socket.parent().unwrap();
     let daemon = Daemon::start(folder).await;
-    let record = json!({"paused":false, "private_mode":false});
-    daemon.ask("capture.setPaused", record).await;
+    daemon.record().await;
 
     // Another program has the clipboard.
     screen.copy(&[("text/plain", b"of another program")]);

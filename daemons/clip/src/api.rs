@@ -158,6 +158,23 @@ impl ApiService {
         }
     }
 
+    /// What a caller gets that reads the answer as its type. A field that the type has not is
+    /// no question a test could ask.
+    #[cfg(test)]
+    pub(crate) async fn ask<C: clip_api::Call>(
+        &self,
+        owner: &str,
+        params: &C::Params,
+    ) -> Result<C::Result, shelllist_daemon_core::WireError>
+    where
+        C::Params: serde::Serialize,
+        C::Result: serde::de::DeserializeOwned,
+    {
+        let params = serde_json::to_value(params).unwrap();
+        let answer = self.dispatch_owned(C::NAME, params, Some(owner.into()));
+        clip_api::read_result::<C>(clip_api::API, &answer.await.to_string())
+    }
+
     pub(crate) async fn stop_capture(&self) -> crate::backend::BackendResult<()> {
         self.settings.stop_capture().await
     }
