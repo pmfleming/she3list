@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::declare::{Component, Described, Kind, State};
+use crate::reason::Reason;
 use crate::seam::{Id, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::text;
@@ -40,6 +41,8 @@ pub struct SeekData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The place in words.
     pub value: SharedString,
     /// How long it is, in words. Without a length the line is dotted.
@@ -119,6 +122,7 @@ impl Component for Seek {
         let aims = matches!(data.mark, SeekMark::Aim(_));
         let asked = matches!(data.mark, SeekMark::Asked(_));
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, aims)
             .is(State::Busy, asked)
     }
@@ -131,6 +135,7 @@ impl RenderOnce for Seek {
         let SeekData {
             id,
             name: _,
+            asleep: _,
             value: _,
             length,
             now,

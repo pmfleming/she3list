@@ -6,8 +6,9 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Asleep, Component, Described, Kind, State};
 use crate::icons::{Icon, Sign, sign};
+use crate::reason::Reason;
 use crate::scroll::ScrollArea;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
@@ -51,6 +52,8 @@ pub struct ChoiceData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The options in their order.
     pub options: Vec<OptionData>,
     /// The chosen one.
@@ -82,6 +85,14 @@ impl ChoiceData {
         }
     }
 
+    /// Why an option cannot be chosen now. None of them can while the field does not apply.
+    fn why_not(&self, option: &OptionData) -> Asleep {
+        match &self.asleep {
+            Some(why) => Some(why.clone()).into(),
+            None => option.asleep.into(),
+        }
+    }
+
     /// What a choice says of itself, however its options are laid out.
     fn describe(&self) -> Described {
         let options = self.options.iter().map(|option| {
@@ -91,7 +102,7 @@ impl ChoiceData {
                 chosen: pick == Pick::Chosen,
             };
             Described::new(kind)
-                .asleep(option.asleep)
+                .asleep(self.why_not(option))
                 .is(State::Wanted, pick == Pick::Wanted)
                 .reports(Part::Field(self.id, Spot::Option(option.id)))
         });
@@ -99,6 +110,7 @@ impl ChoiceData {
             name: self.name.clone(),
         };
         Described::new(kind)
+            .asleep(self.asleep.clone())
             .is(State::Editing, self.editing)
             .with(options)
     }

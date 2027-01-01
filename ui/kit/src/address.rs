@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::declare::{Component, Described, Kind, State};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
@@ -20,6 +21,8 @@ pub struct AddressData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The four numbers and the length. Empty while nothing is typed.
     pub parts: [SharedString; 5],
     /// How many bits belong to the network.
@@ -71,6 +74,7 @@ impl Component for Address {
                 value: value.clone(),
             };
             Described::new(kind)
+                .asleep(data.asleep.clone())
                 .is(State::Editing, data.held == Some(at))
                 .is(State::Invalid, data.wrong == Some(at))
                 .reports(Part::Field(data.id, Spot::Part(at as u32)))
@@ -80,6 +84,7 @@ impl Component for Address {
             value: data.whole().into(),
         };
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, data.held.is_some())
             .is(State::Invalid, data.wrong.is_some())
             .with(parts)

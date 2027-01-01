@@ -69,6 +69,7 @@ fn seek(id: u32, now: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
     SeekData {
         id,
         name: "Place".into(),
+        asleep: None,
         value: "1:35".into(),
         length: Some("4:24".into()),
         now,
@@ -194,6 +195,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     let tiles = Tiles {
         id: 1,
         name: "Buttons".into(),
+        asleep: None,
         tiles: vec![
             tile(0, "Chosen", tracks.clone(), false),
             tile(1, "Not chosen", seconds, false),

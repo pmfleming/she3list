@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::declare::{Component, Described, Kind, State};
+use crate::reason::Reason;
 use crate::seam::{Id, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{Palette, radius, text};
@@ -26,6 +27,8 @@ pub struct SliderData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// Where the value stands.
     pub at: f32,
     /// Where the values of several things stand, when they differ.
@@ -80,6 +83,7 @@ impl Component for Slider {
             value: data.value.clone(),
         };
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .is(State::Mixed, !data.several.is_empty())
     }
@@ -166,6 +170,8 @@ pub struct PairData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// Where the lower mark stands.
     pub lower: f32,
     /// Where the upper mark stands.
@@ -210,7 +216,9 @@ impl Component for Pair {
             name: data.name.clone(),
             value: format!("{low} to {high}").into(),
         };
-        Described::new(kind).is(State::Editing, data.held.is_some())
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.held.is_some())
     }
 }
 
@@ -221,6 +229,7 @@ impl RenderOnce for Pair {
         let PairData {
             id,
             name: _,
+            asleep: _,
             lower,
             upper,
             values: [low, high],

@@ -240,6 +240,7 @@ fn choice() -> ChoiceData {
     ChoiceData {
         id: 7,
         name: "Mode".into(),
+        asleep: None,
         options: vec![
             option(1, "Quiet", false),
             option(2, "Loud", false),
@@ -265,6 +266,7 @@ fn tiles(reporter: &Reporter) -> Tiles {
     Tiles {
         id: 8,
         name: "Buttons".into(),
+        asleep: None,
         tiles: vec![tile(1, "Tracks"), tile(2, "Seconds")],
         chosen: Some(2),
         editing: false,
@@ -310,6 +312,7 @@ fn slider() -> SliderData {
     SliderData {
         id: 1,
         name: "Loudness".into(),
+        asleep: None,
         at: 0.5,
         several: vec![0.2, 0.5],
         value: "50%".into(),
@@ -321,6 +324,7 @@ fn pair() -> PairData {
     PairData {
         id: 2,
         name: "Charge".into(),
+        asleep: None,
         lower: 0.2,
         upper: 0.8,
         values: ["20%".into(), "80%".into()],
@@ -335,6 +339,7 @@ fn seek(mark: SeekMark) -> SeekData {
     SeekData {
         id: 3,
         name: "Place".into(),
+        asleep: None,
         value: "1:20".into(),
         length: Some("4:00".into()),
         now: Some(0.3),
@@ -370,10 +375,24 @@ fn a_value_on_a_line_is_told_in_words(cx: &mut TestAppContext) {
     );
 }
 
+fn stepper() -> StepperData {
+    StepperData {
+        id: 4,
+        name: "Sleeps in".into(),
+        asleep: None,
+        value: "15".into(),
+        unit: " min".into(),
+        invalid: false,
+        editing: false,
+        fresh: false,
+    }
+}
+
 fn address() -> AddressData {
     AddressData {
         id: 5,
         name: "Its net".into(),
+        asleep: None,
         parts: ["192", "0", "2", "700", "24"].map(Into::into),
         network: 24,
         held: Some(2),
@@ -393,17 +412,8 @@ fn a_number_and_an_address_name_their_parts(cx: &mut TestAppContext) {
     assert_eq!(states(2), [State::Editing]);
     assert_eq!(states(3), [State::Invalid]);
     let told = told(cx, |reporter, _| {
-        let stepper = StepperData {
-            id: 4,
-            name: "Sleeps in".into(),
-            value: "15".into(),
-            unit: " min".into(),
-            invalid: false,
-            editing: false,
-            fresh: false,
-        };
         vec![
-            Stepper::new(stepper, reporter).into_any_element(),
+            Stepper::new(stepper(), reporter).into_any_element(),
             Address::new(address(), reporter).into_any_element(),
         ]
     });
@@ -489,10 +499,10 @@ fn a_secret_is_marked_as_one_also_when_it_is_shown(cx: &mut TestAppContext) {
     field.update(cx, |field, cx| {
         field.set_text("abc", cx);
         field.reveal(true, cx);
-        field.set_editable(false, cx);
+        field.set_asleep(Some(because!("Not now").into()), cx);
         let said = TextField::describe(field);
         assert!(matches!(said.kind, Kind::Text { secret: true, .. }));
-        assert_eq!(said.states, [State::Locked]);
+        assert_eq!(said.asleep, Asleep::Because(because!("Not now").into()));
     });
 }
 
@@ -643,6 +653,48 @@ fn a_picture_says_what_it_shows(cx: &mut TestAppContext) {
             "Image label=Warmth value=12 to 19 degrees"
         ]
     );
+}
+
+/// A press on any of them is a press on the field.
+#[test]
+fn what_is_in_a_field_that_does_not_apply_says_why() {
+    let why = || Some(because!("Nobody is there").into());
+    let tiles = tiles(&Reporter::none());
+    let all = [
+        Choice::describe(&ChoiceData {
+            asleep: why(),
+            ..choice()
+        }),
+        Tiles::describe(&Tiles {
+            asleep: why(),
+            ..tiles
+        }),
+        Slider::describe(&SliderData {
+            asleep: why(),
+            ..slider()
+        }),
+        Pair::describe(&PairData {
+            asleep: why(),
+            ..pair()
+        }),
+        Seek::describe(&SeekData {
+            asleep: why(),
+            ..seek(SeekMark::Here)
+        }),
+        Stepper::describe(&StepperData {
+            asleep: why(),
+            ..stepper()
+        }),
+        Address::describe(&AddressData {
+            asleep: why(),
+            ..address()
+        }),
+    ];
+    for said in all {
+        for it in [&said].into_iter().chain(&said.parts) {
+            assert_eq!(it.asleep, Asleep::from(why()), "{it:?}");
+        }
+    }
 }
 
 /// A message has words of its own where the reason would stand.

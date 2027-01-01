@@ -475,6 +475,7 @@ impl Looks for Media {
         let data = SeekData {
             id: field.id.0,
             name: self.words.show("Place in the piece"),
+            asleep: field.why.and_then(|why| self.words.reason(why)),
             value: line.now.map_or("—".into(), |now| clock(now / 1000)).into(),
             length: line.length.map(|length| clock(length).into()),
             now: line.now.map(|now| share(now, length * 1000)),

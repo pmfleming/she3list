@@ -20,7 +20,8 @@ use gpui::{
 };
 
 use crate::buffer::{Buffer, Step};
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind};
+use crate::reason::Reason;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, text};
 
@@ -46,7 +47,7 @@ pub struct TextField {
     label: SharedString,
     spec: TextSpec,
     ink: Option<Hsla>,
-    editable: bool,
+    asleep: Option<Reason>,
     centred: bool,
     dragging: bool,
     /// At the last drawing. A field may move to a new window when its panel is
@@ -70,7 +71,7 @@ impl TextField {
             label: SharedString::default(),
             spec: text::TEXT,
             ink: None,
-            editable: true,
+            asleep: None,
             centred: false,
             dragging: false,
             layout: None,
@@ -193,10 +194,11 @@ impl TextField {
         }
     }
 
-    /// A field that is not editable can still be read, selected and copied.
-    pub fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
-        if self.editable != editable {
-            self.editable = editable;
+    /// Why nothing can be typed now, if it cannot. It can still be read, selected and
+    /// copied.
+    pub fn set_asleep(&mut self, asleep: Option<Reason>, cx: &mut Context<Self>) {
+        if self.asleep != asleep {
+            self.asleep = asleep;
             cx.notify();
         }
     }
@@ -244,7 +246,7 @@ impl TextField {
                 self.moved(window, cx);
             }
             Edit::Copy => self.copy(cx),
-            _ if !self.editable => {}
+            _ if self.asleep.is_some() => {}
             Edit::Cut => {
                 self.copy(cx);
                 // Nothing of a secret reaches the clipboard, so it stays.
@@ -325,7 +327,7 @@ impl TextField {
 
     fn middle_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
-        if !self.editable || !self.focus.is_focused(window) {
+        if self.asleep.is_some() || !self.focus.is_focused(window) {
             return;
         }
         if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
@@ -412,7 +414,7 @@ impl EntityInputHandler for TextField {
     /// here switches the method off; plain keys still arrive through
     /// [`EntityInputHandler::replace_text_in_range`].
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.editable && !self.buffer.is_secret()
+        self.asleep.is_none() && !self.buffer.is_secret()
     }
 
     fn text_for_range(
@@ -478,7 +480,7 @@ impl EntityInputHandler for TextField {
         if matches!(text, "\t" | "\r" | "\n") {
             return;
         }
-        if self.editable {
+        if self.asleep.is_none() {
             let range = range.map(|range| self.buffer.from_utf16(range));
             self.buffer.insert(range, text);
             self.changed(window, cx);
@@ -494,7 +496,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         // Hyprland passes on what an input method sends after it was switched off.
-        if self.editable && !self.buffer.is_secret() {
+        if self.asleep.is_none() && !self.buffer.is_secret() {
             let range = range.map(|range| self.buffer.from_utf16(range));
             self.buffer.compose(range, text, selected);
             self.changed(window, cx);
@@ -561,7 +563,7 @@ impl Component for TextField {
             value: data.buffer.shown().into(),
             secret: data.buffer.is_secret(),
         };
-        Described::new(kind).is(State::Locked, !data.editable)
+        Described::new(kind).asleep(data.asleep.clone())
     }
 }
 
@@ -704,7 +706,7 @@ impl Element for Line {
                 point(start + line.x_for_index(selected.end), bounds.bottom()),
             )
         });
-        let caret = (focused && field.editable).then(|| {
+        let caret = (focused && field.asleep.is_none()).then(|| {
             Bounds::new(
                 point(start + caret, bounds.top()),
                 size(CARET, bounds.size.height),
@@ -784,6 +786,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::because;
 
     struct Holder {
         field: Entity<TextField>,
@@ -949,12 +952,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_locked_field_can_be_copied_only(cx: &mut TestAppContext) {
+    fn a_field_that_sleeps_can_be_copied_only(cx: &mut TestAppContext) {
         let (_, field, cx) = show(cx, |field| field);
         cx.update(|_, cx| {
             field.update(cx, |field, cx| {
                 field.set_text("fixed", cx);
-                field.set_editable(false, cx);
+                field.set_asleep(Some(because!("Not now").into()), cx);
             });
         });
         cx.simulate_input("x");

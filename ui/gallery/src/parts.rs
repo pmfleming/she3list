@@ -29,6 +29,7 @@ fn slider(id: u32, at: f32) -> SliderData {
     SliderData {
         id,
         name: "Loudness".into(),
+        asleep: None,
         at,
         several: Vec::new(),
         value: format!("{}%", (at * 100.).round()).into(),
@@ -66,6 +67,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     let stepper = |id, value: &'static str| StepperData {
         id,
         name: "Minutes".into(),
+        asleep: None,
         value: value.into(),
         unit: " min".into(),
         invalid: false,
@@ -96,6 +98,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     let pair = |id, held| PairData {
         id,
         name: "Charge".into(),
+        asleep: None,
         lower: 0.65,
         upper: 0.75,
         values: ["70%".into(), "80%".into()],
@@ -107,6 +110,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     let address = |id, held, wrong| AddressData {
         id,
         name: "Address".into(),
+        asleep: None,
         parts: ["198", "51", "100", "7", "24"].map(Into::into),
         network: 24,
         held,
@@ -158,6 +162,7 @@ fn choice(id: u32, options: Vec<OptionData>, arrangement: Arrangement) -> Choice
     ChoiceData {
         id,
         name: "Mode".into(),
+        asleep: None,
         options,
         chosen: Some(1),
         wanted: None,

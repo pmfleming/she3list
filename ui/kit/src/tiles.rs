@@ -7,9 +7,10 @@ use gpui::{
 };
 
 use crate::choice::ring;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Asleep, Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, space, text};
@@ -43,6 +44,8 @@ pub struct Tiles {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The tiles in their order.
     pub tiles: Vec<TileData>,
     /// The chosen one.
@@ -65,13 +68,17 @@ impl Component for Tiles {
                 chosen: data.chosen == Some(tile.id),
             };
             Described::new(kind)
-                .asleep(tile.asleep)
+                .asleep(match &data.asleep {
+                    Some(why) => Some(why.clone()).into(),
+                    None => Asleep::from(tile.asleep),
+                })
                 .reports(Part::Field(data.id, Spot::Option(tile.id)))
         });
         let kind = Kind::Choice {
             name: data.name.clone(),
         };
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .with(tiles)
     }
@@ -82,6 +89,7 @@ impl RenderOnce for Tiles {
         let colours = palette(cx);
         let said = Self::describe(&self);
         let field = self.id;
+        let off = self.asleep.is_some();
         let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
             let on = self.chosen == Some(tile.id);
             let (ground, over, ink) = if on {
@@ -123,7 +131,7 @@ impl RenderOnce for Tiles {
                 .rounded(radius::CORNER)
                 .bg(ground)
                 .hover(|style| style.bg(over))
-                .opacity(if tile.asleep { 0.45 } else { 1. })
+                .opacity(if tile.asleep || off { 0.45 } else { 1. })
                 .text(text::TEXT)
                 .text_color(ink)
                 .child(bar)

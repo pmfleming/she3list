@@ -306,6 +306,7 @@ fn choice(id: Id, arrangement: Arrangement) -> ChoiceData {
     ChoiceData {
         id,
         name: "Example".into(),
+        asleep: None,
         options: (0..6).map(option).collect(),
         chosen: Some(1),
         wanted: None,
@@ -322,6 +323,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         let number = StepperData {
             id: 4,
             name: "Example".into(),
+            asleep: None,
             value: "5".into(),
             unit: "".into(),
             invalid: false,
@@ -331,6 +333,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         let address = AddressData {
             id: 5,
             name: "Example".into(),
+            asleep: None,
             parts: ["198", "51", "100", "7", "24"].map(Into::into),
             network: 24,
             held: None,
@@ -391,6 +394,7 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
         let slider = SliderData {
             id: 7,
             name: "Example".into(),
+            asleep: None,
             at: 0.5,
             several: Vec::new(),
             value: "50%".into(),

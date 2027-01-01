@@ -125,8 +125,8 @@ What can be true of a thing beside what its kind holds.
 
 A network address with the length of its prefix, and its bits under it. Draws an `AddressData`.
 
-- It is a `Kind::Address`. States: `Editing`, `Invalid`.
-- A part of it is a `Kind::Number`, and reports `Part::Field(id, Spot::Part(at as u32))`. States: `Editing`, `Invalid`.
+- It is a `Kind::Address`. States: `Editing`, `Invalid`. It can sleep, and says why.
+- A part of it is a `Kind::Number`, and reports `Part::Field(id, Spot::Part(at as u32))`. States: `Editing`, `Invalid`. It can sleep, and says why.
 - The hand can drag on its line: it reports `Event::Grab`.
 - In [address.rs](src/address.rs), and called "address".
 
@@ -140,6 +140,7 @@ A network address with the length of its prefix, and its bits under it. Draws an
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `parts` | `[SharedString; 5]` | The four numbers and the length. Empty while nothing is typed. |
 | `network` | `u32` | How many bits belong to the network. |
 | `held` | `Option<usize>` | The part that is typed into, while it is being edited. |
@@ -348,7 +349,7 @@ The key that presses the button it stands in, such as `Alt D`. A `↵` is drawn:
 
 One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceData`.
 
-- It is a `Kind::Choice`. States: `Editing`.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
 - A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, but is not told why.
 - In [choice.rs](src/choice.rs), and called "choice".
 
@@ -362,6 +363,7 @@ One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceDa
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `options` | `Vec<OptionData>` | The options in their order. |
 | `chosen` | `Option<Id>` | The chosen one. |
 | `wanted` | `Option<Id>` | The one that was asked for but could not be saved. |
@@ -389,7 +391,7 @@ One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceDa
 
 One of many: a long list in a window of a few lines. Draws a `ChoiceData`.
 
-- It is a `Kind::Choice`. States: `Editing`.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
 - A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, but is not told why.
 - In [choice.rs](src/choice.rs), and called "reel".
 
@@ -947,7 +949,7 @@ Scrolls its content up and down. The owner keeps the `ScrollHandle`, so the plac
 
 A piece from its start to its end, and where it is in it. Draws a `SeekData`.
 
-- It is a `Kind::Slider`. States: `Editing`, `Busy`.
+- It is a `Kind::Slider`. States: `Editing`, `Busy`. It can sleep, and says why.
 - The hand can drag on its picture and point at a place in it: it reports `Event::Grab` and `Event::Over`.
 - In [seek.rs](src/seek.rs), and called "seek".
 
@@ -961,6 +963,7 @@ A piece from its start to its end, and where it is in it. Draws a `SeekData`.
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `value` | `SharedString` | The place in words. |
 | `length` | `Option<SharedString>` | How long it is, in words. Without a length the line is dotted. |
 | `now` | `Option<f32>` | How far it has come. |
@@ -1007,7 +1010,7 @@ A card with a title.
 
 Two values on a line that keep a distance. Draws a `PairData`.
 
-- It is a `Kind::Slider`. States: `Editing`.
+- It is a `Kind::Slider`. States: `Editing`. It can sleep, and says why.
 - The hand can drag on its line: it reports `Event::Grab`.
 - In [slider.rs](src/slider.rs), and called "pair".
 
@@ -1021,6 +1024,7 @@ Two values on a line that keep a distance. Draws a `PairData`.
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `lower` | `f32` | Where the lower mark stands. |
 | `upper` | `f32` | Where the upper mark stands. |
 | `values` | `[SharedString; 2]` | Both values in words. |
@@ -1040,7 +1044,7 @@ Two values on a line that keep a distance. Draws a `PairData`.
 
 A value on a line. Draws a `SliderData`.
 
-- It is a `Kind::Slider`. States: `Editing`, `Mixed`.
+- It is a `Kind::Slider`. States: `Editing`, `Mixed`. It can sleep, and says why.
 - The hand can drag on its line: it reports `Event::Grab`.
 - In [slider.rs](src/slider.rs), and called "slider".
 
@@ -1054,6 +1058,7 @@ A value on a line. Draws a `SliderData`.
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `at` | `f32` | Where the value stands. |
 | `several` | `Vec<f32>` | Where the values of several things stand, when they differ. |
 | `value` | `SharedString` | The value in words. |
@@ -1100,8 +1105,8 @@ What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 
 A number between a minus and a plus. Draws a `StepperData`.
 
-- It is a `Kind::Number`. States: `Editing`, `Invalid`.
-- A part of it is a `Kind::Button`, and reports `Part::Field(id, spot)` with `Spot::Less`, `Spot::More`.
+- It is a `Kind::Number`. States: `Editing`, `Invalid`. It can sleep, and says why.
+- A part of it is a `Kind::Button`, and reports `Part::Field(id, spot)` with `Spot::Less`, `Spot::More`. It can sleep, and says why.
 - In [stepper.rs](src/stepper.rs), and called "stepper".
 
 | Call | What it does |
@@ -1114,6 +1119,7 @@ A number between a minus and a plus. Draws a `StepperData`.
 |---|---|---|
 | `id` | `Id` | The field it belongs to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `value` | `SharedString` | The number, or a word for it. Empty while nothing is typed. |
 | `unit` | `SharedString` | What stands after the number. |
 | `invalid` | `bool` | It cannot be saved as it is. |
@@ -1187,7 +1193,7 @@ The line of tabs under a page.
 
 A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))`.
 
-- It is a `Kind::Text`. States: `Locked`.
+- It is a `Kind::Text`. It can sleep, and says why.
 - It tells its owner of a `TextFieldEvent`.
 - In [text_field.rs](src/text_field.rs), and called "text field".
 
@@ -1208,7 +1214,7 @@ A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))
 | `TextField::take_key(event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>)` | Does what a key does in this field, wherever the focus is. Says whether the key meant anything here. GPUI hands characters to the field that had the focus when the window was last drawn. When one key both opens a field and belongs into it, that would be the wrong one, so whoever decides where keys go calls this instead. |
 | `TextField::insert(text: &str, window: &mut Window, cx: &mut Context<Self>)` | Puts `text` in the place of what is selected, as if it were typed. |
 | `TextField::set_ink(ink: Option<Hsla>, cx: &mut Context<Self>)` | Draws the text in another colour, such as that of a failure. |
-| `TextField::set_editable(editable: bool, cx: &mut Context<Self>)` | A field that is not editable can still be read, selected and copied. |
+| `TextField::set_asleep(asleep: Option<Reason>, cx: &mut Context<Self>)` | Why nothing can be typed now, if it cannot. It can still be read, selected and copied. |
 
 **`TextFieldEvent`** What a field reports.
 
@@ -1222,7 +1228,7 @@ A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))
 
 One of several, each drawn as it would look.
 
-- It is a `Kind::Choice`. States: `Editing`.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
 - A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. It can sleep, but is not told why.
 - In [tiles.rs](src/tiles.rs), and called "tiles".
 
@@ -1230,6 +1236,7 @@ One of several, each drawn as it would look.
 |---|---|---|
 | `id` | `Id` | The field they belong to. |
 | `name` | `SharedString` | Its name, for assistive technology. |
+| `asleep` | `Option<Reason>` | Why its field does not apply now. It still reports presses. |
 | `tiles` | `Vec<TileData>` | The tiles in their order. |
 | `chosen` | `Option<Id>` | The chosen one. |
 | `editing` | `bool` | It is being edited. |

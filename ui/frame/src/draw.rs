@@ -18,7 +18,7 @@ use kit::list::{Item, List, show_row};
 use kit::page::{Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, StandIn};
 use kit::picture::Artwork;
 use kit::question::{Piece, Question};
-use kit::reason::{self, Reason};
+use kit::reason::Reason;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
@@ -37,25 +37,11 @@ use kit_core::core::ids::{CommandId, Label};
 use kit_core::core::say::{Say, Source, Spoken, Tone, spoken};
 use kit_core::core::view::{Chord, Command, Place, Role};
 use kit_core::core::{ruler, text::Letter};
-use kit_core::desk::words::{self, Texts};
+use kit_core::desk::words;
 
 use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
-use crate::unsaid;
+use crate::unsaid::{because, engine_says};
 use crate::view::PanelView;
-
-/// Every text is one word, so that the words of a sentence can be counted without the
-/// names in it.
-struct Nameless;
-
-impl Texts for Nameless {
-    fn text(&self, _: Label) -> String {
-        "{}".into()
-    }
-
-    fn title(&self) -> String {
-        "{}".into()
-    }
-}
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
 /// a button that Alt lights.
@@ -93,52 +79,23 @@ impl<P: Looks> PanelView<P> {
         self.panel.text(label).into()
     }
 
-    /// Why the thing of this name sleeps, for a component. If the panel gives no reason,
-    /// the engine has a sentence for it, and [`unsaid`] keeps that there was none.
+    /// Why the thing of this name sleeps, for a component.
     fn asleep(&self, asleep: bool, why: Option<Label>, name: Label) -> Option<Reason> {
-        asleep.then(|| self.because(why, name))
-    }
-
-    fn because(&self, why: Option<Label>, name: Label) -> Reason {
-        let wrong = |what: String| unsaid::keep(format!("{:?} sleeps {what}", self.words(name)));
-        let Some(why) = why else {
-            wrong("without a reason".into());
-            return self.engine_says(&Say::NotAvailable(name));
-        };
-        let Some(reason) = self.panel.reason(why) else {
-            let text = self.words(why);
-            wrong(format!(
-                "because {text:?}, which was not made with `Words::why`"
-            ));
-            let words = reason::words(&text);
-            return Reason::counted(text, words);
-        };
-        if reason.words() > reason::MOST {
-            wrong(format!(
-                "because {reason:?}, and {} words are the most",
-                reason::MOST
-            ));
-        }
-        reason
-    }
-
-    /// Why nothing can be looked for now: what the engine answers to a press.
-    fn why_not_look(&self, name: Label) -> Reason {
-        match self.engine.view().bar.look.why {
-            None => self.engine_says(&Say::StillLooking),
-            why => self.because(why, name),
-        }
+        asleep.then(|| because(&self.panel, why, &self.words(name)))
     }
 
     /// Why a field does not apply now.
-    fn why_off(&self, field: &Field) -> Option<Reason> {
+    pub(crate) fn why_off(&self, field: &Field) -> Option<Reason> {
         self.asleep(field.off, field.why, field.name)
     }
 
-    /// A sentence of the engine as a reason.
-    fn engine_says(&self, say: &Say) -> Reason {
-        let words = reason::words(&words::sentence(&Nameless, say));
-        Reason::counted(words::sentence(&self.panel, say), words)
+    /// Why nothing can be looked for now: what the engine answers to a press.
+    fn why_not_look(&self, command: &Command) -> Option<Reason> {
+        let look = self.engine.view().bar.look;
+        self.engine.look().asleep.then(|| match look.why {
+            None => engine_says(&self.panel, &Say::StillLooking),
+            why => because(&self.panel, why, &self.words(command.name)),
+        })
     }
 
     /// A command as a button.
@@ -191,7 +148,7 @@ impl<P: Looks> PanelView<P> {
             let data = self.button(command);
             match command.role {
                 Role::Look => head.inside.push(ButtonData {
-                    asleep: look.asleep.then(|| self.why_not_look(command.name)),
+                    asleep: self.why_not_look(command),
                     busy: look.turning,
                     tone: if look.old {
                         KitTone::Warn
@@ -423,7 +380,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 tab.marked.then_some(Mark::Unsaved)
             },
-            asleep: tab.asleep.map(|why| self.because(Some(why), tab.name)),
+            asleep: self.asleep(tab.asleep.is_some(), tab.asleep, tab.name),
         });
         let open = view.open_tab.map(|tab| tab.0);
         Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
@@ -587,6 +544,7 @@ impl<P: Looks> PanelView<P> {
         let id = field.id.0;
         let name = self.words(field.name);
         let look = self.panel.field(field.id);
+        let asleep = self.why_off(field);
         let said = |n| words::value(&self.panel, &Spoken::Number(n, field.wording));
         match &field.control {
             Control::Switch { on } => {
@@ -598,7 +556,7 @@ impl<P: Looks> PanelView<P> {
                     } else {
                         position(*on)
                     },
-                    asleep: self.why_off(field),
+                    asleep,
                     key: None,
                     sign: None,
                     lit: false,
@@ -628,12 +586,13 @@ impl<P: Looks> PanelView<P> {
                             id: option.id.0,
                             name: self.words(option.name),
                             strip: self.panel.strip(field.id, option.id)?,
-                            asleep: option.asleep || field.off,
+                            asleep: option.asleep,
                         })
                     });
                     let tiles = Tiles {
                         id,
                         name,
+                        asleep,
                         tiles: tiles.collect(),
                         chosen: chosen.map(|id| id.0),
                         editing,
@@ -654,6 +613,7 @@ impl<P: Looks> PanelView<P> {
                 let data = ChoiceData {
                     id,
                     name,
+                    asleep,
                     options: options.collect(),
                     chosen: chosen.filter(|_| !field.mixed).map(|id| id.0),
                     wanted: match wanted {
@@ -694,6 +654,7 @@ impl<P: Looks> PanelView<P> {
                 let data = SliderData {
                     id,
                     name,
+                    asleep,
                     at: at(*value),
                     several: if field.mixed {
                         look.several.iter().map(|v| at(*v)).collect()
@@ -719,6 +680,7 @@ impl<P: Looks> PanelView<P> {
                 let data = StepperData {
                     id,
                     name,
+                    asleep,
                     value,
                     unit,
                     invalid: field.wrong(),
@@ -743,6 +705,7 @@ impl<P: Looks> PanelView<P> {
                 let data = PairData {
                     id,
                     name,
+                    asleep,
                     lower: at(*lower),
                     upper: at(*upper),
                     values: [said(*lower).into(), said(*upper).into()],
@@ -769,6 +732,7 @@ impl<P: Looks> PanelView<P> {
                 let data = AddressData {
                     id,
                     name,
+                    asleep,
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
                     held: editing.then_some(*held),

@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, text};
@@ -18,6 +19,8 @@ pub struct StepperData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The number, or a word for it. Empty while nothing is typed.
     pub value: SharedString,
     /// What stands after the number.
@@ -58,13 +61,16 @@ impl Component for Stepper {
                 name: name.into(),
                 on: None,
             };
-            Described::new(kind).reports(Part::Field(data.id, spot))
+            Described::new(kind)
+                .asleep(data.asleep.clone())
+                .reports(Part::Field(data.id, spot))
         };
         let kind = Kind::Number {
             name: data.name.clone(),
             value: format!("{}{}", data.value, data.unit).into(),
         };
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .is(State::Invalid, data.invalid)
             .with([step(Spot::Less, "Less"), step(Spot::More, "More")])

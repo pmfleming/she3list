@@ -28,6 +28,7 @@ use kit_core::desk::{Host, begin, drive};
 
 use crate::looks::Looks;
 use crate::text;
+use crate::unsaid::because;
 
 /// What the frame tells the window it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,13 +591,12 @@ impl<P: Looks> PanelView<P> {
         };
         let (words, chosen) = self.engine.search();
         let words = string(words);
-        let asleep = match &self.engine.view().search {
-            Some(search) => search.asleep,
-            None => true,
-        };
+        let search = self.engine.view().search.as_ref();
+        let asleep = search.is_some_and(|it| it.asleep);
+        let asleep = asleep.then(|| because(&self.panel, None, "Search"));
         fill(&self.search, &words, chosen, cx);
         self.search
-            .update(cx, |search, cx| search.set_editable(!asleep, cx));
+            .update(cx, |search, cx| search.set_asleep(asleep, cx));
 
         let open = match self.engine.focus() {
             Focus::Field if self.engine.edit().is_some() => self.engine.field_place(),
@@ -607,6 +607,7 @@ impl<P: Looks> PanelView<P> {
                 continue;
             };
             let id = (field.id.0, on_question(field));
+            let asleep = self.why_off(field);
             let shown = self.revealed.contains(&field.id.0);
             let entry = self.boxes.entry(id).or_insert_with(|| {
                 let look = self.panel.field(field.id);
@@ -627,6 +628,7 @@ impl<P: Looks> PanelView<P> {
                 .detach();
                 made
             });
+            entry.update(cx, |field, cx| field.set_asleep(asleep, cx));
             let words = string(text);
             let words = if *note {
                 text::on_one_line(&words)
