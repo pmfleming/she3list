@@ -65,12 +65,28 @@ pub(crate) trait Wire: Sized + Send + Sync + 'static {
 
     /// The daemon may have this request, and nobody waits for it any more.
     fn nobody_waits(_open: &mut Self::Open, _pending: &Self::Pending) {}
+
+    /// Nobody reads this any more, which the machine may not know of.
+    fn nobody_reads(_state: &mut State<Self>, _id: SubId) {}
+
+    /// The connection is over. Gives the readers for whom nothing will come on another one.
+    fn lost(state: &mut State<Self>) -> Vec<Arc<Self::Reader>> {
+        state.open = Self::Open::default();
+        Vec::new()
+    }
 }
 
 /// Somebody who waits for an answer.
 pub(crate) trait Pending: Send + 'static {
     /// There will be none.
     fn fail(self, failed: Failed);
+
+    /// Whoever asked has gone. Somebody may still hope for what follows.
+    fn let_go(self)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// Somebody who listens to a subscription, whatever type its events have.
@@ -222,7 +238,9 @@ impl<W: Wire> Shared<W> {
             W::nobody_waits(&mut state.open, pending);
         }
         drop(state);
-        drop(pending);
+        if let Some(pending) = pending {
+            pending.let_go();
+        }
         self.wake();
     }
 
@@ -246,9 +264,17 @@ impl<W: Wire> Shared<W> {
         let mut state = self.lock();
         state.machine.unsubscribe(id);
         let reader = state.readers.remove(&id);
+        W::nobody_reads(&mut state, id);
         drop(state);
         drop(reader);
         self.wake();
+    }
+
+    /// The reader of a subscription has heard that it missed something.
+    pub(crate) fn read_on(&self, id: SubId) {
+        if self.lock().machine.read_on(id) {
+            self.wake();
+        }
     }
 
     pub(crate) fn presence(&self) -> Presence {
@@ -334,11 +360,16 @@ impl<W: Wire> Shared<W> {
     pub(crate) fn lost(&self, why: Why) {
         let before = self.presence();
         if before != Presence::Away(why.clone()) {
-            log::info!("{} is away: {why}", self.wire.name());
+            match why {
+                // Waiting does not help, so somebody has to know.
+                Why::Mismatch(_) => log::error!("{} cannot be used: {why}", self.wire.name()),
+                _ => log::info!("{} is away: {why}", self.wire.name()),
+            }
         }
         let now = self.now();
         self.change(|machine, words| machine.lost(now, why, words));
-        self.lock().open = W::Open::default();
+        let over = W::lost(&mut self.lock());
+        over.iter().for_each(|it| it.close());
     }
 
     pub(crate) fn change(

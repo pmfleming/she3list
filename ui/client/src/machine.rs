@@ -9,6 +9,7 @@
 //! * An answer counts only for a request that is out on this connection.
 //! * Between two attempts to connect there is a pause, and it grows.
 //! * Every subscription is asked for anew on every connection.
+//! * A daemon that speaks another build is not tried again until somebody asks for it.
 //! * Nothing in here grows with what the daemon sends.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -102,6 +103,8 @@ enum Stage<N> {
     Refused {
         until: u64,
     },
+    /// Its reader has missed something and did not read that yet.
+    Held,
 }
 
 #[derive(Debug)]
@@ -140,6 +143,8 @@ pub struct Machine<S = Vec<String>, N = String> {
 const CONTROLS: usize = 8;
 /// Between two attempts that somebody asked for.
 const HASTE: u64 = 250;
+/// As a time: not by itself.
+const NEVER: u64 = u64::MAX;
 const FIRST_REFUSAL: u64 = 1_000;
 const LONGEST_REFUSAL: u64 = 60_000;
 
@@ -239,7 +244,7 @@ impl<S: Clone, N> Machine<S, N> {
 
     /// Whether to connect now.
     pub fn connects(&mut self, now: u64) -> bool {
-        let due = matches!(self.link, Link::Down { until } if until <= now);
+        let due = matches!(self.link, Link::Down { until } if until <= now && until != NEVER);
         if due {
             self.link = Link::Connecting { since: now };
             self.attempt = now;
@@ -261,9 +266,12 @@ impl<S: Clone, N> Machine<S, N> {
         {
             self.pause = self.limits.first_pause;
         }
-        self.link = Link::Down {
-            until: now.saturating_add(self.pause),
+        // The same daemon gives the same answer, and another one is heard of.
+        let until = match why {
+            Why::Mismatch(_) => NEVER,
+            _ => now.saturating_add(self.pause),
         };
+        self.link = Link::Down { until };
         self.pause = self
             .pause
             .saturating_mul(2)
@@ -378,6 +386,60 @@ impl<S: Clone, N> Machine<S, N> {
         Some(sub)
     }
 
+    // For a daemon whose subscriptions have an end of their own. `control` is there as long
+    // as the daemon has not accepted the subscription.
+
+    /// The daemon has ended it. It is asked for again after a while.
+    pub fn ended(&mut self, now: u64, id: SubId, control: Option<ControlId>) {
+        self.forget(control);
+        if let Some(sub) = self.subs.get_mut(&id) {
+            sub.refuse(now);
+        }
+    }
+
+    /// The daemon has ended it, and there will never be more.
+    pub fn finished(&mut self, id: SubId, control: Option<ControlId>) {
+        self.forget(control);
+        self.subs.remove(&id);
+    }
+
+    /// What comes for it is of no use. It is cancelled and asked for again after a while.
+    pub fn cut(&mut self, now: u64, id: SubId, control: Option<ControlId>, name: N) {
+        if let Some(sub) = self.cancel(id, control, name) {
+            sub.refuse(now);
+        }
+    }
+
+    /// Its reader is too slow. It is cancelled, and asked for again after [`Self::read_on`].
+    pub fn hold(&mut self, id: SubId, control: Option<ControlId>, name: N) {
+        if let Some(sub) = self.cancel(id, control, name) {
+            sub.stage = Stage::Held;
+        }
+    }
+
+    /// Whether it was held.
+    pub fn read_on(&mut self, id: SubId) -> bool {
+        let sub = self.subs.get_mut(&id);
+        let held = sub.filter(|sub| matches!(sub.stage, Stage::Held));
+        held.map(|sub| sub.stage = Stage::Off).is_some()
+    }
+
+    fn forget(&mut self, control: Option<ControlId>) {
+        if let Some(control) = control {
+            self.controls.remove(&control);
+        }
+    }
+
+    fn cancel(&mut self, id: SubId, control: Option<ControlId>, name: N) -> Option<&mut Sub<S, N>> {
+        self.forget(control);
+        let sub = self.subs.get_mut(&id);
+        // Whoever gave it up after it was accepted has done this already.
+        if sub.is_some() || control.is_some() {
+            self.cancels.push(name);
+        }
+        sub
+    }
+
     // Time.
 
     /// Does what time does: afterwards [`Self::next_wake`] is in the future, once
@@ -420,7 +482,7 @@ impl<S: Clone, N> Machine<S, N> {
     pub fn next_wake(&self) -> Option<u64> {
         let deadlines = self.calls.values().map(|it| it.deadline);
         let link = match self.link {
-            Link::Down { until } => Some(until),
+            Link::Down { until } => Some(until).filter(|it| *it != NEVER),
             _ => None,
         };
         let refused = self.subs.values().filter_map(|it| match it.stage {

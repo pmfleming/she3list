@@ -1,7 +1,13 @@
 //! The connection itself: one task that connects, reads, writes and connects again. What
 //! the bytes are, a [`Wire`] says.
+//!
+//! A daemon of another build is not tried again after a pause: it would say the same each
+//! time. The task waits until the socket is another one or gone, which is how another daemon
+//! begins or this one ends, and the kernel tells of that. So there is no loop and no timer.
 
 use std::io::{self, ErrorKind};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +15,8 @@ use std::time::Duration;
 
 use async_io::{Async, Timer};
 use futures::AsyncReadExt as _;
-use futures_lite::future::{or, yield_now};
+use futures_lite::future::{or, pending, yield_now};
+use rustix::fs::inotify;
 use shelllist_daemon_core::ReadBuffer;
 
 use crate::error::Why;
@@ -45,12 +52,23 @@ enum Ended {
 }
 
 async fn run<W: Wire>(shared: &Shared<W>, path: &Path) {
+    // The socket of a daemon that cannot be used.
+    let mut useless = None;
     loop {
-        match shared.turn().await {
+        let another = async {
+            if let Some(useless) = useless {
+                another(path, useless).await;
+                shared.hurry();
+            }
+            pending().await
+        };
+        match or(shared.turn(), another).await {
             Turn::End => return,
             Turn::GiveUp => continue,
             Turn::Connect => {}
         }
+        useless = None;
+        let socket = Socket::at(path);
         // Before the connection, which may have to write what time has made due.
         let turn = async { Ended::Turn(shared.turn().await) };
         let connection = async {
@@ -60,11 +78,56 @@ async fn run<W: Wire>(shared: &Shared<W>, path: &Path) {
             }
         };
         match or(turn, connection).await {
-            Ended::Why(why) => shared.lost(why),
+            Ended::Why(why) => {
+                useless = matches!(why, Why::Mismatch(_)).then_some(socket);
+                shared.lost(why);
+            }
             Ended::Turn(Turn::End) => return,
             Ended::Turn(Turn::GiveUp | Turn::Connect) => shared.lost(Why::Silent),
         }
     }
+}
+
+/// Which file it is that a daemon listens at. `None` if there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Socket(Option<(u64, u64, i64, i64)>);
+
+impl Socket {
+    fn at(path: &Path) -> Self {
+        let file = std::fs::symlink_metadata(path).ok();
+        // A number of a file is given again soon, so its time counts too.
+        Self(file.map(|it| (it.dev(), it.ino(), it.ctime(), it.ctime_nsec())))
+    }
+}
+
+/// Waits until `useless` is not there any more. For ever, if the folder cannot be watched:
+/// then somebody has to ask for another attempt.
+async fn another(path: &Path, useless: Socket) {
+    let Some(folder) = watched(path) else {
+        return pending().await;
+    };
+    loop {
+        // After the watch has begun, so that nothing falls between the two.
+        if Socket::at(path) != useless {
+            return;
+        }
+        if folder.readable().await.is_err() {
+            return pending().await;
+        }
+        // Only that something has happened counts, and not what.
+        let mut events = [0; 4096];
+        while rustix::io::read(folder.get_ref(), &mut events).is_ok_and(|count| count > 0) {}
+    }
+}
+
+fn watched(path: &Path) -> Option<Async<OwnedFd>> {
+    let watching = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC);
+    let folder = path.parent()?;
+    let what =
+        inotify::WatchFlags::CREATE | inotify::WatchFlags::MOVE | inotify::WatchFlags::DELETE;
+    let watching = watching.ok()?;
+    inotify::add_watch(&watching, folder, what).ok()?;
+    Async::new(watching).ok()
 }
 
 fn unreachable(error: &io::Error) -> Why {

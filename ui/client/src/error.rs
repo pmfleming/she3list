@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde_json::error::Category;
+use shelllist_daemon_core::socket::{CannotRead, Mismatch, Refused};
 use shelllist_daemon_core::{ApiError, TransportRefusal, WireError};
 
 /// Codes by which the framework around every daemon says what became of a request.
@@ -21,7 +22,7 @@ pub enum Why {
     Closed,
     /// The connection is of no more use: an error, or a line that is not a message.
     Broken(String),
-    /// It took a subscription and never answered.
+    /// It took the connection or a subscription and never answered.
     Silent,
     /// It speaks another protocol or version. Versions are not negotiated: this stays
     /// until another daemon is started.
@@ -31,6 +32,10 @@ pub enum Why {
         /// In which version.
         version: u32,
     },
+    /// It is another daemon, or another build of this one, and nothing was asked of it. It is
+    /// not tried again until it is gone, another daemon listens there, or somebody calls
+    /// [`crate::FrameClient::hurry`].
+    Mismatch(Mismatch),
 }
 
 impl fmt::Display for Why {
@@ -43,6 +48,11 @@ impl fmt::Display for Why {
             Self::Silent => formatter.write_str("it does not answer"),
             Self::OtherApi { protocol, version } => {
                 write!(formatter, "it speaks {protocol} {version}")
+            }
+            Self::Mismatch(Mismatch::OtherBuild) => formatter.write_str("it is from another build"),
+            Self::Mismatch(Mismatch::OtherApi) => formatter.write_str("another daemon is there"),
+            Self::Mismatch(Mismatch::NotOurs) => {
+                formatter.write_str("something else listens there")
             }
         }
     }
@@ -142,6 +152,76 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Why a request to a daemon that speaks frames has no result. `E` is what only its method
+/// refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError<E> {
+    /// The daemon certainly did nothing. It is safe to ask again.
+    NotSent(NotSent),
+    /// Nobody knows whether it was done. Read the state before anything is repeated.
+    Unknown(Unknown),
+    /// The daemon says why.
+    Refused(Refused<E>),
+    /// The daemon answered, and the answer is not what the type says. Between equal builds
+    /// that is a fault in one of them.
+    Unreadable(CannotRead),
+}
+
+impl<E> AskError<E> {
+    /// Whether the daemon certainly did nothing.
+    #[must_use]
+    pub const fn nothing_happened(&self) -> bool {
+        match self {
+            Self::NotSent(_) => true,
+            Self::Refused(refused) => refused.nothing_happened(),
+            Self::Unknown(_) | Self::Unreadable(_) => false,
+        }
+    }
+
+    /// Whether the daemon was away, before or after it had the request.
+    #[must_use]
+    pub const fn away(&self) -> Option<&Why> {
+        match self {
+            Self::NotSent(NotSent::Away(why)) | Self::Unknown(Unknown::Lost(why)) => Some(why),
+            _ => None,
+        }
+    }
+}
+
+impl<E: fmt::Debug> fmt::Display for AskError<E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSent(why) => Error::NotSent(why.clone()).fmt(formatter),
+            Self::Unknown(why) => Error::Unknown(why.clone()).fmt(formatter),
+            Self::Refused(refused) => write!(formatter, "refused: {refused:?}"),
+            Self::Unreadable(error) => write!(formatter, "the answer cannot be read: {error}"),
+        }
+    }
+}
+
+impl<E: fmt::Debug> std::error::Error for AskError<E> {}
+
+impl From<Unknown> for Error {
+    fn from(why: Unknown) -> Self {
+        Self::Unknown(why)
+    }
+}
+
+impl<E> From<Unknown> for AskError<E> {
+    fn from(why: Unknown) -> Self {
+        Self::Unknown(why)
+    }
+}
+
+impl<E> From<Failed> for AskError<E> {
+    fn from(failed: Failed) -> Self {
+        match failed {
+            Failed::NotSent(why) => Self::NotSent(why),
+            Failed::Unknown(why) => Self::Unknown(why),
+        }
+    }
+}
 
 impl From<WireError> for Error {
     fn from(error: WireError) -> Self {

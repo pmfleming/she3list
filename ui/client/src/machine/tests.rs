@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proptest::prelude::*;
 
@@ -171,6 +171,26 @@ fn a_subscription_nobody_wants_any_more_is_cancelled() {
 }
 
 #[test]
+fn another_build_is_tried_again_only_when_somebody_asks() {
+    let mut machine = Machine::new(Limits::default());
+    let why = Why::Mismatch(shelllist_daemon_core::socket::Mismatch::OtherBuild);
+    for now in [0, 5_000] {
+        assert!(machine.connects(now));
+        machine.lost(now, why.clone(), &mut Vec::new());
+        assert_eq!(machine.next_wake(), None);
+        assert!(!machine.connects(now + 1_000_000) && !machine.connects(u64::MAX));
+        let away = NotSent::Away(why.clone());
+        assert_eq!(machine.call(CallId(1), 1, u64::MAX), Err(away));
+        machine.hurry(5_000);
+    }
+    assert_eq!(
+        machine.next_wake(),
+        Some(5_000 + HASTE),
+        "and it cannot spin"
+    );
+}
+
+#[test]
 fn a_refused_subscription_is_asked_for_ever_more_rarely() {
     let mut machine = Machine::new(Limits::default());
     up(&mut machine, 0);
@@ -251,6 +271,12 @@ enum Step {
     Nonsense(u64),
     Accept(usize),
     Refuse(usize),
+    /// Of one that was accepted, or was asked for and not yet accepted.
+    Cut(usize, bool),
+    Hold(usize, bool),
+    ReadOn(usize),
+    End(usize, bool),
+    Finish(usize, bool),
     Fail,
     Foreign,
     Pass(u64),
@@ -268,6 +294,11 @@ fn step() -> impl Strategy<Value = Step> {
         1 => (0_u64..60).prop_map(Step::Nonsense),
         3 => any::<usize>().prop_map(Step::Accept),
         1 => any::<usize>().prop_map(Step::Refuse),
+        1 => any::<(usize, bool)>().prop_map(|(which, early)| Step::Cut(which, early)),
+        2 => any::<(usize, bool)>().prop_map(|(which, early)| Step::Hold(which, early)),
+        2 => any::<usize>().prop_map(Step::ReadOn),
+        1 => any::<(usize, bool)>().prop_map(|(which, early)| Step::End(which, early)),
+        1 => any::<(usize, bool)>().prop_map(|(which, early)| Step::Finish(which, early)),
         1 => Just(Step::Fail),
         1 => Just(Step::Foreign),
         6 => (0_u64..3_000).prop_map(Step::Pass),
@@ -285,6 +316,11 @@ struct Play {
     /// What the daemon of this connection has.
     has: Vec<CallId>,
     asked: Vec<ControlId>,
+    /// For those of them that ask for a subscription, whose it is.
+    whose: HashMap<ControlId, SubId>,
+    /// The names of the subscriptions that it has.
+    names: HashSet<String>,
+    held: Vec<SubId>,
     connected: bool,
 }
 
@@ -298,6 +334,9 @@ impl Play {
             subs: HashMap::new(),
             has: Vec::new(),
             asked: Vec::new(),
+            whose: HashMap::new(),
+            names: HashSet::new(),
+            held: Vec::new(),
             connected: false,
         }
     }
@@ -330,6 +369,9 @@ impl Play {
         self.connected = false;
         self.has.clear();
         self.asked.clear();
+        self.whose.clear();
+        self.names.clear();
+        self.held.clear();
         self.subs.values_mut().for_each(|it| *it = None);
     }
 
@@ -356,13 +398,43 @@ impl Play {
                 self.has.push(id);
                 assert!(self.has.len() <= limits().in_flight);
             }
-            Request::Subscribe(id, _) | Request::Cancel(id, _) => {
-                assert!(!self.asked.contains(&id));
-                self.asked.push(id);
-                assert!(self.asked.len() <= CONTROLS);
+            Request::Subscribe(id, wanted) => {
+                let sub = SubId(wanted[1].parse().unwrap());
+                assert!(!self.held.contains(&sub), "its reader has not read on");
+                self.whose.insert(id, sub);
+                self.ask(id);
+            }
+            Request::Cancel(id, name) => {
+                assert!(self.names.remove(&name), "cancelled twice, or never there");
+                self.ask(id);
             }
         }
         true
+    }
+
+    fn ask(&mut self, id: ControlId) {
+        assert!(!self.asked.contains(&id));
+        self.asked.push(id);
+        assert!(self.asked.len() <= CONTROLS);
+    }
+
+    /// One of the subscriptions that the daemon knows: with its control if it is early, and
+    /// without if it was accepted, and its name. Afterwards it has none.
+    fn known(&mut self, which: usize, early: bool) -> Option<(SubId, Option<ControlId>, String)> {
+        if early {
+            let whose = |id: &ControlId| self.whose.contains_key(id);
+            let asked: Vec<_> = self.asked.iter().copied().filter(whose).collect();
+            let id = *asked.get(which.checked_rem(asked.len())?)?;
+            self.asked.retain(|it| *it != id);
+            return Some((self.whose[&id], Some(id), format!("name-{}", id.0)));
+        }
+        let mut on: Vec<_> = (self.subs.iter())
+            .filter_map(|(id, name)| Some((*id, name.clone()?)))
+            .collect();
+        on.sort();
+        let (id, name) = on.get(which.checked_rem(on.len())?)?.clone();
+        self.subs.insert(id, None);
+        Some((id, None, name))
     }
 
     /// What the driver does by itself, up to `end`.
@@ -416,7 +488,8 @@ impl Play {
             Step::Subscribe => {
                 let id = SubId(self.id());
                 self.subs.insert(id, None);
-                self.machine.subscribe(id, vec!["s".into()]);
+                self.machine
+                    .subscribe(id, vec!["s".into(), id.0.to_string()]);
             }
             Step::Unsubscribe(which) => {
                 let mut ids: Vec<_> = self.subs.keys().copied().collect();
@@ -425,6 +498,7 @@ impl Play {
                     let id = ids[which % ids.len()];
                     let name = self.subs.remove(&id).unwrap();
                     self.machine.unsubscribe(id);
+                    self.held.retain(|it| *it != id);
                     assert_eq!(self.machine.event(name.as_deref().or(Some("?")), "s"), []);
                 }
             }
@@ -444,6 +518,13 @@ impl Play {
             Step::Accept(which) if !self.asked.is_empty() => {
                 let id = self.asked.remove(which % self.asked.len());
                 let name = format!("name-{}", id.0);
+                // Without this it answers a cancellation, and the name means nothing.
+                if self.whose.contains_key(&id) {
+                    self.names.insert(name.clone());
+                } else {
+                    assert_eq!(self.machine.refused(self.now, id), None);
+                    return;
+                }
                 if let Some(sub) = self.machine.accepted(id, name.clone()) {
                     assert_eq!(self.machine.event(Some(&name), "s"), [sub]);
                     let before = self.subs.insert(sub, Some(name));
@@ -453,6 +534,39 @@ impl Play {
             Step::Refuse(which) if !self.asked.is_empty() => {
                 let id = self.asked.remove(which % self.asked.len());
                 self.machine.refused(self.now, id);
+            }
+            Step::Cut(which, early) => {
+                if let Some((sub, control, name)) = self.known(which, early) {
+                    self.names.insert(name.clone());
+                    self.machine.cut(self.now, sub, control, name);
+                }
+            }
+            Step::Hold(which, early) => {
+                if let Some((sub, control, name)) = self.known(which, early) {
+                    self.names.insert(name.clone());
+                    self.machine.hold(sub, control, name);
+                    if self.subs.contains_key(&sub) {
+                        self.held.push(sub);
+                    }
+                }
+            }
+            Step::ReadOn(which) if !self.held.is_empty() => {
+                let sub = self.held.remove(which % self.held.len());
+                assert!(self.machine.read_on(sub));
+                assert!(!self.machine.read_on(sub));
+            }
+            Step::End(which, early) => {
+                if let Some((sub, control, name)) = self.known(which, early) {
+                    self.names.remove(&name);
+                    self.machine.ended(self.now, sub, control);
+                }
+            }
+            Step::Finish(which, early) => {
+                if let Some((sub, control, name)) = self.known(which, early) {
+                    self.names.remove(&name);
+                    self.machine.finished(sub, control);
+                    self.subs.remove(&sub);
+                }
             }
             Step::Fail if self.connected => self.lose(),
             Step::Foreign if self.connected => {
@@ -504,5 +618,8 @@ proptest! {
             play.pass(play.now);
         }
         prop_assert!(play.subs.values().all(Option::is_some));
+        // And it has no other that nobody wants.
+        let wanted: HashSet<_> = play.subs.values().flatten().cloned().collect();
+        prop_assert_eq!(play.names, wanted);
     }
 }
