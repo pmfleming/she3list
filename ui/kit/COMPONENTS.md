@@ -27,8 +27,10 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Chip` | The key that presses the button it stands in, such as `Alt D`. | Ornament | | | `buttons` | [chip.rs](src/chip.rs) |
 | `Choice` | One of a few: words side by side, words in lines, or pictures. | Choice | Option | a press | `choices` | [choice.rs](src/choice.rs) |
 | `Reel` | One of many: a long list in a window of a few lines. | Choice | Option | a press | `choices` | [choice.rs](src/choice.rs) |
+| `Fan` | A level as waves: one for every 5%, and a thick one at the level itself. | Slider | | a press, the hand on its picture | `fans` | [fan.rs](src/fan.rs) |
 | `Card` | A card that holds the fields that belong together. | Holder | | | `fields`, `numbers` | [field_row.rs](src/field_row.rs) |
 | `FieldRow` | A line of a page: a sign, a name, and what can be set. | Field | Status | a press | `fields`, `numbers`, `choices` | [field_row.rs](src/field_row.rs) |
+| `Column` | Things on their seats, one under the other, beside what they have to do with. | Things | Thing | a press, the hand on its picture | `seats` | [flow.rs](src/flow.rs) |
 | `Frame` | The shell of a panel: a list with its status line, beside it a page with its tabs. | Panel | | | `frame`, `frame-folded`, `frame-narrow`, `frame-lit`, `frame-over`, `frame-empty` | [frame.rs](src/frame.rs) |
 | `ListHead` | The line over the list: search, the switch of the panel, the settings. | Holder | Search | a press | `frame`, `frame-lit`, `frame-folded` | [head.rs](src/head.rs) |
 | `PageBody` | What a page shows under its head: cards, one under the other. | Holder | | | `frame`, `stand-ins` | [head.rs](src/head.rs) |
@@ -53,7 +55,7 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Question` | The card of a question. | Question | | | `questions` | [question.rs](src/question.rs) |
 | `Ring` | A ring that is filled clockwise from the top. | Ornament | | | `lines`, `toasts` | [ring.rs](src/ring.rs) |
 | `Heading` | The heading over a group of rows. | Heading | | | `rows`, `picker` | [row.rs](src/row.rs) |
-| `Row` | A thing in the list. | Row | Button, Tick | a press | `rows`, `players`, `picker` | [row.rs](src/row.rs) |
+| `Row` | A thing in the list. | Row | Button, Tick | a press | `rows`, `players`, `picker`, `doubts` | [row.rs](src/row.rs) |
 | `ScrollArea` | Scrolls its content up and down. | Holder | | | `scroll` | [scroll.rs](src/scroll.rs) |
 | `Seek` | A piece from its start to its end, and where it is in it. | Slider | | a press, the hand on its picture | `seeks` | [seek.rs](src/seek.rs) |
 | `Sheet` | A panel without a list: a name over columns of cards. | Words | | | `state-sheet` | [sheet.rs](src/sheet.rs) |
@@ -62,7 +64,7 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Slider` | A value on a line. | Slider | | a press, the hand on its line | `numbers` | [slider.rs](src/slider.rs) |
 | `Status` | What just happened, what Enter does, and which keys help. | Status | Key | | `status` | [status.rs](src/status.rs) |
 | `Stepper` | A number between a minus and a plus. | Number | Button | a press | `numbers` | [stepper.rs](src/stepper.rs) |
-| `Switch` | Turns one thing on or off. | Switch | | a press | `switches` | [switch.rs](src/switch.rs) |
+| `Switch` | Turns one thing on or off. | Switch | | a press | `switches`, `doubts` | [switch.rs](src/switch.rs) |
 | `Tabs` | The line of tabs under a page. | Tabs | Tab | a press | `tabs` | [tabs.rs](src/tabs.rs) |
 | `TextField` | A line of text that can be typed. | Text | | | `text-at-rest`, `text-selected`, `text-composing`, `text-secret`, `text-long` | [text_field.rs](src/text_field.rs) |
 | `Tiles` | One of several, each drawn as it would look. | Choice | Option | a press | `clocks` | [tiles.rs](src/tiles.rs) |

@@ -107,6 +107,7 @@ opt-level = 2
 [profile.release.package]
 battery-core = { overflow-checks = true }
 kit-core = { overflow-checks = true }
+audio-core = { overflow-checks = true }
 media-core = { overflow-checks = true }
 store-logic = { overflow-checks = true }
 time-weather-core = { overflow-checks = true }
@@ -114,6 +115,7 @@ time-weather-core = { overflow-checks = true }
 [profile.dev.package]
 battery-core = { overflow-checks = true, opt-level = 1 }
 kit-core = { overflow-checks = true, opt-level = 1 }
+audio-core = { overflow-checks = true, opt-level = 1 }
 media-core = { overflow-checks = true, opt-level = 1 }
 store-logic = { overflow-checks = true }
 time-weather-core = { overflow-checks = true, opt-level = 1 }

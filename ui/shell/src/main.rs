@@ -9,10 +9,11 @@
 //! she3list quit
 //! ```
 //!
-//! The panels are `sample`, which is meant when none is named, `media`, `time-weather`
-//! and `battery`. It offers Hyprland a global shortcut for each, `she3list:panel` for the
-//! first one and `she3list:media` and so on for the others. Which keys press them is up to
-//! Hyprland's configuration: `hl.dsp.global("she3list:media")`.
+//! The panels are `sample`, which is meant when none is named, `media`, `time-weather`,
+//! `audio` and `battery`. It offers Hyprland a global shortcut for each: `she3list:panel` for
+//! the first, and `she3list:` with their names for the others. Which keys press them is up to
+//! Hyprland's configuration. Super O is meant for Audio:
+//! `hl.bind("SUPER + O", hl.dsp.global("she3list:audio"))`.
 //!
 //! It takes the keyboard only with `SHE3LIST_KEYBOARD=take`. Without that, bars and
 //! panels are only looked at: every key and press goes through them.

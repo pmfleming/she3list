@@ -52,7 +52,9 @@ for and BlueZ has not answered is saved as it was asked, so that the next start 
 it. A stop has an end:
 every wait has a limit, all of them together 30 seconds, and `TimeoutStopSec` of the unit is
 40. What did not end in time is in the log. When the connection to the session bus is lost,
-the daemon ends with an error and the unit starts it again. `.bt-daemon.sock.lock` stays in
+the daemon ends with an error and the unit starts it again. It never gives up, and waits longer
+each time, from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+`.bt-daemon.sock.lock` stays in
 the runtime folder after a stop: without it, two daemons that start at that moment could both
 take the socket.
 

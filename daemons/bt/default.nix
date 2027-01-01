@@ -20,6 +20,7 @@
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./src
+      ./packaging/systemd/bt-daemon.service
       ./test_support
       ./tests/in_process
       ./tests/startup_signal.rs

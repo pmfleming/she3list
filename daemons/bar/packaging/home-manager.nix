@@ -9,6 +9,7 @@ let
   cfg = config.services.bar-daemon;
   idleConfig = "${config.xdg.configHome}/hypr/hypridle.conf";
   managedHypridle = self.lib.mkManagedHypridle config.services.hypridle.package;
+  comeBack = import ./come-back.nix;
 in
 {
   options.services.bar-daemon = import ./session-options.nix {
@@ -25,7 +26,9 @@ in
       (import ./session-services.nix { inherit lib cfg idleConfig; })
       // lib.optionalAttrs cfg.suspend.enable {
         hypridle = {
-          Service = {
+          Unit = comeBack.Unit;
+          # Home Manager has a `RestartSec` of its own, 10 seconds.
+          Service = lib.mapAttrs (_: lib.mkForce) comeBack.Service // {
             Type = lib.mkForce "notify";
             NotifyAccess = "main";
             TimeoutStartSec = "8s";

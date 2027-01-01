@@ -110,6 +110,7 @@ impl RenderOnce for Tabs {
             reporter,
         } = self;
         let first = tabs.first().map_or(0, |tab| tab.id);
+        let several = tabs.len() > 1;
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
         let tabs = tabs.into_iter().zip(said.parts()).map(|(tab, said)| {
@@ -192,7 +193,7 @@ impl RenderOnce for Tabs {
             .border_t_1()
             .border_color(colours.hairline)
             .children(tabs)
-            .children(key.map(|key| {
+            .children(key.filter(|_| several).map(|key| {
                 div()
                     .opacity(if leads { 1. } else { 0.35 })
                     .child(Chip::new(key, colours.ink_soft).lit(lit && leads))

@@ -63,7 +63,8 @@ pub struct FieldLook {
     /// the ring.
     pub wide: bool,
     /// Its own picture has all the room of the page, see [`Block::Picture`], or the
-    /// place it has on a [`Block::Stage`].
+    /// place it has on a [`Block::Stage`]. A switch there has its sign beside it and no
+    /// name.
     pub page: bool,
     /// Its options are tiles with a small bar in each, see [`Looks::strip`].
     pub tiles: bool,
@@ -115,7 +116,7 @@ pub struct CommandLook {
     /// holding is a command that it presses and lets go by itself.
     pub on: Option<bool>,
     /// It is the switch in the line over the list, and `on` says how it stands:
-    /// nobody can say, if it is `None`.
+    /// nobody can say, if it is `None`. Unless it sleeps, that is drawn as a warning.
     pub switch: bool,
     /// That switch shows its sign.
     pub signed: bool,
@@ -300,7 +301,7 @@ pub struct StageLook {
     /// How wide and how high it is.
     pub size: (f32, f32),
     /// The fields on it, each with its left, its top, its width and its height. They are
-    /// pictures of the panel with [`FieldLook::page`].
+    /// pictures of the panel with [`FieldLook::page`], or switches with it.
     pub fields: Vec<(FieldId, [f32; 4])>,
     /// The commands whose button stands on it, at the top of its place and in the middle.
     /// Such a one has no other button on the page.

@@ -45,7 +45,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
-| `moving` | `bool` | The place on its line moves on by itself now. Large figures that do so are `Figures::Moving`. |
+| `moving` | `bool` | The place on its line moves on by itself now. Large figures that do so are `Figures::Moving`, and a line along which something flows is `Flow::Moving`. |
 | `enter` | `bool` | Enter presses it now. |
 | `editing` | `bool` | The keys go to it, or the hand has it. Where it has several parts, it holds which one of them. |
 | `invalid` | `bool` | What it says cannot be so, or was not saved. Where it has several parts, it holds which one is invalid. |
@@ -54,12 +54,13 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `reporter` | `Reporter` | Who hears of presses. |
 
 `asleep` is the only word for what cannot be used *now*, and `locked` the only one for what may
-not be used at all. Each always holds the reason. A reason has at most 8 words; a name that is filled in counts as one, and there is no lower
-limit. A hyphen joins no words: "far-off" is two. `because!` makes it, and counts its sentence while
-the program is compiled. What only the running program puts together, which is a reason inside
-another one and a sentence in other words, is counted when it is made, and found by
-`frame::unsaid::nothing_unsaid` in a test that has the thing that sleeps. A sentence that is filled
-in as a name counts as one word, and nothing finds it: use `Reason::within`.
+not be used at all. Each always holds the reason. A reason has at most 8 words; a name that is filled
+in counts as one, and there is no lower limit. A hyphen joins no words: "far-off" is two.
+`because!` makes it, and counts its sentence while the program is compiled. What only the running
+program puts together, which is a reason inside another one and a sentence in other words, is counted
+when it is made, and found by `frame::unsaid::nothing_unsaid` in a test that has the thing that
+sleeps. A sentence that is filled in as a name counts as one word, and nothing finds it: use
+`Reason::within`.
 
 ## Words that look alike and are not one idea
 
@@ -69,10 +70,11 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `position` | How a switch stands. It can also be mixed or unknown. |
 | `Trouble::Saving`, `State::Saving` | What is under way with a field is that it is being saved. It is no more than that, and `busy` would not say it. |
 | `Tone::Busy` | The tone of words about something that is at work. |
+| `Fill::Quiet`, `Waves::Quiet` | Drawn in grey: a battery whose charge nobody knows, and waves through which nothing comes. It is a look and no more. What is out of reach is `away`. |
 | `tick` | Whether a row is picked, while several rows are being picked. It has nothing to do with `ticks`. |
 | `chosen` | Which one of a set it is. |
 | `inside`, `seats` | Buttons too, but the word names a place: inside the search box, and the line under the name of a page. |
-| `shares`, `lower`, `upper`, `least`, `forbidden` | Shares too, each of the line, but the word says which: those of several things, the two ends of a pair, and how far what they may not take reaches. |
+| `shares`, `lower`, `upper`, `least`, `forbidden`, `was`, `typed` | Shares too, each of the line, but the word says which: those of several things, the two ends of a pair, how far what they may not take reaches, the one before the hand took it, and the one that is typed. |
 | the `bool` in `Strip::buttons` | Whether a sign is drawn as if it could be used, in a picture of buttons. Nobody can press it, so it needs no reason and stays a `bool`. What can be pressed has `asleep`. |
 
 ## Words that are not used
@@ -153,7 +155,7 @@ and the reason.
 |---|---|
 | `ButtonData::on`, `Kind::Button::on` | It stays down when it is pressed, and is down. |
 | `ButtonData::danger` | It removes something. |
-| `RowData::live` | The thing is in use. |
+| `RowData::live`, `Seat::live` | The thing is in use. |
 | `RowData::tick`, `Kind::Tick::picked` | The row is picked, while several are being picked. |
 | `PageHead::brief` | A very long name is cut, and does not get smaller. |
 | `Known::keeps` | It is never cut short. |

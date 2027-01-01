@@ -56,6 +56,8 @@ struct Shed {
     enter: fn() -> EnterLook,
     /// Why the button that digs looks asleep although it takes a press.
     dim: Option<Reason>,
+    /// Whether the light is on. `None` if nobody can say.
+    light: Option<bool>,
     own: Draws,
     /// What its picture is told of as, if that is not the name of its field.
     called: Option<&'static str>,
@@ -94,6 +96,7 @@ impl Shed {
             change,
             enter: || EnterLook::Main(None),
             dim: None,
+            light: Some(true),
             own: curve,
             called: None,
             stage: None,
@@ -214,7 +217,7 @@ impl Looks for Shed {
     fn command(&self, id: CommandId) -> CommandLook {
         let mut look = CommandLook::from(Sign::Sun);
         look.switch = id == POWER;
-        look.on = (id == POWER).then_some(true);
+        look.on = self.light.filter(|_| id == POWER);
         look.hidden = id == ADD;
         look.dim = self.dim.clone().filter(|_| id == DIG);
         look
@@ -425,6 +428,24 @@ fn a_switch_is_asked_once(cx: &mut TestAppContext) {
     assert_eq!(why, "Turn the light off is not available");
     let unsaid = unsaid();
     assert_eq!(unsaid.len(), 1, "{unsaid:?}");
+}
+
+/// Nobody can say whether it is on. Only where it could be used is that a warning.
+#[gpui::test]
+fn a_switch_in_doubt_says_so_while_it_is_awake(cx: &mut TestAppContext) {
+    let mut doubt = Shed::new(|_, _| {});
+    doubt.light = None;
+    let (_, doubt) = told(cx, doubt, Vec::new());
+    let says = description(&doubt, "Switch", "Light");
+    assert_eq!(says, "Not known, it may be on");
+    let mut asleep = Shed::new(|words, view| {
+        let why = words.why(because!("There is no lamp"));
+        put_to_sleep(view, POWER, Some(why));
+    });
+    asleep.light = None;
+    let (_, asleep) = told(cx, asleep, Vec::new());
+    let says = description(&asleep, "Switch", "Light");
+    assert_eq!(says, "Not known · There is no lamp");
 }
 
 /// The engine asks the bar whether it may look again, and not the command.

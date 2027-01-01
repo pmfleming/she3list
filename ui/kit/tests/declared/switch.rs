@@ -37,6 +37,7 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
             Position::Off,
             Position::On,
             Position::Mixed,
+            Position::Doubt,
             Position::Unknown,
         ];
         let all = all.into_iter().zip(1..);
@@ -49,6 +50,7 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
             "Switch label=Wi-Fi toggled=False",
             "Switch label=Wi-Fi toggled=True",
             "Switch label=Wi-Fi description=On for some toggled=Mixed",
+            "Switch label=Wi-Fi description=Not known, it may be on toggled=Mixed",
             "Switch label=Wi-Fi description=Not known toggled=Mixed",
         ]
     );

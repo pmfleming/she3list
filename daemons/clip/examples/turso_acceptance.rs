@@ -88,6 +88,27 @@ pub fn inspect_package(root: &Path) -> Result<PathBuf> {
         unit.lines().any(|line| line == format!("BusName={BUS}")),
         "wrong unit bus name"
     );
+    // An end without a failure stays an end. After one with a failure the unit never gives up,
+    // and waits longer each time.
+    let (head, service) = unit.split_once("[Service]\n").context("no [Service]")?;
+    let says = |section: &str, name: &str| -> Vec<String> {
+        let lines = section.lines().filter(|line| line.starts_with(name));
+        lines.map(str::to_owned).collect()
+    };
+    ensure!(
+        says(head, "StartLimit") == ["StartLimitIntervalSec=0"],
+        "the unit gives up"
+    );
+    ensure!(
+        says(service, "Restart")
+            == [
+                "Restart=on-failure",
+                "RestartSec=2",
+                "RestartSteps=4",
+                "RestartMaxDelaySec=30"
+            ],
+        "the unit does not wait longer each time"
+    );
     ensure!(
         activation.lines().any(|line| line == format!("Name={BUS}")),
         "wrong activation bus name"

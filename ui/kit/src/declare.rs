@@ -477,11 +477,12 @@ impl Kind {
             Self::Switch { position, .. } => match position {
                 Position::On => turned(true),
                 Position::Off => turned(false),
-                // Both stand in the middle.
-                Position::Mixed | Position::Unknown => Stand {
+                // All three are neither on nor off.
+                Position::Mixed | Position::Unknown | Position::Doubt => Stand {
                     on: Some(Toggled::Mixed),
                     words: Some(match position {
                         Position::Mixed => "On for some",
+                        Position::Doubt => "Not known, it may be on",
                         _ => "Not known",
                     }),
                     ..none
@@ -755,7 +756,9 @@ pub fn components() -> Vec<Declared> {
         chart::graph::COMPONENTS,
         chip::COMPONENTS,
         choice::COMPONENTS,
+        fan::COMPONENTS,
         field_row::COMPONENTS,
+        flow::COMPONENTS,
         frame::COMPONENTS,
         head::COMPONENTS,
         lane::COMPONENTS,

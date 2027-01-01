@@ -32,6 +32,7 @@ use crate::demo::{self, Demo};
 use crate::levels;
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 use crate::playing;
+use crate::sound;
 
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
@@ -98,6 +99,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("levels", 620., 620., |_, cx| view(cx, levels::levels)),
         scene("lanes", 580., 800., |_, cx| view(cx, levels::lanes)),
         scene("picker", 453., 720., |_, cx| view(cx, charts::picker)),
+        scene("fans", 1040., 1040., |_, cx| view(cx, sound::fans)),
+        scene("seats", 400., 640., |_, cx| view(cx, sound::seats)),
+        scene("doubts", 453., 340., |_, cx| view(cx, sound::doubts)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),
         scene("stand-ins", 1040., 815., |_, cx| view(cx, stand_ins)),
@@ -130,13 +134,16 @@ pub fn scenes() -> Vec<Scene> {
     let time = time_weather::SCENES
         .into_iter()
         .map(|name| time_state(name, Instead::new()));
+    let audio = audio::SCENES
+        .into_iter()
+        .map(|name| audio_state(name, Instead::new()));
     let battery = battery::SCENES
         .into_iter()
         .chain(battery::MORE)
         .map(|name| battery_state(name, Instead::new()));
     let low = ["main", "care", "energy", "blocked", "twohealth", "critical"].map(battery_low);
     let battery = battery.chain(low);
-    let panels = states.chain(media).chain(time).chain(battery);
+    let panels = states.chain(media).chain(time).chain(battery).chain(audio);
     parts.into_iter().chain(panels).collect()
 }
 
@@ -161,6 +168,17 @@ fn battery_low(name: &'static str) -> Scene {
     scene.name = format!("low-battery-{name}").into();
     scene.size.height = px(656.);
     scene
+}
+
+/// A state of the Audio panel, as a scene.
+pub fn audio_state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "collapsed" | "search");
+    Scene {
+        name: format!("state-audio-{name}").into(),
+        size: panel_size(narrow),
+        build: Rc::new(move |_, cx| audio::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
 }
 
 /// A state of the Time and weather panel, as a scene.

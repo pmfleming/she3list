@@ -20,7 +20,9 @@ use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports};
 use kit::drawn;
 
+use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Trouble};
+use kit::flow::{Column, ColumnData, Seat, Stand};
 use kit::frame::Frame;
 use kit::lane::{self, Lane, LaneData, Shown};
 use kit::lines::ReadLine;
@@ -28,7 +30,7 @@ use kit::list::{Item, List, show_row};
 use kit::row::{Chosen, Row, RowData};
 use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
 use kit::slider::{Slider, SliderData};
-use kit::status::StatusData;
+use kit::status::{StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
@@ -818,4 +820,82 @@ fn what_is_locked_says_why_under_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(tip("adds-2").as_deref(), Some("The list is full"));
     assert_eq!(tip("Number").as_deref(), Some("The thing brings it"));
     assert_eq!(tip("Radio"), None);
+}
+
+/// Both are pictures, which their owner reads: it is told where on them the hand is, also
+/// while it holds nothing and while they sleep.
+#[gpui::test]
+fn a_fan_and_a_column_report_presses_and_the_hand_on_their_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let fan = FanData {
+            id: 3,
+            name: "Level".into(),
+            asleep: Some(because!("Nothing plays").into()),
+            value: "60%".into(),
+            hue: Hue::Teal,
+            share: Some(0.6),
+            waves: Waves::Plain,
+            hold: Hold::Known,
+            was: None,
+            typed: None,
+            sign: None,
+            says: "".into(),
+        };
+        let seat = |name: &'static str| Seat {
+            icon: Sign::Tag.into(),
+            hue: Hue::Teal,
+            live: false,
+            name: name.into(),
+            note: "".into(),
+            sign: None,
+            value: "".into(),
+            tone: Tone::Plain,
+            says: "".into(),
+            stand: Stand::Plain,
+        };
+        let column = ColumnData {
+            id: 4,
+            name: "Programs".into(),
+            asleep: None,
+            places: vec![seat("Fern"), seat("Moss")],
+            before: "".into(),
+            after: "".into(),
+            says: "".into(),
+        };
+        let place = || div().flex_none().w(px(190.)).h(px(HEIGHT));
+        div()
+            .flex()
+            .child(place().child(Fan::new(fan, 190., reporter)))
+            .child(place().child(Column::new(column, 190., reporter)))
+            .into_any_element()
+    });
+    for (id, selector) in [(3, "track-3"), (4, "track-4")] {
+        heard.borrow_mut().clear();
+        press(cx, selector);
+        let whole = Part::Field(id, Spot::Whole);
+        assert_eq!(presses(&heard), [whole]);
+        let at = cx.debug_bounds(selector).unwrap().center();
+        let grabs = heard.borrow().iter().any(|event| {
+            matches!(event, Event::Grab(it, track, place)
+                if *it == id && track.picture && *place == at)
+        });
+        assert!(grabs, "{selector}");
+        heard.borrow_mut().clear();
+        cx.simulate_mouse_move(at + point(px(5.), px(5.)), None, Modifiers::default());
+        let heard = heard.borrow();
+        let over = |event: &&Event| matches!(event, Event::Over(it, ..) if *it == id);
+        assert_eq!(heard.iter().filter(over).count(), 1, "{selector}");
+        assert!(heard.contains(&Event::Point(whole)), "{selector}");
+    }
+    // A seat is where its thing is drawn, also on a picture that is smaller than it was meant.
+    for at in 0..2_u8 {
+        let seat = cx.debug_bounds(["thing-4-0", "thing-4-1"][usize::from(at)]);
+        let picture = cx.debug_bounds("track-4").unwrap();
+        let (y, by) = (
+            seat.unwrap().center().y - picture.top(),
+            picture.size.height / px(HEIGHT),
+        );
+        let seat = kit::flow::seat_at(2, f32::from(y) / by, HEIGHT / 2.);
+        assert_eq!(seat, Some(usize::from(at)));
+    }
 }
