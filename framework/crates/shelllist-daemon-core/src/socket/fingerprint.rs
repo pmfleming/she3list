@@ -21,6 +21,7 @@ macro_rules! sources {
 /// the folder.
 const CORE: &[(&str, &str)] = sources![
     "api.rs",
+    "blocking_caller.rs",
     "caller.rs",
     "contract.rs",
     "decimal.rs",
@@ -35,6 +36,7 @@ const CORE: &[(&str, &str)] = sources![
     "operation.rs",
     "persistence.rs",
     "protocol.rs",
+    "read_buffer.rs",
     "rules.rs",
     "socket/body.rs",
     "socket/event.rs",

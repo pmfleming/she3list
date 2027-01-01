@@ -1,7 +1,7 @@
 //! Same-user JSONL ingress. Domain dispatch and admission stay in the daemon.
 use crate::{
     CorrelationPolicy,
-    abandoned::{AbandonedWork, DetachOnDrop, WorkTicket, run_reporting},
+    abandoned::{AbandonedWork, DetachOnDrop, WorkTicket, bounded_cleanup, run_reporting},
     jsonl::{
         RequestSlots, cancellation_succeeded, input::Frames, parse_frame, release_settled,
         response_command,
@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::{
     io::BufReader,
-    net::UnixStream,
+    net::{UnixListener, UnixStream},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
 };
@@ -300,38 +300,51 @@ impl JsonlListener {
             config,
         };
         let mut connections = JoinSet::new();
-        let mut accept_backoff = ACCEPT_BACKOFF_INITIAL;
-        tokio::pin!(shutdown);
-        let result = loop {
-            tokio::select! {
-                biased;
-                () = &mut shutdown => break Ok(()),
-                Some(result) = connections.join_next(), if !connections.is_empty() => {
-                    if let Err(error) = result { tracing::warn!(%error, "socket connection task failed"); }
-                }
-                accepted = self.listener.accept() => match accepted {
-                    Ok((stream, _)) => {
-                        accept_backoff = ACCEPT_BACKOFF_INITIAL;
-                        shared.spawn(stream, self.uid, &mut connections);
-                    }
-                    // Running out of descriptors or memory is temporary; retiring
-                    // the listener would take the whole daemon down with it.
-                    Err(error) if transient_accept_error(&error) => {
-                        tracing::warn!(%error, backoff_ms = crate::abandoned::millis(accept_backoff), "socket accept failed; retrying");
-                        tokio::select! {
-                            biased;
-                            () = &mut shutdown => break Ok(()),
-                            () = tokio::time::sleep(accept_backoff) => {}
-                        }
-                        accept_backoff = (accept_backoff * 2).min(ACCEPT_BACKOFF_MAXIMUM);
-                    }
-                    Err(error) => break Err(error.into()),
-                }
-            }
+        let take = |stream, connections: &mut JoinSet<()>| {
+            shared.spawn(stream, self.uid, connections);
         };
+        let result = accept_until(&self.listener, shutdown, &mut connections, take).await;
         shared.stopping.send_replace(true);
         while connections.join_next().await.is_some() {}
         result
+    }
+}
+
+/// Takes connections until `shutdown`, and reaps those that have ended.
+pub(crate) async fn accept_until(
+    listener: &UnixListener,
+    shutdown: impl Future<Output = ()>,
+    connections: &mut JoinSet<()>,
+    take: impl Fn(UnixStream, &mut JoinSet<()>),
+) -> Result<()> {
+    let mut accept_backoff = ACCEPT_BACKOFF_INITIAL;
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => return Ok(()),
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = result { tracing::warn!(%error, "socket connection task failed"); }
+            }
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    accept_backoff = ACCEPT_BACKOFF_INITIAL;
+                    take(stream, connections);
+                }
+                // Running out of descriptors or memory is temporary; retiring
+                // the listener would take the whole daemon down with it.
+                Err(error) if transient_accept_error(&error) => {
+                    tracing::warn!(%error, backoff_ms = crate::abandoned::millis(accept_backoff), "socket accept failed; retrying");
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown => return Ok(()),
+                        () = tokio::time::sleep(accept_backoff) => {}
+                    }
+                    accept_backoff = (accept_backoff * 2).min(ACCEPT_BACKOFF_MAXIMUM);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
@@ -404,7 +417,7 @@ fn transient_accept_error(error: &std::io::Error) -> bool {
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
-fn new_owner() -> Result<Arc<str>> {
+pub(crate) fn new_owner() -> Result<Arc<str>> {
     // Persistent domain claims must not match a new connection after PID reuse.
     // Kernel entropy only; unavailable entropy rejects ingress, never falls back
     // to timestamps/PIDs. NONBLOCK also protects a single-worker executor.
@@ -596,32 +609,10 @@ async fn bounded_disconnect<S: LocalJsonlService>(
     abandoned: Arc<AbandonedWork>,
 ) {
     let owner = session.owner.clone();
-    let ticket = WorkTicket::new(
-        "socket disconnect",
-        "disconnected",
-        "-",
-        owner.clone(),
-        Some(abandoned),
-    );
-    let work_ticket = ticket.clone();
-    let mut cleanup = tokio::spawn(async move {
-        let (result, _settled) = run_reporting(&work_ticket, "socket disconnect", async {
-            service.disconnected(&session).await;
-            Ok(())
-        })
-        .await;
-        result
-    });
-    match tokio::time::timeout(timeout, &mut cleanup).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(error))) => {
-            tracing::warn!(%owner, error = %format_args!("{error:#}"), "socket disconnect cleanup failed");
-        }
-        Ok(Err(error)) => tracing::warn!(%owner, %error, "socket disconnect cleanup task failed"),
-        Err(_) => {
-            ticket.detach("disconnect cleanup deadline");
-        }
-    }
+    bounded_cleanup(owner, timeout, abandoned, async move {
+        service.disconnected(&session).await;
+    })
+    .await;
 }
 
 /// A dispatched reply and the request ID a successful Cancel retired.
@@ -837,4 +828,4 @@ async fn dispatch<S: LocalJsonlService>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

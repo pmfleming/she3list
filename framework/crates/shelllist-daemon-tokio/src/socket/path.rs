@@ -9,8 +9,13 @@ use std::{
 use tokio::net::{UnixListener, UnixStream};
 
 pub struct JsonlListener {
-    pub(super) listener: UnixListener,
-    pub(super) uid: u32,
+    // Before the file, so that it is closed first.
+    pub(crate) listener: UnixListener,
+    pub(crate) uid: u32,
+    pub(crate) file: SocketFile,
+}
+/// The name of the socket, and the right to it.
+pub(crate) struct SocketFile {
     path: PathBuf,
     identity: (u64, u64),
     // Never unlink the lock: replacing its inode would permit a second binder.
@@ -18,10 +23,10 @@ pub struct JsonlListener {
 }
 impl JsonlListener {
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.file.path
     }
 }
-impl Drop for JsonlListener {
+impl Drop for SocketFile {
     fn drop(&mut self) {
         if fs::symlink_metadata(&self.path)
             .is_ok_and(|m| (m.dev(), m.ino()) == self.identity && m.file_type().is_socket())
@@ -46,14 +51,16 @@ pub(super) async fn bind(runtime: &Path, name: &str) -> Result<JsonlListener> {
     let lock = lock_name(runtime, name, uid)?;
     let path = runtime.join(format!("{name}.sock"));
     remove_stale_socket(&path, uid).await?;
-    let listener = UnixListener::bind(&path).context("bind JSONL socket")?;
+    let listener = UnixListener::bind(&path).context("bind the socket")?;
     let meta = fs::symlink_metadata(&path)?;
     let owned = JsonlListener {
         listener,
-        path,
-        identity: (meta.dev(), meta.ino()),
         uid,
-        lock,
+        file: SocketFile {
+            path,
+            identity: (meta.dev(), meta.ino()),
+            lock,
+        },
     };
     fs::set_permissions(owned.path(), fs::Permissions::from_mode(0o700))?;
     Ok(owned)
@@ -130,7 +137,7 @@ async fn shutdown_releases_lock_even_with_an_inherited_descriptor() {
     let listener = bind(&directory, "test").await.unwrap();
     // dup shares the open file description just like fork before exec closes
     // CLOEXEC descriptors. Avoid a timing-dependent concurrent process spawn.
-    let inherited = listener.lock.try_clone().unwrap();
+    let inherited = listener.file.lock.try_clone().unwrap();
     assert!(bind(&directory, "test").await.is_err());
     drop(listener);
     let restarted = bind(&directory, "test").await;

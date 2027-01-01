@@ -66,19 +66,34 @@
 //! # }
 //! ```
 //!
+//! # A daemon that speaks frames
+//!
+//! has a [`FrameClient`] instead. It does the same with the types of a declaration for the
+//! binary socket, and nothing of it is JSON. What differs:
+//!
+//! * Both sides are the same build, or nothing is asked: [`Why::Mismatch`] says so, and the
+//!   daemon is **not tried again** until its socket is gone or another one.
+//! * The whole state comes by itself after each [`Update::Began`] and each
+//!   [`Update::Missed`], as an [`Update::Event`].
+//! * A request that is let go, or has no answer in time, is stopped.
+//!
 //! # How it is built
 //!
 //! `machine` decides everything about requests, subscriptions and pauses, `inbox` what
 //! happens to events that nobody reads, and `lines` cuts bytes into messages. These
 //! three know no socket, no clock and no executor, and are tested alone. `shared` joins
-//! the machine with those who wait. `link` is the only part that touches a socket. It
-//! uses `async-io`, which GPUI brings along: one thread waits for all sockets and timers
+//! the machine with those who wait. What the messages are, `json` says for the one transport
+//! and `framed` for the other; no other part knows both. `link` is the only part that touches
+//! a socket. It uses `async-io`, which GPUI brings along: one thread waits for all sockets and timers
 //! of the process, and any executor can run the task.
 //!
 //! No type of GPUI is here. The crate `client-gpui` connects the two.
 
 mod error;
+mod frame_client;
+mod framed;
 mod inbox;
+mod json;
 mod lines;
 mod link;
 mod machine;
@@ -97,18 +112,25 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use shelllist_daemon_core::read_result;
 pub use shelllist_daemon_core::{ApiError, ApiIdentity, Call, CallTo, Target, WireError};
+/// What a declaration for the binary socket has.
+pub use shelllist_daemon_core::{api, socket};
 
-pub use error::{Error, NotSent, Unknown, Why};
+pub use error::{AskError, Error, NotSent, Unknown, Why};
+pub use frame_client::{FrameClient, frame_socket};
 pub use inbox::Update;
 pub use machine::Presence;
 
 use inbox::{Inbox, Post};
+use json::{Json, Line, Reply, Typed, call_line};
 use machine::{CallId, SubId};
-use shared::{Shared, Typed, Watch, call_line, poll_update};
+use shared::{Shared, Watch, Wire, poll_update};
 
 /// How much a client holds and how long it waits. The defaults fit the daemons.
 #[derive(Debug, Clone)]
 pub struct Limits {
+    /// Milliseconds in which a daemon that speaks frames has to say who it is. One that
+    /// speaks lines of JSON never does.
+    pub opening: u64,
     /// Requests that the daemon has at the same time. The daemons turn away what is
     /// above 8 for one connection. More of them wait here.
     pub in_flight: usize,
@@ -139,6 +161,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            opening: 10_000,
             in_flight: 8,
             waiting: 64,
             waiting_bytes: 4 * 1024 * 1024,
@@ -208,11 +231,34 @@ fn socket_in<T: Target>(runtime: &Path) -> PathBuf {
 }
 
 /// Shared by everything that needs the connection. When the last has gone, it ends.
-struct Handle(Arc<Shared>);
+struct Handle<W: Wire>(Arc<Shared<W>>);
 
-impl Drop for Handle {
+impl<W: Wire> Drop for Handle<W> {
     fn drop(&mut self) {
         self.0.leave();
+    }
+}
+
+/// What those who wait need of a connection, whatever is spoken there.
+trait Connection: Send + Sync {
+    fn let_go(&self, id: CallId);
+    fn unsubscribe(&self, id: SubId);
+    fn read_on(&self, id: SubId);
+    fn unwatch(&self, id: u64);
+}
+
+impl<W: Wire> Connection for Handle<W> {
+    fn let_go(&self, id: CallId) {
+        self.0.let_go(id);
+    }
+    fn unsubscribe(&self, id: SubId) {
+        self.0.unsubscribe(id);
+    }
+    fn read_on(&self, id: SubId) {
+        self.0.read_on(id);
+    }
+    fn unwatch(&self, id: u64) {
+        self.0.unwatch(id);
     }
 }
 
@@ -224,14 +270,14 @@ impl Drop for Handle {
 /// No method waits.
 #[derive(Clone)]
 pub struct Client<T> {
-    handle: Arc<Handle>,
+    handle: Arc<Handle<Json>>,
     daemon: PhantomData<T>,
 }
 
 impl<T: Target> std::fmt::Debug for Client<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut it = formatter.debug_struct("Client");
-        it.field("api", &self.shared().api());
+        it.field("api", &self.shared().wire.api);
         it.field("presence", &self.presence()).finish()
     }
 }
@@ -242,7 +288,7 @@ impl<T: Target> Client<T> {
     /// request have gone. If it is dropped before, the client has stopped, and says so
     /// to everybody.
     pub fn new(options: Options<T>) -> (Self, impl Future<Output = ()> + Send + 'static) {
-        let shared = Arc::new(Shared::new(T::API, options.limits));
+        let shared = Arc::new(Shared::new(Json { api: T::API }, options.limits));
         let work = link::drive(shared.clone(), options.socket);
         let client = Self {
             handle: Arc::new(Handle(shared)),
@@ -251,7 +297,7 @@ impl<T: Target> Client<T> {
         (client, work)
     }
 
-    fn shared(&self) -> &Shared {
+    fn shared(&self) -> &Shared<Json> {
         &self.handle.0
     }
 
@@ -270,15 +316,17 @@ impl<T: Target> Client<T> {
         let id = CallId(shared.new_id());
         let (sender, answer) = oneshot::channel();
         match call_line::<C>(id, params, shared.limits().request_bytes) {
-            Ok(line) => {
-                let api = shared.api();
-                let done = move |reply: shared::Reply| {
+            Ok(text) => {
+                let api = shared.wire.api;
+                let done = move |reply: Reply| {
                     let result =
                         reply.and_then(|it| read_result::<C>(api, it.get()).map_err(Error::from));
                     // Whoever asked may have gone.
                     let _ = sender.send(result);
                 };
-                shared.call(id, line, patience, Box::new(done));
+                let bytes = text.len();
+                let done = Box::new(done);
+                shared.call(id, bytes, patience, Line { text, done });
             }
             Err(why) => {
                 let _ = sender.send(Err(Error::NotSent(why)));
@@ -312,7 +360,7 @@ impl<T: Target> Client<T> {
         shared.subscribe(id, streams, Arc::new(reader));
         Subscription {
             post,
-            handle: self.handle.clone(),
+            connection: self.handle.clone(),
             id,
         }
     }
@@ -328,7 +376,7 @@ impl<T: Target> Client<T> {
         let id = self.shared().new_id();
         Presences {
             watch: self.shared().watch(id),
-            handle: self.handle.clone(),
+            connection: self.handle.clone(),
             id,
         }
     }
@@ -340,60 +388,69 @@ impl<T: Target> Client<T> {
     }
 }
 
-/// The answer to a request, when it comes. See [`Client::call`].
+/// The answer to a request, when it comes. See [`Client::call`]. `E` is why there can be
+/// none.
 #[must_use = "dropping it lets the request go"]
-pub struct Asked<R> {
-    answer: oneshot::Receiver<Result<R, Error>>,
-    open: Option<(Arc<Handle>, CallId)>,
+pub struct Asked<R, E = Error> {
+    answer: oneshot::Receiver<Result<R, E>>,
+    open: Option<(Arc<dyn Connection>, CallId)>,
 }
 
-impl<R> Future for Asked<R> {
-    type Output = Result<R, Error>;
+impl<R, E: From<Unknown>> Future for Asked<R, E> {
+    type Output = Result<R, E>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.answer.poll_unpin(cx).map(|answer| {
             self.open = None;
             // Without an answer only if reading it has panicked.
-            answer.unwrap_or(Err(Error::Unknown(Unknown::Stopped)))
+            answer.unwrap_or_else(|_| Err(Unknown::Stopped.into()))
         })
     }
 }
 
-impl<R> Drop for Asked<R> {
+impl<R, E> Drop for Asked<R, E> {
     fn drop(&mut self) {
-        if let Some((handle, id)) = self.open.take() {
-            handle.0.let_go(id);
+        if let Some((connection, id)) = self.open.take() {
+            connection.let_go(id);
         }
     }
 }
 
-/// The events of some streams. See [`Client::subscribe`].
+/// The events of some streams. See [`Client::subscribe`]. `R` is how a refusal is told.
 #[must_use = "dropping it ends the subscription"]
-pub struct Subscription<E> {
-    post: Arc<Post<Inbox<E>>>,
-    handle: Arc<Handle>,
+pub struct Subscription<E, R = Error> {
+    post: Arc<Post<Inbox<E, R>>>,
+    connection: Arc<dyn Connection>,
     id: SubId,
 }
 
-impl<E> Subscription<E> {
-    /// The next update. `None` when the client has stopped. Nothing is lost if the
-    /// future is dropped.
-    pub async fn next(&mut self) -> Option<Update<E>> {
-        std::future::poll_fn(|cx| poll_update(&self.post, cx)).await
+impl<E, R> Subscription<E, R> {
+    /// The next update. `None` when the client has stopped, or the daemon has nothing more to
+    /// say. Nothing is lost if the future is dropped.
+    pub async fn next(&mut self) -> Option<Update<E, R>> {
+        std::future::poll_fn(|cx| self.poll_update(cx)).await
+    }
+
+    fn poll_update(&self, cx: &mut Context<'_>) -> Poll<Option<Update<E, R>>> {
+        let update = poll_update(&self.post, cx);
+        if let Poll::Ready(Some(Update::Missed(_))) = &update {
+            self.connection.read_on(self.id);
+        }
+        update
     }
 }
 
-impl<E> Stream for Subscription<E> {
-    type Item = Update<E>;
+impl<E, R> Stream for Subscription<E, R> {
+    type Item = Update<E, R>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        poll_update(&self.post, cx)
+        self.poll_update(cx)
     }
 }
 
-impl<E> Drop for Subscription<E> {
+impl<E, R> Drop for Subscription<E, R> {
     fn drop(&mut self) {
-        self.handle.0.unsubscribe(self.id);
+        self.connection.unsubscribe(self.id);
     }
 }
 
@@ -401,7 +458,7 @@ impl<E> Drop for Subscription<E> {
 #[must_use]
 pub struct Presences {
     watch: Arc<Watch>,
-    handle: Arc<Handle>,
+    connection: Arc<dyn Connection>,
     id: u64,
 }
 
@@ -422,7 +479,7 @@ impl Stream for Presences {
 
 impl Drop for Presences {
     fn drop(&mut self) {
-        self.handle.0.unwatch(self.id);
+        self.connection.unwatch(self.id);
     }
 }
 

@@ -100,6 +100,15 @@ impl Body {
         }
     }
 
+    /// Whether this is the body of an [`Answer`](super::Answer) with a result, for whoever
+    /// does not know its types. A refusal is none, and neither is what cannot be read.
+    #[must_use]
+    pub fn is_result(&self) -> bool {
+        // Which of the two it is comes first, whatever is in them.
+        let first = postcard::take_from_bytes::<Result<(), ()>>(&self.0);
+        matches!(first, Ok((Ok(()), _)))
+    }
+
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.0
