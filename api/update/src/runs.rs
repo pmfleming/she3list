@@ -162,5 +162,7 @@ impl RunRecord {
 pub fn valid_run_id(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id.len() <= 160
-        && id.bytes().all(|it| it.is_ascii_alphanumeric() || it == b'-')
+        && id
+            .bytes()
+            .all(|it| it.is_ascii_alphanumeric() || it == b'-')
 }

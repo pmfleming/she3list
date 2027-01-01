@@ -96,6 +96,8 @@ crate::runs::named!(Channel {
     Stable => "stable",
     Unstable => "unstable",
     Pinned => "pinned",
+    /// Not from a place whose branches are known.
+    Custom => "custom",
 });
 
 /// One base input. The days are between commits: 0 when the installed one is the newest.
@@ -217,7 +219,9 @@ pub enum NoPage {
     NotRecorded,
     /// It is about the running system only.
     OnlyRunning,
-    Failed { why: String },
+    Failed {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
