@@ -1,23 +1,24 @@
-//! Shared, user-owned software catalog. Worker observations are evidence, never
+//! Shared, user-owned software catalog. What the update daemon says is evidence, never
 //! launch instructions. Desktop identities remain the launcher's exact IDs.
 use crate::{catalog::Catalog, settings::SettingsStore};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 pub(crate) use app_api::software::{
     Installation, Record, Release, ReleaseState, Snapshot, UpdateRoute,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use shelllist_daemon_core::{BlockingCaller, blocking_caller::NoAnswer, socket::Refused};
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
+use update_api::{
+    UpdateDaemon,
+    refusals::NoWorker,
+    session,
+    software::{Applications, Installed, Inventory, Software, ToolReport},
+};
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_macros,
-    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
-)]
 mod tests;
 
 fn release_state(
@@ -64,123 +65,78 @@ fn release_state(
         _ => ReleaseState::Different,
     }
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Package {
-    pub scope: String,
-    pub name: String,
-    pub version: Option<String>,
-    pub release: Option<Release>,
-    pub store_path: Option<String>,
-    #[serde(default)]
-    pub desktop_ids: Vec<String>,
-    pub kind: Option<String>,
-    pub vendor_tool: Option<String>,
-    #[serde(default)]
-    pub update_route: UpdateRoute,
-    #[serde(default)]
-    pub channel: Option<String>,
-}
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Inventory {
-    pub available: bool,
-    pub total: usize,
-    pub packages: Vec<Package>,
+/// What the update daemon said last, and why it could not say it again.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Observations {
+    pub said: Option<Software>,
     pub error: Option<String>,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Observations {
-    pub schema_version: u32,
-    pub applications: Inventory,
-    pub tools: Vec<Value>,
-    #[serde(default)]
-    pub stale: bool,
-}
 impl Observations {
-    pub(crate) fn mark_unavailable(&mut self, error: String) {
-        self.stale = true;
-        self.applications.available = false;
-        self.applications.error = Some(error);
-    }
-    #[cfg(test)]
-    pub(crate) fn unavailable(error: String) -> Self {
-        Self {
-            applications: Inventory {
-                error: Some(error),
-                ..Default::default()
-            },
-            ..Default::default()
+    fn inventory(&self) -> Option<&Inventory> {
+        match &self.said.as_ref()?.applications {
+            Applications::Known(inventory) => Some(inventory),
+            Applications::Unknown { .. } => None,
         }
     }
-    fn decode(bytes: &[u8]) -> Result<Self> {
-        let value: Self = serde_json::from_slice(bytes)?;
-        ensure!(
-            value.schema_version == 1
-                && value.applications.packages.len() <= 512
-                && value.applications.total <= 4096
-                && value.tools.len() <= 5,
-            "invalid worker catalog bounds"
-        );
-        ensure!(
-            value
-                .applications
-                .packages
-                .iter()
-                .all(|p| !p.name.is_empty()
-                    && p.name.len() <= 160
-                    && p.scope.len() <= 80
-                    && p.desktop_ids.len() <= 32
-                    && p.desktop_ids.iter().all(|id| id.len() <= 160)),
-            "invalid worker package identity"
-        );
-        Ok(value)
+    fn stale(&self) -> bool {
+        self.error.is_some()
+    }
+    /// Why nobody can say what is installed now.
+    fn why(&self) -> Option<String> {
+        self.error
+            .clone()
+            .or_else(|| match &self.said.as_ref()?.applications {
+                Applications::Known(_) => None,
+                Applications::Unknown { why } => Some(why.clone()),
+            })
+    }
+    fn tool(&self, id: &str) -> Option<&ToolReport> {
+        let mut tools = self.said.iter().flat_map(|it| &it.tools);
+        tools.find(|it| it.tool.name() == id)
     }
 }
 
-pub(crate) async fn read_worker(path: &Path) -> Result<Observations> {
-    use tokio::io::AsyncReadExt;
-    ensure!(path.is_absolute(), "worker path must be absolute");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut child = tokio::process::Command::new(path)
-            .args(["application-status", "--json"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut bytes = Vec::new();
-        child
-            .stdout
-            .take()
-            .context("missing catalog output")?
-            .take(2_097_153)
-            .read_to_end(&mut bytes)
-            .await?;
-        ensure!(bytes.len() <= 2_097_152, "worker catalog exceeds 2 MiB");
-        ensure!(
-            child.wait().await?.success(),
-            "worker application-status unavailable; install matching update-worker"
-        );
-        Observations::decode(&bytes)
-    })
-    .await
-    .context("worker catalog timed out")?
+/// Asks the update daemon at `socket`.
+pub(crate) async fn ask(socket: PathBuf) -> Result<Software> {
+    tokio::task::spawn_blocking(move || ask_blocking(&socket)).await?
+}
+
+fn ask_blocking(socket: &Path) -> Result<Software> {
+    // More than that daemon takes at most, with the worker that it starts.
+    const PATIENCE: Duration = Duration::from_secs(6);
+    let mut updates = BlockingCaller::connect(UpdateDaemon, socket, PATIENCE)
+        .context("The installed versions are not known")?;
+    updates
+        .call::<session::Software>(&(), PATIENCE)
+        .map_err(|why| {
+            let why = match why {
+                NoAnswer::Refused(Refused::Said(why)) => match why {
+                    NoWorker::NotReached => "the update worker does not start".into(),
+                    NoWorker::OtherBuild => "the update worker is from another build".into(),
+                    NoWorker::Silent => "the update worker says nothing in time".into(),
+                },
+                why => why.to_string(),
+            };
+            anyhow::anyhow!("The installed versions are not known: {why}")
+        })
 }
 
 /// The catalog of this run. It is put together at each start and answered from memory. No
-/// database remembers it, because a scan and `update-worker` find everything in it again.
+/// database remembers it, because a scan and the update daemon find everything in it again.
 pub(crate) struct Cache {
     pub observations: Arc<Observations>,
     pub attempted: Option<Instant>,
-    pub worker: std::path::PathBuf,
+    /// The socket of the update daemon.
+    pub updates: PathBuf,
     current: Option<Arc<Snapshot>>,
 }
 
 impl Cache {
-    pub(crate) fn new(worker: std::path::PathBuf) -> Self {
+    pub(crate) fn new(updates: PathBuf) -> Self {
         Self {
             observations: Arc::default(),
             attempted: None,
-            worker,
+            updates,
             current: None,
         }
     }
@@ -195,34 +151,34 @@ impl Cache {
     }
 }
 
-impl Package {
+/// A package beside what was seen of it.
+struct Seen<'a>(&'a Installed);
+
+impl Seen<'_> {
     fn installation(&self, observations: &Observations) -> Installation {
-        let tool = self
-            .vendor_tool
-            .as_deref()
-            .and_then(|id| observations.tools.iter().find(|t| t["tool"] == id));
-        let active = tool
-            .and_then(|t| t["installed_version"].as_str())
-            .map(str::to_owned);
+        let package = &self.0.package;
+        let tool = package.vendor_tool.as_deref();
+        let tool = tool.and_then(|id| observations.tool(id));
+        let active = tool.and_then(|it| it.installed_version.clone());
         let release = tool
             .and_then(tool_release)
-            .or_else(|| self.release.clone())
+            .or_else(|| self.0.release.as_ref().map(release))
             .map(|mut release| {
-                release.stale |= observations.stale;
+                release.stale |= observations.stale();
                 release
             });
         let update_route = self.route();
         let release_state = release_state(
             release.as_ref(),
-            active.as_deref().or(self.version.as_deref()),
+            active.as_deref().or(package.version.as_deref()),
             update_route,
         );
         Installation {
-            stale: observations.stale,
-            scope: self.scope.clone(),
-            package_name: self.name.clone(),
-            store_path: self.store_path.clone(),
-            declared_version: self.version.clone(),
+            stale: observations.stale(),
+            scope: package.scope.clone(),
+            package_name: package.name.clone(),
+            store_path: package.store_path.clone(),
+            declared_version: package.version.clone(),
             version_origin: if active.is_some() {
                 "active-profile"
             } else {
@@ -233,21 +189,25 @@ impl Package {
             release,
             update_route: Some(update_route),
             release_state: Some(release_state),
-            channel: self.channel.clone(),
+            channel: package.channel.clone(),
         }
     }
 
     fn route(&self) -> UpdateRoute {
-        if self.vendor_tool.is_some() {
-            UpdateRoute::Vendor
-        } else if self.kind.as_deref() == Some("local-helper") {
-            UpdateRoute::Local
-        } else if self.update_route != UpdateRoute::Unknown {
-            self.update_route
-        } else if self.store_path.is_some() {
-            UpdateRoute::Nixos
-        } else {
-            UpdateRoute::Unknown
+        let package = &self.0.package;
+        if package.vendor_tool.is_some() {
+            return UpdateRoute::Vendor;
+        }
+        if package.kind.as_deref() == Some("local-helper") {
+            return UpdateRoute::Local;
+        }
+        match package.update_route.as_deref() {
+            Some("nixos") => UpdateRoute::Nixos,
+            Some("vendor") => UpdateRoute::Vendor,
+            Some("self-updater") => UpdateRoute::SelfUpdater,
+            Some("local") => UpdateRoute::Local,
+            _ if package.store_path.is_some() => UpdateRoute::Nixos,
+            _ => UpdateRoute::Unknown,
         }
     }
 
@@ -255,36 +215,49 @@ impl Package {
     /// desktop ID, or the exact store output owning the desktop file. Never
     /// infer identity from display names.
     fn owns(&self, id: &str, owner: Option<&String>) -> bool {
-        self.desktop_ids.iter().any(|desktop| desktop == id)
-            || self
+        let package = &self.0.package;
+        package.desktop_ids.iter().any(|desktop| desktop == id)
+            || package
                 .store_path
                 .as_ref()
                 .is_some_and(|path| owner == Some(path))
     }
 
     fn fallback_record(&self) -> Record {
+        let package = &self.0.package;
         Record {
-            id: format!("package:{}", self.name),
-            name: self.name.clone(),
+            id: format!("package:{}", package.name),
+            name: package.name.clone(),
             icon: "application-x-executable".into(),
-            kind: self.kind.clone().unwrap_or_else(|| "system".into()),
+            kind: package.kind.clone().unwrap_or_else(|| "system".into()),
             category: String::new(),
             installations: Vec::new(),
         }
     }
 }
 
+fn release(seen: &update_api::software::Release) -> Release {
+    Release {
+        version: seen.version.clone(),
+        source: seen.source.clone(),
+        checked_at: seen.checked_at,
+        attempted_at: seen.attempted_at,
+        stale: seen.stale,
+        error: seen.error.clone(),
+    }
+}
+
 /// The latest successful release a vendor tool observed.
-fn tool_release(tool: &serde_json::Value) -> Option<Release> {
-    let source = tool["latest_release"]["source"].as_str()?;
-    let version = tool["latest_version"].as_str()?;
-    let checked_at = tool["last_successful_check"].as_u64()?;
+fn tool_release(tool: &ToolReport) -> Option<Release> {
+    let source = tool.latest_release.as_ref()?.source.clone();
+    let version = tool.latest_version.clone()?;
+    let checked_at = tool.last_successful_check?;
     Some(Release {
-        version: Some(version.into()),
-        source: source.into(),
+        version: Some(version),
+        source,
         checked_at: Some(checked_at),
-        attempted_at: tool["last_attempt"].as_u64().or(Some(checked_at)),
-        stale: tool["stale"].as_bool().unwrap_or(true),
+        attempted_at: tool.last_attempt.or(Some(checked_at)),
+        stale: tool.stale,
         // Installation/build failures do not invalidate successful release observations.
         error: None,
     })
@@ -317,7 +290,8 @@ pub(crate) fn compose(
             )
         })
         .collect();
-    for package in &observations.applications.packages {
+    let inventory = observations.inventory();
+    for package in inventory.iter().flat_map(|it| &it.packages).map(Seen) {
         let installation = package.installation(observations);
         let mut owned = records.iter_mut().filter(|(id, _)| {
             owners
@@ -365,20 +339,17 @@ pub(crate) fn compose(
             r.id.clone(),
         )
     });
-    let inventory = &observations.applications;
-    let revision = crate::metrics::revision(&(
-        &entries,
-        inventory.available,
-        &inventory.error,
-        inventory.total,
-    ));
+    let available = inventory.is_some() && !observations.stale();
+    let error = observations.why();
+    let total = inventory.map_or(0, |it| it.total as usize);
+    let revision = crate::metrics::revision(&(&entries, available, &error, total));
     Snapshot {
         revision,
         observed_at: crate::history::now_milliseconds() / 1000,
-        inventory_available: inventory.available,
-        inventory_total: inventory.total,
-        inventory_included: inventory.packages.len(),
-        error: inventory.error.clone(),
+        inventory_available: available,
+        inventory_total: total,
+        inventory_included: inventory.map_or(0, |it| it.packages.len()),
+        error,
         entries,
     }
 }

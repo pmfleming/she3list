@@ -9,6 +9,7 @@ use std::{
 };
 
 use shelllist_daemon_core::{
+    api::Daemon as _,
     field_name,
     persistence::Persistence,
     socket::{FieldName, Refused, Rule},
@@ -71,6 +72,7 @@ pub use app_api::params::{
 use app_api::refusals::{NotBegun, NotChanged};
 use identity::{group_windows, resolve_target};
 use query::{combined_revision, page, target_revision};
+use update_api::UpdateDaemon;
 
 /// A parameter that does not go together with another one.
 fn against(field: FieldName, other: FieldName, sentence: &'static str) -> anyhow::Error {
@@ -130,7 +132,7 @@ pub struct ApplicationService {
     /// database that they were read from, see [`crate::persistence::Storage::opening`].
     settings_updates: Arc<Mutex<u64>>,
     software: Arc<Mutex<Option<crate::software::Cache>>>,
-    // Serializes update-worker runs without blocking readers of the cache.
+    // Serializes the questions to the update daemon without blocking readers of the cache.
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
     state_changes: watch::Sender<StateRevision>,
@@ -161,7 +163,9 @@ impl ApplicationService {
         let databases = Databases::start(config.store);
         let catalog = tokio::task::spawn_blocking(Catalog::load).await?;
         databases.preferences.opened(OPENING_WAIT).await;
-        let software = crate::software::Cache::new(config.update_worker);
+        let updates = config.runtime_dir.clone().unwrap_or_default();
+        let updates = updates.join(format!("{}.sock", UpdateDaemon::SOCKET));
+        let software = crate::software::Cache::new(updates);
         let service =
             Self::build_with_catalog(config.runtime_dir, databases, Some(software), catalog);
         service.settle_persistence().await;

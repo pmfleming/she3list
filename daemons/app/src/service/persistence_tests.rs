@@ -58,7 +58,7 @@ impl Daemon {
         .unwrap();
         let databases = Databases::failing(directory.path(), &faults, history);
         let catalog = Catalog::from_paths(vec![applications.path().into()]);
-        let software = Cache::new("/nonexistent/worker".into());
+        let software = Cache::new("/nonexistent/update-daemon.sock".into());
         let service =
             ApplicationService::build_with_catalog(None, databases, Some(software), catalog);
         let caretaker = tokio::spawn(super::until_shutdown(

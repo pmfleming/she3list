@@ -15,8 +15,6 @@ pub struct Config {
     /// Without it there is no history of resource use, and the person's settings are
     /// neither known nor changed.
     pub store: Option<StoreConfig>,
-    /// Asked for the installed software and its updates.
-    pub update_worker: PathBuf,
 }
 
 impl Config {
@@ -26,10 +24,6 @@ impl Config {
             // One directory for all daemons; each has a file of its own in it.
             store: resolve_xdg_root(XdgRoot::State)
                 .map(|state| StoreConfig::new(state.join("she3list"))),
-            update_worker: std::env::var_os("APP_DAEMON_UPDATE_WORKER").map_or_else(
-                || "/run/current-system/sw/bin/update-worker".into(),
-                Into::into,
-            ),
         }
     }
 }

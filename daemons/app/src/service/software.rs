@@ -2,11 +2,11 @@ use super::*;
 use crate::software::{self, Snapshot};
 
 const SOFTWARE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-// Ticks and worker runs jitter by milliseconds; never skip a whole period.
+// Ticks and answers jitter by milliseconds; never skip a whole period.
 const SOFTWARE_REFRESH_SLACK: Duration = Duration::from_secs(5);
 
-/// Whether the periodic tracker should run the worker. `attempted` is when the
-/// previous worker run started, so a slow worker cannot push the next run past
+/// Whether the periodic tracker should ask the update daemon. `attempted` is when it was
+/// asked last, so a slow answer cannot push the next question past
 /// the following tick; a recent explicit refresh still satisfies a tick.
 fn software_refresh_due(attempted: Option<Instant>, now: Instant) -> bool {
     attempted.is_none_or(|started| {
@@ -17,17 +17,17 @@ fn software_refresh_due(attempted: Option<Instant>, now: Instant) -> bool {
 impl ApplicationService {
     pub async fn software_catalog(&self, refresh: bool) -> anyhow::Result<Snapshot> {
         if refresh {
-            // An explicit request may wait for the worker; queries never do.
+            // An explicit request may wait for the update daemon; queries never do.
             self.refresh_software_observations(true).await;
         }
         Ok(Arc::unwrap_or_clone(self.software_view().await?.0))
     }
 
-    /// Run the update worker without holding catalog, settings or software
+    /// Ask the update daemon without holding catalog, settings or software
     /// locks, so concurrent queries keep using the last observations.
     async fn refresh_software_observations(&self, forced: bool) {
         let _serialized = self.software_refresh.lock().await;
-        let worker = {
+        let updates = {
             let held = self.software.lock().await;
             let Some(cache) = held.as_ref() else {
                 return;
@@ -35,22 +35,25 @@ impl ApplicationService {
             if !forced && !software_refresh_due(cache.attempted, Instant::now()) {
                 return;
             }
-            cache.worker.clone()
+            cache.updates.clone()
         };
         let started = Instant::now();
-        let observed = software::read_worker(&worker).await;
+        let observed = software::ask(updates).await;
         if let Some(cache) = self.software.lock().await.as_mut() {
-            match observed {
-                Ok(observations) => cache.observations = Arc::new(observations),
-                Err(error) => {
-                    Arc::make_mut(&mut cache.observations).mark_unavailable(format!("{error:#}"));
+            // What it said before stays, and says that it is old.
+            let observations = Arc::make_mut(&mut cache.observations);
+            observations.error = match observed {
+                Ok(said) => {
+                    observations.said = Some(said);
+                    None
                 }
-            }
+                Err(error) => Some(format!("{error:#}")),
+            };
             cache.attempted = Some(started);
         }
     }
 
-    /// Compose the catalog from the current observations. No worker run and no database.
+    /// Compose the catalog from the current observations. Nobody is asked, and no database.
     pub(super) async fn software_view(
         &self,
     ) -> anyhow::Result<(Arc<Snapshot>, Arc<Catalog>, Arc<SettingsStore>)> {
@@ -98,7 +101,7 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
         let Some(service) = service.upgrade() else {
             return;
         };
-        // The only periodic worker run; queries compose from its observations.
+        // The only periodic question; queries compose from its observations.
         service.refresh_software_observations(false).await;
         if let Err(error) = service.software_view().await {
             tracing::warn!(%error, "software catalog refresh failed");
@@ -107,15 +110,10 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_types,
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
-)]
 mod tests {
     use super::*;
     use crate::persistence::testing::Fixture;
+    use update_api::software::{Applications, Installed, Inventory, Package, Software};
 
     async fn stored_service(applications: &std::path::Path) -> (Arc<ApplicationService>, Fixture) {
         let directory = Arc::new(tempfile::tempdir().unwrap());
@@ -131,9 +129,30 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("editor.desktop"), "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nCategories=Development;\n").unwrap();
         let (service, _fixture) = stored_service(directory.path()).await;
-        let observations = serde_json::from_value(serde_json::json!({"schema_version":1,"applications":{"available":true,"total":1,
-            "packages":[{"scope":"system","name":"editor","version":"1.2","desktop_ids":["editor.desktop"]}]},"tools":[]})).unwrap();
-        let mut cache = software::Cache::new("/nonexistent/worker".into());
+        let package = Package {
+            scope: "system".into(),
+            name: "editor".into(),
+            version: Some("1.2".into()),
+            desktop_ids: vec!["editor.desktop".into()],
+            ..Package::default()
+        };
+        let inventory = Inventory {
+            active_system: "/nix/store/abc-system".into(),
+            observed_at: 100,
+            packages: vec![Installed {
+                package,
+                release: None,
+            }],
+            total: 1,
+        };
+        let observations = software::Observations {
+            said: Some(Software {
+                applications: Applications::Known(inventory),
+                tools: Vec::new(),
+            }),
+            error: None,
+        };
+        let mut cache = software::Cache::new("/nonexistent/update-daemon.sock".into());
         cache.observations = Arc::new(observations);
         cache.attempted = Some(Instant::now());
         *service.software.lock().await = Some(cache);
@@ -177,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn periodic_worker_runs_every_tick_despite_its_own_duration() {
+    fn the_update_daemon_is_asked_at_every_tick_however_long_it_takes() {
         let started = Instant::now();
         assert!(software_refresh_due(None, started));
         // A tick arrives one period after the previous run started, even when
@@ -196,7 +215,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queries_and_catalog_reads_never_run_the_worker() {
+    async fn queries_and_catalog_reads_never_ask_the_update_daemon() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("editor.desktop"),
@@ -204,10 +223,9 @@ mod tests {
         )
         .unwrap();
         let (service, _fixture) = stored_service(directory.path()).await;
-        // Never attempted: the old query path would have run this worker inline.
-        *service.software.lock().await = Some(software::Cache::new(
-            directory.path().join("missing-worker"),
-        ));
+        // Never attempted: a query path that asks would wait for it inline.
+        *service.software.lock().await =
+            Some(software::Cache::new(directory.path().join("missing.sock")));
         let query = QueryParams {
             query: String::new(),
             category: String::new(),
@@ -220,14 +238,14 @@ mod tests {
             let held = service.software.lock().await;
             let cache = held.as_ref().unwrap();
             assert!(cache.attempted.is_none());
-            assert!(cache.observations.applications.error.is_none());
+            assert!(cache.observations.error.is_none());
         }
-        // Only the background tracker (or an explicit refresh) observes the worker.
+        // Only the background tracker (or an explicit refresh) asks.
         service.refresh_software_observations(false).await;
         let held = service.software.lock().await;
         let cache = held.as_ref().unwrap();
         assert!(cache.attempted.is_some());
-        assert!(cache.observations.applications.error.is_some());
+        assert!(cache.observations.error.is_some());
         drop(held);
         service.shutdown().await;
     }
