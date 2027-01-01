@@ -91,7 +91,8 @@ pub enum Problem {
     /// A complete check found damage.
     Damaged,
     /// The engine fails on it every time. It may be damaged or perfectly sound, and
-    /// the daemon goes on trying.
+    /// the daemon goes on trying. Or its log is missing or belongs to another one, and
+    /// [`Question::detail`] alone says so.
     Unclear,
     /// Another version of the engine wrote it, and this one cannot read it.
     OtherEngine,
@@ -103,7 +104,8 @@ pub enum Choice {
     RestoreSnapshot,
     /// Begin with an empty database.
     StartEmpty,
-    /// Look at the database again. Nothing is replaced.
+    /// Look at the database again. Nothing is replaced. If its log is missing, this is to go on
+    /// without the changes that were in it.
     TryAgain,
 }
 

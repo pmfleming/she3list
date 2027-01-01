@@ -212,6 +212,7 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
+| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |

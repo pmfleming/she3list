@@ -37,7 +37,7 @@ use crate::{
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the compositor daemon lends workspaces in JSON, until it has left that, and the journal of the launches is JSON"
+    reason = "the compositor daemon lends workspaces in JSON, until it has left that (job 7), and the journal of the launches is JSON until it is in the store (job 12)"
 )]
 mod action;
 #[cfg(feature = "benchmarks")]
@@ -47,7 +47,7 @@ mod energy_labels;
 mod identity;
 #[expect(
     clippy::disallowed_methods,
-    reason = "the journal of the launches, a file that only this daemon reads, is JSON"
+    reason = "the journal of the launches, a file that only this daemon reads, is JSON until it is in the store (job 12)"
 )]
 mod operations;
 mod persistence;
@@ -59,7 +59,7 @@ mod watcher;
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "the compositor daemon lends workspaces in JSON, until it has left that, and the journal of the launches is JSON"
+    reason = "the compositor daemon lends workspaces in JSON, until it has left that (job 7), and the journal of the launches is JSON until it is in the store (job 12)"
 )]
 mod workspaces;
 use operations::OperationRegistry;

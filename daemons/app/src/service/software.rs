@@ -111,7 +111,7 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
     clippy::disallowed_types,
     clippy::disallowed_macros,
     clippy::disallowed_methods,
-    reason = "what the update worker prints is JSON, until its daemon has left that"
+    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
 )]
 mod tests {
     use super::*;

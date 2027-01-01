@@ -26,6 +26,32 @@ async fn query_waiting_for_settings_does_not_block_resource_publication() {
         .expect("query projection should succeed");
 }
 
+/// Two changes at the same time: the numbers that are told last are those of the state as it is
+/// then, also when the first one has read before the second change and is held up until after it.
+#[tokio::test]
+async fn the_revisions_told_last_are_the_last_ones() {
+    use futures::poll;
+    use std::sync::atomic::Ordering;
+
+    let service = ApplicationService::build();
+    let told = service.subscribe_state();
+    let held_up = service.resources.write().await;
+    let mut first = Box::pin(service.publish_state());
+    assert!(
+        poll!(first.as_mut()).is_pending(),
+        "it has read the number of the software"
+    );
+    service.software_revision.store(7, Ordering::Release);
+    drop(held_up);
+    // The second one runs first now.
+    let both = async { tokio::join!(biased; service.publish_state(), first) };
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, both).await.unwrap();
+    let last = *told.borrow();
+    assert_eq!(last.catalog, 7);
+    assert_eq!(last, service.revisions().await);
+}
+
 async fn gated_blocking_worker() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
     let (entered, started) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();

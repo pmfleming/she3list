@@ -16,7 +16,7 @@ use std::{
 #[cfg(test)]
 #[expect(
     clippy::disallowed_macros,
-    reason = "what the update worker prints is JSON, until its daemon has left that"
+    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
 )]
 mod tests;
 

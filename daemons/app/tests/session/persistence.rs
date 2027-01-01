@@ -111,6 +111,44 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     session.shutdown().await
 }
 
+/// Killed, and its log deleted before it starts again: the file is sound, and the last changes
+/// are gone. Nobody decides that alone, so the person is asked, and hears what is missing.
+#[tokio::test]
+async fn a_log_that_is_missing_after_a_kill_is_asked_about() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
+    drop(peer);
+    session.kill().await?;
+    let log = session.state_path("she3list/she3list.app.db-wal");
+    ensure!(fs::metadata(&log)?.len() > 0, "nothing would be missing");
+    fs::remove_file(log)?;
+    session.start_after_shutdown().await?;
+
+    let mut shell = session.peer().await?;
+    let mut states = states(&mut shell).await?;
+    let broken = states.until(|now| now.state == State::Broken).await?;
+    let question = broken.question.context("a question")?;
+    assert_eq!(question.problem, Problem::Unclear);
+    ensure!(question.detail.contains("are missing"), "{question:?}");
+    // The first snapshot is taken at no certain moment.
+    let choices = [
+        Choice::RestoreSnapshot,
+        Choice::StartEmpty,
+        Choice::TryAgain,
+    ];
+    let restore = question.snapshot_ms.is_some();
+    assert_eq!(question.choices, choices[usize::from(!restore)..]);
+    let answer = Choose {
+        question: question.id,
+        choice: Choice::TryAgain,
+    };
+    let answered = shell.call::<ChoosePersistence>(&answer).await?;
+    assert_eq!(answered.map_err(no)?.state, State::Ready);
+    set_category(&mut shell, "text").await?;
+    session.shutdown().await
+}
+
 /// The daemon is killed while a change of a preference is under way. What it confirmed
 /// before is there afterwards, and of the change without an answer all or nothing.
 #[tokio::test]

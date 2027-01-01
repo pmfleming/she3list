@@ -27,7 +27,7 @@ mod cursor;
 #[expect(
     clippy::disallowed_types,
     clippy::disallowed_methods,
-    reason = "the fields of a stored point are one text in the store, and no message"
+    reason = "the fields of a stored point are one text in the store, and no message, until the state is moved (job 12)"
 )]
 mod payload;
 mod storage;
