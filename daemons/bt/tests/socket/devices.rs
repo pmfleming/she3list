@@ -1,0 +1,283 @@
+//! What is done with a device, from the answer that it has begun to its end.
+use bt_api::{
+    bluetooth::{CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus},
+    model::{DeviceState, NoiseMode},
+    params::{DeviceOperation, DeviceOperationParams, RequestParams},
+    refusals::{Fault, NoRequest, NotBegun, Trouble},
+    requests::{Operation, Stage},
+};
+use shelllist_daemon_core::socket::{Ended, Event, Refused};
+
+use super::{
+    ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Story, answer, ask,
+    bluez::{Connects, Error},
+    device, until,
+};
+
+const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
+
+fn with(key: &str, operation: DeviceOperation) -> DeviceOperationParams {
+    DeviceOperationParams {
+        key: key.into(),
+        operation,
+    }
+}
+
+/// Does it, hears all that is told of it, and gives its last state. `stages` are those that
+/// it passes, in this order; a reader may miss some.
+async fn operate(
+    caller: &mut Caller,
+    params: &DeviceOperationParams,
+    stages: &[Stage],
+) -> Operation {
+    let mut asked = caller.ask::<OperateDevice>(params).await.unwrap();
+    let begun = asked.answer().await.unwrap().unwrap();
+    assert_eq!((begun.stage, begun.revision), (Stage::Queued, 1));
+    assert_eq!(begun.device_key, params.key);
+    assert_eq!(begun.kind, params.operation.kind());
+    let mut told = asked.then();
+    let (mut last, mut expected) = (begun, stages.iter());
+    loop {
+        match told.next().await.unwrap() {
+            Ok(Event::State(now)) => {
+                assert!(now.revision >= last.revision, "{now:?} after {last:?}");
+                assert!(!last.stage.is_over(), "{now:?} after {last:?}");
+                let before = [Stage::Queued, Stage::Running].contains(&now.stage);
+                let fits = before || now.stage.is_over() || expected.any(|it| *it == now.stage);
+                assert!(fits, "{:?} is not among {stages:?}", now.stage);
+                last = now;
+            }
+            Ok(missed) => panic!("{missed:?}"),
+            Err(ended) => {
+                assert_eq!(ended, Ended::Finished);
+                assert!(last.stage.is_over(), "{last:?}");
+                return last;
+            }
+        }
+    }
+}
+
+async fn completes(
+    caller: &mut Caller,
+    params: &DeviceOperationParams,
+    stages: &[Stage],
+) -> DeviceState {
+    let ended = operate(caller, params, stages).await;
+    assert_eq!(ended.stage, Stage::Completed, "{params:?}");
+    let after = ended.snapshot.unwrap();
+    let mut devices = after.devices.iter();
+    let after = devices.find(|it| it.key == params.key).unwrap();
+    after.state.clone()
+}
+
+async fn fails(caller: &mut Caller, params: &DeviceOperationParams, stages: &[Stage]) -> Fault {
+    let ended = operate(caller, params, stages).await;
+    assert_eq!(ended.snapshot, None);
+    match ended.stage {
+        Stage::Failed(fault) => fault,
+        other => panic!("{params:?}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn everything_that_can_be_done_with_a_device() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let lantern = story.device(LANTERN).await;
+    let paired = completes(
+        &mut story.caller,
+        &with(&keyboard, DeviceOperation::PAIR),
+        &[
+            Stage::Pairing,
+            Stage::Trusting,
+            Stage::Connecting,
+            Stage::ResolvingServices,
+        ],
+    )
+    .await;
+    assert!(paired.paired && paired.trusted && paired.connected);
+
+    let connect = DeviceOperation::Connect {
+        power_on: Some(true),
+        trust: true,
+        wait_for_services: Some(true),
+    };
+    let stages = [Stage::Trusting, Stage::Connecting, Stage::ResolvingServices];
+    let now = completes(&mut story.caller, &with(&lantern, connect), &stages).await;
+    assert!(now.connected && now.trusted);
+    let disconnect = with(&lantern, DeviceOperation::Disconnect);
+    let now = completes(&mut story.caller, &disconnect, &[]).await;
+    assert!(!now.connected && now.trusted);
+    let connect = DeviceOperation::Connect {
+        power_on: None,
+        trust: false,
+        wait_for_services: Some(false),
+    };
+    let stages = [Stage::Connecting];
+    let now = completes(&mut story.caller, &with(&lantern, connect), &stages).await;
+    assert!(now.connected);
+
+    for (operation, holds) in [
+        (
+            DeviceOperation::SetTrusted(false),
+            (|it| !it.trusted) as fn(&DeviceState) -> bool,
+        ),
+        (DeviceOperation::SetBlocked(true), |it| it.blocked),
+        (DeviceOperation::SetBlocked(false), |it| !it.blocked),
+        (DeviceOperation::SetWakeAllowed(true), |it| {
+            it.wake_allowed == Some(true)
+        }),
+    ] {
+        let params = with(&lantern, operation);
+        let now = completes(&mut story.caller, &params, &[]).await;
+        assert!(holds(&now), "{params:?}: {now:?}");
+    }
+    let rename = DeviceOperation::SetAlias("Lantern \"é\"".into());
+    completes(&mut story.caller, &with(&lantern, rename), &[]).await;
+    story
+        .until_state(|it| device(it, LANTERN).identity.alias == "Lantern \"é\"")
+        .await;
+    let reset = with(&lantern, DeviceOperation::ResetAlias);
+    completes(&mut story.caller, &reset, &[]).await;
+    story
+        .until_state(|it| device(it, LANTERN).identity.alias == "Paper Lantern")
+        .await;
+
+    let remove = with(&lantern, DeviceOperation::Remove);
+    let ended = operate(&mut story.caller, &remove, &[]).await;
+    assert_eq!(ended.stage, Stage::Completed);
+    let gone = |it: &bt_api::model::Snapshot| it.devices.iter().all(|it| it.key != lantern);
+    assert!(gone(&ended.snapshot.unwrap()));
+    story.until_state(gone).await;
+}
+
+#[tokio::test]
+async fn every_way_to_fail_has_its_word() {
+    let mut story = Story::begins().await;
+    let (lantern, bell) = (story.device(LANTERN).await, story.device(BELL).await);
+    let connect = with(&lantern, DeviceOperation::CONNECT);
+    for (error, word) in [
+        (
+            Error::AuthenticationFailed as fn(_) -> _,
+            Some(Trouble::Rejected),
+        ),
+        (Error::AuthenticationTimeout, Some(Trouble::Late)),
+        (Error::DoesNotExist, Some(Trouble::NotThere)),
+        (Error::NotReady, Some(Trouble::BluezAway)),
+        (Error::InvalidArguments, Some(Trouble::NotTaken)),
+        (Error::Failed, None),
+    ] {
+        story.connects(Connects::With(error));
+        let fault = fails(&mut story.caller, &connect, &[Stage::Connecting]).await;
+        match word {
+            Some(word) => assert_eq!(fault, Fault::Said(word)),
+            None => assert!(matches!(fault, Fault::Failed { ticket: 1.. }), "{fault:?}"),
+        }
+    }
+    story.connects(Connects::Well);
+
+    let without_power = DeviceOperation::Connect {
+        power_on: Some(false),
+        trust: false,
+        wait_for_services: None,
+    };
+    let provision = DeviceOperation::ProvisionFastPair {
+        anti_spoofing_public_key: Some(super::fast_pair::PUBLIC_KEY.into()),
+    };
+    // The lantern is not heard as a device of Fast Pair, and has no channel for its controls.
+    for (params, word) in [
+        (with(NOBODY, DeviceOperation::CONNECT), Trouble::NotThere),
+        (with(&bell, without_power), Trouble::PoweredOff),
+        (with(&lantern, provision), Trouble::NotJustPaired),
+        (
+            with(&lantern, DeviceOperation::SetMultipoint(true)),
+            Trouble::NoControl,
+        ),
+        (
+            with(&lantern, DeviceOperation::SetNoiseControl(NoiseMode::Off)),
+            Trouble::NoControl,
+        ),
+    ] {
+        let fault = fails(&mut story.caller, &params, &[]).await;
+        assert_eq!(fault, Fault::Said(word), "{params:?}");
+    }
+    let attic = story.state().await;
+    assert!(!super::adapter(&attic, ATTIC).powered);
+}
+
+#[tokio::test]
+async fn an_operation_belongs_to_whoever_began_it() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let mut other = story.other().await;
+    story.connects(Connects::Never);
+    let connect = with(&lantern, DeviceOperation::CONNECT);
+    let mut asked = story.caller.ask::<OperateDevice>(&connect).await.unwrap();
+    let begun = asked.answer().await.unwrap().unwrap();
+    let mut told = asked.then();
+    let connecting = told.until(|it| it.stage == Stage::Connecting).await;
+    let connecting = connecting.unwrap();
+
+    // One at a time for each device, whoever asks.
+    for caller in [&mut story.caller, &mut other] {
+        let answer = answer::<OperateDevice>(caller, &connect).await;
+        assert_eq!(answer, Err(Refused::Said(NotBegun::DeviceBusy)));
+    }
+    let which = RequestParams {
+        request_id: begun.request_id.clone(),
+    };
+    let now = ask::<OperationStatus>(&mut story.caller, &which).await;
+    assert_eq!(now, connecting);
+    let of_mine = ask::<GetRequests>(&mut story.caller, &()).await.operations;
+    assert_eq!(of_mine.active, [connecting]);
+    assert!(of_mine.recent.is_empty());
+
+    // The other one cannot see it, follow it or stop it.
+    let of_others = ask::<GetRequests>(&mut other, &()).await.operations;
+    assert!(of_others.active.is_empty() && of_others.recent.is_empty());
+    let answer_to_other = answer::<OperationStatus>(&mut other, &which).await;
+    assert_eq!(answer_to_other, Err(NOT_KNOWN));
+    let answer_to_other = answer::<CancelOperation>(&mut other, &which).await;
+    assert_eq!(answer_to_other, Err(NOT_KNOWN));
+    let mut foreign = other.watch::<OperationProgress>(&begun.request_id).await;
+    let end = foreign.as_mut().unwrap().end().await.unwrap();
+    assert_eq!(end, Ended::Refused(NOT_KNOWN));
+
+    // To stop watching stops nothing.
+    story.caller.stop(told).await.unwrap();
+    let now = ask::<OperationStatus>(&mut story.caller, &which).await;
+    assert_eq!(now.stage, Stage::Connecting);
+    let mut again = story
+        .caller
+        .watch::<OperationProgress>(&begun.request_id)
+        .await;
+    let again = again.as_mut().unwrap();
+    assert_eq!(again.state().await.unwrap(), now);
+    let cancelled = ask::<CancelOperation>(&mut story.caller, &which).await;
+    assert_eq!(cancelled.stage, Stage::Cancelled);
+    assert_eq!(again.state().await.unwrap(), cancelled);
+    assert_eq!(again.end().await.unwrap(), Ended::Finished);
+
+    // It is still known, and cannot be stopped twice.
+    let late = ask::<OperationStatus>(&mut story.caller, &which).await;
+    assert_eq!(late, cancelled);
+    let twice = answer::<CancelOperation>(&mut story.caller, &which).await;
+    assert_eq!(twice, Err(NOT_KNOWN));
+    for request_id in ["", "operation-nobody"] {
+        let request_id = request_id.into();
+        let which = RequestParams { request_id };
+        let answer = answer::<OperationStatus>(&mut story.caller, &which).await;
+        assert_eq!(answer, Err(NOT_KNOWN));
+    }
+
+    // It ends with its connection, and the device is free again.
+    let mut asked = other.ask::<OperateDevice>(&connect).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    drop((asked, other));
+    story.connects(Connects::Well);
+    until("the device is free", async || {
+        let answer = answer::<OperateDevice>(&mut story.caller, &connect).await;
+        answer.is_ok()
+    })
+    .await;
+}

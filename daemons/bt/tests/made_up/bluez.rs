@@ -478,3 +478,21 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
         .await
         .unwrap()
 }
+
+/// More paired devices, with names as long as Bluetooth allows.
+#[allow(dead_code)] // Only the tests of the program need so many.
+pub async fn many(bluez: &Connection, radio: &Radio) {
+    let name: &str = Box::leak("é".repeat(124).into_boxed_str());
+    for number in 0x10..0xe0 {
+        let path = device(ATTIC, &format!("{number:02X}"));
+        let more = Device::new(radio, name, "audio-headset", true);
+        assert!(
+            bluez
+                .object_server()
+                .at(path, more)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

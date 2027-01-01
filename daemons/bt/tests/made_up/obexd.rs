@@ -5,8 +5,6 @@ use zbus::{
     object_server::SignalEmitter,
 };
 
-use super::test_bus::Bus;
-
 const ROOT: &str = "/org/bluez/obex";
 const SESSION: &str = "/org/bluez/obex/session0";
 
@@ -218,10 +216,6 @@ async fn changed(emitter: &SignalEmitter<'_>, status: &str, transferred: u64) {
     )
     .await
     .unwrap();
-}
-
-pub async fn start(bus: &Bus) -> Connection {
-    serve(bus.builder(), &Desk::default()).await
 }
 
 pub async fn serve(bus: zbus::connection::Builder<'_>, desk: &Desk) -> Connection {

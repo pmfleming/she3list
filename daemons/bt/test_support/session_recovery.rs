@@ -1,6 +1,7 @@
 //! End-to-end regressions on a private bus, with no host BlueZ or PipeWire access.
 use std::{
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Stdio},
     sync::{
         Arc,
@@ -9,12 +10,21 @@ use std::{
     time::Duration,
 };
 
-use futures::StreamExt;
-use serde_json::{Value, json};
-use zbus::{Connection, ObjectPath, Proxy, fdo};
+use bt_api::{
+    BtDaemon,
+    bluetooth::{Changed, GetSnapshot, UpdateManagement},
+    model::{Seen, Snapshot},
+    params::ManagementChange,
+};
+use zbus::{Connection, ObjectPath, fdo};
 
+#[allow(dead_code)]
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+mod peer;
+#[allow(dead_code)]
 #[path = "../src/test_bus.rs"]
 mod test_bus;
+use peer::Peer;
 use test_bus::{Bus, Process};
 
 mod profile_recovery;
@@ -57,24 +67,45 @@ async fn bluez(bus: &Bus, allowed: Arc<AtomicBool>, attempts: Arc<AtomicUsize>) 
         .unwrap()
 }
 
-async fn call(proxy: &Proxy<'_>, method: &str, params: Value) -> zbus::Result<Value> {
-    let response: String = proxy.call("Call", &(method, params.to_string())).await?;
-    Ok(serde_json::from_str(&response).unwrap())
-}
-
-async fn snapshot_when(proxy: &Proxy<'_>, predicate: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
+async fn enters(socket: &Path) -> Peer<BtDaemon> {
+    tokio::time::timeout(peer::PATIENCE, async {
         loop {
-            if let Ok(snapshot) = call(proxy, "bluetooth.snapshot", json!({})).await
-                && predicate(&snapshot)
-            {
-                return snapshot;
+            if let Ok(caller) = Peer::open(BtDaemon, socket).await {
+                return caller;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("daemon snapshot did not reach the expected state")
+    .expect("the daemon lets nobody in")
+}
+
+async fn until(caller: &mut Peer<BtDaemon>, expected: impl Fn(&Seen) -> bool) {
+    tokio::time::timeout(peer::PATIENCE, async {
+        loop {
+            let now = caller.call::<GetSnapshot>(&()).await.unwrap().unwrap();
+            if expected(&now.seen) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the daemon did not reach the expected state");
+}
+
+fn is_away(seen: &Seen) -> bool {
+    *seen == Seen::Away
+}
+
+fn is_there(seen: &Seen) -> bool {
+    matches!(seen, Seen::There(_))
+}
+
+/// As it was changed, and not as it is at first.
+fn does_not_trust(seen: &Seen) -> bool {
+    let trusts = |now: &Snapshot| now.management.trust_after_pair;
+    matches!(seen, Seen::There(now) if !trusts(now))
 }
 
 #[tokio::test]
@@ -117,32 +148,12 @@ async fn startup_recovery_and_policy_changes_reach_existing_clients() {
                 .spawn()
                 .unwrap(),
         );
-        let client = bus.connection().await;
-        let proxy = Proxy::new(
-            &client,
-            "org.laufan.BluetoothDaemon",
-            "/org/laufan/BluetoothDaemon",
-            bt_api::INTERFACE,
-        )
-        .await
-        .unwrap();
-        snapshot_when(&proxy, |value| {
-            value["error"]["code"] == "bluez-unavailable"
-        })
-        .await;
+        let socket = state.path().join("bt-daemon.sock");
+        let mut caller = enters(&socket).await;
+        until(&mut caller, is_away).await;
         assert!(daemon.0.try_wait().unwrap().is_none());
-        let owner_proxy = zbus::fdo::DBusProxy::new(&client).await.unwrap();
-        let name = "org.laufan.BluetoothDaemon".try_into().unwrap();
-        let original_owner = owner_proxy.get_name_owner(name).await.unwrap();
-        let mut events = proxy.receive_signal("Event").await.unwrap();
-        let subscription: String = proxy
-            .call("Subscribe", &(vec!["bluetooth.changed"],))
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&subscription).unwrap()["ok"],
-            true
-        );
+        let mut watched = caller.watch::<Changed>(&()).await.unwrap();
+        assert_eq!(watched.state().await.unwrap().seen, Seen::Away);
 
         if service.is_none() {
             service = Some(bluez(&bus, allowed.clone(), attempts.clone()).await);
@@ -156,66 +167,33 @@ async fn startup_recovery_and_policy_changes_reach_existing_clients() {
         })
         .await
         .unwrap();
-        snapshot_when(&proxy, |value| {
-            value["error"]["code"] == "bluez-unavailable"
-        })
-        .await;
+        until(&mut caller, is_away).await;
         allowed.store(true, Ordering::SeqCst);
-        snapshot_when(&proxy, |value| value["ok"] == true).await;
+        until(&mut caller, is_there).await;
         assert!(attempts.load(Ordering::SeqCst) >= 2);
 
-        let updated = call(
-            &proxy,
-            "bluetooth.management.update",
-            json!({"trust_after_pair": false}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            updated["data"]["snapshot"]["management"]["trust_after_pair"],
-            false
-        );
+        let change = ManagementChange {
+            trust_after_pair: Some(false),
+            ..ManagementChange::default()
+        };
+        let updated = caller.call::<UpdateManagement>(&change).await.unwrap();
+        let updated = updated.unwrap().unwrap();
+        assert!(!updated.management.trust_after_pair);
         // No adapter/device signals are emitted by this mock. The policy update
-        // itself must trigger both the cache refresh and the subscriber event.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let event = events.next().await.unwrap();
-                let (stream, payload): (String, String) = event.body().deserialize().unwrap();
-                let payload: Value = serde_json::from_str(&payload).unwrap();
-                if stream == "bluetooth.changed"
-                    && payload["data"]["snapshot"]["management"]["trust_after_pair"] == false
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("policy change was not delivered to the subscriber");
-        snapshot_when(&proxy, |value| {
-            value["data"]["snapshot"]["management"]["trust_after_pair"] == false
-        })
-        .await;
+        // itself must trigger both the cache refresh and the event.
+        let told = watched.until(|it| does_not_trust(&it.seen)).await;
+        told.expect("nobody was told of the change");
+        until(&mut caller, does_not_trust).await;
 
-        service
-            .take()
-            .unwrap()
-            .release_name("org.bluez")
-            .await
-            .unwrap();
-        snapshot_when(&proxy, |value| {
-            value["error"]["code"] == "bluez-unavailable"
-        })
-        .await;
+        let service = service.take().unwrap();
+        service.release_name("org.bluez").await.unwrap();
+        watched.until(|it| is_away(&it.seen)).await.unwrap();
+        until(&mut caller, is_away).await;
         let _replacement = bluez(&bus, allowed.clone(), attempts.clone()).await;
-        snapshot_when(&proxy, |value| {
-            value["data"]["snapshot"]["management"]["trust_after_pair"] == false
-        })
-        .await;
-        let name = "org.laufan.BluetoothDaemon".try_into().unwrap();
-        assert_eq!(
-            owner_proxy.get_name_owner(name).await.unwrap(),
-            original_owner
-        );
+        until(&mut caller, does_not_trust).await;
+        // It is the same process, and whoever watches has heard all of it.
+        watched.until(|it| does_not_trust(&it.seen)).await.unwrap();
+        assert!(daemon.0.try_wait().unwrap().is_none());
         // Even with obexd present, default startup/recovery must not claim incoming transfers.
         assert_eq!(incoming_registrations.load(Ordering::SeqCst), 0);
     }
