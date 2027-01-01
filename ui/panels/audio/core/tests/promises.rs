@@ -1288,8 +1288,78 @@ fn what_is_pulled_out_of_its_socket_has_gone() {
     assert_eq!((id_of(&m, "Jack"), m.went.is_none()), (id, true));
 }
 
+/// `audio.list.empty`: a microphone in an empty socket has a row while it is open, or may be.
+/// It loses it when it is known to be shut, and then the panel is where it opens.
+#[test]
+fn an_open_microphone_in_an_empty_socket_has_a_row() {
+    let line = |muted| {
+        let mut state = room();
+        let told = empty(microphone("Line"));
+        state.things.push(Told { muted, ..told });
+        state
+    };
+    let listed = |m: &Model| {
+        let line = id_of(m, "Line");
+        m.listed().contains(&line)
+    };
+    for (muted, gate) in [(Some(false), Gate::Open), (None, Gate::Unsure)] {
+        let mut m = panel_of(line(muted));
+        let id = id_of(&m, "Line");
+        assert!(!m.sockets && listed(&m), "{muted:?}");
+        m.choose(at(1), id);
+        assert_eq!(chosen(&m), "Line");
+        assert_eq!(m.end(m.this().unwrap()), End::Gate(gate));
+        m.show_sockets(at(2), true);
+        m.show_sockets(at(3), false);
+        assert_eq!(chosen(&m), "Line", "it keeps its row");
+        tell(&mut m, 4, line(Some(true)));
+        assert_eq!((chosen(&m).as_str(), listed(&m)), ("Box", false));
+    }
+    // One that is empty and shut has none, and neither has an output that sounds.
+    assert!(!listed(&panel_of(line(Some(true)))));
+    let mut state = room();
+    state.things.push(empty(output("Line")));
+    assert!(!listed(&panel_of(state)));
+}
+
+/// `audio.list.empty`, `audio.list.chosen`: an answer, too, can show that it is shut. Then the
+/// chosen one has no row any more.
+#[test]
+fn a_microphone_in_an_empty_socket_is_left_when_an_answer_shows_it_shut() {
+    let line = |used: &str| {
+        let mut state = room();
+        state.things.push(empty(microphone("Line")));
+        state.microphone = Some(text(&format!("key {used}")));
+        state
+    };
+    for answers in [Reply::Refused, Reply::Unknown] {
+        let mut m = panel_of(line("Line"));
+        let id = id_of(&m, "Line");
+        let opens = m.wish(at(1), Wish::Gate);
+        assert_eq!(only(&opens).want, Want::Open);
+        // Another one is used by now, but this one may still open.
+        tell(&mut m, 2, line("Desk"));
+        m.choose(at(1000), id);
+        assert_eq!(chosen(&m), "Line");
+        let ask = only(&opens).number;
+        let answer = News::Answer {
+            ask,
+            reply: answers,
+        };
+        m.hear(at(1001), &answer);
+        if answers == Reply::Unknown {
+            assert_eq!((chosen(&m).as_str(), m.gate(id)), ("Line", Gate::Unsure));
+            let shuts = m.wish(at(1002), Wish::Gate);
+            tell(&mut m, 1003, line("Desk"));
+            done(&mut m, 1004, &shuts);
+        }
+        assert_eq!(m.gate(id), Gate::Shut);
+        assert_eq!(chosen(&m), "Box", "{answers:?}");
+    }
+}
+
 /// `audio.list.empty`, `audio.mic.shut`: the switch is about every microphone, and names
-/// the one that is open, though it has no row.
+/// the one that is open.
 #[test]
 fn an_open_microphone_in_an_empty_socket_is_not_called_shut() {
     let line = |muted| {

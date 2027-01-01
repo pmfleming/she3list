@@ -1,6 +1,6 @@
 //! The record of the panel, and what can be read from it at once.
 
-use crate::gate::Turning;
+use crate::gate::{Gate, Turning};
 use crate::hand::{Hand, Wait};
 use crate::level::known;
 use crate::seam::{Ask, Kind, Now, Setting, Settings, ThingId, Told, Want};
@@ -480,9 +480,14 @@ impl Model {
     }
 
     /// Has it a row? An empty socket has one only if the owner wants to see those, or while
-    /// it is in use.
+    /// it is in use, or has a microphone that is open or may be.
     pub fn is_listed(&self, thing: &Thing) -> bool {
-        self.sockets || !thing.told.empty || self.is_used(thing.id)
+        self.sockets || !thing.told.empty || self.is_used(thing.id) || self.may_hear(thing)
+    }
+
+    /// Is it a microphone that is open, or may be?
+    pub fn may_hear(&self, thing: &Thing) -> bool {
+        thing.told.kind == Kind::Microphone && self.gate(thing.id) != Gate::Shut
     }
 
     /// The things that have a row, in their order.

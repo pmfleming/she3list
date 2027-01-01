@@ -392,7 +392,8 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
     // audio.list.empty
     let listed = m.listed();
     for thing in &m.things {
-        let seen = !thing.told.empty || m.sockets || m.is_used(thing.id);
+        let open = thing.told.kind == Kind::Microphone && m.gate(thing.id) != Gate::Shut;
+        let seen = !thing.told.empty || m.sockets || m.is_used(thing.id) || open;
         prop_assert_eq!(listed.contains(&thing.id), seen);
     }
     // audio.list.order

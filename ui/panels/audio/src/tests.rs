@@ -838,6 +838,34 @@ fn a_listener_may_be_heard_by_a_microphone_that_is_not_listed() {
     }
 }
 
+/// `audio.list.empty`: an open microphone is never without a row, whatever its socket says.
+#[test]
+fn an_open_microphone_in_an_empty_socket_is_in_the_list() {
+    let line = "Microphone socket";
+    let mut desk = Desk::open();
+    assert!(!desk.rows().contains(&line.into()));
+    for (muted, end) in [(Some(false), "Open"), (None, "Open?")] {
+        desk.change(|it| it.of("line").muted = muted);
+        assert!(desk.rows().contains(&line.into()), "{end}");
+        assert_eq!(described(&mut desk, line), end);
+        let id = desk.id(line);
+        let quiet = desk.look(|it| {
+            let audio = it.panel();
+            let mut things = audio.model.things.iter();
+            audio
+                .row_look(things.find(|it| it.id.0 == id).unwrap())
+                .quiet
+        });
+        assert!(!quiet, "it is not pale");
+    }
+    desk.change(|it| it.of("line").muted = Some(false));
+    desk.keys("m i c r o p h o n e space s o c k");
+    assert_eq!(desk.rows(), [line], "the search finds it");
+    desk.keys("escape").choose(line).keys("alt-w").wait(800);
+    assert!(!desk.rows().contains(&line.into()));
+    assert_eq!(desk.chosen(), SPEAKER);
+}
+
 /// The setting is one of the panel. The daemon hears nothing of it.
 #[test]
 fn empty_sockets_are_listed_if_the_owner_wants_them() {

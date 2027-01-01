@@ -135,8 +135,8 @@ A level in another colour says "Asked for" or "Not confirmed" beside the number.
 ### An empty socket
 
 A socket for headphones or a microphone can say that nothing is in it. While the setting
-*Show empty sockets* is off, and it is at first, such a socket has no row and no words. When
-it is on, it stands after the others of its kind, pale, with "Nothing plugged in".
+*Show empty sockets* is off, and it is at first, such a socket has no row and no words, but
+for one that is in use and a microphone that is open or may be. When the setting is on, it stands after the others of its kind, pale, with "Nothing plugged in".
 
 **What it says is no proof:** some sockets do not notice what is in them. So:
 
@@ -147,7 +147,7 @@ it is on, it stands after the others of its kind, pale, with "Nothing plugged in
 | Its level and its mute can be set | As for any device that is not in use. |
 | No program can be sent there | It is not among the goals, and nothing can be pulled onto it, until it is in use. |
 | It is no way back to music quality | Alt N looks for a microphone that is there. |
-| An open microphone in it counts | The switch over the list is about every microphone. It names this one, also without a row, and shuts it; and with a row it says "Open", not "Nothing plugged in". |
+| An open microphone in it counts | The switch over the list is about every microphone. It names this one and shuts it. While it is open, or may be, it has a row also with the setting off, which says "Open" or "Open?", not "Nothing plugged in", and is not pale. When it is known to be shut, the row goes; if it was the chosen one, the panel is where it opens. |
 
 When something is plugged in, a device has come, and when it is pulled out it has gone: the
 panel says so, as of any other. Only a socket that stays in use stays the same.
@@ -460,7 +460,7 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. What is called as a part of the panel is told from that part. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. | P |
 | `audio.told.marker` | While a program or a place to go to is being chosen, the picture tells where the marker is, and of how many. | |
 | `audio.told.seen` | What a line, a colour or a sign shows is also told in words. | |
-| `audio.list.empty` | An empty socket has a row only if the setting says so, or while it is in use. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
+| `audio.list.empty` | An empty socket has a row only if the setting says so, while it is in use, or while its microphone is open or may be. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
 | `audio.list.most` | However much the daemon tells, no more is kept than the bounds of "More than can be shown"; the device in use is always kept, then what is open, plays or listens; what is left out is counted, an open microphone among it is not called shut and can be shut, and nobody who listens to one is said to hear nothing. | |
@@ -555,6 +555,12 @@ Eight questions were asked here. The owner answered them on 31 December 2026.
    send `Want::Level` with the level and the mute in one request, or with today's daemon
    `audio.adjust {delta_percent}` with 5, -5, 1 or -1, which it does already.
 
+Four more were found in a review. The owner answered them on 1 January 2027.
+
+9. **Shall an open microphone in an empty socket have a row, also with the setting off?** "Yes".
+   Built: one that is open, or may be, has a row. One that is only empty and shut stays hidden.
+   See "An empty socket" in section 1, and `audio.list.empty`.
+
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
 in the kit.
@@ -564,11 +570,6 @@ in the kit.
 These were found in a review. Each is as it was built, and nothing was changed: the owner is
 to say what is wanted.
 
-1. **An open microphone in an empty socket has no row.** *Show empty sockets* is off. The
-   daemon tells a microphone socket that says that it is empty, is not in use, and is open.
-   The switch over the list is on and its tip is "Shut Microphone socket", so it can be shut
-   at once; but no row says "Open", and the search does not find it. If nobody knows whether
-   it is open, the switch says that one may be open, and nothing says which. Shall such a socket have a row while it is open or may be, also with the setting off?
 2. **Enter can make it louder by more than 30% without a word.** The speaker is at 85%. Alt T,
    then ↓: 80% is asked for, done and told. Now a volume key elsewhere sets 20%. What the
    daemon tells does not move a level that the hand has moved, so the picture stays at 80%,

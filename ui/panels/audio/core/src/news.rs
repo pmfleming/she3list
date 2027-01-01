@@ -262,7 +262,23 @@ impl Model {
                 }
             }
         }
+        self.leave_without_row(&mut turn);
         turn
+    }
+
+    /// A microphone in an empty socket has lost its row, because it is known to be shut now.
+    /// If it was the chosen one, the panel is where it opens.
+    fn leave_without_row(&mut self, turn: &mut Turn) {
+        let listed = match self.this() {
+            Some(thing) => self.is_listed(thing),
+            None => true,
+        };
+        if !listed {
+            self.bring_back(turn);
+            let first = self.first_listed();
+            self.choose_quietly(first);
+            self.guard = self.now.ms.saturating_add(GUARD_MS);
+        }
     }
 
     /// The daemon does not answer any more. What it told last stays for a moment, for it

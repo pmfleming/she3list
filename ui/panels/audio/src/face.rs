@@ -98,7 +98,7 @@ impl Audio {
         row.note = self.voice().apart(thing).into();
         let empty = thing.told.empty;
         row.live = model.is_used(thing.id);
-        row.quiet = empty && !row.live;
+        row.quiet = empty && !row.live && !model.may_hear(thing);
         let word = |word: &'static str| self.words.show(word);
         row.lamp = row.live.then(|| match empty {
             true => (word("Nothing plugged in"), Tone::Warn),
