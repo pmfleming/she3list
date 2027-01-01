@@ -7,18 +7,17 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use app_api::events::{Data, Event, SubscribedData};
-use app_api::methods::{Revision, UpdateSettings};
-use app_api::params::UpdateSettingsParams;
-use app_api::replies::{self, ErrorCode, Reply, Subscribed};
-use app_api::{API, AppDaemon, ClientMessage, ClientRequest, stream};
 use client::{Asked, Client, Error, Limits, NotSent, Options, Presence, Unknown, Update, Why};
 use futures_lite::future::{block_on, or};
+use lines::{API, CHANGES, Event, LinesDaemon, Revision, Write, WriteParams};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{
-    ApiIdentity, event_message, protocol_error_message, response_error_message, response_message,
-    success, transport_error_message,
+    ApiIdentity, ClientMessage, ClientRequest, event_message, protocol_error_message,
+    response_error_message, response_message, success, transport_error_message,
 };
+
+#[path = "support/lines.rs"]
+mod lines;
 
 const LONG: Duration = Duration::from_secs(10);
 const SOON: Duration = Duration::from_millis(100);
@@ -46,17 +45,17 @@ impl Place {
         UnixListener::bind(self.path()).unwrap()
     }
 
-    fn client(&self) -> Client<AppDaemon> {
+    fn client(&self) -> Client<LinesDaemon> {
         self.client_with(Limits::default())
     }
 
-    fn client_with(&self, limits: Limits) -> Client<AppDaemon> {
+    fn client_with(&self, limits: Limits) -> Client<LinesDaemon> {
         start(&self.path(), limits)
     }
 }
 
-fn start(path: &Path, limits: Limits) -> Client<AppDaemon> {
-    let (client, work) = Client::new(Options::new(AppDaemon, path).limits(limits));
+fn start(path: &Path, limits: Limits) -> Client<LinesDaemon> {
+    let (client, work) = Client::new(Options::new(LinesDaemon, path).limits(limits));
     std::thread::spawn(move || block_on(work));
     client
 }
@@ -107,12 +106,12 @@ impl Peer {
         self.raw(format!("{message}\n").as_bytes());
     }
 
-    fn reply(&mut self, id: &str, reply: Reply) {
-        self.say(&response_message(id, replies::success(reply)));
+    fn reply(&mut self, id: &str, reply: Value) {
+        self.say(&response_message(id, reply));
     }
 
     fn revision(&mut self, id: &str, revision: u64) {
-        self.reply(id, Reply::Revision { revision });
+        self.reply(id, lines::success(json!({"revision": revision})));
     }
 
     /// Takes a subscription and gives it a name.
@@ -120,18 +119,12 @@ impl Peer {
         let ClientRequest::Subscribe { id, streams } = self.read() else {
             panic!("not a subscription");
         };
-        let subscription = replies::Subscription { id: name.into() };
-        self.reply(&id, Reply::Subscribed(Subscribed { subscription }));
+        self.reply(&id, lines::subscribed(name));
         streams
     }
 
-    fn event(&mut self, event: Event<'_>) {
-        let stream = event.stream.to_string();
-        self.say(&event_message(&stream, event.into_value()));
-    }
-
     fn changed(&mut self, name: &str, revision: u64) {
-        self.event(Event::changed(stream::APPLICATIONS, name, revision));
+        self.say(&lines::changed(name, revision));
     }
 }
 
@@ -144,25 +137,22 @@ fn wait<T>(work: impl Future<Output = T>) -> T {
     .expect("nothing came")
 }
 
-fn ask(client: &Client<AppDaemon>) -> Asked<u64> {
+fn ask(client: &Client<LinesDaemon>) -> Asked<u64> {
     client.call::<Revision>(&json!({}), LONG)
 }
 
-fn changes(client: &Client<AppDaemon>) -> client::Subscription<Event<'static>> {
-    client.subscribe(&[stream::APPLICATIONS], Event::parse)
+fn changes(client: &Client<LinesDaemon>) -> client::Subscription<Event> {
+    client.subscribe(&[CHANGES], Event::parse)
 }
 
-fn revision_of(update: Option<Update<Event<'static>>>) -> u64 {
+fn revision_of(update: Option<Update<Event>>) -> u64 {
     match update {
-        Some(Update::Event(event)) => match event.data {
-            Data::Changed(data) => data.revision,
-            other => panic!("{other:?}"),
-        },
+        Some(Update::Event(Event::Changed(revision))) => revision,
         other => panic!("{other:?}"),
     }
 }
 
-fn becomes(client: &Client<AppDaemon>, wanted: &Presence) {
+fn becomes(client: &Client<LinesDaemon>, wanted: &Presence) {
     let mut presences = client.presences();
     wait(async { while presences.next().await.as_ref() != Some(wanted) {} });
 }
@@ -203,12 +193,11 @@ fn refusals_are_typed_and_say_what_became_of_the_request() {
         wait(asked).unwrap_err()
     };
 
-    let error =
-        answer(&|id| response_message(id, replies::error(ErrorCode::StaleState, "it has changed")));
+    let error = answer(&|id| response_message(id, lines::refusal("stale-state", "it has changed")));
     let Error::Refused(error) = error else {
         panic!("{error:?}");
     };
-    assert_eq!(ErrorCode::parse(&error.code), Some(ErrorCode::StaleState));
+    assert_eq!(error.code, "stale-state");
 
     // The socket answers instead of the daemon.
     let error = answer(&|id| {
@@ -225,7 +214,7 @@ fn refusals_are_typed_and_say_what_became_of_the_request() {
     assert_eq!(error, Error::Unknown(Unknown::Reported("too slow".into())));
 
     // An answer of another type concerns only who asked.
-    let error = answer(&|id| response_message(id, success(API, json!({"revision": "many"}))));
+    let error = answer(&|id| response_message(id, lines::success(json!({"revision": "many"}))));
     assert!(matches!(error, Error::Unreadable(_)), "{error:?}");
     let error = answer(&|id| response_message(id, json!({"new": "envelope"})));
     assert!(matches!(error, Error::Unreadable(_)), "{error:?}");
@@ -253,7 +242,7 @@ fn without_a_daemon_requests_fail_at_once_and_it_is_found_when_it_comes() {
     let listener = place.listen();
     client.hurry();
     let mut peer = Peer::accept(&listener);
-    assert_eq!(peer.subscribe("one"), [stream::APPLICATIONS]);
+    assert_eq!(peer.subscribe("one"), [CHANGES]);
     assert_eq!(wait(changes.next()), Some(Update::Began));
     assert_eq!(client.presence(), Presence::Here);
 }
@@ -281,7 +270,7 @@ fn a_daemon_that_goes_in_the_middle_leaves_nobody_waiting() {
 
     // It comes back by itself. The old name of the subscription means nothing now.
     let mut peer = Peer::accept(&listener);
-    assert_eq!(peer.subscribe("two"), [stream::APPLICATIONS]);
+    assert_eq!(peer.subscribe("two"), [CHANGES]);
     peer.changed("one", 98);
     peer.changed("two", 2);
     let mut told = Vec::new();
@@ -445,26 +434,16 @@ fn a_flood_is_cut_short_and_said_so() {
     let mut changes = changes(&client);
     let mut peer = Peer::accept(&listener);
     peer.subscribe("one");
-    peer.event(Event::subscribed(
-        stream::APPLICATIONS,
-        "one",
-        SubscribedData {
-            catalog_revision: 1,
-            window_revision: 1,
-            settings_revision: 1,
-            runtime_revision: 1,
-        },
-    ));
-    let mut lines = String::new();
+    peer.say(&lines::event("one", "subscribed", json!({})));
+    let mut text = String::new();
     for revision in 1..=EVENTS {
-        let event = Event::changed(stream::APPLICATIONS, "one", revision).into_value();
-        lines += &format!("{}\n", event_message(stream::APPLICATIONS, event));
+        text += &format!("{}\n", lines::changed("one", revision));
     }
     // Nobody reads the events, and the daemon can write all the same. Answers come
     // through too.
     let asked = ask(&client);
     let id = peer.read_call();
-    peer.raw(lines.as_bytes());
+    peer.raw(text.as_bytes());
     peer.revision(&id, 5);
     assert_eq!(wait(asked), Ok(5));
 
@@ -492,14 +471,10 @@ fn an_event_that_cannot_be_read_is_a_missed_one() {
     let mut changes = changes(&client);
     let mut peer = Peer::accept(&listener);
     peer.subscribe("one");
-    let mut event = Event::changed(stream::APPLICATIONS, "one", 1).into_value();
-    event["data"] = json!({"revision": "many"});
-    peer.say(&event_message(stream::APPLICATIONS, event));
-    peer.say(&event_message(stream::APPLICATIONS, json!({"new": true})));
+    peer.say(&lines::event("one", "changed", json!({"revision": "many"})));
+    peer.say(&event_message(CHANGES, json!({"new": true})));
     // Of a newer daemon: passed over.
-    let mut event = Event::changed(stream::APPLICATIONS, "one", 1).into_value();
-    event["event"] = "renamed".into();
-    peer.say(&event_message(stream::APPLICATIONS, event));
+    peer.say(&lines::event("one", "renamed", json!({"revision": 1})));
     peer.changed("one", 4);
     assert_eq!(wait(changes.next()), Some(Update::Began));
     let mut missed = 0;
@@ -545,7 +520,7 @@ fn a_refused_subscription_is_told_and_tried_again() {
     let ClientRequest::Subscribe { id, .. } = peer.read() else {
         panic!();
     };
-    let refusal = replies::error(ErrorCode::SubscriptionUnavailable, "too many");
+    let refusal = lines::refusal("subscription-unavailable", "too many");
     peer.say(&response_message(&id, refusal));
     let Some(Update::Refused(Error::Refused(error))) = wait(changes.next()) else {
         panic!("not refused");
@@ -579,17 +554,14 @@ fn a_daemon_that_does_not_read_blocks_nobody() {
     let client = place.client();
     let mut peer = Peer::accept(&listener);
     // More than the socket holds.
-    let params = UpdateSettingsParams {
-        target_id: "x".repeat(900_000),
-        category: None,
-        new_workspace: None,
-        autostart: None,
+    let params = WriteParams {
+        text: "x".repeat(900_000),
     };
     // Writing the JSON takes a while too, on a busy machine and unoptimised.
     let patience = Duration::from_secs(3);
     let begun = Instant::now();
     let stuck: Vec<_> = (0..4)
-        .map(|_| client.call::<UpdateSettings>(&params, patience))
+        .map(|_| client.call::<Write>(&params, patience))
         .collect();
     let small = client.call::<Revision>(&json!({}), patience);
     assert!(begun.elapsed() < patience, "calling waits");
@@ -647,7 +619,7 @@ fn everything_ends_with_its_owner() {
     let listener = place.listen();
 
     // The work ends when nobody needs it any more, and not before.
-    let (client, work) = Client::new(Options::new(AppDaemon, place.path()));
+    let (client, work) = Client::new(Options::new(LinesDaemon, place.path()));
     let work = std::thread::spawn(move || block_on(work));
     let mut peer = Peer::accept(&listener);
     let mut changes = changes(&client);
@@ -658,7 +630,7 @@ fn everything_ends_with_its_owner() {
     work.join().unwrap();
 
     // Whoever still waits when the work is dropped is told so.
-    let (client, work) = Client::new(Options::new(AppDaemon, place.path()));
+    let (client, work) = Client::new(Options::new(LinesDaemon, place.path()));
     let mut presences = client.presences();
     let asked = ask(&client);
     drop(work);
