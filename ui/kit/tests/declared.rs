@@ -11,7 +11,9 @@ use kit::chart::{Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports, State, Typed, components};
+use kit::fan::{Fan, FanData, Hold, Waves};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::flow::{Column, ColumnData, Seat, Stand as On};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
 use kit::lines::{
@@ -124,6 +126,7 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
             Position::On,
             Position::Mixed,
             Position::Unknown,
+            Position::Doubt,
         ];
         let all = all.into_iter().zip(1..);
         all.map(|(position, id)| Switch::new(switch(id, position), reporter).into_any_element())
@@ -136,6 +139,7 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
             "Switch label=Wi-Fi toggled=True",
             "Switch label=Wi-Fi description=On for some toggled=Mixed",
             "Switch label=Wi-Fi description=Not known toggled=Mixed",
+            "Switch label=Wi-Fi description=Not known, it may be on toggled=Mixed",
         ]
     );
 }
@@ -376,6 +380,141 @@ fn a_value_on_a_line_is_told_in_words(cx: &mut TestAppContext) {
             "Slider label=Loudness value= description=Several values",
             "Slider label=Charge value=20% to 80%",
             "Slider label=Place value=1:20",
+        ]
+    );
+}
+
+fn fan() -> FanData {
+    FanData {
+        id: 5,
+        name: "Level of Moss".into(),
+        asleep: None,
+        value: "60%".into(),
+        hue: Hue::Teal,
+        share: Some(0.6),
+        waves: Waves::Plain,
+        hold: Hold::Known,
+        was: None,
+        typed: None,
+        sign: None,
+    }
+}
+
+/// What its colours and its signs mean is told in words.
+#[gpui::test]
+fn a_level_as_waves_is_told_with_all_that_they_show(cx: &mut TestAppContext) {
+    let said = Fan::describe(&fan());
+    let whole = Reports::Press(Part::Field(5, Spot::Whole));
+    let picture = Described::new(Kind::Track).reports(Reports::Picture(5));
+    assert_eq!((said.reports, &said.parts[..]), (whole, &[picture][..]));
+    let held = FanData {
+        was: Some(0.8),
+        ..fan()
+    };
+    assert_eq!(Fan::describe(&held).states, [State::Editing]);
+    let told = told(cx, |reporter, _| {
+        let all = [
+            fan(),
+            FanData {
+                hold: Hold::Asked,
+                ..fan()
+            },
+            FanData {
+                waves: Waves::Quiet,
+                sign: Some(Sign::Mute),
+                ..fan()
+            },
+            FanData {
+                waves: Waves::Poor,
+                value: "60%?".into(),
+                hold: Hold::Unsure,
+                ..fan()
+            },
+            FanData {
+                value: "Not known".into(),
+                share: None,
+                asleep: Some(because!("No level known").into()),
+                ..fan()
+            },
+        ];
+        let all = all.into_iter().zip(1..);
+        let all = all.map(|(data, id)| Fan::new(FanData { id, ..data }, 190., reporter));
+        all.map(IntoElement::into_any_element).collect()
+    });
+    assert_eq!(
+        told,
+        [
+            "Slider label=Level of Moss value=60%",
+            "Slider label=Level of Moss value=60% description=Busy",
+            "Slider label=Level of Moss value=60% description=Nothing comes through",
+            "Slider label=Level of Moss value=60%? description=Not at its best",
+            "Slider label=Level of Moss value=Not known description=No level known",
+        ]
+    );
+}
+
+fn column(stands: [On; 2]) -> ColumnData {
+    let seat = |name: &'static str, note: &'static str, stand| Seat {
+        icon: Sign::Tag.into(),
+        hue: Hue::Teal,
+        live: false,
+        name: name.into(),
+        sign: None,
+        note: note.into(),
+        tone: Tone::Plain,
+        stand,
+    };
+    ColumnData {
+        id: 6,
+        name: "Programs on Moss".into(),
+        asleep: None,
+        places: vec![
+            seat("Fern", "40%", stands[0]),
+            Seat {
+                live: true,
+                ..seat("Reed", "", stands[1])
+            },
+        ],
+        before: "".into(),
+        after: "2 more ↓".into(),
+    }
+}
+
+/// So a marker that goes along is heard to do so.
+#[gpui::test]
+fn a_column_tells_of_the_marked_one_or_the_chosen_one_or_all(cx: &mut TestAppContext) {
+    let said = Column::describe(&column([On::Plain, On::Aside]));
+    let whole = Reports::Press(Part::Field(6, Spot::Whole));
+    let picture = Described::new(Kind::Track).reports(Reports::Picture(6));
+    assert_eq!((said.reports, &said.parts[..]), (whole, &[picture][..]));
+    let nobody = ColumnData {
+        places: Vec::new(),
+        after: "".into(),
+        ..column([On::Plain; 2])
+    };
+    let Kind::Picture { value: None, .. } = Column::describe(&nobody).kind else {
+        panic!("there is nothing to tell");
+    };
+    let told = told(cx, |reporter, _| {
+        let asleep = ColumnData {
+            asleep: Some(because!("Only programs are sent").into()),
+            ..column([On::Marked, On::Chosen])
+        };
+        let all = [
+            column([On::Plain, On::Aside]),
+            column([On::Plain, On::Chosen]),
+            asleep,
+        ];
+        let all = all.into_iter().zip(1..);
+        let all = all.map(|(data, id)| Column::new(ColumnData { id, ..data }, 190., reporter));
+        all.map(IntoElement::into_any_element).collect()
+    });
+    assert_eq!(
+        told,
+        [
+            "Image label=Programs on Moss value=Fern, 40% · Reed, In use · 2 more ↓",
+            "Image label=Programs on Moss value=Reed, In use",
+            "Image label=Programs on Moss value=Fern, 40% description=Only programs are sent",
         ]
     );
 }
@@ -709,6 +848,10 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
                 gone: true,
                 ..plain(4, "Slate")
             },
+            RowData {
+                warns: Some(Sign::Call),
+                ..plain(5, "Sedge")
+            },
         ];
         let rows = rows.map(|data| Row::new(data, Chosen::No, reporter));
         rows.map(IntoElement::into_any_element).into()
@@ -720,6 +863,7 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
             "ListItem label=Fern description=Out of reach selected=false",
             "ListItem label=Reed description=Not allowed selected=false",
             "ListItem label=Slate description=Gone selected=false",
+            "ListItem label=Sedge description=Not at its best selected=false",
         ]
     );
 }

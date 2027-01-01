@@ -1,22 +1,35 @@
 //! Where something goes: things side by side, each on a seat, and lines between them.
 //! A line is as thick as what flows along it is loud.
 //!
-//! Everything here is a mark for a [`crate::chart::Drawing`], made by plain functions.
-//! At most [`MOST`] seats are seen at once; the owner says which, and how many there are
-//! before and after them.
+//! The seats are a [`Column`]. The lines and their ends are marks for the
+//! [`crate::chart::Drawing`] that lies under it, made by plain functions. At most [`MOST`]
+//! seats are seen at once; the owner says which, and how many there are before and after
+//! them.
 
-use gpui::{Rgba, SharedString};
+use gpui::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba,
+    SharedString, Styled as _, Window, div,
+};
 
-use crate::chart::{From, Letters, Mark, Paint, Pen, Spot, Wide};
+use crate::chart::{Drawing, Fitted, From, Letters, Mark, Paint, Pen, Spot, Wide, scaled, wide};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::fitting::fitting;
 use crate::icons::{Icon, Sign};
-use crate::theme::mix;
+use crate::reason::Reason;
+use crate::row::tone_colour;
+use crate::seam::{Id, Part, Reporter, Spot as On};
+use crate::status::Tone;
+use crate::theme::{mix, palette};
 use crate::tokens::{Hue, Palette, radius};
 
 /// From the middle of one seat to that of the next.
 const PITCH: f32 = 72.;
 /// How high a seat is.
-pub const HIGH: f32 = 56.;
+const HIGH: f32 = 56.;
+/// How high a column is: [`MOST`] seats, and a line above and below that counts the others.
+pub const HEIGHT: f32 = 578.;
+/// The middle of a column, around which its seats stand.
+pub const MIDDLE: f32 = HEIGHT / 2.;
 /// So many are seen at most.
 pub const MOST: usize = 7;
 /// How high the line is that counts those that are not seen.
@@ -57,9 +70,9 @@ impl Flow {
     }
 }
 
-/// How thick a line is for so many percent.
-pub fn thick(level: u32) -> f32 {
-    2.5 + level.min(100) as f32 * 0.055
+/// How thick a line is for this share of the full loudness, 0 to 1.
+pub fn thick(share: f32) -> f32 {
+    2.5 + share.clamp(0., 1.) * 5.5
 }
 
 /// The places along a line that leaves and arrives level.
@@ -79,9 +92,9 @@ pub fn bend((x0, y0): Spot, (x1, y1): Spot) -> Vec<Spot> {
     (0..=PIECES).map(on).collect()
 }
 
-/// A line from one place to another.
-pub fn wire(from: Spot, to: Spot, level: u32, flow: Flow, colours: &Palette) -> Mark {
-    let (width, ink) = (thick(level), flow.ink(colours));
+/// A line from one place to another, for this share of the full loudness.
+pub fn wire(from: Spot, to: Spot, share: f32, flow: Flow, colours: &Palette) -> Mark {
+    let (width, ink) = (thick(share), flow.ink(colours));
     let pen = match flow {
         Flow::Still | Flow::Lit(_) => Pen::new(width, ink),
         // The ends of the pieces are round and reach into the gaps.
@@ -127,14 +140,16 @@ pub struct Seat {
     pub icon: Icon,
     /// The colour of that.
     pub hue: Hue,
-    /// It has a green dot: it is in use.
-    pub used: bool,
+    /// It is in use now, and has a green dot.
+    pub live: bool,
     /// Its name. Cut if it is too long.
     pub name: SharedString,
-    /// A few words under it, with a sign.
-    pub note: Option<(Option<Sign>, SharedString)>,
-    /// Those words are a warning.
-    pub warns: bool,
+    /// A sign before its note.
+    pub sign: Option<Sign>,
+    /// A few words under its name. Empty for none.
+    pub note: SharedString,
+    /// How the note sounds. Anything but plain is heavier.
+    pub tone: Tone,
     /// See [`Stand`].
     pub stand: Stand,
 }
@@ -145,8 +160,16 @@ pub fn cut(text: &str, letters: Letters, room: f32, wide: Wide) -> String {
 }
 
 impl Seat {
+    /// What it says, in words.
+    fn words(&self) -> String {
+        let live = State::Live.told().filter(|_| self.live);
+        let all = [self.name.as_ref(), self.note.as_ref()];
+        let all = all.into_iter().chain(live).filter(|it| !it.is_empty());
+        all.collect::<Vec<_>>().join(", ")
+    }
+
     /// What it is made of: `left` and `width` of the seat, and its middle.
-    pub fn marks(
+    fn marks(
         &self,
         (left, width): (f32, f32),
         middle: f32,
@@ -185,7 +208,7 @@ impl Seat {
             Icon::Art(art) => Mark::Art(art, corner(ART), ART),
             Icon::Sign(sign) => Mark::Sign(sign, corner(SIGN), SIGN, colours.accent_over),
         });
-        if self.used {
+        if self.live {
             let at = (disc.0 + 18., disc.1 + 18.);
             marks.push(Mark::Disc(at, 5., ground.unwrap_or(colours.card)));
             marks.push(Mark::Disc(at, 3., colours.ok));
@@ -205,46 +228,168 @@ impl Seat {
             Stand::Aside => (colours.ink_soft, colours.ink_soft),
             Stand::Plain | Stand::Marked => (colours.ink, colours.ink_soft),
         };
-        let foot = if self.note.is_some() {
-            middle - 3.
-        } else {
+        let foot = if self.note.is_empty() {
             middle + 5.
+        } else {
+            middle - 3.
         };
         let short = cut(&self.name, name, room, wide);
         marks.push(words((x, foot), short, name, ink));
-        if let Some((sign, note)) = &self.note {
-            let weight = if self.warns { 600. } else { 400. };
+        if !self.note.is_empty() {
+            let (weight, ink) = match self.tone {
+                Tone::Plain => (400., soft),
+                tone => (600., tone_colour(tone, colours)),
+            };
             let letters = Letters::new(12., weight);
-            let ink = if self.warns { colours.warn } else { soft };
             let mut from = x;
-            if let Some(sign) = sign {
-                marks.push(Mark::Sign(*sign, (x, middle + 2.5), NOTE, ink));
+            if let Some(sign) = self.sign {
+                marks.push(Mark::Sign(sign, (x, middle + 2.5), NOTE, ink));
                 from += NOTE + 4.;
             }
-            let note = cut(note, letters, room - (from - x), wide);
+            let note = cut(&self.note, letters, room - (from - x), wide);
             marks.push(words((from, middle + 13.), note, letters, ink));
         }
         marks
     }
 }
 
-/// Something that is counted at one end of a column, for those that are not seen.
-pub fn count(text: SharedString, (left, width): (f32, f32), top: f32, colours: &Palette) -> Mark {
-    Mark::Words {
-        at: (left + width / 2., top + COUNT / 2. + 4.5),
-        from: From::Middle,
-        text,
-        letters: Letters::new(13., 400.),
-        ink: colours.ink_strong,
+/// The data of a column of seats.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnData {
+    /// The field it belongs to.
+    pub id: Id,
+    /// What these things are, for assistive technology.
+    pub name: SharedString,
+    /// Why its field does not apply now. It still reports the hand.
+    pub asleep: Option<Reason>,
+    /// The things that are seen, at most [`MOST`].
+    pub places: Vec<Seat>,
+    /// How many there are before them, such as "2 more ↑". Empty for none.
+    pub before: SharedString,
+    /// The same of those after them.
+    pub after: SharedString,
+}
+
+/// Things on their seats, one under the other. Draws a [`ColumnData`] in the room it is given,
+/// and lets the hand take hold of them.
+#[derive(IntoElement)]
+pub struct Column {
+    data: ColumnData,
+    width: f32,
+    inset: f32,
+    reporter: Reporter,
+}
+
+impl Column {
+    /// A column that is `width` wide where there is room, and [`HEIGHT`] high.
+    pub fn new(data: ColumnData, width: f32, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            width,
+            inset: 0.,
+            reporter: reporter.clone(),
+        }
+    }
+
+    /// Its seats keep so far away from its edges, where a ring can be.
+    #[must_use]
+    pub fn inset(mut self, inset: f32) -> Self {
+        self.inset = inset;
+        self
     }
 }
 
-/// Which count of a column of this height is at this place: `true` for the one after
-/// all seats, `false` for the one before.
-pub fn count_at(height: f32, y: f32) -> Option<bool> {
+/// What a column is made of. `left` and `width` are those of its seats.
+fn column(
+    data: &ColumnData,
+    (left, width): (f32, f32),
+    colours: &Palette,
+    wide: Wide,
+) -> Vec<Mark> {
+    let count = data.places.len();
+    let seats = data.places.iter().enumerate();
+    let mut marks: Vec<Mark> = seats
+        .flat_map(|(at, place)| place.marks((left, width), seat(count, at, MIDDLE), colours, wide))
+        .collect();
+    for (text, top) in [(&data.before, 0.), (&data.after, HEIGHT - COUNT)] {
+        if !text.is_empty() {
+            marks.push(Mark::Words {
+                at: (left + width / 2., top + COUNT / 2. + 4.5),
+                from: From::Middle,
+                text: text.clone(),
+                letters: Letters::new(13., 400.),
+                ink: colours.ink_strong,
+            });
+        }
+    }
+    marks
+}
+
+impl Component for Column {
+    type Data = ColumnData;
+    const PURPOSE: &'static str =
+        "Things on their seats, one under the other, beside what they have to do with.";
+    const SCENES: &'static [&'static str] = &["seats"];
+
+    /// It tells of the thing with the marker, else of the one that is set, and of all of them
+    /// if there is neither: so what changes is what is heard.
+    fn describe(data: &ColumnData) -> Described {
+        let all = || data.places.iter();
+        let one = |stand| all().find(|it| it.stand == stand).map(Seat::words);
+        let value = one(Stand::Marked).or_else(|| one(Stand::Chosen));
+        let value = value.unwrap_or_else(|| {
+            let counts = [data.before.to_string(), data.after.to_string()];
+            let [before, after] = counts.map(|it| (!it.is_empty()).then_some(it));
+            let all = before.into_iter().chain(all().map(Seat::words));
+            all.chain(after).collect::<Vec<_>>().join(" · ")
+        });
+        let kind = Kind::Picture {
+            name: data.name.clone(),
+            value: (!value.is_empty()).then(|| value.into()),
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .reports(Reports::Press(Part::Field(data.id, On::Whole)))
+            .with_picture(data.id)
+    }
+}
+
+impl RenderOnce for Column {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self.data);
+        let Self {
+            data,
+            width,
+            inset,
+            reporter,
+        } = self;
+        let (id, hand) = (data.id, said.track(&reporter));
+        let draw = move |by: f32, window: &mut Window, cx: &mut App| -> AnyElement {
+            let seats = (inset, width - 2. * inset);
+            let marks = column(&data, seats, palette(cx), &|text, letters| {
+                wide(text, letters, window)
+            });
+            div()
+                .relative()
+                .size_full()
+                .child(Drawing::new(scaled(marks, by)))
+                .child(hand)
+                .into_any_element()
+        };
+        let picture = div()
+            .id(("column", id))
+            .size_full()
+            .child(Fitted::new((width, HEIGHT), draw));
+        said.put_on(picture, Some(&reporter))
+    }
+}
+
+/// Which count of a column is at this height: `true` for the one after all seats, `false`
+/// for the one before.
+pub fn count_at(y: f32) -> Option<bool> {
     if (0. ..=COUNT).contains(&y) {
         Some(false)
-    } else if (height - COUNT..=height).contains(&y) {
+    } else if (HEIGHT - COUNT..=HEIGHT).contains(&y) {
         Some(true)
     } else {
         None
@@ -258,9 +403,6 @@ mod tests {
     use super::*;
     use crate::icons::Art;
     use crate::tokens::DARK;
-
-    const ROOM: f32 = 578.;
-    const MIDDLE: f32 = 289.;
 
     fn half(text: &str, letters: Letters) -> f32 {
         text.chars().count() as f32 * letters.size / 2.
@@ -276,7 +418,7 @@ mod tests {
             }
             // The lines that count are above and below.
             prop_assert!(places[0] - HIGH / 2. >= COUNT);
-            prop_assert!(places[count - 1] + HIGH / 2. <= ROOM - COUNT);
+            prop_assert!(places[count - 1] + HIGH / 2. <= HEIGHT - COUNT);
         }
 
         #[test]
@@ -284,7 +426,7 @@ mod tests {
             prop_assume!(at < count);
             let y = seat(count, at, MIDDLE) + off;
             prop_assert_eq!(seat_at(count, y, MIDDLE), Some(at));
-            prop_assert_eq!(count_at(ROOM, y), None);
+            prop_assert_eq!(count_at(y), None);
         }
 
         #[test]
@@ -327,14 +469,14 @@ mod tests {
     fn between_two_seats_is_none() {
         assert_eq!(seat_at(2, MIDDLE, MIDDLE), None);
         assert_eq!(seat_at(0, MIDDLE, MIDDLE), None);
-        assert_eq!(count_at(ROOM, 3.), Some(false));
-        assert_eq!(count_at(ROOM, 570.), Some(true));
+        assert_eq!(count_at(3.), Some(false));
+        assert_eq!(count_at(570.), Some(true));
     }
 
     #[test]
     fn louder_is_thicker() {
-        assert!(thick(0) > 2. && thick(100) > thick(50));
-        assert_eq!(thick(250), thick(100));
+        assert!(thick(0.) > 2. && thick(1.) > thick(0.5));
+        assert_eq!(thick(2.5), thick(1.));
     }
 
     #[test]
@@ -342,10 +484,11 @@ mod tests {
         let seat = Seat {
             icon: Icon::Art(Art::Speaker),
             hue: Hue::Teal,
-            used: true,
+            live: true,
             name: "A name that is far too long for it".into(),
-            note: Some((Some(Sign::Mute), "Muted".into())),
-            warns: false,
+            sign: Some(Sign::Mute),
+            note: "Muted".into(),
+            tone: Tone::Plain,
             stand: Stand::Plain,
         };
         let marks = seat.marks((8., 184.), MIDDLE, &DARK, &half);

@@ -206,7 +206,7 @@ impl Row {
 impl Component for Row {
     type Data = Self;
     const PURPOSE: &'static str = "A thing in the list.";
-    const SCENES: &'static [&'static str] = &["rows", "players", "picker"];
+    const SCENES: &'static [&'static str] = &["rows", "players", "picker", "doubts"];
 
     fn describe(row: &Self) -> Described {
         let data = &row.data;
@@ -242,6 +242,7 @@ impl Component for Row {
             .is(State::Quiet, data.quiet)
             .is(State::Blocked, data.blocked)
             .is(State::Gone, data.gone)
+            .is(State::Poor, data.warns.is_some())
             .reports(reports(Part::Row(data.id)))
             .with(tick)
             .with(adds)

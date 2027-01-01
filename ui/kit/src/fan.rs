@@ -12,10 +12,10 @@ use gpui::{
 };
 
 use crate::chart::{Drawing, Fitted, From, Letters, Mark, Pen, Spot, Step, Wide, scaled, wide};
-use crate::declare::{Described, Kind};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::Sign;
 use crate::reason::Reason;
-use crate::seam::{Grip, Id, Reporter};
+use crate::seam::{Grip, Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::{Hue, Palette};
 
@@ -29,35 +29,40 @@ const FROM: f32 = 10.;
 const BESIDE: f32 = 24.;
 /// The hand is on the wave of 100% up to so far outside of it: to the edge of the picture.
 const OUTSIDE: f32 = BESIDE - FROM;
-/// Half the height of the wave of 0%, and how much each percent adds.
-const RISE: (f32, f32) = (14., 1.45);
+/// Half the height of the wave of 0%, and how much more that of 100% has.
+const RISE: (f32, f32) = (14., 145.);
 /// A wave is a piece of a circle this much larger than half its height.
 const BEND: f32 = 1.45;
-/// A percent for every wave.
-const EVERY: u32 = 5;
-/// The highest level that has a wave.
+/// So many waves there are, one for every 5%.
+const WAVES: u8 = 20;
+/// The hand sets whole percents, up to this one.
 const MOST: u32 = 100;
 
-/// The wave of a level: where it crosses the middle line, half its height, and the
+/// The share of the line at which a wave of so many percent is.
+fn share_of(percent: u32) -> f32 {
+    percent.min(MOST) as f32 / MOST as f32
+}
+
+/// The wave at this share: where it crosses the middle line, half its height, and the
 /// radius of its circle.
-fn wave(width: f32, level: u32) -> (f32, f32, f32) {
-    let level = level.min(MOST) as f32;
-    let half = RISE.0 + RISE.1 * level;
-    let x = FROM + (width - BESIDE) * level / 100.;
+fn wave(width: f32, share: f32) -> (f32, f32, f32) {
+    let share = share.clamp(0., 1.);
+    let half = RISE.0 + RISE.1 * share;
+    let x = FROM + (width - BESIDE) * share;
     (x, half, half * BEND)
 }
 
-/// Where the wave of a level is, `above` pixels over the middle line or under it.
+/// Where the wave of a share is, `above` pixels over the middle line or under it.
 /// `None` if it does not reach so far.
-pub fn place(width: f32, level: u32, above: f32) -> Option<f32> {
-    let (x, half, radius) = wave(width, level);
+pub fn place(width: f32, share: f32, above: f32) -> Option<f32> {
+    let (x, half, radius) = wave(width, share);
     (above.abs() <= half).then(|| x - radius + (radius * radius - above * above).sqrt())
 }
 
 /// Its outline.
-fn way(width: f32, level: u32) -> Vec<Step> {
-    let (_, half, radius) = wave(width, level);
-    let x = place(width, level, half).unwrap_or(0.);
+fn way(width: f32, share: f32) -> Vec<Step> {
+    let (_, half, radius) = wave(width, share);
+    let x = place(width, share, half).unwrap_or(0.);
     vec![
         Step::To((x, MIDDLE - half)),
         Step::Arc(radius, (x, MIDDLE + half)),
@@ -67,8 +72,8 @@ fn way(width: f32, level: u32) -> Vec<Step> {
 /// How far a place is from a wave itself: from its circle, or from one of its ends for a
 /// place over or under it. The second number says how far it is outside of the circle, for
 /// a place that is beside the wave and to the right of it.
-fn away(width: f32, level: u32, (x, above): Spot) -> (f32, Option<f32>) {
-    let (at, half, radius) = wave(width, level);
+fn away(width: f32, share: f32, (x, above): Spot) -> (f32, Option<f32>) {
+    let (at, half, radius) = wave(width, share);
     // The middle of the circle, as seen from the middle of the wave.
     let (x, end) = (
         x - at + radius,
@@ -82,25 +87,25 @@ fn away(width: f32, level: u32, (x, above): Spot) -> (f32, Option<f32>) {
     ((x - end).hypot(above.abs() - half), None)
 }
 
-/// The level whose wave is the nearest to a place on the picture, and how many pixels
+/// The percent whose wave is the nearest to a place on the picture, and how many pixels
 /// away it is. Left of the first wave it is 0%, and a little to the right of the last one
 /// 100%, as if the hand were on the wave. The corners beside its ends are empty.
 pub fn nearest(width: f32, (x, y): Spot) -> (u32, f32) {
     let above = y - MIDDLE;
-    if let Some(first) = place(width, 0, above)
+    if let Some(first) = place(width, 0., above)
         && x <= first
         && x > -BESIDE
     {
         return (0, 0.);
     }
-    if let (_, Some(out)) = away(width, MOST, (x, above)) {
+    if let (_, Some(out)) = away(width, 1., (x, above)) {
         return (MOST, (out - OUTSIDE).max(0.));
     }
     let mut found = (0, f32::MAX);
-    for level in 0..=MOST {
-        let (off, _) = away(width, level, (x, above));
+    for percent in 0..=MOST {
+        let (off, _) = away(width, share_of(percent), (x, above));
         if off < found.1 {
-            found = (level, off);
+            found = (percent, off);
         }
     }
     found
@@ -146,21 +151,23 @@ pub struct FanData {
     pub name: SharedString,
     /// Why its field does not apply now. It still reports the hand.
     pub asleep: Option<Reason>,
-    /// The level in words, for the same.
+    /// The level in words, such as "60%" or "85%?", or the one that is typed. It stands over
+    /// the waves, if there are any.
     pub value: SharedString,
     /// The colour of what it belongs to.
     pub hue: Hue,
-    /// In percent. More than 100 is shown as a number; the waves end at 100. `None` if
-    /// nobody knows it: then there are no waves, only a line.
-    pub level: Option<u32>,
-    /// See [`Waves`]. With an unknown level: whether the line is thin.
+    /// Where the thick wave is: the share of the loudness that was recorded, 0 to 1. What is
+    /// louder than that has 1, and only `value` says how loud it is. `None` if nobody knows:
+    /// then there are no waves, only a line.
+    pub share: Option<f32>,
+    /// See [`Waves`]. Without a share: whether the line is thin.
     pub waves: Waves,
     /// See [`Hold`].
     pub hold: Hold,
-    /// The one it was before it was taken into the hand.
-    pub was: Option<u32>,
-    /// One that is typed. It takes the place of the number.
-    pub typed: Option<u32>,
+    /// The share it had before it was taken into the hand.
+    pub was: Option<f32>,
+    /// The share that is typed. `value` says it then.
+    pub typed: Option<f32>,
     /// Why nothing is heard although there is a level, before the number.
     pub sign: Option<Sign>,
 }
@@ -169,7 +176,7 @@ pub struct FanData {
 pub fn marks(data: &FanData, width: f32, colours: &Palette, wide: Wide) -> Vec<Mark> {
     let hue = data.hue.rgba();
     let quiet = data.waves == Waves::Quiet;
-    let Some(level) = data.level else {
+    let Some(share) = data.share else {
         let pen = if quiet {
             Pen::new(3., colours.outline)
         } else {
@@ -178,11 +185,11 @@ pub fn marks(data: &FanData, width: f32, colours: &Palette, wide: Wide) -> Vec<M
         let line = vec![(FROM, MIDDLE), (width, MIDDLE)];
         return vec![Mark::Line(line, pen)];
     };
-    let mut marks: Vec<Mark> = (1..=MOST / EVERY)
+    let mut marks: Vec<Mark> = (1..=WAVES)
         .map(|at| {
-            let at = at * EVERY;
+            let at = f32::from(at) / f32::from(WAVES);
             let pen = match data.waves {
-                _ if at > level => Pen::new(4., colours.control_over),
+                _ if at > share => Pen::new(4., colours.control_over),
                 Waves::Plain => Pen::new(4., hue),
                 Waves::Quiet => Pen::new(4., colours.ink_faint),
                 Waves::Poor => Pen::dashes(4., (1., 8.), Hue::Sand.rgba()),
@@ -190,7 +197,7 @@ pub fn marks(data: &FanData, width: f32, colours: &Palette, wide: Wide) -> Vec<M
             Mark::Way(way(width, at), pen)
         })
         .collect();
-    if let Some(was) = data.was.filter(|was| *was != level) {
+    if let Some(was) = data.was.filter(|was| *was != share) {
         let pen = Pen::dashes(2., (3., 6.), colours.ink);
         marks.push(Mark::Way(way(width, was), pen));
     }
@@ -200,28 +207,27 @@ pub fn marks(data: &FanData, width: f32, colours: &Palette, wide: Wide) -> Vec<M
         Hold::Known if quiet => colours.ink_soft,
         Hold::Known => colours.accent_over,
     };
-    marks.push(Mark::Way(way(width, level), Pen::new(8., knob)));
+    marks.push(Mark::Way(way(width, share), Pen::new(8., knob)));
     if let Some(typed) = data.typed {
         let pen = Pen::dashes(3., (3., 7.), colours.accent_over);
         marks.push(Mark::Way(way(width, typed), pen));
     }
-    marks.extend(number(data, level, width, colours, wide));
+    marks.extend(number(data, width, colours, wide));
     marks
 }
 
 /// The number over the waves, with the reason why nothing is heard before it.
-fn number(data: &FanData, level: u32, width: f32, colours: &Palette, wide: Wide) -> Vec<Mark> {
+fn number(data: &FanData, width: f32, colours: &Palette, wide: Wide) -> Vec<Mark> {
     const LARGE: Letters = Letters::new(60., 650.);
     const SMALL: Letters = Letters::new(28., 500.);
     const SIGN: f32 = 30.;
     /// The line the letters stand on, and the middle of a sign beside them.
     const FOOT: f32 = 75.;
     const HEART: f32 = 54.;
-    let digits = data.typed.unwrap_or(level).to_string();
-    let unit = match data.hold {
-        Hold::Unsure if data.typed.is_none() => " % ?",
-        _ => " %",
-    };
+    // The signs after the number are small and stand apart.
+    let end = data.value.find(|letter: char| !letter.is_ascii_digit());
+    let (digits, signs) = data.value.split_at(end.unwrap_or(data.value.len()));
+    let unit: String = signs.chars().flat_map(|sign| [' ', sign]).collect();
     let ink = match data.hold {
         _ if data.typed.is_some() => colours.accent_over,
         Hold::Unsure => colours.warn,
@@ -235,8 +241,8 @@ fn number(data: &FanData, level: u32, width: f32, colours: &Palette, wide: Wide)
         colours.ink_soft
     };
     let before = if data.sign.is_some() { SIGN + 8. } else { 0. };
-    let first = wide(&digits, LARGE);
-    let left = (width - before - first - wide(unit, SMALL)) / 2.;
+    let first = wide(digits, LARGE);
+    let left = (width - before - first - wide(&unit, SMALL)) / 2.;
     let mut marks = Vec::new();
     if let Some(sign) = data.sign {
         marks.push(Mark::Sign(sign, (left, HEART - SIGN / 2.), SIGN, beside));
@@ -248,17 +254,13 @@ fn number(data: &FanData, level: u32, width: f32, colours: &Palette, wide: Wide)
         letters,
         ink,
     };
-    marks.push(words(left + before, digits, LARGE, ink));
-    marks.push(words(
-        left + before + first,
-        unit.into(),
-        SMALL,
-        colours.ink_soft,
-    ));
+    marks.push(words(left + before, digits.into(), LARGE, ink));
+    marks.push(words(left + before + first, unit, SMALL, colours.ink_soft));
     marks
 }
 
-/// Draws a [`FanData`] in the room it is given, and lets the hand take hold of it.
+/// A level as waves. Draws a [`FanData`] in the room it is given, and lets the hand take hold
+/// of it.
 #[derive(IntoElement)]
 pub struct Fan {
     data: FanData,
@@ -277,22 +279,37 @@ impl Fan {
     }
 }
 
+impl Component for Fan {
+    type Data = FanData;
+    const PURPOSE: &'static str =
+        "A level as waves: one for every 5%, and a thick one at the level itself.";
+    const SCENES: &'static [&'static str] = &["fans"];
+
+    fn describe(data: &FanData) -> Described {
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.was.is_some())
+            .is(State::Busy, data.hold == Hold::Asked)
+            .is(State::Silent, data.waves == Waves::Quiet)
+            .is(State::Poor, data.waves == Waves::Poor)
+            .reports(Reports::Press(Part::Field(data.id, On::Whole)))
+            .with_picture(data.id)
+    }
+}
+
 impl RenderOnce for Fan {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self.data);
         let Self {
             data,
             width,
             reporter,
         } = self;
-        let id = data.id;
-        let kind = Kind::Slider {
-            name: data.name.clone(),
-            value: data.value.clone(),
-        };
-        let said = Described::new(kind)
-            .asleep(data.asleep.clone())
-            .with_picture(id);
-        let hand = said.track(&reporter);
+        let (id, hand) = (data.id, said.track(&reporter));
         let draw = move |by: f32, window: &mut Window, cx: &mut App| -> AnyElement {
             let colours = palette(cx);
             let marks = marks(&data, width, colours, &|text, letters| {
@@ -311,7 +328,7 @@ impl RenderOnce for Fan {
             .cursor_ew_resize()
             .size_full()
             .child(Fitted::new((width, HEIGHT), draw));
-        said.put_on(picture, None)
+        said.put_on(picture, Some(&reporter))
     }
 }
 
@@ -322,14 +339,14 @@ mod tests {
     use super::*;
     use crate::tokens::DARK;
 
-    fn fan(level: Option<u32>) -> FanData {
+    fn fan(percent: Option<u32>) -> FanData {
         FanData {
             id: 1,
             name: "Level".into(),
             asleep: None,
-            value: "60%".into(),
+            value: percent.map_or("Not known".into(), |it| format!("{it}%").into()),
             hue: Hue::Steel,
-            level,
+            share: percent.map(share_of),
             waves: Waves::Plain,
             hold: Hold::Known,
             was: None,
@@ -364,11 +381,11 @@ mod tests {
         /// `fan.level.back`
         #[test]
         fn the_place_of_a_level_leads_back_to_it(
-            width in 150.0..220f32, level in 0..=100u32, share in -1.0..1f32,
+            width in 150.0..220f32, level in 0..=100u32, part in -1.0..1f32,
         ) {
-            let (_, half, _) = wave(width, level);
-            let above = half * share;
-            let x = place(width, level, above).unwrap();
+            let (_, half, _) = wave(width, share_of(level));
+            let above = half * part;
+            let x = place(width, share_of(level), above).unwrap();
             // No wave meets another one, not even at the ends.
             let (found, off) = nearest(width, (x, MIDDLE + above));
             prop_assert_eq!(found, level);
@@ -382,10 +399,10 @@ mod tests {
             width in 150.0..220f32, x in 0.0..260f32, y in 60.0..HEIGHT,
         ) {
             let points = (0..=MOST).flat_map(|level| {
-                let (_, half, _) = wave(width, level);
+                let (_, half, _) = wave(width, share_of(level));
                 (-40..=40).filter_map(move |part| {
                     let above = half * part as f32 / 40.;
-                    Some((place(width, level, above)?, MIDDLE + above))
+                    Some((place(width, share_of(level), above)?, MIDDLE + above))
                 })
             });
             let all = points.map(|(a, b)| (a - x).hypot(b - y));
@@ -418,7 +435,7 @@ mod tests {
         /// A smaller picture means the same.
         #[test]
         fn a_smaller_picture_means_the_same(level in 0..=100u32, by in 0.6..1f32) {
-            let x = place(190., level, 0.).unwrap();
+            let x = place(190., share_of(level), 0.).unwrap();
             let grip = Grip {
                 x: (x * by).round() as i32,
                 width: (190. * by).round() as u32,
@@ -436,10 +453,10 @@ mod tests {
     fn all_waves_are_on_the_picture() {
         for width in [170., 176., 190.] {
             for level in 0..=100 {
-                let (x, half, _) = wave(width, level);
+                let (x, half, _) = wave(width, share_of(level));
                 assert!(MIDDLE - half > 80., "under the number");
                 assert!(MIDDLE + half < HEIGHT && x < width);
-                assert!(place(width, level, half).unwrap() > -FROM);
+                assert!(place(width, share_of(level), half).unwrap() > -FROM);
             }
         }
     }
@@ -481,6 +498,7 @@ mod tests {
         assert_eq!(words(&drawn(&fan(Some(0)))), "0 %");
         let unsure = drawn(&FanData {
             hold: Hold::Unsure,
+            value: "85%?".into(),
             ..fan(Some(85))
         });
         assert_eq!(words(&unsure), "85 % ?");
@@ -489,8 +507,9 @@ mod tests {
     #[test]
     fn what_is_typed_takes_the_place_of_the_number() {
         let typed = drawn(&FanData {
-            typed: Some(4),
-            was: Some(60),
+            typed: Some(0.04),
+            value: "4%".into(),
+            was: Some(0.6),
             ..fan(Some(60))
         });
         assert_eq!(words(&typed), "4 %");

@@ -390,7 +390,8 @@ impl Desk {
     /// A place in the middle of a wave.
     fn wave(&self, level: u32) -> (f32, f32) {
         let (_, width) = self.look(|it| it.panel().about()).level();
-        let x = kit::fan::place(width, level, 0.).expect("the wave crosses the middle");
+        let x =
+            kit::fan::place(width, level as f32 / 100., 0.).expect("the wave crosses the middle");
         (x, kit::fan::MIDDLE)
     }
 
@@ -807,7 +808,7 @@ fn a_listener_may_be_heard_by_a_microphone_that_is_not_listed() {
         let note = desk.look(|view| {
             let audio = view.panel();
             let places = audio.scene_of(audio.model.this().unwrap()).column;
-            places[0].seat.note.clone().unwrap().1
+            places[0].seat.note.clone()
         });
         assert_eq!(&note[..], "May hear you");
     }

@@ -6,7 +6,7 @@
 
 use gpui::Rgba;
 use kit::chart::{From, Letters, Mark, Paint, Pen, Spot, Wide};
-use kit::flow::{self, Flow, HIGH, Seat, cut, jack, wire};
+use kit::flow::{self, Flow, Seat, cut, jack, wire};
 use kit::theme::mix;
 use kit::tokens::{Hue, Palette, radius};
 use kit::{Art, Sign};
@@ -23,7 +23,7 @@ pub const MIDDLE: f32 = 313.;
 /// The columns begin this far from the top,
 pub const TOP: f32 = 24.;
 /// and are so high.
-pub const COLUMN: f32 = 578.;
+pub const COLUMN: f32 = flow::HEIGHT;
 /// The square with the thing itself.
 const TILE: f32 = 108.;
 
@@ -65,13 +65,12 @@ impl About {
         }
     }
 
-    /// The seats in the column: how far in, and their width. Those that can be picked
-    /// keep away from the frame around it.
-    pub fn seats(self) -> (f32, f32) {
-        let (_, _, width) = self.column();
+    /// How far the seats keep away from the edges of the column. Those that can be picked
+    /// have a frame around them.
+    pub fn inset(self) -> f32 {
         match self {
-            Self::Program => (4., width - 8.),
-            _ => (0., width),
+            Self::Program => 4.,
+            _ => 0.,
         }
     }
 
@@ -119,8 +118,8 @@ pub fn end_of(about: About, count: usize, at: usize) -> Spot {
 pub struct Place {
     /// What sits there.
     pub seat: Seat,
-    /// The line to it: how thick, in percent, and how it looks.
-    pub wire: Option<(u32, Flow)>,
+    /// The line to it: as thick as for this share of the full loudness, and how it looks.
+    pub wire: Option<(f32, Flow)>,
     /// The end of the line.
     pub jack: Flow,
 }
@@ -216,13 +215,13 @@ pub fn marks(scene: &Scene, colours: &Palette, wide: Wide) -> Vec<Mark> {
     if let Some(gate) = &scene.gate {
         // Up to the gate. Behind it the lines go to those who listen.
         let flow = through(gate);
-        let level = if gate.open == Some(false) { 10 } else { 60 };
-        marks.push(wire((276., MIDDLE), (316., MIDDLE), level, flow, colours));
+        let share = if gate.open == Some(false) { 0.1 } else { 0.6 };
+        marks.push(wire((276., MIDDLE), (316., MIDDLE), share, flow, colours));
     }
     for (at, place) in scene.column.iter().enumerate() {
         let end = (out, flow::seat(count, at, MIDDLE));
-        if let Some((level, flow)) = place.wire {
-            marks.push(wire(end, (into, MIDDLE), level, flow, colours));
+        if let Some((share, flow)) = place.wire {
+            marks.push(wire(end, (into, MIDDLE), share, flow, colours));
         }
     }
     for (at, place) in scene.column.iter().enumerate() {
@@ -369,25 +368,6 @@ fn caption(scene: &Scene, colours: &Palette, wide: Wide) -> Vec<Mark> {
     marks
 }
 
-/// The seats of a column, which are drawn on its field.
-pub fn column(column: &Column, area: (f32, f32), colours: &Palette, wide: Wide) -> Vec<Mark> {
-    let middle = MIDDLE - TOP;
-    let count = column.places.len();
-    let mut marks: Vec<Mark> = (column.places.iter().enumerate())
-        .flat_map(|(at, place)| {
-            let at = flow::seat(count, at, middle);
-            place.seat.marks(area, at, colours, wide)
-        })
-        .collect();
-    let counts = [(&column.before, 0.), (&column.after, COLUMN - HIGH / 2.)];
-    for (text, top) in counts {
-        if !text.is_empty() {
-            marks.push(flow::count(text.clone().into(), area, top, colours));
-        }
-    }
-    marks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +393,7 @@ mod tests {
     #[test]
     fn everything_stands_around_one_line() {
         assert_eq!(TOP + kit::fan::MIDDLE, MIDDLE);
+        assert_eq!(TOP + flow::MIDDLE, MIDDLE);
         assert_eq!(end_of(About::Output, 1, 0), (198., MIDDLE));
         assert!(is_on_tile(About::Output, (294., MIDDLE)));
         assert!(!is_on_tile(About::Output, (198., MIDDLE)));

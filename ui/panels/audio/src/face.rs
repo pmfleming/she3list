@@ -15,9 +15,8 @@ use gpui::{
 };
 use kit::button::{Button, ButtonData, Place as Spot};
 use kit::chart::{Drawing, Fitted, scaled, wide};
-use kit::declare::{Described, Kind as Told};
 use kit::fan::{Fan, FanData, Hold, Waves};
-use kit::flow::{Flow, Seat, Stand};
+use kit::flow::{self, ColumnData, Flow, Seat, Stand};
 use kit::head::Tile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
@@ -68,6 +67,11 @@ fn portrait(kind: Kind, shape: Shape) -> (Art, Hue) {
 
 fn portrait_of(thing: &Thing) -> (Art, Hue) {
     portrait(thing.told.kind, thing.told.shape)
+}
+
+/// This level as the share of the loudness that was recorded. What is louder has all of it.
+fn share(percent: u32) -> f32 {
+    percent.min(100) as f32 / 100.
 }
 
 impl Audio {
@@ -139,10 +143,11 @@ impl Audio {
         let mut seat = Seat {
             icon: art.into(),
             hue,
-            used: false,
+            live: false,
             name: string(&thing.told.name).into(),
-            note: None,
-            warns: false,
+            sign: None,
+            note: SharedString::default(),
+            tone: Tone::Plain,
             stand: Stand::Plain,
         };
         let (wire, jack, here);
@@ -153,11 +158,11 @@ impl Audio {
                 Hears::Maybe => Flow::Unsure,
                 Hears::Nothing => Flow::Still,
             };
-            let level = if flow == Flow::Still { 10 } else { 60 };
-            wire = here.then_some((level, flow));
+            let loud = if flow == Flow::Still { 0.1 } else { 0.6 };
+            wire = here.then_some((loud, flow));
             jack = if here { flow } else { Flow::Still };
             if marked {
-                let note = match (here, flow, model.hears(thing)) {
+                seat.note = match (here, flow, model.hears(thing)) {
                     (true, Flow::Still, _) => self.words.say("Hears nothing"),
                     (true, Flow::Unsure, _) => self.words.say("May hear you"),
                     (true, ..) => self.words.say("Hears you"),
@@ -166,8 +171,8 @@ impl Audio {
                         self.words.say("May hear you")
                     }
                     _ => self.words.say("No microphone"),
-                };
-                seat.note = Some((None, note.into()));
+                }
+                .into();
             }
             // Only those that hear you stand out.
             if !here || flow != Flow::Lit(Hue::Rose) {
@@ -184,28 +189,27 @@ impl Audio {
                 Flow::Still
             };
             wire = match (here, moves) {
-                (true, _) if flow == Flow::Still => Some((10, flow)),
-                (true, _) => Some((level.unwrap_or(10), flow)),
-                (_, true) => Some((20, Flow::Meant)),
+                (true, _) if flow == Flow::Still => Some((0.1, flow)),
+                (true, _) => Some((level.map_or(0.1, share), flow)),
+                (_, true) => Some((0.2, Flow::Meant)),
                 _ => None,
             };
             jack = if moves { Flow::Meant } else { flow };
             let kept = model.pin(thing) != Pin::None;
-            seat.note = if here && thing.told.paused {
-                Some((Some(Sign::Pause), self.words.show("Paused")))
+            (seat.sign, seat.note) = if here && thing.told.paused {
+                (Some(Sign::Pause), self.words.show("Paused"))
             } else if here && thing.told.muted == Some(true) {
-                Some((Some(Sign::Mute), self.words.show("Muted")))
-            } else if here {
-                let says = level != Some(100) || marked;
-                says.then(|| (None, Self::percent(level)))
-            } else if kept || marked {
+                (Some(Sign::Mute), self.words.show("Muted"))
+            } else if here && (level != Some(100) || marked) {
+                (None, Self::percent(level))
+            } else if !here && (kept || marked) {
                 let name = match at {
                     Some(at) => self.voice().name(at),
                     None => self.words.say("No output"),
                 };
-                Some((kept.then_some(Sign::Pin), name.into()))
+                (kept.then_some(Sign::Pin), name.into())
             } else {
-                None
+                (None, SharedString::default())
             };
             if !here {
                 seat.stand = Stand::Aside;
@@ -241,15 +245,15 @@ impl Audio {
         let (_, hue) = portrait_of(chosen);
         let there = is && goal != Goes::Away && output.is_some();
         let sounds = model.sounds(chosen) && (there || meanwhile);
-        let level = model.level(chosen.id).unwrap_or(10);
+        let loud = model.level(chosen.id).map_or(0.1, share);
         let (wire, jack) = if moves && goal == aim {
-            (Some((30, Flow::Meant)), Flow::Meant)
+            (Some((0.3, Flow::Meant)), Flow::Meant)
         } else if (is || meanwhile) && sounds && !moves {
-            (Some((level, Flow::Lit(hue))), Flow::Lit(hue))
+            (Some((loud, Flow::Lit(hue))), Flow::Lit(hue))
         } else if is || meanwhile {
             // Where it is now keeps its colour while the marker looks elsewhere.
             let end = if sounds { Flow::Lit(hue) } else { Flow::Still };
-            (Some((10, Flow::Still)), end)
+            (Some((0.1, Flow::Still)), end)
         } else {
             (None, Flow::Still)
         };
@@ -299,13 +303,16 @@ impl Audio {
                 (art.into(), hue, self.voice().name(id))
             }
         };
+        let (sign, note) = note.unwrap_or_default();
+        let warns = unsure && !muted && matches!(goal, Goes::To(_));
         let seat = Seat {
             icon,
             hue,
-            used: matches!(goal, Goes::To(_)) && output == model.output,
+            live: matches!(goal, Goes::To(_)) && output == model.output,
             name: name.into(),
-            note: note.map(|(sign, text)| (sign, text.into())),
-            warns: unsure && !muted && matches!(goal, Goes::To(_)),
+            sign,
+            note: note.into(),
+            tone: if warns { Tone::Warn } else { Tone::Plain },
             stand: match () {
                 () if moves && goal == aim => Stand::Marked,
                 () if is => Stand::Chosen,
@@ -429,17 +436,20 @@ impl Audio {
         let shut = microphone && model.gate(thing.id) == Stands::Shut;
         let hand = model.hand.filter(|it| it.id == thing.id);
         let unsure = model.is_level_unsure(thing.id);
+        let typed = hand.and_then(|it| it.typed);
         let name = [&self.voice().name(thing.id)[..]];
         FanData {
             id: id.0,
             name: self.words.fill("Level of {}", &name).into(),
             asleep: None,
-            value: match level {
-                Some(_) => Self::percent(level),
-                None => self.words.show("Not known"),
+            value: match (level, typed) {
+                (_, Some(typed)) => Self::percent(Some(typed)),
+                (Some(_), _) if unsure => format!("{}?", Self::percent(level)).into(),
+                (Some(_), _) => Self::percent(level),
+                (None, _) => self.words.show("Not known"),
             },
             hue: portrait_of(thing).1,
-            level,
+            share: level.map(share),
             waves: match () {
                 () if shut || muted && !microphone || paused => Waves::Quiet,
                 () if thing.told.call && thing.told.kind != Kind::Program => Waves::Poor,
@@ -451,8 +461,8 @@ impl Audio {
                 () if hand.is_none() && model.wait(thing.id).is_some() => Hold::Asked,
                 () => Hold::Known,
             },
-            was: hand.map(|it| it.was),
-            typed: hand.and_then(|it| it.typed),
+            was: hand.map(|it| share(it.was)),
+            typed: typed.map(share),
             sign: match () {
                 () if muted && !microphone => Some(Sign::Mute),
                 () if paused => Some(Sign::Pause),
@@ -845,21 +855,16 @@ impl Looks for Audio {
         }
         let column = self.column(thing);
         let (_, _, width) = self.about().column();
-        let area = self.about().seats();
-        let said = Described::new(Told::Picture {
+        let data = ColumnData {
+            id: field.id.0,
             name: self.words.text(field.name).into(),
-            value: None,
-        });
-        let hand = said.asleep(asleep).with_picture(field.id.0).track(reporter);
-        drawn(
-            (width, picture::COLUMN),
-            move |window, cx| {
-                picture::column(&column, area, palette(cx), &|text, letters| {
-                    wide(text, letters, window)
-                })
-            },
-            move |_| Some(hand.into_any_element()),
-        )
+            asleep,
+            places: column.places.into_iter().map(|it| it.seat).collect(),
+            before: column.before.into(),
+            after: column.after.into(),
+        };
+        let column = flow::Column::new(data, width, reporter);
+        column.inset(self.about().inset()).into_any_element()
     }
 
     fn scene(&self, engine: &Engine, reporter: &Reporter, _: &App) -> AnyElement {

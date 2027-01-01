@@ -35,7 +35,7 @@ use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, letters, string};
 
 use crate::ids::*;
-use crate::picture::{About, COLUMN, MIDDLE, TOP, end_of, is_on_tile};
+use crate::picture::{About, MIDDLE, TOP, end_of, is_on_tile};
 use crate::said::{Voice, link};
 use crate::source::Source;
 
@@ -352,7 +352,7 @@ impl Audio {
         let (_, window) = self.window();
         let on = (0. ..=wide).contains(&x);
         let seat = flow::seat_at(window.shown, y, MIDDLE - TOP);
-        let under = match (seat, flow::count_at(COLUMN, y)) {
+        let under = match (seat, flow::count_at(y)) {
             _ if !on => Under::Nothing,
             (Some(at), _) => Under::Seat(window.from + at),
             (_, Some(false)) if window.from > 0 => Under::Count(false),

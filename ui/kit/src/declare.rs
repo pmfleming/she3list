@@ -308,6 +308,10 @@ pub enum State {
     Gone,
     /// It can only be read, among things that can be set.
     Locked,
+    /// It is worse than it could be.
+    Poor,
+    /// It is set to something, and nothing comes through all the same.
+    Silent,
 }
 
 impl State {
@@ -329,6 +333,8 @@ impl State {
             Self::Blocked => "Not allowed",
             Self::Gone => "Gone",
             Self::Locked => "Only to read",
+            Self::Poor => "Not at its best",
+            Self::Silent => "Nothing comes through",
         })
     }
 }
@@ -663,8 +669,10 @@ pub fn components() -> Vec<Declared> {
         Declared::of::<chip::Chip>(),
         Declared::of::<choice::Choice>(),
         Declared::of::<choice::Reel>(),
+        Declared::of::<fan::Fan>(),
         Declared::of::<field_row::Card>(),
         Declared::of::<field_row::FieldRow>(),
+        Declared::of::<flow::Column>(),
         Declared::of::<frame::Frame>(),
         Declared::of::<head::ListHead>(),
         Declared::of::<head::PageBody>(),
@@ -722,6 +730,7 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
         "how the hand reaches what reports something",
     ),
     ("drawn.rs", "what was drawn, for tests"),
+    ("fitting.rs", "as much of a text as there is room for"),
     ("icons.rs", "the signs and the pictures of the design"),
     ("lib.rs", "the names of the kit"),
     ("reason.rs", "why something sleeps"),

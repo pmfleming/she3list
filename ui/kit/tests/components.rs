@@ -13,7 +13,9 @@ use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::flow::{Column, ColumnData};
 use kit::frame::Frame;
 use kit::list::{Item, List, show_row};
 use kit::row::RowData;
@@ -496,4 +498,57 @@ fn the_owner_sees_every_key_before_the_text(cx: &mut TestAppContext) {
         field.read_with(cx, |field, _| field.text().to_owned()),
         "ab"
     );
+}
+
+/// Both are pictures, which their owner reads: it is told where on them the hand is, also
+/// while it holds nothing and while they sleep.
+#[gpui::test]
+fn a_fan_and_a_column_report_presses_and_the_hand_on_their_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let fan = FanData {
+            id: 3,
+            name: "Level".into(),
+            asleep: Some(because!("Nothing plays").into()),
+            value: "60%".into(),
+            hue: Hue::Teal,
+            share: Some(0.6),
+            waves: Waves::Plain,
+            hold: Hold::Known,
+            was: None,
+            typed: None,
+            sign: None,
+        };
+        let column = ColumnData {
+            id: 4,
+            name: "Programs".into(),
+            asleep: None,
+            places: Vec::new(),
+            before: "".into(),
+            after: "".into(),
+        };
+        let place = || div().flex_none().w(px(190.)).h(px(HEIGHT));
+        div()
+            .flex()
+            .child(place().child(Fan::new(fan, 190., reporter)))
+            .child(place().child(Column::new(column, 190., reporter)))
+            .into_any_element()
+    });
+    for (id, selector) in [(3, "track-3"), (4, "track-4")] {
+        heard.borrow_mut().clear();
+        press(cx, selector);
+        let whole = Part::Field(id, Spot::Whole);
+        assert_eq!(presses(&heard), [whole]);
+        let at = cx.debug_bounds(selector).unwrap().center();
+        let grabs = heard.borrow().iter().any(|event| {
+            matches!(event, Event::Grab(it, track, place)
+                if *it == id && track.picture && *place == at)
+        });
+        assert!(grabs, "{selector}");
+        heard.borrow_mut().clear();
+        cx.simulate_mouse_move(at + point(px(5.), px(5.)), None, Modifiers::default());
+        let heard = heard.borrow();
+        let over = |event: &&Event| matches!(event, Event::Over(it, ..) if *it == id);
+        assert_eq!(heard.iter().filter(over).count(), 1, "{selector}");
+        assert!(heard.contains(&Event::Point(whole)), "{selector}");
+    }
 }

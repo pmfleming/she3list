@@ -50,7 +50,7 @@ puts together is counted there, and the tests find it.
 | `tick` | Whether a row is picked, while several rows are being picked. |
 | `chosen` | Which one of a set it is. |
 | `inside`, `seats` | Buttons too, but the word names a place: inside the search box, and the line under the name of a page. |
-| `shares`, `lower`, `upper`, `least`, `forbidden` | Shares too, each of the line, but the word says which: those of several things, the two ends of a pair, and how far what they may not take reaches. |
+| `shares`, `lower`, `upper`, `least`, `forbidden`, `was`, `typed` | Shares too, each of the line, but the word says which: those of several things, the two ends of a pair, how far what they may not take reaches, the one before the hand took it, and the one that is typed. |
 | the `bool` in `Strip::buttons` | Whether a sign is drawn as if it could be used, in a picture of buttons. Nobody can press it, so it needs no reason and stays a `bool`. What can be pressed has `asleep`. |
 
 ## Words that are not used
