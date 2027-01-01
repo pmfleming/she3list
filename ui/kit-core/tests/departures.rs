@@ -643,8 +643,9 @@ fn a_draft_that_waited_can_be_saved_over_news() {
 fn an_edit_in_which_nothing_was_typed_comes_back_with_the_news() {
     news_behind(false, 67, |e, draw| {
         assert_eq!(shown_and_before(e), (Some(text(67)), Some(text(67))));
-        let field = e.view().fields.first().unwrap();
-        assert_eq!(field.control.selection(), Some(Selection::all(1)));
+        let field = e.view().fields.first();
+        let chosen = field.and_then(|f| f.control.selection());
+        assert_eq!(chosen, Some(Selection::all(1)));
         let told = turn(e, 4, key(Key::Enter), draw);
         assert!(told.contains(&Effect::Save(FIELD, text(67))));
         assert!(!told.contains(&Effect::Save(FIELD, text(65))));
@@ -855,10 +856,7 @@ fn a_touch_without_a_change_saves_nothing_over_news() {
     let draw = |state| covered_by(state, own(65));
     let mut e = start(panel(true, false), &draw);
     let grip = Grip {
-        point: Point {
-            x: 1,
-            width: 100,
-        },
+        point: Point { x: 1, width: 100 },
         y: 0,
         beyond: 0,
         picture: true,

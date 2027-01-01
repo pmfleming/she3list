@@ -9,7 +9,7 @@
     clippy::unwrap_used
 )]
 
-use kit_core::core::engine::{Engine, Focus};
+use kit_core::core::engine::{Edit, Engine, Focus};
 use kit_core::core::field::*;
 use kit_core::core::find::Row;
 use kit_core::core::ids::*;
@@ -892,6 +892,72 @@ fn no_draft_is_lost_in_silence() {
             )?;
         }
         Ok(())
+    });
+}
+
+/// The field of the open edit, its value and the edit, if it is the same edit in the
+/// same drawing before and after.
+fn same_edit<'a>(
+    before: &'a Engine,
+    after: &'a Engine,
+    told: &[Effect],
+) -> Option<[(&'a Field, &'a Edit); 2]> {
+    let begun = |t: &Effect| matches!(t, Effect::Show(_) | Effect::Editing(_));
+    if told.iter().any(begun) || before.field_place() != after.field_place() {
+        return None;
+    }
+    let of = |e: &'a Engine| Some((e.view().fields.get(e.field_place()?)?, e.edit()?));
+    Some([of(before)?, of(after)?])
+}
+
+#[test]
+fn whatever_changes_an_open_edit_counts_as_typing() {
+    walk(200_000, |before, after, input, told| {
+        let Some([(was, _), (is, edit)]) = same_edit(before, after, told) else {
+            return Ok(());
+        };
+        so(
+            edit.typed
+                || was.control.value() == is.control.value()
+                || matches!(input, Input::Act(Act::Set(..))),
+            "the value is another one, and nobody has typed",
+        )
+    });
+}
+
+/// News that are laid over an open edit never touch its value, and Escape gives them.
+#[test]
+fn news_under_an_open_edit_are_what_escape_gives() {
+    walk(600_000, |before, after, input, told| {
+        let Input::Act(Act::Follow(view, _)) = input else {
+            return Ok(());
+        };
+        let Some([(was, _), (is, edit)]) = same_edit(before, after, told) else {
+            return Ok(());
+        };
+        let draft = is.control.value();
+        so(draft == was.control.value(), "the value is another one")?;
+        // A question is not drawn over.
+        if is.zone == Zone::Question {
+            return Ok(());
+        }
+        let same = |f: &&Field| f.id == is.id && f.zone != Zone::Question;
+        let places = before.view().fields.iter().filter(same).count();
+        let (Some(new), 1) = (view.fields.iter().rfind(same), places) else {
+            return Ok(());
+        };
+        let saved = after.memory().value(after.owner(), is.id);
+        let holds = saved.unwrap_or_else(|| new.control.value());
+        // What the list shows is not saved like other values.
+        so(
+            edit.before == holds
+                || (edit.typed && draft == holds)
+                || after.panel().only == Some(is.id),
+            &format!(
+                "Escape gives {:?} and the field holds {holds:?}",
+                edit.before
+            ),
+        )
     });
 }
 
