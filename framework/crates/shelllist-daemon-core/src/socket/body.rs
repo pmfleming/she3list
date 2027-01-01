@@ -184,3 +184,34 @@ impl Drop for Within {
 pub(super) fn within_codec() -> bool {
     WITHIN.get()
 }
+
+/// Lets `work` handle values as this codec does, a [`Secret`](super::Secret) too. For the
+/// tests that make up values.
+pub(crate) fn as_codec<R>(work: impl FnOnce() -> R) -> R {
+    let _within = Within::enter();
+    work()
+}
+
+/// The texts in a value, and here and there a few bytes that happen to be one.
+pub(crate) fn texts<T: Serialize + ?Sized>(value: &T) -> Vec<String> {
+    /// The encoder hands over the bytes of a text in one piece.
+    struct Texts(Vec<String>);
+    impl postcard::ser_flavors::Flavor for Texts {
+        type Output = Vec<String>;
+
+        fn try_extend(&mut self, bytes: &[u8]) -> postcard::Result<()> {
+            self.0.extend(String::from_utf8(bytes.to_vec()));
+            Ok(())
+        }
+
+        fn try_push(&mut self, _: u8) -> postcard::Result<()> {
+            Ok(())
+        }
+
+        fn finalize(self) -> postcard::Result<Vec<String>> {
+            Ok(self.0)
+        }
+    }
+    let _within = Within::enter();
+    postcard::serialize_with_flavor(value, Texts(Vec::new())).unwrap_or_default()
+}

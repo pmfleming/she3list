@@ -85,6 +85,7 @@ mod secret;
 mod writer;
 
 pub use body::{Body, CannotRead, CannotWrite};
+pub(crate) use body::{as_codec, texts};
 pub use event::{Ended, Event, Never};
 pub use fingerprint::fingerprint;
 pub use frame::{BadFrame, FromCaller, FromDaemon, HEADER_BYTES, Header};
