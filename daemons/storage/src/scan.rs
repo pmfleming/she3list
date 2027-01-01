@@ -24,7 +24,8 @@ use std::{
 };
 
 // A quick inventory with no earlier one to reuse.
-pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+#[cfg(test)]
+pub(crate) fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
     rescan(config, policy, cancel, None)
 }
 // The scheduled inventory: observation roots are measured thoroughly.
@@ -46,7 +47,7 @@ pub(crate) fn inventory(
 }
 // A manual or pressure inventory: it reuses the thorough observation of
 // `previous` while that is under a day old.
-pub fn rescan(
+pub(crate) fn rescan(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
@@ -241,7 +242,7 @@ pub(crate) fn available(path: &Path) -> u64 {
     space(path).map_or(u64::MAX, |space| space.available)
 }
 // Live space on the filesystem holding `path`.
-pub fn space(path: &Path) -> Result<Space> {
+pub(crate) fn space(path: &Path) -> Result<Space> {
     let disk = rustix::fs::statvfs(path)?;
     let blocks = |count: u64| count.saturating_mul(disk.f_frsize);
     Ok(Space {

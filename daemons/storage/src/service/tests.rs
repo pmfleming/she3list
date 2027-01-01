@@ -752,7 +752,7 @@ fn the_end_of_the_session_cleans_only_when_switched_on() {
     storage.set_policy(armed).unwrap();
     storage.clean_at_the_end();
     assert!(!artifact(&profile));
-    let recorded = state::history(&storage.config);
+    let recorded = state::history(storage.config());
     assert_eq!(recorded.len(), 1);
     assert_eq!(
         (recorded[0].trigger, recorded[0].removed),

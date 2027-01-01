@@ -2,8 +2,9 @@
 // looks only read the policy and free space.
 use crate::{
     clean::{self, Cleanup, Outcome, Rescan, Terms},
-    model::{Config, GIB, Policy, Report as _, Run, Snapshot, Trigger, seconds},
-    scan, state,
+    model::{GIB, Policy, Report as _, Run, Snapshot, Trigger, seconds},
+    scan,
+    state::{self, Owner},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -36,9 +37,9 @@ pub(crate) fn waiting(at: u64, until: u64, span: u64) -> bool {
 }
 
 // Whether a cleanup is due at `at`.
-pub(crate) fn due(config: &Config, at: u64) -> bool {
+pub(crate) fn due(holder: &Owner, at: u64) -> bool {
     let tend = Tend {
-        cleanup: Cleanup::live(config),
+        cleanup: Cleanup::live(holder),
         at,
         cancel: &AtomicBool::new(false),
         progress: &|_| {},
@@ -48,13 +49,13 @@ pub(crate) fn due(config: &Config, at: u64) -> bool {
 // `at` is the time ages, intervals and last use are judged against: now,
 // except in tests. `cancel` stops the run at its next step.
 pub(crate) fn tend(
-    config: &Config,
+    holder: &Owner,
     at: u64,
     cancel: &AtomicBool,
     progress: &dyn Fn(Doing),
 ) -> Result<Option<Run>> {
     Tend {
-        cleanup: Cleanup::live(config),
+        cleanup: Cleanup::live(holder),
         at,
         cancel,
         progress,
@@ -82,14 +83,14 @@ impl Tend<'_> {
         if let Err(error) = &result
             && !self.cancel.load(Ordering::Relaxed)
         {
-            clean::failed(self.cleanup.config, trigger, self.at, error);
+            clean::failed(self.cleanup.config(), trigger, self.at, error);
         }
         result.map(Some)
     }
     // Which run is due, with the policy and timing it was judged by. Pressure
     // first; an unknown free space is never pressure.
     fn due(&self) -> Option<(Trigger, Policy, Tending)> {
-        let config = self.cleanup.config;
+        let config = self.cleanup.config();
         let policy = state::policy(config);
         if !Trigger::Pressure.permitted(&policy) {
             return None;
@@ -141,7 +142,7 @@ impl Tend<'_> {
     // within the run when it falls short, else from a fresh one; measured
     // again afterwards only when something was removed since.
     fn relieve(&self, policy: &Policy) -> Result<Outcome> {
-        let config = self.cleanup.config;
+        let config = self.cleanup.config();
         let recent =
             state::snapshot(config).filter(|s| self.at.saturating_sub(s.scanned_at) <= RECENT);
         let reused = recent.is_some();
@@ -223,7 +224,7 @@ impl Tend<'_> {
     // saved (a full disk, when pressure matters most) is cleaned from as
     // measured, with its band membership, and `notes` says so.
     fn inventory(&self, policy: &Policy, notes: &mut Vec<String>) -> Result<Snapshot> {
-        let config = self.cleanup.config;
+        let config = self.cleanup.config();
         let activity = self.cleanup.activity;
         let proc = self.cleanup.proc;
         (self.progress)(Doing::Inventory);
@@ -259,7 +260,7 @@ impl Tend<'_> {
     // Best effort: on a full disk this may fail, and the next run repeats
     // the work it would have skipped.
     fn save(&self, tending: Tending) {
-        let path = state::file(self.cleanup.config, TENDING);
+        let path = state::file(self.cleanup.config(), TENDING);
         if let Err(error) = state::save(&path, &tending) {
             tracing::error!("{TENDING} not saved: {error:#}");
         }
@@ -346,8 +347,9 @@ mod tests {
         expired: &dyn Fn(Instant) -> bool,
         cancel: &AtomicBool,
     ) -> Option<Run> {
+        let holder = state::Owner::assumed(config);
         let cleanup = Cleanup {
-            config,
+            holder: &holder,
             owners: Owners::All,
             activity: &idle,
             expired,

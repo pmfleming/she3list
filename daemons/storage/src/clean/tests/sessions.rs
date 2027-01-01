@@ -263,13 +263,14 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     let expired = |_| files(&session) < before;
     let named = [session.clone()];
     let stopped = {
+        let holder = Owner::assumed(&scratch.config);
         let cleanup = Cleanup {
             owners: Owners::Only(&named),
             activity: &idle,
             expired: &expired,
             available: &plenty,
             proc: &scratch.proc,
-            ..Cleanup::live(&scratch.config)
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let policy = &scratch.config.policy;

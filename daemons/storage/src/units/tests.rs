@@ -313,11 +313,12 @@ fn clean_at(
     at: u64,
     owners: Owners,
 ) -> Run {
+    let holder = state::Owner::assumed(&profile.config);
     let cleanup = Cleanup {
         owners,
         activity: &|_| false,
         available: &|_| Ok(u64::MAX),
-        ..Cleanup::live(&profile.config)
+        ..Cleanup::live(&holder)
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(policy, snapshot, trigger, &cancel, 60, at);
@@ -566,12 +567,13 @@ fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
     };
     // Every unit is a slice of its own here.
     let run = {
+        let holder = state::Owner::assumed(&profile.config);
         let cleanup = Cleanup {
             activity: &|_| false,
             available: &|_| Ok(u64::MAX),
             expired: &expired,
             slice: Duration::ZERO,
-            ..Cleanup::live(&profile.config)
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let run = cleanup.run(
@@ -612,10 +614,11 @@ fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
     let snapshot = inventory(&profile, &policy);
     let first = profile.path.join("build/app/0000000000000002");
     let available = |_: &Path| Ok(if first.exists() { GIB } else { 1000 * GIB });
+    let holder = state::Owner::assumed(&profile.config);
     let cleanup = Cleanup {
         activity: &|_| false,
         available: &available,
-        ..Cleanup::live(&profile.config)
+        ..Cleanup::live(&holder)
     };
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(

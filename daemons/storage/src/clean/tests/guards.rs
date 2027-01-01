@@ -163,10 +163,11 @@ fn a_cache_that_holds_something_pinned_is_left_out_whole() {
         assert!(!whole.eligible && whole.reason == Reason::Pinned);
         for snapshot in [&shown, &planned] {
             for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+                let holder = Owner::assumed(&config);
                 let cleanup = Cleanup {
                     activity: &idle,
                     available: &low,
-                    ..Cleanup::live(&config)
+                    ..Cleanup::live(&holder)
                 };
                 let cancel = AtomicBool::new(false);
                 let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);
@@ -200,10 +201,11 @@ fn a_pressure_run_finishes_nothing_once_there_is_space_enough() {
     let marked = state::interrupted(&config).unwrap();
     let snapshot = measured(&config, now(), &idle);
     let pressure = |available: &dyn Fn(&Path) -> anyhow::Result<u64>| {
+        let holder = Owner::assumed(&config);
         let cleanup = Cleanup {
             activity: &idle,
             available,
-            ..Cleanup::live(&config)
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let trigger = Trigger::Pressure;

@@ -115,12 +115,12 @@ impl View {
 }
 
 pub(crate) struct Storage {
-    config: Config,
+    // Nobody else reads or writes the state, or deletes anything, while this lives.
+    holder: Owner,
     view: Mutex<View>,
     busy: watch::Sender<bool>,
     // The time ages and last use are judged against: now, except in tests.
     clock: fn() -> u64,
-    _owner: Owner,
 }
 // What a piece of work leaves for the view.
 struct Done {
@@ -163,14 +163,16 @@ impl Storage {
     }
     pub(crate) fn with_clock(config: Config, clock: fn() -> u64) -> Result<Arc<Self>> {
         config.validate()?;
-        let owner = state::own(&config)?;
+        let holder = state::own(config)?;
         Ok(Arc::new(Self {
-            view: Mutex::new(View::read(&config)),
-            config,
+            view: Mutex::new(View::read(holder.config())),
+            holder,
             busy: watch::Sender::new(false),
             clock,
-            _owner: owner,
         }))
+    }
+    fn config(&self) -> &Config {
+        self.holder.config()
     }
     // The view stays consistent field by field, so a panicked holder does not
     // take the daemon down with it.
@@ -181,7 +183,7 @@ impl Storage {
     // What callers ask. All of these read or write files: not for an async thread.
 
     pub(crate) fn state(&self) -> State {
-        let live = scan::space(&self.config.home).ok();
+        let live = scan::space(&self.config().home).ok();
         let view = self.view();
         let snapshot = view.snapshot.clone();
         let interrupted = view.interrupted.iter().map(|it| model::Interrupted {
@@ -231,7 +233,7 @@ impl Storage {
     pub(crate) fn scan(self: &Arc<Self>) -> Answer<(), Busy> {
         let mut view = self.view();
         view.free(Busy::Running)?;
-        view.policy = state::policy(&self.config);
+        view.policy = state::policy(self.config());
         let policy = view.policy.clone();
         let work = Work {
             doing: Doing::Inventory,
@@ -256,7 +258,7 @@ impl Storage {
             let owner = owner.clone();
             return Err(Refused::Said(NotCleaned::UnknownOwner { owner }));
         }
-        view.policy = state::policy(&self.config);
+        view.policy = state::policy(self.config());
         let policy = view.policy.clone();
         let work = Work {
             doing: Doing::Cleanup,
@@ -282,12 +284,12 @@ impl Storage {
         policy.check()?;
         let mut view = self.view();
         view.free(Busy::Running)?;
-        if policy == state::policy(&self.config) {
+        if policy == state::policy(self.config()) {
             view.policy = policy.clone();
             return Ok(policy);
         }
         // Nothing has changed until this is saved.
-        state::save_policy(&self.config, &policy)
+        state::save_policy(self.config(), &policy)
             .context("save the policy")
             .map_err(refusal)?;
         view.policy = policy.clone();
@@ -296,11 +298,11 @@ impl Storage {
         if let Some(snapshot) = &mut view.snapshot {
             let snapshot = Arc::make_mut(snapshot);
             snapshot.revision = revision();
-            let available = scan::available(&self.config.home);
+            let available = scan::available(&self.config().home);
             let (at, trigger) = ((self.clock)(), Trigger::Manual);
             plan(snapshot, &policy, at, trigger, available);
             // Every cleanup plans anew, so an older plan in the file selects nothing.
-            if let Err(error) = state::save_snapshot(&self.config, snapshot) {
+            if let Err(error) = state::save_snapshot(self.config(), snapshot) {
                 tracing::warn!("inventory not saved with its new plan: {error:#}");
             }
         }
@@ -338,7 +340,7 @@ impl Storage {
     }
     // An inventory someone waits for.
     fn measure(&self, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
-        let config = &self.config;
+        let config = self.config();
         let previous = state::snapshot(config);
         let snapshot = scan::rescan(config, policy, cancel, previous.as_ref())?;
         state::save_snapshot(config, &snapshot)?;
@@ -355,7 +357,7 @@ impl Storage {
         let trigger = Trigger::Manual;
         let cleanup = Cleanup {
             owners: owners.map_or(Owners::All, Owners::Only),
-            ..Cleanup::live(&self.config)
+            ..Cleanup::live(&self.holder)
         };
         let (limit, at) = (seconds(trigger), (self.clock)());
         match cleanup.run(policy, reviewed, trigger, cancel, limit, at) {
@@ -369,17 +371,17 @@ impl Storage {
     // The inventory that the daemon makes by itself. One that was stopped is not
     // saved: what there is already is about more of the disk.
     fn measure_thoroughly(&self, policy: &Policy, cancel: &AtomicBool) -> Result<Option<Snapshot>> {
-        let snapshot = scan::inventory(&self.config, policy, cancel, (self.clock)())?;
+        let snapshot = scan::inventory(self.config(), policy, cancel, (self.clock)())?;
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        state::save_snapshot(&self.config, &snapshot)?;
+        state::save_snapshot(self.config(), &snapshot)?;
         Ok(Some(snapshot))
     }
     fn publish(&self, done: Done, cancelled: bool) {
         // Files that hold a few megabytes are read without the lock: nobody else
         // writes them before the work is over.
-        let mut now = View::read(&self.config);
+        let mut now = View::read(self.config());
         let mut error = match done.error {
             // Who ended it knows why it did not come to its end.
             Some(_) if cancelled => None,
@@ -433,7 +435,7 @@ impl Storage {
             return;
         }
         // It may have been found unreadable, and everything off then.
-        view.policy = state::policy(&self.config);
+        view.policy = state::policy(self.config());
         let policy = view.policy.clone();
         let work = Work {
             doing: Doing::Inventory,
@@ -444,10 +446,10 @@ impl Storage {
             self.begin(&mut view, work, move |storage, cancel| {
                 Done::measured(None, storage.measure_thoroughly(&policy, cancel))
             });
-        } else if settled && tend::due(&self.config, at) {
+        } else if settled && tend::due(&self.holder, at) {
             self.begin(&mut view, work, move |storage, cancel| {
                 let progress = |doing| storage.progress(doing);
-                match tend::tend(&storage.config, at, cancel, &progress) {
+                match tend::tend(&storage.holder, at, cancel, &progress) {
                     Ok(run) => Done::measured(run, Ok(None)),
                     Err(error) => Done::measured(None, Err(error)),
                 }
@@ -472,7 +474,7 @@ impl Storage {
     // The last thing of a session, if the owner wants it.
     pub(crate) fn clean_at_the_end(&self) {
         let limit = seconds(Trigger::Shutdown);
-        match crate::clean::shutdown(&self.config, limit, (self.clock)()) {
+        match crate::clean::shutdown(&self.holder, limit, (self.clock)()) {
             Ok(Some(run)) => tracing::info!(
                 reclaimed = run.reclaimed,
                 removed = run.removed,

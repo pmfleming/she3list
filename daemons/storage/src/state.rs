@@ -55,14 +55,29 @@ pub fn load_config(path: &Path) -> Result<Config> {
 }
 // The one daemon that reads and writes the state, for as long as this is held. A
 // second one could plan from files that the first is replacing, or finish a
-// removal that is still going on.
+// removal that is still going on. Nothing is deleted without it: see `Cleanup`.
 #[must_use = "another daemon may take the state once this is dropped"]
 #[derive(Debug)]
 pub struct Owner {
+    config: Config,
     _lock: File,
 }
-pub fn own(config: &Config) -> Result<Owner> {
-    let path = directory(config);
+impl Owner {
+    // Whose state it is, and where that is.
+    pub(crate) fn config(&self) -> &Config {
+        &self.config
+    }
+    // For tests, which change the configuration from one cleanup to the next.
+    #[cfg(test)]
+    pub(crate) fn assumed(config: &Config) -> Self {
+        Self {
+            config: config.clone(),
+            _lock: File::open("/dev/null").unwrap(),
+        }
+    }
+}
+pub(crate) fn own(config: Config) -> Result<Owner> {
+    let path = directory(&config);
     private_directory(&path)?;
     let file = File::from(rustix::fs::open(
         path.join("operation.lock"),
@@ -71,7 +86,10 @@ pub fn own(config: &Config) -> Result<Owner> {
     )?);
     rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
         .with_context(|| format!("Another storage daemon has {}", path.display()))?;
-    Ok(Owner { _lock: file })
+    Ok(Owner {
+        config,
+        _lock: file,
+    })
 }
 pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     read_bytes_bounded(path, 16 * 1024 * 1024)?

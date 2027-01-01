@@ -1,4 +1,4 @@
-use super::{Cleanup, Owners, Parents, Path, PathBuf, caches, state};
+use super::{Cleanup, Owner, Owners, Parents, Path, PathBuf, caches, state};
 use crate::model::{
     Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
     attended_only, now, plan,
@@ -58,9 +58,10 @@ fn run(
     activity: &dyn Fn(Kind) -> bool,
     expired: &dyn Fn(Instant) -> bool,
 ) -> Run {
+    let holder = Owner::assumed(config);
     let cleanup = Cleanup {
         owners: Owners::All,
-        config,
+        holder: &holder,
         activity,
         expired,
         available: &plenty,
@@ -301,6 +302,7 @@ impl Scratch {
     fn run(&self, snapshot: &Snapshot, trigger: Trigger, owners: &[&str]) -> Run {
         let owners: Vec<_> = owners.iter().map(|id| self.session(id)).collect();
         let low = |_: &Path| Ok(crate::model::GIB);
+        let holder = Owner::assumed(&self.config);
         let cleanup = Cleanup {
             owners: match owners.as_slice() {
                 [] => Owners::All,
@@ -309,7 +311,7 @@ impl Scratch {
             activity: &idle,
             available: &low,
             proc: &self.proc,
-            ..Cleanup::live(&self.config)
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let policy = &self.config.policy;
@@ -322,6 +324,7 @@ impl Scratch {
     }
 }
 
+mod domain;
 mod guards;
 mod locks;
 mod pressure;

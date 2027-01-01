@@ -4,7 +4,8 @@ use crate::{
         Candidate, Config, GIB, Interrupted, Kind, NOTHING_LEFT, Policy, Reason, Report as _, Run,
         Snapshot, Trigger, now, on_request, replan, revision, seconds, spare, valid,
     },
-    scan, state,
+    scan,
+    state::{self, Owner},
     units::{self, Membership},
 };
 use anyhow::Result;
@@ -26,7 +27,8 @@ use remove::{Parents, fingerprint};
 // widens the measured candidates. An attempt that cannot run is recorded so that it
 // can be shown. `at` is the time ages and last use are judged against: now, except
 // in tests.
-pub fn shutdown(config: &Config, limit: u64, at: u64) -> Result<Option<Run>> {
+pub(crate) fn shutdown(holder: &Owner, limit: u64, at: u64) -> Result<Option<Run>> {
+    let config = holder.config();
     let attempt = || -> Result<Option<Run>> {
         // Off, also when the policy cannot be read: nothing to do.
         let policy = state::policy(config);
@@ -41,7 +43,9 @@ pub fn shutdown(config: &Config, limit: u64, at: u64) -> Result<Option<Run>> {
         };
         let cancel = AtomicBool::new(false);
         let trigger = Trigger::Shutdown;
-        clean(config, &policy, &snapshot, trigger, &cancel, limit, at).map(Some)
+        let cleanup = Cleanup::live(holder);
+        let run = cleanup.run(&policy, &snapshot, trigger, &cancel, limit, at);
+        run.map(Some)
     };
     let result = attempt();
     if let Err(error) = &result {
@@ -59,19 +63,6 @@ pub(crate) fn failed(config: &Config, trigger: Trigger, at: u64, error: &anyhow:
     if let Err(error) = state::record(config, &run) {
         tracing::error!("failed cleanup not recorded: {error:#}");
     }
-}
-
-// `limit` in seconds is capped by the trigger's own.
-pub fn clean(
-    config: &Config,
-    policy: &Policy,
-    snapshot: &Snapshot,
-    trigger: Trigger,
-    cancel: &AtomicBool,
-    limit: u64,
-    at: u64,
-) -> Result<Run> {
-    Cleanup::live(config).run(policy, snapshot, trigger, cancel, limit, at)
 }
 
 // Whose candidates a cleanup may touch: everyone's, or only the owners a
@@ -124,10 +115,11 @@ impl Outcome {
 pub const SHORT: &str = "Free space still below the target";
 
 // What a cleanup consults besides the files themselves, and whose candidates
-// it may touch. Tests stand in for each; nothing outside this crate can.
+// it may touch. Tests stand in for each; nothing outside this crate can. Only who
+// holds the state can have one, so nothing is removed while another daemon does.
 #[derive(Clone, Copy)]
 pub(crate) struct Cleanup<'a> {
-    pub(crate) config: &'a Config,
+    pub(crate) holder: &'a Owner,
     pub(crate) owners: Owners<'a>,
     pub(crate) activity: &'a dyn Fn(Kind) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
@@ -148,9 +140,9 @@ fn live_available(home: &Path) -> Result<u64> {
 }
 impl<'a> Cleanup<'a> {
     // The real processes, clock and filesystem.
-    pub(crate) fn live(config: &'a Config) -> Self {
+    pub(crate) fn live(holder: &'a Owner) -> Self {
         Self {
-            config,
+            holder,
             owners: Owners::All,
             activity: &caches::active,
             expired: &past,
@@ -159,6 +151,10 @@ impl<'a> Cleanup<'a> {
             slice: SLICE,
         }
     }
+    pub(crate) fn config(&self) -> &'a Config {
+        self.holder.config()
+    }
+    // `limit` in seconds is capped by the trigger's own.
     pub(crate) fn run(
         &self,
         policy: &Policy,
@@ -185,7 +181,7 @@ impl<'a> Cleanup<'a> {
         at: u64,
         terms: Terms,
     ) -> Result<Outcome> {
-        self.config.validate()?;
+        self.config().validate()?;
         valid(policy)?;
         let mut run = Run::begun(revision(), trigger, at);
         for note in terms.notes {
@@ -270,7 +266,7 @@ impl<'a> Cleanup<'a> {
         let carried = snapshot.membership.as_ref();
         match carried.filter(|membership| membership.revision == scan.revision) {
             Some(membership) => Some(membership.clone()),
-            None => state::membership(self.config, &scan.revision),
+            None => state::membership(self.config(), &scan.revision),
         }
     }
 }
@@ -385,7 +381,7 @@ impl<'a> Pass<'a> {
         run: Run,
         target: Option<u64>,
     ) -> Self {
-        let config = cleanup.config;
+        let config = cleanup.config();
         let mut pass = Self {
             config,
             policy,

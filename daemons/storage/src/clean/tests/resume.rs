@@ -201,11 +201,12 @@ fn an_owner_scoped_cleanup_touches_only_the_named_owners_caches_and_markers() {
     let snapshot = measured(&config, at, &idle);
     assert!(snapshot.candidates.iter().all(|c| c.eligible));
     let only = |owners: &[PathBuf]| {
+        let holder = Owner::assumed(&config);
         let cleanup = Cleanup {
             owners: Owners::Only(owners),
             activity: &idle,
             available: &plenty,
-            ..Cleanup::live(&config)
+            ..Cleanup::live(&holder)
         };
         let cancel = AtomicBool::new(false);
         let run = cleanup.run(&config.policy, &snapshot, Trigger::Manual, &cancel, 30, at);
@@ -291,8 +292,9 @@ fn each_trigger_has_its_own_time_cap_and_opt_in() {
             deadline.set(Some(limit));
             true
         };
+        let holder = Owner::assumed(&config);
         let cleanup = Cleanup {
-            config: &config,
+            holder: &holder,
             owners: Owners::All,
             activity: &idle,
             expired: &expired,
