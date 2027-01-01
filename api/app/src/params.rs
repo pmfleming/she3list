@@ -4,7 +4,7 @@ use shelllist_daemon_core::workspace_wire::LaunchTarget;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CatalogParams {
-    /// Ask `update-worker` first, and wait for it.
+    /// Ask the update daemon first, and wait for it.
     pub refresh: bool,
 }
 
