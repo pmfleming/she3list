@@ -1,9 +1,11 @@
 //! Files that are sent, and files that somebody wants to send here.
 use bt_api::{
-    bluetooth::{AnswerFile, CancelFile, FileProgress, Files, GetFileService, SendFile},
-    params::{self, FileAnswer, RequestParams},
+    bluetooth::{
+        AnswerFile, CancelFile, FileProgress, Files, GetFileService, OperateDevice, SendFile,
+    },
+    params::{self, DeviceOperation, DeviceOperationParams, FileAnswer, RequestParams},
     refusals::{Fault, NoRequest, NotSent, Trouble},
-    requests::{Direction, File, FileState},
+    requests::{Direction, File, FileState, Stage},
 };
 use shelllist_daemon_core::{
     field_name,
@@ -11,7 +13,7 @@ use shelllist_daemon_core::{
 };
 use tokio::task::JoinHandle;
 
-use super::{BELL, LANTERN, NOBODY, Story, answer, ask, obexd, peer::Watching, until};
+use super::{BELL, KEYBOARD, LANTERN, NOBODY, Story, answer, ask, obexd, peer::Watching, until};
 
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
 
@@ -172,6 +174,24 @@ async fn a_file_that_cannot_be_sent() {
     ] {
         let answer = answer::<SendFile>(&mut story.caller, &file).await;
         assert_eq!(answer.unwrap_err(), refused, "{file:?}");
+    }
+
+    // Only to a device that is paired and not blocked.
+    let keyboard = story.finds(KEYBOARD).await;
+    let blocked = DeviceOperationParams {
+        key: lantern.clone(),
+        operation: DeviceOperation::SetBlocked(true),
+    };
+    let mut asked = story.caller.ask::<OperateDevice>(&blocked).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    let ended = asked.then().until(|it| it.stage.is_over()).await;
+    assert_eq!(ended.unwrap().stage, Stage::Completed);
+    for (device, why) in [
+        (&keyboard, Trouble::NotPaired),
+        (&lantern, Trouble::Blocked),
+    ] {
+        let answer = answer::<SendFile>(&mut story.caller, &to(device, &star.path)).await;
+        assert_eq!(answer.unwrap_err(), Refused::Said(NotSent::Said(why)));
     }
 }
 

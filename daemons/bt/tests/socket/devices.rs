@@ -1,8 +1,14 @@
 //! What is done with a device, from the answer that it has begun to its end.
 use bt_api::{
-    bluetooth::{CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus},
+    bluetooth::{
+        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus,
+        UpdateDevicePolicy,
+    },
     model::{DeviceState, NoiseMode},
-    params::{DeviceOperation, DeviceOperationParams, RequestParams},
+    params::{
+        DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
+        RequestParams,
+    },
     refusals::{Fault, NoRequest, NotBegun, Trouble},
     requests::{Operation, Stage},
 };
@@ -181,14 +187,18 @@ async fn every_way_to_fail_has_its_word() {
         trust: false,
         wait_for_services: None,
     };
-    let provision = DeviceOperation::ProvisionFastPair {
-        anti_spoofing_public_key: Some(super::fast_pair::PUBLIC_KEY.into()),
+    let provision = |key: &str| {
+        let anti_spoofing_public_key = Some(super::fast_pair::PUBLIC_KEY.into());
+        let operation = DeviceOperation::ProvisionFastPair {
+            anti_spoofing_public_key,
+        };
+        with(key, operation)
     };
     // The lantern is not heard as a device of Fast Pair, and has no channel for its controls.
     for (params, word) in [
         (with(NOBODY, DeviceOperation::CONNECT), Trouble::NotThere),
         (with(&bell, without_power), Trouble::PoweredOff),
-        (with(&lantern, provision), Trouble::NotJustPaired),
+        (provision(&lantern), Trouble::NotJustPaired),
         (
             with(&lantern, DeviceOperation::SetMultipoint(true)),
             Trouble::NoControl,
@@ -203,6 +213,27 @@ async fn every_way_to_fail_has_its_word() {
     }
     let attic = story.state().await;
     assert!(!super::adapter(&attic, ATTIC).powered);
+
+    // A key is for a device that is paired and not blocked.
+    let keyboard = story.finds(KEYBOARD).await;
+    let fault = fails(&mut story.caller, &provision(&keyboard), &[]).await;
+    assert_eq!(fault, Fault::Said(Trouble::NotPaired));
+    let blocked = with(&lantern, DeviceOperation::SetBlocked(true));
+    completes(&mut story.caller, &blocked, &[]).await;
+    let fault = fails(&mut story.caller, &provision(&lantern), &[]).await;
+    assert_eq!(fault, Fault::Said(Trouble::Blocked));
+
+    let off = DevicePolicyUpdate {
+        key: lantern.clone(),
+        changes: DevicePolicyChange {
+            fast_pair_controls_enabled: Some(Some(false)),
+            ..DevicePolicyChange::default()
+        },
+    };
+    ask::<UpdateDevicePolicy>(&mut story.caller, &off).await;
+    let multipoint = with(&lantern, DeviceOperation::SetMultipoint(true));
+    let fault = fails(&mut story.caller, &multipoint, &[]).await;
+    assert_eq!(fault, Fault::Said(Trouble::ControlsOff));
 }
 
 #[tokio::test]

@@ -118,7 +118,7 @@ async fn a_key_from_before_is_found_in_the_keyring() {
     let lantern = story.device(LANTERN).await;
     let store = Store::default();
     store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
-    let _keyring = store.serve(story.bus.builder()).await;
+    let keyring = store.serve(story.bus.builder()).await;
     story.until_state(|it| it.keyring == Keyring::Open).await;
     let provision = DeviceOperation::ProvisionFastPair {
         anti_spoofing_public_key: Some(PUBLIC_KEY.into()),
@@ -130,4 +130,13 @@ async fn a_key_from_before_is_found_in_the_keyring() {
     if let Some(features) = &device(&now, LANTERN).presentation.fast_pair {
         assert_eq!(features.provisioning, Provisioning::Done);
     }
+
+    // The keyring goes, and nobody can take the key out of it. So the device stays too.
+    keyring.close().await.unwrap();
+    story.until_state(|it| it.keyring == Keyring::Away).await;
+    let refused = ends(&mut story.caller, &lantern, DeviceOperation::Remove).await;
+    let said = Stage::Failed(Fault::Said(Trouble::KeyringAway));
+    assert_eq!(refused.stage, said);
+    assert!(device(&*story.state().await, LANTERN).state.paired);
+    assert_eq!(store.secrets("device", &lantern).len(), 1);
 }
