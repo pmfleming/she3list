@@ -210,7 +210,7 @@ error clipboard.selection.publishSensitive field	{"error":{"code":"validation-er
 error clipboard.selection.publishFiles relative	{"error":{"code":"validation-error","message":"every file path must be absolute","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.selection.publishFiles operation	{"error":{"code":"validation-error","message":"unknown variant `move`, expected `copy` or `cut`","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.settings.update range	{"error":{"code":"settings-error","message":"Clipboard setting is outside the supported range","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.settings.update store	{"error":{"code":"settings-error","message":"Clipboard settings were saved, but History store is unavailable","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.settings.update store	{"error":{"code":"backend-unavailable","message":"Clipboard settings were saved, but History store is unavailable","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.history.wipe.commit word	{"error":{"code":"validation-error","message":"wipe confirmation must be WIPE","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.history.wipe.commit unknown	{"error":{"code":"stale-action","message":"wipe challenge is unknown or already used","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.operation.status unknown	{"error":{"code":"operation-unknown","message":"Operation outcome is unknown or expired; do not replay","retryable":false},"ok":false,"protocol":"clip-api","version":2}
@@ -246,27 +246,27 @@ reply clipboard.session.begin stopping	{"data":{"session":{"expires_in_ms":30000
 error clipboard.session.end stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SessionParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.session.hidden stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SessionParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.session.wait stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SessionParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.history.query stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.history.query stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.history.search stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SearchParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.entry.details stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct EntryParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.entry.thumbnail stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct EntryParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.entry.action stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.entry.action stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.entries.delete stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct DeleteEntriesParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.entry.edit.begin stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.entry.edit.commit stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.entry.edit.cancel stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.entry.edit.begin stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.entry.edit.commit stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.entry.edit.cancel stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.capture.setPaused stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct PauseParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.capture.screenshot stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct ScreenshotRegion","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.capture.interactive stopping	{"error":{"code":"busy","message":"Too many active clipboard operations","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.selection.publishText stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct PublishTextParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.selection.publishSensitive stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SensitiveTextParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.selection.publishFiles stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct FileSelection","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.settings.get stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.settings.get stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.settings.update stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct SettingsUpdate","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 reply clipboard.history.wipe.prepare stopping	{"data":{"challenge":{"confirmation":"WIPE","expires_in_ms":30000,"id":"challenge-00000000-0000-4000-8000-000000000001"}},"ok":true,"protocol":"clip-api","version":2}
 error clipboard.history.wipe.commit stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct WipeParams","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.operation.status stopping	{"error":{"code":"validation-error","message":"invalid type: null, expected struct Status","retryable":false},"ok":false,"protocol":"clip-api","version":2}
-error clipboard.entry.other stopping	{"error":{"code":"settings-error","message":"Clipboard service is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}
+error clipboard.entry.other stopping	{"error":{"code":"backend-unavailable","message":"Clipboard service is shutting down","retryable":true},"ok":false,"protocol":"clip-api","version":2}
 error clipboard.history.wipe.other stopping	{"error":{"code":"unsupported-method","message":"Unsupported wipe method","retryable":false},"ok":false,"protocol":"clip-api","version":2}
 reply cancel-subscription	{"data":{"cancelled":"subscription-1","kind":"subscription"},"ok":true,"protocol":"clip-api","version":2}
 error subscribe late	{"error":{"code":"subscription-unavailable","message":"task registry is shutting down","retryable":false},"ok":false,"protocol":"clip-api","version":2}

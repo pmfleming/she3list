@@ -74,10 +74,15 @@ fn queue_capacity_is_enforced_and_shutdown_drains_all_accepted_jobs() {
         }
     }
     assert!(s.revision().is_err());
+    // To stop recording, and with it a wipe, is not refused because there is much to do.
+    let patient = s.clone();
+    let policy = thread::spawn(move || patient.policy());
+    thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(s.inner.submission.lock().unwrap().bytes, 0);
     let shutdown_store = s.clone();
     let shutdown = thread::spawn(move || shutdown_store.shutdown());
     release.send(()).unwrap();
+    policy.join().unwrap().unwrap();
     blocked.join().unwrap().unwrap();
     shutdown.join().unwrap().unwrap();
     assert_eq!(completed.load(Ordering::SeqCst), QUEUE_CAPACITY);

@@ -337,10 +337,7 @@ async fn run_without_history(
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let backend = Arc::new(HistoryBackend::without_history(&config, &damage));
-    let reason = backend
-        .store()
-        .err()
-        .map_or_else(String::new, |it| it.to_string());
+    let reason = backend.store().err().unwrap_or(damage);
     tracing::error!(%reason, "clip-daemon starts without a history");
     let settings = crate::settings::SettingsManager::without_history(config.settings, reason);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
@@ -424,7 +421,7 @@ async fn serve(
     };
     // Invalidate capture before waiting for client/resource teardown. This
     // barrier also settles clipboard submissions already accepted by capture.
-    let capture_result = api.stop_capture().await.map_err(anyhow::Error::msg);
+    let capture_result = api.stop_capture().await.map_err(anyhow::Error::from);
     let _ = stop_listener.send(());
     let socket_result = if ended {
         Ok(())

@@ -62,7 +62,7 @@ impl BackendErrorKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BackendError {
     pub kind: BackendErrorKind,
     message: String,
@@ -89,6 +89,18 @@ impl BackendError {
             uncertain: true,
             ..Self::unavailable(message)
         }
+    }
+
+    /// The same kind of error, and what follows from it.
+    pub fn and(mut self, more: &str) -> Self {
+        self.message += more;
+        self
+    }
+
+    /// The same kind of error, when this was done already.
+    pub fn after(mut self, done: &str) -> Self {
+        self.message = format!("{done}, but {}", self.message);
+        self
     }
 
     /// Every other error is a definite outcome: the write did not commit.

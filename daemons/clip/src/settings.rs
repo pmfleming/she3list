@@ -20,6 +20,7 @@ use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 
 mod services;
 use crate::{
+    backend::{BackendError, BackendErrorKind, BackendResult, invalid_data, operation_error},
     capture::CaptureControl,
     history_store::{HistoryStore, StorePolicy},
 };
@@ -39,7 +40,7 @@ fn retention_limits(policy: StorePolicy) -> RetentionLimits {
 fn apply_update(
     update: SettingsUpdate,
     value: &ClipboardSettings,
-) -> Result<ClipboardSettings, String> {
+) -> BackendResult<ClipboardSettings> {
     Ok(ClipboardSettings {
         max_entries: validated_update(update.max_entries, value.max_entries, 1..=100_000)?,
         max_favorites: validated_update(update.max_favorites, value.max_favorites, 1..=10_000)?,
@@ -62,6 +63,12 @@ pub struct SettingsManager {
     stopping: AtomicBool,
     policy: Arc<dyn PolicyControl>,
     capture: Arc<dyn CaptureControl>,
+}
+
+/// What the settings refuse for reasons of their own. What the store refuses keeps its kind, so
+/// that a caller can tell what may be asked again.
+fn failed(message: impl Into<String>) -> BackendError {
+    BackendError::new(BackendErrorKind::OperationFailed, message)
 }
 
 struct SettingsState {
@@ -112,14 +119,14 @@ pub(crate) struct CaptureGuard<'a> {
 }
 
 impl CaptureGuard<'_> {
-    pub(crate) async fn resume(self) -> Result<(), String> {
+    pub(crate) async fn resume(self) -> BackendResult<()> {
         self.manager
             .apply_capture(&self.manager.preferences()?)
             .await
     }
 }
 
-type SettingsWriter = fn(Option<&Path>, &ClipboardSettings) -> Result<(), String>;
+type SettingsWriter = fn(Option<&Path>, &ClipboardSettings) -> BackendResult<()>;
 const SETTINGS_SAVED: &str = "Clipboard settings were saved";
 const CAPTURE_SAVED: &str = "Capture preference was saved";
 
@@ -163,7 +170,7 @@ impl SettingsManager {
     }
 
     /// For a daemon whose history is damaged. Nothing can be recorded, and `reason` says why.
-    pub(crate) fn without_history(path: Option<PathBuf>, reason: String) -> Self {
+    pub(crate) fn without_history(path: Option<PathBuf>, reason: BackendError) -> Self {
         Self {
             policy: Arc::new(services::Unavailable(Some(reason))),
             ..Self::load(path)
@@ -171,7 +178,7 @@ impl SettingsManager {
     }
 
     /// Legacy booleans never assert privacy unless capture state is verified.
-    pub fn get(&self) -> Result<ClipboardSettings, String> {
+    pub fn get(&self) -> BackendResult<ClipboardSettings> {
         let state = self.validated_state()?;
         let mut settings = state.value;
         if !state.capture_verified {
@@ -181,17 +188,19 @@ impl SettingsManager {
         Ok(settings)
     }
 
-    fn preferences(&self) -> Result<ClipboardSettings, String> {
+    fn preferences(&self) -> BackendResult<ClipboardSettings> {
         Ok(self.validated_state()?.value)
     }
 
-    fn lock_state(&self, error: &str) -> Result<MutexGuard<'_, SettingsState>, String> {
-        self.state.lock().map_err(|_| error.to_owned())
+    fn lock_state(&self, error: &str) -> BackendResult<MutexGuard<'_, SettingsState>> {
+        self.state.lock().map_err(|_| failed(error))
     }
 
-    fn validated_state(&self) -> Result<MutexGuard<'_, SettingsState>, String> {
+    fn validated_state(&self) -> BackendResult<MutexGuard<'_, SettingsState>> {
         if self.stopping.load(Ordering::Acquire) {
-            return Err("Clipboard service is shutting down".into());
+            return Err(BackendError::unavailable(
+                "Clipboard service is shutting down",
+            ));
         }
         self.lock_state("Clipboard settings are unavailable")
     }
@@ -201,27 +210,34 @@ impl SettingsManager {
         self.state.lock().ok()?.load_error.clone()
     }
 
-    pub async fn update(&self, update: SettingsUpdate) -> Result<UpdatedSettings, String> {
+    pub async fn update(&self, update: SettingsUpdate) -> BackendResult<UpdatedSettings> {
         let _transaction = self.transaction.lock().await;
         let current = self.preferences()?;
         let mut updated = apply_update(update, &current)?;
         // Without a history there is nothing they could be set for, so save nothing.
         self.policy.usable().await?;
         if retention_changed(&current, &updated) {
-            self.quiesce_locked().await?;
+            self.quiesce_or_resume().await?;
         }
         if updated != current {
-            updated = self.save(updated, persist, SETTINGS_SAVED).await?;
+            updated = match self.save(updated, persist, SETTINGS_SAVED).await {
+                Ok(updated) => updated,
+                Err(error) => {
+                    // Nothing has changed, so recording goes on as before.
+                    let _ = self.apply_capture(&current).await;
+                    return Err(error);
+                }
+            };
         }
         // A saved preference is not evidence of applied SQL policy. Retry even
         // when the requested value is unchanged after a previous failure.
         let removed = self
             .apply_retention(&updated)
             .await
-            .map_err(|error| format!("{SETTINGS_SAVED}, but {error}"))?;
+            .map_err(|error| error.after(SETTINGS_SAVED))?;
         self.apply_capture(&updated)
             .await
-            .map_err(|error| format!("{SETTINGS_SAVED}, but {error}"))?;
+            .map_err(|error| error.after(SETTINGS_SAVED))?;
         let entries = if removed == 1 { "entry" } else { "entries" };
         Ok(UpdatedSettings {
             settings: self.get()?,
@@ -231,7 +247,7 @@ impl SettingsManager {
         })
     }
 
-    pub(crate) async fn initialize_retention(&self) -> Result<(), String> {
+    pub(crate) async fn initialize_retention(&self) -> BackendResult<()> {
         let _transaction = self.transaction.lock().await;
         if let Some(error) = self.load_error() {
             // Never apply fallback retention from an unreadable file: default
@@ -239,9 +255,9 @@ impl SettingsManager {
             // the limits the store last enforced instead; capture stays paused.
             let limits = self.policy.policy().await?;
             self.adopt(&limits, None)?;
-            return Err(format!(
+            return Err(failed(format!(
                 "{error}; capture stays paused until settings are saved again"
-            ));
+            )));
         }
         if self
             .lock_state("Clipboard settings are unavailable")?
@@ -261,7 +277,7 @@ impl SettingsManager {
     }
 
     /// Go on with the limits of the history, so that none of it is removed.
-    fn adopt(&self, limits: &StorePolicy, notice: Option<String>) -> Result<(), String> {
+    fn adopt(&self, limits: &StorePolicy, notice: Option<String>) -> BackendResult<()> {
         let mut state = self.lock_state("Clipboard settings are unavailable")?;
         let adopted = ClipboardSettings {
             max_entries: limits.max_entries,
@@ -278,7 +294,7 @@ impl SettingsManager {
         Ok(())
     }
 
-    pub(crate) async fn retention_state(&self) -> Result<RetentionState, String> {
+    pub(crate) async fn retention_state(&self) -> BackendResult<RetentionState> {
         let desired = self.preferences()?;
         let result = self.policy.policy().await;
         Ok(RetentionState {
@@ -289,7 +305,7 @@ impl SettingsManager {
             synchronized: result
                 .as_ref()
                 .is_ok_and(|limits| limits_match(limits, &desired)),
-            error: result.as_ref().err().cloned(),
+            error: result.as_ref().err().map(ToString::to_string),
             effective: result.ok().map(retention_limits),
         })
     }
@@ -301,7 +317,7 @@ impl SettingsManager {
             .is_ok_and(|limits| limits_match(&limits, desired))
     }
 
-    async fn apply_retention(&self, desired: &ClipboardSettings) -> Result<u64, String> {
+    async fn apply_retention(&self, desired: &ClipboardSettings) -> BackendResult<u64> {
         if self.retention_matches(desired).await {
             return Ok(0);
         }
@@ -309,19 +325,31 @@ impl SettingsManager {
         self.policy.apply(store_policy(desired)).await
     }
 
-    async fn quiesce_locked(&self) -> Result<(), String> {
-        let _ = self.record_capture(Err("Capture is quiesced for a policy transition".into()));
-        self.capture.set_paused(true, 0).await?;
+    async fn quiesce_locked(&self) -> BackendResult<()> {
+        let _ = self.record_capture(Err(failed("Capture is quiesced for a policy transition")));
+        self.capture.set_paused(true, 0).await.map_err(failed)?;
         self.close_admission().await
     }
 
-    async fn close_admission(&self) -> Result<(), String> {
+    /// What asked for the pause does not happen if this fails, so recording goes on. If it
+    /// cannot, the capture state says why.
+    async fn quiesce_or_resume(&self) -> BackendResult<()> {
+        let Err(error) = self.quiesce_locked().await else {
+            return Ok(());
+        };
+        Err(match self.apply_capture(&self.preferences()?).await {
+            Ok(()) => error,
+            Err(stopped) => error.and(&format!(". Capture remains stopped: {stopped}")),
+        })
+    }
+
+    async fn close_admission(&self) -> BackendResult<()> {
         self.policy.close().await
     }
 
-    pub(crate) async fn quiesce(&self) -> Result<CaptureGuard<'_>, String> {
+    pub(crate) async fn quiesce(&self) -> BackendResult<CaptureGuard<'_>> {
         let transaction = self.transaction.lock().await;
-        self.quiesce_locked().await?;
+        self.quiesce_or_resume().await?;
         Ok(CaptureGuard {
             manager: self,
             _transaction: transaction,
@@ -333,19 +361,15 @@ impl SettingsManager {
         updated: ClipboardSettings,
         write: SettingsWriter,
         saved: &str,
-    ) -> Result<ClipboardSettings, String> {
+    ) -> BackendResult<ClipboardSettings> {
         let path = self.path.clone();
-        let updated = spawn_blocking(move || {
-            write(path.as_deref(), &updated)?;
-            Ok::<_, String>(updated)
-        })
-        .await
-        .map_err(|_| "Clipboard settings transaction failed")??;
-        self.commit(updated)
-            .map_err(|error| format!("{saved}, but {error}"))
+        let updated = spawn_blocking(move || write(path.as_deref(), &updated).map(|()| updated))
+            .await
+            .map_err(operation_error)??;
+        self.commit(updated).map_err(|error| error.after(saved))
     }
 
-    fn commit(&self, value: ClipboardSettings) -> Result<ClipboardSettings, String> {
+    fn commit(&self, value: ClipboardSettings) -> BackendResult<ClipboardSettings> {
         let mut state = self.lock_state("Clipboard settings are unavailable")?;
         if state.value.capture_paused != value.capture_paused
             || state.value.private_mode != value.private_mode
@@ -362,7 +386,7 @@ impl SettingsManager {
         &self,
         paused: bool,
         private: bool,
-    ) -> Result<ClipboardSettings, String> {
+    ) -> BackendResult<ClipboardSettings> {
         let _transaction = self.transaction.lock().await;
         let mut updated = self.preferences()?;
         updated.capture_paused = paused;
@@ -390,7 +414,7 @@ impl SettingsManager {
         self.get()
     }
 
-    pub fn capture_state(&self) -> Result<CaptureState, String> {
+    pub fn capture_state(&self) -> BackendResult<CaptureState> {
         let state = self.lock_state("Capture state is unavailable")?;
         Ok(CaptureState {
             desired_paused: state.value.capture_paused,
@@ -403,45 +427,47 @@ impl SettingsManager {
         })
     }
 
-    fn record_capture(&self, result: Result<(), String>) -> Result<(), String> {
+    fn record_capture(&self, result: BackendResult<()>) -> BackendResult<()> {
         let mut state = self.lock_state("Capture state is unavailable")?;
         state.capture_verified = result.is_ok();
-        state.capture_error = result.as_ref().err().cloned();
+        state.capture_error = result.as_ref().err().map(ToString::to_string);
         result
     }
 
-    async fn verify_capture(&self, desired: bool) -> Result<(), String> {
-        let actual = self.capture.is_paused().await?;
+    async fn verify_capture(&self, desired: bool) -> BackendResult<()> {
+        let actual = self.capture.is_paused().await.map_err(failed)?;
         (actual == desired)
             .then_some(())
-            .ok_or_else(|| "Capture service does not match the saved preference".into())
+            .ok_or_else(|| failed("Capture service does not match the saved preference"))
     }
 
-    async fn apply_capture(&self, updated: &ClipboardSettings) -> Result<(), String> {
-        let _ = self.record_capture(Err("Capture transition is not yet verified".into()));
+    async fn apply_capture(&self, updated: &ClipboardSettings) -> BackendResult<()> {
+        let _ = self.record_capture(Err(failed("Capture transition is not yet verified")));
         let result = async {
             if !updated.capture_paused && !self.retention_matches(updated).await {
                 self.quiesce_locked().await?;
                 // Without a history that is the reason.
                 self.policy.usable().await?;
-                return Err(
-                    "Capture is disabled until store retention/limits are synchronized".into(),
-                );
+                return Err(failed(
+                    "Capture is disabled until store retention/limits are synchronized",
+                ));
             }
             self.capture
                 .set_paused(updated.capture_paused, updated.max_entry_bytes)
-                .await?;
+                .await
+                .map_err(failed)?;
             if updated.capture_paused {
                 self.close_admission().await?;
             }
             self.verify_capture(updated.capture_paused).await
         }
         .await;
-        self.lock_state("Capture state is unavailable")?.stopped = result.as_ref().err().cloned();
+        self.lock_state("Capture state is unavailable")?.stopped =
+            result.as_ref().err().map(ToString::to_string);
         self.record_capture(result)
     }
 
-    pub(crate) async fn stop_capture(&self) -> Result<(), String> {
+    pub(crate) async fn stop_capture(&self) -> BackendResult<()> {
         // Serialize with policy/wipe/resume transitions and prevent a request
         // already accepted by a transport from reopening capture at shutdown.
         let _transaction = self.transaction.lock().await;
@@ -449,12 +475,12 @@ impl SettingsManager {
         self.quiesce_locked().await
     }
 
-    pub async fn reconcile_capture(&self) -> Result<(), String> {
+    pub async fn reconcile_capture(&self) -> BackendResult<()> {
         let _transaction = self.transaction.lock().await;
         self.apply_capture(&self.preferences()?).await
     }
 
-    pub async fn refresh_capture(&self) -> Result<(), String> {
+    pub async fn refresh_capture(&self) -> BackendResult<()> {
         let _transaction = self.transaction.lock().await;
         let verified = self
             .verify_capture(self.preferences()?.capture_paused)
@@ -464,7 +490,7 @@ impl SettingsManager {
             .stopped
             .clone();
         self.record_capture(verified.map_err(|error| match stopped {
-            Some(why) => format!("{why}. Pause and resume recording to try again"),
+            Some(why) => failed(format!("{why}. Pause and resume recording to try again")),
             None => error,
         }))
     }
@@ -474,9 +500,11 @@ fn validated_update<T: Copy + PartialOrd>(
     update: Option<T>,
     current: T,
     range: std::ops::RangeInclusive<T>,
-) -> Result<T, String> {
+) -> BackendResult<T> {
     if update.is_some_and(|value| !range.contains(&value)) {
-        return Err("Clipboard setting is outside the supported range".into());
+        return Err(invalid_data(
+            "Clipboard setting is outside the supported range",
+        ));
     }
     Ok(update.unwrap_or(current))
 }
@@ -553,21 +581,21 @@ fn validate_loaded_settings(value: ClipboardSettings) -> Result<ClipboardSetting
         max_entry_bytes: Some(value.max_entry_bytes),
         collapse_self_echoes: None,
     };
-    apply_update(checked, &value)?;
+    apply_update(checked, &value).map_err(|error| error.to_string())?;
     if value.private_mode && !value.capture_paused {
         return Err("Private mode requires a paused capture preference".into());
     }
     Ok(value)
 }
 
-fn persist(path: Option<&Path>, value: &ClipboardSettings) -> Result<(), String> {
+fn persist(path: Option<&Path>, value: &ClipboardSettings) -> BackendResult<()> {
     let Some(path) = path else {
         return Ok(());
     };
-    let bytes =
-        serde_json::to_vec_pretty(value).map_err(|_| "Clipboard settings could not be encoded")?;
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|_| failed("Clipboard settings could not be encoded"))?;
     shelllist_daemon_core::write_bytes_atomic(path, &bytes, AtomicFilePolicy::PRIVATE)
-        .map_err(|error| format!("Clipboard settings could not be written: {error}"))
+        .map_err(|error| failed(format!("Clipboard settings could not be written: {error}")))
 }
 
 #[cfg(test)]
@@ -608,6 +636,7 @@ mod tests {
     struct MockServices {
         attempts: std::sync::atomic::AtomicUsize,
         fail: std::sync::atomic::AtomicBool,
+        fail_resume: std::sync::atomic::AtomicBool,
         paused: std::sync::atomic::AtomicBool,
         policy: std::sync::Mutex<super::StorePolicy>,
         fail_policy: std::sync::atomic::AtomicBool,
@@ -615,12 +644,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl super::PolicyControl for MockServices {
-        async fn policy(&self) -> Result<super::StorePolicy, String> {
+        async fn policy(&self) -> crate::backend::BackendResult<super::StorePolicy> {
             Ok(self.policy.lock().unwrap().clone())
         }
-        async fn apply(&self, policy: super::StorePolicy) -> Result<u64, String> {
+        async fn apply(&self, policy: super::StorePolicy) -> crate::backend::BackendResult<u64> {
             if self.fail_policy.load(SeqCst) {
-                return Err("injected policy failure".into());
+                return Err(super::failed("injected policy failure"));
             }
             *self.policy.lock().unwrap() = policy;
             Ok(0)
@@ -631,7 +660,7 @@ mod tests {
     impl crate::capture::CaptureControl for MockServices {
         async fn set_paused(&self, paused: bool, _: u64) -> Result<(), String> {
             self.attempts.fetch_add(1, SeqCst);
-            if self.fail.load(SeqCst) {
+            if self.fail.load(SeqCst) || (!paused && self.fail_resume.load(SeqCst)) {
                 return Err("injected failure".into());
             }
             self.paused.store(paused, SeqCst);
@@ -663,6 +692,32 @@ mod tests {
         assert!(manager.get().unwrap().private_mode);
         manager.set_paused(false, false).await.unwrap();
         assert!(!manager.preferences().unwrap().capture_paused);
+    }
+
+    /// What refuses the first step of a wipe or of new limits may come after the pause.
+    #[tokio::test]
+    async fn recording_runs_again_when_nothing_came_of_what_it_was_stopped_for() {
+        let (manager, services) = manager(None);
+        manager.reconcile_capture().await.unwrap();
+        services.fail_policy.store(true, SeqCst);
+        let refused = manager.quiesce().await.err().unwrap();
+        assert!(refused.to_string().contains("injected"), "{refused}");
+        let limits = super::SettingsUpdate {
+            max_entries: Some(7),
+            ..Default::default()
+        };
+        manager.update(limits).await.unwrap_err();
+        assert!(!services.paused.load(SeqCst));
+        manager.refresh_capture().await.unwrap();
+        assert!(manager.capture_state().unwrap().verified);
+
+        // If it does not run again either, whoever asks reads why.
+        services.fail_resume.store(true, SeqCst);
+        let refused = manager.quiesce().await.err().unwrap();
+        assert!(refused.to_string().contains("remains stopped"), "{refused}");
+        assert!(manager.refresh_capture().await.is_err());
+        let error = manager.capture_state().unwrap().error.unwrap();
+        assert!(error.contains("injected failure"), "{error}");
     }
 
     #[tokio::test]
@@ -749,7 +804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retention_is_applied_directly_and_failure_stays_paused() {
+    async fn retention_is_applied_directly_and_failure_changes_nothing() {
         let (manager, services) = manager(None);
         manager
             .update(super::SettingsUpdate {
@@ -774,9 +829,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(services.paused.load(SeqCst));
-        assert!(!services.policy.lock().unwrap().admission);
-        assert!(!manager.capture_state().unwrap().verified);
+        assert!(!services.paused.load(SeqCst));
+        assert!(services.policy.lock().unwrap().admission);
+        assert!(manager.capture_state().unwrap().verified);
+        assert_eq!(manager.get().unwrap().max_entries, 42);
         services.fail_policy.store(false, SeqCst);
         manager
             .update(super::SettingsUpdate {

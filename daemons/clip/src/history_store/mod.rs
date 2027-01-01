@@ -502,7 +502,11 @@ impl HistoryStore {
     }
     /// How many entries the new limits have removed.
     pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<u64> {
-        self.call_mut(move |db| db.apply_policy(policy))
+        // Recording is stopped and the limits are set through this, also when there is much
+        // to do.
+        self.submit_or_wait(self.reserve(0)?, true, true, move |db| {
+            db.apply_policy(policy)
+        })
     }
     /// How many entries there are that are no favourites, and how many that are.
     pub fn held(&self) -> BackendResult<(u64, u64)> {
@@ -513,7 +517,7 @@ impl HistoryStore {
         self.call_mut(|db| db.write("DELETE FROM effective_policy", ()))
     }
     pub fn policy(&self) -> BackendResult<StorePolicy> {
-        self.call(|db| db.policy())
+        self.call_patiently(|db| db.policy())
     }
     pub fn artifact_get(&self, path: impl AsRef<Path>) -> BackendResult<Option<ArtifactRecord>> {
         validate_path(path.as_ref())?;

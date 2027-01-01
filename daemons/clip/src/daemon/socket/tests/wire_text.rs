@@ -861,7 +861,7 @@ async fn refusals(daemon: &mut Recorder) {
         ),
         (
             "settings.update store",
-            "settings-error",
+            "backend-unavailable",
             json!({"max_entries":7, "more":1}),
         ),
         (

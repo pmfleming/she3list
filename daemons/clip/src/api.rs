@@ -158,7 +158,7 @@ impl ApiService {
         }
     }
 
-    pub(crate) async fn stop_capture(&self) -> Result<(), String> {
+    pub(crate) async fn stop_capture(&self) -> crate::backend::BackendResult<()> {
         self.settings.stop_capture().await
     }
 
@@ -817,8 +817,13 @@ fn unsupported(method: &str) -> String {
     }
 }
 
-fn settings_error(message: String) -> ApiError {
-    ApiError::new(ErrorCode::SettingsError, message)
+/// A refusal of the store keeps its code: to be asked again, or that there is no history.
+fn settings_error(error: crate::backend::BackendError) -> ApiError {
+    use crate::backend::BackendErrorKind::{Busy, Damaged, Unavailable};
+    match error.kind {
+        Unavailable | Busy | Damaged => error.into(),
+        _ => ApiError::new(ErrorCode::SettingsError, error.to_string()),
+    }
 }
 
 fn finish_request(method: &str, result: Result<Reply, ApiError>) -> Value {
