@@ -194,7 +194,7 @@ async fn pages_and_windows_do_not_expect_even_distances() {
     loop {
         let asked = recorder
             .history
-            .query_window(APP, None, None, cursor.as_deref(), 2);
+            .query_window(APP, None, None, cursor.as_ref(), 2);
         let page = asked.await.unwrap();
         pages.extend(page.points);
         cursor = page.next_cursor;

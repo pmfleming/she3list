@@ -110,13 +110,12 @@ one file, its last recovery for example, and a test can break one and leave the 
   category. A change writes its own field only, and the database refuses a category that it
   does not know.
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
-  nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
+  nobody knows whether it is, the answer is `Unknown(Unconfirmed)`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.
   If somebody puts another file in the place of the database while it is in use, or deletes its
-  log, the store notices that at the next change: the change is refused, or has the code
-  `outcome-unknown` if it happened during the commit. About another file the person is asked;
-  what was in the log is saved. Without a change it takes up to five seconds until the store
-  notices.
+  log, the store notices that at the next change: the change is refused, or has that answer if it
+  happened during the commit. About another file the person is asked; what was in the log is
+  saved. Without a change it takes up to five seconds until the store notices.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
   more to see that nothing came between.
 * **Points are shorter.** Fields with their default value are left out. The same 22,800
@@ -165,34 +164,21 @@ difference to these figures.
 ## The question on the socket
 
 `applications.persistence` answers with the state, `applications.persistence.changed`
-brings it at the subscription and at each change, and `applications.persistence.choose`
+brings it at the beginning of a watch and at each change, and `applications.persistence.choose`
 takes the answer. The types are in `shelllist_daemon_core::persistence`, so every daemon
 says it in the same words.
 
-```json
-{"state":"broken","detail":"File is not a database","retrying":false,
- "question":{"id":1767139200000,"problem":"damaged","detail":"File is not a database",
-             "last_write_ms":1767139100000,"snapshot_ms":1767121200000,"bad_snapshots":0,
-             "deletes":false,"choices":["restore-snapshot","start-empty","try-again"]},
- "last_recovery":null}
-```
-
-```json
-{"question":1767139200000,"choice":"restore-snapshot"}
-```
-
-* `ready`, `broken` (a person has to choose) or `without` (nobody can do anything here:
+* `Ready`, `Broken` (a person has to choose) or `Without` (nobody can do anything here:
   it is being opened, another process has it, there is no directory for it).
 * To wait is no message. The daemon goes on without its database.
-* An answer to a question that is no longer the current one changes nothing and gets
-  `stale-state`; a snapshot that does not exist, or a choice that was not offered,
-  `validation-error`; a database that is
-  still broken `operation-failed`; one that cannot be used for another reason
-  `daemon-unavailable`. In every case the event carries the question as it is now.
+* An answer to a question that is no longer the current one changes nothing and is
+  refused. `NotChosen` has a word for each reason: another question, a snapshot that does not
+  exist, a choice that was not offered, a database that is still broken, and one that cannot
+  be used for another reason. In every case the stream has the question as it is now.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
   `history` while the history cannot be used, and also later if it once began empty. It has
-  a state, a detail and a last recovery of its own, and never a question. The field is
-  missing when there is nothing to say.
+  a state, a detail and a last recovery of its own, and never a question. It is
+  empty when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
   where the old file is.
 
@@ -204,10 +190,8 @@ in memory with the reason in `error`.
 
 Refused with a reason, never answered as if it were empty:
 
-* `applications.history` and `applications.energyOverview` with `daemon-unavailable`;
-* `applications.settings.update` for a category or a workspace with `validation-error`. That
-  code says too little, but this method answered every refusal with it before the move too, so
-  it stays. The message begins with `preferences unavailable`.
+* `applications.history` and `applications.energyOverview` with `Unavailable`;
+* `applications.settings.update` for a category or a workspace with `NotChanged::NotStored`.
 
 Starting an application at login is a file in the user's configuration and does not need the
 database. Measuring goes on, and nothing is recorded: the history has a gap there.
@@ -226,8 +210,9 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
-| Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
+| Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
+| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |

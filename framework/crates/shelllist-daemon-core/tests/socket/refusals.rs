@@ -52,6 +52,7 @@ fn all() -> Vec<(Refused<WrongPassphrase>, bool)> {
         (Refused::Unknown(Unknown::Late), false),
         (Refused::Unknown(Unknown::TooLarge), false),
         (Refused::Unknown(Unknown::Unwritable), false),
+        (Refused::Unknown(Unknown::Unconfirmed), false),
         (Refused::Unknown(Unknown::Broke { ticket: 7 }), false),
         (Refused::Failed { ticket: u64::MAX }, false),
     ]

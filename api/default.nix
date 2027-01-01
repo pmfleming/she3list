@@ -1,8 +1,7 @@
 # One check for each protocol crate: its own tests, in a build of their own.
 #
-# They must not share a Cargo call with the daemon. These tests switch on
-# `serde_json/preserve_order` and the daemon's tests must run without it; see
-# README.md. A new folder here gets its check without a change to this file.
+# They must not share a Cargo call with the daemon. Where a daemon speaks lines of JSON they
+# switch on `serde_json/preserve_order`, and its own tests must run without it; see README.md. A new folder here gets its check without a change to this file.
 { lib, buildRustPackage }:
 let
   folders = lib.attrNames (lib.filterAttrs (_: kind: kind == "directory") (builtins.readDir ./.));

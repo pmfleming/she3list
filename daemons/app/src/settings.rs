@@ -1,5 +1,12 @@
 use std::collections::BTreeMap;
 
+use app_api::refusals::NotChanged;
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::refuse;
+
 pub(crate) mod store;
 
 /// The launcher's categories. The workspace follows from the category. They are also in the
@@ -78,6 +85,14 @@ impl ApplicationSettings {
     }
 }
 
+fn no_category() -> anyhow::Error {
+    let (field, rule) = (field_name!("category"), Rule::Form);
+    refuse(
+        Refused::<NotChanged>::Invalid { field, rule },
+        "application category is invalid",
+    )
+}
+
 /// What a person changes: `None` leaves a field as it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Change {
@@ -92,10 +107,7 @@ impl Change {
     ) -> anyhow::Result<Self> {
         let parsed = |name: String| {
             let found = Category::from_name(&name);
-            anyhow::ensure!(
-                found.is_some() || name.is_empty(),
-                "application category is invalid"
-            );
+            anyhow::ensure!(found.is_some() || name.is_empty(), no_category());
             Ok(found)
         };
         Ok(Self {
@@ -173,18 +185,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn omitted_category_is_distinct_from_explicit_null() {
-        let update: crate::service::UpdateSettingsParams =
-            serde_json::from_str(r#"{"target_id":"a","new_workspace":true}"#).unwrap();
-        assert_eq!(update.category, None);
-        let clear: crate::service::UpdateSettingsParams =
-            serde_json::from_str(r#"{"target_id":"a","category":null}"#).unwrap();
-        assert_eq!(clear.category, Some(None));
+    fn an_untouched_category_is_distinct_from_none() {
         let store = SettingsStore::default();
-        let change = Change::new(update.category, update.new_workspace).unwrap();
+        let change = Change::new(None, Some(true)).unwrap();
         let (store, settings) = store.changed("a".into(), change);
         assert_eq!(settings.category_name(), None);
-        let change = Change::new(clear.category, None).unwrap();
+        let change = Change::new(Some(None), None).unwrap();
         let (_, settings) = store.changed("a".into(), change);
         assert_eq!(settings.category_name(), Some(""));
         assert_eq!((settings.workspace(), settings.new_workspace), (None, true));

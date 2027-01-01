@@ -1,106 +1,83 @@
-use anyhow::{Context, Result};
+//! Every method and every stream of the declaration, against the real daemon.
+use anyhow::Result;
 use app_api::{
-    API, WireError, fixtures,
-    methods::{self, Method},
-    read_result, replies,
+    applications::{
+        CancelOperation, Catalog, CatalogChanged, Changed, ChoosePersistence, EnergyOverview,
+        Execute, History, Method, Operation, OperationStatus, Persistence, PersistenceChanged,
+        Query, Refresh, ResourcesChanged, Revision, Stream, UpdateSettings, WindowsChanged,
+    },
+    params::{ApplicationAction, ExecuteParams, OperationParams, ResourceHistoryParams},
+    refusals::NoOperation,
 };
-use serde_json::{Value, json};
+use shelllist_daemon_core::{
+    api::Call,
+    persistence::{NotChosen, State},
+    socket::{Ended, Refused},
+};
 
-use super::support::Session;
-
-/// What a caller reads from a live reply, written again: nothing may be lost.
-fn again(method: Method, text: &str) -> Result<String, WireError> {
-    macro_rules! reply {
-        ($($name:ident)*) => {
-            match method {
-                $(Method::$name => methods::$name::reply(read_result::<methods::$name>(API, text)?),)*
-            }
-        };
-    }
-    let reply = reply!(Catalog Query Revision History EnergyOverview Refresh Execute OperationStatus UpdateSettings Persistence ChoosePersistence);
-    Ok(replies::success(reply).to_string())
-}
+use super::support::{Session, no};
 
 #[tokio::test]
-async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() -> Result<()> {
+async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<()> {
     let mut session = Session::start(true).await?;
-    let proxy = session.proxy().await?;
-    let registry = app_api::registry();
-    let replies = fixtures::reply_contract_fixture();
-    let frozen: Value = serde_json::from_str(include_str!(
-        "../../../../api/app/test_support/app-api-v1.json"
-    ))?;
-    assert_eq!(registry, frozen["registry"]);
-    assert_eq!(fixtures::contract_fixture()?, frozen);
-    let events = fixtures::event_contract_fixture();
-    assert_eq!(events["gap"]["event"], "gap");
-    assert_eq!(events["gap"]["stream"], app_api::stream::OPERATION);
-    assert_eq!(events["gap"]["data"]["dropped_events"], "4");
-    assert_eq!(events["gap"]["subscription_id"], "subscription-example");
-    assert!(events["gap"].get("dropped_events").is_none());
-    // The producer fixture feeds full-width hashes through the live constructors.
-    // Every revision on the wire must survive a JavaScript Number round trip.
-    for event in events.as_object().unwrap().values() {
-        for (key, value) in event["data"].as_object().unwrap() {
-            if key.ends_with("revision") {
-                let revision = value.as_u64().context("numeric revision")?;
-                assert!(revision < (1_u64 << 53), "{key}: {revision}");
-                assert_eq!(revision as f64 as u64, revision);
-            }
-        }
+    let mut peer = session.peer().await?;
+    let mut served = Vec::new();
+    macro_rules! ask {
+        ($method:ident, $params:expr) => {{
+            served.push($method::NAME);
+            peer.call::<$method>(&$params).await?
+        }};
     }
-    shelllist_daemon_core::validate_unique_names(app_api::METHODS).map_err(anyhow::Error::msg)?;
-    let mut operation_id = String::new();
-    for entry in registry["methods"].as_array().context("method registry")? {
-        let name = entry["name"].as_str().context("wire name")?;
-        let method = Method::parse(name).context("declared method")?;
-        let example = &replies[name];
-        assert_eq!(example["protocol"], app_api::NAME);
-        assert_eq!(example["version"], app_api::VERSION);
-        assert_eq!(example["ok"], true, "{name}: {example}");
-        assert!(
-            example["data"].get(method.response_key()).is_some(),
-            "{name}: {example}"
-        );
-        let mut params = entry["params_example"].clone();
-        if params.get("target_id").is_some() {
-            params["target_id"] = json!("ok.desktop");
-        }
-        if method == Method::Execute {
-            // Only the temporary fake launcher, never the desktop or placement effects.
-            params["action"] = json!("launch");
-            params["expected_revision"] = Value::Null;
-            params["workspace_id"] = Value::Null;
-        }
-        if method == Method::OperationStatus {
-            params["operation_id"] = json!(operation_id);
-        }
-        let text: String = proxy.call("Call", &(name, params.to_string())).await?;
-        if method == Method::ChoosePersistence {
-            // Nothing is wrong with the database, so there is nothing to choose. The other
-            // answers are in `persistence.rs`.
-            let response: Value = serde_json::from_str(&text)?;
-            assert_eq!(response["error"]["code"], "stale-state", "{response}");
-            continue;
-        }
-        assert_eq!(again(method, &text)?, text, "{name}");
-        let response: Value = serde_json::from_str(&text)?;
-        assert_eq!(response["protocol"], app_api::NAME);
-        assert_eq!(response["version"], app_api::VERSION);
-        assert_eq!(response["ok"], true, "{name}: {response}");
-        let body = response["data"].as_object().context("reply body")?;
-        assert_eq!(body.len(), 1);
-        assert!(
-            body.contains_key(method.response_key()),
-            "{name}: {response}"
-        );
-        if method == Method::Execute {
-            operation_id = body[method.response_key()]["id"]
-                .as_str()
-                .context("accepted operation")?
-                .into();
-        }
-    }
-    drop(proxy);
+    let catalog = ask!(Catalog, Catalog::example()).map_err(no)?;
+    assert!(catalog.entries.iter().any(|it| it.id == "ok.desktop"));
+    let page = ask!(Query, Query::example()).map_err(no)?;
+    assert_eq!(page.generation, Query::example().generation);
+    let revision = ask!(Revision, ()).map_err(no)?;
+    assert_ne!(revision, 0);
+    let history = ResourceHistoryParams::of("ok.desktop");
+    let history = ask!(History, history).map_err(no)?;
+    assert_eq!(history.target_id, "ok.desktop");
+    let energy = ask!(EnergyOverview, EnergyOverview::example()).map_err(no)?;
+    assert!(energy.until_ms > 0);
+    let page = ask!(Refresh, Refresh::example()).map_err(no)?;
+    assert!(page.hyprland_available && !page.applications.is_empty());
+    // Only the temporary fake launcher, never the desktop or placement effects.
+    let launch = ExecuteParams::of("ok.desktop", ApplicationAction::Launch);
+    let accepted = ask!(Execute, launch).map_err(no)?;
+    let which = OperationParams {
+        operation_id: accepted.id.clone(),
+    };
+    let status = ask!(OperationStatus, which).map_err(no)?;
+    assert_eq!(status.id, accepted.id);
+    let unknown = ask!(CancelOperation, CancelOperation::example());
+    assert_eq!(unknown, Err(Refused::Said(NoOperation::NotKnown)));
+    let persistence = ask!(Persistence, ()).map_err(no)?;
+    assert_eq!(persistence.state, State::Ready);
+    // Nothing is wrong with the database, so there is nothing to choose. The other answers
+    // are in `persistence.rs`.
+    let choice = ask!(ChoosePersistence, ChoosePersistence::example());
+    assert_eq!(choice, Err(Refused::Said(NotChosen::NotBroken)));
+    let mut change = UpdateSettings::example();
+    change.target_id = "ok.desktop".into();
+    let settings = ask!(UpdateSettings, change).map_err(no)?;
+    assert_eq!(
+        (&*settings.target_id, &*settings.category),
+        ("ok.desktop", "code")
+    );
+    let declared: Vec<_> = Method::ALL.iter().map(|it| it.name()).collect();
+    assert_eq!(served, declared);
+
+    peer.watch::<Changed>(&()).await?.state().await?;
+    peer.watch::<WindowsChanged>(&()).await?.state().await?;
+    peer.watch::<CatalogChanged>(&()).await?.state().await?;
+    peer.watch::<ResourcesChanged>(&()).await?.state().await?;
+    let mut states = peer.watch::<PersistenceChanged>(&()).await?;
+    assert_eq!(states.state().await?.state, State::Ready);
+    let states = peer.watch::<Operation>(&accepted.id).await?;
+    assert_eq!({ states }.state().await?.id, accepted.id);
+    let mut unknown = peer.watch::<Operation>(&"operation-unknown".into()).await?;
+    let refused = Ended::Refused(Refused::Said(NoOperation::NotKnown));
+    assert_eq!(unknown.end().await?, refused);
+    assert_eq!(Stream::ALL.len(), 6);
     session.shutdown().await
 }

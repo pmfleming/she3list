@@ -51,14 +51,15 @@ The root flake exposes `localBuild`, workspace checks and development shells for
 ## The binary socket
 
 Daemons and their callers move from lines of JSON to frames with typed bodies, one daemon at a
-time. Everything needed is there, and no daemon speaks it yet.
+time. `app` speaks it. [How to move the next one](docs/move-to-the-socket.md) has the steps and
+the traps.
 
 | What | Where it is explained |
 |---|---|
 | The bytes | `shelllist_daemon_core::socket`, and [its contract](contracts/socket-frames.md) |
 | Declaring an api | `shelllist_daemon_core::api`, and `sample-api` to copy |
-| Serving it | `shelllist_daemon_tokio::frames`, and `tests/sample_daemon.rs` there to copy |
-| Calling it | `client::FrameClient` in `ui/client` for the shell, `BlockingCaller` for command lines |
+| Serving it | `serve_tables!` and `States` in `shelllist_daemon_tokio`, and `tests/sample_daemon.rs` there to copy |
+| Calling it | `client_gpui::FrameLine` for a panel, `client::FrameClient` under it, `BlockingCaller` for command lines |
 | How both sides behave | [the contract of a connection](contracts/socket-connection.md) |
 
 A daemon serves one of the two at `$XDG_RUNTIME_DIR/<name>.sock`, never both. Both ends must be

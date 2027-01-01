@@ -1,7 +1,13 @@
 //! Private bus/compositor regressions. No host application or workspace changes.
-use super::support::{Session, call, events, operation};
+use super::support::{Session, applications, begin, no, row};
 use anyhow::{Context, Result};
+use app_api::{
+    applications::{OperationStatus, UpdateSettings},
+    model::{OperationStatus as Status, PlacementStatus, WorkspacePlacement},
+    params::{ApplicationAction as Action, ExecuteParams, OperationParams, UpdateSettingsParams},
+};
 use serde_json::{Value, json};
+use shelllist_daemon_core::workspace_wire::LaunchTarget;
 
 struct Manager;
 #[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
@@ -37,12 +43,24 @@ async fn manager(session: &Session) -> Result<zbus::Connection> {
 fn window(address: &str, class: &str, pid: u32, workspace: i64) -> Value {
     json!({"address":address, "class":class, "pid":pid, "workspace":{"id":workspace,"name":workspace.to_string()}})
 }
-async fn handoff(stream: &mut zbus::proxy::SignalStream<'_>, id: &str) -> Result<Value> {
-    loop {
-        let result = operation(stream, id, "running").await?;
-        if result.get("launch_backend").is_some() {
-            return Ok(result);
-        }
+fn placed(placement: Option<&WorkspacePlacement>, status: PlacementStatus) -> &str {
+    let placement = placement.expect("a placement");
+    assert_eq!(placement.status, status, "{placement:?}");
+    &placement.workspace_id
+}
+fn with_category(target_id: &str, category: &str) -> UpdateSettingsParams {
+    UpdateSettingsParams {
+        target_id: target_id.into(),
+        category: Some(Some(category.into())),
+        ..UpdateSettingsParams::default()
+    }
+}
+/// As the launcher sends it, with more than some of the actions need.
+fn execute(target_id: &str, action: Action, workspace: &str) -> ExecuteParams {
+    ExecuteParams {
+        desktop_action_id: Some("inspect".into()),
+        workspace_id: Some(workspace.into()),
+        ..ExecuteParams::of(target_id, action)
     }
 }
 
@@ -50,8 +68,7 @@ async fn handoff(stream: &mut zbus::proxy::SignalStream<'_>, id: &str) -> Result
 async fn category_overrides_context_for_all_launch_paths_despite_scope_migration() -> Result<()> {
     let mut session = Session::start(true).await?;
     let _manager = manager(&session).await?;
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
+    let mut peer = session.peer().await?;
     // The manager's MainPID lives in the test runner's unrelated cgroup, exactly
     // the ownership situation after Spotify/Chromium migrates out of UWSM's unit.
     for (category, workspace) in [
@@ -61,40 +78,26 @@ async fn category_overrides_context_for_all_launch_paths_despite_scope_migration
         ("media", 4),
         ("text", 5),
     ] {
-        assert_eq!(
-            call(
-                &proxy,
-                "applications.settings.update",
-                json!({"target_id":"ok.desktop","category":category})
-            )
-            .await?["ok"],
-            true
-        );
-        for action in ["launch", "activate", "desktop-action"] {
+        let change = with_category("ok.desktop", category);
+        peer.call::<UpdateSettings>(&change).await?.map_err(no)?;
+        for action in [Action::Launch, Action::Activate, Action::DesktopAction] {
             session.compositor.set("[]");
-            let accepted = call(&proxy, "applications.execute", json!({"target_id":"ok.desktop","action":action,"desktop_action_id":"inspect","workspace_id":"9"})).await?;
-            let id = accepted["data"]["operation"]["id"]
-                .as_str()
-                .context("operation id")?;
-            let progress = handoff(&mut stream, id).await?;
-            assert_eq!(progress["placement"]["status"], "pending");
-            assert_eq!(progress["placement"]["workspace_id"], workspace.to_string());
+            let params = execute("ok.desktop", action, "9");
+            let mut begun = begin(&mut peer, &params).await?;
+            let progress = begun.handed_over().await?;
+            let pending = placed(progress.placement.as_ref(), PlacementStatus::Pending);
+            assert_eq!(pending, workspace.to_string());
             session
                 .compositor
                 .set(&json!([window("0x123", "ok", std::process::id(), 9)]).to_string());
-            let result = operation(&mut stream, id, "completed").await?;
-            assert_eq!(result["placement"]["status"], "placed", "{result}");
-            assert_eq!(result["launch_backend"], "uwsm-app");
-            let recovered = call(
-                &proxy,
-                "applications.operation.status",
-                json!({"operation_id":id}),
-            )
-            .await?;
-            assert_eq!(
-                recovered["data"]["operation_status"]["placement"],
-                result["placement"]
-            );
+            let result = begun.until(Status::Completed).await?;
+            placed(result.placement.as_ref(), PlacementStatus::Placed);
+            assert_eq!(result.launch_backend.as_deref(), Some("uwsm-app"));
+            let which = OperationParams {
+                operation_id: begun.id,
+            };
+            let recovered = peer.call::<OperationStatus>(&which).await?;
+            assert_eq!(recovered.map_err(no)?.placement, result.placement);
         }
     }
     let moves = session
@@ -109,18 +112,11 @@ async fn category_overrides_context_for_all_launch_paths_despite_scope_migration
             .iter()
             .all(|command| !command.contains("workspace = '9'"))
     );
-    drop(stream);
-    drop(proxy);
     session.restart().await?;
-    let restored = call(&session.proxy().await?, "applications.query", json!({})).await?;
-    let app = restored["data"]["applications"]["applications"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|app| app["id"] == "ok.desktop")
-        .unwrap();
-    assert_eq!(app["category"], "text");
-    assert_eq!(app["default_workspace_id"], "5");
+    let restored = applications(&mut session.peer().await?).await?;
+    let app = &row(&restored, "ok.desktop")?.identity;
+    assert_eq!(app.category, "text");
+    assert_eq!(app.default_workspace_id.as_deref(), Some("5"));
     session.shutdown().await
 }
 
@@ -130,38 +126,21 @@ async fn singleton_new_window_is_placed_but_existing_window_and_activation_stay_
     let mut session = Session::start(true).await?;
     // No systemd service fixture: only the established singleton process proves
     // ownership. Its old window is never an eligible placement candidate.
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
+    let mut peer = session.peer().await?;
     let old = window("0x100", "ok", std::process::id(), 9);
     session.compositor.set(&json!([old]).to_string());
-    let accepted = call(
-        &proxy,
-        "applications.execute",
-        json!({"target_id":"ok.desktop","action":"launch","workspace_id":"3"}),
-    )
-    .await?;
-    let id = accepted["data"]["operation"]["id"].as_str().unwrap();
-    handoff(&mut stream, id).await?;
+    let params = execute("ok.desktop", Action::Launch, "3");
+    let mut begun = begin(&mut peer, &params).await?;
+    begun.handed_over().await?;
     session
         .compositor
         .set(&json!([old, window("0x200", "ok", std::process::id(), 9)]).to_string());
-    assert_eq!(
-        operation(&mut stream, id, "completed").await?["placement"]["status"],
-        "placed"
-    );
-    let accepted = call(
-        &proxy,
-        "applications.execute",
-        json!({"target_id":"ok.desktop","action":"activate","workspace_id":"3"}),
-    )
-    .await?;
-    let result = operation(
-        &mut stream,
-        accepted["data"]["operation"]["id"].as_str().unwrap(),
-        "completed",
-    )
-    .await?;
-    assert!(result.get("placement").is_none());
+    let result = begun.until(Status::Completed).await?;
+    placed(result.placement.as_ref(), PlacementStatus::Placed);
+    let params = execute("ok.desktop", Action::Activate, "3");
+    let mut begun = begin(&mut peer, &params).await?;
+    let result = begun.until(Status::Completed).await?;
+    assert_eq!(result.placement, None);
     let commands = session.compositor.commands();
     let moves = commands
         .iter()
@@ -169,7 +148,6 @@ async fn singleton_new_window_is_placed_but_existing_window_and_activation_stay_
         .collect::<Vec<_>>();
     assert_eq!(moves.len(), 1);
     assert!(moves[0].contains("address:0x200"));
-    drop(proxy);
     session.shutdown().await
 }
 
@@ -197,22 +175,15 @@ async fn dbus_owner_proves_new_window_ownership_for_launch_and_desktop_action() 
         .at("/org/example/Bus_Only", BusApplication(calls.clone()))
         .await?;
     app.request_name("org.example.Bus-Only").await?;
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
-    call(
-        &proxy,
-        "applications.settings.update",
-        json!({"target_id":"org.example.Bus-Only.desktop","category":"text"}),
-    )
-    .await?;
-    for action in ["activate", "launch", "desktop-action"] {
+    let mut peer = session.peer().await?;
+    let change = with_category("org.example.Bus-Only.desktop", "text");
+    peer.call::<UpdateSettings>(&change).await?.map_err(no)?;
+    for action in [Action::Activate, Action::Launch, Action::DesktopAction] {
         session.compositor.set("[]");
-        let accepted = call(&proxy,"applications.execute",json!({"target_id":"org.example.Bus-Only.desktop","action":action,"desktop_action_id":"inspect","workspace_id":"1"})).await?;
-        let id = accepted["data"]["operation"]["id"].as_str().unwrap();
-        assert_eq!(
-            handoff(&mut stream, id).await?["launch_backend"],
-            "dbus-activation"
-        );
+        let params = execute("org.example.Bus-Only.desktop", action, "1");
+        let mut begun = begin(&mut peer, &params).await?;
+        let progress = begun.handed_over().await?;
+        assert_eq!(progress.launch_backend.as_deref(), Some("dbus-activation"));
         session.compositor.set(
             &json!([window(
                 "0x300",
@@ -222,16 +193,15 @@ async fn dbus_owner_proves_new_window_ownership_for_launch_and_desktop_action() 
             )])
             .to_string(),
         );
-        let result = operation(&mut stream, id, "completed").await?;
-        assert_eq!(result["placement"]["status"], "placed", "{result}");
-        assert_eq!(result["placement"]["workspace_id"], "5");
+        let result = begun.until(Status::Completed).await?;
+        let workspace = placed(result.placement.as_ref(), PlacementStatus::Placed);
+        assert_eq!(workspace, "5");
     }
     assert_eq!(
         &*calls.lock().unwrap(),
         &["activate", "activate", "inspect"]
     );
     assert!(!session.state_path("arguments").exists());
-    drop(proxy);
     session.shutdown().await
 }
 
@@ -239,20 +209,19 @@ async fn dbus_owner_proves_new_window_ownership_for_launch_and_desktop_action() 
 async fn placement_requires_confirmation_without_losing_successful_launch_receipts() -> Result<()> {
     let mut session = Session::start(true).await?;
     let _manager = manager(&session).await?;
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
+    let mut peer = session.peer().await?;
     for (action, accept, apply, workspace) in [
-        ("launch", false, false, "3"),
-        ("launch", true, false, "3"),
-        ("move-to-workspace", true, false, "3"),
-        ("move-to-workspace", true, true, "3"),
-        ("move-to-workspace", true, true, "name:code"),
-        ("move-to-workspace", true, true, "special:scratchpad"),
-        ("move-to-workspace", true, true, "name:2"),
-        ("activate", true, true, "3"),
+        (Action::Launch, false, false, "3"),
+        (Action::Launch, true, false, "3"),
+        (Action::MoveToWorkspace, true, false, "3"),
+        (Action::MoveToWorkspace, true, true, "3"),
+        (Action::MoveToWorkspace, true, true, "name:code"),
+        (Action::MoveToWorkspace, true, true, "special:scratchpad"),
+        (Action::MoveToWorkspace, true, true, "name:2"),
+        (Action::Activate, true, true, "3"),
     ] {
-        let launching = action != "move-to-workspace";
-        if action == "activate" {
+        let launching = action != Action::MoveToWorkspace;
+        if action == Action::Activate {
             // Placement succeeds, then focus fails: the launch receipt must survive.
             session.compositor.reject_focus();
         }
@@ -264,58 +233,52 @@ async fn placement_requires_confirmation_without_losing_successful_launch_receip
             .compositor
             .set(if launching { "[]" } else { &windows });
         session.compositor.moves(accept, apply);
-        let accepted = call(
-            &proxy,
-            "applications.execute",
-            json!({
-                "target_id":"ok.desktop", "workspace_id":workspace,
-                "action":action,
-                "window_id":if launching { None } else { Some("window-123") },
-            }),
-        )
-        .await?;
-        let id = accepted["data"]["operation"]["id"]
-            .as_str()
-            .context("operation id")?;
+        let params = ExecuteParams {
+            window_id: (!launching).then(|| "window-123".into()),
+            ..execute("ok.desktop", action, workspace)
+        };
+        let mut begun = begin(&mut peer, &params).await?;
         if launching {
-            handoff(&mut stream, id).await?;
+            begun.handed_over().await?;
             session.compositor.set(&windows);
         }
-        let terminal = if action != "activate" && (launching || apply) {
-            "completed"
+        let terminal = if action != Action::Activate && (launching || apply) {
+            Status::Completed
         } else {
-            "failed"
+            Status::Failed
         };
-        let result = operation(&mut stream, id, terminal).await?;
+        let result = begun.until(terminal).await?;
         let message = if launching {
-            assert_eq!(
-                result["placement"]["status"],
-                if apply { "placed" } else { "failed" },
-                "{result}"
-            );
-            assert_eq!(result["launch_backend"], "uwsm-app");
-            if apply {
-                &result["message"]
+            let expected = if apply {
+                PlacementStatus::Placed
             } else {
-                &result["placement"]["reason"]
+                PlacementStatus::Failed
+            };
+            placed(result.placement.as_ref(), expected);
+            assert_eq!(result.launch_backend.as_deref(), Some("uwsm-app"));
+            if apply {
+                Some(&result.message)
+            } else {
+                result.placement.as_ref().unwrap().reason.as_ref()
             }
         } else {
-            &result["message"]
+            Some(&result.message)
         };
         assert!(
-            message.as_str().unwrap().contains(if action == "activate" {
-                "rejected"
-            } else if apply {
-                "Moved"
-            } else if accept {
-                "not confirmed"
-            } else {
-                "rejected"
-            }),
-            "{result}"
+            message
+                .context("a sentence")?
+                .contains(if action == Action::Activate {
+                    "rejected"
+                } else if apply {
+                    "Moved"
+                } else if accept {
+                    "not confirmed"
+                } else {
+                    "rejected"
+                }),
+            "{result:?}"
         );
     }
-    drop(proxy);
     session.shutdown().await
 }
 
@@ -323,8 +286,7 @@ async fn placement_requires_confirmation_without_losing_successful_launch_receip
 async fn unrelated_same_class_and_ambiguous_windows_are_never_moved() -> Result<()> {
     let mut session = Session::start(true).await?;
     let _manager = manager(&session).await?;
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
+    let mut peer = session.peer().await?;
     for windows in [
         json!([window("0x123", "ok", 1, 9)]),
         json!([
@@ -333,17 +295,13 @@ async fn unrelated_same_class_and_ambiguous_windows_are_never_moved() -> Result<
         ]),
     ] {
         session.compositor.set("[]");
-        let accepted = call(
-            &proxy,
-            "applications.execute",
-            json!({"target_id":"ok.desktop","action":"launch","workspace_id":"3"}),
-        )
-        .await?;
-        let id = accepted["data"]["operation"]["id"].as_str().unwrap();
-        handoff(&mut stream, id).await?;
+        let params = execute("ok.desktop", Action::Launch, "3");
+        let mut begun = begin(&mut peer, &params).await?;
+        begun.handed_over().await?;
         session.compositor.set(&windows.to_string());
-        let result = operation(&mut stream, id, "completed").await?;
-        assert_eq!(result["placement"]["status"], "unavailable", "{result}");
+        // The launch has succeeded, and only its place is not known.
+        let result = begun.until(Status::Completed).await?;
+        placed(result.placement.as_ref(), PlacementStatus::Unavailable);
     }
     assert!(
         !session
@@ -352,7 +310,6 @@ async fn unrelated_same_class_and_ambiguous_windows_are_never_moved() -> Result<
             .iter()
             .any(|command| command.starts_with("dispatch"))
     );
-    drop(proxy);
     session.shutdown().await
 }
 
@@ -363,25 +320,20 @@ async fn explicit_current_launch_routes_to_a_named_workspace_without_a_number() 
     session
         .compositor
         .active_workspace(json!({"address":"ipc-review","name":"display name","type":"normal"}));
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
-    let accepted = call(
-        &proxy,
-        "applications.execute",
-        json!({"target_id":"ok.desktop","action":"launch","launch_target":"current"}),
-    )
-    .await?;
-    assert_eq!(accepted["ok"], true, "{accepted}");
-    let id = accepted["data"]["operation"]["id"]
-        .as_str()
-        .context("operation id")?;
-    let progress = handoff(&mut stream, id).await?;
-    assert_eq!(progress["placement"]["workspace_id"], "name:ipc-review");
+    let mut peer = session.peer().await?;
+    let params = ExecuteParams {
+        launch_target: LaunchTarget::Current,
+        ..ExecuteParams::of("ok.desktop", Action::Launch)
+    };
+    let mut begun = begin(&mut peer, &params).await?;
+    let progress = begun.handed_over().await?;
+    let pending = placed(progress.placement.as_ref(), PlacementStatus::Pending);
+    assert_eq!(pending, "name:ipc-review");
     session
         .compositor
         .set(&json!([window("0x123", "ok", std::process::id(), 9)]).to_string());
-    let result = operation(&mut stream, id, "completed").await?;
-    assert_eq!(result["placement"]["status"], "placed", "{result}");
+    let result = begun.until(Status::Completed).await?;
+    placed(result.placement.as_ref(), PlacementStatus::Placed);
     assert!(
         session
             .compositor
@@ -389,7 +341,5 @@ async fn explicit_current_launch_routes_to_a_named_workspace_without_a_number() 
             .iter()
             .any(|command| command.contains("workspace = \"name:ipc-review\""))
     );
-    drop(stream);
-    drop(proxy);
     session.shutdown().await
 }

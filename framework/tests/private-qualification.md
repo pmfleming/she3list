@@ -198,7 +198,7 @@ Exact adapter gaps at this checkpoint:
 | --- | --- | --- |
 | Bluetooth | `src/daemon/tests/socket/probe.rs` / parent Rig | Adapter over existing snapshot/subscription client, completed lifecycle/status contract from BT owner, fake retained operation and foreign isolation; retained bridge path with identical workload. Do not invent absent status APIs. |
 | Networking | `src/daemon/socket/tests.rs`, `src/daemon/socket/tests/probe.rs` | Existing scripted NM fixture/native client, collection renewal and independent owned `operation.status`, preserving prompts/secret authority; matching bridge adapter. |
-| Applications | `tests/session/socket.rs` / session support | Existing fake launcher and routed client, catalog read/invalidation baseline, `applications.operation.status`, fake accepted-work setup and retained bridge path; no real application launch. |
+| Applications | `tests/session/socket.rs` / session support | Nothing any more: since 1 January 2027 it has only the binary socket, and no bridge to compare with. |
 | Bar | `src/daemon/socket/tests/native.rs` and battery socket tests | Extend current read-only gate deliberately: `bar.snapshot`, selected domain streams and owned `battery.operation.status` with fake battery executor; retain accepted-work guards and unrelated demand. No arbitrary effect enablement. |
 | Clipboard | `src/daemon/socket/tests/native.rs`, `tests/payload.rs` | Existing read-only fake backend and real private socket client, history barriers, separately authorized fake operation setup/status and owner isolation. Current native read-only allowlist does not permit `clipboard.operation.status`; request a scoped fixture adapter, not a permissive gate. Preserve hidden-session/lease guards. |
 

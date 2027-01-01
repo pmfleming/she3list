@@ -4,20 +4,15 @@
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
-use app_api::{
-    API, ClientMessage, ServerMessage, methods, model::ApplicationPage, params::QueryParams,
-    read_result,
-};
+use app_api::{AppDaemon, applications::Refresh, params::QueryParams};
 use app_daemon::Config;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
     process::Command,
     sync::oneshot,
     time::{Duration, sleep, timeout},
 };
 
-use crate::support::{self, DEADLINE, MockCompositor};
+use crate::support::{self, DEADLINE, MockCompositor, Peer, no};
 
 const INSIDE: &str = "APP_DAEMON_TEST_IN_PROCESS";
 
@@ -76,14 +71,17 @@ async fn start_ask_stop() -> Result<()> {
     let daemon = tokio::spawn(app_daemon::run(config, async {
         let _ = stopped.await;
     }));
-    let stream = loop {
-        match UnixStream::connect(&socket).await {
-            Ok(stream) => break stream,
+    let mut peer = loop {
+        match Peer::open(AppDaemon, &socket).await {
+            Ok(peer) => break peer,
             Err(_) if !daemon.is_finished() => sleep(Duration::from_millis(10)).await,
             Err(_) => bail!("the daemon ended: {:?}", daemon.await),
         }
     };
-    let page = refresh(stream).await?;
+    let page = peer
+        .call::<Refresh>(&QueryParams::default())
+        .await?
+        .map_err(no)?;
     ensure!(
         page.applications
             .iter()
@@ -95,25 +93,4 @@ async fn start_ask_stop() -> Result<()> {
     ensure!(!socket.exists(), "the socket is still there");
     ensure!(database.is_file(), "nothing was saved");
     Ok(())
-}
-
-async fn refresh(stream: UnixStream) -> Result<ApplicationPage> {
-    let params = QueryParams {
-        query: String::new(),
-        category: String::new(),
-        generation: 1,
-        limit: 10,
-    };
-    let request = ClientMessage::call::<methods::Refresh>("1", &params, None)?;
-    let mut stream = BufReader::new(stream);
-    let line = serde_json::to_string(&request)? + "\n";
-    stream.get_mut().write_all(line.as_bytes()).await?;
-    let mut line = String::new();
-    stream.read_line(&mut line).await?;
-    match ServerMessage::parse(&line)? {
-        ServerMessage::Response {
-            result: Ok(reply), ..
-        } => Ok(read_result::<methods::Refresh>(API, reply.get())?),
-        other => bail!("{other:?}"),
-    }
 }

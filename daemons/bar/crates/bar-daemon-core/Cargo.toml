@@ -16,6 +16,7 @@ path = "../../tools/agenda-turso-contract/main.rs"
 native-workspace-handoff = []
 
 [dependencies]
+app-api = { path = "../../../../api/app" }
 bar-api = { path = "../../../../api/bar" }
 bar-native-api = { path = "../bar-native-api" }
 bar-battery-helper-api = { path = "../bar-battery-helper-api" }

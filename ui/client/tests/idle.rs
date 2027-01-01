@@ -3,9 +3,13 @@
 use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
-use app_api::{AppDaemon, events::Event, stream};
 use client::{Client, Limits, Options};
 use futures_lite::future::block_on;
+use lines::{CHANGES, Event, LinesDaemon};
+
+#[expect(dead_code, reason = "nothing is asked here")]
+#[path = "support/lines.rs"]
+mod lines;
 
 /// Nanoseconds on a processor, and how often a thread was put on one.
 fn used() -> (u64, u64) {
@@ -24,9 +28,9 @@ fn missing_and_silent_daemons_cost_next_to_nothing() {
     let folder = tempfile::tempdir_in("/tmp").unwrap();
     let missing = folder.path().join("missing.sock");
     let start = |path: &std::path::Path, limits| {
-        let (client, work) = Client::new(Options::new(AppDaemon, path).limits(limits));
+        let (client, work) = Client::new(Options::new(LinesDaemon, path).limits(limits));
         std::thread::spawn(move || block_on(work));
-        let mut changes = client.subscribe(&[stream::APPLICATIONS], Event::parse);
+        let mut changes = client.subscribe(&[CHANGES], Event::parse);
         let first = block_on(changes.next());
         std::thread::spawn(move || block_on(async { while changes.next().await.is_some() {} }));
         (client, first)
@@ -56,7 +60,7 @@ fn missing_and_silent_daemons_cost_next_to_nothing() {
     // A daemon that is there and has nothing to say: no timer at all.
     let quiet = folder.path().join("quiet.sock");
     let listener = UnixListener::bind(&quiet).unwrap();
-    let (client, work) = Client::new(Options::new(AppDaemon, &quiet));
+    let (client, work) = Client::new(Options::new(LinesDaemon, &quiet));
     std::thread::spawn(move || block_on(work));
     let _peer = listener.accept().unwrap();
     drop(missing);

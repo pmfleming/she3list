@@ -83,6 +83,11 @@ tested. A host compiles its own settings in through `lib.update.mkPackage`.
 .#bt` uses the newer BlueZ and PipeWire set that bt is packaged with, and `nix
 develop .#clip` adds the desktop programs for clip's live acceptance runs.
 
+## Moving a daemon to the binary socket
+
+`app` was moved first. [The steps and the traps](../framework/docs/move-to-the-socket.md) are
+with the framework.
+
 ## When a daemon ends with an error
 
 Without something it needs, such as the system bus, a daemon ends with an error and systemd
@@ -101,7 +106,8 @@ RestartMaxDelaySec=30
 ```
 
 The last two need systemd 254. A service that is stopped, or that ends without an error, stays
-down until it is started or called. Somebody who calls or starts a service while it waits does
+down until it is started, or called over D-Bus if it has a file for that. `app-daemon` has none: only
+the session starts it. Somebody who calls or starts a service while it waits does
 not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
@@ -168,7 +174,7 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   request, never where the socket is read, and stop waiting when the daemon ends.
   `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.
 * **The question changes** when the damaged file does. Send the new one with the event; an
-  old answer gets `stale-state`.
+  old answer gets `NotChosen::Outdated`.
 * **The first snapshot** is taken soon after the first start, at no certain moment. A test
   takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.

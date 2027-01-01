@@ -57,8 +57,8 @@
 //!
 //! # Changing a message
 //!
-//! The rules are those of `app-api`: a message may get more without a new version, and
-//! readers let pass what they do not know. Three things are different here:
+//! The rules are those of every api with lines of JSON: a message may get more without a new
+//! version, and readers let pass what they do not know. Three things are different here:
 //!
 //! * A field of a **state** needs `#[serde(default)]` even inside the daemon, which reads
 //!   its own state back when a monitor failed.

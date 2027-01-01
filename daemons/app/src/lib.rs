@@ -4,12 +4,13 @@ mod autostart;
 #[cfg(feature = "benchmarks")]
 pub mod benchmarks;
 pub mod catalog;
-pub mod client;
 mod config;
 pub mod daemon;
-#[cfg(test)]
-mod frontend_contract;
 pub mod history;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 pub mod hyprland;
 pub mod launch;
 mod metrics;
@@ -22,6 +23,11 @@ mod rates;
 pub mod resources;
 pub mod service;
 pub mod settings;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
+)]
 pub mod software;
 
 pub use config::Config;

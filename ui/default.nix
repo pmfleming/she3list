@@ -31,8 +31,8 @@ let
     time-weather-core = "panels/time-weather/core";
   };
   crates = lib.attrNames folders;
-  # From elsewhere: the messages of a real daemon, which the client's tests speak, those of
-  # another, which must not compile there, those of the bar, whose sockets it finds, the
+  # From elsewhere: the messages of a daemon that speaks frames, which the client's tests speak
+  # to the real one, those of another, which must not compile there, those of the bar, whose sockets it finds, the
   # made-up api that speaks frames, and the macro of the contracts in kit-core with what it
   # is made of.
   borrowed = [
@@ -144,10 +144,11 @@ in
           "bus"
         ];
     # The client against the real daemon, in a session that the test makes. Two builds,
-    # because the two must never share one.
+    # because the two must never share one. The program of the package without its wrapper: that
+    # puts the real launchers before the one that the test plays.
     ui-client-real-daemon =
       (tested "she3list-ui-client-real-daemon" [ "client" ] [ "--test" "real_daemon" ]).overrideAttrs
-        { SHE3LIST_APP_DAEMON = lib.getExe appDaemon; };
+        { SHE3LIST_APP_DAEMON = "${appDaemon}/bin/.app-daemon-wrapped"; };
     ui-clippy = craneLib.cargoClippy {
       pname = "she3list-ui";
       version = "0.1.0";

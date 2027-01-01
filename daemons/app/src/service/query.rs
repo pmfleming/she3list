@@ -18,15 +18,10 @@ pub(super) fn combined_revision(
     settings_revision: u64,
     runtime_revision: u64,
 ) -> u64 {
-    // Revisions cross JSON into QML's JavaScript runtime. Keep this opaque hash
-    // exactly representable as a Number so an unchanged revision can be sent
-    // back in expected_revision without being rounded.
-    crate::metrics::json_revision(
-        catalog.revision.rotate_left(17)
-            ^ windows.revision
-            ^ settings_revision.rotate_left(31)
-            ^ runtime_revision.rotate_left(7),
-    )
+    catalog.revision.rotate_left(17)
+        ^ windows.revision
+        ^ settings_revision.rotate_left(31)
+        ^ runtime_revision.rotate_left(7)
 }
 
 /// Action precondition for one application, not the whole desktop. Keep launch
@@ -54,9 +49,7 @@ pub(super) fn target_revision(
         })
         .collect::<Vec<_>>();
     windows.sort_unstable();
-    crate::metrics::json_revision(crate::metrics::revision(&(
-        target_id, entry, settings, available, windows,
-    )))
+    crate::metrics::revision(&(target_id, entry, settings, available, windows))
 }
 
 pub(crate) fn page(

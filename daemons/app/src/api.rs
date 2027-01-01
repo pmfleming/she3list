@@ -1,224 +1,176 @@
+//! What the daemon does for each method and each stream: from the message to the service and
+//! back.
+//!
+//! What a method refuses, the service says where it finds it out, see
+//! [`refusal`](shelllist_daemon_tokio::frames::refusal). Here is which answer belongs to it.
 use std::sync::Arc;
 
 use app_api::{
-    methods::{Handler, Request},
+    applications::{
+        CatalogChanged, Changed, Execute, Handler, Operation, PersistenceChanged, ResourcesChanged,
+        WindowsChanged,
+    },
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
+        Settings,
     },
     params::{
-        CatalogParams, EnergyOverviewParams, ExecuteParams, OperationStatusParams, QueryParams,
+        CatalogParams, EnergyOverviewParams, ExecuteParams, OperationParams, QueryParams,
         ResourceHistoryParams, UpdateSettingsParams,
     },
-    replies::{self, ErrorCode, Settings},
+    refusals::{NoEnergy, NoHistory, NoOperation, NotBegun, NotChanged},
     software::Snapshot,
 };
-use serde_json::Value;
 use shelllist_daemon_core::{
-    CallError,
-    persistence::{Choose, Persistence},
+    persistence::{Choose, NotChosen, Persistence},
+    socket::{Answer, Never, Refused},
 };
-use store::NotDone;
+use shelllist_daemon_tokio::frames::{Asker, States, refusal};
 
-use crate::service::{ApplicationService, OutcomeUnknown};
+use crate::{history::HistoryUnavailable, service::ApplicationService};
 
-pub struct ApiService {
-    applications: Arc<ApplicationService>,
+/// The daemon as its callers meet it.
+pub struct AppDaemon {
+    pub(crate) applications: Arc<ApplicationService>,
 }
 
-impl ApiService {
-    pub fn new(applications: Arc<ApplicationService>) -> Self {
-        Self { applications }
+impl Handler for AppDaemon {
+    type Caller = Asker;
+
+    async fn catalog(&self, params: CatalogParams, _: Asker) -> Answer<Snapshot, Never> {
+        let catalog = self.applications.software_catalog(params.refresh).await;
+        catalog.map_err(refusal)
     }
 
-    pub async fn dispatch_owned(
-        &self,
-        method: &str,
-        params: Value,
-        owner: Option<String>,
-    ) -> Value {
-        let _permit = match self.applications.request_permit().await {
-            Ok(permit) => permit,
-            Err(error) => return replies::error(ErrorCode::DaemonUnavailable, error.to_string()),
-        };
-        tracing::debug!(%method, "app-api request started");
-        let request = match Request::decode(method, params) {
-            Ok(request) => request,
-            Err(CallError::UnknownMethod) => return unsupported_method(method),
-            Err(CallError::Params(error)) => {
-                return replies::error(ErrorCode::ValidationError, error.to_string());
-            }
-        };
-        match request.dispatch(self, owner).await {
-            Ok(reply) => replies::success(reply),
-            Err((code, message)) => replies::error(code, message),
-        }
-    }
-}
-
-pub(crate) fn unsupported_method(method: &str) -> Value {
-    replies::error(
-        ErrorCode::UnsupportedMethod,
-        format!("Unsupported app-api method: {method}"),
-    )
-}
-
-type ApiError = (ErrorCode, String);
-
-impl Handler for ApiService {
-    type Error = ApiError;
-
-    async fn catalog(
-        &self,
-        params: CatalogParams,
-        _owner: Option<String>,
-    ) -> Result<Snapshot, ApiError> {
-        self.applications
-            .software_catalog(params.refresh)
-            .await
-            .map_err(|e| (ErrorCode::DaemonUnavailable, format!("{e:#}")))
+    async fn query(&self, params: QueryParams, _: Asker) -> Answer<ApplicationPage, Never> {
+        self.applications.query(params).await.map_err(refusal)
     }
 
-    async fn query(
-        &self,
-        params: QueryParams,
-        _owner: Option<String>,
-    ) -> Result<ApplicationPage, ApiError> {
-        self.applications
-            .query(params)
-            .await
-            .map_err(|error| (ErrorCode::DaemonUnavailable, error.to_string()))
-    }
-
-    async fn revision(&self, _params: Value, _owner: Option<String>) -> Result<u64, ApiError> {
+    async fn revision(&self, (): (), _: Asker) -> Answer<u64, Never> {
         Ok(self.applications.revision().await)
     }
 
     async fn history(
         &self,
         params: ResourceHistoryParams,
-        _owner: Option<String>,
-    ) -> Result<ApplicationResourceHistory, ApiError> {
-        self.applications
-            .resource_history(params)
-            .await
-            .map_err(history_error)
+        _: Asker,
+    ) -> Answer<ApplicationResourceHistory, NoHistory> {
+        let page = self.applications.resource_history(params).await;
+        page.map_err(|error| past(error, NoHistory::Unavailable))
     }
 
     async fn energy_overview(
         &self,
         params: EnergyOverviewParams,
-        _owner: Option<String>,
-    ) -> Result<ApplicationEnergyOverview, ApiError> {
-        self.applications
-            .energy_overview(params)
-            .await
-            .map_err(history_error)
+        _: Asker,
+    ) -> Answer<ApplicationEnergyOverview, NoEnergy> {
+        let overview = self.applications.energy_overview(params).await;
+        overview.map_err(|error| past(error, NoEnergy::Unavailable))
     }
 
-    async fn refresh(
-        &self,
-        params: QueryParams,
-        owner: Option<String>,
-    ) -> Result<ApplicationPage, ApiError> {
+    async fn refresh(&self, params: QueryParams, asker: Asker) -> Answer<ApplicationPage, Never> {
         self.applications.refresh().await;
-        self.query(params, owner).await
-    }
-
-    async fn update_settings(
-        &self,
-        params: UpdateSettingsParams,
-        _owner: Option<String>,
-    ) -> Result<Settings, ApiError> {
-        let target_id = params.target_id.clone();
-        self.applications
-            .update_settings(params)
-            .await
-            .map(|(settings, autostart)| Settings {
-                autostart,
-                target_id,
-                category: settings.category_name().unwrap_or_default().into(),
-                workspace_id: settings.workspace().map(|it| it.to_string()),
-                new_workspace: settings.new_workspace,
-            })
-            .map_err(|error| {
-                let code = if error.is::<OutcomeUnknown>() {
-                    ErrorCode::OutcomeUnknown
-                } else {
-                    ErrorCode::ValidationError
-                };
-                (code, error.to_string())
-            })
-    }
-
-    async fn persistence(
-        &self,
-        _params: Value,
-        _owner: Option<String>,
-    ) -> Result<Persistence, ApiError> {
-        Ok(self.applications.persistence())
-    }
-
-    async fn choose_persistence(
-        &self,
-        params: Choose,
-        _owner: Option<String>,
-    ) -> Result<Persistence, ApiError> {
-        self.applications
-            .choose_persistence(params)
-            .await
-            .map_err(|error| {
-                let code = match error {
-                    NotDone::NotBroken | NotDone::Outdated | NotDone::AlreadyAsked => {
-                        ErrorCode::StaleState
-                    }
-                    NotDone::NoSnapshot | NotDone::NotOffered => ErrorCode::ValidationError,
-                    NotDone::StillBroken(_) => ErrorCode::OperationFailed,
-                    NotDone::Unavailable(_) => ErrorCode::DaemonUnavailable,
-                };
-                (code, error.to_string())
-            })
-    }
-
-    async fn operation_status(
-        &self,
-        params: OperationStatusParams,
-        owner: Option<String>,
-    ) -> Result<OperationResult, ApiError> {
-        self.applications
-            .operation_status_owned(&params.operation_id, owner.as_deref())
-            .await
-            .ok_or_else(|| {
-                (
-                    ErrorCode::RequestNotFound,
-                    "Operation is unknown, expired, or belongs to another client".into(),
-                )
-            })
+        self.query(params, asker).await
     }
 
     async fn execute(
         &self,
         params: ExecuteParams,
-        owner: Option<String>,
-    ) -> Result<OperationResult, ApiError> {
-        self.applications
-            .execute_owned(params, owner)
+        asker: Asker,
+    ) -> Answer<OperationResult, NotBegun> {
+        let owner = Some(asker.caller().id().to_owned());
+        let begun = self.applications.execute_owned(params, owner).await;
+        let accepted = begun.map_err(refusal)?;
+        asker.follow::<Execute>(&accepted.id);
+        Ok(accepted)
+    }
+
+    async fn operation_status(
+        &self,
+        params: OperationParams,
+        asker: Asker,
+    ) -> Answer<OperationResult, NoOperation> {
+        let owner = Some(asker.caller().id());
+        let status = self
+            .applications
+            .operation_status_owned(&params.operation_id, owner);
+        status.await.ok_or(Refused::Said(NoOperation::NotKnown))
+    }
+
+    async fn cancel_operation(
+        &self,
+        params: OperationParams,
+        asker: Asker,
+    ) -> Answer<OperationResult, NoOperation> {
+        let owner = Some(asker.caller().id());
+        let cancelled = self
+            .applications
+            .cancel_operation_owned(&params.operation_id, owner);
+        cancelled.await.ok_or(Refused::Said(NoOperation::NotKnown))
+    }
+
+    async fn persistence(&self, (): (), _: Asker) -> Answer<Persistence, Never> {
+        Ok(self.applications.persistence())
+    }
+
+    async fn choose_persistence(&self, answer: Choose, _: Asker) -> Answer<Persistence, NotChosen> {
+        self.applications.choose_persistence(answer).await
+    }
+
+    async fn update_settings(
+        &self,
+        params: UpdateSettingsParams,
+        _: Asker,
+    ) -> Answer<Settings, NotChanged> {
+        let target_id = params.target_id.clone();
+        let changed = self.applications.update_settings(params).await;
+        let (settings, autostart) = changed.map_err(refusal)?;
+        Ok(Settings {
+            target_id,
+            category: settings.category_name().unwrap_or_default().into(),
+            workspace_id: settings.workspace().map(|it| it.to_string()),
+            new_workspace: settings.new_workspace,
+            autostart,
+        })
+    }
+
+    async fn changed(&self, (): (), _: Asker) -> Answer<States<Changed>, Never> {
+        self.revisions(|now| now.catalog ^ now.settings ^ now.runtime)
             .await
-            .map_err(|error| {
-                let code = if error.is::<crate::service::StaleState>() {
-                    ErrorCode::StaleState
-                } else {
-                    ErrorCode::OperationFailed
-                };
-                (code, error.to_string())
-            })
+    }
+
+    async fn windows_changed(&self, (): (), _: Asker) -> Answer<States<WindowsChanged>, Never> {
+        self.revisions(|now| now.windows).await
+    }
+
+    async fn catalog_changed(&self, (): (), _: Asker) -> Answer<States<CatalogChanged>, Never> {
+        self.revisions(|now| now.catalog ^ now.settings).await
+    }
+
+    /// Whoever has this counts as watching, because the receiver of the readings is in it. It
+    /// goes when the caller stops, and when its connection ends.
+    async fn resources_changed(&self, (): (), _: Asker) -> Answer<States<ResourcesChanged>, Never> {
+        States::of(self.applications.watch_resources())
+    }
+
+    async fn persistence_changed(
+        &self,
+        (): (),
+        _: Asker,
+    ) -> Answer<States<PersistenceChanged>, Never> {
+        States::of(self.applications.subscribe_persistence())
+    }
+
+    async fn operation(&self, id: String, asker: Asker) -> Answer<States<Operation>, NoOperation> {
+        self.steps(id, asker.caller().id()).await
     }
 }
 
-fn history_error(error: anyhow::Error) -> ApiError {
-    let code = if error.is::<crate::history::InvalidHistoryQuery>() {
-        ErrorCode::ValidationError
-    } else {
-        ErrorCode::DaemonUnavailable
-    };
-    (code, format!("{error:#}"))
+/// What became of a question about the past.
+fn past<E: Send + Sync + 'static>(error: anyhow::Error, unavailable: E) -> Refused<E> {
+    if let Some(why) = error.downcast_ref::<HistoryUnavailable>() {
+        tracing::debug!(%why, "refused");
+        return Refused::Said(unavailable);
+    }
+    refusal(error)
 }

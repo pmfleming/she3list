@@ -46,12 +46,7 @@
     ];
     postInstall = ''
       install -Dm644 ${./packaging/systemd/app-daemon.service} $out/share/systemd/user/app-daemon.service
-      install -Dm644 ${./packaging/dbus/org.laufan.AppDaemon.service} \
-        $out/share/dbus-1/services/org.laufan.AppDaemon.service
-      substituteInPlace \
-        $out/share/systemd/user/app-daemon.service \
-        $out/share/dbus-1/services/org.laufan.AppDaemon.service \
-        --replace-fail @out@ $out
+      substituteInPlace $out/share/systemd/user/app-daemon.service --replace-fail @out@ $out
     '';
     postFixup = ''
       wrapProgram $out/bin/app-daemon \

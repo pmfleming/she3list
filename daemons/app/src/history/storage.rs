@@ -4,8 +4,9 @@
 //! borrowed for as long as something is planned and written. So reading first and
 //! writing later needs no transaction around both.
 use super::{
-    Bucket, ENERGY_RETENTION_MILLISECONDS, EnergyHistoryPoint, HistoryPage, PendingEnergy,
-    RETENTION_MILLISECONDS, ResourceHistoryPoint, aggregate, cursor, invalid, payload, summary,
+    Bucket, ENERGY_RETENTION_MILLISECONDS, EnergyHistoryPoint, HistoryPage, HistoryUnavailable,
+    PendingEnergy, RETENTION_MILLISECONDS, ResourceHistoryPoint, aggregate, cursor, no_such_time,
+    payload, summary,
 };
 use crate::{
     metrics::{merge_label, rounded},
@@ -13,6 +14,8 @@ use crate::{
     rates::Rate,
 };
 use anyhow::{Context, Result, ensure};
+use app_api::params::HistoryCursor;
+use shelllist_daemon_core::field_name;
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::LazyLock,
@@ -343,7 +346,7 @@ pub(super) struct Window<'a> {
     pub(super) id: &'a str,
     pub(super) since: Option<u64>,
     pub(super) until: Option<u64>,
-    pub(super) cursor: Option<&'a str>,
+    pub(super) cursor: Option<&'a HistoryCursor>,
     pub(super) limit: usize,
     pub(super) now: u64,
 }
@@ -357,7 +360,9 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
         limit,
         now,
     } = window;
-    let after = cursor.map(|text| cursor::read(text, id)).transpose()?;
+    if let Some(cursor) = cursor {
+        cursor::of_target(cursor, id)?;
+    }
     let cutoff = now.saturating_sub(RETENTION_MILLISECONDS);
     let lower = since.unwrap_or(0).max(cutoff);
     // Bounds and summaries are independent of the page/cursor.
@@ -382,17 +387,16 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
             sql!(
                 "SELECT 1 FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
                 id,
-                after
-                    .as_ref()
-                    .map_or(Ok(-1), |after| timestamp(after.timestamp_ms)
-                        .map_err(invalid))?,
+                cursor.map_or(Ok(-1), |cursor| timestamp(cursor.after_ms)
+                    .map_err(|_| no_such_time(field_name!("cursor"))))?,
             ),
         ],
     )
     .await?;
     let epoch = epoch_of(first.first());
-    if let Some(after) = &after {
-        after.check(
+    if let Some(cursor) = cursor {
+        cursor::check(
+            cursor,
             &epoch,
             cutoff,
             first.get(3).is_some_and(|rows| !rows.is_empty()),
@@ -404,7 +408,7 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
     };
     let end = until.unwrap_or_else(|| now.max(bound(2).unwrap_or(0)));
     let start = since.unwrap_or_else(|| bound(1).unwrap_or(end));
-    let after = after.map(|after| after.timestamp_ms);
+    let after = cursor.map(|cursor| cursor.after_ms);
     // Use a range constraint rather than an OR around the cursor so the
     // composite index can seek directly, including deep pagination.
     let page_lower = lower.max(after.map_or(0, |after| after.saturating_add(1)));
@@ -421,7 +425,7 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
     // have changed it.
     ensure!(
         epoch_of(second.first()) == epoch,
-        "resource history unavailable: the database was replaced during this request"
+        HistoryUnavailable("the database was replaced during this request".into())
     );
     let rows = second.pop().unwrap_or_default();
     let summarized = second.pop().unwrap_or_default();
@@ -434,13 +438,17 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
             &epoch,
         )?,
         has_more: rows.len() > limit,
-        next_cursor: cursor.map(str::to_owned),
+        next_cursor: cursor.cloned(),
     };
     for row in rows.iter().take(limit) {
         page.points.push(summary::normalize(decode_point(row)?));
     }
     if let Some(point) = page.points.last() {
-        page.next_cursor = Some(cursor::write(id, point.timestamp_ms, &epoch)?);
+        page.next_cursor = Some(HistoryCursor {
+            target_id: id.to_owned(),
+            after_ms: point.timestamp_ms,
+            epoch,
+        });
     }
     Ok(page)
 }

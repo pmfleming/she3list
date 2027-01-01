@@ -1,6 +1,12 @@
 use super::{ExecuteParams, action::PreparedAction};
-use crate::model::{OperationResult, status};
-use shelllist_daemon_core::{OperationLimits, OwnedOperation, OwnedOperations, RecentResults};
+use crate::model::{CloseStatus, OperationResult, OperationStatus as Status};
+use app_api::refusals::NotBegun;
+use shelllist_daemon_core::{
+    OperationAdmissionError, OperationLimits, OwnedOperation, OwnedOperations, RecentResults,
+    field_name,
+    socket::{NotDone, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use std::{
     future::Future,
     sync::{Arc, atomic::Ordering},
@@ -43,18 +49,20 @@ impl OperationRegistry {
         let (start, ready) = oneshot::channel();
         // The framework checks duplicate IDs and quotas before creating a task.
         // This synchronous transaction runs under the service's operation lock.
-        self.active.insert_with(result.id.clone(), owner, |_| {
-            let running = result.clone();
-            let task = tokio::spawn(async move {
-                if ready.await.is_ok() {
-                    run(running).await;
+        self.active
+            .insert_with(result.id.clone(), owner, |_| {
+                let running = result.clone();
+                let task = tokio::spawn(async move {
+                    if ready.await.is_ok() {
+                        run(running).await;
+                    }
+                });
+                OperationTask {
+                    abort: task.abort_handle(),
+                    result: result.clone(),
                 }
-            });
-            OperationTask {
-                abort: task.abort_handle(),
-                result: result.clone(),
-            }
-        })?;
+            })
+            .map_err(not_admitted)?;
         let _ = start.send(());
         Ok(result)
     }
@@ -106,14 +114,42 @@ impl OperationRegistry {
     }
 }
 
+fn stopping() -> anyhow::Error {
+    refuse(
+        Refused::<NotBegun>::NotDone(NotDone::Stopping),
+        "application service is shutting down",
+    )
+}
+
+fn not_admitted(error: OperationAdmissionError) -> anyhow::Error {
+    let sentence = error.to_string();
+    match error {
+        // Only an id that the caller chose can be there already.
+        OperationAdmissionError::DuplicateId => say(NotBegun::KeyUsed, sentence),
+        _ => refuse(Refused::<NotBegun>::NotDone(NotDone::Busy), sentence),
+    }
+}
+
 /// A caller-chosen launch request key, validated, or a fresh unique one.
 fn launch_key(request_id: Option<&str>) -> anyhow::Result<String> {
     let Some(key) = request_id else {
         return Ok(uuid::Uuid::new_v4().to_string());
     };
+    let rule = if (1..=118).contains(&key.len()) {
+        Rule::Form
+    } else {
+        Rule::Length {
+            least: 1,
+            most: 118,
+        }
+    };
+    let field = field_name!("request_id");
     anyhow::ensure!(
         key.len() <= 118 && shelllist_daemon_core::workspace_wire::valid_request_id(key),
-        "invalid launch request key"
+        refuse(
+            Refused::<NotBegun>::Invalid { field, rule },
+            "invalid launch request key"
+        )
     );
     Ok(key.to_owned())
 }
@@ -129,7 +165,7 @@ impl super::ApplicationService {
         let accepted = super::action::operation_result(
             format!("operation-{}", launch_key(params.request_id.as_deref())?),
             &params,
-            status::ACCEPTED,
+            Status::Accepted,
             "Operation accepted".into(),
             None,
         );
@@ -146,12 +182,11 @@ impl super::ApplicationService {
                     .await?;
             }
         }
-        // The request key exists before asynchronous context/capability work.
-        // Even a lost preparation error is recoverable without replaying launch.
+        // The request key exists before asynchronous context/capability work. Even a lost
+        // refusal is recoverable without replaying the launch: the key finds a failed one.
         let result = match self.prepare_action(params).await {
             Ok(action) => self.spawn_operation(owner, accepted.clone(), action).await,
-            Err(error) if durable => return self.journal_failure(accepted, &error).await,
-            Err(error) => return Err(error),
+            Err(error) => Err(error),
         };
         if let Err(error) = &result
             && durable
@@ -181,10 +216,7 @@ impl super::ApplicationService {
     ) -> anyhow::Result<OperationResult> {
         let service = Arc::clone(self);
         let mut operations = self.operations.lock().await;
-        anyhow::ensure!(
-            !self.stopping.load(Ordering::Acquire),
-            "application service is shutting down"
-        );
+        anyhow::ensure!(!self.stopping.load(Ordering::Acquire), stopping());
         operations.spawn(owner, accepted, move |result| async move {
             service.run_operation(action, result).await;
         })
@@ -194,19 +226,18 @@ impl super::ApplicationService {
         &self,
         mut accepted: OperationResult,
         error: &anyhow::Error,
-    ) -> anyhow::Result<OperationResult> {
-        accepted.status = status::FAILED.into();
+    ) -> anyhow::Result<()> {
+        accepted.status = Status::Failed;
         accepted.message = error.to_string();
         accepted.revision += 1;
-        self.launch_journal.lock().await.update(&accepted).await?;
-        Ok(accepted)
+        self.launch_journal.lock().await.update(&accepted).await
     }
 
     async fn run_operation(&self, action: PreparedAction, mut result: OperationResult) {
-        result.status = status::RUNNING.into();
+        result.status = Status::Running;
         result.message = "Operation running".into();
         if !self.publish_running(result.clone()).await {
-            result.status = status::FAILED.into();
+            result.status = Status::Failed;
             result.message =
                 "Launch progress could not be persisted; no launch was attempted".into();
             if let Some(result) = self.operations.lock().await.finish(result) {
@@ -222,7 +253,7 @@ impl super::ApplicationService {
         match action.execute(self, &result.id).await {
             Ok(outcome) => outcome.apply(&mut result),
             Err(error) => {
-                result.status = status::FAILED.into();
+                result.status = Status::Failed;
                 result.message = error.to_string();
             }
         }
@@ -251,9 +282,24 @@ impl super::ApplicationService {
         operation_id: &str,
         owner: Option<&str>,
     ) -> Option<OperationResult> {
-        let cancelled = self.operations.lock().await.cancel(operation_id, owner)?;
+        let mut operations = self.operations.lock().await;
+        let cancelled = operations.cancel(operation_id, owner)?;
+        // Told under the lock, so that the events come in the order of the changes.
         let _ = self.operation_changes.send(cancelled.clone());
+        drop(operations);
+        self.journal_cancelled(std::slice::from_ref(&cancelled))
+            .await;
         Some(cancelled)
+    }
+
+    /// Otherwise a launch that was cancelled would be running in the record for good.
+    async fn journal_cancelled(&self, cancelled: &[OperationResult]) {
+        let mut journal = self.launch_journal.lock().await;
+        for result in cancelled {
+            if let Err(error) = journal.update(result).await {
+                tracing::warn!(%error, "cannot persist that a launch was cancelled");
+            }
+        }
     }
 
     pub async fn operation_status_owned(
@@ -279,16 +325,25 @@ impl super::ApplicationService {
         }
     }
 
+    /// The connection has ended: what it began is cancelled, and the record of its launches
+    /// belongs to nobody any more.
     pub async fn cancel_owner_operations(&self, owner: &str) {
-        for cancelled in self.operations.lock().await.cancel_owner(owner) {
-            let _ = self.operation_changes.send(cancelled);
-        }
+        let cancelled = self.operations.lock().await.cancel_owner(owner);
+        self.tell_cancelled(&cancelled).await;
+        self.launch_journal.lock().await.release(owner);
     }
 
     pub async fn cancel_all_operations(&self) {
-        for cancelled in self.operations.lock().await.cancel_all() {
-            let _ = self.operation_changes.send(cancelled);
+        let cancelled = self.operations.lock().await.cancel_all();
+        self.tell_cancelled(&cancelled).await;
+    }
+
+    /// Nothing else can be told of these any more, so no lock is needed for the order.
+    async fn tell_cancelled(&self, cancelled: &[OperationResult]) {
+        for result in cancelled {
+            let _ = self.operation_changes.send(result.clone());
         }
+        self.journal_cancelled(cancelled).await;
     }
 }
 
@@ -299,10 +354,10 @@ fn record_cancelled(
     active.value.abort.abort();
     let mut result = active.value.result;
     result.revision += 1;
-    result.status = status::CANCELLED.into();
+    result.status = Status::Cancelled;
     result.message = "Operation cancelled".into();
     if let Some(close) = &mut result.close {
-        close.status = "unknown".into();
+        close.status = CloseStatus::Unknown;
         result.message = "Close observation cancelled; dispatched requests may still take effect. Check windows before retrying.".into();
     }
     recent.record(result.id.clone(), active.owner, result.clone());
@@ -311,9 +366,11 @@ fn record_cancelled(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ACTIVE_PER_OWNER, OperationRegistry, OperationResult, RETENTION};
+    use super::{
+        CloseStatus, MAX_ACTIVE_PER_OWNER, OperationRegistry, OperationResult, RETENTION, Status,
+    };
     use crate::service::{ApplicationAction, ExecuteParams, action::operation_result};
-    fn result(id: usize, status: &str) -> OperationResult {
+    fn result(id: usize, status: Status) -> OperationResult {
         operation_result(
             format!("operation-{id}"),
             &ExecuteParams {
@@ -327,7 +384,7 @@ mod tests {
                 request_id: None,
             },
             status,
-            status.into(),
+            "made up".into(),
             None,
         )
     }
@@ -340,12 +397,13 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let mut registry = OperationRegistry::default();
         for id in 0..MAX_ACTIVE_PER_OWNER {
-            let mut value = result(id, "accepted");
+            let mut value = result(id, Status::Accepted);
             value.close = Some(crate::model::CloseObservation {
                 targeted_window_ids: vec!["window-a".into()],
                 dispatched_window_ids: vec!["window-a".into()],
-                status: "observing".into(),
-                ..Default::default()
+                remaining_window_ids: Vec::new(),
+                status: CloseStatus::Observing,
+                dispatch_error: None,
             });
             let runs = Arc::clone(&runs);
             let accepted = registry
@@ -376,14 +434,14 @@ mod tests {
         let mut registry = OperationRegistry::default();
         for (id, owner) in [(1, "a"), (2, "b")] {
             let accepted = registry
-                .spawn(Some(owner.into()), result(id, "accepted"), |_| {
+                .spawn(Some(owner.into()), result(id, Status::Accepted), |_| {
                     std::future::pending()
                 })
                 .unwrap();
             assert_eq!(accepted.revision, 1);
         }
         let before = registry.status("operation-1", Some("a")).unwrap();
-        let running = registry.running(result(1, "running")).unwrap();
+        let running = registry.running(result(1, Status::Running)).unwrap();
         assert_eq!(running.revision, before.revision + 1);
         assert_eq!(registry.status("operation-1", Some("a")), Some(running));
         let terminal = registry.cancel_owner("a").pop().unwrap();
@@ -392,7 +450,7 @@ mod tests {
         assert!(registry.status("operation-1", Some("b")).is_none());
         assert_eq!(
             registry.status("operation-2", Some("b")).unwrap().status,
-            "accepted"
+            Status::Accepted
         );
         assert!(registry.cancel_owner("a").is_empty());
         registry.cancel_all();
@@ -404,7 +462,7 @@ mod tests {
             registry
                 .spawn(
                     owner.map(str::to_owned),
-                    result(id, "accepted"),
+                    result(id, Status::Accepted),
                     move |_| async move {
                         let _ = started.send(());
                     }
@@ -419,16 +477,16 @@ mod tests {
 
     fn cancel_is_terminal(registry: &mut OperationRegistry) {
         let cancelled = registry.cancel("operation-0", None).unwrap();
-        assert_eq!(cancelled.status, "cancelled");
+        assert_eq!(cancelled.status, Status::Cancelled);
         let close = cancelled.close.unwrap();
-        assert_eq!(close.status, "unknown");
+        assert_eq!(close.status, CloseStatus::Unknown);
         assert_eq!(close.dispatched_window_ids, ["window-a"]);
         assert!(cancelled.message.contains("may still take effect"));
-        assert!(registry.running(result(0, "running")).is_none());
-        assert!(registry.finish(result(0, "completed")).is_none());
+        assert!(registry.running(result(0, Status::Running)).is_none());
+        assert!(registry.finish(result(0, Status::Completed)).is_none());
         assert_eq!(
             registry.status("operation-0", None).unwrap().status,
-            "cancelled"
+            Status::Cancelled
         );
         assert!(registry.active.admit(None).is_ok());
     }

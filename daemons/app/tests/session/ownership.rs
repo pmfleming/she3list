@@ -1,7 +1,15 @@
-//! Real private D-Bus and compositor IPC; no running desktop is modified.
-use super::support::{DEADLINE, Session, call, events, operation, tool};
+//! A private bus with units of systemd, and a private compositor; no running desktop is
+//! modified.
+use super::support::{DEADLINE, Session, applications, begin, refresh, row, tool, within};
 use anyhow::{Context, Result};
+use app_api::{
+    applications::Execute,
+    model::{ApplicationPage, OperationStatus as Status, PlacementStatus},
+    params::{ApplicationAction as Action, ExecuteParams},
+    refusals::NotBegun,
+};
 use serde_json::{Value, json};
+use shelllist_daemon_core::socket::Refused;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -170,30 +178,19 @@ async fn manager_with(
 fn window(address: &str, pid: u32) -> Value {
     json!({"address":address,"class":"chrome-play.example.test__-Default","initialClass":"chrome-play.example.test__-Default","pid":pid,"workspace":{"id":9,"name":"9"}})
 }
-async fn applications(session: &Session) -> Result<Vec<Value>> {
-    let result = call(&session.proxy().await?, "applications.query", json!({})).await?;
-    Ok(result["data"]["applications"]["applications"]
-        .as_array()
-        .context("applications")?
-        .clone())
+fn group(page: &ApplicationPage) -> Option<usize> {
+    let mut rows = page.applications.iter();
+    let group = rows.find(|it| it.identity.kind == "window-group")?;
+    Some(group.runtime.running_count)
 }
-async fn wait_owned(session: &Session, count: u64) -> Result<()> {
-    tokio::time::timeout(DEADLINE, async {
-        loop {
-            let apps = applications(session).await?;
-            let app = apps
-                .iter()
-                .find(|app| app["id"] == "ok.desktop")
-                .context("catalog app")?;
-            if app["running_count"] == count {
-                return Result::<()>::Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .context("ownership did not reconcile")??;
-    Ok(())
+async fn wait_owned(session: &Session, count: usize) -> Result<()> {
+    let mut peer = session.peer().await?;
+    let owned = within(async || {
+        let page = applications(&mut peer).await?;
+        let app = row(&page, "ok.desktop")?;
+        Ok((app.runtime.running_count == count).then_some(()))
+    });
+    owned.await.context("ownership did not reconcile")
 }
 
 #[tokio::test]
@@ -206,79 +203,55 @@ async fn generated_wayland_identity_is_grouped_placed_and_recovered_after_daemon
         .spawn()?;
     let pid = app.id().context("app pid")?;
     let _manager = manager(&session, pid, Arc::new(AtomicUsize::new(0)), Arc::default()).await?;
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
-    let accepted = call(
-        &proxy,
-        "applications.execute",
-        json!({"target_id":"ok.desktop","action":"launch","workspace_id":"4"}),
-    )
-    .await?;
-    let id = accepted["data"]["operation"]["id"].as_str().unwrap();
-    loop {
-        if operation(&mut stream, id, "running")
-            .await?
-            .get("launch_backend")
-            .is_some()
-        {
-            break;
-        }
-    }
+    let mut peer = session.peer().await?;
+    let launch = ExecuteParams {
+        workspace_id: Some("4".into()),
+        ..ExecuteParams::of("ok.desktop", Action::Launch)
+    };
+    let mut begun = begin(&mut peer, &launch).await?;
+    begun.handed_over().await?;
     session
         .compositor
         .set(&json!([window("0x700", pid)]).to_string());
-    assert_eq!(
-        operation(&mut stream, id, "completed").await?["placement"]["status"],
-        "placed"
-    );
+    let placement = begun.until(Status::Completed).await?.placement;
+    let placement = placement.context("a placement")?;
+    assert_eq!(placement.status, PlacementStatus::Placed);
     wait_owned(&session, 1).await?;
-    assert!(
-        !applications(&session)
-            .await?
-            .iter()
-            .any(|a| a["kind"] == "window-group")
-    );
-    drop(stream);
-    drop(proxy);
+    assert_eq!(group(&applications(&mut peer).await?), None);
     session.restart().await?;
     wait_owned(&session, 1).await?;
     // A different browser process with the very same generated class stays out.
     session
         .compositor
         .set(&json!([window("0x700", pid), window("0x800", std::process::id())]).to_string());
-    call(&session.proxy().await?, "applications.refresh", json!({})).await?;
-    let apps = applications(&session).await?;
-    assert_eq!(
-        apps.iter().find(|a| a["kind"] == "window-group").unwrap()["running_count"],
-        1
-    );
+    let mut peer = session.peer().await?;
+    refresh(&mut peer).await?;
+    assert_eq!(group(&applications(&mut peer).await?), Some(1));
     // Losing the manager after recovery must not erase a still-live identity.
     drop(_manager);
-    let proxy = session.proxy().await?;
-    let mut stream = events(&proxy).await?;
-    for action in ["activate", "close"] {
+    for action in [Action::Activate, Action::Close] {
         // Reconciliation can advance the revision between these requests. Only
         // retry a rejected stale request, never an accepted operation or other error.
-        let accepted = tokio::time::timeout(DEADLINE, async {
-            loop {
-                let page = call(&proxy, "applications.query", json!({})).await?;
-                let accepted = call(
-                    &proxy,
-                    "applications.execute",
-                    json!({"target_id":"ok.desktop","action":action,"expected_revision":page["data"]["applications"]["revision"]}),
-                ).await?;
-                if accepted["ok"] != false || accepted["error"]["message"] != "application state changed; refresh and retry" {
-                    return Result::<_>::Ok(accepted);
+        let asked = within(async || {
+            let params = ExecuteParams {
+                expected_revision: Some(applications(&mut peer).await?.revision),
+                ..ExecuteParams::of("ok.desktop", action)
+            };
+            let mut asked = peer.ask::<Execute>(&params).await?;
+            match asked.answer().await? {
+                Ok(accepted) => {
+                    assert_eq!(accepted.status, Status::Accepted);
+                    Ok(Some(asked))
+                }
+                Err(refused) => {
+                    assert_eq!(refused, Refused::Said(NotBegun::Changed));
+                    Ok(None)
                 }
             }
-        }).await.context("application state did not settle")??;
-        assert_eq!(accepted["ok"], true, "{accepted}");
-        operation(
-            &mut stream,
-            accepted["data"]["operation"]["id"].as_str().unwrap(),
-            "completed",
-        )
-        .await?;
+        });
+        let asked = asked.await.context("application state did not settle")?;
+        let over = asked.then().until(|now| now.status.is_over()).await?;
+        assert_eq!(over.status, Status::Completed, "{over:?}");
     }
     let commands = session.compositor.commands();
     assert!(
@@ -295,25 +268,18 @@ async fn generated_wayland_identity_is_grouped_placed_and_recovered_after_daemon
     session
         .compositor
         .set(&json!([window("0x800", std::process::id())]).to_string());
-    call(&proxy, "applications.refresh", json!({})).await?;
-    tokio::time::timeout(DEADLINE, async {
-        loop {
-            let apps = applications(&session).await?;
-            if apps.iter().find(|a| a["id"] == "ok.desktop").unwrap()["running"] == false {
-                return Result::<()>::Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .context("exited process retained ownership")??;
-    drop(stream);
-    drop(proxy);
+    refresh(&mut peer).await?;
+    let exited = within(async || {
+        let page = applications(&mut peer).await?;
+        let app = row(&page, "ok.desktop")?;
+        Ok((!app.runtime.running).then_some(()))
+    });
+    exited.await.context("exited process retained ownership")?;
     session.shutdown().await
 }
 
 #[tokio::test]
-async fn immediate_restart_after_dbus_readiness_shuts_down_cleanly() -> Result<()> {
+async fn an_immediate_restart_shuts_down_cleanly() -> Result<()> {
     let mut session = Session::start(true).await?;
     for _ in 0..12 {
         // No sleeps or recovery barrier: readiness must imply that termination
@@ -341,23 +307,15 @@ async fn restart_recovery_rejects_stale_unstable_and_malformed_unit_identity() -
         mode.store(invalid, Ordering::SeqCst);
         session.restart().await?;
         let before = reads.load(Ordering::SeqCst);
-        tokio::time::timeout(DEADLINE, async {
-            loop {
-                // Two reconciliation attempts avoid racing the tail of a read.
-                let apps = applications(&session).await?;
-                assert_eq!(
-                    apps.iter().find(|a| a["id"] == "ok.desktop").unwrap()["running_count"],
-                    0,
-                    "invalid identity mode {invalid}"
-                );
-                if reads.load(Ordering::SeqCst) >= before + 4 {
-                    return Result::<()>::Ok(());
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .context("no recovery attempts")??;
+        let mut peer = session.peer().await?;
+        let attempts = within(async || {
+            // Two reconciliation attempts avoid racing the tail of a read.
+            let page = applications(&mut peer).await?;
+            let owned = row(&page, "ok.desktop")?.runtime.running_count;
+            assert_eq!(owned, 0, "invalid identity mode {invalid}");
+            Ok((reads.load(Ordering::SeqCst) >= before + 4).then_some(()))
+        });
+        attempts.await.context("no recovery attempts")?;
     }
     mode.store(0, Ordering::SeqCst);
     wait_owned(&session, 1).await?;

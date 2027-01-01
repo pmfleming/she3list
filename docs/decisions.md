@@ -21,6 +21,7 @@ does. All others need work that is not done unless a document says so.
 | No tokio in the shell. | 31 Dec 2026 |
 | Nothing is carried over from the old shell's data: no history, no pinned clipboard entries, no application categories or workspaces. The new shell starts empty. | 31 Dec 2026 |
 | Commits carry no credit for AI tools. | 31 Dec 2026 |
+| No JSON between our own programs: they speak the binary socket, and JSON stays only where another program or format dictates it. The daemons move one by one; `app` is the first. | 1 Jan 2027 |
 
 ## Verification and the lenses
 

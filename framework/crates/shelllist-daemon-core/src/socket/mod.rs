@@ -2,8 +2,7 @@
 //!
 //! Nothing here reads or writes a socket, waits, or knows a runtime. The listener of the
 //! daemons (tokio), the client of the shell (async-io) and a blocking caller all use this.
-//! [`declare_api!`](crate::declare_api) makes the apis for it, see [`api`](crate::api). No
-//! daemon speaks it yet.
+//! [`declare_api!`](crate::declare_api) makes the apis for it, see [`api`](crate::api).
 //!
 //! # What is decided
 //!

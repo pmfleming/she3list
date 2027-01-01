@@ -1,10 +1,10 @@
-//! Stable per-metric availability for consumers. Raw acquisition metadata remains
-//! available for diagnostics, but clients must not reconstruct capability rules.
+//! For each metric by its name, whether there is a figure. What the daemon knows about how
+//! it measured is beside it, for diagnostics; nobody else derives the one from the other.
 use crate::model::ResourceAvailability;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MetricAvailability(pub BTreeMap<String, bool>);
 impl MetricAvailability {

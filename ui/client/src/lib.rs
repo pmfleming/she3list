@@ -6,20 +6,20 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use app_api::{AppDaemon, events::Event, methods::Revision, stream};
+//! use clip_api::{ClipDaemon, events::Event, methods::HistoryRevision, stream};
 //! use client::{Client, Options, Update};
 //!
 //! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
-//! let (client, work) = Client::new(Options::session(AppDaemon)?);
+//! let (client, work) = Client::new(Options::session(ClipDaemon)?);
 //! // On any executor. Dropping it ends the client.
 //! spawn(Box::pin(work));
 //!
-//! let mut changes = client.subscribe(&[stream::APPLICATIONS], Event::parse);
+//! let mut changes = client.subscribe(&[stream::HISTORY], Event::parse);
 //! while let Some(update) = changes.next().await {
 //!     match update {
 //!         // Both mean: read the state anew.
 //!         Update::Began | Update::Missed(_) => {
-//!             let asked = client.call::<Revision>(&serde_json::json!({}), Duration::from_secs(5));
+//!             let asked = client.call::<HistoryRevision>(&serde_json::json!({}), Duration::from_secs(5));
 //!             println!("{:?}", asked.await);
 //!         }
 //!         Update::Event(event) => println!("{:?}", event.data),
@@ -36,33 +36,23 @@
 //!
 //! # Only the daemon's own methods
 //!
-//! A `Client<AppDaemon>` takes what the app daemon answers:
-//!
-//! ```
-//! # use std::time::Duration;
-//! # fn ask(apps: &client::Client<app_api::AppDaemon>) {
-//! let wait = Duration::from_secs(5);
-//! let _ = apps.call::<app_api::methods::Revision>(&serde_json::json!({}), wait);
-//! # }
-//! ```
-//!
-//! A method of the clipboard, with parameters that are right for it, does not compile there:
-//!
-//! ```compile_fail,E0277
-//! # use std::time::Duration;
-//! # fn ask(apps: &client::Client<app_api::AppDaemon>) {
-//! let wait = Duration::from_secs(5);
-//! let _ = apps.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
-//! # }
-//! ```
-//!
-//! It is the daemon that is wrong there, and nothing else:
+//! A `Client<ClipDaemon>` takes what the clipboard's daemon answers:
 //!
 //! ```
 //! # use std::time::Duration;
 //! # fn ask(clipboard: &client::Client<clip_api::ClipDaemon>) {
 //! let wait = Duration::from_secs(5);
 //! let _ = clipboard.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
+//! # }
+//! ```
+//!
+//! The same line does not compile for another daemon:
+//!
+//! ```compile_fail,E0277
+//! # use std::time::Duration;
+//! # fn ask(bar: &client::Client<bar_api::BarDaemon>) {
+//! let wait = Duration::from_secs(5);
+//! let _ = bar.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
 //! # }
 //! ```
 //!
@@ -187,7 +177,7 @@ pub struct Options<T> {
 
 impl<T: Target> Options<T> {
     /// The daemon of this session. `daemon` is its type in its `api` crate, such as
-    /// `app_api::AppDaemon`. `None` without `XDG_RUNTIME_DIR`.
+    /// `clip_api::ClipDaemon`. `None` without `XDG_RUNTIME_DIR`.
     #[must_use]
     pub fn session(daemon: T) -> Option<Self> {
         Some(Self::in_runtime_dir(daemon, &runtime_dir()?))
@@ -340,7 +330,7 @@ impl<T: Target> Client<T> {
 
     /// Subscribes to `streams`, and again whenever the daemon has come back. `read` is
     /// the function of the `api` crate that reads its events, such as
-    /// `app_api::events::Event::parse`.
+    /// `clip_api::events::Event::parse`.
     ///
     /// Dropping the subscription ends it.
     pub fn subscribe<E: Send + 'static>(
@@ -486,7 +476,6 @@ impl Drop for Presences {
 #[cfg(test)]
 mod tests {
     use super::{Options, Path, PathBuf, Target};
-    use app_api::AppDaemon;
     use bar_api::{ActivityDaemon, BarDaemon, CompositorDaemon, NotificationDaemon, PowerDaemon};
     use clip_api::ClipDaemon;
 
@@ -497,7 +486,6 @@ mod tests {
     #[test]
     fn every_daemon_says_where_its_socket_is() {
         for (socket, name) in [
-            (socket(AppDaemon), "app-daemon"),
             (socket(ClipDaemon), "clip-daemon"),
             (socket(BarDaemon), "bar-daemon"),
             (socket(NotificationDaemon), "notification-daemon"),

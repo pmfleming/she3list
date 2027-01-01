@@ -61,6 +61,7 @@ mod api {
         streams {
             Count {
                 name: "count", part: u8, part_example: 1, state: u32, refuses: String,
+                handler: count,
                 policy: StreamPolicy { part_bytes: 16, event_bytes: 64 }, example: 1,
             }
         }

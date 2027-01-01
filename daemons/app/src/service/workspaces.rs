@@ -1,15 +1,17 @@
 //! Rust-only routing and durable launch receipts. Recovery never starts a process.
 use crate::{
-    model::{OperationResult, status},
+    model::{OperationResult, OperationStatus as Status},
     settings::ApplicationSettings,
 };
 use anyhow::{Context as _, Result, ensure};
+use app_api::refusals::NotBegun;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{
     AtomicFilePolicy, read_bytes_bounded,
     workspace_wire::{self as wire, Context, Create, LaunchTarget, Lease},
 };
+use shelllist_daemon_tokio::frames::say;
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 #[derive(Debug)]
@@ -57,8 +59,14 @@ pub(super) async fn call(method: &str, params: impl Serialize) -> Result<Value> 
 
 pub(super) async fn capture() -> Result<Option<Context>> {
     let response = match call("workspace.context", json!({})).await {
+        Ok(response) => response,
         Err(error) if error.is::<UnsupportedWorkspaceProtocol>() => return Ok(None),
-        result => result?,
+        Err(error) => {
+            return Err(say(
+                NotBegun::NoWorkspace,
+                format!("the workspace owner does not answer: {error:#}"),
+            ));
+        }
     };
     if response["version"] != wire::VERSION {
         return Ok(None);
@@ -100,8 +108,19 @@ impl Drop for Reservation {
     }
 }
 
+/// Nothing is launched that is not written down first.
+fn not_recorded(error: anyhow::Error) -> anyhow::Error {
+    say(
+        NotBegun::NotRecorded,
+        format!("launch cannot be recorded: {error:#}"),
+    )
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
+    /// The connection that asked for it, for as long as there is one. After that whoever
+    /// knows its name may ask for it: a caller that has lost its connection has another one,
+    /// and so has everybody after this daemon was started again.
     owner: Option<String>,
     request: Value,
     result: OperationResult,
@@ -119,15 +138,11 @@ struct Record {
 
 impl Record {
     fn settle(&mut self, now_ms: u64) {
-        if settled(&self.result) {
+        if self.result.status.is_over() {
             self.baseline = None;
             self.settled_at_ms.get_or_insert(now_ms);
         }
     }
-}
-
-fn settled(result: &OperationResult) -> bool {
-    !matches!(result.status.as_str(), status::ACCEPTED | status::RUNNING)
 }
 
 /// Settled records stay as long as `RecentResults` keeps operation status:
@@ -161,8 +176,9 @@ impl Journal {
         );
         let now = crate::history::now_milliseconds();
         for record in journal.records.values_mut() {
-            if !settled(&record.result) {
-                record.result.status = "unknown".into();
+            record.owner = None;
+            if !record.result.status.is_over() {
+                record.result.status = Status::Unknown;
                 record.result.message = "Daemon restarted; launch outcome may be indeterminate. Inspect windows; do not automatically relaunch.".into();
                 record.result.revision += 1;
             }
@@ -260,23 +276,50 @@ impl LaunchJournal {
         owner: Option<&str>,
         request: Option<&Value>,
     ) -> Result<Option<OperationResult>> {
-        let Some(record) = self.load()?.records.get(id) else {
+        let Some(record) = self.load().map_err(not_recorded)?.records.get(id) else {
             return Ok(None);
         };
         ensure!(
-            record.owner.as_deref() == owner,
-            "operation belongs to another caller"
+            record.owner.is_none() || record.owner.as_deref() == owner,
+            say(
+                NotBegun::KeyOfAnother,
+                "operation belongs to another caller"
+            )
         );
         if let Some(request) = request {
             ensure!(
                 &record.request == request,
-                "request key reused with different parameters"
+                say(
+                    NotBegun::KeyUsed,
+                    "request key reused with different parameters"
+                )
             );
         }
         Ok(Some(record.result.clone()))
     }
 
+    /// Its connection has ended, so what it asked for belongs to nobody any more.
+    pub fn release(&mut self, owner: &str) {
+        let Some((_, journal)) = self.loaded.as_mut() else {
+            return;
+        };
+        for record in journal.records.values_mut() {
+            record.owner.take_if(|it| it == owner);
+        }
+    }
+
     pub async fn admit(
+        &mut self,
+        owner: Option<String>,
+        request: Value,
+        result: OperationResult,
+    ) -> Result<()> {
+        self.write_down(owner, request, result)
+            .await
+            .map_err(not_recorded)
+    }
+
+    async fn write_down(
         &mut self,
         owner: Option<String>,
         request: Value,
@@ -360,7 +403,7 @@ impl LaunchJournal {
             .values()
             // A completed launch can also have lost its final release reply.
             // Fresh admissions may race startup recovery; leave those alone.
-            .filter(|r| !matches!(r.result.status.as_str(), status::ACCEPTED | status::RUNNING))
+            .filter(|r| r.result.status.is_over())
             .filter_map(|r| r.reservation.clone())
             .collect();
         self.save().await?;
@@ -416,16 +459,11 @@ mod tests {
         super::super::action::operation_result(
             "operation-key".into(),
             &super::super::ExecuteParams {
-                target_id: "editor".into(),
-                action: super::super::ApplicationAction::Launch,
-                window_id: None,
-                desktop_action_id: None,
-                expected_revision: None,
-                workspace_id: None,
                 launch_target: LaunchTarget::New,
                 request_id: Some("key".into()),
+                ..super::super::ExecuteParams::of("editor", super::super::ApplicationAction::Launch)
             },
-            "accepted",
+            Status::Accepted,
             "accepted".into(),
             None,
         )
@@ -447,20 +485,18 @@ mod tests {
                 .await
                 .is_err()
         );
+        // While its connection is there, it is nobody else's.
+        assert!(owner.lookup("operation-key", Some("other"), None).is_err());
         let original = std::fs::read(&path).unwrap();
         let mut restarted = journal(path.clone());
+        // No connection outlives the daemon: now whoever knows the key may ask.
         assert_eq!(
             restarted
-                .lookup("operation-key", Some("caller"), Some(&request))
+                .lookup("operation-key", Some("a new one"), Some(&request))
                 .unwrap()
                 .unwrap()
                 .status,
-            "unknown"
-        );
-        assert!(
-            restarted
-                .lookup("operation-key", Some("other"), None)
-                .is_err()
+            Status::Unknown
         );
         assert!(
             restarted
@@ -513,7 +549,7 @@ mod tests {
             .await
             .unwrap();
         let mut completed = accepted();
-        completed.status = "completed".into();
+        completed.status = Status::Completed;
         owner.update(&completed).await.unwrap();
         let record = &Journal::read(&path, "test-session").unwrap().records["operation-key"];
         assert!(record.baseline.is_none());
@@ -535,7 +571,10 @@ mod tests {
         let loaded = Journal::read(&path, "test-session").unwrap();
         let record = &loaded.records["operation-legacy"];
         assert!(record.baseline.is_none() && record.settled_at_ms.is_some());
-        assert_eq!(loaded.records["operation-running"].result.status, "unknown");
+        assert_eq!(
+            loaded.records["operation-running"].result.status,
+            Status::Unknown
+        );
     }
     #[test]
     fn routing_precedence_and_desktop_action_exception() {

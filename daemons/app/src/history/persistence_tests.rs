@@ -75,7 +75,7 @@ async fn append_is_incremental_idle_flush_does_not_write_and_restart_does_not_lo
     let mut reopened = History::new(Arc::clone(&fixture.storage));
     assert_eq!(points(&fixture).await, 1001);
     let next = reopened
-        .query_window("app", None, Some(end), cursor.as_deref(), 1)
+        .query_window("app", None, Some(end), cursor.as_ref(), 1)
         .await?;
     assert!(next.points[0].timestamp_ms > page.points[0].timestamp_ms);
     assert_eq!(next.summary, page.summary);
