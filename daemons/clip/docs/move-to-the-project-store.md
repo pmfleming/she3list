@@ -229,6 +229,7 @@ In `tests/turso_storage.rs` unless another place is named.
 | A write that failed leaves nothing | `history_store::database::tests::a_failed_change_keeps_entries_files_counters_and_revision` |
 | Rows and content files after a start: nothing is deleted but files without a row | `history_store::database::tests::rows_and_files_are_matched_at_the_next_start` |
 | A damaged history is refused, stays as it is, and the daemon runs without | `history_store::database::tests::a_damaged_history_is_refused_and_left_as_it_is`, `history::tests::a_damaged_history_is_no_reason_not_to_publish`, `tests/in_process.rs` |
+| A wipe that was killed is finished by the next start, also on the clipboard | `selection::wipe_tests`, `history::mutation::tests::the_start_after_a_killed_wipe_removes_every_trace_of_the_pictures` |
 | A wipe leaves no byte; a kill in the middle of it, of a deletion or of the takeover leaves all or nothing | all of `tests/turso_wipe.rs` |
 | Pictures made from an entry go with it | `history::mutation::tests::deleting_and_wiping_take_the_pictures_along` |
 | An uncertain write closes the store | `history_store::database::tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |

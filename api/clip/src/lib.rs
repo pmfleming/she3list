@@ -82,7 +82,14 @@
 //! new limits removed entries.
 //!
 //! A wipe clears the clipboard too. It is `ok` once the history is wiped; if something of it is
-//! left, or the clipboard could not be cleared, `warning` of the operation names it.
+//! left, or the clipboard is not empty after it, `warning` of the operation says what and why.
+//!
+//! # Settings
+//!
+//! [`HistorySettings`](replies::HistorySettings) belong to the history and are stored in it:
+//! `settings.get` has none, and an `error` that says why, while there is no history that can
+//! be read. Whether to record is the person's choice and known without one; it is in
+//! [`CaptureState`](replies::CaptureState), and only there.
 //!
 //! # Changing a message
 //!
@@ -108,7 +115,8 @@
 //! value of [`model::EntryKind`] or [`replies::RequestKind`], because an older caller
 //! cannot read the whole reply then. The version is one number for all daemons,
 //! `shelllist_daemon_core::CONTRACT_VERSION`. It is not negotiated: a caller refuses
-//! another version, and all parts are updated together.
+//! another version, and all parts are updated together. The project has not been released
+//! yet, so until then a message may also change without one.
 //!
 //! `test_support/clip-api-v1.json` is the frozen description of the contract. It is
 //! changed by hand and on purpose, never to make a test pass.

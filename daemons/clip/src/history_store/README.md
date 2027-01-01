@@ -15,8 +15,8 @@ contents beside it. That is decided from the files, before the engine connects, 
 empties the log of an empty file. Unknown identities, modified schemas, corrupt databases,
 and a log or contents without a database are refused as damaged and left as they are,
 byte for byte, also in layouts 1 and 2. The daemon then runs without a history. A history
-that has only lost its limits gets the default ones, which remove nothing until something is
-recorded.
+that has only lost its limits, or has some out of range, gets the default ones, which remove
+nothing until something is recorded.
 For anything else, `export-history` writes an engine-independent JSON Lines
 archive (0600, never overwriting), `reset-store` moves the store aside without
 deleting it (a later wipe does), and `import-history` re-adds an archive under the current retention
@@ -54,6 +54,13 @@ log, the contents and everything that `reset-store` moved aside are removed; the
 A start finishes what was decided and removes what was not. `wipe` returns what it could not
 remove. A first start and the takeover of an older history do the same with `history.db-ready`,
 which is no reason to touch what was moved aside.
+
+The rest is for the caller: to clear the clipboard and to remove the pictures made from the
+history. The records of these had to be in the new file, and the engine does not overwrite
+them, so the caller wipes once more when the pictures are gone. Before the new file gets the
+name, `history.db-wiping` is made with the word `clear`; the caller removes it when all is done,
+or leaves `skip` in it while there may be something on the clipboard that was not cleared. That
+one goes when something new is recorded.
 
 ## Deleted rows
 
@@ -131,6 +138,6 @@ schema rejection, normal restart, and abrupt subprocess-exit WAL recovery.
 and byte bounds, draining, latched shutdown failures, real-engine constraints and
 query plans, the search, the takeover of an older file, and ambiguous commit/failed rollback
 fencing. A panic of the engine is caught: the storage thread lives on, but refuses everything
-with what was said. `--test turso_wipe` reads the files of the store byte by byte after a wipe, and kills
+with the place where it was. Not what the panic says: it may quote a content. `--test turso_wipe` reads the files of the store byte by byte after a wipe, and kills
 the process in the middle of a wipe, a deletion and the takeover of an older file. `--test turso_facts` holds what is worked around in the
 engine, and fails when that is no longer needed.

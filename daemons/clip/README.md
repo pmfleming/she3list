@@ -66,7 +66,7 @@ physical-device power-loss or real-login test.
   no history can have, gets the default ones. Nothing is removed at the start then, but the
   next recorded entry removes the oldest above them; `excess` in `settings.get` says how many
   that is, so that higher limits can be set before. After `reset-store` the new history
-  has the default limits too.
+  has the default limits too, and `import-history` keeps to these.
 - **Whether to record** is one word, `on`, `paused` or `private`, in
   `$XDG_STATE_HOME/clip-daemon/recording`. It is a file and not part of the database because it
   is the person's choice and not the history's: it must be known also when the history cannot be
