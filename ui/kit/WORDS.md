@@ -8,7 +8,7 @@ the fields to them; how a component is written is in [WRITING.md](WRITING.md).
 ## Words
 
 The type is that of a public field, in a struct or in an enum. A field that may be missing
-has it in an `Option`. It holds in the files that have a component.
+has it in an `Option`. It holds in every file of the kit, also in one without a component.
 
 | Word | Type | What it says |
 |---|---|---|
@@ -78,11 +78,47 @@ Each of these can say something else. For how much of a whole, which is an `f32`
 |---|---|---|
 | `fraction`, `ratio`, `progress`, `percent`, `level`, `amount`, `at`, `now`, `left` | `f32` | `share` |
 
-The test goes by the type, so it cannot tell a share from another `f32`, such as a place in
-pixels: that needs a word that says so. It does not see what has no name, such as what
-`Fact::Level`, `Work::Done`, `SeekMark::Aim` and `Piece::Left` hold. Their comments say that it is
-a share. Nor does it look at words that are not in the table, at the name of a method, or into a file
-without a component.
+The test goes by the type, so it cannot tell a share from another `f32`. What is none has a line
+in the next table. The test does not see what has no name, such as what `Fact::Level`,
+`Work::Done`, `SeekMark::Aim` and `Piece::Left` hold. Their comments say that it is a share. Nor
+does it look at words that are not in the table, or at the name of a method.
+
+## Where such a word is no share
+
+| Field | What it is |
+|---|---|
+| `Area::left` | The left side of a box, in pixels. |
+
+
+## Where a `bool` has a word of its own
+
+A `bool` can hide that something cannot be used now, and nobody is told why. So each has a word
+from the list above, or a line here that says what it means. What cannot be used now has `asleep`
+and the reason.
+
+| Field | What it says |
+|---|---|
+| `ButtonData::on`, `Kind::Button::on` | It stays down when it is pressed, and is down. |
+| `ButtonData::danger` | It removes something. |
+| `RowData::live` | The thing is in use. |
+| `RowData::quiet` | The thing is out of reach. |
+| `RowData::blocked` | The thing may not be used at all. |
+| `RowData::gone` | The thing is gone, and here only because it is the chosen one. |
+| `RowData::tick`, `Kind::Tick::picked` | The row is picked, while several are being picked. |
+| `ListHead::searching` | The list is being searched. |
+| `PageHead::brief` | A very long name is cut, and does not get smaller. |
+| `ReadLine::locked` | It can only be read, among things that can be set. |
+| `Known::keeps` | It is never cut short. |
+| `StatusData::amber` | The words of a warning are amber too. |
+| `StepperData::invalid` | The number cannot be saved as it is. |
+| `StepperData::fresh` | The next digit takes the place of the number. |
+| `Artwork::faded` | The thing is gone. |
+| `ChartData::filled`, `Letters::large`, `Picture::big` | How it is drawn. |
+| `Kind::Tab::open` | It is the one that is seen. |
+| `Drawn::seen`, `Drawn::told`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
+| `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
+| `Hand::Moved::held` | The left button is down. |
+| `KeyPress::shift`, `KeyPress::ctrl`, `KeyPress::alt`, `KeyPress::meta` | It is held down beside the key. |
 
 ## Not decided
 
@@ -113,3 +149,8 @@ until the owner has decided. A new component takes the word that is in the list 
 | `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. Not decided. |
 | `Strip::buttons` | `Vec<(Sign, bool)>` | A picture of buttons. Nobody can press them. |
 | `StatusData::enter` | `Option<Enter>` | It also says what Enter does, and why it does nothing now. |
+| `Kind::Option::chosen`, `Kind::Row::chosen`, `Kind::Thing::chosen` | `bool` | Each says of itself whether it is the one. |
+| `Stand::chosen` | `Option<bool>` | The same, or that it is none of several. |
+| `Kind::Text::value` | `Typed` | A secret is told by its length. |
+| `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |
+| `KeyPress::key` | `Key` | A key that was pressed, and not one that is drawn. |

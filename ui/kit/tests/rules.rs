@@ -306,6 +306,10 @@ struct Words {
     instead_for: BTreeMap<String, (String, String)>,
     /// Fields that have another type: `Strip::buttons`.
     other: BTreeMap<String, String>,
+    /// Fields that are called as a share can be, and are none: `Area::left`.
+    no_share: BTreeSet<String>,
+    /// Fields that are a `bool` with a word of their own: `RowData::gone`.
+    bare: BTreeSet<String>,
 }
 
 impl Words {
@@ -341,6 +345,8 @@ impl Words {
                         .other
                         .extend(first.map(|it| (it, second.replace('`', ""))));
                 }
+                "Where such a word is no share" => words.no_share.extend(first),
+                "Where a `bool` has a word of its own" => words.bare.extend(first),
                 _ => {}
             }
         }
@@ -352,6 +358,11 @@ impl Words {
     fn instead_for(&self, name: &str, of: &Type) -> Option<&String> {
         let (written, instead) = self.instead_for.get(name)?;
         is_or_may_be(of, written).then_some(instead)
+    }
+
+    /// Whether the kit has this word for a `bool`.
+    fn is_bool(&self, name: &str) -> bool {
+        self.types.get(name).is_some_and(|it| it == "bool")
     }
 }
 
@@ -365,7 +376,7 @@ fn is_or_may_be(of: &Type, written: &str) -> bool {
     is_type(of, written) || is_type(of, &format!("Option<{written}>"))
 }
 
-/// The fields and the methods that do not keep to the words.
+/// The fields and the methods that do not keep to the words, in whichever file they are.
 fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut used = BTreeSet::new();
@@ -373,20 +384,40 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
         let file = &source.file;
         let components = source.with(&["Component"]);
         for Field { whole, name, of } in &source.fields {
-            // What is no component has words of its own too: `left` is a side of an `Area`.
-            let for_it = || {
-                words
-                    .instead_for(name, of)
-                    .filter(|_| !components.is_empty())
-            };
-            if let Some(instead) = words.instead.get(name).or_else(for_it) {
+            let no_share = words.no_share.contains(whole);
+            let for_it = words.instead_for(name, of);
+            if no_share && for_it.is_some() {
+                used.insert(whole.clone());
+            }
+            let for_it = for_it.filter(|_| !no_share);
+            if for_it.is_some() {
+                wrong.push(format!(
+                    "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
+                     use for how much of a whole. If it is that, call it `share`. If it is \
+                     something else, say what in ui/kit/WORDS.md, under \"Where such a word is \
+                     no share\"."
+                ));
+            }
+            let has_line = words.is_bool(name) || words.other.contains_key(whole);
+            if is_or_may_be(of, "bool") && !has_line {
+                if words.bare.contains(whole) {
+                    used.insert(whole.clone());
+                } else {
+                    wrong.push(format!(
+                        "ui/kit/src/{file}: `{whole}` is a `bool`. If it says that something \
+                         cannot be used now, call it `asleep` and let it hold the `Reason`. \
+                         Else say what it means in ui/kit/WORDS.md, under \"Where a `bool` has \
+                         a word of its own\"."
+                    ));
+                }
+            }
+            if let Some(instead) = words.instead.get(name) {
                 wrong.push(format!(
                     "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
                      use. Call it {instead}, see ui/kit/WORDS.md."
                 ));
             }
-            // What is no component has types of its own, such as the key of a `KeyPress`.
-            let Some(right) = words.types.get(name).filter(|_| !components.is_empty()) else {
+            let Some(right) = words.types.get(name) else {
                 continue;
             };
             used.insert(name.clone());
@@ -423,7 +454,8 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
             }
         }
     }
-    for word in words.types.keys().chain(words.other.keys()) {
+    let fields = words.other.keys().chain(&words.no_share);
+    for word in words.types.keys().chain(fields).chain(&words.bare) {
         if !used.contains(word) {
             wrong.push(format!(
                 "ui/kit/WORDS.md: no public field is called `{word}` any more. Take away its line."
@@ -482,14 +514,57 @@ fn a_share_with_another_name_is_found() {
     says(
         &wrong,
         &[
-            "the field `FanData::left` has a word that the kit does not use. Call it `share`",
+            "the field `FanData::left` has a word that the kit does not use for how much of a \
+             whole. If it is that, call it `share`. If it is something else, say what",
             "the field `Blade::Turns::now` has a word",
             "`Fan::turned` says `progress`",
         ],
     );
     assert_eq!(wrong.len(), 3);
-    // Without a component they can be anything, such as the sides of an area.
+    // Also in a file without a component, and not where a line says what it is.
+    let words = Words {
+        no_share: ["FanData::left", "Blade::Turns::now"]
+            .map(Into::into)
+            .into(),
+        ..words
+    };
     nothing(other_words(&[Source::of("area.rs", fan)], &words));
+    says(
+        &other_words(&[], &words),
+        &["no public field is called `FanData::left` any more"],
+    );
+}
+
+/// What sleeps could be a `bool` by any other name, and in a file without a component.
+#[test]
+fn a_bool_without_a_line_is_found() {
+    let fan = "pub struct FanData { pub resting: bool, pub dimmed: Option<bool>, pub busy: bool }
+         pub struct Blade { pub asleep: bool, turned: bool }";
+    let words = Words {
+        types: Words::read().types,
+        ..Words::default()
+    };
+    let found = |words: &Words| -> Vec<String> {
+        let wrong = other_words(&[Source::of("fan.rs", fan)], words).into_iter();
+        wrong.filter(|it| it.contains("src/fan.rs")).collect()
+    };
+    let wrong = found(&words);
+    says(
+        &wrong,
+        &[
+            "`FanData::resting` is a `bool`. If it says that something cannot be used now, \
+             call it `asleep` and let it hold the `Reason`.",
+            "`FanData::dimmed` is a `bool`",
+            "`Blade::asleep` is no `Reason`",
+        ],
+    );
+    let bare = ["FanData::resting", "FanData::dimmed", "Blade::asleep"];
+    let words = Words {
+        bare: bare.map(Into::into).into(),
+        ..words
+    };
+    says(&found(&words), &["`Blade::asleep` is no `Reason`"]);
+    assert_eq!(found(&words).len(), 1, "a line does not let anything sleep");
 }
 
 /// The names that a test uses, without what it only brings in.
