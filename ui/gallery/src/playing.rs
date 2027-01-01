@@ -67,14 +67,14 @@ pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn seek(id: u32, now: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
+fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
     SeekData {
         id,
         name: format!("Place {id}").into(),
         asleep: None,
         value: "1:35".into(),
         length: Some("4:24".into()),
-        now,
+        share,
         mark,
         lit,
         ticks: vec![0.227, 0.455, 0.682, 0.909],
@@ -91,9 +91,9 @@ pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
         };
         FieldRow::new(row, Seek::new(data, &none), &none)
     };
-    let open = |id, now, mark, lit| SeekData {
+    let open = |id, share, mark, lit| SeekData {
         length: None,
-        ..seek(id, now, mark, lit)
+        ..seek(id, share, mark, lit)
     };
     let here = SeekMark::Here;
     let lines = [

@@ -514,7 +514,7 @@ impl Looks for Media {
             asleep,
             value: line.now.map_or("—".into(), |now| clock(now / 1000)).into(),
             length: line.length.map(|length| clock(length).into()),
-            now: line.now.map(|now| share(now, length * 1000)),
+            share: line.now.map(|now| share(now, length * 1000)),
             mark: match line.mark {
                 Mark::None => SeekMark::None,
                 Mark::Here => SeekMark::Here,

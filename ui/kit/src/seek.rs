@@ -20,7 +20,7 @@ pub const MIDDLE: Pixels = px(22.);
 /// How thick the line is.
 const LINE: Pixels = px(12.);
 
-/// The mark on the line. Places are shares of the line, 0 to 1.
+/// The mark on the line. What it holds is its share of the line, 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum SeekMark {
     /// There is none.
@@ -47,13 +47,13 @@ pub struct SeekData {
     pub value: SharedString,
     /// How long it is, in words. Without a length the line is dotted.
     pub length: Option<SharedString>,
-    /// How far it has come.
-    pub now: Option<f32>,
+    /// Where it is now: the share of the line that it has come, 0 to 1.
+    pub share: Option<f32>,
     /// See [`SeekMark`].
     pub mark: SeekMark,
     /// It moves now.
     pub lit: bool,
-    /// Where even times are.
+    /// The shares of the line at which even times are.
     pub ticks: Vec<f32>,
 }
 
@@ -140,7 +140,7 @@ impl RenderOnce for Seek {
             asleep: _,
             value: _,
             length,
-            now,
+            share,
             mark,
             lit,
             ticks,
@@ -177,7 +177,7 @@ impl RenderOnce for Seek {
                     SeekMark::Asked(at) => Some((place(at), false)),
                     _ => None,
                 };
-                let now = now.map(place);
+                let now = share.map(place);
                 if let Some(now) = now.filter(|now| *now > from + px(0.5)) {
                     // Its round end reaches just as far as the place.
                     let end = now - LINE / 2.;

@@ -347,7 +347,7 @@ fn seek(mark: SeekMark) -> SeekData {
         asleep: None,
         value: "1:20".into(),
         length: Some("4:00".into()),
-        now: Some(0.3),
+        share: Some(0.3),
         mark,
         lit: true,
         ticks: Vec::new(),
