@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Declare an api for the binary socket with `declare_api!` and `on: socket;`: numbers,
+  limits, types all the way and the tests that each type crosses the socket. The opening
+  comes from `socket::build_script` and `on_socket!`; `sample-api` shows all of it. The form
+  for lines of JSON stays as it is.
+
 - Move Shelllist's fuzzy matcher into the shared `shelllist-search` library.
   Preserve scoring, Unicode normalization and prepared-catalog reuse; bar-daemon
   now owns runtime ranking instead of a frontend-spawned JSONL worker.
