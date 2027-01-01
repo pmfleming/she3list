@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::chart::{Area, Drawing, From, Letters, Mark, Paint, Pen, Wide, measured, slice};
-use crate::declare::{Component, Described, Kind, Reports};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::Sign;
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot as On};
@@ -350,11 +350,16 @@ impl Component for Lane {
     const SCENES: &'static [&'static str] = &["lanes"];
 
     fn describe(data: &LaneData) -> Described {
+        let held = match &data.shown {
+            Shown::Handles(all) => all.first.held || all.second.as_ref().is_some_and(|it| it.held),
+            Shown::Empty(_) => false,
+        };
         Described::new(Kind::Slider {
             name: data.name.clone(),
             value: data.value.clone(),
         })
         .asleep(data.asleep.clone())
+        .is(State::Editing, held)
         .reports(Reports::Press(Part::Field(data.id, On::Whole)))
         .with_picture(data.id)
     }

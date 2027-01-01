@@ -422,6 +422,11 @@ fn a_line_with_two_handles_is_one_value(cx: &mut TestAppContext) {
     assert_eq!(said.reports, Reports::Press(Part::Field(1, Spot::Whole)));
     let tracks: Vec<_> = said.parts.iter().map(|it| it.reports).collect();
     assert_eq!(tracks, [Reports::Picture(1)]);
+    assert_eq!(said.states, []);
+    let mut held = handles();
+    held.first.held = true;
+    let held = lane(1, None, Shown::Handles(Box::new(held)));
+    assert_eq!(Lane::describe(&held).states, [State::Editing]);
     let told = told(cx, move |reporter, _| {
         let all = [
             lane(1, None, Shown::Handles(Box::new(handles()))),
