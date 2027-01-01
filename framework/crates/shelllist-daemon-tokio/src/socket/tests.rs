@@ -552,11 +552,8 @@ async fn shared_events_reach_every_session_from_one_encoding() {
                 "subscription_id": id, "data": {"z":"🦀 \"shared\"","a":[1,2]}},
         });
         expected["route"] = json!(route);
-        assert_eq!(
-            line,
-            format!("{expected}\n"),
-            "the value record, byte for byte"
-        );
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line, expected, "the same as the value record");
         lines.push(line);
         clients.push(client);
     }

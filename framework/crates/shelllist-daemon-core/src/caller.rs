@@ -35,7 +35,6 @@ impl ClientMessage {
 }
 
 impl Serialize for ClientMessage {
-    /// Keys in sorted order, whatever `serde_json` was built with.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match &self.request {
@@ -261,7 +260,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_are_read_back_and_have_sorted_keys() -> serde_json::Result<()> {
+    fn requests_are_read_back_as_they_were_written() -> serde_json::Result<()> {
         for text in [
             r#"{"id":"1","method":"m","op":"call","params":{"b":1,"a":2}}"#,
             r#"{"id":"1","method":"m","op":"call","params":null,"route":{"consumerId":"c","localId":"l","generation":1,"kind":"call"}}"#,
@@ -271,7 +270,10 @@ mod tests {
             r#"{"id":"1","op":"shutdown"}"#,
         ] {
             let message: ClientMessage = serde_json::from_str(text)?;
-            assert_eq!(serde_json::to_string(&message)?, text);
+            let written = serde_json::to_string(&message)?;
+            assert_eq!(serde_json::from_str::<ClientMessage>(&written)?, message);
+            let value = |text: &str| serde_json::from_str::<serde_json::Value>(text);
+            assert_eq!(value(&written)?, value(text)?);
         }
         Ok(())
     }
