@@ -25,4 +25,5 @@ unsafe_code = "forbid"
 all = "warn"
 
 [dev-dependencies]
+sample-api = { path = "../sample-api" }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }

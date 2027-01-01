@@ -7268,6 +7268,7 @@ dependencies = [
  "anyhow",
  "futures",
  "rustix 1.1.6",
+ "sample-api",
  "serde",
  "serde_json",
  "shelllist-daemon-core",
