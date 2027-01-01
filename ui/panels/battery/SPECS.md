@@ -595,8 +595,7 @@ one, and where.
 8. **May the panel tell an application's reason for blocking sleep?** "show it & keep it". It
    is on the page of *Suspend* and *Hibernate*, and may be kept with the messages of the panel
    like anything else that it says. The panel is built so; the messages are in memory, the last
-   100, and gone with the shell. Whether a log on a disk may have it is **not decided**, and the
-   panel writes none.
+   100, and gone with the shell. A log on disk may have it too: see point 15.
 9. **Two packs: calibrate one, or both?** "The chosen pack." The panel is built so, and names it
    in the button.
 10. **What shows a countdown while the panel is closed?** "The bar, and the panel opens." The
@@ -632,6 +631,9 @@ one, and where.
     keys. The first press on a button whose meaning has changed within the last two seconds does
     nothing, and the line says why; a second one acts (section 1). **Frame:** built, for every
     panel.
+15. **May an application's reason for blocking sleep go into a log on disk?** Yes. The panel still
+    writes nothing to disk itself. **Daemon:** it will keep the log of what blocked sleep in its
+    database when its state moves there, with a limit on how long; that is a later job.
 
 One more answer was given for every panel. **What do Tab and Shift Tab do with what is in the
 hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
@@ -640,5 +642,4 @@ numbers of *Levels* in section 1.
 
 ## 6. Waiting for the owner
 
-Only whether a log on a disk may have an application's reason for blocking sleep (section 5,
-point 8).
+Nothing.

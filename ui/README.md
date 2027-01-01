@@ -522,6 +522,7 @@ built unless a line says so. The full list is in `docs/decisions.md`.
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
 | Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in section 15 of `ui/kit-core/ENGINE.md`; that question is still with the owner. |
+| Two places for the hand with one id | Two pictures whose places have the same full element id lose presses, and nothing finds it. Proposed: a debug build stops when `attach::places` draws the same full id twice in one drawing. |
 | Dragging the scrollbar | The design has an indicator only. |
 | Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
