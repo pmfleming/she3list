@@ -51,7 +51,7 @@ fn better(snapshots: &[Snapshot], best: Option<usize>, index: usize) -> bool {
 )]
 #[contract(
     id = "store.snapshot.empty_only_when_all_bad",
-    promise = "The store starts empty only if every snapshot is known to be bad.",
+    promise = "The store says that there is nothing to restore only if every snapshot is known to be bad.",
     statement = r#"
         ∀ (s : Aeneas.Std.Slice snapshot.Snapshot),
           snapshot.choose s = .ok .NoneUsable ↔ ∀ y ∈ s.val, y.verdict = .Bad

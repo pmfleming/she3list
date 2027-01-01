@@ -12,8 +12,11 @@ pub enum Waiting {
     Opening,
     /// The file is being reopened after an uncertain write.
     Reopening,
-    /// The file needs recovery and other processes still have it open.
+    /// The file must be checked, and other processes may still have it open.
     Recovery,
+    /// The file cannot be opened, and nothing happens to it until a person has
+    /// chosen what to do. This one does not end by itself.
+    Choice,
     /// Another process is this namespace's writer.
     OwnedElsewhere,
     /// Processes with another version of the database engine have it open.
@@ -219,7 +222,7 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
 
-    const EVENTS: [Event; 15] = [
+    const EVENTS: [Event; 16] = [
         Event::OwnershipTaken,
         Event::OwnershipRefused,
         Event::Prepared,
@@ -227,6 +230,7 @@ mod tests {
         Event::Rejected(Refusal::SchemaNewer),
         Event::FileClosed(Waiting::Reopening),
         Event::FileClosed(Waiting::Recovery),
+        Event::FileClosed(Waiting::Choice),
         Event::FileClosed(Waiting::Unavailable),
         Event::Committed { drained: true },
         Event::Committed { drained: false },
