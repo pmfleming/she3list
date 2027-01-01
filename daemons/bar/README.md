@@ -219,29 +219,14 @@ mixed subscriptions, unrelated audio bursts, foreign cancellation and independen
 work-area lifetime cleanup. A real-socket test runs the actual battery coordinator
 with fake authorization work and proves disconnect retains admission until
 reconciliation. No battery helper or hardware mutation is invoked. These are not
-full-desktop or native Quickshell transport acceptance tests.
-
-A separate `native-quickshell-socket` Cargo feature enables the explicit
-`native_quickshell_bar_socket_acceptance` test. It runs real Quickshell against the
-same in-process exported service/listener with private state, HOME/runtime and a
-private producer bus; the frontend has nonexistent bus addresses. A test-only
-read gate refuses effects before dispatch. Nine cached reads (eight before renewal
-and one surviving-peer read), a real publication/read race, subscription renewal,
-consumer release, one shared owner and work-area cleanup are checked. No host
-monitors or hardware helpers run. This is a debug/private native socket probe,
-not a real daemon OS-process crash, sustained-load or performance experiment.
-
-The feature is off by default, explicitly separating this probe from the package's
-`--include-ignored` suite. It never silently passes without its inputs. Reproduce
-from a checkout of the older QML shell, using the command in its `tests/README.md`, supplying
-`SHELLLIST_SOURCE` and `SHELLLIST_QUICKSHELL`; do not run the QML fixture standalone.
+tests of the full desktop.
 
 ## Atomic state publications
 
 Each stream projection carries `_publication: {epoch, revision, previous_epoch?}`.
 The same projection is used by `bar.snapshot`, initial subscription and changed
 events, captured with its per-domain clock under the state-store lock. Revisions
-are positive exact JavaScript integers; rollover starts a fresh random epoch and
+are positive and at most 2^53 - 1; rollover starts a fresh random epoch and
 retains its predecessor through coalescing. Unchanged state does not advance;
 explicit history invalidations do. Health failures advance the affected domain's
 publication too, without stamping previously captured payloads.
@@ -258,7 +243,7 @@ hardware-OSD streams still lose historical edges when lagged; a fresh cached rea
 recovers only current state and must not replay effects. Tests cover atomic
 captured reads, health failure, independent clocks, rollover lineage, coalescing,
 receipt reconciliation and transition overflow. This is not periodic liveness,
-installed-session, native Quickshell socket or release-performance acceptance.
+installed-session or release-performance acceptance.
 
 ## Browser media sources
 

@@ -14,7 +14,6 @@ path = "tests/workspace_handoff.rs"
 required-features = ["native-workspace-handoff"]
 
 [features]
-native-quickshell-socket = ["bar-daemon-core/native-quickshell-socket"]
 native-workspace-handoff = ["bar-daemon-core/native-workspace-handoff"]
 
 [dependencies]

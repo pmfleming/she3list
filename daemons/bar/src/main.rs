@@ -62,7 +62,6 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum DebugCommand {
     ProtocolRegistry,
-    RoutingJavascript,
     /// Read worker/manual rebuild history without updating or notifying.
     UpdateHistory,
     /// Read kernel/swap/ThinkPad sleep evidence without initiating sleep.
@@ -86,15 +85,6 @@ async fn main() -> Result<()> {
 }
 
 async fn dispatch(command: Command) -> Result<()> {
-    if matches!(
-        command,
-        Command::Debug {
-            command: DebugCommand::RoutingJavascript
-        }
-    ) {
-        print!("{}", bar_daemon::component::routing_javascript());
-        return Ok(());
-    }
     match command {
         Command::Daemon => run_daemon().await,
         Command::Client => run_client().await,
@@ -113,7 +103,6 @@ async fn dispatch(command: Command) -> Result<()> {
         } => bar_daemon::run_idle_sleep(sleep_minutes, &generation, episode).await,
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::RoutingJavascript => unreachable!("handled before JSON dispatch"),
                 DebugCommand::ProtocolRegistry => protocol::registry(),
                 DebugCommand::UpdateHistory => bar_daemon::update_history().await?,
                 DebugCommand::SleepDiagnostics => bar_daemon::sleep_diagnostics(),
