@@ -1,7 +1,8 @@
 //! The panel in a GPUI window, worked with real keys, a real pointer and GPUI's
 //! clock, in front of the made-up daemon. After every step [`Desk::check`] looks
 //! whether the record, the engine and the screen say the same, and [`play`] works the
-//! panel at random.
+//! panel at random. It looks too whether all that sleeps says why, and whether a screen
+//! reader is told what the kit put on, and nothing else.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use battery_core::seam::{
 };
 use battery_core::used::Sums;
 use frame::looks;
+use frame::unsaid::{nothing_unsaid, watch};
 use frame::{Looks as _, PanelView};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
@@ -21,11 +23,14 @@ use gpui::{
 };
 use kit::tokens::DARK;
 use kit_core::core::engine::Focus;
-use kit_core::core::field::{Control, Value};
+use kit_core::core::field::{Choice, Control, Value};
 use kit_core::core::ids::{FieldId, Label, RowId, StateId};
 use kit_core::core::input::Act;
 use kit_core::core::view::{Chord, View};
 use kit_core::desk::words::{Texts as _, letters, sentence};
+
+#[path = "../../../kit/tests/tree/mod.rs"]
+mod tree;
 
 use crate::ids::*;
 use crate::levels::{self, Taken};
@@ -252,7 +257,8 @@ fn told(panel: &Battery, view: &View, open: Option<FieldId>) -> Vec<String> {
             } => {
                 let chosen = chosen.filter(|_| !open);
                 let options = options.iter();
-                let options: Vec<_> = options.map(|it| (text(it.name), it.asleep)).collect();
+                let why = |it: &Choice| maybe(it.why).filter(|_| it.asleep);
+                let options: Vec<_> = options.map(|it| (text(it.name), why(it))).collect();
                 format!("{chosen:?} of {options:?}")
             }
             _ if open => String::new(),
@@ -261,8 +267,8 @@ fn told(panel: &Battery, view: &View, open: Option<FieldId>) -> Vec<String> {
             Control::Own { value, .. } => format!("{value:?}"),
             _ => String::new(),
         };
-        let (name, off) = (text(it.name), it.off);
-        format!("{:?} {name} = {value}, off {off}", it.id)
+        let (name, off) = (text(it.name), maybe(it.why).filter(|_| it.off));
+        format!("{:?} {name} = {value}, off {off:?}", it.id)
     });
     let tabs = view.tabs.iter().map(|it| {
         let why = maybe(it.asleep);
@@ -292,6 +298,7 @@ impl Desk {
             daemon: daemon.clone(),
             asked: asked.clone(),
         });
+        watch();
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
             let mut view = crate::battery(source, Instead::new(), cx);
@@ -649,6 +656,9 @@ impl Desk {
 
     /// The record, the engine and the screen say the same: `battery.page.same`.
     fn check(&mut self, step: &str) {
+        nothing_unsaid(&format!("after {step}"));
+        let apart = tree::apart(&mut self.cx());
+        assert!(apart.is_empty(), "after {step}: {}", apart.join("\n"));
         let view = self.view.clone();
         let wrong = self.app.update(|cx| {
             view.update(cx, |it, _| {
@@ -1241,6 +1251,78 @@ fn a_press_on_what_sleeps_says_why() {
     desk.keys("alt-u");
     assert_eq!(desk.says(), "Lantern blocks it");
     assert_eq!(desk.asked(), []);
+}
+
+/// `battery.page.told`: words that stand in a drawing are no words for a screen reader.
+#[test]
+fn what_only_stands_in_a_drawing_is_told_too() {
+    let blocked = |desk: &mut Desk| {
+        desk.change(|it| {
+            it.told.sleep.block = Some(Block {
+                app: letters("Lantern"),
+                why: letters("Playing a film"),
+            });
+        });
+    };
+    let nothing = |_: &mut Desk| ();
+    type Change = fn(&mut Desk);
+    let all: [(&str, &str, Change, &str, &str); 7] = [
+        (
+            "charge=62 flow=-9000",
+            "right",
+            nothing,
+            "Charge over time",
+            "62%",
+        ),
+        ("charge=62", "f7", nothing, "Charge", "62%"),
+        (
+            "",
+            "f8",
+            nothing,
+            "Energy used in all",
+            " Wh · Estimated · ",
+        ),
+        (
+            "holds=42000-56000 cycles=1",
+            "f9",
+            nothing,
+            "Battery health",
+            "Holds 75% of what it held new · 42.0 / 56.0 Wh · 1 cycle",
+        ),
+        (
+            "holds=42000-56000 two=42000/56000/19800/26000",
+            "f9",
+            nothing,
+            "Health of BAT1",
+            "19.8 / 26.0 Wh",
+        ),
+        (
+            "low=20 critical=10",
+            "down right",
+            nothing,
+            "Power mode at each charge",
+            " from 100%",
+        ),
+        (
+            "",
+            "down down down down down right",
+            blocked,
+            "What keeps it awake",
+            "Lantern · Playing a film",
+        ),
+    ];
+    for (with, keys, change, name, words) in all {
+        let mut desk = Desk::with(with);
+        // The sum of the energy takes a moment.
+        desk.keys(keys).wait(2_000);
+        change(&mut desk);
+        let told = tree::named(&tree::tree(&mut desk.cx()));
+        let found = told.iter().find(|it| it.0 == name);
+        let (_, thing) = found.unwrap_or_else(|| panic!("{name} is not told: {told:#?}"));
+        assert_eq!(tree::said(thing, "role"), "Image");
+        let value = tree::said(thing, "value");
+        assert!(value.contains(words), "{name}: {value}");
+    }
 }
 
 #[test]
