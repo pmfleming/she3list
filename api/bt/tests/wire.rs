@@ -489,11 +489,11 @@ fn the_examples_of_the_contract_are_messages() -> Result<(), WireError> {
 /// A PIN must not get into a log by way of `{:?}`.
 #[test]
 fn a_pin_is_not_in_the_debug_text() {
-    let answer = Request::AnswerPairing(PairingAnswer {
+    let answer = PairingAnswer {
         request_id: "pairing-1".into(),
         accept: true,
         value: Some("004711".into()),
-    });
+    };
     let prompt = PairingEvent {
         event: "display".into(),
         request_id: "pairing-1".into(),
@@ -510,4 +510,7 @@ fn a_pin_is_not_in_the_debug_text() {
         assert!(text.contains("pairing-1"), "{text}");
         assert!(!text.contains("4711"), "{text}");
     }
+    // A request names its method and nothing else.
+    let request = Request::AnswerPairing(answer);
+    assert_eq!(format!("{request:?}"), "AnswerPairing(..)");
 }
