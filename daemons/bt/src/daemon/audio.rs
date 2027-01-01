@@ -195,20 +195,19 @@ pub(super) async fn apply_change(
     .await
     .map_err(|error| failed(error.to_string()))?
     .map_err(|error| failed(format!("{error:#}")))?;
-    applied(snapshot(pairing).await, remember, persistence_error, route)
+    let seen = snapshot(pairing).await;
+    Ok(applied(seen, remember, persistence_error, route))
 }
 
-// Refresh failure must not hide a successfully applied profile or a failed policy save.
+// The change was made: whatever fails after it is told, but is not the answer.
 pub(super) fn applied(
     seen: SharedAudio,
     remember: bool,
     persistence_error: Option<String>,
     default_route_outcome: Option<DefaultRouteOutcome>,
-) -> Answer<AudioChangeReply> {
+) -> AudioChangeReply {
     let (audio_devices, refresh_error) = match seen {
         Ok(devices) => (Some(devices), None),
-        // Without anything else to say, this is all that the caller learns.
-        Err(error) if !remember && default_route_outcome.is_none() => return Err(error.into()),
         Err(error) => (None, Some(error)),
     };
     let profile_outcome = remember.then(|| ProfileOutcome {
@@ -216,12 +215,12 @@ pub(super) fn applied(
         remembered: persistence_error.is_none(),
         persistence_error,
     });
-    Ok(AudioChangeReply {
+    AudioChangeReply {
         audio_devices,
         refresh_error,
         profile_outcome,
         default_route_outcome,
-    })
+    }
 }
 
 pub(super) async fn snapshot(pairing: &PairingBroker) -> SharedAudio {

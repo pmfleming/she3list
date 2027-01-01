@@ -143,11 +143,10 @@ fn applied_profiles_report_effect_persistence_and_refresh_failures_independently
             Err(ErrorCode::AudioUnavailable.error("offline")),
         ] {
             let unasked = super::applied(seen.clone(), false, None, None);
-            assert_eq!(
-                unasked.map(|reply| reply.audio_devices),
-                seen.clone().map(Some).map_err(Into::into)
-            );
-            let reply = super::applied(seen.clone(), true, error.clone(), None).unwrap();
+            assert_eq!(unasked.audio_devices, seen.clone().ok());
+            assert_eq!(unasked.refresh_error, seen.clone().err());
+            assert_eq!(unasked.profile_outcome, None);
+            let reply = super::applied(seen.clone(), true, error.clone(), None);
             let outcome = ProfileOutcome {
                 applied: true,
                 remembered: persist_ok,

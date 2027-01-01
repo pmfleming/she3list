@@ -391,13 +391,11 @@ async fn sound(kept: &mut Transcript) {
             route(true, false),
         ),
     ] {
-        let reply = answer(audio::applied(seen, remember, error, route).map(Into::into));
-        let kind = if reply["ok"] == true {
-            "reply"
-        } else {
-            "error"
-        };
-        kept.keep(&format!("{kind} bluetooth.audio.{name}"), &reply);
+        let reply = audio::applied(seen, remember, error, route);
+        kept.keep(
+            &format!("reply bluetooth.audio.{name}"),
+            &answer(Ok(reply.into())),
+        );
     }
     for (method, change) in [
         ("setProfile", audio::PROFILE),
