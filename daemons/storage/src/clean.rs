@@ -510,9 +510,9 @@ impl<'a> Pass<'a> {
     // Finish what an earlier run left half-deleted before anything else: a
     // partial node_modules or Gradle cache is broken, and the unlinks made it
     // look freshly written, so a scan would protect it as warm. Only markers
-    // within this cleanup's reach (see Owners) are touched; every other one
-    // is kept exactly as it was. Returns every marked path, so that none is
-    // cleaned afresh.
+    // within this cleanup's reach (see Owners) are touched, and by a pressure run
+    // only while space is short; every other one is kept exactly as it was.
+    // Returns every marked path, so that none is cleaned afresh.
     fn resume(&mut self, owners: Owners) -> Vec<PathBuf> {
         let markers = std::mem::take(&mut self.pending);
         let resuming: Vec<PathBuf> = markers.iter().map(|m| m.path.clone()).collect();
@@ -522,12 +522,12 @@ impl<'a> Pass<'a> {
                 self.pending.push(marker);
                 continue;
             }
-            touched = true;
-            if self.stop() {
-                self.run.cancelled = true;
+            self.run.cancelled |= self.stop();
+            if self.run.cancelled || self.reached() {
                 self.pending.push(marker);
                 continue;
             }
+            touched = true;
             if let Some(kept) = self.finish_interrupted(marker) {
                 self.pending.push(kept);
             }

@@ -191,3 +191,31 @@ fn a_cache_that_holds_something_pinned_is_left_out_whole() {
     assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
     assert!(notes.exists());
 }
+
+#[test]
+fn a_pressure_run_finishes_nothing_once_there_is_space_enough() {
+    let (_temp, mut config, modules) = node_modules();
+    interrupt(&config);
+    config.policy.auto_enabled = true;
+    let marked = state::interrupted(&config).unwrap();
+    let snapshot = measured(&config, now(), &idle);
+    let pressure = |available: &dyn Fn(&Path) -> anyhow::Result<u64>| {
+        let cleanup = Cleanup {
+            activity: &idle,
+            available,
+            ..Cleanup::live(&config)
+        };
+        let cancel = AtomicBool::new(false);
+        let trigger = Trigger::Pressure;
+        let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 30, now());
+        run.unwrap()
+    };
+    let run = pressure(&plenty);
+    assert_eq!((run.removed, files(&modules)), (0, 3), "{run:?}");
+    assert!(run.resumed.is_empty());
+    assert_eq!(state::interrupted(&config).unwrap(), marked);
+    // While there is not, it goes on with that first.
+    let run = pressure(&|_| Ok(crate::model::GIB));
+    assert_eq!(run.resumed, vec![modules.clone()], "{run:?}");
+    assert_eq!(files(&modules), 0);
+}
