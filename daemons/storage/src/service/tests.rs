@@ -1,4 +1,4 @@
-use super::{Done, INVENTORY, Pace, QUIET, Storage, Work};
+use super::{Done, INVENTORY, Limits, Pace, QUIET, Storage, Work};
 use crate::{
     model::{
         Advisory, Candidate, Category, Config, DAY, GIB, Held, Kind, Observed, Policy, Reason, Run,
@@ -10,6 +10,7 @@ use shelllist_daemon_core::{
     field_name,
     socket::{NotDone, Refused, Rule},
 };
+use shelllist_daemon_tokio::frames::FrameListener;
 use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
@@ -96,6 +97,18 @@ async fn settled(storage: &Storage) -> State {
     let state = storage.state();
     assert_eq!(state.work, None);
     state
+}
+// The daemon after this one. The thread of its last work may have it a little longer.
+async fn next_daemon(storage: Arc<Storage>, clock: fn() -> u64) -> Arc<Storage> {
+    let config = storage.config().clone();
+    drop(storage);
+    for _ in 0..1000 {
+        match Storage::with_clock(config.clone(), clock) {
+            Ok(storage) => return storage,
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    panic!("the state is not free")
 }
 // Work that lasts until it is told to end.
 fn occupy(storage: &Arc<Storage>, doing: Doing, begun_by: BegunBy) {
@@ -321,8 +334,7 @@ async fn a_preview_holds_only_for_the_policy_it_was_made_under() {
     }
     // The same with the daemon that comes after it.
     state::save_snapshot(&config, &shown).unwrap();
-    drop(storage);
-    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    let storage = next_daemon(storage, next_month).await;
     assert_eq!(storage.state().policy, policy);
     assert_eq!(storage.clean(CleanParams::all(&shown.revision)), changed);
     settled(&storage).await;
@@ -829,18 +841,15 @@ async fn the_hour_after_a_person_has_ended_something_goes_on_in_the_next_session
     occupy(&storage, Doing::Cleanup, BegunBy::Schedule);
     assert!(storage.cancel());
     settled(&storage).await;
-    drop(storage);
-    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    let storage = next_daemon(storage, next_month).await;
     for _ in 0..3 {
         storage.look(true);
         settled(&storage).await;
     }
     assert!(artifact(&profile) && storage.history().is_empty());
     assert_eq!(storage.inventory(), None);
-    drop(storage);
     // And it ends there.
-    let later = || next_month() + QUIET;
-    let storage = Storage::with_clock(config, later).unwrap();
+    let storage = next_daemon(storage, || next_month() + QUIET).await;
     for _ in 0..2 {
         storage.look(true);
         settled(&storage).await;
@@ -882,6 +891,62 @@ async fn it_keeps_looking_for_as_long_as_it_is_waited_for() {
     }
     settled(&storage).await;
     assert!(!artifact(&profile));
+}
+
+#[tokio::test]
+async fn what_has_had_its_time_is_ended_and_says_so() {
+    let (_temp, config) = fixture();
+    let limits = Limits {
+        other: Duration::from_millis(20),
+        grace: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let storage = Storage::with(config.clone(), now, limits).unwrap();
+    occupy(&storage, Doing::Inventory, BegunBy::Person);
+    let state = settled(&storage).await;
+    let expected = "Ended after 0 minutes, the most it may take";
+    assert_eq!(state.error.as_deref(), Some(expected));
+    assert_eq!(storage.view().quiet_since, None);
+    // What the daemon had begun is not begun again at the next look.
+    occupy(&storage, Doing::Cleanup, BegunBy::Schedule);
+    assert_eq!(settled(&storage).await.error.as_deref(), Some(expected));
+    assert!(state::quiet_since(&config).is_some());
+    storage.look(true);
+    assert!(storage.view().running.is_none());
+    // The next one has its own time, and nobody waits for what has ended.
+    assert!(!*storage.stuck.borrow());
+    storage.scan().unwrap();
+    settled(&storage).await;
+}
+
+#[tokio::test]
+async fn a_daemon_ends_when_a_step_does_not() {
+    let (_temp, config) = fixture();
+    let run = config.home.join("run");
+    fs::create_dir(&run).unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+    let limits = Limits {
+        other: Duration::from_millis(20),
+        grace: Duration::from_millis(20),
+        ..Limits::default()
+    };
+    let storage = Storage::with(config, now, limits).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let work = Work {
+        doing: Doing::Cleanup,
+        begun_by: BegunBy::Schedule,
+    };
+    storage.begin(&mut storage.view(), work, move |_, _| {
+        let _ = held.recv();
+        Done::measured(None, Ok(None))
+    });
+    let listener = FrameListener::bind(&run, "storage-daemon").await.unwrap();
+    let daemon = crate::daemon::serve(listener, Arc::clone(&storage), std::future::pending());
+    let ended = tokio::time::timeout(Duration::from_secs(60), daemon).await;
+    let error = ended.expect("the daemon goes on").unwrap_err();
+    assert!(error.to_string().contains("does not end"), "{error:#}");
+    drop(release);
+    settled(&storage).await;
 }
 
 // The end.

@@ -29,7 +29,7 @@ use storage_api::{
     params::{CleanParams, MOST_OWNERS},
     refusals::{Busy, NotCleaned},
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, task::AbortHandle};
 
 // When the daemon looks for something to begin by itself: first a while after it
 // started, for the session to come up, and then a while after it last had something
@@ -47,9 +47,33 @@ impl Default for Pace {
         }
     }
 }
+// How long a piece of work may take, whatever it says about itself: every scan and
+// every cleanup has shorter limits of its own and looks at them between two steps.
+// This is for a step that does not end, of a disk that does not answer.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    // The daemon's own inventory: 5 minutes for projects and caches, then 30 for what
+    // is only observed.
+    pub(crate) inventory: Duration,
+    // Anything else. Cleaning under pressure is the longest: an inventory, 10 minutes
+    // of removing with another inventory in between, and one afterwards.
+    pub(crate) other: Duration,
+    // How long it then has to come to its end.
+    pub(crate) grace: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            inventory: Duration::from_secs(40 * 60),
+            other: Duration::from_secs(25 * 60),
+            grace: Duration::from_secs(30),
+        }
+    }
+}
 // How long a thorough inventory holds.
 const INVENTORY: u64 = 12 * 3600;
-// How long the daemon begins nothing by itself after a person has ended what it began.
+// How long the daemon begins nothing by itself after a person has ended what it began,
+// or after its time was over.
 const QUIET: u64 = 3600;
 
 // What is in the files, as it was read or written last.
@@ -66,8 +90,8 @@ struct View {
     ending: bool,
     // That has stopped a cleanup. It was the last one of this daemon.
     cut_short: bool,
-    // When a person last ended what the daemon had begun by itself, in this session or
-    // in an earlier one.
+    // When a person, or the time that it has, last ended what the daemon had begun by
+    // itself, in this session or in an earlier one.
     quiet_since: Option<u64>,
     // When a thorough inventory was last begun here, whatever became of it.
     inventory_at: Option<u64>,
@@ -77,6 +101,8 @@ struct Running {
     // Whether it has come to removing anything.
     cleans: bool,
     cancel: Arc<AtomicBool>,
+    // The time that it had, once that is over.
+    overdue: Option<Duration>,
 }
 impl View {
     // Unreadable state is set aside and reads as defaults.
@@ -143,6 +169,9 @@ pub(crate) struct Storage {
     holder: Owner,
     view: Mutex<View>,
     busy: watch::Sender<bool>,
+    // Something has not ended although its time was over.
+    stuck: watch::Sender<bool>,
+    limits: Limits,
     // The time ages and last use are judged against: now, except in tests.
     clock: fn() -> u64,
 }
@@ -167,9 +196,10 @@ impl Done {
     }
 }
 // Work is over however it ends, also with a panic.
-struct UntilDone<'a>(&'a Storage);
+struct UntilDone<'a>(&'a Storage, AbortHandle);
 impl Drop for UntilDone<'_> {
     fn drop(&mut self) {
+        self.1.abort();
         let mut view = self.0.view();
         if std::thread::panicking() {
             view.error = Some("The work broke off; the journal says where".into());
@@ -183,15 +213,21 @@ impl Drop for UntilDone<'_> {
 impl Storage {
     // Takes the state for as long as this lives.
     pub(crate) fn new(config: Config) -> Result<Arc<Self>> {
-        Self::with_clock(config, now)
+        Self::with(config, now, Limits::default())
     }
+    #[cfg(test)]
     pub(crate) fn with_clock(config: Config, clock: fn() -> u64) -> Result<Arc<Self>> {
+        Self::with(config, clock, Limits::default())
+    }
+    fn with(config: Config, clock: fn() -> u64, limits: Limits) -> Result<Arc<Self>> {
         config.validate()?;
         let holder = state::own(config)?;
         Ok(Arc::new(Self {
             view: Mutex::new(View::read(holder.config(), clock())),
             holder,
             busy: watch::Sender::new(false),
+            stuck: watch::Sender::new(false),
+            limits,
             clock,
         }))
     }
@@ -341,21 +377,60 @@ impl Storage {
         work: Work,
         task: impl FnOnce(&Self, &AtomicBool) -> Done + Send + 'static,
     ) {
+        self.begin_within(self.limits.other, view, work, task);
+    }
+    fn begin_within(
+        self: &Arc<Self>,
+        limit: Duration,
+        view: &mut View,
+        work: Work,
+        task: impl FnOnce(&Self, &AtomicBool) -> Done + Send + 'static,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         view.running = Some(Running {
             work,
             cleans: work.doing == Doing::Cleanup,
             cancel: Arc::clone(&cancel),
+            overdue: None,
         });
         view.error = None;
         self.busy.send_replace(true);
+        let (storage, grace) = (Arc::downgrade(self), self.limits.grace);
+        let watch = tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            if let Some(storage) = storage.upgrade() {
+                storage.end_overdue(limit);
+            }
+            tokio::time::sleep(grace).await;
+            if let Some(storage) = storage.upgrade() {
+                storage.stuck.send_replace(true);
+            }
+        });
+        let watch = watch.abort_handle();
         let storage = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            let over = UntilDone(&storage);
+            let over = UntilDone(&storage, watch);
             let done = task(&storage, &cancel);
             storage.publish(done, cancel.load(Ordering::Relaxed));
             drop(over);
         });
+    }
+    // What goes on has had its time.
+    fn end_overdue(&self, limit: Duration) {
+        let mut view = self.view();
+        let Some(running) = &mut view.running else {
+            return;
+        };
+        running.overdue = Some(limit);
+        running.cancel.store(true, Ordering::Relaxed);
+        tracing::error!("{:?} ended after {limit:?}, its limit", running.work);
+        if running.work.begun_by == BegunBy::Schedule {
+            self.be_quiet(&mut view);
+        }
+    }
+    // Ready when work goes on although its time is over, and its grace too.
+    pub(crate) async fn stuck(&self) {
+        let _ = self.stuck.subscribe().wait_for(|stuck| *stuck).await;
     }
     fn progress(&self, doing: Doing) {
         let mut view = self.view();
@@ -427,6 +502,12 @@ impl Storage {
             error.get_or_insert("Cleanup finished, but its history was not saved".into());
         }
         let mut view = self.view();
+        if let Some(limit) = view.running.as_ref().and_then(|it| it.overdue) {
+            let minutes = limit.as_secs() / 60;
+            error = Some(format!(
+                "Ended after {minutes} minutes, the most it may take"
+            ));
+        }
         view.snapshot = done.snapshot.map(Arc::new).or(now.snapshot);
         view.policy = now.policy;
         view.history = now.history;
@@ -468,9 +549,10 @@ impl Storage {
             doing: Doing::Inventory,
             begun_by: BegunBy::Schedule,
         };
+        let limits = self.limits;
         if view.inventory_due(at) {
             view.inventory_at = Some(at);
-            self.begin(&mut view, work, move |storage, cancel| {
+            self.begin_within(limits.inventory, &mut view, work, move |storage, cancel| {
                 Done::measured(None, storage.measure_thoroughly(&policy, cancel))
             });
         } else if settled && tend::due(&self.holder, at) {

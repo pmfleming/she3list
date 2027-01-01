@@ -19,7 +19,13 @@ fn main() -> Result<()> {
         bail!("{USAGE}");
     }
     match command.as_deref() {
-        None | Some("daemon") => daemon(),
+        None | Some("daemon") => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let ended = runtime.block_on(daemon());
+            // Without a word more to a thread whose step does not end.
+            runtime.shutdown_background();
+            ended
+        }
         Some("scan") => {
             let report = report::scan(&runtime_dir()?)?;
             // Whoever reads only the beginning has closed it, and that is no fault.
@@ -40,7 +46,6 @@ fn runtime_dir() -> Result<PathBuf> {
     Ok(directory.into())
 }
 
-#[tokio::main]
 async fn daemon() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
