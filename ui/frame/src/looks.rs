@@ -259,6 +259,20 @@ pub enum Line {
     },
 }
 
+/// A page that is one picture, so wide and so high. Where there is less room, all of it gets
+/// smaller. What lies under the fields and the buttons is [`Looks::scene`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageLook {
+    /// How wide and how high it is.
+    pub size: (f32, f32),
+    /// The fields on it, each with its left, its top, its width and its height. They are
+    /// pictures of the panel with [`FieldLook::page`], or switches with it.
+    pub fields: Vec<(FieldId, [f32; 4])>,
+    /// The commands whose button stands on it, at the top of its place and in the middle.
+    /// Such a one has no other button on the page.
+    pub buttons: Vec<(CommandId, [f32; 4])>,
+}
+
 /// A part of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -268,11 +282,8 @@ pub enum Block {
     Shelf(Vec<CommandId>),
     /// Large figures side by side.
     Gauges(Vec<Gauge>),
-    /// The page is one picture, so wide and so high, and these fields stand on it, each
-    /// with its left, its top, its width and its height. What lies under them is
-    /// [`Looks::scene`]. Where there is less room, all of it gets smaller. The fields are
-    /// pictures of the panel with [`FieldLook::page`], or switches with it.
-    Stage((f32, f32), Vec<(FieldId, [f32; 4])>),
+    /// The page is one picture with fields and buttons on it, see [`StageLook`].
+    Stage(StageLook),
     /// What is picked, with commands beside it.
     Picked(Vec<Piece>, Vec<CommandId>),
     /// The page has nothing but this picture and these words.
@@ -417,10 +428,10 @@ pub trait Looks: Host + Texts + 'static {
         gpui::Empty.into_any_element()
     }
 
-    /// What lies under the fields of a page with [`Block::Stage`]. It gets the room of
-    /// the whole picture, which may be smaller than it was meant. A command of the page
-    /// that has its button there is [`CommandLook::hidden`], so that it has no second one.
-    fn scene(&self, _: &Engine, _: &Reporter, _: &App) -> AnyElement {
+    /// What lies under the fields and the buttons of a page with [`Block::Stage`]. It gets
+    /// the room of the whole picture, which may be smaller than it was meant. What it says is
+    /// put on with a [`Described`], as in [`Looks::own`].
+    fn scene(&self, _: &Engine, _: &App) -> AnyElement {
         gpui::Empty.into_any_element()
     }
 

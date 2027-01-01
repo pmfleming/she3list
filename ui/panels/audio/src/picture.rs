@@ -184,6 +184,19 @@ pub struct Scene {
     pub pulled: Option<(Spot, Spot)>,
 }
 
+impl Scene {
+    /// What is written on it, for who does not see it: how the gate stands, the words under
+    /// the thing, and that nobody is there.
+    pub fn words(&self) -> Option<String> {
+        let gate = self.gate.iter().map(|it| it.word.as_str());
+        let caption = self.caption.iter().map(|(_, words, _)| words.as_str());
+        let nobody = self.nobody.iter().map(|(_, words)| words.as_str());
+        let all = gate.chain(caption).chain(nobody);
+        let all: Vec<_> = all.filter(|it| !it.is_empty()).collect();
+        (!all.is_empty()).then(|| all.join(" · "))
+    }
+}
+
 /// How far down the words under the thing reach. A button can stand there.
 pub fn under_caption(lines: usize) -> f32 {
     379. + 28. * lines as f32

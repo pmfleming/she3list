@@ -3,7 +3,7 @@
 //! A shed with one of everything stands in a window. Each test puts something in it to
 //! sleep, with a reason or without one, and asks what is told of it.
 
-use frame::looks::{CommandLook, EnterLook, HeadLook, ListLook, PageLook};
+use frame::looks::{Block, CommandLook, EnterLook, HeadLook, ListLook, PageLook, StageLook};
 use frame::parts::{Does as _, alt, command, field, named, pick, tab, text};
 use frame::unsaid::{unsaid, watch};
 use frame::words::{Instead, Words};
@@ -44,6 +44,10 @@ struct Shed {
     enter: fn() -> EnterLook,
     /// Why the button that digs looks asleep although it takes a press.
     dim: Option<Reason>,
+    /// Whether the light is on. `None` if nobody can say.
+    light: Option<bool>,
+    /// The page is one picture, and the button that digs stands on it.
+    stage: bool,
 }
 
 fn row(id: u32, name: &str) -> Row {
@@ -71,6 +75,8 @@ impl Shed {
             change,
             enter: || EnterLook::Main(None),
             dim: None,
+            light: Some(true),
+            stage: false,
         }
     }
 
@@ -182,7 +188,7 @@ impl Looks for Shed {
     fn command(&self, id: CommandId) -> CommandLook {
         let mut look = CommandLook::from(Sign::Sun);
         look.switch = id == POWER;
-        look.on = (id == POWER).then_some(true);
+        look.on = self.light.filter(|_| id == POWER);
         look.hidden = id == ADD;
         look.dim = self.dim.clone().filter(|_| id == DIG);
         look
@@ -199,7 +205,14 @@ impl Looks for Shed {
                 name: "Spade".into(),
                 state: None,
             }),
-            ..PageLook::default()
+            blocks: match self.stage {
+                true => vec![Block::Stage(StageLook {
+                    size: (400., 300.),
+                    fields: Vec::new(),
+                    buttons: vec![(DIG, [100., 100., 200., 44.])],
+                })],
+                false => Vec::new(),
+            },
         }
     }
 
@@ -336,6 +349,42 @@ fn a_switch_is_asked_once(cx: &mut TestAppContext) {
     assert_eq!(why, "Turn the light off is not available");
     let unsaid = unsaid();
     assert_eq!(unsaid.len(), 1, "{unsaid:?}");
+}
+
+/// Its name and its reason are those of the command, and it has no other button.
+#[gpui::test]
+fn a_button_on_a_picture_is_the_command_of_the_panel(cx: &mut TestAppContext) {
+    let mut shed = Shed::new(|words, view| {
+        let why = words.why(because!("The ground is frozen"));
+        put_to_sleep(view, DIG, Some(why));
+    });
+    shed.stage = true;
+    let (_, told) = told(cx, shed, Vec::new());
+    assert_eq!(
+        description(&told, "Button", "Dig here"),
+        "The ground is frozen"
+    );
+    let digs = told.iter().filter(|it| it[1] == "Dig here");
+    assert_eq!(digs.count(), 1);
+    assert!(unsaid().is_empty());
+}
+
+/// Nobody can say whether it is on. Only where it could be used is that a warning.
+#[gpui::test]
+fn a_switch_in_doubt_says_so_while_it_is_awake(cx: &mut TestAppContext) {
+    let mut doubt = Shed::new(|_, _| {});
+    doubt.light = None;
+    let (_, doubt) = told(cx, doubt, Vec::new());
+    let says = description(&doubt, "Switch", "Light");
+    assert_eq!(says, "Not known, it may be on");
+    let mut asleep = Shed::new(|words, view| {
+        let why = words.why(because!("There is no lamp"));
+        put_to_sleep(view, POWER, Some(why));
+    });
+    asleep.light = None;
+    let (_, asleep) = told(cx, asleep, Vec::new());
+    let says = description(&asleep, "Switch", "Light");
+    assert_eq!(says, "Not known · There is no lamp");
 }
 
 /// The engine asks the bar whether it may look again, and not the command.

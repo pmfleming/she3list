@@ -151,7 +151,7 @@ impl<P: Looks> PanelView<P> {
         }
     }
 
-    fn button_of(&self, id: CommandId) -> Option<ButtonData> {
+    pub(crate) fn button_of(&self, id: CommandId) -> Option<ButtonData> {
         let found = self.commands().find(|command| command.id == id);
         found.map(|command| self.button(command))
     }
@@ -279,6 +279,7 @@ impl<P: Looks> PanelView<P> {
                 Block::Shelf(ids) | Block::Picked(_, ids) => {
                     claimed.extend(ids.iter().map(|id| id.0))
                 }
+                Block::Stage(stage) => claimed.extend(stage.buttons.iter().map(|(id, _)| id.0)),
                 Block::Card(lines) => claimed.extend(lines.iter().filter_map(|line| match line {
                     Line::Read { copy, .. } => copy.map(|id| id.0),
                     _ => None,
@@ -359,7 +360,7 @@ impl<P: Looks> PanelView<P> {
                 .into_any_element(),
                 Block::Nothing(pieces, text) => Nothing { pieces, text }.into_any_element(),
                 Block::Bones => PageBones.into_any_element(),
-                Block::Stage(natural, places) => self.stage(natural, places, reporter, cx),
+                Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Picture(id) => {
                     let Some(place) = self.engine.view().field_place(id, false) else {
                         continue;

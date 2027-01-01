@@ -8,13 +8,14 @@ use audio_core::wish::Wish;
 use frame::Looks;
 use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    StageLook,
 };
 use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    px,
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div,
 };
-use kit::button::{Button, ButtonData, Place as Spot};
 use kit::chart::{Drawing, Fitted, scaled, wide};
+use kit::declare::{Described, Kind as Told};
 use kit::fan::{Fan, FanData, Hold, Waves};
 use kit::flow::{self, ColumnData, Flow, Seat, Stand};
 use kit::head::Tile;
@@ -375,6 +376,17 @@ impl Audio {
         }
     }
 
+    /// The way back to music quality, which stands under the words of the thing.
+    fn music_on_it(&self, thing: &Thing) -> Option<(CommandId, [f32; 4])> {
+        let lines = self.caption(thing).len();
+        let (left, top) = (
+            picture::heart(self.about()) - 70.,
+            picture::under_caption(lines),
+        );
+        self.shows_music(thing)
+            .then_some((MUSIC, [left, top, 140., 44.]))
+    }
+
     pub(crate) fn scene_of(&self, thing: &Thing) -> Scene {
         let model = &self.model;
         let word = |word: &'static str| self.words.say(word);
@@ -622,24 +634,6 @@ impl Audio {
     }
 }
 
-/// Marks in the room they get.
-fn drawn(
-    natural: (f32, f32),
-    marks: impl FnOnce(&Window, &App) -> Vec<kit::chart::Mark> + 'static,
-    more: impl FnOnce(f32) -> Option<AnyElement> + 'static,
-) -> AnyElement {
-    let draw = move |by: f32, window: &mut Window, cx: &mut App| {
-        let marks = marks(window, cx);
-        div()
-            .relative()
-            .size_full()
-            .child(Drawing::new(scaled(marks, by)))
-            .children(more(by))
-            .into_any_element()
-    };
-    Fitted::new(natural, draw).into_any_element()
-}
-
 impl Looks for Audio {
     fn reason(&self, why: Label) -> Option<Reason> {
         self.words.reason(why)
@@ -727,7 +721,7 @@ impl Looks for Audio {
         look.hidden = match id {
             // The large button is one of these, or their keys are enough.
             USE | TAKE | SEND | AGAIN => true,
-            // It stands on the picture.
+            // It stands on the picture, or nowhere.
             MUSIC => true,
             CHECK => model.first_in_doubt().is_none() && model.unsure_levels.is_empty(),
             _ => false,
@@ -827,10 +821,11 @@ impl Looks for Audio {
                 name: string(&thing.told.name).into(),
                 state: Some((says.into(), lamp)),
             }),
-            blocks: vec![Block::Stage(
-                (picture::WIDTH, picture::HEIGHT),
-                picture::places(self.about()),
-            )],
+            blocks: vec![Block::Stage(StageLook {
+                size: (picture::WIDTH, picture::HEIGHT),
+                fields: picture::places(self.about()),
+                buttons: self.music_on_it(thing).into_iter().collect(),
+            })],
         }
     }
 
@@ -867,37 +862,25 @@ impl Looks for Audio {
         column.inset(self.about().inset()).into_any_element()
     }
 
-    fn scene(&self, engine: &Engine, reporter: &Reporter, _: &App) -> AnyElement {
+    fn scene(&self, _: &Engine, _: &App) -> AnyElement {
         let Some(thing) = self.model.this() else {
             return gpui::Empty.into_any_element();
         };
         let scene = self.scene_of(thing);
-        let middle = picture::heart(scene.about);
-        let top = picture::under_caption(scene.caption.len());
-        let view = engine.view();
-        let music = view.command_place(MUSIC).map(|at| &view.commands[at]);
-        let music = music.filter(|_| self.shows_music(thing)).map(|command| {
-            let name = self.words.text(command.name);
-            let mut data = ButtonData::new(MUSIC.0, Sign::MusicBack, name).key("N");
-            data.asleep = command.why.and_then(|why| self.words.reason(why));
-            Button::new(data, Spot::Seat, reporter).lit(engine.keys_are_lit())
+        let name = [&self.voice().name(thing.id)[..]];
+        let said = Described::new(Told::Picture {
+            name: self.words.fill("Picture of {}", &name).into(),
+            value: scene.words().map(Into::into),
         });
-        drawn(
-            (picture::WIDTH, picture::HEIGHT),
-            move |window, cx| {
-                picture::marks(&scene, palette(cx), &|text, letters| {
-                    wide(text, letters, window)
-                })
-            },
-            move |by| {
-                let place = div()
-                    .absolute()
-                    .left(px((middle - 70.) * by))
-                    .top(px(top * by));
-                let place = place.w(px(140. * by)).flex().justify_center();
-                music.map(|button| place.child(button).into_any_element())
-            },
-        )
+        let draw = move |by: f32, window: &mut Window, cx: &mut App| {
+            let marks = picture::marks(&scene, palette(cx), &|text, letters| {
+                wide(text, letters, window)
+            });
+            Drawing::new(scaled(marks, by)).into_any_element()
+        };
+        let picture = Fitted::new((picture::WIDTH, picture::HEIGHT), draw);
+        said.put_on(div().id("scene").size_full().child(picture), None)
+            .into_any_element()
     }
 
     fn over(&mut self, over: Option<(FieldId, Grip)>) -> bool {
