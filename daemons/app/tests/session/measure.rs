@@ -10,7 +10,8 @@ use super::{
     support::{Session, call, tool},
 };
 use anyhow::{Context, Result};
-use app_api::model::ResourceHistoryPoint;
+use app_api::model::{ApplicationResourceHistory, ResourceHistoryPoint};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -347,15 +348,12 @@ async fn recorded(watched: bool, lasting: Duration) -> Result<()> {
     for index in 0..BUSY {
         let params = json!({"target_id": format!("busy-{index}.desktop"), "since_ms": since, "limit": 10_000});
         let reply = peer.call("applications.history", params).await?;
-        let found = reply["data"]["history"]["points"]
-            .as_array()
-            .context("points")?;
+        let found = ApplicationResourceHistory::deserialize(&reply["data"]["history"])?.points;
         points += found.len();
         if index == 0 {
-            let time = |point: &Value, name: &str| point[name].as_u64().unwrap_or_default();
             first = found
                 .iter()
-                .map(|it| (time(it, "timestamp_ms"), time(it, "duration_ms")))
+                .map(|it| (it.timestamp_ms, it.duration_ms))
                 .collect();
         }
     }
