@@ -72,13 +72,13 @@ one file, its last recovery for example, and a test can break one and leave the 
   away in between. The daemon never answers for the preferences.
 * **A file of another engine waits the ten minutes too.** It does not become readable by
   waiting, but the store says "another engine" after a single failed look, and also if the
-  engine only panicked, which a sound file can cause. The daemon cannot tell these apart. The
-  second look, ten minutes later, does. And whoever goes back to the earlier version in
-  that time still has the history.
-* **What may pass never gives the file up,** because the store asks no question then, however
-  long it takes: another process has the file, the disk is full or something else is in the way
-  of the copy that the store makes before a new engine touches a file, or the file cannot be
-  opened for another reason. A file that this engine can read is opened and kept, whichever
+  engine only panicked, which a sound file can cause. The daemon cannot tell these apart, but
+  an error that has passed after ten minutes is not met by the second look. And whoever goes
+  back to the earlier version in that time still has the history.
+* **These never give the file up,** however long they last, because the store asks no question
+  then: another process has the file, the disk is full or something else is in the way of the
+  copy that the store makes before a new engine touches a file, or the file cannot be opened
+  for another reason. A file that this engine can read is opened and kept, whichever
   version wrote it. A file of a newer version of the *store* is not given up either: it is
   away, with the reason in `parts`, until that version is back.
 * **No transaction is about both.** If the daemon is killed between a write to one and a
