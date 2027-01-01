@@ -1,13 +1,6 @@
-//! Legacy range framing; membership delegates to the same native agenda projection.
-use super::{
-    agenda_adapter,
-    agenda_projection::Projection,
-    agenda_store::model::legacy_due,
-    model::{ActivityDay, ActivityEvent, TodoItem},
-};
+//! The days that a range of times covers. Which item is on a day, `agenda_projection` says.
 use anyhow::{Context, Result, ensure};
 use chrono::{NaiveDate, TimeZone};
-use std::collections::BTreeMap;
 
 pub(super) struct QueryRange {
     pub first: NaiveDate,
@@ -35,56 +28,4 @@ impl QueryRange {
             .date_naive();
         Ok(Self { first, last })
     }
-}
-
-/// Offline legacy protocol fixtures use production projection, not a second
-/// due-day-only/undated-open policy that could disagree with agenda markers.
-pub(super) fn project<T: TimeZone>(
-    events: &[ActivityEvent],
-    todos: &[TodoItem],
-    first: NaiveDate,
-    last: NaiveDate,
-    today: NaiveDate,
-    zone: &T,
-) -> BTreeMap<String, ActivityDay> {
-    let p = Projection {
-        today,
-        zone: zone.clone(),
-    };
-    let event_schedules: Vec<_> = events
-        .iter()
-        .map(|e| {
-            agenda_adapter::imported(e)
-                .expect("validated example event")
-                .schedule
-        })
-        .collect();
-    let todo_schedules: Vec<_> = todos
-        .iter()
-        .map(|t| legacy_due(t.due_date.clone(), t.due_unix_ms))
-        .collect();
-    std::iter::successors(Some(first), |d| d.succ_opt())
-        .take_while(|d| *d <= last)
-        .map(|day| {
-            let event_ids = events
-                .iter()
-                .zip(&event_schedules)
-                .filter(|(_, s)| p.includes(s, day))
-                .map(|(e, _)| e.id.clone())
-                .collect();
-            let todo_ids = todos
-                .iter()
-                .zip(&todo_schedules)
-                .filter(|(_, s)| p.includes(s, day))
-                .map(|(t, _)| t.id.clone())
-                .collect();
-            (
-                day.to_string(),
-                ActivityDay {
-                    event_ids,
-                    todo_ids,
-                },
-            )
-        })
-        .collect()
 }

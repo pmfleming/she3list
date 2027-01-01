@@ -142,7 +142,6 @@ bar-daemon daemon
 BAR_DAEMON_NOTIFICATION_BACKEND=swaync bar-daemon daemon # temporary fallback
 bar-daemon client
 bar-daemon debug protocol-registry
-bar-daemon debug contract-fixture
 bar-daemon debug sleep-diagnostics # read-only kernel/swap/ThinkPad evidence
 bar-daemon debug lock-state        # read-only Hyprland lock-notification probe
 ```

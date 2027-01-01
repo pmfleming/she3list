@@ -7,7 +7,6 @@ use serde::Serialize;
 use serde_json::{Value, to_value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::Instant;
 use tokio::sync::RwLock;
 
 mod events;
@@ -174,18 +173,14 @@ impl StateStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn snapshot(&self) -> BarSnapshot {
-        let started = Instant::now();
-        let snapshot = self.healthy_snapshot(&*self.snapshot.read().await);
-        tracing::debug!(
-            latency_us = started.elapsed().as_micros() as u64,
-            "bar snapshot read"
-        );
-        snapshot
+        self.healthy_snapshot(&*self.snapshot.read().await)
     }
 
     /// Receiver registration and initial state share the commit lock. No update
     /// can fall between the initial projection and domain source registration.
+    #[cfg(test)]
     pub(crate) async fn snapshot_and_subscribe(&self) -> (BarSnapshot, DomainReceivers) {
         self.snapshot_and_subscribe_domains(crate::protocol::STREAMS)
             .await
@@ -200,6 +195,7 @@ impl StateStore {
         (self.healthy_snapshot(&snapshot), events)
     }
 
+    #[cfg(test)]
     pub(crate) fn subscribe(&self) -> DomainReceivers {
         self.subscribe_domains(crate::protocol::STREAMS)
     }

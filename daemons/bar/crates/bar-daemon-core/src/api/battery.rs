@@ -21,7 +21,7 @@ fn error(code: ErrorCode, message: impl Into<String>) -> Refusal {
     Refusal::new(code, message)
 }
 
-pub(crate) fn apply_policy(
+fn apply_policy(
     request: AlertPolicyRequest,
     config: &mut config::BatteryConfig,
 ) -> anyhow::Result<()> {

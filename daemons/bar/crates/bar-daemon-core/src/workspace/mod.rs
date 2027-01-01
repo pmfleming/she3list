@@ -1,5 +1,4 @@
 //! Serialized workspace lifecycle. QML consumes the projection, never this policy.
-mod fixtures;
 mod handoff;
 mod journal;
 mod presentation;
@@ -17,7 +16,6 @@ use shelllist_hyprland::{Client, workspace as compositor};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 
-pub(crate) use fixtures::control_fixtures;
 pub(crate) use presentation::View;
 use replies::{CommandReply, ContextReply, FocusReply, LeaseReply, RecordedReply};
 

@@ -1,4 +1,4 @@
-//! Read-only bar-api v1 envelopes, shared by live dispatch and contract fixtures.
+//! Snapshots and events as they are sent.
 use bar_api::{
     API,
     events::Kind,
@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::{model::BarSnapshot, state::DomainEvent};
 
+#[cfg(test)]
 pub(crate) fn snapshot(snapshot: &BarSnapshot) -> Value {
     bar_api::snapshot::reply(stream::all().map(|stream| (stream, project(stream, snapshot))))
 }
@@ -61,13 +62,11 @@ impl Event {
         Self::new(stream, Kind::Gap, subscription_id, encode(&gap))
     }
 
-    pub(crate) fn stream(&self) -> &str {
-        self.0.stream()
-    }
     pub(crate) fn into_shared(self) -> SharedEvent {
         self.0
     }
-    /// For contract fixtures: the envelope as a value tree.
+    /// The envelope as a value tree.
+    #[cfg(test)]
     pub(crate) fn into_value(self) -> Value {
         to_value(&self.0).expect("bar event as a value")
     }
@@ -141,8 +140,9 @@ mod tests {
         examples::publish(&state, examples::snapshot()).await;
         let mut changed = BTreeMap::new();
         while let Ok(change) = changes.try_recv() {
-            let event = Event::changed(SUBSCRIPTION, change);
-            changed.insert(event.stream().to_owned(), event.into_value());
+            let stream = change.stream.clone();
+            let event = Event::changed(SUBSCRIPTION, change).into_value();
+            changed.insert(stream.to_string(), event);
         }
         assert!(
             changed.keys().eq(STREAMS

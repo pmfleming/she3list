@@ -26,7 +26,7 @@ mod osd_hardware;
 mod paths;
 mod power;
 mod presentation;
-/// Stable metadata and contract fixtures for the JSON/D-Bus protocol.
+/// The methods and streams of the protocol, their refusals, and what is sent.
 pub mod protocol;
 mod session_sleep;
 mod sleep;
@@ -42,8 +42,6 @@ mod workspace;
 
 #[cfg(test)]
 mod examples;
-#[cfg(test)]
-mod frontend_contract;
 #[cfg(test)]
 mod test_support;
 
