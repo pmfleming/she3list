@@ -56,6 +56,9 @@ const LEFT_BY_BLUER: usize = 2;
 /// Whoever drops this instead of waiting for it ends the daemon as well, but without the usual
 /// clean-up.
 ///
+/// The runtime that this is called on needs its clock (`enable_time`), and has to get to this
+/// task: who blocks it makes the stop longer. Its threads for blocking work are not needed.
+///
 /// # Errors
 /// Why the daemon did not start, or could not go on: the connection to the session bus is
 /// lost, for instance. It has ended then as after a stop.
@@ -188,14 +191,35 @@ impl Threads {
             // one, and could hide a task of the daemon.
             tracing::debug!(left, expected, "not the tasks that bluer keeps");
         }
-        let Some(runtime) = self.0.take() else { return };
-        let ended = tokio::task::spawn_blocking(move || {
-            runtime.shutdown_timeout(limit.saturating_duration_since(Instant::now()));
-            Instant::now() < limit
-        });
-        if !ended.await.unwrap_or(false) {
+        if !self.end_threads(limit).await {
             tracing::warn!("blocking work has outlived the stop of bt-daemon");
         }
+    }
+
+    /// Returns whether they have ended. This needs a thread of its own: those of the caller
+    /// may be busy for as long as they like.
+    async fn end_threads(&mut self, limit: Instant) -> bool {
+        let (give, given) = std::sync::mpsc::channel::<Runtime>();
+        let (done, ended) = oneshot::channel();
+        let last = std::thread::Builder::new()
+            .name("bt-daemon-end".into())
+            .spawn(move || {
+                let Ok(runtime) = given.recv() else { return };
+                runtime.shutdown_timeout(limit.saturating_duration_since(Instant::now()));
+                let _ = done.send(Instant::now() < limit);
+            });
+        // Without that thread the others are told to end when this is dropped.
+        let (Ok(last), Some(runtime)) = (last, self.0.take()) else {
+            return false;
+        };
+        let _ = give.send(runtime);
+        let ended = tokio::time::timeout_at(limit, ended).await;
+        let ended = matches!(ended, Ok(Ok(true)));
+        if ended {
+            // It has nothing left to do.
+            let _ = last.join();
+        }
+        ended
     }
 }
 
@@ -230,6 +254,28 @@ mod tests {
         assert_eq!(error, "bt-daemon was broken off before it had ended");
         // The thread was still there.
         release.send(()).unwrap();
+    }
+
+    /// The caller has one thread for blocking work, and that is busy.
+    #[test]
+    fn a_stop_does_not_need_the_threads_of_the_caller() {
+        let caller = Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        caller.spawn_blocking(move || released.recv());
+        let daemon = |stop: Stop| async move {
+            stop.await;
+            (Ok(()), Left::default())
+        };
+        let ended = bounded(LIMITS, daemon, std::future::ready(()));
+        let ended =
+            caller.block_on(async { tokio::time::timeout(Duration::from_secs(5), ended).await });
+        // First: otherwise the test would hang here instead of failing.
+        release.send(()).unwrap();
+        ended.expect("the stop waits for the caller").unwrap();
     }
 
     /// The time runs from the moment at which the daemon begins to end, also by itself.
