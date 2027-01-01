@@ -143,10 +143,10 @@ pub fn handles(voice: Voice, plugged: bool, colours: &Palette) -> Option<Handles
     let said = no.unwrap_or(on);
     let at = |time: i64| time.clamp(0, i64::from(u32::MAX)) as u32;
     let first = stands(said, Hand::Suspend);
-    let wrong = no.is_some() && first != on.suspend;
+    let invalid = no.is_some() && first != on.suspend;
     let in_hand = |hand| held.is_some_and(|it| it.hand == hand);
-    let minutes = |time: i64, wrong: bool| {
-        if wrong && time > 0 {
+    let minutes = |time: i64, invalid: bool| {
+        if invalid && time > 0 {
             voice.fill("{} min", &[&time.to_string()])
         } else {
             voice.briefly(time)
@@ -154,31 +154,31 @@ pub fn handles(voice: Voice, plugged: bool, colours: &Palette) -> Option<Handles
     };
     let suspends = Handle {
         at: at(on.suspend),
-        name: minutes(first, wrong).into(),
-        wrong,
+        name: minutes(first, invalid).into(),
+        invalid,
         editing: in_hand(Hand::Suspend),
     };
     let sleep = model.sleep.as_ref();
     let can = sleep.is_none_or(|it| it.hibernate != Can::No);
     let (then, is) = (total(on), total(said));
-    let wrong = no.is_some() && said.suspend > 0 && is != then;
+    let invalid = no.is_some() && said.suspend > 0 && is != then;
     let second = (on.suspend > 0 && (then > 0 || can)).then(|| Handle {
         at: at(then),
-        name: minutes(is, wrong).into(),
-        wrong,
+        name: minutes(is, invalid).into(),
+        invalid,
         editing: in_hand(Hand::Hibernate),
     });
     // It never suspends by itself, but the lid does it, and then this time counts.
     let lid = model.times().is_some_and(|it| it.lid == Lid::Both);
-    let wrong = no.is_some() && said.more != on.more;
-    let aside = (on.suspend == 0 && (lid || wrong)).then(|| Aside {
+    let invalid = no.is_some() && said.more != on.more;
+    let aside = (on.suspend == 0 && (lid || invalid)).then(|| Aside {
         signs: if lid {
             vec![Sign::Laptop, Sign::Flake]
         } else {
             Vec::new()
         },
-        text: minutes(stands(said, Hand::Hibernate), wrong).into(),
-        wrong,
+        text: minutes(stands(said, Hand::Hibernate), invalid).into(),
+        invalid,
     });
     let part = |sign, hue: Hue, share| (sign, mix(hue.rgba(), share, colours.card));
     Some(Handles {

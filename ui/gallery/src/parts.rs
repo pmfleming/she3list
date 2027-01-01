@@ -107,14 +107,14 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
         editing,
         ticks: vec![(0.16, "40".into()), (0.35, "50".into()), (1., "100".into())],
     };
-    let address = |id, editing, wrong| AddressData {
+    let address = |id, editing, invalid| AddressData {
         id,
         name: "Address".into(),
         asleep: None,
         parts: ["198", "51", "100", "7", "24"].map(Into::into),
         network: 24,
         editing,
-        wrong,
+        invalid,
     };
     let tall = |id, name| field(id, name, FieldShape::Tall(PAIR_BAND));
     let place = |id, name| field(id, name, FieldShape::Tall(address::BAND));

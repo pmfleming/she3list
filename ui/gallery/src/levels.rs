@@ -266,7 +266,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
     let handle = |at, name: &'static str| Handle {
         at,
         name: name.into(),
-        wrong: false,
+        invalid: false,
         editing: false,
     };
     let both = Handles {
@@ -285,7 +285,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let near = Handles {
         first: Handle {
-            wrong: true,
+            invalid: true,
             ..handle(690, "11:30 h")
         },
         second: Some(handle(0, "Never")),
@@ -297,7 +297,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         aside: Some(Aside {
             signs: vec![Sign::Laptop, Sign::Flake],
             text: "1:30 h".into(),
-            wrong: false,
+            invalid: false,
         }),
         ..both.clone()
     };

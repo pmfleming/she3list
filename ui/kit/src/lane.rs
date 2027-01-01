@@ -87,8 +87,8 @@ pub struct Handle {
     pub at: u32,
     /// The same in words, over it.
     pub name: SharedString,
-    /// What the words say cannot be, or was not saved.
-    pub wrong: bool,
+    /// What the words say is not valid, or was not saved.
+    pub invalid: bool,
     /// The hand or the keys have it.
     pub editing: bool,
 }
@@ -100,8 +100,8 @@ pub struct Aside {
     pub signs: Vec<Sign>,
     /// Its words.
     pub text: SharedString,
-    /// See [`Handle::wrong`].
-    pub wrong: bool,
+    /// See [`Handle::invalid`].
+    pub invalid: bool,
 }
 
 /// What a line holds: its handles and the parts between them.
@@ -233,8 +233,8 @@ impl Handles {
 }
 
 /// The colour of words over the line.
-fn ink(wrong: bool, sleeps: bool, colours: &Palette) -> Rgba {
-    match (wrong, sleeps) {
+fn ink(invalid: bool, sleeps: bool, colours: &Palette) -> Rgba {
+    match (invalid, sleeps) {
         (true, _) => colours.error_soft,
         (_, true) => colours.ink_strong,
         _ => colours.ink,
@@ -250,9 +250,9 @@ impl Handle {
             _ => (4., colours.ink),
         };
         let line = vec![(x, LINE.top - 9.), (x, LINE.bottom + 9.)];
-        let words = match (self.wrong, self.editing) {
+        let words = match (self.invalid, self.editing) {
             (false, true) => colours.accent_over,
-            (wrong, _) => ink(wrong, sleeps, colours),
+            (invalid, _) => ink(invalid, sleeps, colours),
         };
         [
             Mark::Line(line, Pen::new(width, stroke)),
@@ -285,7 +285,7 @@ impl Aside {
             from: From::Start,
             text: self.text.clone(),
             letters: Letters::new(14., 620.),
-            ink: ink(self.wrong, sleeps, colours),
+            ink: ink(self.invalid, sleeps, colours),
         });
         marks
     }
@@ -404,7 +404,7 @@ mod tests {
         let handle = |at: u32| Handle {
             at,
             name: at.to_string().into(),
-            wrong: false,
+            invalid: false,
             editing: false,
         };
         Handles {

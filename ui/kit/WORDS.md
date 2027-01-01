@@ -32,6 +32,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `lit` | `bool` | Alt is held, so the keys light up. |
 | `enter` | `bool` | Enter presses it now. |
 | `editing` | `bool` | The keys go to it, or the hand has it. Where it has several parts, it holds which one of them. |
+| `invalid` | `bool` | What it says cannot be so, or was not saved. Where it has several parts, it holds which one is invalid. |
 | `marked` | `bool` | The marker of the keyboard is on it. |
 | `chosen` | `Id` | Which one of a set it is. There is at most one. |
 | `reporter` | `Reporter` | Who hears of presses. |
@@ -68,6 +69,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `loading`, `pending` | `busy` |
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `held`, `searching` | `editing` |
+| `wrong` | `invalid` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `title`, `label`, `caption`, `heading` | `name` |
@@ -119,14 +121,12 @@ and the reason.
 | `ReadLine::locked` | It can only be read, among things that can be set. |
 | `Known::keeps` | It is never cut short. |
 | `StatusData::amber` | The words of a warning are amber too. |
-| `StepperData::invalid` | The number cannot be saved as it is. |
 | `StepperData::fresh` | The next digit takes the place of the number. |
 | `Artwork::faded` | The thing is gone. |
 | `ChartData::filled`, `Letters::large`, `Picture::big` | How it is drawn. |
 | `Ends::faint` | The words say what could be, and not what is. |
 | `Level::on` | Something happens at this level of a battery. One that is switched off is drawn too, and the hand can take it. |
 | `Level::asked` | It was asked for, and the battery keeps to another one. |
-| `Handle::wrong`, `Aside::wrong` | What the words say cannot be, or was not saved. |
 | `Cell::charges` | The small battery is being charged. |
 | `Mile::vain` | It will be passed, and nothing happens there. |
 | `Way::broken` | What comes has a measure of its own on the chart. |
@@ -142,7 +142,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| The value cannot be saved | `invalid` in `StepperData`, `wrong` with the part in `AddressData`, `Trouble::Invalid` in `FieldData`. |
 | It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
@@ -164,6 +163,7 @@ until the owner has decided. A new component takes the word that is in the list 
 | `Kind::Option::chosen`, `Kind::Row::chosen`, `Kind::Thing::chosen` | `bool` | Each says of itself whether it is the one. |
 | `Stand::chosen` | `Option<bool>` | The same, or that it is none of several. |
 | `AddressData::editing` | `Option<usize>` | Which of its numbers has the keys. |
+| `AddressData::invalid` | `Option<usize>` | Which of its numbers is empty or too high. |
 | `PairData::editing` | `Option<End>` | Which of the two marks has the keys. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |
 | `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |

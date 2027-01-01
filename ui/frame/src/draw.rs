@@ -861,7 +861,7 @@ impl<P: Looks> PanelView<P> {
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
                     editing: editing.then_some(*held),
-                    wrong: if field.wrong() {
+                    invalid: if field.wrong() {
                         field::wrong_part(parts)
                     } else {
                         None

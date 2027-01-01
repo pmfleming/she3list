@@ -8,6 +8,6 @@ pub fn address() -> AddressData {
         parts: ["192", "0", "2", "700", "24"].map(Into::into),
         network: 24,
         editing: Some(2),
-        wrong: Some(3),
+        invalid: Some(3),
     }
 }

@@ -348,7 +348,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             parts: ["198", "51", "100", "7", "24"].map(Into::into),
             network: 24,
             editing: None,
-            wrong: None,
+            invalid: None,
         };
         let pick = |id, arrangement| Choice::new(choice(id, arrangement), reporter);
         let reel = Reel::new(

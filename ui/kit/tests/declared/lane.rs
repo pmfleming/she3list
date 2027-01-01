@@ -15,7 +15,7 @@ fn handles() -> Handles {
     let handle = |at, name: &'static str| Handle {
         at,
         name: name.into(),
-        wrong: false,
+        invalid: false,
         editing: false,
     };
     Handles {
