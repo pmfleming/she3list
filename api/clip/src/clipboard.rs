@@ -196,7 +196,7 @@ shelllist_daemon_core::declare_api! {
             name: "clipboard.selection.publish", params: PublishParams, result: OperationResult,
             refuses: NotPublished, handler: publish, policy: PUBLISH,
             example: PublishParams {
-                mime: "application/octet-stream".into(), bytes: Secret::new(vec![0, 1, 0xff]),
+                mime: "application/octet-stream".into(), bytes: Secret::new(vec![0, 1, 0xff].into()),
             },
         }
         PublishText {

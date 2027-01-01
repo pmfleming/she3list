@@ -1,8 +1,12 @@
 //! What the methods take.
 use std::{fmt, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error, Visitor},
+};
 use shelllist_daemon_core::socket::Secret;
+use zeroize::Zeroize;
 
 use crate::Hidden;
 
@@ -246,7 +250,56 @@ pub struct InteractiveScreenshot {
 pub struct PublishParams {
     /// Such as `image/png`. At most 255 characters.
     pub mime: String,
-    pub bytes: Secret<Vec<u8>>,
+    pub bytes: Secret<Content>,
+}
+
+/// The bytes of a clipboard content. A plain list of bytes goes through the socket one by one,
+/// and is copied as it grows, which leaves pieces of a secret behind. This is copied once.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Content(Vec<u8>);
+
+impl From<Vec<u8>> for Content {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl AsRef<[u8]> for Content {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Zeroize for Content {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Serialize for Content {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Content {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_bytes(Whole)
+    }
+}
+
+struct Whole;
+
+impl Visitor<'_> for Whole {
+    type Value = Content;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("bytes")
+    }
+
+    fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Content, E> {
+        Ok(Content(bytes.to_vec()))
+    }
 }
 
 /// The same for a text.

@@ -246,7 +246,7 @@ async fn what_breaks_a_rule_is_refused_by_the_name_of_its_field() {
     assert_eq!(refused, ("text".into(), Rule::Empty));
     let content = |mime: &str, bytes: &[u8]| PublishParams {
         mime: mime.into(),
-        bytes: Secret::new(bytes.into()),
+        bytes: Secret::new(bytes.to_vec().into()),
     };
     let refused = invalid(api.publish(content("image/png", b"")).await);
     assert_eq!(refused, ("bytes".into(), Rule::Empty));
@@ -333,7 +333,7 @@ async fn what_is_published_says_what_it_was() {
     };
     let picture = PublishParams {
         mime: "image/png".into(),
-        bytes: Secret::new(vec![1, 2, 3, 4]),
+        bytes: Secret::new(vec![1, 2, 3, 4].into()),
     };
     let files = FileSelection {
         operation: FileSelectionOperation::Cut,

@@ -203,7 +203,7 @@ impl ClipboardService {
             let field = field_name!("mime");
             return Err(Invalid { field, rule: Rule::Form }.into());
         }
-        let bytes = params.bytes.reveal_secret();
+        let bytes = params.bytes.reveal_secret().as_ref();
         self.publish_content(field_name!("bytes"), &params.mime, bytes, max_entry_bytes)
             .await
     }

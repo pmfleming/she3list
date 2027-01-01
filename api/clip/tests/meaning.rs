@@ -57,7 +57,7 @@ fn no_debug_text_has_what_was_copied() {
     };
     let bytes = PublishParams {
         mime: "text/plain".into(),
-        bytes: Secret::new(MADE_UP.into()),
+        bytes: Secret::new(MADE_UP.as_bytes().to_vec().into()),
     };
     for said in [
         format!("{entry:?}"),
@@ -188,17 +188,16 @@ fn the_largest_text_fits_its_limit() {
 fn content(size: usize) -> PublishParams {
     PublishParams {
         mime: "m".repeat(255),
-        bytes: Secret::new(vec![0xff; size]),
+        bytes: Secret::new(vec![0xff; size].into()),
     }
 }
 
-// Three tests, because each writes 64 MiB and they can do so at the same time.
 #[test]
 fn the_largest_content_fits_its_limit() {
     let written = Publish::write_params(&content(MAX_CONTENT_BYTES)).unwrap();
     assert!(written.length() as usize > MAX_CONTENT_BYTES);
     let read = Publish::read_params(&written).unwrap();
-    assert_eq!(read.bytes.reveal_secret().len(), MAX_CONTENT_BYTES);
+    assert_eq!(read.bytes.reveal_secret().as_ref().len(), MAX_CONTENT_BYTES);
 }
 
 #[test]

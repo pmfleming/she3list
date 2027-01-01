@@ -51,7 +51,7 @@ pub fn publish(runtime_dir: Option<&Path>, mime: String, content: impl std::io::
         bytes.len() <= MAX_CONTENT_BYTES,
         "stdin exceeds the hard clipboard limit of {MAX_CONTENT_BYTES} bytes"
     );
-    let bytes = Secret::new(bytes);
+    let bytes = Secret::new(bytes.into());
     let content = PublishParams { mime, bytes };
     let published = connect(runtime_dir)?.call::<Publish>(&content, PATIENCE_TO_PUBLISH);
     published.map(drop).map_err(no_answer)

@@ -12,6 +12,7 @@ repository.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
+zeroize = "1"
 
 [build-dependencies]
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
