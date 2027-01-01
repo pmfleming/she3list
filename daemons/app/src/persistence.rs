@@ -174,7 +174,7 @@ impl Storage {
             loop {
                 changes.borrow_and_update();
                 let error = self.ready().err();
-                let soon = error.is_some_and(|error| comes_soon(&error) || self.misses_its_log());
+                let soon = error.is_some_and(|error| comes_soon(&error) || self.goes_on(&error));
                 if !soon || changes.changed().await.is_err() {
                     return;
                 }
@@ -298,11 +298,14 @@ impl Storage {
         std::mem::replace(&mut held, loss)
     }
 
-    /// It waits for an answer that the daemon gives at once.
-    fn misses_its_log(&self) -> bool {
+    /// The store waits for an answer that the daemon gives at once, or has one and carries it
+    /// out: then the question is gone a moment before the store says that it opens the database.
+    fn goes_on(&self, error: &Unavailable) -> bool {
         let broken = self.namespace.as_ref().and_then(Namespace::broken);
-        self.answers == Answers::Daemon
-            && broken.is_some_and(|broken| broken.problem == store::Problem::MissingLog)
+        error.why == Why::Waiting(Waiting::Choice)
+            && broken.is_none_or(|broken| {
+                self.answers == Answers::Daemon && broken.problem == store::Problem::MissingLog
+            })
     }
 
     fn last_recovery(&self) -> Option<Recovery> {
