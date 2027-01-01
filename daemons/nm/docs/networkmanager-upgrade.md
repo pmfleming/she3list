@@ -140,7 +140,7 @@ cancellation, owner replacement, denied/legacy/hung registration, stale cleanup,
 late terminal success, and recovery without restarting the adapter. It does not
 restart the host's system bus. Without its **system
 or session D-Bus daemon** nm-daemon ends with an error, and its unit starts it
-again; this is distinct from NetworkManager restarting on the same bus. VM checks cover the system companion's fail-closed lifecycle.
+again, for as long as that takes, with waits that grow from 2 to 30 seconds; this is distinct from NetworkManager restarting on the same bus. VM checks cover the system companion's fail-closed lifecycle.
 
 No tool in this repository automatically switches the host, restarts its
 NetworkManager, repairs private files, or migrates live connection profiles.

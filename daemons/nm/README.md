@@ -155,6 +155,8 @@ ExecStart=<package>/bin/nm-daemon daemon
 
 The package also installs `share/dbus-1/services/org.laufan.NmDaemon.service`. Session-bus calls activate the systemd user unit on demand, which avoids startup races in Hyprland sessions. Enabling `nm-daemon.service` at `default.target` remains supported for eager login startup.
 
+After an error, such as a lost system bus, the unit starts the daemon again for as long as it takes, and waits longer each time, from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+
 ## CLI compatibility
 
 When the user D-Bus service is available, compatible CLI commands forward through `org.laufan.NmDaemon2.Call`. Use `--direct` or `NM_DAEMON_DIRECT=1` to bypass the daemon for debugging/recovery.

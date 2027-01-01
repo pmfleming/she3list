@@ -139,6 +139,9 @@ If the storage engine gives up on the history while the daemon runs, no request 
 is refused with the place in the engine where that happened, `settings.get` has it, and with the next thing to
 record the daemon ends with an error, so that systemd starts it again.
 
+systemd never gives up on it, and waits longer before each new start, from 2 to 30 seconds
+([how](../README.md#when-a-daemon-ends-with-an-error)). While it waits, nothing is recorded.
+
 What only shows later, in a part of the file that no start reads, is an error of the
 request that needs it. An entry whose content file is missing or was cut short stays in the
 list. It cannot be used, and only the person deletes it.

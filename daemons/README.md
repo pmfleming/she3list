@@ -83,6 +83,36 @@ tested. A host compiles its own settings in through `lib.update.mkPackage`.
 .#bt` uses the newer BlueZ and PipeWire set that bt is packaged with, and `nix
 develop .#clip` adds the desktop programs for clip's live acceptance runs.
 
+## When a daemon ends with an error
+
+Without something it needs, such as the system bus, a daemon ends with an error and systemd
+starts it again. The services of the session never give up, and slow down: systemd waits 2
+seconds, then 4, 8 and 15, and from then on 30. Each of them has
+
+```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
+```
+
+The last two need systemd 254. A service that is stopped, or that ends without an error, stays
+down until it is started or called. Somebody who calls or starts a service while it waits does
+not wait with it: systemd starts it at once.
+
+systemd counts the restarts until the service is stopped, started by hand after a stop, or
+`systemctl --user reset-failed` is used. A long healthy run does not set the count back: after
+four restarts in one session, each later one comes after 30 seconds.
+
+Not like this are the jobs of `storage` and `update`, which end by themselves, and
+`storage-daemon`, which has no `Restart` and runs when it is called. The services of the system
+(`nm-cast-policy`, `bt-rssi-helper`, `bar-battery-helper`, `location-timezone` and its agent)
+keep the limits they had.
+
 ## Moving a daemon onto the store
 
 [`store/`](../store/README.md) keeps the data of a daemon: one database file for each,

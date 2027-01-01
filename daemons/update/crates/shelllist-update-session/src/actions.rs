@@ -98,6 +98,33 @@ mod tests {
         assert!(system.contains("restartIfChanged = false"));
     }
 
+    /// An end without a failure stays an end. After one with a failure the unit never gives up,
+    /// and waits longer each time.
+    #[test]
+    fn the_session_daemon_is_started_again_for_as_long_as_it_takes() {
+        let module = include_str!("../../../nix/session-module.nix");
+        let (_, daemon) = module
+            .split_once("systemd.user.services.update-daemon = {")
+            .unwrap();
+        let says = |name| -> Vec<_> {
+            let lines = daemon.lines().map(str::trim);
+            lines.filter(|line| line.starts_with(name)).collect()
+        };
+        assert_eq!(
+            says("unitConfig.StartLimit"),
+            ["unitConfig.StartLimitIntervalSec = 0;"]
+        );
+        assert_eq!(
+            says("Restart"),
+            [
+                "Restart = \"on-failure\";",
+                "RestartSec = 2;",
+                "RestartSteps = 4;",
+                "RestartMaxDelaySec = 30;"
+            ]
+        );
+    }
+
     #[test]
     fn the_only_update_timer_is_the_check_only_daily_check() {
         let system = include_str!("../../../nix/system-updates.nix");
