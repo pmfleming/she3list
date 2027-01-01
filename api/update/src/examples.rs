@@ -2,8 +2,12 @@
 use crate::{
     generations::*,
     history::{HistoryEntry, HistoryPage, RunIssue, RunLog},
+    observations::*,
     overview::*,
-    params::{GenerationParams, GenerationsParams, HistoryParams, OutcomeFilter, PolicyParams},
+    params::{
+        GenerationParams, GenerationsParams, HistoryParams, OutcomeFilter, Pin, PolicyChange,
+        PolicyParams,
+    },
     pending::*,
     refusals::WhyNot,
     runs::*,
@@ -299,6 +303,7 @@ fn content(page: Page) -> PageContent {
         Page::Libraries => PageContent::Libraries(vec!["/nix/store/abc-glibc".into()]),
         Page::Changes => PageContent::Changes {
             changes: vec![Change {
+                operation: some("rollback"),
                 started_at: Some(701),
                 finished_at: Some(702),
                 status: some("completed"),
@@ -551,4 +556,48 @@ pub fn state() -> UpdateState {
         history: 1503,
         state_directory: "/var/lib/nixos-delayed-updates-v2".into(),
     }
+}
+
+#[must_use]
+pub fn policy_change() -> PolicyChange {
+    PolicyChange {
+        package: "codex".into(),
+        source: "provider".into(),
+        pin: Some(Pin::Installed),
+        expected_revision: 4,
+    }
+}
+
+#[must_use]
+pub fn lane_jobs() -> Vec<LaneJob> {
+    vec![
+        LaneJob {
+            lane: Lane::System,
+            job: JobSeen::Recorded(Box::new(job())),
+        },
+        LaneJob {
+            lane: Lane::AiTools,
+            job: JobSeen::NotRecorded,
+        },
+        LaneJob {
+            lane: Lane::AiToolsStale,
+            job: JobSeen::Unreadable {
+                why: "it is broken".into(),
+            },
+        },
+    ]
+}
+
+#[must_use]
+pub fn releases() -> Vec<CheckedRelease> {
+    vec![CheckedRelease {
+        source: ReleaseSource::Github {
+            repo: "example/editor".into(),
+            tag_prefix: "v".into(),
+        },
+        version: some("1.1"),
+        checked_at: Some(1601),
+        attempted_at: 1602,
+        error: some("not reached"),
+    }]
 }

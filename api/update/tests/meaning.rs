@@ -4,10 +4,11 @@ use shelllist_daemon_core::{
     api::{Call, Daemon},
 };
 use update_api::{
-    UpdateDaemon, UpdateReader, examples,
+    UpdateActions, UpdateDaemon, UpdateObservations, UpdatePolicy, UpdateReader, actions, examples,
     generations::Page,
+    observations,
     pending::valid_plan,
-    reader,
+    policy, reader,
     runs::{JobState, Lane, Outcome, Phase, RunRecord, valid_run_id},
     session::{Generation, Method},
 };
@@ -77,17 +78,21 @@ fn every_method_says_what_it_does() {
     for method in reader::Method::ALL {
         assert_eq!(method.policy().unwrap().execution, ExecutionMode::Read);
     }
+    for method in observations::Method::ALL {
+        assert_eq!(method.policy().unwrap().execution, ExecutionMode::Read);
+    }
 }
 
 /// The daemon has to have an answer of its own before its caller stops waiting.
 #[test]
 fn the_worker_has_less_time_than_the_daemon() {
-    for (outer, inner) in Method::ALL
-        .iter()
-        .flat_map(|outer| reader::Method::ALL.iter().map(move |it| (outer, it)))
-    {
-        let budget = inner.policy().unwrap().ack_budget_ms;
-        assert!(budget < outer.policy().unwrap().ack_budget_ms);
+    let inner = (reader::Method::ALL.iter().map(|it| it.policy()))
+        .chain(observations::Method::ALL.iter().map(|it| it.policy()))
+        .chain(actions::Method::ALL.iter().map(|it| it.policy()))
+        .chain(policy::Method::ALL.iter().map(|it| it.policy()));
+    let longest = inner.map(|it| it.unwrap().ack_budget_ms).max().unwrap();
+    for outer in Method::ALL {
+        assert!(longest < outer.policy().unwrap().ack_budget_ms);
     }
 }
 
@@ -105,4 +110,8 @@ fn the_socket_is_that_of_the_update_daemon() {
     assert_eq!(UpdateDaemon::SOCKET, "update-daemon");
     assert_eq!(UpdateDaemon::OPENING.name.as_str(), "update-api");
     assert_eq!(UpdateReader::OPENING, UpdateDaemon::OPENING);
+    // The sockets that the units of root have.
+    assert_eq!(UpdateObservations::SOCKET, "nixos-update-observations");
+    assert_eq!(UpdateActions::SOCKET, "nixos-update-actions");
+    assert_eq!(UpdatePolicy::SOCKET, "nixos-package-policy");
 }

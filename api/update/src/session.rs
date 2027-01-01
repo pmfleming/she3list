@@ -8,7 +8,7 @@ use crate::{
     history::{HistoryPage, RunLog},
     overview::{self, UpdateState},
     params::{
-        Action, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams, Pin,
+        Action, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
         PolicyChange, PolicyParams,
     },
     refusals::{NoGenerations, NoHistory, NoLog, NoPolicy, NoWorker, NotSaved, NotStarted},
@@ -82,10 +82,7 @@ shelllist_daemon_core::declare_api! {
         SetPackagePolicy {
             name: "updates.setPackagePolicy", params: PolicyChange, result: PackagePolicy,
             refuses: NotSaved, handler: set_package_policy, policy: EFFECT,
-            example: PolicyChange {
-                package: "codex".into(), source: "provider".into(),
-                pin: Some(Pin::Installed), expected_revision: 4,
-            },
+            example: examples::policy_change(),
             result_example: examples::package_policy(),
         }
         /// Answers when root has begun. What becomes of it is in the jobs, the history and

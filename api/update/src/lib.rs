@@ -1,5 +1,6 @@
 //! The messages of the update daemon, as types: of its socket
-//! `$XDG_RUNTIME_DIR/update-daemon.sock`, and of what it asks the update worker.
+//! `$XDG_RUNTIME_DIR/update-daemon.sock`, and of what it asks the update worker, which also
+//! has three sockets of root.
 //!
 //! Every request, answer and event is a type here. One side writes them and the other reads
 //! them, so what one side changes the other does not compile without. The crate only
@@ -9,6 +10,8 @@
 //! |---|---|
 //! | What the session can ask the daemon | the unit structs of [`session`] |
 //! | What the daemon asks the worker, which reads for it | the unit structs of [`reader`] |
+//! | What root has written down | the unit structs of [`observations`] |
+//! | What root does for a person | [`actions::Begin`], [`policy::Set`] |
 //! | Parameters | [`params`] |
 //! | Results and states | [`overview`], [`history`], [`generations`], [`software`], [`pending`], [`runs`] |
 //! | What only one method refuses | [`refusals`] |
@@ -46,15 +49,18 @@
 //! keep for older callers.
 //!
 //! The worker also stores some of these types as JSON, and must go on reading them:
-//! [`runs::RunRecord`], [`pending::PendingSet`], [`pending::Attempt`] and
-//! [`software::Policy`].
+//! [`runs::RunRecord`], [`observations::CheckedRelease`], [`pending::PendingSet`],
+//! [`pending::Attempt`] and [`software::Policy`].
 
+pub mod actions;
 pub mod examples;
 pub mod generations;
 pub mod history;
+pub mod observations;
 pub mod overview;
 pub mod params;
 pub mod pending;
+pub mod policy;
 pub mod reader;
 pub mod refusals;
 pub mod runs;
@@ -64,7 +70,7 @@ pub mod software;
 use shelllist_daemon_core::{api::Daemon, socket::Opening};
 
 shelllist_daemon_core::on_socket! {
-    tables: [session, reader];
+    tables: [session, reader, observations, actions, policy];
     sources: ["src"];
 }
 
@@ -87,4 +93,31 @@ pub struct UpdateReader;
 impl Daemon for UpdateReader {
     const OPENING: Opening = OPENING;
     const SOCKET: &'static str = "update-reader";
+}
+
+/// The worker when it tells what root has written down.
+#[derive(Debug, Clone, Copy)]
+pub struct UpdateObservations;
+
+impl Daemon for UpdateObservations {
+    const OPENING: Opening = OPENING;
+    const SOCKET: &'static str = "nixos-update-observations";
+}
+
+/// The worker when it begins something for a person.
+#[derive(Debug, Clone, Copy)]
+pub struct UpdateActions;
+
+impl Daemon for UpdateActions {
+    const OPENING: Opening = OPENING;
+    const SOCKET: &'static str = "nixos-update-actions";
+}
+
+/// The worker when it saves which release of a package is chosen.
+#[derive(Debug, Clone, Copy)]
+pub struct UpdatePolicy;
+
+impl Daemon for UpdatePolicy {
+    const OPENING: Opening = OPENING;
+    const SOCKET: &'static str = "nixos-package-policy";
 }

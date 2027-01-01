@@ -162,6 +162,8 @@ pub struct PackageRow {
 /// One change that led to a system: a rebuild by hand, or going back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
+    /// `rollback`, or `None` for a rebuild by hand.
+    pub operation: Option<String>,
     pub started_at: Option<u64>,
     pub finished_at: Option<u64>,
     pub status: Option<String>,
