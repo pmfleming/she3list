@@ -828,4 +828,4 @@ async fn dispatch<S: LocalJsonlService>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

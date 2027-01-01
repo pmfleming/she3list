@@ -11,6 +11,7 @@ mod event;
 pub use event::EventEmitter;
 mod file;
 mod forward;
+pub mod frames;
 mod jsonl;
 mod socket;
 pub use file::write_bytes_atomic_async;

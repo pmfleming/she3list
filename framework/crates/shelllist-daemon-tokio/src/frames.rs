@@ -1,0 +1,422 @@
+//! The door of a daemon that speaks frames: the listener for
+//! [`shelllist_daemon_core::socket`], which says what the bytes are.
+//!
+//! A daemon has this door or the one for lines of JSON ([`JsonlListener`]), at the same
+//! path and never both: the lock beside the socket keeps the second out.
+//!
+//! What the daemon is, it says with a [`FrameService`]. Everything else is decided here.
+//!
+//! # Who comes in
+//!
+//! - **The user id is checked first**, as at the other door, before anything is read or sent.
+//!   Somebody else's connection is closed.
+//! - There may be 16 connections ([`FrameLimits::connections`]). One more is closed without an
+//!   opening. A connection counts from its first moment, so those that never say who they are
+//!   count too, but not for long:
+//! - **The opening has 5 seconds** ([`FrameLimits::opening`]), in both directions together. A
+//!   program that speaks lines of JSON sends fewer than 72 bytes and waits. It is cut off then.
+//! - On a mismatch the connection is closed, and nothing after the opening is read. The journal
+//!   has which of the three cases it was. What was sent is never in it.
+//!
+//! # Numbers
+//!
+//! - **They go up.** A number that is not above all earlier ones on its connection closes the
+//!   connection. So no number is used twice, and the listener keeps one number to know that.
+//! - Every number has one last frame, and nothing comes after it: an `Answer` or an `Ended`.
+//! - A `Stop` for a number that is over has crossed with its last frame, and means nothing. A
+//!   `Stop` for one that was never used closes the connection.
+//!
+//! # Calls
+//!
+//! - **A call gets one `Answer` and nothing else.** Work that goes on after its answer is
+//!   watched as a stream; the answer says by which part.
+//! - **A call can be stopped before its answer.** Its last frame is then `Ended::Stopped`, and
+//!   no answer comes. What becomes of the work is the rule of its
+//!   [`ExecutionMode`], the same as when the caller goes away or the time is up: a `Read` is
+//!   dropped, everything else goes on to its end and nobody hears of it. So `Ended::Stopped`
+//!   does not say that nothing happened.
+//! - It is turned away with [`NotDone`], before the method is called, when: nobody serves the
+//!   method, its parameters are over the limit of the method, there are too many calls of this
+//!   caller, of this method ([`MethodPolicy`]) or in all ([`FrameLimits::calls`]), too much
+//!   abandoned work still runs ([`FrameLimits::abandoned`]), or the daemon is going away. The
+//!   connection goes on after each of these.
+//! - A call has its place until its answer is written. A caller that does not read its answers
+//!   runs out of places, not the daemon out of memory.
+//! - After the time of its method the answer is [`Unknown::Late`]. If the method panics it is
+//!   [`Unknown::Broke`] with a ticket, and the journal has the same ticket.
+//!
+//! # Watches
+//!
+//! - The first event is the whole state, always. It has 30 seconds ([`FrameLimits::state`]).
+//! - **One encoded event goes to all watchers.** The service gives the same [`Arc<Body>`] to
+//!   each, and each gets a header of its own.
+//! - **A slow reader** may have 16 events of a watch unsent, and 4 MiB of them
+//!   ([`FrameLimits::unsent_events`], [`FrameLimits::unsent_event_bytes`]); a single event may
+//!   be larger. When there is one more, all that wait are thrown away. The reader gets
+//!   `Event::Missed` with their number when it has read what was before them, and then the
+//!   whole state. The listener asks the service for that state only then, by beginning the
+//!   watch anew, so a reader that stays away costs nothing more.
+//! - **A frame has 5 seconds** to be taken once its first byte is offered
+//!   ([`FrameLimits::write`]). After that the connection is closed: a reader that is this slow is
+//!   cut off, and must connect again.
+//! - There may be 64 watches on a connection ([`FrameLimits::watches`]). One more ends with
+//!   [`NotDone::Busy`].
+//! - If the service panics, the watch ends with [`Refused::Failed`] and a ticket.
+//!
+//! # The end of a connection
+//!
+//! - **After a bad frame** nothing more is read, and the connection is closed.
+//! - When the caller closes its side the connection is over. What was not written is not.
+//! - While 128 last frames wait to be written ([`FrameLimits::unsent_ends`]) nothing more is
+//!   read, so that a caller who asks and never reads is held back. A caller must therefore read
+//!   while it writes.
+//! - **When the daemon goes away**, nobody can connect any more, and every watch ends with
+//!   `Ended::Closing`. New calls are answered [`NotDone::Stopping`]. Calls that are under way
+//!   have 3 seconds ([`FrameLimits::closing`]) and are answered. Then the connection is closed.
+//! - [`FrameService::gone`] is told when a connection has ended, and once more after each work
+//!   that went on and ended later.
+//!
+//! # Secrets
+//!
+//! No log line and no error has anything of a body in it. The text of a panic is not in the
+//! lines of the listener either: whoever panics had the parameters. (The standard library
+//! prints that text itself.) The bytes that were read are wiped once the codec has them
+//! ([`ReadBuffer`](shelllist_daemon_core::ReadBuffer)).
+use std::{
+    future::{self, Future},
+    path::Path,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Result, ensure};
+use futures::{Stream, StreamExt, stream::BoxStream};
+use serde::Serialize;
+use shelllist_daemon_core::{
+    MethodPolicy,
+    socket::{Answer, Body, CannotWrite, Event, Opening, Refused, Unknown},
+};
+// Named in the documentation.
+#[allow(unused_imports)]
+use shelllist_daemon_core::{ExecutionMode, socket::NotDone};
+use tokio::{
+    net::UnixStream,
+    sync::{Semaphore, broadcast, watch},
+    task::JoinSet,
+};
+
+use crate::{JsonlListener, abandoned::AbandonedWork, socket::accept_until};
+
+mod connection;
+mod outbox;
+mod places;
+
+use places::Places;
+
+/// A daemon, as the listener needs it: who it is, what it serves, and how a body becomes a
+/// body. The types are the api's own business; nobody here knows one.
+pub trait FrameService: Send + Sync + 'static {
+    /// The same constant that the callers have.
+    const OPENING: Opening;
+
+    /// What is behind the number of a method. `None`: this daemon does not serve it.
+    fn method(&self, method: u16) -> Option<ServedMethod>;
+
+    /// What is behind the number of a stream. `None`: this daemon does not serve it.
+    fn stream(&self, stream: u16) -> Option<ServedStream>;
+
+    /// Does what was asked. The body it gives is an `Answer`, see [`answer_body`].
+    ///
+    /// It is called only for a method that is served, with a body within its limit.
+    fn call(
+        &self,
+        caller: &Caller,
+        method: u16,
+        parameters: Body,
+    ) -> impl Future<Output = Body> + Send;
+
+    /// Begins to watch. The error is the body of an `Ended`, see [`Watched`] for the rest.
+    ///
+    /// It is called again for a reader that has missed something, with the same part. It may
+    /// be dropped at any time, and so may what it gives.
+    fn watch(
+        &self,
+        caller: &Caller,
+        stream: u16,
+        part: &Body,
+    ) -> impl Future<Output = Result<Watched, Body>> + Send;
+
+    /// The caller has gone: release what it owned. It can be told more than once.
+    fn gone(&self, _caller: &Caller) -> impl Future<Output = ()> + Send {
+        future::ready(())
+    }
+}
+
+/// A method that a daemon serves.
+#[derive(Debug, Clone, Copy)]
+pub struct ServedMethod {
+    /// For the journal.
+    pub name: &'static str,
+    /// Its limits. The one for the result is for whoever writes the answer.
+    pub policy: MethodPolicy,
+}
+
+/// A stream that a daemon serves.
+#[derive(Debug, Clone, Copy)]
+pub struct ServedStream {
+    /// For the journal.
+    pub name: &'static str,
+    /// The most bytes of what says which part of it.
+    pub part: u32,
+}
+
+/// Who asks: one connection, by a name that the listener made. Nothing a caller sends is in
+/// it, and no two have the same, also after the daemon was started again.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    id: Arc<str>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Caller {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            id: crate::socket::new_owner()?,
+            gone: Arc::default(),
+        })
+    }
+
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether its connection has ended.
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+}
+
+/// What a watch gives: the whole state now, and what comes after it.
+///
+/// Nothing may be lost between the two, so begin to listen for changes *before* reading the
+/// state. A change that is in the state already may come once more.
+pub struct Watched {
+    state: Arc<Body>,
+    changes: BoxStream<'static, Change>,
+}
+
+/// What follows the state.
+#[derive(Debug)]
+pub enum Change {
+    /// The body of an event, see [`event_body`]. Give every watcher the same one.
+    Event(Arc<Body>),
+    /// The service itself has lost so many events. The reader gets `Missed` and then the
+    /// whole state, as if it had been too slow.
+    Lost(u64),
+    /// It ends otherwise than by being done: the body of an `Ended`.
+    Ended(Body),
+}
+
+impl Watched {
+    /// `state` is the body of an event. When `changes` is at its end, what was watched has
+    /// finished.
+    pub fn new(
+        state: impl Into<Arc<Body>>,
+        changes: impl Stream<Item = Change> + Send + 'static,
+    ) -> Self {
+        Self {
+            state: state.into(),
+            changes: changes.boxed(),
+        }
+    }
+
+    /// With the changes of a channel that all watchers share.
+    pub fn following(state: impl Into<Arc<Body>>, changes: broadcast::Receiver<Arc<Body>>) -> Self {
+        let changes = futures::stream::unfold(changes, |mut changes| async move {
+            let change = match changes.recv().await {
+                Ok(event) => Change::Event(event),
+                Err(broadcast::error::RecvError::Lagged(count)) => Change::Lost(count),
+                Err(broadcast::error::RecvError::Closed) => return None,
+            };
+            Some((change, changes))
+        });
+        Self::new(state, changes)
+    }
+}
+
+/// The body of an answer. One over `most`, and one that cannot be written, becomes an
+/// [`Unknown`]: the method was called, and only its result is lost.
+pub fn answer_body<R: Serialize, E: Serialize>(answer: &Answer<R, E>, most: u32) -> Body {
+    Body::write(answer, most).unwrap_or_else(|error| {
+        outbox::refusal(Refused::Unknown(match error {
+            CannotWrite::TooLarge => Unknown::TooLarge,
+            CannotWrite::Type => Unknown::Unwritable,
+        }))
+    })
+}
+
+/// The body of an event, for all who watch.
+pub fn event_body<T: Serialize>(state: &T, most: u32) -> Result<Arc<Body>, CannotWrite> {
+    Body::write(&Event::State(state), most).map(Arc::new)
+}
+
+/// A number to find a line in the journal by, for [`Refused::Failed`]: write it there and give
+/// it to the caller. They go up, and go on from the time when the daemon is started again.
+#[must_use]
+pub fn new_ticket() -> u64 {
+    static LAST: LazyLock<AtomicU64> = LazyLock::new(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        AtomicU64::new(now.map_or(0, crate::abandoned::millis))
+    });
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
+/// How much there may be, and how long it may take. The reasons are in
+/// [the module](self).
+#[derive(Debug, Clone)]
+pub struct FrameLimits {
+    pub connections: usize,
+    /// Calls at once, of all callers.
+    pub calls: usize,
+    /// Of one connection.
+    pub watches: usize,
+    /// Of one watch.
+    pub unsent_events: usize,
+    /// Of one watch.
+    pub unsent_event_bytes: usize,
+    /// Last frames that wait on one connection before its caller is not heard any more.
+    pub unsent_ends: usize,
+    /// Work that still runs although nobody waits for it.
+    pub abandoned: usize,
+    pub opening: Duration,
+    /// For one frame.
+    pub write: Duration,
+    /// For a service to give the whole state.
+    pub state: Duration,
+    /// For calls that are under way when the daemon goes away.
+    pub closing: Duration,
+    /// For [`FrameService::gone`], before the connection's place is free. It goes on after.
+    pub cleanup: Duration,
+}
+
+impl Default for FrameLimits {
+    fn default() -> Self {
+        Self {
+            connections: 16,
+            calls: 64,
+            watches: 64,
+            unsent_events: 16,
+            unsent_event_bytes: 4 * 1024 * 1024,
+            unsent_ends: 128,
+            abandoned: 64,
+            opening: Duration::from_secs(5),
+            write: Duration::from_secs(5),
+            state: Duration::from_secs(30),
+            closing: Duration::from_secs(3),
+            cleanup: Duration::from_secs(10),
+        }
+    }
+}
+
+impl FrameLimits {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            [
+                self.connections,
+                self.calls,
+                self.watches,
+                self.unsent_events,
+                self.unsent_ends,
+                self.abandoned,
+            ]
+            .iter()
+            .all(|it| *it > 0)
+                && [self.opening, self.write, self.state, self.cleanup]
+                    .iter()
+                    .all(|it| !it.is_zero()),
+            "the limits of a socket must be more than nothing"
+        );
+        Ok(())
+    }
+}
+
+/// The socket of a daemon that speaks frames.
+pub struct FrameListener(JsonlListener);
+
+impl FrameListener {
+    /// Makes `<name>.sock` in `runtime`, with the same care as [`JsonlListener::bind`].
+    pub async fn bind(runtime: &Path, name: &str) -> Result<Self> {
+        JsonlListener::bind(runtime, name).await.map(Self)
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// Serves until `stop`, and then until every connection has ended.
+    pub async fn serve<S: FrameService>(
+        self,
+        service: Arc<S>,
+        limits: FrameLimits,
+        stop: impl Future<Output = ()>,
+    ) -> Result<()> {
+        limits.validate()?;
+        let JsonlListener {
+            listener,
+            uid,
+            // Until the end: no other daemon begins before this one has ended.
+            file: _file,
+        } = self.0;
+        let connections = Arc::new(Semaphore::new(limits.connections));
+        let stopping = watch::channel(false).0;
+        let daemon = Arc::new(Daemon {
+            service,
+            places: Places::new(limits.calls),
+            abandoned: AbandonedWork::new(limits.abandoned),
+            limits,
+        });
+        let mut tasks = JoinSet::new();
+        let take = |stream: UnixStream, tasks: &mut JoinSet<()>| {
+            // Before a byte is read, even in a private folder.
+            if stream.peer_cred().ok().map(|it| it.uid()) != Some(uid) {
+                tracing::warn!("a caller of another user was turned away");
+                return;
+            }
+            let Ok(place) = connections.clone().try_acquire_owned() else {
+                tracing::warn!(
+                    limit = daemon.limits.connections,
+                    "a caller was turned away: too many connections"
+                );
+                return;
+            };
+            let connection = connection::serve(daemon.clone(), stream, stopping.subscribe());
+            tasks.spawn(async move {
+                let _place = place;
+                connection.await;
+            });
+        };
+        let result = accept_until(&listener, stop, &mut tasks, take).await;
+        // Whoever comes now is refused at once, and nobody waits to be let in.
+        drop(listener);
+        stopping.send_replace(true);
+        while tasks.join_next().await.is_some() {}
+        result
+    }
+}
+
+/// What all connections of a listener share.
+struct Daemon<S> {
+    service: Arc<S>,
+    limits: FrameLimits,
+    places: Arc<Places>,
+    abandoned: Arc<AbandonedWork>,
+}
+
+#[cfg(test)]
+mod tests;
