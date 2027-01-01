@@ -4,6 +4,9 @@ use proptest::prelude::*;
 
 use super::*;
 
+/// As lines of JSON use it.
+type Machine = super::Machine;
+
 fn up(machine: &mut Machine, now: u64) {
     assert!(machine.connects(now));
     machine.connected(now, &mut Vec::new());

@@ -7,8 +7,10 @@ use std::task::{Context, Poll, Waker};
 use crate::error::{Error, Why};
 
 /// What a subscription has to say, in order.
+///
+/// `R` is how a refusal is told, see `Refused`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Update<E> {
+pub enum Update<E, R = Error> {
     /// The daemon has taken the subscription: for the first time, or again after it was
     /// away. **Read the state now.** What happened before is not told.
     Began,
@@ -22,20 +24,20 @@ pub enum Update<E> {
     Away(Why),
     /// The daemon does not give this subscription. It is asked again after a while, and
     /// [`Update::Began`] follows if it changes its mind.
-    Refused(Error),
+    Refused(R),
 }
 
 /// The updates that were not read yet.
 #[derive(Debug)]
-pub(crate) struct Inbox<E> {
+pub(crate) struct Inbox<E, R = Error> {
     /// With the size of the text it was made from.
-    waiting: VecDeque<(Update<E>, usize)>,
+    waiting: VecDeque<(Update<E, R>, usize)>,
     bytes: usize,
     most: usize,
     most_bytes: usize,
 }
 
-impl<E> Inbox<E> {
+impl<E, R> Inbox<E, R> {
     pub(crate) const fn new(most: usize, most_bytes: usize) -> Self {
         Self {
             waiting: VecDeque::new(),
@@ -45,13 +47,13 @@ impl<E> Inbox<E> {
         }
     }
 
-    pub(crate) fn pop(&mut self) -> Option<Update<E>> {
+    pub(crate) fn pop(&mut self) -> Option<Update<E, R>> {
         let (update, bytes) = self.waiting.pop_front()?;
         self.bytes -= bytes;
         Some(update)
     }
 
-    fn push(&mut self, update: Update<E>, bytes: usize) {
+    fn push(&mut self, update: Update<E, R>, bytes: usize) {
         self.bytes += bytes;
         self.waiting.push_back((update, bytes));
     }
@@ -67,12 +69,12 @@ impl<E> Inbox<E> {
         self.stands(Update::Away(why));
     }
 
-    pub(crate) fn refused(&mut self, error: Error) {
+    pub(crate) fn refused(&mut self, error: R) {
         self.stands(Update::Refused(error));
     }
 
     /// Only the last of these matters, until it begins again.
-    fn stands(&mut self, update: Update<E>) {
+    fn stands(&mut self, update: Update<E, R>) {
         if let Some((Update::Away(_) | Update::Refused(_), _)) = self.waiting.back() {
             self.waiting.pop_back();
         }
@@ -225,7 +227,7 @@ mod tests {
         /// ends up knowing what the last event said, whatever was lost on the way.
         #[test]
         fn nothing_is_lost_in_silence(steps in prop::collection::vec(step(), 0..200)) {
-            let mut inbox = Inbox::new(5, 100);
+            let mut inbox: Inbox<u64> = Inbox::new(5, 100);
             // Numbers of events: the last that was sent, and the last the reader knows.
             let (mut last, mut known, mut seen) = (0_u64, 0, 0);
             let mut read = |inbox: &mut Inbox<u64>, last: u64| {
@@ -277,7 +279,7 @@ mod tests {
 
     #[test]
     fn a_large_event_has_room_alone() {
-        let mut inbox = Inbox::new(5, 100);
+        let mut inbox: Inbox<i32> = Inbox::new(5, 100);
         inbox.event(1, 10);
         inbox.event(2, 1_000);
         assert_eq!(inbox.pop(), Some(Update::Missed(1)));

@@ -1,4 +1,5 @@
-//! The connection itself: one task that connects, reads, writes and connects again.
+//! The connection itself: one task that connects, reads, writes and connects again. What
+//! the bytes are, a [`Wire`] says.
 
 use std::io::{self, ErrorKind};
 use std::os::unix::net::UnixStream;
@@ -7,28 +8,30 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_io::{Async, Timer};
-use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+use futures::AsyncReadExt as _;
 use futures_lite::future::{or, yield_now};
+use shelllist_daemon_core::ReadBuffer;
 
 use crate::error::Why;
-use crate::lines::Lines;
-use crate::shared::{Shared, Turn};
+use crate::shared::{Shared, Turn, Wire};
 
-const READ: usize = 32 * 1024;
 /// After the daemon has stopped reading, for what it may still have to say.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// Whatever way the task ends, nobody is left waiting.
-struct End(Arc<Shared>);
+struct End<W: Wire>(Arc<Shared<W>>);
 
-impl Drop for End {
+impl<W: Wire> Drop for End<W> {
     fn drop(&mut self) {
         self.0.stop();
     }
 }
 
 /// Made before the task runs, so that it also counts if that never happens.
-pub(crate) fn drive(shared: Arc<Shared>, path: PathBuf) -> impl Future<Output = ()> + Send {
+pub(crate) fn drive<W: Wire>(
+    shared: Arc<Shared<W>>,
+    path: PathBuf,
+) -> impl Future<Output = ()> + Send {
     let end = End(shared);
     async move {
         let end = end;
@@ -41,7 +44,7 @@ enum Ended {
     Turn(Turn),
 }
 
-async fn run(shared: &Shared, path: &Path) {
+async fn run<W: Wire>(shared: &Shared<W>, path: &Path) {
     loop {
         match shared.turn().await {
             Turn::End => return,
@@ -71,34 +74,38 @@ fn unreachable(error: &io::Error) -> Why {
     }
 }
 
-async fn talk(shared: &Shared, stream: &Async<UnixStream>) -> Why {
+/// Of a connection that was there.
+pub(crate) fn broken(error: &io::Error) -> Why {
+    match error.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof => {
+            Why::Closed
+        }
+        _ => Why::Broken(error.to_string()),
+    }
+}
+
+async fn talk<W: Wire>(shared: &Shared<W>, stream: &Async<UnixStream>) -> Why {
+    if let Err(why) = shared.wire.open(shared.limits(), stream).await {
+        return why;
+    }
     shared.connected();
     // Reading never waits for anybody: the daemon ends a connection that is not read
     // for a few seconds.
     or(read(shared, stream), write(shared, stream)).await
 }
 
-async fn read(shared: &Shared, mut stream: &Async<UnixStream>) -> Why {
-    let mut part = vec![0; READ];
-    let mut lines = Lines::new(shared.limits().line_bytes);
+async fn read<W: Wire>(shared: &Shared<W>, mut stream: &Async<UnixStream>) -> Why {
+    let mut buffer = ReadBuffer::default();
+    let mut reading = W::reading(shared.limits());
     loop {
-        match stream.read(&mut part).await {
+        let count = match stream.read(buffer.space()).await {
             Ok(0) => return Why::Closed,
-            Ok(count) => lines.push(&part[..count]),
+            Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == ErrorKind::ConnectionReset => return Why::Closed,
-            Err(error) => return Why::Broken(error.to_string()),
-        }
-        loop {
-            match lines.next() {
-                Ok(Some(line)) => {
-                    if let Err(why) = shared.line(line) {
-                        return why;
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => return Why::Broken(error.to_string()),
-            }
+            Err(error) => return broken(&error),
+        };
+        if let Err(why) = buffer.take(count, |bytes| W::read(shared, &mut reading, bytes)) {
+            return why;
         }
         // A daemon that never stops talking must not keep the deadlines, the requests
         // and the other tasks of this thread from their turn.
@@ -106,16 +113,13 @@ async fn read(shared: &Shared, mut stream: &Async<UnixStream>) -> Why {
     }
 }
 
-async fn write(shared: &Shared, mut stream: &Async<UnixStream>) -> Why {
+async fn write<W: Wire>(shared: &Shared<W>, stream: &Async<UnixStream>) -> Why {
     loop {
-        let line = std::future::poll_fn(|cx| shared.poll_line(cx)).await;
-        if let Err(error) = stream.write_all(line.as_bytes()).await {
+        let message = std::future::poll_fn(|cx| shared.poll_next(cx)).await;
+        if let Err(error) = W::send(stream, message).await {
             // Answers may still lie there, and `read` finds the end by itself.
             Timer::after(LAST_WORDS).await;
-            return match error.kind() {
-                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => Why::Closed,
-                _ => Why::Broken(error.to_string()),
-            };
+            return broken(&error);
         }
     }
 }

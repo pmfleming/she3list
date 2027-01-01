@@ -59,7 +59,7 @@ pub enum NotSent {
     Busy,
     /// The request is larger than a daemon takes.
     TooLarge,
-    /// The parameters cannot be written as JSON.
+    /// The parameters cannot be written.
     Unwritable,
     /// It was sent, and the daemon turned it away before it did anything.
     Rejected(String),
@@ -78,6 +78,13 @@ pub enum Unknown {
     Reported(String),
     /// The client's work has ended.
     Stopped,
+}
+
+/// Why there is no answer, for whoever does not know the type of it.
+#[derive(Debug)]
+pub(crate) enum Failed {
+    NotSent(NotSent),
+    Unknown(Unknown),
 }
 
 /// Why a request has no result.
