@@ -8,6 +8,11 @@
 //! engine knows of and that is not seen. In a running shell it goes into the log, once for
 //! each thing.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the engine speaks here, and what stands in for a reason is made here"
+)]
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 

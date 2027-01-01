@@ -10,6 +10,12 @@
 //! only place in the kit that attaches them. What it puts on, the tests read from
 //! [`crate::drawn`].
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "this is the one place, see ui/clippy.toml"
+)]
+
 mod attach;
 
 use gpui::{

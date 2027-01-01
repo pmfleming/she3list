@@ -194,6 +194,7 @@ macro_rules! because {
     ($sentence:literal) => {{
         const SENTENCE: &str = $sentence;
         const NAMES: usize = $crate::reason::places(SENTENCE);
+        #[allow(clippy::disallowed_methods, reason = "this is where it is called")]
         const BECAUSE: $crate::reason::Because<NAMES> =
             $crate::reason::Because::read_by_the_macro(SENTENCE);
         BECAUSE
@@ -402,6 +403,7 @@ impl From<Because> for Reason {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "the origins are told apart here")]
 mod tests {
     use super::{Fault, MOST, Origin, Reason, Shape, is_letter, shape, words};
 
