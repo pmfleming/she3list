@@ -43,7 +43,7 @@ does. All others need work that is not done unless a document says so.
 | `update`: the observations server does all the writing, and the short-lived commands send to it. | 31 Dec 2026 |
 | The writing connection gets a cache of 64 MiB where a daemon writes large batches. Readers keep 1 MiB. | 31 Dec 2026 |
 | When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. Two files have no snapshots and rules of their own: the clipboard's history and the usage figures of applications. | 31 Dec 2026 |
-| `store.queue.turns_go_round` is stated for many turns, not for one: over any run of turns, nobody who waits is passed over by more than one turn of each other who waits. The contract is reworded and needs a new proof. Until then it counts as not proved. The exact wording is the owner's to approve when it is ready. | 31 Dec 2026 |
+| `store.queue.turns_go_round` is stated for many turns, not for one: over any run of turns, nobody who waits is passed over by more than one turn of each other who waits. The new wording is `store.queue.nobody_is_passed_twice`, and it is proved. It is the owner's to approve; until then the old contract stays beside it. | 31 Dec 2026 |
 
 ## Every daemon
 
