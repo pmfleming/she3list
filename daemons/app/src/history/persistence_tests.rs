@@ -546,30 +546,48 @@ async fn a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back() -> anyh
     Ok(())
 }
 
-/// One batch that the database never takes does not keep everything after it away.
-#[tokio::test]
-async fn a_batch_that_always_fails_does_not_end_the_history() -> anyhow::Result<()> {
+/// A batch that cannot be stored so far, and the full minute that it begins with.
+async fn failing(give_up_after: Duration) -> anyhow::Result<(Fixture, History, u64)> {
     let (fixture, mut store) = history().await;
+    store.give_up_after = give_up_after;
     let t = (now_milliseconds() / 60_000 - 5) * 60_000;
     store.record("app", t + 1000, 1.0, &usage()).await?;
-    fixture.faults.always(Fault::Write);
-    // Once or twice may be anything, so nothing is given up yet.
-    for _ in 0..2 {
-        assert!(store.flush(true).await.is_err());
-    }
-    assert!(store.sending.is_some());
-    let given_up = async {
-        while store.sending.is_some() {
-            assert!(store.flush(true).await.is_err());
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(LONG, given_up).await?;
-    fixture.faults.clear();
-    store.record("app", t + 61_000, 1.0, &usage()).await?;
+    Ok((fixture, store, t))
+}
+
+async fn fails(fixture: &Fixture, store: &mut History) {
+    fixture.faults.once(Fault::Write);
+    assert!(store.flush(true).await.is_err());
+}
+
+async fn stored(store: &mut History) -> anyhow::Result<Vec<u64>> {
     store.flush(true).await?;
     let page = store.query_window("app", None, None, None, 10).await?;
-    assert_eq!(page.points.len(), 1);
-    assert_eq!(page.points[0].timestamp_ms, t + 61_000);
+    Ok(page.points.iter().map(|point| point.timestamp_ms).collect())
+}
+
+/// One batch that the database never takes does not keep everything after it away. Twice
+/// may be anything, however long it took.
+#[tokio::test]
+async fn a_batch_that_fails_three_times_over_long_is_given_up() -> anyhow::Result<()> {
+    let (fixture, mut store, t) = failing(Duration::ZERO).await?;
+    fails(&fixture, &mut store).await;
+    fails(&fixture, &mut store).await;
+    assert!(store.sending.is_some());
+    fails(&fixture, &mut store).await;
+    assert!(store.sending.is_none());
+    store.record("app", t + 61_000, 1.0, &usage()).await?;
+    assert_eq!(stored(&mut store).await?, [t + 61_000]);
+    Ok(())
+}
+
+/// Several questions in a row fail in a moment, and so does a trouble that passes.
+#[tokio::test]
+async fn a_batch_that_fails_often_but_not_for_long_is_kept() -> anyhow::Result<()> {
+    let (fixture, mut store, t) = failing(super::GIVE_UP_AFTER).await?;
+    for _ in 0..3 {
+        fails(&fixture, &mut store).await;
+    }
+    assert_eq!(stored(&mut store).await?, [t + 1000]);
     Ok(())
 }

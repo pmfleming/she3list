@@ -29,7 +29,7 @@ const ENERGY_RETENTION_MILLISECONDS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// long. A passing trouble, such as a full disk, ends before; without an end one bad batch
 /// would keep everything after it out of the history.
 const GIVE_UP_FAILURES: u32 = 3;
-const GIVE_UP_AFTER: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 600_000 });
+const GIVE_UP_AFTER: Duration = Duration::from_secs(600);
 /// Buckets in one transaction. A point takes 1 to 4 KB, so this is 2 MB at most, which
 /// leaves most of the store's 4 s to a slow disk. An ordinary pass has a few hundred.
 const BATCH_BUCKETS: usize = 512;
@@ -123,6 +123,8 @@ pub struct History {
     /// longer if a write failed.
     finished: VecDeque<Bucket>,
     sending: Option<Sending>,
+    /// [`GIVE_UP_AFTER`], except in tests.
+    give_up_after: Duration,
 }
 
 /// The transaction that is on its way, kept until it is known to be stored.
@@ -137,7 +139,7 @@ struct Sending {
 
 impl Sending {
     /// Whether this error is the end of the batch.
-    fn given_up(&mut self, error: &WriteError) -> bool {
+    fn given_up(&mut self, error: &WriteError, after: Duration) -> bool {
         if refused(error) {
             return true;
         }
@@ -146,7 +148,7 @@ impl Sending {
         }
         self.failures += 1;
         let first = self.first_failure.get_or_insert_with(Instant::now);
-        self.failures >= GIVE_UP_FAILURES && first.elapsed() >= GIVE_UP_AFTER
+        self.failures >= GIVE_UP_FAILURES && first.elapsed() >= after
     }
 }
 
@@ -157,6 +159,7 @@ impl History {
             pending: PendingBuckets::default(),
             finished: VecDeque::new(),
             sending: None,
+            give_up_after: GIVE_UP_AFTER,
         }
     }
 
@@ -254,7 +257,7 @@ impl History {
             }
             let result = self.storage.write(opening, sending.plan.statements.clone());
             if let Err(error) = result.await {
-                if sending.given_up(&error) {
+                if sending.given_up(&error, self.give_up_after) {
                     tracing::error!(%error, "a part of the resource history is lost");
                     self.sending = None;
                 }
