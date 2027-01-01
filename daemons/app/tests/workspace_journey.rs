@@ -1,6 +1,14 @@
 //! Opt-in real-daemon journey. All mutations use a private compositor and bus.
 use anyhow::{Context, Result, ensure};
+use app_api::{
+    AppDaemon,
+    applications::{Execute, OperationStatus, Query, Refresh},
+    model::{OperationResult, OperationStatus as Status, PlacementStatus},
+    params::{ApplicationAction, ExecuteParams, OperationParams, QueryParams},
+};
+use peer::{PATIENCE, Peer};
 use serde_json::{Value, json};
+use shelllist_daemon_core::{api::Daemon as _, workspace_wire::LaunchTarget};
 use shelllist_hyprland::{Client, workspace};
 use std::{
     fs,
@@ -9,6 +17,10 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
+
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+#[expect(dead_code, reason = "the journey watches nothing")]
+mod peer;
 
 struct Process(Child);
 impl Drop for Process {
@@ -151,29 +163,47 @@ async fn ready(bus: &zbus::Connection, service: &str) {
     }
     panic!("{service} daemon did not claim its private bus name");
 }
-async fn terminal(bus: &zbus::Connection, id: &str) -> Value {
+/// The app daemon, as soon as it answers.
+async fn app_peer(root: &Path) -> Peer<AppDaemon> {
+    let socket = root.join(format!("{}.sock", AppDaemon::SOCKET));
     for _ in 0..150 {
-        let response = match call(
-            bus,
-            "App",
-            "applications.operation.status",
-            json!({"operation_id":id}),
-        )
-        .await
+        if let Ok(mut peer) = Peer::open(AppDaemon, &socket).await
+            && let Ok(Ok(_)) = peer.call::<Query>(&QueryParams::default()).await
         {
-            Ok(value) => value,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        let operation = &response["operation_status"];
-        if !matches!(operation["status"].as_str(), Some("accepted" | "running")) {
-            return operation.clone();
+            return peer;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("operation did not settle");
+    panic!("the app daemon does not answer");
+}
+fn launch(key: &str) -> ExecuteParams {
+    ExecuteParams {
+        launch_target: LaunchTarget::New,
+        request_id: Some(key.into()),
+        ..ExecuteParams::of(
+            "org.example.WorkspaceFixture.desktop",
+            ApplicationAction::Launch,
+        )
+    }
+}
+async fn execute(app: &mut Peer<AppDaemon>, params: &ExecuteParams) -> Result<OperationResult> {
+    let accepted = app.call::<Execute>(params).await?;
+    accepted.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))
+}
+async fn terminal(app: &mut Peer<AppDaemon>, id: &str) -> Result<OperationResult> {
+    let operation_id = id.into();
+    let params = OperationParams { operation_id };
+    let wait = async {
+        loop {
+            let status = app.call::<OperationStatus>(&params).await?;
+            let status = status.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))?;
+            if status.status.is_over() {
+                return Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, wait).await?
 }
 
 async fn wait_for_workspace_strip(
@@ -337,44 +367,33 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         &signature,
         "app.log",
     );
-    ready(&bus, "App").await;
-    let page = call(
-        &bus,
-        "App",
-        "applications.refresh",
-        json!({"query":"Workspace fixture"}),
-    )
-    .await?;
+    let mut apps = app_peer(&root).await;
+    let fixture = QueryParams {
+        query: "Workspace fixture".into(),
+        ..QueryParams::default()
+    };
+    let page = apps.call::<Refresh>(&fixture).await?;
+    let page = page.map_err(|refused| anyhow::anyhow!("refused: {refused:?}"))?;
     ensure!(
-        page["applications"]["applications"]
-            .as_array()
-            .is_some_and(|rows| rows
-                .iter()
-                .any(|r| r["id"] == "org.example.WorkspaceFixture.desktop")),
-        "fixture catalog: {page}"
+        page.applications
+            .iter()
+            .any(|row| row.identity.id == "org.example.WorkspaceFixture.desktop"),
+        "fixture catalog: {page:?}"
     );
-    let params = json!({"target_id":"org.example.WorkspaceFixture.desktop", "action":"launch", "launch_target":"new", "request_id":"journey-new"});
+    let params = launch("journey-new");
     let id = "operation-journey-new";
-    match call(&bus, "App", "applications.execute", params.clone()).await {
-        Ok(accepted) => ensure!(
-            accepted["operation"]["id"] == id,
-            "unexpected operation identity"
-        ),
-        Err(error) => ensure!(
-            error.to_string().contains("outcome-unknown"),
-            "admission failed: {error}"
-        ),
-    }
-    let result = terminal(&bus, id).await;
     ensure!(
-        result["launch_backend"].is_string() && result["placement"]["status"] == "placed",
-        "launch/placement: {result}; logs {}",
+        execute(&mut apps, &params).await?.id == id,
+        "unexpected operation identity"
+    );
+    let result = terminal(&mut apps, id).await?;
+    let placement = result.placement.as_ref().context("placement")?;
+    ensure!(
+        result.launch_backend.is_some() && placement.status == PlacementStatus::Placed,
+        "launch/placement: {result:?}; logs {}",
         root.display()
     );
-    let destination: i64 = result["placement"]["workspace_id"]
-        .as_str()
-        .unwrap()
-        .parse()?;
+    let destination: i64 = placement.workspace_id.parse()?;
     ensure!(destination > 5, "temporary allocation");
     let before = workspace::snapshot(&transport).await?;
     ensure!(
@@ -386,7 +405,7 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
     );
     // Lost terminal/admission replies resolve to the same operation, without launch.
     ensure!(
-        call(&bus, "App", "applications.execute", params.clone()).await?["operation"]["id"] == id,
+        execute(&mut apps, &params).await?.id == id,
         "duplicate request changed operation"
     );
     app.0.kill()?;
@@ -399,20 +418,13 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         &signature,
         "app-restarted.log",
     );
-    ready(&bus, "App").await;
+    apps = app_peer(&root).await;
     ensure!(
-        call(
-            &bus,
-            "App",
-            "applications.operation.status",
-            json!({"operation_id":id})
-        )
-        .await?["operation_status"]["id"]
-            == id,
+        terminal(&mut apps, id).await?.id == id,
         "durable status lost"
     );
     ensure!(
-        call(&bus, "App", "applications.execute", params).await?["operation"]["id"] == id,
+        execute(&mut apps, &params).await?.id == id,
         "restart replayed launch"
     );
     ensure!(
@@ -526,8 +538,8 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
     );
     // Crash after checked activation, while the new window is deliberately late.
     delayed.store(true, std::sync::atomic::Ordering::Relaxed);
-    let late = json!({"target_id":"org.example.WorkspaceFixture.desktop", "action":"launch", "launch_target":"new", "request_id":"journey-late"});
-    let _ = call(&bus, "App", "applications.execute", late.clone()).await;
+    let late = launch("journey-late");
+    let _ = execute(&mut apps, &late).await;
     for _ in 0..100 {
         if root.join("handoff").exists() {
             break;
@@ -558,14 +570,14 @@ async fn real_daemons_launch_recover_and_close_on_private_compositor() -> Result
         &signature,
         "app-crash-recovery.log",
     );
-    ready(&bus, "App").await;
-    let recovered = terminal(&bus, "operation-journey-late").await;
+    apps = app_peer(&root).await;
+    let recovered = terminal(&mut apps, "operation-journey-late").await?;
     ensure!(
-        recovered["status"] == "unknown",
-        "unfinished launch must recover unknown: {recovered}"
+        recovered.status == Status::Unknown,
+        "unfinished launch must recover unknown: {recovered:?}"
     );
     ensure!(
-        call(&bus, "App", "applications.execute", late).await?["operation"]["status"] == "unknown",
+        execute(&mut apps, &late).await?.status == Status::Unknown,
         "unknown launch replayed"
     );
     fs::write(root.join("release-late-window"), "release")?;

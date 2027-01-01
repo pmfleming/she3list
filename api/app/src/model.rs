@@ -1,8 +1,12 @@
 //! What the methods give, and what the events carry.
+//!
+//! Five types say `serde(default)`. That is for the daemon, which also stores them as JSON
+//! and leaves out what is nothing. On the socket every field is always there.
+use crate::params::{ApplicationAction, HistoryCursor};
 use serde::{Deserialize, Serialize};
 
 /// CPU, memory, and GPU observations for the current interval.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ComputeUsage {
     /// Top-compatible CPU usage: 100% is one fully occupied logical CPU.
@@ -30,7 +34,7 @@ pub struct ComputeUsage {
 }
 
 /// Interval I/O and allocated storage footprints, in bytes unless named otherwise.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageUsage {
     /// Physical storage bytes completed during the current interval.
@@ -61,7 +65,7 @@ pub struct StorageUsage {
 }
 
 /// Socket-attributed byte deltas, rates, and connection count.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkUsage {
     pub network_receive_bytes: u64,
@@ -72,8 +76,7 @@ pub struct NetworkUsage {
 }
 
 /// Estimated energy attribution together with its source and confidence labels.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnergyUsage {
     /// Application-attributed energy. This is only populated for attributable domains.
     pub energy_mwh: f64,
@@ -88,8 +91,7 @@ pub struct EnergyUsage {
     pub energy_confidence: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResourceMeasurement {
     pub sample_interval_ms: u64,
     pub attribution_method: String,
@@ -105,29 +107,24 @@ pub struct ResourceMeasurement {
     pub resources_shared: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResourceUsage {
-    #[serde(default)]
     pub metric_availability: crate::projection::MetricAvailability,
-    #[serde(flatten)]
     pub compute: ComputeUsage,
-    #[serde(flatten)]
     pub storage: StorageUsage,
-    #[serde(flatten)]
     pub network: NetworkUsage,
-    #[serde(flatten)]
     pub energy: EnergyUsage,
     pub measurement: ResourceMeasurement,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DesktopActionSummary {
     pub id: String,
     pub name: String,
     pub icon: String,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowSummary {
     pub id: String,
     pub title: String,
@@ -136,11 +133,10 @@ pub struct WindowSummary {
     pub workspace_name: String,
     pub focused: bool,
     pub focus_rank: i64,
-    #[serde(flatten)]
     pub resources: ResourceUsage,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationIdentity {
     pub id: String,
     pub kind: String,
@@ -154,32 +150,27 @@ pub struct ApplicationIdentity {
     pub category: String,
     /// Preferred Hyprland workspace for newly launched windows.
     pub default_workspace_id: Option<String>,
-    #[serde(default)]
     pub new_workspace: bool,
     /// Configured XDG login autostart; null when the entry cannot be read.
-    #[serde(default)]
     pub autostart: Option<bool>,
     pub startup_class: String,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationRuntime {
     pub running: bool,
     pub focused: bool,
     pub running_count: usize,
-    #[serde(flatten)]
     pub resources: ResourceUsage,
     pub instances: Vec<WindowSummary>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationSummary {
     pub software: Option<crate::software::Record>,
-    #[serde(flatten)]
     pub identity: ApplicationIdentity,
     // Target-scoped action precondition; intentionally distinct from the page revision.
     pub revision: u64,
-    #[serde(flatten)]
     pub runtime: ApplicationRuntime,
     pub desktop_actions: Vec<DesktopActionSummary>,
     /// Textual relevance for the active query.
@@ -192,7 +183,7 @@ pub struct ApplicationSummary {
     pub score: i64,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationPage {
     // Whole-state invalidation token for refreshing cached queries.
     pub revision: u64,
@@ -202,7 +193,7 @@ pub struct ApplicationPage {
     pub hyprland_available: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResourcePeaks {
     pub cpu_percent: f64,
@@ -219,7 +210,7 @@ pub struct ResourcePeaks {
 
 /// A capability is true only when available throughout the observed bucket.
 /// Missing metadata in older history files means unknown, not measured zero.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResourceAvailability {
     pub cpu: bool,
@@ -233,26 +224,13 @@ pub struct ResourceAvailability {
     pub energy: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalResourceUsage {
-    // Historical storage keeps only compact flags, and this map is empty there. Project it
-    // at the API boundary. "readOnly" stood in the schema when only the daemon had this
-    // type and never read the map; a caller does read it.
-    #[serde(skip_serializing_if = "crate::projection::MetricAvailability::is_empty")]
-    #[schemars(
-        !skip_serializing_if,
-        default = "crate::projection::MetricAvailability::default",
-        extend("readOnly" = true)
-    )]
+    /// Empty in what the daemon has stored. It is filled in for whoever asks.
     pub metric_availability: crate::projection::MetricAvailability,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub availability: Option<ResourceAvailability>,
-    #[serde(flatten)]
     pub compute: ComputeUsage,
-    #[serde(flatten)]
     pub storage: StorageUsage,
-    #[serde(flatten)]
     pub network: NetworkUsage,
     pub energy_mwh: f64,
     pub battery_percent: f64,
@@ -288,29 +266,27 @@ impl Default for HistoricalResourceUsage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceHistoryPoint {
     pub timestamp_ms: u64,
     pub duration_ms: u64,
-    #[serde(flatten)]
     pub resources: HistoricalResourceUsage,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationResourceHistory {
     pub target_id: String,
     pub summary: HistorySummary,
     /// Chronological page ordered from oldest to newest.
     pub points: Vec<ResourceHistoryPoint>,
     pub has_more: bool,
-    /// Opaque forward-pagination cursor. Pass it back as `cursor` to fetch the next page.
-    pub next_cursor: Option<String>,
+    /// For the `cursor` of the next page.
+    pub next_cursor: Option<HistoryCursor>,
 }
 
 /// Canonical statistics over a selected window, independent of response pagination.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HistorySummary {
-    #[serde(default)]
     pub energy_confidence: String,
     pub window_start_ms: u64,
     pub window_end_ms: u64,
@@ -319,11 +295,9 @@ pub struct HistorySummary {
     pub metrics: std::collections::BTreeMap<String, MetricSummary>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetricSummary {
-    #[serde(default)]
     pub observed_total: Option<f64>,
-    #[serde(default)]
     pub total_unit: Option<String>,
     pub available: bool,
     pub mean: Option<f64>,
@@ -332,8 +306,7 @@ pub struct MetricSummary {
     pub coverage: f64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationEnergySummary {
     pub energy_label: String,
     pub target_id: String,
@@ -343,8 +316,7 @@ pub struct ApplicationEnergySummary {
     pub share: f64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationEnergyOverview {
     pub total_energy_label: String,
     pub since_ms: u64,
@@ -357,15 +329,14 @@ pub struct ApplicationEnergyOverview {
 
 /// Launch handoff and workspace placement have independent outcomes. A
 /// completed launch with unavailable/failed placement must never be replayed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspacePlacement {
     pub workspace_id: String,
     pub status: PlacementStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlacementStatus {
     Pending,
@@ -374,50 +345,74 @@ pub enum PlacementStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseObservation {
     pub targeted_window_ids: Vec<String>,
     pub dispatched_window_ids: Vec<String>,
     pub remaining_window_ids: Vec<String>,
-    pub status: String,
+    pub status: CloseStatus,
     pub dispatch_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// How far the closing of windows has come. An application may ask whether to save first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseStatus {
+    /// The windows are being asked to close.
+    Dispatching,
+    /// All were asked. Some are still there.
+    Observing,
+    Closed,
+    /// Some were still there when the daemon stopped looking.
+    StillOpen,
+    /// Nobody was looking any more.
+    Unknown,
+}
+
+// The daemon also writes it into its record of launches, in the runtime folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationResult {
-    /// Monotonic within this never-reused operation ID, assigned with cached status.
-    /// Each operation has finitely many phases; this is not a transport sequence.
-    #[schemars(range(min = 1, max = 9007199254740991_u64))]
+    /// Goes up with every event of this operation. An `id` is never used again.
     pub revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseObservation>,
     pub id: String,
-    pub action: String,
+    pub action: ApplicationAction,
     pub target_id: String,
-    pub status: String,
+    pub status: OperationStatus,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_backend: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<WorkspacePlacement>,
 }
 
-/// The values of [`OperationResult::status`]. An event of the stream
-/// `applications.operation` has the status as its name.
-pub mod status {
-    pub const ACCEPTED: &str = "accepted";
-    pub const RUNNING: &str = "running";
-    pub const COMPLETED: &str = "completed";
-    pub const FAILED: &str = "failed";
-    pub const CANCELLED: &str = "cancelled";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OperationStatus {
+    Accepted,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    /// The daemon ended while the application was being launched. It may run: look at the
+    /// windows, and do not launch it again by yourself.
+    Unknown,
+}
 
-    pub const ALL: &[&str] = &[ACCEPTED, RUNNING, COMPLETED, FAILED, CANCELLED];
-
-    /// Nothing follows it for the same operation. A status from a newer daemon counts
-    /// as unfinished.
-    pub fn is_terminal(status: &str) -> bool {
-        matches!(status, COMPLETED | FAILED | CANCELLED)
+impl OperationStatus {
+    /// Nothing follows for the same operation.
+    #[must_use]
+    pub const fn is_over(self) -> bool {
+        !matches!(self, Self::Accepted | Self::Running)
     }
+}
+
+/// The preferences of one application, as they are stored now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub target_id: String,
+    /// Empty: none.
+    pub category: String,
+    pub workspace_id: Option<String>,
+    pub new_workspace: bool,
+    pub autostart: Option<bool>,
 }

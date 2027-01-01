@@ -1,62 +1,78 @@
 //! What the methods take.
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::workspace_wire::LaunchTarget;
 
-#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CatalogParams {
-    #[serde(default)]
+    /// Ask `update-worker` first, and wait for it.
     pub refresh: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryParams {
-    #[serde(default)]
     pub query: String,
-    #[serde(default)]
+    /// One of the five categories, or empty for all.
     pub category: String,
-    #[serde(default)]
+    /// Comes back in the page.
     pub generation: u64,
-    #[serde(default = "default_limit")]
     pub limit: usize,
 }
 
-const fn default_limit() -> usize {
-    500
+/// Everything there is, as far as a list shows it.
+impl Default for QueryParams {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            category: String::new(),
+            generation: 0,
+            limit: 500,
+        }
+    }
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceHistoryParams {
     pub target_id: String,
-    #[serde(default)]
     pub since_ms: Option<u64>,
-    /// Freeze the selected window across pages and its statistical summary.
-    #[serde(default)]
+    /// Keeps the window as it is for all pages and for the summary.
     pub until_ms: Option<u64>,
-    /// Opaque cursor returned as `next_cursor` by the previous page.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default = "default_history_limit")]
+    /// `next_cursor` of the page before.
+    pub cursor: Option<HistoryCursor>,
+    /// From 1 to 10 000. What is outside counts as the nearer of the two.
     pub limit: usize,
 }
 
-const fn default_history_limit() -> usize {
-    1_000
+impl ResourceHistoryParams {
+    /// The first page of all that is kept of an application.
+    #[must_use]
+    pub fn of(target_id: impl Into<String>) -> Self {
+        Self {
+            target_id: target_id.into(),
+            since_ms: None,
+            until_ms: None,
+            cursor: None,
+            limit: 1_000,
+        }
+    }
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+/// Where a history goes on. Only the daemon reads it: give it back as it came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCursor {
+    pub target_id: String,
+    pub after_ms: u64,
+    /// Another one as soon as something before the cursor was changed.
+    pub epoch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnergyOverviewParams {
     pub since_ms: u64,
-    #[serde(default = "default_energy_limit")]
     pub limit: usize,
 }
 
-const fn default_energy_limit() -> usize {
-    20
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+// The names are in the daemon's record of launches too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApplicationAction {
     Activate,
@@ -70,64 +86,57 @@ pub enum ApplicationAction {
 
 impl ApplicationAction {
     /// Whether this action may start the application.
+    #[must_use]
     pub const fn launches(self) -> bool {
         matches!(self, Self::Activate | Self::Launch | Self::DesktopAction)
     }
+}
 
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Activate => "activate",
-            Self::Launch => "launch",
-            Self::FocusWindow => "focus-window",
-            Self::Close => "close",
-            Self::CloseWindow => "close-window",
-            Self::MoveToWorkspace => "move-to-workspace",
-            Self::DesktopAction => "desktop-action",
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecuteParams {
+    pub target_id: String,
+    pub action: ApplicationAction,
+    /// For `FocusWindow`, `CloseWindow` and `MoveToWorkspace`.
+    pub window_id: Option<String>,
+    /// For `DesktopAction`.
+    pub desktop_action_id: Option<String>,
+    /// The `revision` of the row that the person saw. It is done only if that still holds.
+    pub expected_revision: Option<u64>,
+    pub workspace_id: Option<String>,
+    pub launch_target: LaunchTarget,
+    /// Chosen by the caller, so that the same request sent twice is done once: at most 118
+    /// letters, digits, `-` and `_`.
+    pub request_id: Option<String>,
+}
+
+impl ExecuteParams {
+    /// An action with nothing more said about it.
+    #[must_use]
+    pub fn of(target_id: impl Into<String>, action: ApplicationAction) -> Self {
+        Self {
+            target_id: target_id.into(),
+            action,
+            window_id: None,
+            desktop_action_id: None,
+            expected_revision: None,
+            workspace_id: None,
+            launch_target: LaunchTarget::Default,
+            request_id: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub struct ExecuteParams {
-    pub target_id: String,
-    pub action: ApplicationAction,
-    #[serde(default)]
-    pub window_id: Option<String>,
-    #[serde(default)]
-    pub desktop_action_id: Option<String>,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-    #[serde(default)]
-    pub workspace_id: Option<String>,
-    #[serde(default)]
-    pub launch_target: LaunchTarget,
-    #[serde(default)]
-    pub request_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OperationStatusParams {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationParams {
     pub operation_id: String,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+/// What is `None` stays as it is. `autostart` is changed alone.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateSettingsParams {
     pub target_id: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "category_patch"
-    )]
+    /// `Some(None)`, or an empty name: none.
     pub category: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_workspace: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autostart: Option<bool>,
-}
-
-fn category_patch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
 }

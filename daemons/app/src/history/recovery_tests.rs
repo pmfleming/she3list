@@ -1,6 +1,9 @@
-use super::{History, RETENTION_MILLISECONDS, ResourceUsage, cursor, now_milliseconds};
+use super::{History, RETENTION_MILLISECONDS, ResourceUsage, now_milliseconds};
 use crate::persistence::testing::Fixture;
 use crate::rates::ENERGY_POINT_MS;
+use app_api::{params::HistoryCursor, refusals::NoHistory};
+use shelllist_daemon_core::socket::Refused;
+use shelllist_daemon_tokio::frames::refusal;
 
 fn usage(cpu: f64, energy: f64) -> ResourceUsage {
     let mut usage = ResourceUsage::default();
@@ -52,15 +55,13 @@ async fn indexed_windows_match_linear_selection_including_late_overlaps() -> any
         (0, 5000, Some(5000), 1),
         (0, 5000, None, 0),
     ] {
-        let cursor = after
-            .map(|after| cursor::write("app", base + after, epoch))
-            .transpose()?;
+        let cursor = after.map(|after| cursor("app", base + after, epoch));
         let page = store
             .query_window(
                 "app",
                 Some(base + since),
                 Some(base + until),
-                cursor.as_deref(),
+                cursor.as_ref(),
                 limit,
             )
             .await?;
@@ -102,18 +103,30 @@ async fn indexed_windows_match_linear_selection_including_late_overlaps() -> any
     Ok(())
 }
 
-#[test]
-fn cursors_preserve_escaped_targets_and_name_one_kept_point() -> anyhow::Result<()> {
-    for target in ["app", "app\"escaped\n"] {
-        let text = cursor::write(target, 42, "epoch")?;
-        let read = cursor::read(&text, target)?;
-        assert_eq!(read.timestamp_ms, 42);
-        assert!(read.check("epoch", 42, true).is_ok());
-        assert!(read.check("other", 42, true).is_err());
-        assert!(read.check("epoch", 43, true).is_err());
-        assert!(read.check("epoch", 42, false).is_err());
+fn cursor(target: &str, after_ms: u64, epoch: &str) -> HistoryCursor {
+    HistoryCursor {
+        target_id: target.into(),
+        after_ms,
+        epoch: epoch.into(),
     }
-    Ok(())
+}
+
+#[test]
+fn a_cursor_names_one_kept_point_of_one_target() {
+    let at = cursor("app\"escaped\n", 42, "epoch");
+    assert!(super::cursor::of_target(&at, "app\"escaped\n").is_ok());
+    let refused = super::cursor::of_target(&at, "app").unwrap_err();
+    let refused = refusal::<NoHistory>(refused);
+    assert!(matches!(refused, Refused::Invalid { .. }), "{refused:?}");
+    assert!(super::cursor::check(&at, "epoch", 42, true).is_ok());
+    for (epoch, cutoff, stored) in [
+        ("other", 42, true),
+        ("epoch", 43, true),
+        ("epoch", 42, false),
+    ] {
+        let over = super::cursor::check(&at, epoch, cutoff, stored).unwrap_err();
+        assert_eq!(refusal(over), Refused::Said(NoHistory::CursorOver));
+    }
 }
 
 #[tokio::test]
@@ -131,7 +144,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
         )
         .await?;
     let oldest = store.query_window("app", None, None, None, 1).await?;
-    let old_cursor = oldest.next_cursor.as_deref().unwrap();
+    let old_cursor = oldest.next_cursor.as_ref().unwrap();
     store
         .record("app", t + 1000, 1.0, &usage(10.0, 1.0))
         .await?;
@@ -167,7 +180,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
     );
     let cursor = recent.next_cursor;
     let incremental = store
-        .query_window("app", None, None, cursor.as_deref(), 1)
+        .query_window("app", None, None, cursor.as_ref(), 1)
         .await?;
     assert!(incremental.points.is_empty());
     assert_eq!(incremental.next_cursor, cursor);
@@ -184,7 +197,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
     );
     assert!(
         restarted
-            .query_window("app", None, None, cursor.as_deref(), 1)
+            .query_window("app", None, None, cursor.as_ref(), 1)
             .await?
             .points
             .is_empty(),
@@ -196,7 +209,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
     restarted.flush(true).await?;
     assert!(
         restarted
-            .query_window("app", None, None, cursor.as_deref(), 1)
+            .query_window("app", None, None, cursor.as_ref(), 1)
             .await
             .is_err(),
         "rewritten buckets require an explicit resync"
@@ -240,7 +253,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
             "app",
             Some(t),
             Some(t + 5500),
-            clipped.next_cursor.as_deref(),
+            clipped.next_cursor.as_ref(),
             1,
         )
         .await?;
@@ -256,7 +269,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
         .await?;
     assert!(
         restarted
-            .query_window("app", None, None, cursor.as_deref(), 10)
+            .query_window("app", None, None, cursor.as_ref(), 10)
             .await
             .is_err()
     );

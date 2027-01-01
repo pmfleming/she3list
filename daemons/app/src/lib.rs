@@ -4,11 +4,8 @@ mod autostart;
 #[cfg(feature = "benchmarks")]
 pub mod benchmarks;
 pub mod catalog;
-pub mod client;
 mod config;
 pub mod daemon;
-#[cfg(test)]
-mod frontend_contract;
 pub mod history;
 pub mod hyprland;
 pub mod launch;

@@ -1,54 +1,60 @@
 //! The daemon's database as somebody on the socket meets it: the real process, killed,
 //! started again, and with a file that is broken.
-use super::{
-    socket::Peer,
-    support::{DEADLINE, Session},
-};
+use super::support::{DEADLINE, Peer, Session, no, peer::Watching, query, row, within};
 use anyhow::{Context, Result, ensure};
-use app_api::stream;
-use serde_json::{Value, json};
+use app_api::{
+    applications::{
+        CatalogChanged, ChoosePersistence, History, Persistence, PersistenceChanged, UpdateSettings,
+    },
+    params::{QueryParams, ResourceHistoryParams, UpdateSettingsParams},
+    refusals::NotChanged,
+};
+use shelllist_daemon_core::{
+    persistence::{self, Choice, Choose, NotChosen, Problem, State},
+    socket::{Answer, Refused},
+};
 use std::{fs, time::Duration};
 use tokio::time::{sleep, timeout};
 
-const METHOD: &str = "applications.persistence";
+const OK: &str = "ok.desktop";
 
-async fn category(peer: &mut Peer, id: &str) -> Result<String> {
-    let query = json!({"query": id.trim_end_matches(".desktop"), "limit": 1000});
-    let reply = peer.call("applications.query", query).await?;
-    let applications = &reply["data"]["applications"]["applications"];
-    applications
-        .as_array()
-        .context("applications")?
-        .iter()
-        .find(|app| app["id"] == id)
-        .and_then(|app| app["category"].as_str())
-        .map(str::to_owned)
-        .context("the application")
+async fn category(peer: &mut Peer) -> Result<String> {
+    let query_ok = QueryParams {
+        query: "ok".into(),
+        ..QueryParams::default()
+    };
+    let page = query(peer, &query_ok).await?;
+    Ok(row(&page, OK)?.identity.category.clone())
 }
 
-async fn set_category(peer: &mut Peer, id: &str, category: &str) -> Result<Value> {
-    let params = json!({"target_id": id, "category": category});
-    peer.call("applications.settings.update", params).await
+async fn until_category(peer: &mut Peer, wanted: impl Fn(&str) -> bool) -> Result<String> {
+    within(async || Ok(Some(category(peer).await?).filter(|it| wanted(it)))).await
 }
 
-async fn subscribe(peer: &mut Peer, streams: Value) -> Result<()> {
-    let request = json!({"op": "subscribe", "streams": streams});
-    let reply = peer.request(request).await?;
-    ensure!(reply["ok"] == true, "{reply}");
-    Ok(())
+async fn change_category(peer: &mut Peer, category: &str) -> Result<Answer<(), NotChanged>> {
+    let change = UpdateSettingsParams {
+        target_id: OK.into(),
+        category: Some(Some(category.into())),
+        ..UpdateSettingsParams::default()
+    };
+    Ok(peer.call::<UpdateSettings>(&change).await?.map(drop))
+}
+
+async fn set_category(peer: &mut Peer, category: &str) -> Result<()> {
+    change_category(peer, category).await?.map_err(no)
+}
+
+async fn states(peer: &mut Peer) -> Result<Watching<PersistenceChanged>> {
+    peer.watch::<PersistenceChanged>(&()).await
 }
 
 #[tokio::test]
 async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Result<()> {
     let mut session = Session::start(true).await?;
-    let mut peer = Peer::open(&session).await?;
-    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
-    ensure!(stored["ok"] == true, "{stored}");
-    let ready = peer.call(METHOD, json!({})).await?;
-    assert_eq!(
-        ready["data"]["persistence"],
-        json!({"state": "ready", "detail": "", "retrying": false, "question": null, "last_recovery": null})
-    );
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
+    let ready = peer.call::<Persistence>(&()).await?.map_err(no)?;
+    assert_eq!(ready, persistence::Persistence::ready(None));
     drop(peer);
     session.shutdown().await?;
     // The first one is taken soon after the first start, but not at a certain moment.
@@ -60,66 +66,48 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     fs::write(&database, "not a database".repeat(1000))?;
     session.start_after_shutdown().await?;
 
-    let mut shell = Peer::open(&session).await?;
-    let mut old = Peer::open(&session).await?;
-    subscribe(
-        &mut shell,
-        json!([stream::PERSISTENCE, stream::APPLICATIONS]),
-    )
-    .await?;
-    subscribe(&mut old, json!([stream::APPLICATIONS, stream::CATALOG])).await?;
-    let first = shell.event(stream::PERSISTENCE).await?;
-    assert_eq!(first["event"], "subscribed");
-    // The state follows at once, and again when it changes.
-    let question = loop {
-        let event = shell.event(stream::PERSISTENCE).await?;
-        assert_eq!(event["event"], "changed");
-        let now = &event["data"]["persistence"];
-        if now["state"] == "broken" {
-            break now["question"].clone();
-        }
-        assert_eq!(now["state"], "without", "{event}");
+    let mut shell = session.peer().await?;
+    let mut old = session.peer().await?;
+    let mut catalog = old.watch::<CatalogChanged>(&()).await?;
+    let before = catalog.state().await?;
+    // The state comes at once, and again when it changes.
+    let mut states = states(&mut shell).await?;
+    let broken = states.until(|now| {
+        assert!(
+            matches!(now.state, State::Broken | State::Without),
+            "{now:?}"
+        );
+        now.state == State::Broken
+    });
+    let question = broken.await?.question.context("a question")?;
+    assert_eq!(question.problem, Problem::Damaged);
+    assert_eq!(question.snapshot_ms, None);
+    assert_eq!(question.choices, [Choice::StartEmpty, Choice::TryAgain]);
+
+    // The launcher works, and says what does not.
+    assert_eq!(category(&mut old).await?, "shell");
+    let refused = change_category(&mut old, "text").await?;
+    assert_eq!(refused, Err(Refused::Said(NotChanged::NotStored)));
+    let history = old.call::<History>(&ResourceHistoryParams::of(OK)).await?;
+    history.map_err(no).context("it is in another file")?;
+
+    let mut answer = async |question, choice| {
+        let answer = Choose { question, choice };
+        shell.call::<ChoosePersistence>(&answer).await
     };
-    assert_eq!(question["problem"], "damaged");
-    assert_eq!(question["snapshot_ms"], Value::Null);
-    assert_eq!(question["choices"], json!(["start-empty", "try-again"]));
-
-    // The launcher works, and an old caller sees what it always saw without a store.
-    assert_eq!(category(&mut old, "ok.desktop").await?, "shell");
-    let refused = set_category(&mut old, "ok.desktop", "text").await?;
-    assert_eq!(refused["error"]["code"], "validation-error");
-    let history = json!({"target_id": "ok.desktop"});
-    let history = old.call("applications.history", history).await?;
-    assert_eq!(history["ok"], true, "it is in another file: {history}");
-
-    let late = json!({"question": 1, "choice": "start-empty"});
-    let late = shell.call("applications.persistence.choose", late).await?;
-    assert_eq!(late["error"]["code"], "stale-state");
-    let wrong = json!({"question": question["id"], "choice": "wait"});
-    let wrong = shell.call("applications.persistence.choose", wrong).await?;
-    assert_eq!(wrong["error"]["code"], "validation-error");
+    let late = answer(1, Choice::StartEmpty).await?;
+    assert_eq!(late, Err(Refused::Said(NotChosen::Outdated)));
+    let wrong = answer(question.id, Choice::RestoreSnapshot).await?;
+    assert_eq!(wrong, Err(Refused::Said(NotChosen::NoSnapshot)));
     ensure!(fs::read(&database)?.starts_with(b"not a database"));
 
-    let answer = json!({"question": question["id"], "choice": "start-empty"});
-    let done = shell
-        .call("applications.persistence.choose", answer)
-        .await?;
-    assert_eq!(done["data"]["persistence"]["state"], "ready", "{done}");
-    let kept = done["data"]["persistence"]["last_recovery"]["kept"][0]
-        .as_str()
-        .context("the old file")?;
-    ensure!(fs::read(kept)?.starts_with(b"not a database"));
-    loop {
-        let event = shell.event(stream::PERSISTENCE).await?;
-        if event["data"]["persistence"]["state"] == "ready" {
-            break;
-        }
-    }
-    let stored = set_category(&mut old, "ok.desktop", "text").await?;
-    ensure!(stored["ok"] == true, "{stored}");
-    let heard = old.event(stream::CATALOG).await?;
-    assert_eq!(heard["event"], "subscribed");
-    drop((shell, old));
+    let done = answer(question.id, Choice::StartEmpty).await?.map_err(no)?;
+    assert_eq!(done.state, State::Ready, "{done:?}");
+    let recovery = done.last_recovery.context("a recovery")?;
+    ensure!(fs::read(&recovery.kept[0])?.starts_with(b"not a database"));
+    states.until(|now| now.state == State::Ready).await?;
+    set_category(&mut old, "text").await?;
+    catalog.until(|now| *now != before).await?;
     session.shutdown().await
 }
 
@@ -130,16 +118,14 @@ async fn a_daemon_killed_during_a_write_loses_nothing_it_confirmed() -> Result<(
     const CATEGORIES: [&str; 4] = ["media", "text", "browser", "code"];
     let mut session = Session::start(true).await?;
     for wait in [0_u64, 1, 2, 3, 5, 8, 13] {
-        let mut peer = Peer::open(&session).await?;
+        let mut peer = session.peer().await?;
         // One change after the other without a pause, until there is no answer.
-        let stored = set_category(&mut peer, "ok.desktop", CATEGORIES[0]).await?;
-        ensure!(stored["ok"] == true, "{stored}");
+        set_category(&mut peer, CATEGORIES[0]).await?;
         let mut confirmed = 0;
         let changes = async {
-            while let Ok(reply) =
-                set_category(&mut peer, "ok.desktop", CATEGORIES[(confirmed + 1) % 4]).await
+            while let Ok(reply) = change_category(&mut peer, CATEGORIES[(confirmed + 1) % 4]).await
             {
-                assert_eq!(reply["ok"], true, "{reply}");
+                assert_eq!(reply, Ok(()));
                 confirmed += 1;
             }
         };
@@ -149,27 +135,14 @@ async fn a_daemon_killed_during_a_write_loses_nothing_it_confirmed() -> Result<(
         });
         killed?;
         session.crash_restart().await?;
-        let mut peer = Peer::open(&session).await?;
-        subscribe(&mut peer, json!([stream::PERSISTENCE])).await?;
-        loop {
-            let event = peer.event(stream::PERSISTENCE).await?;
-            let now = &event["data"]["persistence"];
-            assert_ne!(now["state"], "broken", "{event}");
-            if now["state"] == "ready" {
-                break;
-            }
-        }
+        let mut peer = session.peer().await?;
+        let ready = |now: &persistence::Persistence| {
+            assert_ne!(now.state, State::Broken, "{now:?}");
+            now.state == State::Ready
+        };
+        states(&mut peer).await?.until(ready).await?;
         // The preferences may arrive after the first query.
-        let found = timeout(DEADLINE, async {
-            loop {
-                let category = category(&mut peer, "ok.desktop").await?;
-                if category != "shell" {
-                    return Result::<_>::Ok(category);
-                }
-                sleep(Duration::from_millis(20)).await;
-            }
-        });
-        let found = found.await??;
+        let found = until_category(&mut peer, |it| it != "shell").await?;
         let expected = [CATEGORIES[confirmed % 4], CATEGORIES[(confirmed + 1) % 4]];
         ensure!(
             expected.contains(&found.as_str()),
@@ -186,9 +159,8 @@ async fn a_second_daemon_ends_and_the_first_one_goes_on() -> Result<()> {
     let mut second = session.another_daemon()?;
     let status = timeout(DEADLINE, second.wait()).await??;
     ensure!(!status.success(), "two daemons run on the same files");
-    let mut peer = Peer::open(&session).await?;
-    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
-    ensure!(stored["ok"] == true, "{stored}");
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
     session.shutdown().await
 }
 
@@ -197,9 +169,8 @@ async fn a_second_daemon_ends_and_the_first_one_goes_on() -> Result<()> {
 #[tokio::test]
 async fn a_damaged_history_begins_empty_and_the_preferences_stay() -> Result<()> {
     let mut session = Session::start(true).await?;
-    let mut peer = Peer::open(&session).await?;
-    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
-    ensure!(stored["ok"] == true, "{stored}");
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
     drop(peer);
     session.shutdown().await?;
     let directory = session.state_path("she3list");
@@ -207,29 +178,21 @@ async fn a_damaged_history_begins_empty_and_the_preferences_stay() -> Result<()>
     fs::write(&history, "not a database".repeat(1000))?;
     session.start_after_shutdown().await?;
 
-    let mut shell = Peer::open(&session).await?;
-    subscribe(&mut shell, json!([stream::PERSISTENCE])).await?;
-    loop {
-        let event = shell.event(stream::PERSISTENCE).await?;
-        let now = &event["data"]["persistence"];
-        assert_eq!(now["question"], Value::Null, "{event}");
-        let part = &now["parts"][0];
-        if now["state"] == "ready" && part["state"] == "ready" {
-            assert_eq!(part["name"], app_api::PERSISTENCE_HISTORY);
-            assert_eq!(part["last_recovery"]["kept"], json!([]), "{event}");
-            break;
-        }
-    }
-    let params = json!({"target_id": "ok.desktop"});
-    let reply = shell.call("applications.history", params).await?;
-    assert_eq!(reply["data"]["history"]["points"], json!([]), "{reply}");
-    let kept = timeout(DEADLINE, async {
-        while category(&mut shell, "ok.desktop").await? != "media" {
-            sleep(Duration::from_millis(20)).await;
-        }
-        Result::<_>::Ok(())
-    });
-    kept.await??;
+    let mut shell = session.peer().await?;
+    let ready = |now: &persistence::Persistence| {
+        assert_eq!(now.question, None);
+        now.state == State::Ready && now.parts[0].state == State::Ready
+    };
+    let now = states(&mut shell).await?.until(ready).await?;
+    let part = &now.parts[0];
+    assert_eq!(part.name, app_api::PERSISTENCE_HISTORY);
+    let recovery = part.last_recovery.as_ref().context("a recovery")?;
+    assert!(recovery.kept.is_empty(), "{now:?}");
+    let page = shell
+        .call::<History>(&ResourceHistoryParams::of(OK))
+        .await?;
+    assert_eq!(page.map_err(no)?.points, []);
+    until_category(&mut shell, |it| it == "media").await?;
     let snapshots = fs::read_dir(directory.join("snapshots"));
     for entry in fs::read_dir(&directory)?.chain(snapshots.into_iter().flatten()) {
         let name = entry?.file_name().into_string().unwrap();
@@ -262,9 +225,8 @@ async fn the_files_of_the_earlier_version_are_left_alone() -> Result<()> {
         fs::write(file, "what the person had before")?;
     }
     session.start_after_shutdown().await?;
-    let mut peer = Peer::open(&session).await?;
-    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
-    ensure!(stored["ok"] == true, "{stored}");
+    let mut peer = session.peer().await?;
+    set_category(&mut peer, "media").await?;
     drop(peer);
     session.shutdown().await?;
     for file in &files {

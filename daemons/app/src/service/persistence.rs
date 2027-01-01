@@ -6,8 +6,12 @@ use crate::{
     settings::{Change, store as preferences},
 };
 use app_api::PERSISTENCE_HISTORY;
-use shelllist_daemon_core::persistence::Choose;
-use store::{NotDone, Ready, Unavailable, Why};
+use app_api::refusals::NotChanged;
+use shelllist_daemon_core::{
+    persistence::{Choose, NotChosen},
+    socket::Unknown,
+};
+use store::{NotDone, Ready};
 
 /// When something could not be read although the database is there.
 const RETRY: Duration = Duration::from_secs(30);
@@ -24,28 +28,36 @@ fn read_error(error: store::ReadError) -> String {
 }
 
 fn not_saved(why: impl std::fmt::Display) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{}; preferences cannot be saved",
-        preferences_unavailable(why)
+    let why = preferences_unavailable(why);
+    say(
+        NotChanged::NotStored,
+        format!("{why}; preferences cannot be saved"),
     )
 }
 
-/// A change that may or may not be stored. It must not be told as a refusal.
-#[derive(Debug)]
-pub(crate) struct OutcomeUnknown(String);
-
-impl std::fmt::Display for OutcomeUnknown {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
+/// A change that may or may not be stored. It must not be told as a refusal to do it.
+fn unconfirmed(why: &str) -> anyhow::Error {
+    refuse(
+        Refused::<NotChanged>::Unknown(Unknown::Unconfirmed),
+        format!(
             "outcome unknown: the preference may have been stored; what is shown in a moment \
-             is what is stored: {}",
-            self.0
-        )
-    }
+             is what is stored: {why}"
+        ),
+    )
 }
 
-impl std::error::Error for OutcomeUnknown {}
+fn not_chosen(error: &NotDone) -> Refused<NotChosen> {
+    tracing::info!(%error, "what a person chose was not carried out");
+    Refused::Said(match error {
+        NotDone::NotBroken => NotChosen::NotBroken,
+        NotDone::Outdated => NotChosen::Outdated,
+        NotDone::AlreadyAsked => NotChosen::AlreadyAsked,
+        NotDone::NoSnapshot => NotChosen::NoSnapshot,
+        NotDone::NotOffered => NotChosen::NotOffered,
+        NotDone::StillBroken(_) => NotChosen::StillBroken,
+        NotDone::Unavailable(_) => NotChosen::Unavailable,
+    })
+}
 
 /// What the shell is told: about the preferences, and beside it about the history.
 pub(super) fn state(databases: &Databases) -> Persistence {
@@ -72,17 +84,17 @@ impl ApplicationService {
     ///
     /// Whoever stops waiting does not stop the work, and neither does the end of this
     /// process: the next one finishes it. But then nobody can say yet that it was done.
-    pub async fn choose_persistence(&self, answer: Choose) -> Result<Persistence, NotDone> {
+    pub async fn choose_persistence(
+        &self,
+        answer: Choose,
+    ) -> Result<Persistence, Refused<NotChosen>> {
         let mut stop = self.stop.subscribe();
         let done = tokio::select! {
             // First, so that the work has begun when the other one is looked at.
             biased;
-            done = self.databases.preferences.choose(answer) => done,
-            () = wait_for_stop(&mut stop) => Err(NotDone::Unavailable(Unavailable {
-                why: Why::Stopped,
-                detail: "the daemon is stopping while the choice is being carried out; \
-                         the state after its next start tells what became of it".into(),
-            })),
+            done = self.databases.preferences.choose(answer) => done.map_err(|error| not_chosen(&error)),
+            // The state after the next start tells what became of it.
+            () = wait_for_stop(&mut stop) => Err(Refused::Unknown(Unknown::Unconfirmed)),
         };
         self.settle_persistence().await;
         done.map(|()| self.persistence())
@@ -145,18 +157,18 @@ impl ApplicationService {
 
     /// Change one preference. It is acknowledged when it is on disk and refused when it
     /// cannot get there, never acknowledged and then lost. If nobody knows, the error is an
-    /// [`OutcomeUnknown`], and the caretaker reads what is there.
+    /// [`unconfirmed`] one, and the caretaker reads what is there.
     pub(super) async fn store_preference(
         &self,
         target_id: String,
         category: Option<Option<String>>,
         new_workspace: Option<bool>,
     ) -> anyhow::Result<ApplicationSettings> {
+        let change = Change::new(category, new_workspace)?;
         self.databases.preferences.opened(ASKED_WAIT).await;
         let mut update = Arc::clone(&self.settings_updates).lock_owned().await;
         // A change of one field is made to what is stored, so that has to be known.
         let ready = self.load_stored(&mut update).await.map_err(not_saved)?;
-        let change = Change::new(category, new_workspace)?;
         let (next, settings) = (self.settings.read().await).changed(target_id.clone(), change);
         let storage = Arc::clone(&self.databases.preferences);
         let software = Arc::clone(&self.software);
@@ -171,7 +183,7 @@ impl ApplicationService {
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),
-                    store::WriteError::Uncertain(why) => OutcomeUnknown(why).into(),
+                    store::WriteError::Uncertain(why) => unconfirmed(&why),
                     other => not_saved(other),
                 })?;
             let mut held = software.lock().await;

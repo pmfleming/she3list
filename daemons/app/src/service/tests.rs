@@ -1,4 +1,5 @@
-use super::{ApplicationAction, ApplicationService, ExecuteParams};
+use super::{ApplicationAction, ApplicationService, ExecuteParams, QueryParams};
+use crate::model::ApplicationIdentity;
 
 #[tokio::test]
 async fn query_waiting_for_settings_does_not_block_resource_publication() {
@@ -6,7 +7,7 @@ async fn query_waiting_for_settings_does_not_block_resource_publication() {
 
     let service = ApplicationService::build();
     let settings_update = service.settings.write().await;
-    let query = service.query(serde_json::from_str("{}").unwrap());
+    let query = service.query(QueryParams::default());
     pin_mut!(query);
     assert!(poll!(&mut query).is_pending());
 
@@ -48,7 +49,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
         .block_on(async {
             let service = ApplicationService::build();
             let (release, gate) = gated_blocking_worker().await;
-            let mut query = Box::pin(service.query(serde_json::from_str("{}").unwrap()));
+            let mut query = Box::pin(service.query(QueryParams::default()));
             assert!(
                 poll!(query.as_mut()).is_pending(),
                 "projection must yield to the blocking worker"
@@ -67,7 +68,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
             });
             // A control/read operation can still observe state while the worker is held.
             service.revision().await;
-            let mut abandoned = Box::pin(service.query(serde_json::from_str("{}").unwrap()));
+            let mut abandoned = Box::pin(service.query(QueryParams::default()));
             assert!(poll!(abandoned.as_mut()).is_pending());
             drop(abandoned);
             assert_eq!(
@@ -75,7 +76,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
                 0,
                 "dropping read waiters must not admit unbounded detached blocking work"
             );
-            let mut next = Box::pin(service.query(serde_json::from_str("{}").unwrap()));
+            let mut next = Box::pin(service.query(QueryParams::default()));
             assert!(poll!(next.as_mut()).is_pending());
             assert!(service.resources.try_write().is_ok());
             release.send(()).unwrap();
@@ -91,7 +92,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
 
 #[test]
 fn query_ranks_window_metadata_before_hydrating_only_selected_rows() {
-    use super::query::{QueryParams, page};
+    use super::query::page;
     use crate::{
         catalog::Catalog, hyprland::Snapshot, resources::ResourceSnapshot, settings::SettingsStore,
     };
@@ -141,10 +142,7 @@ fn query_ranks_window_metadata_before_hydrating_only_selected_rows() {
     assert_eq!(full.applications.len(), 2);
     assert!(limited.has_more);
     assert_eq!(limited.generation, 42);
-    assert_eq!(
-        serde_json::to_value(&limited.applications[0]).unwrap(),
-        serde_json::to_value(&full.applications[0]).unwrap()
-    );
+    assert_eq!(limited.applications[0], full.applications[0]);
     for (text, kind) in [
         (" needle ", "metadata"),
         ("CAFÉ", "metadata"),
@@ -157,14 +155,22 @@ fn query_ranks_window_metadata_before_hydrating_only_selected_rows() {
         assert_eq!(editor.match_kind, kind);
         assert_eq!(editor.desktop_actions, catalog.entries[0].actions);
         assert_eq!(
-            serde_json::to_value(&editor.identity).unwrap(),
-            serde_json::json!({
-                "id":"editor.desktop", "kind":"desktop-application", "name":"Editor",
-                "generic_name":"Document editor", "comment":"Edit café", "icon":"editor-icon",
-                "keywords":["Writer","Note"], "categories":["Development"], "category":"code",
-                "default_workspace_id":"3", "startup_class":"EditWindow", "new_workspace":false,
-                "autostart": catalog.entries[0].autostart
-            })
+            editor.identity,
+            ApplicationIdentity {
+                id: "editor.desktop".into(),
+                kind: "desktop-application".into(),
+                name: "Editor".into(),
+                generic_name: "Document editor".into(),
+                comment: "Edit café".into(),
+                icon: "editor-icon".into(),
+                keywords: ["Writer", "Note"].map(Into::into).into(),
+                categories: ["Development".into()].into(),
+                category: "code".into(),
+                default_workspace_id: Some("3".into()),
+                startup_class: "EditWindow".into(),
+                new_workspace: false,
+                autostart: catalog.entries[0].autostart,
+            }
         );
         assert_eq!(
             editor.revision,
@@ -205,14 +211,8 @@ fn query_ranks_window_metadata_before_hydrating_only_selected_rows() {
 
 pub(super) fn close_missing(expected_revision: Option<u64>) -> ExecuteParams {
     ExecuteParams {
-        target_id: "missing-window-group".into(),
-        action: ApplicationAction::Close,
-        window_id: None,
-        desktop_action_id: None,
         expected_revision,
-        workspace_id: None,
-        launch_target: Default::default(),
-        request_id: None,
+        ..ExecuteParams::of("missing-window-group", ApplicationAction::Close)
     }
 }
 

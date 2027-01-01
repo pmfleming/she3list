@@ -8,14 +8,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shelllist_daemon_core::persistence::Persistence;
+use shelllist_daemon_core::{
+    field_name,
+    persistence::Persistence,
+    socket::{FieldName, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use tokio::{
     sync::{Mutex, Notify, RwLock, Semaphore, broadcast, watch},
     time,
 };
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, CatalogEntry},
     config::Config,
     history::{History, now_milliseconds},
     hyprland::Snapshot,
@@ -42,27 +47,45 @@ mod software;
 mod watcher;
 mod workspaces;
 use operations::OperationRegistry;
-pub(crate) use persistence::OutcomeUnknown;
 
 pub use app_api::params::{
     ApplicationAction, EnergyOverviewParams, ExecuteParams, QueryParams, ResourceHistoryParams,
     UpdateSettingsParams,
 };
+use app_api::refusals::{NotBegun, NotChanged};
 use identity::{group_windows, resolve_target};
 use query::{combined_revision, page, target_revision};
 
-#[derive(Debug)]
-pub(crate) struct StaleState;
-
-impl std::fmt::Display for StaleState {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("application state changed; refresh and retry")
-    }
+/// A parameter that does not go together with another one.
+fn against(field: FieldName, other: FieldName, sentence: &'static str) -> anyhow::Error {
+    let rule = Rule::Against { other };
+    refuse(Refused::<NotChanged>::Invalid { field, rule }, sentence)
 }
 
-impl std::error::Error for StaleState {}
+fn installed<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a CatalogEntry> {
+    let missing = || {
+        say(
+            NotChanged::NotInstalled,
+            "application is no longer available",
+        )
+    };
+    catalog.by_id(id).ok_or_else(missing)
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One that has a desktop entry of its own, and is not only something to launch.
+fn desktop_application<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a CatalogEntry> {
+    let entry = installed(catalog, id)?;
+    anyhow::ensure!(
+        !entry.launch_only,
+        say(
+            NotChanged::NotForThis,
+            "the preference requires a desktop application"
+        )
+    );
+    Ok(entry)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StateRevision {
     pub catalog: u64,
     pub windows: u64,
@@ -94,7 +117,10 @@ pub struct ApplicationService {
     // Serializes update-worker runs without blocking readers of the cache.
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
-    state_changes: broadcast::Sender<StateRevision>,
+    state_changes: watch::Sender<StateRevision>,
+    /// Held while the revisions are read and told, so that the last ones told are the last
+    /// ones there are.
+    publishing: Mutex<()>,
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
     launch_journal: Mutex<workspaces::LaunchJournal>,
@@ -152,7 +178,7 @@ impl ApplicationService {
         software: Option<crate::software::Cache>,
         catalog: Catalog,
     ) -> Arc<Self> {
-        let (state_changes, _) = broadcast::channel(32);
+        let state_changes = watch::channel(StateRevision::default()).0;
         let (operation_changes, _) = broadcast::channel(64);
         let (stop, _) = watch::channel(false);
         Arc::new(Self {
@@ -171,6 +197,7 @@ impl ApplicationService {
             software_refresh: Mutex::new(()),
             software_revision: Arc::new(AtomicU64::new(0)),
             state_changes,
+            publishing: Mutex::new(()),
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
             launch_journal: Mutex::new(workspaces::LaunchJournal::in_directory(runtime_dir)),
@@ -308,7 +335,9 @@ impl ApplicationService {
         ) ^ self.software_revision.load(Ordering::Acquire)
     }
 
-    pub fn subscribe_state(&self) -> broadcast::Receiver<StateRevision> {
+    /// The numbers after the last change. Before the first one they are zero, so read
+    /// [`Self::revisions`] once after this.
+    pub fn subscribe_state(&self) -> watch::Receiver<StateRevision> {
         self.state_changes.subscribe()
     }
 
@@ -343,7 +372,9 @@ impl ApplicationService {
     }
 
     async fn publish_state(&self) {
-        let _ = self.state_changes.send(self.revisions().await);
+        let _publishing = self.publishing.lock().await;
+        let revisions = self.revisions().await;
+        self.state_changes.send_replace(revisions);
     }
 
     fn ownership_snapshot(&self) -> Arc<crate::ownership::Snapshot> {
@@ -436,16 +467,21 @@ impl ApplicationService {
         params: UpdateSettingsParams,
     ) -> anyhow::Result<(ApplicationSettings, Option<bool>)> {
         if let Some(enabled) = params.autostart {
-            anyhow::ensure!(
-                params.category.is_none() && params.new_workspace.is_none(),
-                "autostart must be updated separately from workspace preferences"
-            );
+            let other = if params.category.is_some() {
+                Some(field_name!("category"))
+            } else {
+                (params.new_workspace.is_some()).then(|| field_name!("new_workspace"))
+            };
+            if let Some(other) = other {
+                return Err(against(
+                    field_name!("autostart"),
+                    other,
+                    "autostart must be updated separately from workspace preferences",
+                ));
+            }
             let update = Arc::clone(&self.settings_updates).lock_owned().await;
             let catalog = Arc::clone(&*self.catalog.read().await);
-            let entry = catalog
-                .by_id(&params.target_id)
-                .filter(|entry| !entry.launch_only)
-                .ok_or_else(|| anyhow::anyhow!("autostart requires a desktop application"))?;
+            let entry = desktop_application(&catalog, &params.target_id)?;
             let source = entry.desktop_path().to_owned();
             let settings = self
                 .settings
@@ -462,26 +498,12 @@ impl ApplicationService {
             self.refresh_catalog().await;
             return Ok((settings, Some(enabled)));
         }
+        let catalog = Arc::clone(&*self.catalog.read().await);
+        let entry = installed(&catalog, &params.target_id)?;
         if params.new_workspace.is_some() {
-            anyhow::ensure!(
-                self.catalog
-                    .read()
-                    .await
-                    .by_id(&params.target_id)
-                    .is_some_and(|entry| !entry.launch_only),
-                "new workspace preference requires a desktop application"
-            );
+            desktop_application(&catalog, &params.target_id)?;
         }
-        anyhow::ensure!(
-            self.catalog.read().await.by_id(&params.target_id).is_some(),
-            "application is no longer available"
-        );
-        let autostart = self
-            .catalog
-            .read()
-            .await
-            .by_id(&params.target_id)
-            .and_then(|entry| entry.autostart);
+        let autostart = entry.autostart;
         let settings = self
             .store_preference(params.target_id, params.category, params.new_workspace)
             .await?;
@@ -504,7 +526,7 @@ impl ApplicationService {
                 &params.target_id,
                 params.since_ms,
                 params.until_ms,
-                params.cursor.as_deref(),
+                params.cursor.as_ref(),
                 params.limit,
             )
             .await?;
@@ -619,7 +641,10 @@ impl ApplicationService {
             self.resources.read().await.runtime_revision() ^ ownership.revision(),
         ) ^ self.software_revision.load(Ordering::Acquire);
         if expected != target && expected != global {
-            return Err(StaleState.into());
+            return Err(say(
+                NotBegun::Changed,
+                "application state changed; refresh and retry",
+            ));
         }
         Ok(())
     }

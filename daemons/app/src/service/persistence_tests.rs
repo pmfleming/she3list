@@ -2,7 +2,6 @@
 //! what it asks the person, and what each answer does.
 use super::{ApplicationService, Arc, QueryParams, UpdateSettingsParams, now_milliseconds};
 use crate::{
-    api::ApiService,
     catalog::Catalog,
     model::ResourceUsage,
     persistence::{
@@ -12,8 +11,15 @@ use crate::{
     rates::Rate,
     software::Cache,
 };
-use serde_json::{Value, json};
-use shelllist_daemon_core::persistence::{Choice, Choose, Part, Persistence, Problem, State};
+use app_api::{
+    params::{EnergyOverviewParams, ResourceHistoryParams},
+    refusals::NotChanged,
+};
+use shelllist_daemon_core::{
+    persistence::{Choice, Choose, NotChosen, Part, Persistence, Problem, State},
+    socket::{Refused, Unknown},
+};
+use shelllist_daemon_tokio::frames::refusal;
 use std::{future::Future, path::Path, time::Duration};
 use store::{Waiting, Why};
 use tempfile::TempDir;
@@ -24,7 +30,6 @@ const EDITOR: &str = "editor.desktop";
 /// without the trackers of the live desktop.
 struct Daemon {
     service: Arc<ApplicationService>,
-    api: ApiService,
     faults: Faults,
     directory: Arc<TempDir>,
     _applications: TempDir,
@@ -69,7 +74,6 @@ impl Daemon {
         tasks.extend([caretaker, unasked]);
         drop(tasks);
         Self {
-            api: ApiService::new(Arc::clone(&service)),
             service,
             faults,
             directory,
@@ -82,15 +86,9 @@ impl Daemon {
         self.directory
     }
 
-    async fn call(&self, method: &str, params: Value) -> Value {
-        self.api.dispatch_owned(method, params, None).await
-    }
-
     /// The category that the launcher shows for the only application.
     async fn category(&self) -> String {
-        let query = json!({"query": "", "limit": 10});
-        let query: QueryParams = serde_json::from_value(query).unwrap();
-        let page = self.service.query(query).await.unwrap();
+        let page = self.service.query(QueryParams::default()).await.unwrap();
         assert_eq!(page.applications.len(), 1);
         page.applications[0].identity.category.clone()
     }
@@ -124,14 +122,11 @@ impl Daemon {
 
     /// How many points the history has, or its error.
     async fn points(&self) -> Result<usize, String> {
-        let params = json!({"target_id": EDITOR});
-        let reply = self.call("applications.history", params).await;
-        if reply["ok"] == true {
-            let points = &reply["data"]["history"]["points"];
-            return Ok(points.as_array().unwrap().len());
-        }
-        assert_eq!(reply["error"]["code"], "daemon-unavailable");
-        Err(reply["error"]["message"].as_str().unwrap().into())
+        let page = self
+            .service
+            .resource_history(ResourceHistoryParams::of(EDITOR));
+        let page = page.await.map_err(unavailable)?;
+        Ok(page.points.len())
     }
 
     /// The live part of the daemon works without the person's preferences, and says so.
@@ -155,9 +150,11 @@ impl Daemon {
             error.starts_with("resource history unavailable: "),
             "{error}"
         );
-        let params = json!({"since_ms": 0});
-        let energy = self.call("applications.energyOverview", params).await;
-        assert_eq!(energy["error"]["code"], "daemon-unavailable");
+        let all = EnergyOverviewParams {
+            since_ms: 0,
+            limit: 10,
+        };
+        unavailable(self.service.energy_overview(all).await.unwrap_err());
     }
 
     async fn until(&self, state: State) -> Persistence {
@@ -187,10 +184,19 @@ impl Daemon {
         .await;
     }
 
-    async fn choose(&self, question: i64, choice: Choice) -> Value {
-        let params = serde_json::to_value(Choose { question, choice }).unwrap();
-        within(self.call("applications.persistence.choose", params)).await
+    async fn choose(
+        &self,
+        question: i64,
+        choice: Choice,
+    ) -> Result<Persistence, Refused<NotChosen>> {
+        within(self.service.choose_persistence(Choose { question, choice })).await
     }
+}
+
+/// The sentence of an error that says that there is no history now.
+fn unavailable(error: anyhow::Error) -> String {
+    let why = error.downcast::<crate::history::HistoryUnavailable>();
+    why.expect("unavailable").to_string()
 }
 
 async fn within<T>(work: impl Future<Output = T>) -> T {
@@ -244,7 +250,8 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     let ready = daemon.until(State::Ready).await;
     assert_eq!(ready, Persistence::ready(None));
     // The event that makes the shell ask again.
-    within(async { while states.recv().await.unwrap().settings == before.settings {} }).await;
+    let heard = states.wait_for(|now| now.settings != before.settings);
+    drop(within(heard).await.unwrap());
     assert_eq!(daemon.category().await, "browser");
     assert_eq!(daemon.catalog_error().await, None);
     daemon.record().await;
@@ -296,9 +303,7 @@ async fn asks_at_start(problem: Problem) {
     // The history is in a file of its own.
     daemon.record().await;
     assert_eq!(daemon.points().await, Ok(1));
-    // The same question over the socket, and nothing has happened to the file.
-    let reply = daemon.call("applications.persistence", json!({})).await;
-    assert_eq!(reply["data"]["persistence"]["question"]["id"], question.id);
+    // Nothing has happened to the file.
     let after = std::fs::read(database(daemon.directory.path())).ok();
     assert_eq!(before, after, "nobody chose anything");
     daemon.stop().await;
@@ -350,7 +355,7 @@ async fn a_database_damaged_while_running_is_asked_about_and_restored_from_its_s
         "the history is in another file"
     );
     let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     let now = daemon.until(State::Ready).await;
     let recovery = now.last_recovery.unwrap();
     assert_eq!(recovery.restored_from_ms, question.snapshot_ms);
@@ -373,7 +378,7 @@ async fn starting_empty_forgets_the_preferences_and_keeps_the_old_file() {
     daemon.until_category("browser").await;
     let question = daemon.damage().await.question.unwrap();
     let reply = daemon.choose(question.id, Choice::StartEmpty).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     let recovery = daemon.until(State::Ready).await.last_recovery.unwrap();
     assert_eq!(recovery.restored_from_ms, None);
     let kept = std::fs::read(&recovery.kept[0]).unwrap();
@@ -394,7 +399,7 @@ async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() 
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let question = daemon.until(State::Broken).await.question.unwrap();
     let reply = daemon.choose(question.id, Choice::TryAgain).await;
-    assert_eq!(reply["error"]["code"], "operation-failed", "{reply}");
+    assert_eq!(reply, Err(Refused::Said(NotChosen::StillBroken)));
     let still = daemon.until(State::Broken).await.question.unwrap();
     let file = std::fs::read(database(daemon.directory.path())).unwrap();
     assert!(file.starts_with(b"not a database"), "nothing was replaced");
@@ -403,7 +408,7 @@ async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() 
         std::fs::write(file, data).unwrap();
     }
     let reply = daemon.choose(still.id, Choice::TryAgain).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     daemon.until(State::Ready).await;
     daemon.until_category("browser").await;
     assert_eq!(daemon.points().await, Ok(1));
@@ -419,10 +424,10 @@ async fn without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing()
     assert_eq!(question.snapshot_ms, None);
     assert_eq!(question.choices, [Choice::StartEmpty, Choice::TryAgain]);
     let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
-    assert_eq!(reply["error"]["code"], "validation-error", "{reply}");
+    assert_eq!(reply, Err(Refused::Said(NotChosen::NoSnapshot)));
     let question = daemon.until(State::Broken).await.question.unwrap();
     let reply = daemon.choose(question.id, Choice::StartEmpty).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     daemon.until(State::Ready).await;
     daemon.set_category("text").await.unwrap();
     daemon.stop().await;
@@ -434,18 +439,18 @@ async fn an_answer_that_comes_too_late_does_nothing() {
     daemon.until_category("browser").await;
     // Nothing was asked.
     let reply = daemon.choose(1, Choice::StartEmpty).await;
-    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    assert_eq!(reply, Err(Refused::Said(NotChosen::NotBroken)));
     let question = daemon.damage().await.question.unwrap();
     // Another question was asked.
     let reply = daemon.choose(question.id - 1, Choice::StartEmpty).await;
-    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    assert_eq!(reply, Err(Refused::Said(NotChosen::Outdated)));
     assert_eq!(daemon.service.persistence().state, State::Broken);
     let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     daemon.until(State::Ready).await;
     // The second of two dialogs is answered after the first one.
     let reply = daemon.choose(question.id, Choice::StartEmpty).await;
-    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    assert_eq!(reply, Err(Refused::Said(NotChosen::NotBroken)));
     daemon.until_category("media").await;
     daemon.stop().await;
 }
@@ -493,11 +498,9 @@ async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
         storage.write(&ready, behind).await.unwrap();
         assert_eq!(daemon.category().await, "media", "not known in memory");
         daemon.faults.once(fault);
-        let change = json!({"target_id": EDITOR, "category": "text"});
-        let reply = daemon.call("applications.settings.update", change).await;
-        assert_eq!(reply["error"]["code"], "outcome-unknown", "{reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(!message.contains("cannot be saved"), "{message}");
+        let refused = daemon.set_category("text").await.unwrap_err();
+        let refused = refusal::<NotChanged>(refused);
+        assert_eq!(refused, Refused::Unknown(Unknown::Unconfirmed));
         daemon.until_category(expected).await;
         daemon.set_category("code").await.unwrap();
         assert_eq!(daemon.category().await, "code");
@@ -510,23 +513,18 @@ async fn without_a_state_directory_the_history_says_so() {
     let service = ApplicationService::build();
     let state = service.persistence();
     assert_eq!((state.state, state.retrying), (State::Without, false));
-    let api = ApiService::new(Arc::clone(&service));
-    for (method, params) in [
-        ("applications.history", json!({"target_id": "app"})),
-        ("applications.energyOverview", json!({"since_ms": 0})),
-    ] {
-        let reply = api.dispatch_owned(method, params, None).await;
-        assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert_eq!(
-            message,
-            "resource history unavailable: there is no state directory to keep it in"
-        );
-    }
-    let answer = json!({"question": 1, "choice": "start-empty"});
-    let method = "applications.persistence.choose";
-    let reply = api.dispatch_owned(method, answer, None).await;
-    assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
+    let why = "resource history unavailable: there is no state directory to keep it in";
+    let page = service.resource_history(ResourceHistoryParams::of("app"));
+    assert_eq!(unavailable(page.await.unwrap_err()), why);
+    let all = EnergyOverviewParams {
+        since_ms: 0,
+        limit: 10,
+    };
+    let energy = service.energy_overview(all).await;
+    assert_eq!(unavailable(energy.unwrap_err()), why);
+    let (question, choice) = (1, Choice::StartEmpty);
+    let reply = service.choose_persistence(Choose { question, choice });
+    assert_eq!(reply.await, Err(Refused::Said(NotChosen::Unavailable)));
     service.shutdown().await;
 }
 
@@ -597,9 +595,7 @@ async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
     let question = daemon.damage().await.question.unwrap();
     daemon.service.stop.send_replace(true);
     let reply = daemon.choose(question.id, Choice::StartEmpty).await;
-    assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
-    let message = reply["error"]["message"].as_str().unwrap();
-    assert!(message.contains("is being carried out"), "{message}");
+    assert_eq!(reply, Err(Refused::Unknown(Unknown::Unconfirmed)));
     within(async {
         while daemon.service.databases.preferences.ready().is_err() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -996,7 +992,7 @@ async fn preferences_of_another_engine_wait_for_the_person() {
     daemon.runs_without_preferences().await;
     assert_eq!(daemon.points().await, Ok(1));
     let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.is_ok(), "{reply:?}");
     let recovery = daemon.until(State::Ready).await.last_recovery.unwrap();
     assert!(recovery.reason.contains("going back"), "the file is kept");
     assert!(std::fs::read(&recovery.kept[0]).unwrap() == before);
@@ -1094,9 +1090,12 @@ async fn a_change_leaves_the_other_field_as_it_is_stored() {
     let ready = storage.ready().unwrap();
     let behind = vec![store::sql!(behind)];
     storage.write(&ready, behind).await.unwrap();
-    let change = json!({"target_id": EDITOR, "new_workspace": true});
-    let reply = daemon.call("applications.settings.update", change).await;
-    assert_eq!(reply["ok"], true, "{reply}");
+    let change = UpdateSettingsParams {
+        target_id: EDITOR.into(),
+        new_workspace: Some(true),
+        ..Default::default()
+    };
+    daemon.service.update_settings(change).await.unwrap();
     let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
     daemon.until_category("browser").await;
     daemon.stop().await;

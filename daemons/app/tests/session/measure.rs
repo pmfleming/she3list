@@ -1,18 +1,17 @@
-//! Memory, start time and idle processor time of a build of the daemon, with a day of
-//! made-up history and 1500 programs. For a comparison run it with two builds:
+//! Memory, start time and idle processor time of the daemon, with a day of made-up history
+//! and 1500 programs. For a comparison run it in the folders of two builds: a caller and a
+//! daemon of different builds do not speak with each other.
 //!
 //! ```text
-//! APP_DAEMON_TEST_BINARY=/path/to/app-daemon cargo test --profile store -p app-daemon \
-//!     --test session measure -- --ignored --nocapture
+//! cargo test --profile store -p app-daemon --test session measure -- --ignored --nocapture
 //! ```
-use super::{
-    socket::Peer,
-    support::{Session, call, tool},
-};
+use super::support::{Session, no, query, refresh, tool};
 use anyhow::{Context, Result};
-use app_api::model::{ApplicationResourceHistory, ResourceHistoryPoint};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use app_api::{
+    applications::{History, ResourcesChanged},
+    params::{QueryParams, ResourceHistoryParams},
+};
+use serde_json::json;
 use std::{
     collections::BTreeSet,
     fs,
@@ -37,24 +36,12 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
             ),
         )?;
     }
-    call(&session.proxy().await?, "applications.refresh", json!({})).await?;
+    refresh(&mut session.peer().await?).await?;
     tokio::time::sleep(Duration::from_secs(1)).await;
     session.terminate().await?;
     let state = session.root.path().join("state");
-    let before = state.join("app-daemon/resource-history-turso-v1.db");
-    let after = state.join("she3list/she3list.apphistory.db");
-    if before.exists() {
-        seed(
-            &before,
-            "resource_points",
-            "cursor_epochs(target_id,epoch)",
-            false,
-        )
-        .await?;
-    } else {
-        let epochs = "apphistory__cursor_epochs(target_id,last_ms,epoch)";
-        seed(&after, "apphistory__resource_points", epochs, true).await?;
-    }
+    let file = state.join("she3list/she3list.apphistory.db");
+    seed(&file).await?;
 
     // One start says little: the same build differs by several megabytes.
     let (mut starts, mut pages) = (Vec::new(), Vec::new());
@@ -69,14 +56,13 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let process = process(&session)?;
         fresh.push(memory(&process)?);
-        let proxy = session.proxy().await?;
+        let mut peer = session.peer().await?;
         for round in 0..8 {
             let target = format!("app-{:04}.desktop", round % APPLICATIONS);
             let began = Instant::now();
-            let params = json!({"target_id": target, "limit": 1000});
-            let reply = call(&proxy, "applications.history", params).await?;
-            let points = &reply["data"]["history"]["points"];
-            anyhow::ensure!(points.as_array().map(Vec::len) == Some(1000), "{reply}");
+            let params = ResourceHistoryParams::of(target);
+            let page = peer.call::<History>(&params).await?.map_err(no)?;
+            anyhow::ensure!(page.points.len() == 1000, "{}", page.points.len());
             pages.push(began.elapsed());
         }
         used.push(memory(&process)?);
@@ -99,12 +85,7 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
     );
     println!("anonymous MB, idle after that: {}", memory(&process)?);
     session.terminate().await?;
-    for file in [
-        before,
-        after,
-        state.join("app-daemon/software-catalog-turso-v1.db"),
-        state.join("she3list/she3list.app.db"),
-    ] {
+    for file in [file, state.join("she3list/she3list.app.db")] {
         if let Ok(data) = file.metadata() {
             let name = file
                 .file_name()
@@ -118,23 +99,21 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
 }
 
 /// One day of points, written past the daemon, which does not run.
-async fn seed(path: &Path, table: &str, epochs: &str, short: bool) -> Result<()> {
+async fn seed(path: &Path) -> Result<()> {
     let database = turso::Builder::new_local(path.to_str().context("path")?);
     let database = database.build().await?;
     let connection = database.connect()?;
     connection.execute("BEGIN", ()).await?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let end = now / 15_000 * 15_000;
-    let sql = format!(
-        "INSERT INTO {table}(target_id,timestamp_ms,start_ms,payload,m0_value,m0_peak,m1_value,m1_peak) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
-    );
+    let sql = "INSERT INTO apphistory__resource_points(target_id,timestamp_ms,start_ms,payload,m0_value,m0_peak,m1_value,m1_peak) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)";
     for application in 0..APPLICATIONS {
         let id = format!("app-{application:04}.desktop");
         for index in 0..POINTS {
             let time = end - (POINTS - index) * 15_000;
             let cpu = (index % 40) as f64 / 10.0;
             let memory = 300_000_000 + index * 4096;
-            let payload = payload(&point(time, cpu, memory)?, short)?;
+            let payload = payload(time, cpu, memory);
             let memory = memory as f64;
             let values = turso::params![
                 id.as_str(),
@@ -146,13 +125,11 @@ async fn seed(path: &Path, table: &str, epochs: &str, short: bool) -> Result<()>
                 memory,
                 memory
             ];
-            connection.execute(sql.as_str(), values).await?;
+            connection.execute(sql, values).await?;
         }
-        let epochs = if short {
-            format!("INSERT INTO {epochs} VALUES (?1,{end},?2)")
-        } else {
-            format!("INSERT INTO {epochs} VALUES (?1,?2)")
-        };
+        let epochs = format!(
+            "INSERT INTO apphistory__cursor_epochs(target_id,last_ms,epoch) VALUES (?1,{end},?2)"
+        );
         connection.execute(epochs, [id.as_str(), "epoch"]).await?;
     }
     connection.execute("COMMIT", ()).await?;
@@ -160,8 +137,9 @@ async fn seed(path: &Path, table: &str, epochs: &str, short: bool) -> Result<()>
 }
 
 /// An application with a window that computes, reads a little and has no graphics.
-fn point(time: u64, cpu: f64, memory: u64) -> Result<ResourceHistoryPoint> {
-    Ok(serde_json::from_value(json!({
+/// It is the text in the database, see `history/payload.rs`.
+fn payload(time: u64, cpu: f64, memory: u64) -> String {
+    json!({
         "timestamp_ms": time, "duration_ms": 15_000, "coverage": 1.0, "sample_count": 1,
         "cpu_percent": cpu * 16.0, "cpu_percent_of_machine": cpu, "memory_bytes": memory,
         "memory_rss_bytes": memory + 90_000_000, "memory_pss_bytes": memory,
@@ -175,30 +153,8 @@ fn point(time: u64, cpu: f64, memory: u64) -> Result<ResourceHistoryPoint> {
         "energy_confidence": "low",
         "availability": {"cpu": true, "memory": true, "storage": true, "energy": true},
         "peaks": {"cpu_percent": cpu * 16.0, "cpu_percent_of_machine": cpu, "memory_bytes": memory}
-    }))?)
-}
-
-/// As each version of the daemon stores it: `history/payload.rs`.
-fn payload(point: &ResourceHistoryPoint, short: bool) -> Result<String> {
-    fn shorten(fields: &mut Value) {
-        if let Some(fields) = fields.as_object_mut() {
-            fields.retain(|name, value| {
-                if name != "availability" {
-                    shorten(value);
-                }
-                *value != json!(0)
-                    && *value != json!(0.0)
-                    && *value != json!({})
-                    && *value != json!("")
-            });
-        }
-    }
-    let mut value = serde_json::to_value(point)?;
-    if short {
-        shorten(&mut value);
-        return Ok(value.to_string());
-    }
-    Ok(serde_json::to_string(point)?)
+    })
+    .to_string()
 }
 
 fn process(session: &Session) -> Result<PathBuf> {
@@ -258,8 +214,7 @@ impl Busy {
             }));
         }
         session.compositor.set(&json!(windows).to_string());
-        let proxy = session.proxy().await?;
-        call(&proxy, "applications.refresh", json!({})).await?;
+        refresh(&mut session.peer().await?).await?;
         Ok(Self(processes))
     }
 }
@@ -288,26 +243,26 @@ fn written(process: &Path) -> Result<u64> {
 async fn measure_reading() -> Result<()> {
     let session = Session::start(true).await?;
     let _busy = Busy::start(&session).await?;
-    let proxy = session.proxy().await?;
+    let mut peer = session.peer().await?;
     let daemon = process(&session)?;
-    let question = |limit| {
-        let params = json!({"query": "busy", "limit": limit});
-        call(&proxy, "applications.query", params)
+    let question = |limit| QueryParams {
+        query: "busy".into(),
+        limit,
+        ..QueryParams::default()
     };
-    question(1).await?;
+    query(&mut peer, &question(1)).await?;
     tokio::time::sleep(Duration::from_secs(4)).await;
     let (ticks, bytes) = (processor(&daemon)?, written(&daemon)?);
     for _ in 0..4 {
-        question(1).await?;
+        query(&mut peer, &question(1)).await?;
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     let ticks = processor(&daemon)? - ticks;
     let bytes = written(&daemon)? - bytes;
     println!("asked for 40 s: {ticks} ticks of 10 ms, {bytes} bytes written");
-    let running = question(100).await?;
-    let running = running["data"]["applications"]["applications"].as_array();
-    let running = running.context("applications")?.iter();
-    let running = running.filter(|it| it["running"] == true).count();
+    let running = query(&mut peer, &question(100)).await?;
+    let running = running.applications.iter();
+    let running = running.filter(|it| it.runtime.running).count();
     anyhow::ensure!(running == BUSY, "{running} are running");
     Ok(())
 }
@@ -317,26 +272,27 @@ async fn recorded(watched: bool, lasting: Duration) -> Result<()> {
     let session = Session::start(true).await?;
     let _busy = Busy::start(&session).await?;
     let daemon = process(&session)?;
-    let mut peer = Peer::open(&session).await?;
+    let mut peer = session.peer().await?;
     // The start asked for something, and that counts for 15 s.
     tokio::time::sleep(Duration::from_secs(17)).await;
+    let mut watching = None;
     if watched {
-        let streams = json!({"op": "subscribe", "streams": [app_api::stream::RESOURCES]});
-        peer.request(streams).await?;
+        watching = Some(peer.watch::<ResourcesChanged>(&()).await?);
     }
     let (ticks, bytes) = (processor(&daemon)?, written(&daemon)?);
     let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let began = Instant::now();
     let mut readings = 0;
-    if !watched {
-        // Nothing comes, and waiting for it ends with an error before long.
+    if watching.is_none() {
         tokio::time::sleep(lasting).await;
     }
-    while began.elapsed() < lasting {
+    while let Some(watching) = &mut watching
+        && began.elapsed() < lasting
+    {
         let left = lasting.saturating_sub(began.elapsed());
-        let event = peer.event(app_api::stream::RESOURCES);
-        if let Ok(event) = tokio::time::timeout(left, event).await {
-            readings += usize::from(event?["event"] == "changed");
+        if let Ok(event) = tokio::time::timeout(left, watching.state()).await {
+            event?;
+            readings += 1;
         } else {
             break;
         }
@@ -346,9 +302,12 @@ async fn recorded(watched: bool, lasting: Duration) -> Result<()> {
     // What waits in memory is written before the answer.
     let (mut points, mut first) = (0, Vec::new());
     for index in 0..BUSY {
-        let params = json!({"target_id": format!("busy-{index}.desktop"), "since_ms": since, "limit": 10_000});
-        let reply = peer.call("applications.history", params).await?;
-        let found = ApplicationResourceHistory::deserialize(&reply["data"]["history"])?.points;
+        let params = ResourceHistoryParams {
+            since_ms: Some(since),
+            limit: 10_000,
+            ..ResourceHistoryParams::of(format!("busy-{index}.desktop"))
+        };
+        let found = peer.call::<History>(&params).await?.map_err(no)?.points;
         points += found.len();
         if index == 0 {
             first = found
@@ -411,9 +370,10 @@ async fn measure_a_watcher_that_hangs() -> Result<()> {
             .collect())
     };
     let before = sockets()?;
-    let mut peer = Peer::open(&session).await?;
-    let streams = json!({"op": "subscribe", "streams": [app_api::stream::RESOURCES]});
-    peer.request(streams).await?;
+    let mut peer = session.peer().await?;
+    let mut watching = peer.watch::<ResourcesChanged>(&()).await?;
+    watching.state().await?;
+    peer.hang();
     let began = Instant::now();
     let own: BTreeSet<_> = sockets()?.difference(&before).cloned().collect();
     anyhow::ensure!(own.len() == 1, "{own:?}");
@@ -421,11 +381,6 @@ async fn measure_a_watcher_that_hangs() -> Result<()> {
         anyhow::ensure!(began.elapsed() < Duration::from_secs(1800), "still open");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let lasted = began.elapsed();
-    let mut heard = 0;
-    while peer.event(app_api::stream::RESOURCES).await.is_ok() {
-        heard += 1;
-    }
-    println!("between hanging and the end: {lasted:?}, {heard} events in the buffer");
+    println!("between hanging and the end: {:?}", began.elapsed());
     Ok(())
 }

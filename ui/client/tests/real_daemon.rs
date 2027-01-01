@@ -6,10 +6,13 @@
 //! both together" in `ui/README.md`), so the test is told where it is:
 //!
 //! ```text
-//! nix develop -c cargo build --locked -p app-daemon
-//! SHE3LIST_APP_DAEMON=$PWD/target/debug/app-daemon \
+//! nix develop -c cargo build --locked --profile store -p app-daemon
+//! SHE3LIST_APP_DAEMON=$PWD/target/store/app-daemon \
 //!     ./dev cargo test --locked -p client --test real_daemon -- --nocapture
 //! ```
+//!
+//! Both have to be made from the same files, or they are two builds and do not speak with
+//! each other.
 //!
 //! What the daemon needs is written down in its own tests,
 //! `daemons/app/tests/support/mod.rs`.
@@ -22,16 +25,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use app_api::events::{Data, Event};
-use app_api::methods::{OperationStatus, Refresh, Revision};
-use app_api::model::ApplicationPage;
-use app_api::params::{OperationStatusParams, QueryParams};
-use app_api::replies::ErrorCode;
-use app_api::{AppDaemon, SOCKET, stream};
-use client::{Client, Error, Limits, NotSent, Options, Presence, Subscription, Update, Why};
+use app_api::AppDaemon;
+use app_api::applications::{
+    Changed, Execute, Operation, OperationStatus, Refresh, Revision, UpdateSettings,
+};
+use app_api::model::{ApplicationPage, OperationStatus as Status};
+use app_api::params::{
+    ApplicationAction, ExecuteParams, OperationParams, QueryParams, UpdateSettingsParams,
+};
+use app_api::refusals::NoOperation;
+use client::api::{Daemon, Watch};
+use client::socket::{Fingerprint, Mismatch, Opening, Refused};
+use client::{AskError, FrameClient, Limits, NotSent, Presence, Subscription, Update, Why};
 use futures_lite::future::{block_on, or};
 use rustix::process::{Pid, Signal, kill_process};
-use serde_json::json;
 
 const DAEMON: &str = "SHE3LIST_APP_DAEMON";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -73,6 +80,7 @@ impl Session {
         }
         let run = root.path().join("run");
         fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        takes_every_launch(&root.path().join("bin/uwsm-app"));
         play_compositor(&run.join("hypr/fixture"));
         let (bus, address) = private_bus(root.path());
         Self {
@@ -84,7 +92,9 @@ impl Session {
     }
 
     fn socket(&self) -> PathBuf {
-        self.root.path().join(format!("run/{SOCKET}.sock"))
+        self.root
+            .path()
+            .join(format!("run/{}.sock", AppDaemon::SOCKET))
     }
 
     fn install(&self, name: &str) {
@@ -122,6 +132,15 @@ impl Session {
         }
         Process(command.spawn().unwrap())
     }
+}
+
+/// A program that starts what it is told to, as far as the daemon can see.
+fn takes_every_launch(path: &Path) {
+    let folders = std::env::var_os("PATH").unwrap();
+    let shell = std::env::split_paths(&folders).map(|it| it.join("sh"));
+    let shell = shell.into_iter().find(|it| it.is_file()).expect("a shell");
+    fs::write(path, format!("#!{}\nexit 0\n", shell.display())).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// Without service folders, so that nothing can be started through it.
@@ -186,14 +205,26 @@ fn wait<T>(what: &str, work: impl Future<Output = T>) -> T {
     found.unwrap_or_else(|| panic!("waited in vain: {what}"))
 }
 
-fn refresh(client: &Client<AppDaemon>) -> ApplicationPage {
-    let params = QueryParams {
-        query: String::new(),
-        category: String::new(),
-        generation: 1,
-        limit: 10,
-    };
-    wait("a refresh", client.call::<Refresh>(&params, PATIENCE)).unwrap()
+type Updates<W> = Subscription<<W as Watch>::State, AskError<<W as Watch>::Refused>>;
+type Heard<W> = Update<<W as Watch>::State, AskError<<W as Watch>::Refused>>;
+
+fn start<D: Daemon>(daemon: D, socket: &Path, limits: Limits) -> FrameClient<D> {
+    let (client, work) = FrameClient::new(daemon, socket, limits);
+    std::thread::spawn(move || block_on(work));
+    client
+}
+
+/// The daemons of the test live for seconds only, and the pauses would grow with each.
+fn impatient() -> Limits {
+    Limits {
+        longest_pause: 500,
+        ..Limits::default()
+    }
+}
+
+fn refresh(client: &FrameClient<AppDaemon>) -> ApplicationPage {
+    let asked = client.call::<Refresh>(&QueryParams::default(), PATIENCE);
+    wait("a refresh", asked).unwrap()
 }
 
 fn names(page: &ApplicationPage) -> Vec<&str> {
@@ -203,78 +234,87 @@ fn names(page: &ApplicationPage) -> Vec<&str> {
     ids
 }
 
-fn until(
+/// The first of what comes that `wanted` makes something of.
+fn until<W: Watch, T>(
     what: &str,
-    changes: &mut Subscription<Event<'static>>,
-    wanted: impl Fn(&Update<Event<'static>>) -> bool,
-) {
+    updates: &mut Updates<W>,
+    wanted: impl Fn(Heard<W>) -> Option<T>,
+) -> T {
     wait(what, async {
         loop {
-            let update = changes.next().await.expect("the client has stopped");
-            if wanted(&update) {
-                return;
+            let update = updates.next().await.expect("the client has stopped");
+            if let Some(found) = wanted(update) {
+                return found;
             }
         }
+    })
+}
+
+/// After the daemon has come, the state is there without a question.
+fn began(what: &str, changes: &mut Updates<Changed>) -> u64 {
+    until::<Changed, _>(what, changes, |it| {
+        matches!(it, Update::Began).then_some(())
     });
+    match wait(what, changes.next()) {
+        Some(Update::Event(state)) => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn away(what: &str, changes: &mut Updates<Changed>, why: &Why) {
+    until::<Changed, _>(what, changes, |it| {
+        matches!(it, Update::Away(it) if it == *why).then_some(())
+    });
+}
+
+fn program() -> Option<PathBuf> {
+    let Some(program) = std::env::var_os(DAEMON) else {
+        println!("skipped: {DAEMON} does not say where the daemon is");
+        return None;
+    };
+    Some(fs::canonicalize(program).expect(DAEMON))
 }
 
 #[test]
 fn the_real_daemon_comes_goes_and_comes_back() {
-    let Some(program) = std::env::var_os(DAEMON) else {
-        println!("skipped: {DAEMON} does not say where the daemon is");
-        return;
-    };
-    let program = fs::canonicalize(program).expect(DAEMON);
+    let Some(program) = program() else { return };
     let session = Session::new(program);
     session.install("first");
 
     // The shell is there before the daemon.
-    // Its daemons live for seconds only, and the pauses would grow with each.
-    let limits = Limits {
-        longest_pause: 500,
-        ..Limits::default()
-    };
-    let (client, work) = Client::new(Options::new(AppDaemon, session.socket()).limits(limits));
-    std::thread::spawn(move || block_on(work));
-    let mut changes = client.subscribe(&[stream::APPLICATIONS, stream::OPERATION], Event::parse);
-    let away = |why| move |it: &Update<_>| matches!(it, Update::Away(it) if *it == why);
-    let began = |it: &Update<_>| *it == Update::Began;
-    until("no daemon", &mut changes, away(Why::NotRunning));
+    let client = start(AppDaemon, &session.socket(), impatient());
+    let mut changes = client.watch::<Changed>(&());
+    away("no daemon", &mut changes, &Why::NotRunning);
 
     let mut daemon = session.daemon();
-    until("the first start", &mut changes, began);
+    let before = began("the first start", &mut changes);
     assert_eq!(client.presence(), Presence::Here);
     assert_eq!(names(&refresh(&client)), ["first.desktop"]);
 
     // More at once than the daemon takes from one connection.
     let asked: Vec<_> = (0..40)
-        .map(|_| client.call::<Revision>(&json!({}), PATIENCE))
+        .map(|_| client.call::<Revision>(&(), PATIENCE))
         .collect();
     for asked in asked {
         wait("a revision", asked).unwrap();
     }
 
-    let nothing = OperationStatusParams {
+    let nothing = OperationParams {
         operation_id: "nothing".into(),
     };
     let refused = client.call::<OperationStatus>(&nothing, PATIENCE);
-    let Err(Error::Refused(error)) = wait("a refusal", refused) else {
-        panic!("not refused");
-    };
     assert_eq!(
-        ErrorCode::parse(&error.code),
-        Some(ErrorCode::RequestNotFound)
+        wait("a refusal", refused),
+        Err(AskError::Refused(Refused::Said(NoOperation::NotKnown)))
     );
 
-    // The event comes, and what it is about can be read.
+    // A change comes, and what it is about can be read.
     session.install("second");
     let page = refresh(&client);
     assert_eq!(names(&page), ["first.desktop", "second.desktop"]);
-    until(
-        "a change",
-        &mut changes,
-        |it| matches!(it, Update::Event(event) if matches!(event.data, Data::Changed(_))),
-    );
+    until::<Changed, _>("a change", &mut changes, |it| {
+        matches!(it, Update::Event(now) if now != before).then_some(())
+    });
 
     for round in 0..2 {
         if round == 0 {
@@ -284,19 +324,135 @@ fn the_real_daemon_comes_goes_and_comes_back() {
             let pid = Pid::from_child(&daemon.0);
             kill_process(pid, Signal::TERM).unwrap();
         }
-        until("the end", &mut changes, away(Why::NotRunning));
+        away("the end", &mut changes, &Why::NotRunning);
         daemon.0.wait().unwrap();
+        let asked = client.call::<Revision>(&(), PATIENCE);
         assert_eq!(
-            wait(
-                "a request without a daemon",
-                client.call::<Revision>(&json!({}), PATIENCE)
-            ),
-            Err(Error::NotSent(NotSent::Away(Why::NotRunning)))
+            wait("a request without a daemon", asked),
+            Err(AskError::NotSent(NotSent::Away(Why::NotRunning)))
         );
         daemon = session.daemon();
-        until("the next start", &mut changes, began);
+        began("the next start", &mut changes);
         let page = refresh(&client);
         assert_eq!(names(&page), ["first.desktop", "second.desktop"]);
     }
     println!("the real daemon was started three times");
+}
+
+#[test]
+fn a_reader_that_is_too_slow_for_the_real_daemon_gets_the_whole_state() {
+    const CHANGES: usize = 12;
+    let Some(program) = program() else { return };
+    let session = Session::new(program);
+    session.install("first");
+    let _daemon = session.daemon();
+    let limits = Limits {
+        events: 4,
+        ..impatient()
+    };
+    let client = start(AppDaemon, &session.socket(), limits);
+    let mut quick = client.watch::<Changed>(&());
+    let mut last = began("the start", &mut quick);
+    // Nobody reads this one for a while.
+    let mut slow = client.watch::<Changed>(&());
+    for number in 0..CHANGES {
+        let params = UpdateSettingsParams {
+            target_id: "first.desktop".into(),
+            category: Some(Some(["code", "media"][number % 2].into())),
+            ..UpdateSettingsParams::default()
+        };
+        wait(
+            "a preference",
+            client.call::<UpdateSettings>(&params, PATIENCE),
+        )
+        .unwrap();
+        let before = last;
+        last = until::<Changed, _>("a change", &mut quick, |it| match it {
+            Update::Event(now) if now != before => Some(now),
+            Update::Away(why) => panic!("{why}"),
+            _ => None,
+        });
+    }
+    // What `quick` has heard last may be a change of the start, and the last one still come.
+    let now = began("how things are", &mut client.watch::<Changed>(&()));
+    let missed = until::<Changed, _>("the gap", &mut slow, |it| match it {
+        Update::Missed(missed) => Some(missed),
+        _ => None,
+    });
+    assert!(missed > 0);
+    // By itself.
+    until::<Changed, _>("the whole state", &mut slow, |it| match it {
+        Update::Event(state) => (state == now).then_some(()),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(client.presence(), Presence::Here);
+}
+
+#[test]
+fn a_launch_by_the_real_daemon_is_followed_to_its_end() {
+    let Some(program) = program() else { return };
+    let session = Session::new(program);
+    session.install("first");
+    let _daemon = session.daemon();
+    let client = start(AppDaemon, &session.socket(), impatient());
+    began("the start", &mut client.watch::<Changed>(&()));
+    refresh(&client);
+
+    let params = ExecuteParams::of("first.desktop", ApplicationAction::Launch);
+    let (asked, mut rest) = client.call_then::<Execute>(&params, PATIENCE);
+    let accepted = wait("the answer", asked).unwrap();
+    let mut told = Vec::new();
+    while let Some(update) = wait("what becomes of it", rest.next()) {
+        match update {
+            Update::Began => {}
+            Update::Event(now) => {
+                assert_eq!(now.id, accepted.id);
+                told.push(now);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let last = told.last().expect("at least how it is at first");
+    assert_eq!(last.status, Status::Completed, "{told:?}");
+
+    // It is over, and can still be looked at.
+    let mut again = client.watch::<Operation>(&accepted.id);
+    let state = until::<Operation, _>("the state after the end", &mut again, |it| match it {
+        Update::Event(state) => Some(state),
+        _ => None,
+    });
+    assert_eq!(state, *last);
+    assert_eq!(wait("the end", again.next()), None);
+}
+
+/// The daemon that a shell of another build believes to find.
+#[derive(Debug, Clone, Copy)]
+struct Older;
+
+impl Daemon for Older {
+    const OPENING: Opening = Opening {
+        fingerprint: Fingerprint::from_bytes([1; 32]),
+        ..AppDaemon::OPENING
+    };
+    const SOCKET: &'static str = AppDaemon::SOCKET;
+}
+
+#[test]
+fn a_shell_of_another_build_is_told_so_and_the_right_one_is_served() {
+    let Some(program) = program() else { return };
+    let session = Session::new(program);
+    let _daemon = session.daemon();
+    let client = start(AppDaemon, &session.socket(), impatient());
+    began("the start", &mut client.watch::<Changed>(&()));
+
+    let older = start(Older, &session.socket(), impatient());
+    let mismatch = Presence::Away(Why::Mismatch(Mismatch::OtherBuild));
+    let mut presences = older.presences();
+    wait("the mismatch", async {
+        while presences.next().await.as_ref() != Some(&mismatch) {}
+    });
+    // It stays so, and the daemon is not asked again and again.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(older.presence(), mismatch);
+    wait("a revision", client.call::<Revision>(&(), PATIENCE)).unwrap();
 }

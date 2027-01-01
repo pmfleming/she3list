@@ -5,6 +5,6 @@ fn main() -> anyhow::Result<()> {
         .transpose()?
         .unwrap_or(500);
     let report = app_daemon::benchmarks::run(iterations)?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    print!("{report}");
     Ok(())
 }

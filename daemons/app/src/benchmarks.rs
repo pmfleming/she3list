@@ -1,8 +1,6 @@
 //! Opt-in synthetic workload measurements; not part of the daemon's normal build.
-use serde::Serialize;
-use std::{hint::black_box, time::Instant};
+use std::{fmt::Write as _, time::Instant};
 
-#[derive(Serialize)]
 pub(crate) struct Measurement {
     name: &'static str,
     iterations: usize,
@@ -40,21 +38,37 @@ pub(crate) fn measure(name: &'static str, iterations: usize, mut run: impl FnMut
     }
 }
 
-/// Run reproducible query, identity, and sampling workloads and return JSON evidence.
+/// Run reproducible query, identity, and sampling workloads and say in lines of text what they took.
 /// Latencies use the allocation-counter allocator; allocation counts cover only
 /// the calling thread, not asynchronous disk workers. Fixture setup is excluded.
-pub fn run(iterations: usize) -> anyhow::Result<serde_json::Value> {
+pub fn run(iterations: usize) -> anyhow::Result<String> {
     anyhow::ensure!(
         (1..=10_000).contains(&iterations),
         "iterations must be in 1..=10000"
     );
     let mut measurements = crate::service::benchmarks::run(iterations)?;
     measurements.extend(crate::resources::benchmarks::run(iterations)?);
-    Ok(serde_json::json!({
-        "schema_version": 1,
-        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
-        "fixture": { "catalog_entries": 1000, "windows": 200, "processes": 1000, "active_processes": 256, "targets": 64 },
-        "allocation_scope": "calling thread; includes synthetic provider and counter updates",
-        "measurements": black_box(measurements),
-    }))
+    let mut report = format!(
+        "{} build; 1000 catalog entries, 200 windows, 1000 processes (256 active), 64 targets\n\
+         allocations are those of the calling thread, with the synthetic provider and counter updates\n",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+    );
+    for it in measurements {
+        writeln!(
+            report,
+            "{}: median {:.1} us, p95 {:.1} us, max {:.1} us; {:.1} allocations, {:.0} bytes ({} times)",
+            it.name,
+            it.median_us,
+            it.p95_us,
+            it.max_us,
+            it.allocations_per_iteration,
+            it.allocated_bytes_per_iteration,
+            it.iterations,
+        )?;
+    }
+    Ok(report)
 }
