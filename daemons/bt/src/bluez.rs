@@ -304,7 +304,7 @@ impl BluezBackend {
     }
 
     /// After a refusal, because what was expected did not come. If BlueZ does not say, it is
-    /// still what was asked, and the caller does not wait for that.
+    /// again what it was before, and the caller does not wait for that.
     async fn remember_what_is_true(&self) {
         let _ = tokio::time::timeout(Duration::from_secs(1), self.remember_runtime_state()).await;
     }

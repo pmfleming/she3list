@@ -103,6 +103,9 @@ enum Fact {
 #[derive(Default)]
 struct Asked {
     open: Vec<(u64, bool)>,
+    /// What is saved again if BlueZ refuses all that is open: what was saved before, or what
+    /// one of those was given who asked in the meantime.
+    without: Option<bool>,
     answered: u64,
 }
 
@@ -121,7 +124,7 @@ pub struct Expected<'a> {
 
 impl Expected<'_> {
     /// With the answer of BlueZ. After a refusal it is again as somebody else has asked who
-    /// still waits, perhaps for the opposite.
+    /// still waits, perhaps for the opposite, or else as it was before.
     pub fn answered<T>(self, answer: Result<T>) -> Result<T> {
         if answer.is_err() {
             self.store.refused(self.request, &self.facts);
@@ -295,6 +298,9 @@ impl ManagementStore {
         let mut saved = runtime.saved.clone();
         for fact in &facts {
             let asked = runtime.asked.entry(fact.clone()).or_default();
+            if asked.open.is_empty() {
+                asked.without = saved.get(fact);
+            }
             asked.open.push((request, value));
             saved.set(fact, Some(value));
         }
@@ -313,9 +319,8 @@ impl ManagementStore {
         for fact in facts {
             let asked = runtime.asked.entry(fact.clone()).or_default();
             asked.open.retain(|(open, _)| *open != request);
-            if let Some((_, value)) = asked.open.last() {
-                saved.set(fact, Some(*value));
-            }
+            let last = asked.open.last().map(|(_, value)| *value);
+            saved.set(fact, last.or(asked.without));
         }
         self.remember(&mut runtime.saved, saved);
     }
@@ -327,7 +332,10 @@ impl ManagementStore {
         for fact in facts {
             let asked = runtime.asked.entry(fact.clone()).or_default();
             asked.answered = answered;
-            asked.open.retain(|(open, _)| *open != request);
+            // It is not there any more if it was refused.
+            if let Some(at) = asked.open.iter().position(|(open, _)| *open == request) {
+                asked.without = Some(asked.open.remove(at).1);
+            }
         }
     }
 
@@ -598,6 +606,50 @@ mod tests {
         assert_eq!(store.runtime(), seen(false, false));
         store.remember_snapshot(store.observe(), seen(true, true));
         assert_eq!(store.runtime(), seen(true, true));
+    }
+
+    /// What BlueZ has refused is not for the next start to do.
+    #[test]
+    fn a_refusal_puts_back_what_was_there_before() {
+        fn refuse(asked: super::Expected<'_>) {
+            let refused = asked.answered::<()>(Err(anyhow::anyhow!("no")));
+            assert!(refused.is_err());
+        }
+        let store = ManagementStore::in_memory();
+        let adapter = ["adapter".to_owned()];
+        // Nothing was known of it.
+        refuse(store.expect_power(&adapter, false));
+        assert_eq!(store.runtime(), RuntimeState::default());
+
+        store.remember_snapshot(store.observe(), seen(true, true));
+        refuse(store.expect_power(&adapter, false));
+        refuse(store.expect_disconnected("peer"));
+        assert_eq!(store.runtime(), seen(true, true));
+
+        // Two who ask for opposite things, and both are refused.
+        let (off, on) = (
+            store.expect_power(&adapter, false),
+            store.expect_power(&adapter, true),
+        );
+        refuse(off);
+        refuse(on);
+        assert_eq!(store.runtime(), seen(true, true));
+
+        // BlueZ has done the first thing, or may still do it: that is there now.
+        for first in [Some(()), None] {
+            store.remember_snapshot(store.observe(), seen(true, true));
+            let (off, on) = (
+                store.expect_power(&adapter, false),
+                store.expect_power(&adapter, true),
+            );
+            match first {
+                Some(done) => off.answered(Ok(done)).unwrap(),
+                None => drop(off),
+            }
+            assert_eq!(store.runtime(), seen(true, true));
+            refuse(on);
+            assert_eq!(store.runtime(), seen(false, true));
+        }
     }
 
     #[test]

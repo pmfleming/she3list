@@ -1,4 +1,8 @@
-use std::{io::IsTerminal, sync::Arc};
+use std::{
+    io::{IsTerminal, Write},
+    process::ExitCode,
+    sync::Arc,
+};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -40,7 +44,7 @@ enum DebugCommand {
 
 // The daemon has threads of its own.
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(|| WithoutAddresses(std::io::stderr()))
         .with_target(true)
@@ -51,11 +55,14 @@ async fn main() -> Result<()> {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("bt_daemon=debug")),
         )
         .init();
-    let result = run().await;
-    if let Err(error) = &result {
-        tracing::error!(error = %error, error_chain = %format!("{error:#}"), "bt-daemon terminated with an error");
-    }
-    result
+    let Err(error) = run().await else {
+        return ExitCode::SUCCESS;
+    };
+    tracing::error!(error = %error, error_chain = %format!("{error:#}"), "bt-daemon terminated with an error");
+    // Also without the log. Returned from here, it would be written with its addresses.
+    let error = format!("Error: {error:?}\n");
+    let _ = WithoutAddresses(std::io::stderr()).write_all(error.as_bytes());
+    ExitCode::FAILURE
 }
 
 async fn run() -> Result<()> {

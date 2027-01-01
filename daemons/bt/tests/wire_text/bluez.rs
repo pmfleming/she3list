@@ -51,6 +51,7 @@ pub struct Held {
     pub calls: Arc<Mutex<Vec<String>>>,
     /// The calls that were answered, in this order.
     pub answered: Arc<Mutex<Vec<String>>>,
+    refused: Arc<Mutex<Vec<&'static str>>>,
     released: Arc<tokio::sync::Notify>,
 }
 
@@ -58,6 +59,13 @@ pub struct Held {
 impl Held {
     pub fn hold(&self, method: &'static str) {
         lock(&self.methods).push(method);
+    }
+    /// From now on `method` is answered with an error.
+    pub fn refuse(&self, method: &'static str) {
+        lock(&self.refused).push(method);
+    }
+    pub fn refuse_nothing(&self) {
+        lock(&self.refused).clear();
     }
     /// From now on every call is answered, but not those from before.
     pub fn forget(&self) {
@@ -179,10 +187,14 @@ impl Adapter {
         *lock(&self.powered)
     }
     #[zbus(property)]
-    async fn set_powered(&self, value: bool) {
+    async fn set_powered(&self, value: bool) -> fdo::Result<()> {
         self.held.pass("before Powered").await;
+        if lock(&self.held.refused).contains(&"Powered") {
+            return Err(fdo::Error::Failed("not now".into()));
+        }
         *lock(&self.powered) = value;
         self.held.pass("Powered").await;
+        Ok(())
     }
     #[zbus(property)]
     fn discoverable(&self) -> bool {
