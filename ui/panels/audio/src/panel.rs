@@ -15,10 +15,10 @@ use audio_core::seam::{Kind, News, Now, Setting, ThingId};
 use audio_core::seats::{SEATS, Window, window};
 use audio_core::show::{Bottom, Colour, Pin, Stage, Why, Word};
 use audio_core::wish::{Walk, Wish};
-use frame::Looks;
 use frame::parts::*;
 use frame::text::folded_letters;
 use frame::words::{Instead, Words};
+use frame::{Looks, Meant};
 use kit::because;
 use kit::chart::Spot;
 use kit::flow;
@@ -147,6 +147,8 @@ pub struct Audio {
     /// The one that waits behind the settings.
     behind: Option<FieldId>,
     press: Option<Press>,
+    /// Why the level is not in the hand any more, if somebody else has ended that.
+    taken: Option<String>,
     /// The drawing has to be brought up to date once the engine has done the rest.
     late: bool,
     /// What was noted last of a device that went.
@@ -228,6 +230,7 @@ impl Audio {
             open: None,
             behind: None,
             press: None,
+            taken: None,
             late: false,
             went: None,
             begun: [None; 4],
@@ -863,6 +866,9 @@ impl Audio {
         let said = self.voice().turn(&turn);
         for (word, (text, tone)) in turn.says.iter().zip(said) {
             self.note(&text, tone);
+            if matches!(word, Word::LevelElsewhere { .. } | Word::MutedElsewhere(_)) {
+                self.taken = Some(text.clone());
+            }
             // That one is a state of its own.
             last = (!matches!(word, Word::Gone)).then_some((text, tone));
         }
@@ -1114,6 +1120,7 @@ impl Audio {
     pub(crate) fn opens(&mut self) -> Vec<Act> {
         let turn = self.model.open(self.now());
         (self.pull, self.press, self.pointed) = (None, None, None);
+        self.taken = None;
         let mut acts = self.after(vec![turn]);
         // The rows may have another order, which is only seen in a new drawing.
         let home = self.home();
@@ -1162,6 +1169,87 @@ impl Audio {
             acts.push(Act::Tab(SOUND));
         }
         acts
+    }
+
+    /// What is asked for by a press on this button, see [`Looks::asks`]. Whoever has pressed for
+    /// something knows what the button does once that is done, so that is counted as done. But
+    /// what ends in asking for nothing is only counted when it is told: if it is refused, the
+    /// button still asks for the same, and may be pressed again at once.
+    fn press_would_ask(&self, id: CommandId) -> String {
+        let model = &self.model;
+        let Some(thing) = model.this() else {
+            return String::new();
+        };
+        let (id_of, kind) = (thing.id, thing.told.kind);
+        let begun = match model.errand.as_ref().map(|it| it.doing) {
+            Some(Doing::Using(id) | Doing::Music(id)) => Some(id),
+            _ => None,
+        };
+        let begun_of = |kind| begun.filter(|id| model.kind(*id) == Some(kind));
+        let muted = || self.stands(HEARD) == Some(false) && kind != Kind::Microphone;
+        match id {
+            // For a program it opens the picture, and for what is in use too.
+            GO | USE if kind != Kind::Program => {
+                if model.is_used(id_of) && begun_of(kind).is_none() {
+                    String::new()
+                } else {
+                    format!("use {id_of:?}")
+                }
+            }
+            MUTE => format!("mute {id_of:?}: {}", !muted()),
+            QUIETER | LOUDER => format!("move {id_of:?}, sounds again: {}", muted()),
+            GATE => {
+                let used = begun_of(Kind::Microphone);
+                // To shut them does no harm at any time.
+                if model.is_to_shut() && model.turning.is_none() && used.is_none() {
+                    String::new()
+                } else {
+                    format!("open {:?}", used.or(model.microphone))
+                }
+            }
+            MUSIC => {
+                let to = model.in_call().and_then(|it| model.other_microphone(it));
+                to.map_or_else(String::new, |to| format!("use {to:?}"))
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// What a press or a key on this would ask for, see [`Looks::asks`].
+    pub(crate) fn would_ask(&self, meant: Meant) -> String {
+        match meant {
+            Meant::Button(id) => self.press_would_ask(id),
+            Meant::Field(LEVEL) => {
+                let of = self.model.chosen;
+                format!("the level of {of:?}, open: {}", self.open == Some(LEVEL))
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// A press or a key came too late for what it was meant for, see [`Looks::lost`].
+    pub(crate) fn came_late(&mut self, meant: Meant) -> Option<Vec<Act>> {
+        match meant {
+            Meant::Button(id) => {
+                let wish = match id {
+                    MUTE => Some(Wish::Mute),
+                    QUIETER => Some(Wish::Quieter),
+                    LOUDER => Some(Wish::Louder),
+                    GATE => Some(Wish::Gate),
+                    _ => None,
+                };
+                let turn = self.model.press_was_late(self.now(), wish);
+                let says = self.does(vec![turn])?;
+                Some(vec![says])
+            }
+            // The keys had the level, and it is said once more why they have it no longer.
+            Meant::Field(LEVEL) => {
+                let text = self.taken.clone()?;
+                let label = self.words.keep(text);
+                Some(vec![Act::Say(Said::Own(label), Tone::Why, None)])
+            }
+            _ => None,
+        }
     }
 
     /// The panel's part of a command.
@@ -1418,7 +1506,7 @@ impl Audio {
     /// A picture is open.
     fn opened(&mut self, id: FieldId) -> Vec<Act> {
         self.open = Some(id);
-        self.pointed = None;
+        (self.pointed, self.taken) = (None, None);
         let mut turn = Turn::nothing();
         match id {
             LEVEL => turn = self.model.take(self.now()),
@@ -1518,6 +1606,7 @@ impl Host for Audio {
         self.query = string(engine.search().0).trim().into();
         match effect {
             Effect::Row(RowId(id)) => {
+                self.taken = None;
                 let turn = self.model.choose(self.now(), ThingId(*id));
                 self.sends(turn);
             }

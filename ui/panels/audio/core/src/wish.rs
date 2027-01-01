@@ -241,6 +241,28 @@ impl Model {
         Some(Why::JustChanged)
     }
 
+    /// A press for this did nothing, because its button had just changed: whoever pressed it
+    /// reads that now, and the next press is meant for what there is. Says more of the reason,
+    /// if more is known.
+    pub fn press_was_late(&mut self, now: Now, wish: Option<Wish>) -> Turn {
+        let mut turn = self.pass(now);
+        let moves = matches!(wish, Some(Wish::Mute | Wish::Quieter | Wish::Louder));
+        let why = match (wish, self.chosen) {
+            (_, Some(id)) if moves && self.is_hushed(id) => Some(Why::MutedJustNow),
+            (Some(Wish::Gate), _) if self.now.ms < self.shut => Some(Why::ShutJustNow),
+            _ if self.now.ms < self.guard => Some(Why::JustChanged),
+            _ => None,
+        };
+        self.guard = 0;
+        if matches!(wish, Some(Wish::Gate)) {
+            self.shut = 0;
+        }
+        if let Some(why) = why {
+            turn.say(Word::Why(why));
+        }
+        turn
+    }
+
     /// May this be begun now? For what is opened first and done later, such as a level
     /// that is taken into the hand.
     pub fn may(&mut self, now: Now, wish: Wish) -> Turn {

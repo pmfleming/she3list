@@ -9,7 +9,7 @@ use frame::looks::{
     Block, CommandLook, Commands, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook,
     PageLook, StageLook,
 };
-use frame::{Looks, Pictured};
+use frame::{Looks, Meant, Pictured};
 use gpui::{App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
 use kit::chart::{Drawing, Fitted, scaled, wide};
 use kit::declare::{Described, Kind as Told};
@@ -994,6 +994,14 @@ impl Looks for Audio {
             called: engine.marked().map(called),
             editing: engine.edit().is_some(),
         });
+    }
+
+    fn asks(&self, _: &Engine, meant: Meant) -> String {
+        self.would_ask(meant)
+    }
+
+    fn lost(&mut self, meant: Meant) -> Option<Vec<Act>> {
+        self.came_late(meant)
     }
 
     fn clock(&mut self, now: u64) {

@@ -28,7 +28,7 @@ use kit::flow;
 use kit::row::Fact;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::{Field, Value};
-use kit_core::core::ids::{FieldId, StateId};
+use kit_core::core::ids::{CommandId, FieldId, StateId};
 use kit_core::desk::words::{letters, sentence, string};
 
 use crate::Instead;
@@ -1013,6 +1013,230 @@ fn a_leap_upwards_waits_for_enter_or_for_the_hand_to_let_go() {
     assert_eq!(desk.says(), "Much louder · let go to set 80%");
     desk.lets_go(LEVEL, less).wait(200);
     assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![80], Some(80)));
+}
+
+/// `audio.level.muted`: the pointer and the keys, when something else mutes the speaker.
+#[test]
+fn a_mute_from_elsewhere_ends_a_pull_and_what_waits_for_enter() {
+    let says = "Laptop speaker muted elsewhere · take hold again to change it";
+    let muted = |desk: &mut Desk| {
+        assert_eq!(desk.open_field(), Some(LEVEL));
+        desk.asked();
+        desk.change(|it| it.of("speaker").muted = Some(true));
+        assert_eq!((desk.open_field(), desk.says()), (None, says.into()));
+        // A screen reader is told the same.
+        let all = tree::named(&tree::tree(&mut desk.cx()));
+        let mut line = all
+            .iter()
+            .filter(|it| tree::said(&it.1, "role") == "Status");
+        assert!(line.any(|it| it.0.contains(says)), "{all:?}");
+    };
+    let stays = |desk: &mut Desk| {
+        assert_eq!(desk.asked(), []);
+        let told = desk.daemon.borrow_mut().of("speaker").muted;
+        assert_eq!((told, desk.open_field()), (Some(true), None));
+        assert_eq!(desk.says(), says);
+    };
+    // The pointer, which has not moved or has pulled.
+    for pulls in [85, 50] {
+        let mut desk = Desk::open();
+        desk.keys("right");
+        let (from, to) = (desk.wave(85), desk.wave(pulls));
+        desk.pull(LEVEL, from, to, false).wait(200);
+        muted(&mut desk);
+        let track = desk.bounds(&format!("track-{}", LEVEL.0)).unwrap().origin;
+        let at = |(x, y): (f32, f32)| (f32::from(track.x) + x, f32::from(track.y) + y);
+        desk.drags(at(desk.wave(30))).wait(200);
+        desk.drops(at(desk.wave(30))).wait(200);
+        stays(&mut desk);
+        // Taken again it is pulled, and sounds.
+        let (bright, to) = (desk.wave(pulls), desk.wave(40));
+        desk.wait(600).pull(LEVEL, bright, to, true);
+        desk.wait(300);
+        assert_eq!(desk.level(SPEAKER), Some(40));
+        assert_eq!(desk.daemon.borrow_mut().of("speaker").muted, Some(false));
+    }
+    // The keys: moved, typed, or a jump that waits. What was on its way to the level is not
+    // done to what has the marker now.
+    for keys in ["down", "4 0", "4"] {
+        let mut desk = Desk::open();
+        desk.keys("right alt-t").keys(keys).wait(300);
+        muted(&mut desk);
+        for key in ["0", "up", "down", "space", "enter"] {
+            desk.keys(key).wait(20);
+            stays(&mut desk);
+        }
+        // Enter has read the line by now, and takes the level again.
+        desk.wait(2500).keys("enter");
+        assert_eq!((desk.open_field(), desk.asked()), (Some(LEVEL), vec![]));
+        // What is lost for another reason after that is not said to be muted.
+        desk.wait(2500).change(|it| it.goes("speaker"));
+        desk.wait(800).keys("up");
+        assert!(!desk.says().contains("muted elsewhere"), "{}", desk.says());
+    }
+}
+
+/// Where a command is drawn. That of the microphones is the switch over the list.
+fn button(id: CommandId) -> String {
+    if id == GATE {
+        format!("switch-Command({})", id.0)
+    } else {
+        format!("button-{}", id.0)
+    }
+}
+
+/// The frame keeps the first press on a button that news has changed.
+#[test]
+fn a_press_is_for_what_the_button_did() {
+    let kept = |desk: &mut Desk, id: CommandId, says: &str, want: Want| {
+        desk.asked();
+        desk.click(&button(id));
+        assert_eq!(desk.asked(), [], "{id:?}");
+        assert_eq!(desk.says(), says, "{id:?}");
+        desk.click(&button(id));
+        let asked: Vec<_> = desk.asked().into_iter().map(|it| it.1).collect();
+        assert_eq!(asked, [want], "{id:?}");
+    };
+    let open = || {
+        let mut desk = Desk::open();
+        desk.keys("right").wait(3000);
+        desk
+    };
+    let changed = "This button has just changed · nothing done";
+    let quiet = "Muted elsewhere just now · press again";
+    let sounds = |to| Want::Level {
+        to,
+        muted: Some(false),
+    };
+    // Somebody else mutes it: each of these would let it sound again. `later`: the panel's own
+    // rule for that is over by then, and that of the frame is not.
+    for (later, says) in [(0, quiet), (1000, changed)] {
+        for (id, want) in [
+            (MUTE, Want::Mute(false)),
+            (QUIETER, sounds(80)),
+            (LOUDER, sounds(90)),
+        ] {
+            let mut desk = open();
+            desk.change(|it| it.of("speaker").muted = Some(true));
+            desk.wait(later);
+            kept(&mut desk, id, says, want);
+        }
+    }
+    // Another output is used now: the large button would bring the sound back to this one.
+    for (later, says) in [(0, "Changed just now: press again"), (800, changed)] {
+        let mut desk = open();
+        desk.change(|it| it.output = Some("monitor".into()))
+            .wait(later);
+        kept(&mut desk, GO, says, Want::Use);
+    }
+    // The chosen device goes, and the page is that of another.
+    let mut desk = open();
+    desk.choose(MONITOR).wait(3000);
+    desk.change(|it| it.goes("monitor")).wait(800);
+    kept(&mut desk, MUTE, changed, Want::Mute(true));
+    // The microphone is shut elsewhere: the switch over the list would open it.
+    let quiet = "Shut a moment ago · press again to open";
+    for (later, says) in [(0, quiet), (1000, changed)] {
+        let mut desk = open();
+        desk.click(&button(GATE)).wait(3000);
+        desk.change(|it| it.of("mic").muted = Some(true))
+            .wait(later);
+        kept(&mut desk, GATE, says, Want::Open);
+    }
+    // The microphone that would bring music quality back goes, and another one would do it.
+    let mut all = Pretend::full();
+    let mut other = all.of("mic").clone();
+    (other.key, other.name) = (letters("desk-mic"), letters("Desk microphone"));
+    all.things.push(other);
+    all.microphone = Some("buds-mic".into());
+    all.changed();
+    let mut desk = Desk::before(all);
+    desk.choose(BUDS).keys("right").wait(3000);
+    desk.change(|it| it.goes("mic")).wait(800);
+    kept(&mut desk, MUSIC, changed, Want::Use);
+}
+
+/// But it keeps none that follows what the owner did, and none that shuts a microphone.
+#[test]
+fn a_press_after_an_own_change_acts() {
+    let wants = |desk: &mut Desk| {
+        let asked = desk.asked().into_iter().map(|it| it.1);
+        asked.collect::<Vec<_>>()
+    };
+    let mut desk = Desk::open();
+    desk.keys("right").wait(3000);
+    for muted in [true, false, true] {
+        desk.click(&button(MUTE)).wait(500);
+        assert_eq!(wants(&mut desk), [Want::Mute(muted)]);
+    }
+    desk.click(&button(LOUDER)).wait(300);
+    assert_eq!(desk.levels(), [90]);
+    desk.asked();
+    // Another output by the button, and back.
+    for name in [MONITOR, SPEAKER] {
+        desk.choose(name).click(&button(GO)).wait(2000);
+        assert_eq!(wants(&mut desk), [Want::Use], "{name}");
+    }
+    // While the sound goes to another output, the button on the page of the one before is read.
+    desk.choose(MONITOR).click(&button(GO)).wait(200);
+    desk.asked();
+    desk.choose(SPEAKER).wait(800);
+    desk.click(&button(GO)).wait(2000);
+    assert_eq!(wants(&mut desk), [Want::Use]);
+    // What was refused can be asked for again at once.
+    for (id, want) in [(GO, Want::Use), (GATE, Want::Open)] {
+        desk.choose(MONITOR);
+        desk.daemon.borrow_mut().reply = Some(Reply::Refused);
+        desk.click(&button(id)).wait(1000);
+        desk.daemon.borrow_mut().reply = Some(Reply::Done);
+        desk.click(&button(id)).wait(3000);
+        assert_eq!(wants(&mut desk), [want.clone(), want], "{}", desk.says());
+    }
+    desk.click(&button(GATE)).wait(3000);
+    desk.asked();
+    // Opened by the owner, shut, opened and shut. What was shut is not opened by the very next
+    // press, which is a rule of the panel's own and over by then.
+    for want in [Want::Open, Want::Shut, Want::Open, Want::Shut] {
+        desk.click(&button(GATE)).wait(1500);
+        assert_eq!(wants(&mut desk), [want], "{}", desk.says());
+    }
+    // Somebody else opens it: to shut it is never kept.
+    desk.change(|it| it.of("mic").muted = Some(false));
+    desk.click(&button(GATE));
+    assert_eq!(wants(&mut desk), [Want::Shut]);
+}
+
+/// A click that is a jump waits, and news changes a button. A press on that is the frame's to
+/// keep, and the click waits on.
+#[test]
+fn a_waiting_click_outlives_a_press_that_was_kept() {
+    let mut desk = Desk::before({
+        let mut all = Pretend::full();
+        all.of("speaker").level = Some(20);
+        all
+    });
+    desk.keys("right").wait(3000);
+    let far = desk.wave(90);
+    desk.press(LEVEL, far).wait(300);
+    let waits = "Much louder · Enter or click again sets 90%";
+    assert_eq!(desk.says(), waits);
+    desk.change(|it| it.output = Some("monitor".into()))
+        .wait(800);
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    desk.click(&button(GO)).wait(300);
+    assert_eq!(desk.says(), "This button has just changed · nothing done");
+    assert_eq!((desk.asked(), desk.open_field()), (vec![], Some(LEVEL)));
+    desk.press(LEVEL, far).wait(300);
+    assert_eq!(desk.levels(), [90]);
+    // Without a change the press acts, and the click waits on as well.
+    desk.press(LEVEL, desk.wave(20)).wait(300);
+    desk.press(LEVEL, far).wait(3000);
+    desk.asked();
+    desk.click(&button(GO)).wait(2000);
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Use)]);
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    desk.press(LEVEL, far).wait(300);
+    assert_eq!(desk.levels(), [90]);
 }
 
 /// `audio.level.click`: a click that is a jump waits for a second one, or for Enter.
