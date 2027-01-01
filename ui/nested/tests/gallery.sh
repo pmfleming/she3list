@@ -4,9 +4,9 @@ gallery=${STAND%/examples/stand}/gallery
 layers() { hyprctl layers -j | jq -r '[.[].levels[][] | select(.namespace == "she3list-gallery") | "\(.w)x\(.h)"] | join(" ")'; }
 if [ -x "$gallery" ]; then
   other_window
-  (unset SHE3LIST_KEYBOARD; exec "$gallery" rows) >&2 & shown=$!
+  (unset SHE3LIST_KEYBOARD; exec "$gallery" players) >&2 & shown=$!
   sleep 2.5
-  same "a scene is shown" "$(layers)" 453x660
+  same "a scene is shown" "$(layers)" 453x500
   send type through; send click 640 360; send key Return
   same "keys and presses go through it" "$(cat "$typed")" through
   kill $shown; wait $shown 2> /dev/null
