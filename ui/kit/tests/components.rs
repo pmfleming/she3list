@@ -221,12 +221,12 @@ fn the_tick_and_the_buttons_of_a_row_are_not_the_row(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
         let row = RowData {
             tick: Some(false),
-            actions: vec![ButtonData::new(9, Sign::Mute, "Mute")],
+            buttons: vec![ButtonData::new(9, Sign::Mute, "Mute")],
             ..RowData::new(1, Art::Disk, Hue::Sand, "Row")
         };
         let other = RowData {
             id: 2,
-            actions: vec![ButtonData::new(8, Sign::Mute, "Mute")],
+            buttons: vec![ButtonData::new(8, Sign::Mute, "Mute")],
             ..row.clone()
         };
         let items = vec![Item::Row(row), Item::Row(other)];

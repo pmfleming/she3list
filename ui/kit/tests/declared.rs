@@ -489,7 +489,7 @@ fn row(reporter: &Reporter) -> Row {
         adds: Some(9),
         work: Some(Work::Running),
         quiet: true,
-        actions: vec![ButtonData::new(5, Sign::Play, "Play")],
+        buttons: vec![ButtonData::new(5, Sign::Play, "Play")],
         ..RowData::new(2, Art::Disk, Hue::Sand, "Example disk")
     };
     Row::new(data, Chosen::Open, reporter)
@@ -553,7 +553,7 @@ fn what_comes_up_says_what_it_is_about(cx: &mut TestAppContext) {
             age: "now".into(),
             text: "It is full".into(),
             tone: Tone::Warn,
-            actions: Vec::new(),
+            buttons: Vec::new(),
             left: None,
             marked: true,
         };

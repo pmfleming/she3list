@@ -36,7 +36,7 @@ pub struct ToastData {
     /// How it sounds; [`Tone::Warn`] also colours the edge.
     pub tone: Tone,
     /// Its buttons.
-    pub actions: Vec<ButtonData>,
+    pub buttons: Vec<ButtonData>,
     /// How much of its time is left, 0 to 1. Nothing for one that stays.
     pub left: Option<f32>,
     /// The keyboard is on it.
@@ -133,9 +133,9 @@ impl RenderOnce for Toast {
                     .child(data.text),
             );
         let left = data.left;
-        let last = data.actions.len().saturating_sub(1);
-        let actions = data.actions.into_iter().enumerate().map(|(at, action)| {
-            let button = Button::new(action, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
+        let last = data.buttons.len().saturating_sub(1);
+        let buttons = data.buttons.into_iter().enumerate().map(|(at, button)| {
+            let button = Button::new(button, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
             // The time runs around the button that sends it away.
             let ring = left.filter(|_| at == last).map(|left| {
                 div().absolute().inset_0().child(Ring::new(
@@ -147,7 +147,7 @@ impl RenderOnce for Toast {
             });
             div().relative().child(button).children(ring)
         });
-        let actions: Vec<_> = actions.collect();
+        let buttons: Vec<_> = buttons.collect();
         let shape = div()
             .id(("toast", data.id))
             .debug_selector(|| format!("toast-{}", data.id))
@@ -176,7 +176,7 @@ impl RenderOnce for Toast {
             }))
             .child(tile)
             .child(words)
-            .child(div().flex().flex_none().gap(space::TIGHT).children(actions));
+            .child(div().flex().flex_none().gap(space::TIGHT).children(buttons));
         said.put_on(shape, Some(&reporter))
     }
 }

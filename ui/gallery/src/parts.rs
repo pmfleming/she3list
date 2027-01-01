@@ -378,7 +378,7 @@ pub fn toasts(_: &mut Window, cx: &mut App) -> AnyElement {
         age: "now".into(),
         text: text.into(),
         tone: Tone::Plain,
-        actions: vec![away(id)],
+        buttons: vec![away(id)],
         left: None,
         marked: false,
     };
@@ -389,7 +389,7 @@ pub fn toasts(_: &mut Window, cx: &mut App) -> AnyElement {
         },
         ToastData {
             marked: true,
-            actions: vec![ButtonData::new(9, Sign::Open, "Open"), away(2)],
+            buttons: vec![ButtonData::new(9, Sign::Open, "Open"), away(2)],
             ..toast(2, "Example phone", "The keyboard is on this one")
         },
         ToastData {

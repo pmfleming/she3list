@@ -180,7 +180,7 @@ impl<P: Looks> PanelView<P> {
             let own = |command: &&Command| {
                 command.place == Place::Row(row.id) && tile != Some(command.id.0)
             };
-            data.actions = self
+            data.buttons = self
                 .commands()
                 .filter(own)
                 .map(|it| self.button(it))

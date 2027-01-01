@@ -91,7 +91,7 @@ pub struct RowData {
     /// A line at the bottom.
     pub work: Option<Work>,
     /// What can be done on the row itself; seen on the chosen row only.
-    pub actions: Vec<ButtonData>,
+    pub buttons: Vec<ButtonData>,
     /// A few quiet words after its name that tell it from another one.
     pub note: SharedString,
     /// A dashed ring in its tile: something about it is not settled. The sign of a
@@ -119,7 +119,7 @@ impl RowData {
             tick: None,
             fact: Fact::None,
             work: None,
-            actions: Vec::new(),
+            buttons: Vec::new(),
             note: SharedString::default(),
             ring: None,
             adds: None,
@@ -388,7 +388,7 @@ impl RenderOnce for Row {
         };
         let fact = match data.fact {
             Fact::There(there) => Some(there.draw(colours).into_any_element()),
-            _ if filled && !data.actions.is_empty() => None,
+            _ if filled && !data.buttons.is_empty() => None,
             Fact::None => None,
             // That it is gone is why it looks as it does.
             Fact::Text(text, tone) if data.gone => Some(
@@ -433,9 +433,9 @@ impl RenderOnce for Row {
                 Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
             }
         };
-        let actions = if filled { data.actions } else { Vec::new() };
-        let actions: Vec<_> = (actions.into_iter())
-            .map(|action| Button::new(action, Place::Row, &reporter).lit(lit))
+        let buttons = if filled { data.buttons } else { Vec::new() };
+        let buttons: Vec<_> = (buttons.into_iter())
+            .map(|data| Button::new(data, Place::Row, &reporter).lit(lit))
             .collect();
 
         let shape = div()
@@ -528,8 +528,8 @@ impl RenderOnce for Row {
             }))
             .children(fact)
             .children(
-                (!actions.is_empty())
-                    .then(|| div().flex().flex_none().gap(space::TIGHT).children(actions)),
+                (!buttons.is_empty())
+                    .then(|| div().flex().flex_none().gap(space::TIGHT).children(buttons)),
             )
             .children(match chosen {
                 Chosen::No | Chosen::Aside => None,

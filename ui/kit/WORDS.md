@@ -99,6 +99,5 @@ until the owner has decided. A new component takes the word that is in the list 
 
 The owner has decided these, and the code follows one after the other.
 
-- `actions` of `RowData` and `ToastData` becomes `buttons`.
 - `letter` of `SwitchData` becomes `key`.
 - `asleep` of `SwitchData` gets its reason.

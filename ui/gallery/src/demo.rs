@@ -52,7 +52,7 @@ pub fn rows() -> Vec<RowData> {
     vec![
         RowData {
             fact: Fact::Level(0.43, "43%".into()),
-            actions: vec![
+            buttons: vec![
                 ButtonData::new(40, Sign::Mute, "Mute").key("M"),
                 ButtonData::new(41, Sign::More, "More").key("."),
             ],
