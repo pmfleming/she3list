@@ -13,6 +13,7 @@ use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
 use kit::reason::Because;
+use kit::row::{Ends, Fact, RowData};
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
 use kit::status::{Enter, Status, StatusData, Tone};
@@ -78,14 +79,14 @@ pub fn scenes() -> Vec<Scene> {
         }),
         scene("frame-over", 1040., 500., |_, cx| view(cx, question)),
         scene("frame-empty", 453., 300., |_, cx| view(cx, empty)),
-        scene("rows", 453., 660., |_, cx| view(cx, rows)),
+        scene("rows", 453., 730., |_, cx| view(cx, rows)),
         scene("buttons", 760., 700., |_, cx| view(cx, buttons)),
         scene("switches", 400., 180., |_, cx| view(cx, switches)),
         scene("tabs", 640., 150., |_, cx| view(cx, tabs)),
         scene("status", 640., 480., |_, cx| view(cx, status)),
         scene("fields", 620., 640., fields),
         scene("numbers", 620., 620., |_, cx| view(cx, numbers)),
-        scene("choices", 620., 520., |_, cx| view(cx, choices)),
+        scene("choices", 620., 540., |_, cx| view(cx, choices)),
         scene("lines", 620., 520., |_, cx| view(cx, lines)),
         scene("artwork", 1080., 880., |_, cx| view(cx, playing::artwork)),
         scene("seeks", 590., 770., |_, cx| view(cx, playing::seeks)),
@@ -260,6 +261,26 @@ fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
     for (at, row) in rows.iter_mut().enumerate().skip(3) {
         row.tick = Some(at % 2 == 0);
     }
+    rows.extend([
+        RowData {
+            fact: Fact::Ends(Ends {
+                words: "3 h left".into(),
+                tone: Tone::Warn,
+                value: "64%".into(),
+                ..Ends::default()
+            }),
+            ..RowData::new(9, Art::Battery, Hue::Sage, "Example battery")
+        },
+        RowData {
+            fact: Fact::Ends(Ends {
+                words: "at 20%".into(),
+                faint: true,
+                key: "K".into(),
+                ..Ends::default()
+            }),
+            ..RowData::new(10, Art::Padlock, Hue::Steel, "Example lock")
+        },
+    ]);
     let list = List::new(demo::items(&rows), &ScrollHandle::new(), &Reporter::none());
     // Row 8 is chosen without its page, row 1 with it in the scene `frame`.
     let list = list.chosen(Some(8), false);
