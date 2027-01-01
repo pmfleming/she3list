@@ -1,3 +1,4 @@
+use crate::model::{WepKeyType, WifiConnectTarget, WifiConnectTargetExt};
 use anyhow::{Context, Result};
 use zbus::OwnedObjectPath;
 
@@ -8,7 +9,6 @@ use super::wifi_settings::{
     hidden_wifi_connection_settings, visible_connection_settings,
 };
 use super::{ACTIVE_CONNECTION_IFACE, ConnectionSettings, DEVICE_IFACE, Nm};
-use crate::model::{WepKeyType, WifiConnectTarget};
 
 #[derive(Debug)]
 pub(crate) struct WifiActivation {
@@ -79,7 +79,7 @@ impl Nm {
                 password,
                 wep_key_type,
             )?;
-            apply_target_connection_metadata(&mut edit.settings, target)?;
+            apply_target_connection_metadata(&mut edit.settings, target, self.user())?;
             tracing::info!(ssid = %target.ssid, connection = %connection_path, "updating compatible saved profile before activation");
             return self.commit_credential_edit(edit, true);
         }
@@ -126,7 +126,7 @@ impl Nm {
         else {
             return Ok(None);
         };
-        apply_target_connection_metadata(&mut settings, target)?;
+        apply_target_connection_metadata(&mut settings, target, self.user())?;
         self.add_and_activate(target, settings, device.path, ap_path)
             .map(Some)
     }
@@ -167,7 +167,7 @@ impl Nm {
         };
         self.request_hidden_scan(&device, target.ssid_bytes().as_ref())?;
         let mut settings = hidden_wifi_connection_settings(target, password, wep_key_type)?;
-        apply_target_connection_metadata(&mut settings, target)?;
+        apply_target_connection_metadata(&mut settings, target, self.user())?;
         self.add_and_activate(target, settings, device.path, root_object_path()?)
             .map(Some)
     }

@@ -1,5 +1,6 @@
 //! What a service holds.
 use crate::{
+    choice::{Broken, NotDone},
     config::ReadOnly,
     error::{ReadError, Unavailable, WriteError},
     guard::{self, Allowed},
@@ -7,9 +8,12 @@ use crate::{
     shared::{Begun, Command, Job, Shared, Work, Written},
     statement::{Row, Statement},
 };
-use std::{sync::Arc, time::Duration};
-use store_logic::lifecycle::{self, Event, State};
-use tokio::sync::{Semaphore, oneshot};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use store_logic::{
+    lifecycle::{self, Event, State},
+    recovery::Request,
+};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 /// A namespace this process writes, whether or not it can be used now.
 ///
@@ -27,11 +31,18 @@ fn writer_died() -> WriteError {
 }
 
 /// A namespace that was usable a moment ago. Every operation can still fail,
-/// because the database can go away at any time.
+/// because the database can go away at any time. When it has come back, this
+/// handle stays refused, with [`Waiting::Reopening`](lifecycle::Waiting::Reopening),
+/// because what its service remembers may not be in the database any more: get
+/// another one from [`Namespace::ready`], and read everything again if
+/// [`Ready::opening`] is another number. Only when the same file was closed for a
+/// moment, after a write of somebody else in the shared file for example, the
+/// handle goes on working, and what was queued is written.
 #[derive(Clone)]
 pub struct Ready {
     shared: Arc<Shared>,
     index: usize,
+    opening: u64,
 }
 
 fn unregistered() -> Unavailable {
@@ -57,6 +68,7 @@ impl Namespace {
         Ok(Ready {
             shared: Arc::clone(shared),
             index,
+            opening: slot.openings,
         })
     }
 
@@ -94,6 +106,50 @@ impl Namespace {
         }
     }
 
+    /// Why the database cannot be opened and what can be done about it, if that
+    /// is so. Nothing happens to it until somebody chooses: show this to the
+    /// person, and give the answer to [`Namespace::recover`].
+    pub fn broken(&self) -> Option<Broken> {
+        let (shared, _) = self.place.as_ref()?;
+        shared.inner().broken.clone()
+    }
+
+    /// Carry out what a person has chosen for the database that
+    /// [`Namespace::broken`] describes; `found_ms` is the one from there.
+    ///
+    /// `Ok`: the namespace can be used again. What was replaced and what was lost
+    /// is in [`crate::FileHealth::last_recovery`]. The service must read its data
+    /// again. A sound database is never replaced: if a new look finds it sound,
+    /// it is opened as it is, whatever was asked for. When it is open, this also
+    /// lifts what [`Namespace::reopen`] would.
+    ///
+    /// [`NotDone::Unavailable`]: something else keeps the namespace from being
+    /// used, for example another process that has it, or a migration that fails.
+    /// The database may have been replaced all the same.
+    ///
+    /// This can take as long as copying the database. If other processes have to
+    /// close it first, they get [`crate::StoreConfig::open_wait`] for that. Whoever
+    /// stops waiting does not stop the work, and if the process ends in the middle,
+    /// the next one finishes it.
+    ///
+    /// If all namespaces share one file, this is about the data of all of them.
+    pub async fn recover(&self, found_ms: i64, request: Request) -> Result<(), NotDone> {
+        let (shared, index) = self.place.as_ref().ok_or_else(unregistered)?;
+        let answer = shared.ask(*index, found_ms, request)?;
+        answer.await.unwrap_or_else(|_| {
+            // The writer ended before the work did.
+            Err(Unavailable::stopped().into())
+        })
+    }
+
+    /// Hear of every change of state, to tell others: mark the value as seen,
+    /// look at `ready` and `broken`, then wait for the next change. The number
+    /// means nothing. `None`: the store was never told about the namespace.
+    pub fn changes(&self) -> Option<watch::Receiver<u64>> {
+        let (shared, _) = self.place.as_ref()?;
+        Some(shared.changes.subscribe())
+    }
+
     pub fn state(&self) -> Option<State> {
         let (shared, index) = self.place.as_ref()?;
         Some(shared.inner().slots[*index].core.state)
@@ -101,6 +157,30 @@ impl Namespace {
 }
 
 impl Ready {
+    /// Which opening this is: one more each time the namespace has become ready
+    /// in this process, for whatever reason, also when it comes back by itself
+    /// and nobody saw it gone. The database may be another one then, older or
+    /// empty. So a service that keeps rows in memory notes this number when it
+    /// reads them, and reads them again when it sees another one.
+    pub fn opening(&self) -> u64 {
+        self.opening
+    }
+
+    /// The directory for large contents, if it was asked for
+    /// ([`crate::Registration::with_contents`]). Only this user can read it, and it is
+    /// there whenever this handle works.
+    ///
+    /// The store never looks inside. Write a file completely, with `sync_all`
+    /// under a temporary name and a rename, before the row that names it; delete
+    /// the row before the file. Then a crash leaves at most a file that no row
+    /// names, and the service deletes those when it starts. After a snapshot was
+    /// restored there can also be rows whose file is gone: snapshots do not
+    /// contain these files.
+    pub fn contents(&self) -> Option<PathBuf> {
+        let layout = &self.shared.layout;
+        layout.with_contents.then(|| layout.contents())
+    }
+
     fn check(&self, statements: &[Statement]) -> Result<u64, WriteError> {
         let registration = Arc::clone(&self.shared.inner().slots[self.index].registration);
         let mut bytes = 0_u64;
@@ -124,7 +204,8 @@ impl Ready {
             statements,
             reply: Some(reply),
         };
-        self.shared.submit(self.index, Job { work, bytes })?;
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes })?;
         answer.await.unwrap_or_else(|_| Err(writer_died()))
     }
 
@@ -136,7 +217,8 @@ impl Ready {
             statements,
             reply: None,
         };
-        self.shared.submit(self.index, Job { work, bytes })
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes })
     }
 
     /// Begin a transaction that reads before it writes. Its time limit runs
@@ -146,7 +228,8 @@ impl Ready {
     pub async fn transaction(&self) -> Result<Transaction, WriteError> {
         let (granted, grant) = oneshot::channel();
         let work = Work::Transaction { granted };
-        self.shared.submit(self.index, Job { work, bytes: 0 })?;
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes: 0 })?;
         let begun = grant.await.map_err(|_| Unavailable::stopped())??;
         Ok(Transaction { begun })
     }
@@ -162,9 +245,7 @@ impl Ready {
         let (name, permits) = {
             let inner = self.shared.inner();
             let slot = &inner.slots[self.index];
-            if !lifecycle::usable(slot.core) {
-                return Err(slot.unavailable().into());
-            }
+            slot.usable(self.opening)?;
             (slot.registration.name, Arc::clone(&slot.reads))
         };
         read(&self.shared, permits, name, None, statements).await

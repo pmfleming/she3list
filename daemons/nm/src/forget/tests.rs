@@ -1,3 +1,4 @@
+use crate::model::WifiConnectTargetExt;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;

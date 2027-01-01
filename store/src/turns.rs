@@ -115,9 +115,14 @@ pub(crate) fn relieve(
     Ok(())
 }
 
-/// Keep checkpoints away while reading.
-pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineError> {
-    Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)
+/// Keep checkpoints away while reading. `Busy` when that takes too long, or when
+/// `cancelled`.
+pub(crate) fn reading(
+    layout: &Layout,
+    limit: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<Lock, EngineError> {
+    Lock::shared_within(&layout.readers(), limit, cancelled)?.ok_or(EngineError::Busy)
 }
 
 /// Empty the log if it has grown and there is a pause in the reading. The longer
@@ -129,6 +134,19 @@ fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<
         Emptying::Wait | Emptying::CloseEverywhere => limit,
     };
     match Lock::exclusive_within(&layout.readers(), patience, || false)? {
+        Some(_alone) => engine::empty_log(connection),
+        None => Ok(()),
+    }
+}
+
+/// Leave no log behind when the store ends, if nobody is reading: whoever then
+/// puts a backup in the place of the database has no log of the old one beside
+/// it. Only for a file that no other process has open.
+pub(crate) fn leave_no_log(connection: &Connection, layout: &Layout) -> Result<(), EngineError> {
+    if layout.only.is_none() || files::length(&layout.log()) == 0 {
+        return Ok(());
+    }
+    match Lock::exclusive_within(&layout.readers(), Duration::from_millis(100), || false)? {
         Some(_alone) => engine::empty_log(connection),
         None => Ok(()),
     }

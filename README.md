@@ -6,9 +6,9 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | Folder | What it is | Read first |
 |---|---|---|
 | `framework/` | What the daemons share: protocol, D-Bus transport, Hyprland client, search. | |
-| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app`, `clip` and most of `bar`. | [api/README.md](api/README.md) |
+| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app`, `bt`, `clip`, `nm` and most of `bar`. | [api/README.md](api/README.md) |
 | `daemons/` | One folder for each daemon: `app`, `bar`, `bt`, `clip`, `nm`, `storage`, `update`. | [daemons/README.md](daemons/README.md) |
-| `store/` | The project database as a crate: one Turso file, shared by several processes, or a file for each namespace. | [store/README.md](store/README.md) |
+| `store/` | The project database as a crate: a Turso file for each daemon, or one file that several processes share. | [store/README.md](store/README.md) |
 | `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
 | `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
@@ -57,7 +57,7 @@ nix develop -c cargo test --locked -p update-worker -p shelllist-update-session 
 nix develop -c cargo test --locked -p 'bar-[!a]*' -p 'bar-a[!p]*'    # all of bar, but not bar-api
 
 # Socket messages: a call of its own, never together with the daemon
-nix develop -c cargo test --locked -p app-api           # or bar-api, clip-api
+nix develop -c cargo test --locked -p app-api           # or bar-api, bt-api, clip-api, nm-api
 
 # Store: a profile that optimises the engine, which is too slow otherwise
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
@@ -81,7 +81,7 @@ As packages, with tests in a sandbox:
 nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
-nix build .#checks.x86_64-linux.{app,bar,clip}-api
+nix build .#checks.x86_64-linux.{app,bar,bt,clip,nm}-api
 nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
@@ -114,10 +114,9 @@ Cargo reads these from the root `Cargo.toml` only.
   one package that no daemon uses. `kit-core`, `store-logic` and the cores of the
   panels stop at a number that overflows, in every profile: the proofs of the first two
   assume it, and the cores are written to be proved.
-- **Turso** is pinned there once, for everybody, with two patched crates from
-  `daemons/clip/vendor`.
-- **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that
-  the lens checks as workspaces of their own.
+- **Turso** is pinned there once, for everybody, as it is published.
+- **Outside the workspace** is `lenses/tv/examples`, samples that the lens checks as
+  workspaces of their own.
 
 ## Licence
 

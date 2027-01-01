@@ -1,11 +1,7 @@
 use anyhow::Result;
+use bt_api::{ENDPOINT, requests::event::is_terminal, stream};
 use serde_json::Value;
-use shelllist_daemon_core::DaemonEndpoint;
 use shelllist_daemon_tokio::{CorrelationPolicy, JsonlClientConfig, run_jsonl_client};
-
-use crate::daemon::{BUS_NAME, INTERFACE, OBJECT_PATH};
-
-const ENDPOINT: DaemonEndpoint = DaemonEndpoint::new("bt-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BluetoothCorrelation;
@@ -22,12 +18,7 @@ impl CorrelationPolicy for BluetoothCorrelation {
     }
 
     fn event_id(&self, stream: &str, event: &Value) -> Option<String> {
-        let value = if matches!(
-            stream,
-            crate::daemon::OPERATION_STREAM
-                | crate::daemon::SCAN_STREAM
-                | crate::daemon::OBEX_STREAM
-        ) {
+        let value = if matches!(stream, stream::OPERATION | stream::SCAN | stream::OBEX) {
             event.pointer("/data/request_id")
         } else {
             event.get("subscription_id")
@@ -36,15 +27,8 @@ impl CorrelationPolicy for BluetoothCorrelation {
     }
 
     fn is_terminal(&self, stream: &str, event: &Value) -> bool {
-        matches!(
-            stream,
-            crate::daemon::OPERATION_STREAM
-                | crate::daemon::SCAN_STREAM
-                | crate::daemon::OBEX_STREAM
-        ) && matches!(
-            event.get("event").and_then(Value::as_str),
-            Some("completed" | "failed" | "cancelled")
-        )
+        matches!(stream, stream::OPERATION | stream::SCAN | stream::OBEX)
+            && event["event"].as_str().is_some_and(is_terminal)
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 use store::{
-    Files, Overflow, Store, WriteError, sql,
+    Files, Overflow, Problem, Request, Store, WriteError, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -36,28 +36,6 @@ async fn count(ready: &store::Ready, tag: &str) -> i64 {
     rows[0].integer(0).unwrap()
 }
 
-/// Fold the log into the database, so that damage to the file is damage to
-/// the data.
-fn fold(path: &Path) {
-    use turso::core::{Database, DatabaseOpts, OpenOptions, SqliteDialect, UnixIO};
-    let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect))
-        .db_opts(DatabaseOpts::new().with_multiprocess_wal(files() == Files::Shared));
-    let io = std::sync::Arc::new(UnixIO::new().unwrap());
-    let database = Database::open(io, path.to_str().unwrap(), options).unwrap();
-    let connection = database.connect().unwrap();
-    connection
-        .prepare("PRAGMA wal_checkpoint(TRUNCATE)")
-        .unwrap()
-        .run_collect_rows()
-        .unwrap();
-    assert_eq!(
-        std::fs::metadata(format!("{}-wal", path.display()))
-            .unwrap()
-            .len(),
-        0
-    );
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_database_is_set_aside_and_the_snapshot_restored() {
     let root = tempfile::tempdir().unwrap();
@@ -74,7 +52,7 @@ async fn a_damaged_database_is_set_aside_and_the_snapshot_restored() {
     let damaged = std::fs::read(&main).unwrap();
 
     let store = start(root.path(), alpha());
-    let handle = ready(&store, "alpha").await;
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
     assert_eq!(
         (count(&handle, "kept").await, count(&handle, "later").await),
         (400, 0)
@@ -107,7 +85,9 @@ async fn a_damaged_newest_snapshot_is_passed_over() {
     damage_file(&newest).unwrap();
 
     let store = start(root.path(), alpha());
-    let handle = ready(&store, "alpha").await;
+    let found = broken(&store, "alpha").await;
+    assert_eq!((found.bad_snapshots, newest.exists()), (1, true));
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
     assert_eq!(
         (
             count(&handle, "first").await,
@@ -142,14 +122,14 @@ async fn a_missing_empty_or_foreign_file_is_replaced_from_the_snapshot() {
             _ => std::fs::remove_file(&main).unwrap(),
         }
         let store = start(root.path(), alpha());
-        let handle = ready(&store, "alpha").await;
+        let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
         assert_eq!(bodies(&handle, "alpha").await, ["one"], "{case}");
         assert!(store.health().last_recovery.is_some(), "{case}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_snapshot_the_database_starts_empty_and_says_so() {
+async fn a_database_that_started_empty_says_so() {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
     add(&ready(&store, "alpha").await, "alpha", "one")
@@ -162,13 +142,11 @@ async fn without_a_snapshot_the_database_starts_empty_and_says_so() {
     assert!(store.shutdown(SOON).await);
     std::fs::write(main_file(root.path()), "not a database".repeat(1000)).unwrap();
     let store = start(root.path(), alpha());
-    assert!(
-        bodies(&ready(&store, "alpha").await, "alpha")
-            .await
-            .is_empty()
-    );
+    let handle = choose(&store, "alpha", Request::StartEmpty).await;
+    assert!(bodies(&handle, "alpha").await.is_empty());
     let record = store.health().last_recovery.unwrap();
     assert_eq!(record.restored_from_ms, None);
+    assert_eq!(record.chosen, Some(Request::StartEmpty));
     assert!(!record.moved_aside.is_empty());
 }
 
@@ -198,8 +176,8 @@ async fn a_database_of_a_newer_store_is_left_alone() {
     assert_eq!(std::fs::read(&main).unwrap(), before);
 }
 
-/// Damage met while running: the store closes, checks, and either restores or
-/// finds a false alarm. Neither needs a restart.
+/// Damage met while running: the store closes, checks, and either asks or finds
+/// a false alarm. Neither needs a restart.
 #[tokio::test(flavor = "multi_thread")]
 async fn damage_at_run_time_is_judged_by_a_check() {
     let root = tempfile::tempdir().unwrap();
@@ -225,21 +203,15 @@ async fn damage_at_run_time_is_judged_by_a_check() {
     // Deleted under the running process: restored without a restart.
     store.snapshot().await.result.unwrap();
     std::fs::remove_file(main_file(root.path())).unwrap();
-    until("a recovery", || {
-        store
-            .health()
-            .last_recovery
-            .is_some_and(|record| record.restored_from_ms.is_some())
-    })
-    .await;
-    assert_eq!(
-        bodies(&ready(&store, "alpha").await, "alpha").await,
-        ["one"]
-    );
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    let record = store.health().last_recovery.expect("a report");
+    assert!(record.restored_from_ms.is_some());
 }
 
 /// A process that keeps crying wolf gives up instead of stopping the others
-/// for ever.
+/// for ever. If the file is its own, there is nobody to stop, and the person can
+/// choose what to do about it.
 #[tokio::test(flavor = "multi_thread")]
 async fn endless_false_alarms_end() {
     let root = tempfile::tempdir().unwrap();
@@ -261,6 +233,16 @@ async fn endless_false_alarms_end() {
     add(&ready(&other, "beta").await, "beta", "unaffected")
         .await
         .unwrap();
+    faults.clear();
+    if files() == Files::Shared {
+        assert_eq!(store.namespace("alpha").broken(), None);
+        return;
+    }
+    let found = broken(&store, "alpha").await;
+    assert_eq!((found.problem, found.snapshot_ms), (Problem::Unclear, None));
+    let handle = choose(&store, "alpha", Request::TryAgain).await;
+    add(&handle, "alpha", "sound after all").await.unwrap();
+    assert!(store.health().set_aside.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -304,7 +286,7 @@ async fn files_are_private_and_links_are_refused() {
 }
 
 /// A sound database with one committed row that a snapshot has, and one that
-/// only the live file has.
+/// only the live file has, or rather its log: the process was killed.
 async fn worth_keeping(root: &Path) -> Vec<u8> {
     let store = start(root, alpha());
     let handle = ready(&store, "alpha").await;
@@ -313,7 +295,7 @@ async fn worth_keeping(root: &Path) -> Vec<u8> {
     add(&handle, "alpha", "only in the live file")
         .await
         .unwrap();
-    assert!(store.shutdown(SOON).await);
+    end_as_if_killed(store, &main_file(root)).await;
     std::fs::read(main_file(root)).unwrap()
 }
 
@@ -369,6 +351,10 @@ async fn while_the_engine_panics_the_file_is_left_alone() {
         let health = store.health();
         assert!(!health.open && store.namespace("alpha").ready().is_err());
         assert!(health.last_recovery.is_none() && health.set_aside.is_empty());
+        // The person may give it up. Nobody else does.
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear);
+        assert!(found.offers(Request::RestoreSnapshot), "{found:?}");
         if fault == Fault::CheckPanics {
             assert_eq!(std::fs::read(main_file(root.path())).unwrap(), before);
         }
@@ -389,7 +375,12 @@ async fn a_database_set_aside_still_has_its_log() {
     faults.once(Fault::CheckErrs);
     faults.once(Fault::CheckErrs);
     let store = Store::start(config(root.path()).with_faults(&faults), alpha());
-    let handle = ready(&store, "alpha").await;
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::Damaged);
+    // Whoever asks for it has the file checked once more.
+    faults.once(Fault::CheckErrs);
+    faults.once(Fault::CheckErrs);
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
     assert_eq!(bodies(&handle, "alpha").await, KEPT[..1]);
     let moved = store.health().last_recovery.unwrap().moved_aside;
     let log = format!("{}-wal", moved[0].display());
@@ -479,6 +470,11 @@ async fn an_interrupted_recovery_is_finished_and_reported() {
                 faults.once(fault);
             }
             let store = Store::start(config(root.path()).with_faults(&faults), alpha());
+            let found = broken(&store, "alpha").await;
+            let namespace = store.namespace("alpha");
+            let done = namespace.recover(found.found_ms, Request::RestoreSnapshot);
+            assert!(matches!(done.await, Err(store::NotDone::Unavailable(_))));
+            // It was chosen once, and is finished without another question.
             let handle = ready(&store, "alpha").await;
             assert_eq!(bodies(&handle, "alpha").await, KEPT[..1], "{fault:?}");
             let record = store.health().last_recovery.expect("a report");
@@ -514,7 +510,8 @@ async fn a_snapshot_is_of_one_moment() {
     }
     let mut config = config(root.path());
     config.snapshots_kept = 100;
-    let store = Store::start(config, vec![pair]);
+    // The first write has 9 MB.
+    let store = Store::start(config, vec![pair.large_writes()]);
     let handle = ready(&store, "pair").await;
     let both = |count: usize| -> Vec<store::Statement> {
         let text = "x".repeat(3000);
@@ -565,4 +562,146 @@ fn counts(path: &std::path::Path, tables: [&str; 2]) -> [i64; 2] {
         let rows = count.unwrap().run_collect_rows().unwrap();
         rows[0][0].as_int().unwrap()
     })
+}
+
+/// A process was killed when it had moved a bad snapshot aside and had not yet
+/// said so. The next one says it, whatever is chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_that_was_moved_is_in_the_report() {
+    for request in [Request::RestoreSnapshot, Request::StartEmpty] {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "one").await.unwrap();
+        for _ in 0..2 {
+            store.snapshot().await.result.unwrap();
+        }
+        assert!(store.shutdown(SOON).await);
+        let newest = snapshots(root.path(), "alpha").into_iter().max().unwrap();
+        let beside = |end: &str| PathBuf::from(format!("{}{end}", newest.display()));
+        let (marker, moved) = (beside(".moving"), beside(".unreadable-5"));
+        std::fs::write(&marker, "stamp=5\n").unwrap();
+        std::fs::rename(&newest, &moved).unwrap();
+        std::fs::write(main_file(root.path()), "no database".repeat(1000)).unwrap();
+        let store = start(root.path(), alpha());
+        choose(&store, "alpha", request).await;
+        let record = store.health().last_recovery.unwrap();
+        assert_eq!(record.bad_snapshots, [moved], "{request:?}");
+        assert!(!marker.exists());
+    }
+}
+
+/// The same, but then the sound file is put back, so the recovery ends without
+/// an entry in its report. The next one, much later, has nothing to do with it.
+/// Earlier versions left the note about the move without the report.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_is_over_is_not_in_a_later_report() {
+    for reported in [true, false] {
+        a_move_that_is_over(reported).await;
+    }
+}
+
+async fn a_move_that_is_over(reported: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    for _ in 0..2 {
+        store.snapshot().await.result.unwrap();
+    }
+    assert!(store.shutdown(SOON).await);
+    let newest = snapshots(root.path(), "alpha").into_iter().max().unwrap();
+    let beside = |end: &str| PathBuf::from(format!("{}{end}", newest.display()));
+    std::fs::write(beside(".moving"), "stamp=5\n").unwrap();
+    std::fs::rename(&newest, beside(".unreadable-5")).unwrap();
+    let begun = root.path().join(format!("{}.recovering", stem("alpha")));
+    if reported {
+        std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+    }
+
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert!(!begun.exists() && store.health().last_recovery.is_none());
+    assert!(store.shutdown(SOON).await);
+
+    std::fs::write(main_file(root.path()), "no database".repeat(1000)).unwrap();
+    let store = start(root.path(), alpha());
+    choose(&store, "alpha", Request::RestoreSnapshot).await;
+    let record = store.health().last_recovery.unwrap();
+    assert_eq!(record.bad_snapshots, [] as [PathBuf; 0]);
+    assert!(beside(".unreadable-5").exists() && !beside(".moving").exists());
+}
+
+/// A service can tell that its namespace was opened anew, also if it never saw
+/// it gone. Ordinary work does not look like that.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_opening_has_a_number() {
+    let test = test_store(alpha());
+    let store = &test.store;
+    let first = ready(store, "alpha").await;
+    assert_eq!(first.opening(), 1);
+    add(&first, "alpha", "one").await.unwrap();
+    add(&first, "alpha", "one").await.unwrap_err();
+    assert_eq!(ready(store, "alpha").await.opening(), 1);
+    let later = |number: u64| {
+        until("it is opened again", move || {
+            let ready = store.namespace("alpha").ready();
+            ready.is_ok_and(|ready| ready.opening() == number)
+        })
+    };
+    // The same database.
+    store.request_check("a look").unwrap();
+    later(2).await;
+    // After an uncertain write.
+    test.faults.once(Fault::CommitUnheard);
+    let handle = ready(store, "alpha").await;
+    let uncertain = add(&handle, "alpha", "three").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    store.namespace("alpha").reopen();
+    later(3).await;
+    // The fence is gone, and the handle from before it is not good again.
+    let refused = add(&handle, "alpha", "four").await;
+    assert!(matches!(refused, Err(store::WriteError::Unavailable(_))));
+    // Another database, that somebody has put there.
+    test.break_database("alpha").await;
+    choose(store, "alpha", Request::StartEmpty).await;
+    later(4).await;
+    assert_eq!(store.health().namespaces[0].openings, 4);
+    assert_eq!(first.opening(), 1);
+}
+
+/// A service has read its rows, the database goes and comes back as another
+/// one, and nobody has noticed. What it writes, asks or begins with the handle
+/// from before is refused, so that nothing it remembers gets into a database
+/// that it has not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_is_for_one_opening() {
+    let test = test_store(alpha());
+    let store = &test.store;
+    let kept = ready(store, "alpha").await;
+    add(&kept, "alpha", "one").await.unwrap();
+    test.break_database("alpha").await;
+    choose(store, "alpha", Request::StartEmpty).await;
+
+    let insert = || vec![sql!("INSERT INTO alpha__notes(body) VALUES ('two')")];
+    let refused = [
+        kept.write(insert()).await.map(drop).err(),
+        kept.submit(insert()).err(),
+        kept.transaction().await.map(drop).err(),
+    ];
+    for error in refused {
+        let Some(store::WriteError::Unavailable(error)) = error else {
+            panic!("{error:?}");
+        };
+        let reopened = store::Why::Waiting(store::Waiting::Reopening);
+        assert_eq!(error.why, reopened, "{error}");
+        assert!(error.detail.contains("ready()"), "{error}");
+    }
+    let read = kept.query(sql!("SELECT body FROM alpha__notes")).await;
+    assert!(matches!(read, Err(store::ReadError::Unavailable(_))));
+    let next = ready(store, "alpha").await;
+    assert_eq!(next.opening(), kept.opening() + 1);
+    assert!(bodies(&next, "alpha").await.is_empty());
+    add(&next, "alpha", "two").await.unwrap();
 }

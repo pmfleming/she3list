@@ -79,6 +79,59 @@ pub struct HistoryPage {
     pub next_offset: Option<usize>,
 }
 
+/// A page of what a search has found by now, for a caller that comes back for more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRequest {
+    /// Who asks. The next search of the same caller ends this one.
+    pub owner: Option<String>,
+    pub query: HistoryQuery,
+}
+
+/// What a search has found so far. The entries are a page of that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchPage {
+    pub revision: u64,
+    pub entries: Vec<EntrySummary>,
+    pub current: Option<EntrySummary>,
+    /// All that match so far, not only this page.
+    pub found: usize,
+    pub searched: usize,
+    /// How many entries there are to search.
+    pub entries_total: usize,
+    /// Whether nothing more will be found.
+    pub complete: bool,
+}
+
+impl SearchPage {
+    /// A page of the history itself, where nothing had to be searched.
+    pub(crate) fn of_all(page: HistoryPage) -> Self {
+        Self {
+            revision: page.revision,
+            entries: page.entries,
+            current: page.current,
+            found: page.total,
+            searched: page.total,
+            entries_total: page.total,
+            complete: true,
+        }
+    }
+
+    /// The page of a finished search that `query` asked for.
+    pub(crate) fn into_history(self, query: &HistoryQuery) -> HistoryPage {
+        let end = query.offset.saturating_add(self.entries.len());
+        let has_more = end < self.found;
+        HistoryPage {
+            total: self.found,
+            revision: self.revision,
+            generation: query.generation,
+            current: self.current,
+            next_offset: (has_more && !self.entries.is_empty()).then_some(end),
+            entries: self.entries,
+            has_more,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementResult {
     pub entry: EntryDetails,

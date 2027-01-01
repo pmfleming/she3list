@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{AtomicWritePolicy, read_bytes_bounded, write_json_atomic};
 
-use super::{Intent, Mode, invalid};
+pub(super) use nm_api::params::{PortalMode as Mode, PortalOutcome as Outcome};
+use nm_api::replies::PortalIntent as Intent;
+
+use super::invalid;
 
 const FALLBACKS: [&str; 3] = [
     "http://captive.apple.com/hotspot-detect.html",
@@ -12,14 +15,6 @@ const FALLBACKS: [&str; 3] = [
     "http://nmcheck.gnome.org/check_network_status.txt",
 ];
 const LIMIT: usize = 1024;
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Outcome {
-    Opened,
-    Failed,
-    Uncertain,
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]

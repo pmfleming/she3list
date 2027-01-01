@@ -7,7 +7,9 @@ use crate::backend::{
 };
 
 pub use crate::backend::MAX_WAYLAND_SELECTION_BYTES;
+mod clear;
 mod secret;
+pub use clear::Uncleared;
 
 pub trait SelectionPublisher: Send + Sync {
     fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()>;
@@ -25,12 +27,21 @@ pub trait SelectionPublisher: Send + Sync {
         let _ = uri_list;
         self.publish("x-special/gnome-copied-files", gnome_payload)
     }
+
+    /// Take the clipboard from whoever has it, so that nothing can be pasted.
+    fn clear(&self) -> Result<(), Uncleared> {
+        Err(Uncleared::Unreached("there is no compositor".into()))
+    }
 }
 
 #[derive(Default)]
 pub struct WaylandSelectionPublisher;
 
 impl SelectionPublisher for WaylandSelectionPublisher {
+    fn clear(&self) -> Result<(), Uncleared> {
+        clear::clear()
+    }
+
     fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
         secret::publish(bytes, seconds).map_err(selection_error)
     }
@@ -96,8 +107,25 @@ pub struct SelectionService {
     publisher: Arc<dyn SelectionPublisher>,
 }
 
+/// Tests never reach the clipboard of whoever runs them.
+#[cfg(test)]
+struct Nowhere;
+#[cfg(test)]
+impl SelectionPublisher for Nowhere {
+    fn publish(&self, _: &str, _: Vec<u8>) -> BackendResult<()> {
+        Err(selection_error("a test has no clipboard".into()))
+    }
+    fn clear(&self) -> Result<(), Uncleared> {
+        Ok(())
+    }
+}
+
 impl Default for SelectionService {
     fn default() -> Self {
+        #[cfg(test)]
+        if !crate::wayland_test_server::is_the_only_one() {
+            return Self::with_publisher(Arc::new(Nowhere));
+        }
         Self {
             publisher: Arc::new(WaylandSelectionPublisher),
         }
@@ -114,6 +142,10 @@ impl SelectionService {
         validate_mime(mime)?;
         validate_size(bytes.len() as u64, configured_limit)?;
         self.publisher.publish(mime, bytes)
+    }
+
+    pub fn clear(&self) -> Result<(), Uncleared> {
+        self.publisher.clear()
     }
 
     pub fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
@@ -252,6 +284,9 @@ fn selection_error(message: String) -> BackendError {
         format!("Could not own the Wayland clipboard selection: {message}"),
     )
 }
+
+#[cfg(test)]
+mod wipe_tests;
 
 #[cfg(test)]
 mod tests {

@@ -17,6 +17,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::log::peer;
+
 pub(crate) fn is_connection_busy(error: &anyhow::Error) -> bool {
     error.downcast_ref::<bluer::Error>().is_some_and(|error| {
         error.kind == bluer::ErrorKind::InProgress
@@ -236,7 +238,7 @@ impl Channels {
                 match request.accept() {
                     Ok(stream) => channels.spawn_session(Arc::clone(&handler), address, stream),
                     Err(error) => {
-                        tracing::warn!(%address, %error, "could not accept {label} channel");
+                        tracing::warn!(peer = %peer(address), %error, "could not accept {label} channel");
                         channels.links.lock().await.ended(address);
                     }
                 }
@@ -254,11 +256,11 @@ impl Channels {
         let channels = Arc::clone(self);
         self.tasks.spawn(self.spec.session_task, async move {
             let label = channels.spec.label;
-            tracing::info!(%address, "{label} channel started");
+            tracing::info!(peer = %peer(address), "{label} channel started");
             match crate::task::catch(label, handler.run(address, stream)).await {
-                Ok(()) => tracing::info!(%address, "{label} channel closed"),
+                Ok(()) => tracing::info!(peer = %peer(address), "{label} channel closed"),
                 Err(error) => {
-                    tracing::warn!(%address, error = %error, error_chain = %format!("{error:#}"), "{label} channel failed");
+                    tracing::warn!(peer = %peer(address), error = %error, error_chain = %format!("{error:#}"), "{label} channel failed");
                 }
             }
             // Clear the old handler's state before permitting a replacement
@@ -339,7 +341,7 @@ impl Channels {
                     result.with_context(|| format!("{label} profile connection failed"))
                 });
             if let Err(error) = result {
-                tracing::warn!(%address, error = %error, error_chain = %format!("{error:#}"), "{label} connection failed");
+                tracing::warn!(peer = %peer(address), error = %error, error_chain = %format!("{error:#}"), "{label} connection failed");
                 let busy = is_connection_busy(&error);
                 channels.links.lock().await.connect_failed(address, attempt, busy);
             }

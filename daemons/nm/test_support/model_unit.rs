@@ -4,6 +4,7 @@ use super::{
     connect_target_for_network_key, network_entries_with_profile_matches, security_flags_label,
     security_label, ssid_for_network_key,
 };
+use crate::model::WifiConnectTargetExt;
 
 #[test]
 fn active_profile_precedes_compatible_profiles_from_other_bssids() {
@@ -133,5 +134,32 @@ fn test_ap(flags: u32, wpa_flags: u32, rsn_flags: u32) -> AccessPoint {
         wpa_flags,
         rsn_flags,
         ..super::example_access_point()
+    }
+}
+
+#[test]
+fn an_object_path_of_the_api_is_one_of_the_bus() {
+    for path in [
+        "/",
+        "/a",
+        "/org/freedesktop/NetworkManager/Settings/1",
+        "/A_9/_",
+        "",
+        "a",
+        "//",
+        "/a/",
+        "/a//b",
+        "/a-b",
+        "/a.b",
+        "/a b",
+        "/ä",
+        "/a\n",
+        "/a\0",
+    ] {
+        assert_eq!(
+            super::NmObjectPath::parse(path.into()).is_ok(),
+            zbus::OwnedObjectPath::try_from(path).is_ok(),
+            "{path:?}"
+        );
     }
 }

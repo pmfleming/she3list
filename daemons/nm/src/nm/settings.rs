@@ -1,3 +1,4 @@
+use crate::model::{ShareStatus, WifiBandExt, WifiConnectTargetExt, WifiSharePayloadExt};
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -779,7 +780,7 @@ fn secret_payload(
 
 fn unshareable_payload(profile: &SavedWifiConnection, reason: &str) -> WifiSharePayload {
     WifiSharePayload {
-        status: "unavailable",
+        status: ShareStatus::Unavailable,
         shareable: false,
         reason: Some(reason.to_string()),
         path: profile.path.clone(),

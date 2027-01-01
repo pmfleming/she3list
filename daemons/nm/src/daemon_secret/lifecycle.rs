@@ -1,4 +1,5 @@
 //! Registration follows the NM bus owner, not an installed version string.
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -18,14 +19,17 @@ mod tests;
 const RETRY: Duration = Duration::from_secs(2);
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// What is asked and handed over belongs to the process and not to a daemon in it, and is only
+/// taken while an owner is known. So nothing stays for the next one, whatever ended the watch.
 struct ResetOnDrop(Arc<DaemonRuntime>);
 impl Drop for ResetOnDrop {
     fn drop(&mut self) {
         super::change_network_manager_owner(&self.0, None);
+        super::persistence::invalidate_all();
     }
 }
 
-pub(crate) async fn watch_network_manager(runtime: Arc<DaemonRuntime>) {
+pub(crate) async fn watch_network_manager(runtime: Arc<DaemonRuntime>) -> Infallible {
     let _reset = ResetOnDrop(Arc::clone(&runtime));
     let connection = runtime.network_manager_connection().inner().clone();
     loop {

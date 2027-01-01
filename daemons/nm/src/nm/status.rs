@@ -1,3 +1,8 @@
+use crate::model::{
+    DisconnectResult, DisconnectStatus, IpStatus, LinkStateStatus, MeteredStatus, MeteredStatusExt,
+    RadioPowerResult, RadioStatus, SavedWifiConnection, WifiDevice, WifiPowerResult, WifiStatus,
+    WifiStatusExt, WirelessStatus, device_state_reason,
+};
 use crate::sync_dbus::Proxy;
 use anyhow::{Context, Result};
 use zbus::{OwnedObjectPath, OwnedVariant};
@@ -10,11 +15,6 @@ use super::{
 };
 use crate::command::nmcli::Nmcli;
 use crate::error::ErrorOperation;
-use crate::model::{
-    DisconnectResult, IpStatus, LinkStateStatus, MeteredStatus, RadioPowerResult, RadioStatus,
-    SavedWifiConnection, WifiDevice, WifiPowerResult, WifiStatus, WirelessStatus,
-    device_state_reason,
-};
 
 #[derive(Clone, Copy)]
 enum Radio {
@@ -200,7 +200,7 @@ impl Nm {
             .and_then(|path| self.connection_timestamp_ms(path));
 
         Ok(Some(WifiStatus {
-            hidden_prompt: Default::default(),
+            hidden_prompt: crate::model::prompts::hidden(),
             enabled: radios.wireless_enabled,
             radios: radios.clone(),
             active: true,
@@ -286,7 +286,7 @@ impl Nm {
     pub(crate) fn disconnect_wifi(&self) -> Result<DisconnectResult> {
         let Some(active_connection_path) = self.active_wifi_connection_path()? else {
             return Ok(DisconnectResult {
-                status: "noop",
+                status: DisconnectStatus::Noop,
                 message: "No active Wi-Fi connection".to_string(),
             });
         };
@@ -324,7 +324,7 @@ impl Nm {
             )?);
         }
         Ok(disconnected.unwrap_or_else(|| DisconnectResult {
-            status: "noop",
+            status: DisconnectStatus::Noop,
             message: format!(
                 "Cancelled target {} is no longer active or activating",
                 crate::model::display_ssid(target_ssid)
@@ -342,7 +342,7 @@ impl Nm {
         nm.call::<_, _, ()>("DeactivateConnection", &(active_connection_path,))
             .context("DeactivateConnection for active Wi-Fi connection")?;
         Ok(DisconnectResult {
-            status: "disconnected",
+            status: DisconnectStatus::Disconnected,
             message,
         })
     }

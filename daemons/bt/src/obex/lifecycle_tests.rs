@@ -1,12 +1,12 @@
-use super::{AuthorizationDecision, IncomingBroker, ObexEvent, authorization::Prompt};
-use crate::{
-    backend::{
-        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
-        ObexTarget, OperationProgress,
-    },
-    model::Snapshot,
+use super::{AuthorizationDecision, IncomingBroker, authorization::Prompt};
+use crate::backend::{
+    BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress,
 };
-use serde_json::Value;
+use bt_api::{
+    model::Snapshot,
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+    requests::ObexEvent,
+};
 use std::sync::Arc;
 use tokio::sync::{broadcast, oneshot};
 
@@ -27,17 +27,18 @@ offline_backend! {
     fn snapshot() -> Snapshot;
     fn set_powered(adapter_key: Option<&str>, powered: bool) -> Snapshot;
     fn set_scanning(adapter_key: Option<&str>, enabled: bool) -> Snapshot;
-    fn adapter_operation(adapter_key: &str, operation: AdapterOperation, params: &Value) -> ();
-    fn update_management(params: &Value) -> Snapshot;
-    fn update_device_policy(device_key: &str, params: &Value) -> Snapshot;
+    fn adapter_operation(adapter_key: &str, operation: &AdapterOperation) -> ();
+    fn update_management(change: &Param<ManagementChange>) -> Snapshot;
+    fn update_device_policy(device_key: &str, change: &Param<DevicePolicyChange>) -> Snapshot;
     fn obex_target(device_key: &str) -> ObexTarget;
     fn obex_remote(source: &str, destination: &str) -> ObexRemote;
-    fn device_operation(device_key: &str, operation: DeviceOperation, params: &Value, progress: OperationProgress) -> Snapshot;
+    fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> Snapshot;
 }
 
 fn broker() -> (Arc<IncomingBroker>, broadcast::Receiver<ObexEvent>) {
     let (events, receiver) = broadcast::channel(16);
-    (IncomingBroker::new(Arc::new(Offline), events), receiver)
+    let broker = IncomingBroker::new(Arc::new(Offline), events, None, Default::default());
+    (broker, receiver)
 }
 fn pending(broker: &IncomingBroker, id: &str) -> oneshot::Receiver<AuthorizationDecision> {
     let (sender, receiver) = oneshot::channel();
@@ -93,7 +94,7 @@ async fn cancellation_is_request_scoped_for_authorizations_and_active_transfers(
     ));
     // Callback abandonment also retires its prompt, without disturbing transfers.
     let receiver = pending(&broker, "cancelled-callback");
-    let mut event = ObexEvent::outgoing("cancelled-callback", "opaque-peer", "file.txt", 0);
+    let mut event = super::outgoing("cancelled-callback", "opaque-peer", "file.txt", 0);
     event.direction = "incoming".into();
     let prompt = Prompt {
         broker: &broker,

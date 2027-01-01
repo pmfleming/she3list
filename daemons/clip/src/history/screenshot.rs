@@ -140,7 +140,7 @@ async fn capture(
 ) -> BackendResult<OperationCompletion> {
     let cancelled = OperationCompletion {
         status: status::CANCELLED,
-        message: "Screenshot cancelled",
+        message: "Screenshot cancelled".into(),
         warning: None,
     };
     if !grab(request.mode, input).await? {
@@ -162,7 +162,7 @@ async fn capture(
         publish_capture(&backend, &chosen, max_bytes)?;
         Ok(OperationCompletion {
             status: status::COMPLETED,
-            message: "Screenshot copied",
+            message: "Screenshot copied".into(),
             warning: None,
         })
     })

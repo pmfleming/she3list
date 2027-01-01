@@ -81,6 +81,54 @@ impl fmt::Debug for QueryParams {
     }
 }
 
+/// A page of what a search has found by now; see [`crate::replies::Search`]. Ask again
+/// with the same text for what it has found since. Another text, or closing the
+/// connection, ends it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchParams {
+    /// Like that of [`QueryParams`]. Without a text this is the whole history.
+    #[serde(default)]
+    pub query: String,
+    /// Comes back in the reply, to tell a late page from the one that is wanted.
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: usize,
+    /// At most [`crate::MAX_QUERY_LIMIT`].
+    #[serde(default = "default_query_limit")]
+    pub limit: usize,
+    /// That of the page before. If the history has changed since, the request is refused as
+    /// `stale-cursor`, and the search has to be read from its first page again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_revision: Option<String>,
+}
+
+impl Default for SearchParams {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            generation: 0,
+            offset: 0,
+            limit: default_query_limit(),
+            snapshot_revision: None,
+        }
+    }
+}
+
+impl fmt::Debug for SearchParams {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SearchParams")
+            .field("query", &Hidden(&self.query))
+            .field("generation", &self.generation)
+            .field("offset", &self.offset)
+            .field("limit", &self.limit)
+            .field("snapshot_revision", &self.snapshot_revision)
+            .finish()
+    }
+}
+
 /// `edge` is the longer side of a thumbnail in pixels, 32 to 1024. Others ignore it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EntryParams {

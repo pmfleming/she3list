@@ -268,7 +268,8 @@ async fn tables_stay_within_their_limits() {
             table: "kept__rows",
             max_rows: 3,
         });
-    let test = test_store(vec![logs, kept]);
+    // 5,000 rows at once.
+    let test = test_store(vec![logs.large_writes(), kept]);
     let logs = ready(&test.store, "logs").await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -377,4 +378,22 @@ async fn a_panic_in_the_writer_is_survived() {
     let open = alpha.transaction().await.unwrap();
     test.faults.once(Fault::Panic);
     assert!(matches!(open.commit().await, Err(WriteError::Uncertain(_))));
+}
+
+/// What `large_writes` is for: a transaction of nearly the largest size that is
+/// allowed is stored, and all of it can be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_transaction_is_stored_with_the_settings_for_it() {
+    let store = test_store(vec![notes("alpha", Overflow::Refuse).large_writes()]);
+    let alpha = ready(&store.store, "alpha").await;
+    let rows = (0..240).map(|index| {
+        let text = format!("{index} {}", "x".repeat(128 << 10));
+        sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
+    });
+    let written = alpha.write(rows.collect()).await.unwrap();
+    assert_eq!(written.rows_changed, 240);
+    let sum = "SELECT count(*), sum(length(body)) FROM alpha__notes";
+    let rows = alpha.query(sql!(sum)).await.unwrap();
+    assert_eq!(rows[0].integer(0), Some(240));
+    assert!(rows[0].integer(1).unwrap() > 30 << 20);
 }

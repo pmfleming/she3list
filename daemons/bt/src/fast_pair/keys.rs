@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail};
 use rand::{Rng, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 
+use crate::Config;
+
 const STORE_VERSION: u8 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -19,8 +21,8 @@ pub(super) struct AccountKeyStore {
 }
 
 impl AccountKeyStore {
-    pub(super) fn load_default() -> Result<Self> {
-        Self::load(crate::state::directory()?.join("fast-pair-account-keys.json"))
+    pub(super) fn configured(config: &Config) -> Result<Self> {
+        Self::load(config.state_file("fast-pair-account-keys.json")?)
     }
 
     fn load(path: PathBuf) -> Result<Self> {

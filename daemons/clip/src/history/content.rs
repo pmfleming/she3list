@@ -1,10 +1,13 @@
 //! Bounded image decoding and semantic file/image interpretation, independent of storage.
-use super::{HistoryBackend, MAX_DETAILS_BYTES};
+use super::{
+    HistoryBackend, MAX_DETAILS_BYTES,
+    operation::{private_directory, private_file},
+};
 use crate::{
     Config,
     backend::{
-        BackendError, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
-        invalid_data as invalid_entry,
+        BackendError, BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
+        invalid_data as invalid_entry, operation_error,
     },
     classification::classify,
     history_store::StoredEntry,
@@ -14,9 +17,8 @@ use crate::{
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, Permissions},
-    io::{self, BufRead, BufReader, Seek},
-    os::unix::fs::PermissionsExt,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, Write},
     path::{Path, PathBuf},
 };
 use url::Url;
@@ -31,24 +33,59 @@ impl HistoryBackend {
         expected: Option<u64>,
         edge: u32,
     ) -> BackendResult<EntryThumbnail> {
-        let stored = self.selected(id, expected)?;
-        let content = ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+        let summary = self.store()?.summary(id, expected)?;
         let edge = edge.clamp(32, 1024);
-        let path = thumbnail_directory(cache_dir(&self.config)?)?.join(format!(
-            "{}-{}-{edge}.png",
-            stored.summary.id, stored.summary.revision
-        ));
+        let path = thumbnail_directory(cache_dir(&self.config)?)?
+            .join(format!("{}-{}-{edge}.png", summary.id, summary.revision));
         let (width, height) = match cached_dimensions(&path) {
             Some(dimensions) => dimensions,
-            None => write_thumbnail(&stored, &content, edge, &path)?,
+            // Only now is the picture read, which may have 64 MiB.
+            None => {
+                let stored = self.selected(id, Some(summary.revision))?;
+                let content =
+                    ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+                write_thumbnail(&stored, &content, edge, &path)?
+            }
         };
         Ok(EntryThumbnail {
-            entry_id: stored.summary.id,
-            revision: stored.summary.revision,
+            entry_id: summary.id,
+            revision: summary.revision,
             path: path.to_string_lossy().into_owned(),
             width,
             height,
         })
+    }
+
+    /// Remove the thumbnails of entries that are no more, or that have another content by now.
+    pub(super) fn remove_lost_thumbnails(&self) -> BackendResult<()> {
+        let Some(cache) = &self.config.cache_dir else {
+            return Ok(());
+        };
+        let files = match fs::read_dir(cache.join("thumbnails")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            files => files.map_err(operation_error)?,
+        };
+        let store = self.store()?;
+        let lost = |file: io::Result<fs::DirEntry>| {
+            let file = file.map_err(operation_error)?;
+            let name = file.file_name();
+            let Some((id, revision)) = name.to_str().and_then(thumbnail_of) else {
+                return Ok(());
+            };
+            match store.summary(id, Some(revision)) {
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        BackendErrorKind::NotFound | BackendErrorKind::Stale
+                    ) =>
+                {
+                    fs::remove_file(file.path()).map_err(operation_error)
+                }
+                found => found.map(drop),
+            }
+        };
+        // The first failure is reported, and the others are removed all the same.
+        files.map(lost).fold(Ok(()), BackendResult::and)
     }
 }
 
@@ -70,11 +107,28 @@ fn write_thumbnail(
         _ => return Err(invalid_entry("Clipboard entry cannot be thumbnailed")),
     };
     let thumbnail = image.thumbnail(edge, edge);
+    let mut png = io::Cursor::new(Vec::new());
     thumbnail
-        .save_with_format(path, image::ImageFormat::Png)
+        .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|_| invalid_entry("Clipboard thumbnail could not be written"))?;
-    private_permissions(path, 0o600)?;
+    write_whole(path, png.get_ref())?;
     Ok((thumbnail.width(), thumbnail.height()))
+}
+
+/// Write a private file under another name first, so that it is never there in part.
+fn write_whole(path: &Path, bytes: &[u8]) -> BackendResult<()> {
+    let part = path.with_extension("png.part");
+    let written = match fs::remove_file(&part) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(operation_error(error)),
+        _ => private_file(&part).and_then(|mut file| {
+            file.write_all(bytes)
+                .and_then(|()| fs::rename(&part, path))
+                .map_err(operation_error)
+        }),
+    };
+    written.inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
 }
 
 pub(super) fn entry_details(
@@ -192,6 +246,12 @@ impl<'a> ResolvedContent<'a> {
     }
     pub fn image(&self) -> Option<&ResolvedImage> {
         self.image.as_ref()
+    }
+    pub fn into_local_image(self) -> Option<LocalImageSource> {
+        match self.image {
+            Some(ResolvedImage::LocalFile(source)) => Some(source),
+            _ => None,
+        }
     }
     pub fn local_image(&self) -> Option<&LocalImageSource> {
         match &self.image {
@@ -342,7 +402,10 @@ fn image_dimensions(bytes: &[u8]) -> Option<ImageMetadata> {
     Some(ImageMetadata { width, height })
 }
 pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
-    match fs::remove_dir_all(cache_dir(config)?) {
+    let Some(cache) = &config.cache_dir else {
+        return Ok(());
+    };
+    match fs::remove_dir_all(cache) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(BackendError::unavailable(
@@ -352,9 +415,8 @@ pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
 }
 fn thumbnail_directory(cache: &Path) -> BackendResult<PathBuf> {
     let directory = cache.join("thumbnails");
-    fs::create_dir_all(&directory)
+    let directory = private_directory(directory)
         .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))?;
-    private_permissions(&directory, 0o700)?;
     prune_thumbnail_cache(&directory);
     Ok(directory)
 }
@@ -367,7 +429,7 @@ fn prune_thumbnail_cache(directory: &Path) {
         .take(1024)
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            thumbnail_name(entry.file_name().to_str()?)?;
+            thumbnail_of(entry.file_name().to_str()?)?;
             let metadata = entry.path().symlink_metadata().ok()?;
             metadata
                 .is_file()
@@ -381,22 +443,20 @@ fn prune_thumbnail_cache(directory: &Path) {
     }
 }
 
-/// Matches `entry-<uuid>-<revision>-<edge>.png`, the names `thumbnail_sync` writes.
-fn thumbnail_name(name: &str) -> Option<()> {
-    let name = name.strip_prefix("entry-")?.strip_suffix(".png")?;
-    uuid::Uuid::parse_str(name.get(..36)?).ok()?;
-    let (revision, edge) = name.get(37..)?.split_once('-')?;
-    revision.parse::<u64>().ok()?;
-    edge.parse::<u32>().ok().map(drop)
+/// The entry of a thumbnail and its revision, from the names that `thumbnail_sync` writes,
+/// `entry-<uuid>-<revision>-<edge>.png`, or from one that was not finished.
+fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
+    let whole = name.strip_suffix(".part").unwrap_or(name);
+    let parts = whole.strip_prefix("entry-")?.strip_suffix(".png")?;
+    uuid::Uuid::parse_str(parts.get(..36)?).ok()?;
+    let (revision, edge) = parts.get(37..)?.split_once('-')?;
+    edge.parse::<u32>().ok()?;
+    Some((name.get(.."entry-".len() + 36)?, revision.parse().ok()?))
 }
 
 fn cache_dir(config: &Config) -> BackendResult<&Path> {
     let directory = config.cache_dir.as_deref();
     directory.ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
-}
-fn private_permissions(path: &Path, mode: u32) -> BackendResult<()> {
-    fs::set_permissions(path, Permissions::from_mode(mode))
-        .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))
 }
 
 #[cfg(test)]
@@ -405,7 +465,7 @@ mod tests {
     #[test]
     fn cache_pruning_only_matches_generated_thumbnail_names() {
         let id = "0b8f2c1e-6d4a-4c1b-9a7e-3f5d2e1c0a9b";
-        assert!(thumbnail_name(&format!("entry-{id}-7-512.png")).is_some());
+        assert!(thumbnail_of(&format!("entry-{id}-7-512.png")).is_some());
         for name in [
             format!("entry-{id}-7-512.jpg"),
             format!("entry-{id}-7.png"),
@@ -415,7 +475,7 @@ mod tests {
             "entry-not-a-uuid-at-all-but-long-enough-7-512.png".into(),
             "entry-.png".into(),
         ] {
-            assert!(thumbnail_name(&name).is_none(), "{name}");
+            assert!(thumbnail_of(&name).is_none(), "{name}");
         }
     }
     #[test]

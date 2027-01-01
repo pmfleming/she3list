@@ -13,10 +13,38 @@ pub enum Fault {
     CheckErrs,
     /// The engine panics while the file is opened for use.
     OpenPanics,
+    /// Another file, which the test has put beside the database with the ending
+    /// `.other`, takes its place after the check and before it is opened.
+    ReplaceBeforeOpening,
+    /// The same as soon as it is open.
+    ReplaceAfterOpening,
+    /// The same after the check, before the replacement of a damaged database
+    /// begins.
+    ReplaceBeforeReplacing,
+    /// The same when that has written down what it will do and looked at the file
+    /// for the last time.
+    ReplaceWhileReplacing,
+    /// Changes how the other file takes the place, in all of these: not by being
+    /// renamed, but the old one is deleted and the other copied to its name.
+    ByDeletingAndCopying,
+    /// The same: the other is copied over the old one, which stays the same file.
+    ByCopyingOver,
+    /// Another process has the file while a namespace is being prepared.
+    PrepareBusy,
+    /// Damage is met while a namespace is being prepared.
+    PrepareErrs,
+    /// The process dies in a recovery that is written down and has not touched
+    /// anything yet.
+    RecoveryPanicsAtTheStart,
+    /// The process dies in a recovery, when one of the old files was moved aside
+    /// or deleted and the others were not.
+    RecoveryPanicsBetweenFiles,
     /// The process dies in a recovery, after the old files were moved aside.
     RecoveryPanicsHalfway,
     /// The process dies in a recovery, after the new file was put in place.
     RecoveryPanicsAtTheEnd,
+    /// It cannot be written down that somebody is asked.
+    Question,
     /// The next transaction fails before it commits.
     Write,
     /// The next commit is stored, but the store hears an error.
@@ -101,11 +129,32 @@ impl Faults {
         Err(match fault {
             Fault::CheckPanics
             | Fault::OpenPanics
+            | Fault::RecoveryPanicsAtTheStart
             | Fault::RecoveryPanicsHalfway
             | Fault::RecoveryPanicsAtTheEnd => panic!("{message}"),
-            Fault::Damage | Fault::CheckErrs => EngineError::Unreadable(message),
+            Fault::Damage | Fault::CheckErrs | Fault::PrepareErrs => {
+                EngineError::Unreadable(message)
+            }
+            Fault::PrepareBusy => EngineError::Busy,
             _ => EngineError::Other(message),
         })
+    }
+
+    /// Put the test's other file in the place of this one.
+    pub(crate) fn replace(&self, fault: Fault, path: &Path) -> io::Result<()> {
+        if !self.strikes(fault) {
+            return Ok(());
+        }
+        let other = crate::files::beside(path, ".other");
+        let deletes = self.strikes(Fault::ByDeletingAndCopying);
+        if !deletes && !self.strikes(Fault::ByCopyingOver) {
+            return std::fs::rename(other, path);
+        }
+        if deletes {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::copy(&other, path)?;
+        std::fs::remove_file(&other)
     }
 
     /// Overwrite the middle page of a file.

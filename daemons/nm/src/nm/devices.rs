@@ -1,3 +1,8 @@
+use crate::model::{
+    AccessPoint, Bssid, InterfaceName, NmObjectPath, SecurityClass, WifiConnectTarget,
+    WifiConnectTargetExt, WifiDevice, display_ssid, frequency_band, frequency_channel,
+    security_class, security_flags_label, security_label, ssid_hex, wifi_mode_label,
+};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fs;
 
@@ -5,11 +10,6 @@ use anyhow::{Context, Result};
 use zbus::OwnedObjectPath;
 
 use super::{AP_IFACE, DEVICE_IFACE, NM_DEVICE_TYPE_WIFI, Nm, WIFI_IFACE};
-use crate::model::{
-    AccessPoint, Bssid, InterfaceName, NmObjectPath, SecurityClass, WifiConnectTarget, WifiDevice,
-    display_ssid, frequency_band, frequency_channel, security_class, security_flags_label,
-    security_label, ssid_hex, wifi_mode_label,
-};
 
 impl Nm {
     pub(crate) fn wifi_devices(&self) -> Result<Vec<WifiDevice>> {
