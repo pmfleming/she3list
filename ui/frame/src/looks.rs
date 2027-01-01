@@ -456,8 +456,15 @@ pub trait Looks: Host + Texts + 'static {
         None
     }
 
+    /// What a field of the panel's own kind is called where assistive technology is told of it,
+    /// see [`Looks::own`]. That is its name, unless something else on the screen has the same.
+    /// The sentences in the status line have its name in any case.
+    fn told_as(&self, field: &Field) -> SharedString {
+        self.text(field.name).into()
+    }
+
     /// A field of the panel's own kind, [`FieldLook::height`] high. It comes with what it
-    /// says of itself: the name of the field, the reason if the field does not apply now, and
+    /// says of itself: [`Looks::told_as`], the reason if the field does not apply now, and
     /// its value. Nothing around it says them. How one is made stands in
     /// `ui/kit/WRITING.md`, under "A panel's own picture".
     fn own(
@@ -474,7 +481,7 @@ pub trait Looks: Host + Texts + 'static {
         };
         let value = SharedString::from(value);
         let kind = Kind::Picture {
-            name: self.text(field.name).into(),
+            name: self.told_as(field),
             value: Some(value.clone()),
         };
         let says = Described::new(kind)

@@ -14,15 +14,16 @@ pub mod hyprland;
 pub mod launch;
 mod metrics;
 pub mod model;
-mod owned_store;
 mod ownership;
+mod persistence;
 mod platform;
 mod process;
+mod rates;
 pub mod resources;
 pub mod service;
 pub mod settings;
 pub mod software;
-mod store_recovery;
 
 pub use config::Config;
 pub use daemon::run;
+pub use persistence::registrations;

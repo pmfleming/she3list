@@ -151,8 +151,6 @@ pub struct TimezoneState {
     pub error: Option<String>,
 }
 
-// Refusals name the types below, so they keep their names.
-
 /// Looks a city up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

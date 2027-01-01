@@ -81,8 +81,7 @@ pub(super) fn destination(
             }
             Some(
                 settings
-                    .and_then(|s| s.workspace_id.as_ref())
-                    .and_then(|s| s.parse().ok())
+                    .and_then(ApplicationSettings::workspace)
                     .unwrap_or(context.workspace_id),
             )
         }
@@ -546,10 +545,8 @@ mod tests {
             workspace_id: 17,
         };
         let settings = ApplicationSettings {
-            category: "code".into(),
-            workspace_id: Some("3".into()),
+            category: Some(Some(crate::settings::Category::Code)),
             new_workspace: true,
-            category_set: true,
         };
         assert_eq!(
             destination(LaunchTarget::Default, Some(&settings), &context, false),

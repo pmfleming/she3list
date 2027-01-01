@@ -68,8 +68,9 @@ async fn start_ask_stop() -> Result<()> {
     let config = Config::from_environment();
     let runtime_dir = config.runtime_dir.clone().context("runtime directory")?;
     let socket = runtime_dir.join("app-daemon.sock");
-    let history = config.resource_history.clone().context("history")?;
-    ensure!(!history.exists(), "not a fresh folder: {history:?}");
+    let directory = config.store.clone().context("store")?.directory;
+    let database = directory.join("she3list.app.db");
+    ensure!(!database.exists(), "not a fresh folder: {database:?}");
 
     let (stop, stopped) = oneshot::channel();
     let daemon = tokio::spawn(app_daemon::run(config, async {
@@ -92,7 +93,7 @@ async fn start_ask_stop() -> Result<()> {
     let _ = stop.send(());
     daemon.await??;
     ensure!(!socket.exists(), "the socket is still there");
-    ensure!(history.is_file(), "the history was not saved");
+    ensure!(database.is_file(), "nothing was saved");
     Ok(())
 }
 

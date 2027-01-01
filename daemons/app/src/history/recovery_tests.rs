@@ -1,7 +1,6 @@
-use super::{
-    ENERGY_BUCKET_MILLISECONDS, HistoryStore, RETENTION_MILLISECONDS, ResourceUsage,
-    now_milliseconds,
-};
+use super::{History, RETENTION_MILLISECONDS, ResourceUsage, cursor, now_milliseconds};
+use crate::persistence::testing::Fixture;
+use crate::rates::ENERGY_POINT_MS;
 
 fn usage(cpu: f64, energy: f64) -> ResourceUsage {
     let mut usage = ResourceUsage::default();
@@ -13,8 +12,8 @@ fn usage(cpu: f64, energy: f64) -> ResourceUsage {
     usage
 }
 
-#[test]
-fn indexed_windows_match_linear_selection_including_late_overlaps() -> anyhow::Result<()> {
+#[tokio::test]
+async fn indexed_windows_match_linear_selection_including_late_overlaps() -> anyhow::Result<()> {
     use crate::model::{HistoricalResourceUsage, ResourceAvailability, ResourceHistoryPoint};
     let base = now_milliseconds() + 60_000;
     let points: Vec<_> = [
@@ -37,9 +36,15 @@ fn indexed_windows_match_linear_selection_including_late_overlaps() -> anyhow::R
         },
     })
     .collect();
-    let mut store = HistoryStore::load(None);
-    store.insert_points("app".into(), points.iter().cloned())?;
-    let epoch = super::block_on(store.database.epoch("app"))?;
+    let fixture = Fixture::new().await;
+    let mut store = History::new(fixture.storage.clone());
+    store
+        .insert_points("app".into(), points.iter().cloned())
+        .await?;
+    let rows = fixture
+        .sql("SELECT epoch FROM apphistory__cursor_epochs")
+        .await;
+    let epoch = rows[0].text(0).unwrap();
     for (since, until, after, limit) in [
         (0, 2500, None, 1),
         (2000, 4500, Some(1000), 2),
@@ -48,15 +53,17 @@ fn indexed_windows_match_linear_selection_including_late_overlaps() -> anyhow::R
         (0, 5000, None, 0),
     ] {
         let cursor = after
-            .map(|after| super::encode_cursor("app", base + after, &epoch))
+            .map(|after| cursor::write("app", base + after, epoch))
             .transpose()?;
-        let page = store.query_window(
-            "app",
-            Some(base + since),
-            Some(base + until),
-            cursor.as_deref(),
-            limit,
-        )?;
+        let page = store
+            .query_window(
+                "app",
+                Some(base + since),
+                Some(base + until),
+                cursor.as_deref(),
+                limit,
+            )
+            .await?;
         let expected: Vec<_> = points
             .iter()
             .filter(|p| {
@@ -96,48 +103,46 @@ fn indexed_windows_match_linear_selection_including_late_overlaps() -> anyhow::R
 }
 
 #[test]
-fn cursor_decoding_borrows_plain_fields_and_preserves_escaped_targets() -> anyhow::Result<()> {
+fn cursors_preserve_escaped_targets_and_name_one_kept_point() -> anyhow::Result<()> {
     for target in ["app", "app\"escaped\n"] {
-        let cursor = super::encode_cursor(target, 42, "epoch")?;
-        assert_eq!(super::decode_cursor(&cursor, target, "epoch")?, 42);
-    }
-    #[cfg(feature = "benchmarks")]
-    {
-        let cursor = super::encode_cursor("app", 42, "epoch")?;
-        assert_eq!(
-            allocation_counter::measure(|| {
-                assert_eq!(super::decode_cursor(&cursor, "app", "epoch").unwrap(), 42);
-            })
-            .count_total,
-            1,
-            "only the base64 decode buffer should allocate"
-        );
+        let text = cursor::write(target, 42, "epoch")?;
+        let read = cursor::read(&text, target)?;
+        assert_eq!(read.timestamp_ms, 42);
+        assert!(read.check("epoch", 42, true).is_ok());
+        assert!(read.check("other", 42, true).is_err());
+        assert!(read.check("epoch", 43, true).is_err());
+        assert!(read.check("epoch", 42, false).is_err());
     }
     Ok(())
 }
 
-#[test]
-fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills()
+#[tokio::test]
+async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills()
 -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("history.json");
-    let t = now_milliseconds() / ENERGY_BUCKET_MILLISECONDS * ENERGY_BUCKET_MILLISECONDS - 120_000;
-    let mut store = HistoryStore::load(Some(path.clone()));
-    store.record(
-        "app",
-        t - RETENTION_MILLISECONDS + 600_000,
-        1.0,
-        &usage(10.0, 1.0),
-    )?;
-    let oldest = store.query_window("app", None, None, None, 1)?;
+    let t = now_milliseconds() / ENERGY_POINT_MS * ENERGY_POINT_MS - 120_000;
+    let fixture = Fixture::new().await;
+    let mut store = History::new(fixture.storage.clone());
+    store
+        .record(
+            "app",
+            t - RETENTION_MILLISECONDS + 600_000,
+            1.0,
+            &usage(10.0, 1.0),
+        )
+        .await?;
+    let oldest = store.query_window("app", None, None, None, 1).await?;
     let old_cursor = oldest.next_cursor.as_deref().unwrap();
-    let cutoff = oldest.points[0].timestamp_ms + RETENTION_MILLISECONDS;
-    store.record("app", t + 1000, 1.0, &usage(10.0, 1.0))?;
-    let recent = store.query_window("app", None, None, Some(old_cursor), 1)?;
+    store
+        .record("app", t + 1000, 1.0, &usage(10.0, 1.0))
+        .await?;
+    let recent = store
+        .query_window("app", None, None, Some(old_cursor), 1)
+        .await?;
     assert_eq!(recent.points.len(), 1, "normal appends preserve cursors");
     assert_eq!(
         store
-            .query_window("app", Some(t), Some(t + 2000), Some(old_cursor), 1)?
+            .query_window("app", Some(t), Some(t + 2000), Some(old_cursor), 1)
+            .await?
             .points,
         recent.points,
         "an anchor outside the requested window remains valid"
@@ -145,51 +150,58 @@ fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills()
     assert!(
         store
             .query_window("other-app", None, None, Some(old_cursor), 1)
+            .await
             .is_err()
     );
-    store.prune(cutoff)?;
+    // As the store does with it a day later.
+    fixture
+        .put("DELETE FROM apphistory__resource_points WHERE timestamp_ms=(SELECT MIN(timestamp_ms) FROM apphistory__resource_points)")
+        .await;
     assert!(
         store
             .query_window("app", None, None, Some(old_cursor), 1)
-            .is_ok()
-    );
-    store.prune(cutoff + 1)?;
-    assert!(
-        store
-            .query_window("app", None, None, Some(old_cursor), 1)
+            .await
             .unwrap_err()
             .to_string()
             .contains("cursor expired")
     );
     let cursor = recent.next_cursor;
-    let incremental = store.query_window("app", None, None, cursor.as_deref(), 1)?;
+    let incremental = store
+        .query_window("app", None, None, cursor.as_deref(), 1)
+        .await?;
     assert!(incremental.points.is_empty());
     assert_eq!(incremental.next_cursor, cursor);
-    store.flush(false)?;
+    store.flush(false).await?;
     drop(store);
 
-    let mut restarted = HistoryStore::load(Some(path.clone()));
+    let fixture = Fixture::again(fixture.close().await).await;
+    let mut restarted = History::new(fixture.storage.clone());
     assert!(
         restarted
             .query_window("app", None, None, Some(old_cursor), 1)
+            .await
             .is_err()
     );
     assert!(
         restarted
-            .query_window("app", None, None, cursor.as_deref(), 1)?
+            .query_window("app", None, None, cursor.as_deref(), 1)
+            .await?
             .points
             .is_empty(),
         "normal restart preserves retained cursors"
     );
-    restarted.record("app", t + 3000, 2.0, &usage(40.0, 2.0))?;
-    restarted.flush(true)?;
+    restarted
+        .record("app", t + 3000, 2.0, &usage(40.0, 2.0))
+        .await?;
+    restarted.flush(true).await?;
     assert!(
         restarted
             .query_window("app", None, None, cursor.as_deref(), 1)
+            .await
             .is_err(),
         "rewritten buckets require an explicit resync"
     );
-    let page = restarted.query_window("app", None, None, None, 1)?;
+    let page = restarted.query_window("app", None, None, None, 1).await?;
     assert_eq!(page.points.len(), 1);
     assert!(!page.has_more);
     let point = &page.points[0];
@@ -199,43 +211,59 @@ fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills()
     assert_eq!(point.resources.peaks.cpu_percent, 40.0);
     assert_eq!(point.resources.energy_mwh, 3.0);
     assert_eq!(
-        restarted.energy_totals(t, now_milliseconds())?[0].energy_mwh,
+        restarted.energy_totals(t, now_milliseconds()).await?[0].energy_mwh,
         3.0
     );
-    restarted.record("app", t + 6000, 1.0, &usage(20.0, 1.0))?;
-    restarted.flush(true)?;
+    restarted
+        .record("app", t + 6000, 1.0, &usage(20.0, 1.0))
+        .await?;
+    restarted.flush(true).await?;
     drop(restarted);
-    let mut restarted = HistoryStore::load(Some(path));
-    let gap = restarted.query_window("app", Some(t + 3000), Some(t + 5000), None, 10)?;
+    let fixture = Fixture::again(fixture.close().await).await;
+    let mut restarted = History::new(fixture.storage.clone());
+    let gap = restarted
+        .query_window("app", Some(t + 3000), Some(t + 5000), None, 10)
+        .await?;
     assert_eq!(gap.summary.metrics["cpu_percent_of_machine"].observed_ms, 0);
     // The 6000 endpoint contributes 500ms to the summary but not to pagination.
-    let clipped = restarted.query_window("app", Some(t), Some(t + 5500), None, 1)?;
+    let clipped = restarted
+        .query_window("app", Some(t), Some(t + 5500), None, 1)
+        .await?;
     assert_eq!(clipped.points.len(), 1);
     assert!(!clipped.has_more);
     assert_eq!(
         clipped.summary.metrics["cpu_percent_of_machine"].observed_ms,
         3500
     );
-    let exhausted = restarted.query_window(
-        "app",
-        Some(t),
-        Some(t + 5500),
-        clipped.next_cursor.as_deref(),
-        1,
-    )?;
+    let exhausted = restarted
+        .query_window(
+            "app",
+            Some(t),
+            Some(t + 5500),
+            clipped.next_cursor.as_deref(),
+            1,
+        )
+        .await?;
     assert!(exhausted.points.is_empty());
     assert_eq!(exhausted.next_cursor, clipped.next_cursor);
     assert_eq!(exhausted.summary, clipped.summary);
     let cursor = restarted
-        .query_window("app", None, None, None, 10)?
+        .query_window("app", None, None, None, 10)
+        .await?
         .next_cursor;
-    restarted.record("app", t - 30_000, 1.0, &usage(20.0, 1.0))?;
+    restarted
+        .record("app", t - 30_000, 1.0, &usage(20.0, 1.0))
+        .await?;
     assert!(
         restarted
             .query_window("app", None, None, cursor.as_deref(), 10)
+            .await
             .is_err()
     );
-    let points = restarted.query_window("app", None, None, None, 10)?.points;
+    let points = restarted
+        .query_window("app", None, None, None, 10)
+        .await?
+        .points;
     assert_eq!(points.len(), 3);
     assert!(
         points

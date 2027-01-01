@@ -739,8 +739,7 @@ impl TimeWeather {
         };
         let mut all = Vec::new();
         if time {
-            // The tab is called "Time".
-            all.push(picture(CLOCK, "Time there", TIME, clock));
+            all.push(picture(CLOCK, "Time", TIME, clock));
         }
         if weather {
             all.push(picture(HOURS, "Hours and days", WEATHER, hours));

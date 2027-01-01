@@ -163,7 +163,7 @@ pub(crate) fn solar_noon(sunrise: i64, sunset: i64, now: i64, timezone: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{subsolar, sun_altitude};
+    use super::{lunar, solar_noon, subsolar, sun_altitude};
     use chrono::{TimeZone, Utc};
 
     fn at(month: u32, day: u32, hour: u32) -> i64 {
@@ -215,5 +215,18 @@ mod tests {
         assert!((amsterdam - 18.9).abs() < 0.3, "{amsterdam}");
         assert!(sun_altitude(f64::NAN, 0.0, at(3, 20, 12)).is_none());
         assert!(sun_altitude(91.0, 0.0, at(3, 20, 12)).is_none());
+    }
+    /// None of these is a measurement, and each says so and by what clock it counts.
+    #[test]
+    fn what_is_computed_says_that_it_is_approximate() {
+        let noon = at(6, 21, 12);
+        let moon = lunar(noon).unwrap();
+        assert!(moon.approximate);
+        assert_eq!(moon.time_basis, "utc");
+        assert!(subsolar(noon).unwrap().approximate);
+        let (rise, set, zone) = (at(6, 21, 4), at(6, 21, 20), "Europe/Amsterdam");
+        let sun = solar_noon(rise, set, noon, zone).unwrap();
+        assert!(sun.approximate);
+        assert_eq!((sun.timezone.as_str(), sun.unix_ms), (zone, noon));
     }
 }

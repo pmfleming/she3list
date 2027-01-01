@@ -92,8 +92,11 @@ are `own` for a field of the panel's own kind, `still` and `scene` for what is n
 
 1. Look whether a component does it. `Pictured::component(Seek::new(data, reporter))` gives
    that back, as [the Media panel](../panels/media/src/face.rs) does. It says all by itself.
-2. Describe it: `Described::new(Kind::Picture { name, value })`. The name is the field's and the
-   value is a sentence, or a few words, with what is to be seen.
+2. Describe it: `Described::new(Kind::Picture { name, value })`. The name is
+   `self.told_as(field)`, and the value is a sentence, or a few words, with what is to be seen.
+   `told_as` gives the name of the field, which the status line has in its sentences too:
+   "Time unchanged". A panel gives another one there only if something else on the screen has
+   that name, as the tab "Time" has in [Time and weather](../panels/time-weather/src/face.rs).
 3. Give it the reason that `own` was called with, `.asleep(asleep)`, also if it never
    sleeps today.
 4. Say what it reports. The field itself is `.reports(Reports::Press(Part::Field(id,

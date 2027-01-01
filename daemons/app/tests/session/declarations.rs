@@ -17,7 +17,7 @@ fn again(method: Method, text: &str) -> Result<String, WireError> {
             }
         };
     }
-    let reply = reply!(Catalog Query Revision History EnergyOverview Refresh Execute OperationStatus UpdateSettings);
+    let reply = reply!(Catalog Query Revision History EnergyOverview Refresh Execute OperationStatus UpdateSettings Persistence ChoosePersistence);
     Ok(replies::success(reply).to_string())
 }
 
@@ -76,6 +76,13 @@ async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() ->
             params["operation_id"] = json!(operation_id);
         }
         let text: String = proxy.call("Call", &(name, params.to_string())).await?;
+        if method == Method::ChoosePersistence {
+            // Nothing is wrong with the database, so there is nothing to choose. The other
+            // answers are in `persistence.rs`.
+            let response: Value = serde_json::from_str(&text)?;
+            assert_eq!(response["error"]["code"], "stale-state", "{response}");
+            continue;
+        }
         assert_eq!(again(method, &text)?, text, "{name}");
         let response: Value = serde_json::from_str(&text)?;
         assert_eq!(response["protocol"], app_api::NAME);

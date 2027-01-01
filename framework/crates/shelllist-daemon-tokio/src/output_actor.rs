@@ -10,9 +10,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant};
 
 use shelllist_daemon_core::{
-    ClientRoute, RouteKind, addressed_message, event_message, protocol_error_message,
-    response_error_message, response_message, shutdown_message, transport_error_message,
-    wire::SharedEvent,
+    ClientRoute, addressed_message, event_message, protocol_error_message, response_error_message,
+    response_message, shutdown_message, transport_error_message, wire::SharedEvent,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,7 +422,7 @@ impl<P: CorrelationPolicy> OutputState<P> {
                 let line = serde_json::to_vec(&SharedEventLine {
                     event: &event,
                     kind: "event",
-                    route: route.map(SortedRoute),
+                    route,
                     stream,
                 });
                 if let Some(id) = terminal {
@@ -591,31 +590,14 @@ where
     }
 }
 
-/// Same record as `addressed_message(event_message(..))` writes for a value
-/// event: keys sorted, as a value tree writes them.
+/// The record that `addressed_message(event_message(..))` makes for a value event.
 #[derive(Serialize)]
 struct SharedEventLine<'a> {
     event: &'a SharedEvent,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    route: Option<SortedRoute<'a>>,
+    route: Option<&'a ClientRoute>,
     stream: &'a str,
-}
-
-/// A route with the key order `json!(route)` produces.
-struct SortedRoute<'a>(&'a ClientRoute);
-
-impl Serialize for SortedRoute<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let route = self.0;
-        let mut map = serializer.serialize_map(Some(4))?;
-        map.serialize_entry("consumerId", &route.consumer_id)?;
-        map.serialize_entry("generation", &route.generation)?;
-        map.serialize_entry::<_, RouteKind>("kind", &route.kind)?;
-        map.serialize_entry("localId", &route.local_id)?;
-        map.end()
-    }
 }
 
 async fn emit_response<P, W>(
@@ -777,8 +759,8 @@ pub(crate) mod test_support {
 mod routing_tests;
 
 #[cfg(test)]
-#[path = "wire_golden_tests.rs"]
-mod wire_golden_tests;
+#[path = "shared_event_tests.rs"]
+mod shared_event_tests;
 
 #[cfg(test)]
 mod tests {

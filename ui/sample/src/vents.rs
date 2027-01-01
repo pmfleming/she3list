@@ -385,7 +385,7 @@ impl Looks for Vents {
             return Pictured::nothing();
         };
         let kind = Kind::Picture {
-            name: self.words.text(field.name).into(),
+            name: self.told_as(field),
             value: Some(words::value(self, &spoken(field)).into()),
         };
         let says = Described::new(kind)

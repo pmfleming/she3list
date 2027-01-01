@@ -40,9 +40,14 @@ together, and still are.
 ## Test
 
 ```sh
-cargo test --locked -p app-daemon
+cargo test --locked -p clip-daemon
+cargo test --profile store --locked -p app-daemon
 (cd daemons/nm && cargo test --locked)
 ```
+
+A daemon that keeps its data in the store is tested with `--profile store`, which is `dev`
+with optimised dependencies. Unoptimised, the engine needs longer for a write than the
+store allows it.
 
 Run nm's tests from `daemons/nm`, or pass `-- --test-threads=1`. They must run
 serially, and Cargo reads the setting in `daemons/nm/.cargo/config.toml` only
@@ -77,3 +82,95 @@ tested. A host compiles its own settings in through `lib.update.mkPackage`.
 `nix develop` uses the stable PipeWire that bar is packaged with. `nix develop
 .#bt` uses the newer BlueZ and PipeWire set that bt is packaged with, and `nix
 develop .#clip` adds the desktop programs for clip's live acceptance runs.
+
+## Moving a daemon onto the store
+
+[`store/`](../store/README.md) keeps the data of a daemon: one database file for each,
+one writer, snapshots, and no replacement of a damaged file without a person's choice.
+`app` was moved first. [How it was done](app/docs/move-to-the-project-store.md) has the
+details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
+`app/tests/session/persistence.rs` are there to be copied from.
+
+### In this order
+
+1. **Measure the daemon as it is**: memory, idle processor time, start, on made-up data.
+   Keep the release binary. `app/tests/session/measure.rs` runs any binary in a session of
+   its own.
+2. **Give every read and write a place without a database.** What the shell shows now has
+   to come from memory. What only the database knows is refused with a reason, never
+   answered as if it were empty.
+3. **Write the first migration**, from empty: `src/persistence/1-first.sql`. The names of
+   tables and indexes begin with `<namespace>__`. Every table gets a limit. A released
+   migration is never edited; a change is another file.
+4. **Put the store behind one type** (`Storage`): start, read, write, reopen, state,
+   choose, shut down. The rest of the daemon does not name a type of the crate. One
+   directory for all daemons: `$XDG_STATE_HOME/she3list`.
+5. **Make writes repeatable**: whole values instead of increases, `ON CONFLICT DO UPDATE`
+   instead of `INSERT`. Then a write with an unknown outcome can be sent again. But a value
+   made from what was stored belongs to that database: look first whether it is still there.
+6. **Split what is large** into transactions of about 2 MiB, and mark the beginning and
+   the end if they belong together. `large_writes()` allows 4 s instead of 1 s.
+7. **Add the caretaker**: one task that waits on `changes()`, tells the shell and reads
+   everything again when the database may be another one.
+8. **Add the three messages to `api/<daemon>`** with the types of
+   `shelllist_daemon_core::persistence`: `<area>.persistence`, `<area>.persistence.choose`
+   and the stream `<area>.persistence.changed`. Only additions: the frozen texts of all
+   others stay as they are.
+9. **Delete the old store code**, but never the old files.
+10. **Measure again**, and write down the largest transaction and how long it took.
+
+### Traps
+
+* **`Ok` of a write is the only yes.** After `WriteError::Uncertain` the namespace is
+  fenced until `reopen()`, and everything has to be read again. A caller that stops
+  waiting does not hear of it: the write still ends, one way or the other.
+* **The database can be another one at any time.** After a recovery it is older or empty.
+  Keep a number that goes up and compare it, instead of remembering "loaded". Count every
+  change of state with it: the store takes up a file that was put back without being asked.
+* **The daemon answers before its database is open.** Whatever only the database can do
+  waits a few seconds while it is being opened, and is refused only then. Otherwise a
+  change in the first second after the login fails on a busy disk.
+* **`without` is also the state of the first moments.** A test that waits for it waits for
+  nothing; look at `detail`. A person is not told of a database that is only being opened.
+* **The start checks the whole file**, and that takes longer the larger it is: the start of
+  `app` takes 0.07 s longer than before with 30 MB. Do not wait for it without a limit.
+* **`recover()` can take as long as copying the file.** Await it in the task of the
+  request, never where the socket is read, and stop waiting when the daemon ends.
+  `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.
+* **The question changes** when the damaged file does. Send the new one with the event; an
+  old answer gets `stale-state`.
+* **The first snapshot** is taken soon after the first start, at no certain moment. A test
+  takes one or deletes them, and does not guess.
+* **`RefuseBeyond` counts the table before every commit.** Use it for small tables.
+* **The last writes are in the file `-wal`.** A copy of the `.db` alone is not a backup.
+* **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
+  with `turso` as a development dependency.
+* **The unoptimised engine is too slow** for the store's time limits. Run the tests with
+  `--profile store`, and say so in `Cargo.toml` for `tv`: `[package.metadata.tv]`,
+  `test-profile = "store"`.
+* **`default.nix`** needs `store/src`, `store/logic` and the three crates of the lens that
+  hold the contracts in `members`, and their files in `files`. `app/default.nix` can be
+  copied. A new file has to be in the index of git before Nix sees it.
+
+* **One measurement of memory says little.** The same build differs by 20 MB from start to
+  start. Take the median of several starts, with both builds side by side, and compare
+  `Anonymous` and not the resident size.
+
+### Tests every daemon needs
+
+Inside the daemon, against `store::testing` and never against a second implementation:
+
+* the first start, which asks nothing;
+* the database missing at the start, damaged at the start, damaged while running;
+* each of the three answers, an answer that comes too late, and no snapshot to restore;
+* a database that comes later, and one that never comes: everything live works, everything
+  else says why not;
+* a write that fails, one with an unknown outcome in both directions, and a caller that
+  goes away in the middle;
+* two starts at once: the second is told who has the file;
+* the largest write, whole and stopped in the middle: let the fault strike after a certain
+  number of writes, and assert that the first ones are there.
+
+With the real process: the question and the answer over the socket while an old caller
+goes on, `SIGKILL` during a write with nothing lost that was confirmed, and the
+files of the earlier version left alone.

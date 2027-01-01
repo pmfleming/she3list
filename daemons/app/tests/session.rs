@@ -6,8 +6,12 @@ mod declarations;
 mod extra;
 #[path = "session/in_process.rs"]
 mod in_process;
+#[path = "session/measure.rs"]
+mod measure;
 #[path = "session/ownership.rs"]
 mod ownership;
+#[path = "session/persistence.rs"]
+mod persistence;
 #[path = "session/placement.rs"]
 mod placement;
 #[path = "session/socket.rs"]

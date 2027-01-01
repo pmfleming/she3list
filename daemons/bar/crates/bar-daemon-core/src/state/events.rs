@@ -6,7 +6,9 @@ use std::sync::{
 };
 
 use super::DomainEvent;
-use broadcast::error::{RecvError, TryRecvError};
+use broadcast::error::RecvError;
+#[cfg(test)]
+use broadcast::error::TryRecvError;
 use tokio::sync::{broadcast, watch};
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ impl DomainReceiver {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn try_recv(&mut self) -> Result<DomainEvent, TryRecvError> {
         match &mut self.channel {
             Receiver::State(receiver, previous) => match receiver.has_changed() {
@@ -165,8 +168,8 @@ impl Metrics {
     }
 }
 
-/// Used by offline fixtures to observe several independent sources. Production
-/// monitors request one domain; D-Bus forwarding owns one worker per domain.
+/// Several independent sources. Most monitors request one domain; forwarding to callers
+/// has one worker for each.
 pub(crate) struct DomainReceivers(pub(crate) Vec<DomainReceiver>);
 impl DomainReceivers {
     pub(crate) async fn recv(&mut self) -> Result<DomainEvent, RecvError> {
@@ -177,6 +180,7 @@ impl DomainReceivers {
             .await
             .0
     }
+    #[cfg(test)]
     pub(crate) fn try_recv(&mut self) -> Result<DomainEvent, TryRecvError> {
         for receiver in &mut self.0 {
             match receiver.try_recv() {

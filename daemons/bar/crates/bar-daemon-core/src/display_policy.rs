@@ -18,7 +18,6 @@ use bar_api::displays::{self as wire, layout::Preview};
 pub(crate) use bar_api::displays::{DisplayPolicy, DockingState, output::Observed as Output};
 use planner::Planner;
 
-pub(crate) mod contract_examples;
 pub(crate) mod focus;
 pub(crate) mod layout;
 mod planner;

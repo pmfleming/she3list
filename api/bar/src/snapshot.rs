@@ -37,6 +37,15 @@ macro_rules! states {
             pub others: BTreeMap<String, Value>,
         }
 
+        impl Snapshot {
+            /// The states that have a type, each with the name of its stream.
+            pub fn into_states(self) -> Vec<(&'static str, State)> {
+                let states = [$(($stream, self.$field.map(|it| State::$variant(Box::new(it))))),+];
+                let states = states.into_iter();
+                states.filter_map(|(stream, state)| Some((stream, state?))).collect()
+            }
+        }
+
         /// The state of one stream.
         #[derive(Debug, Clone, PartialEq, Serialize)]
         #[serde(untagged)]

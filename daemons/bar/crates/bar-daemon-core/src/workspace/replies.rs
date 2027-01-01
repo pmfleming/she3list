@@ -1,4 +1,4 @@
-//! Shared serializers for production workspace replies and offline fixtures.
+//! What a workspace method answers.
 use super::{CloseRecord, Context, Lease, Reservation};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -32,6 +32,10 @@ pub(super) enum RecordedReply<'a> {
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(super) enum CommandReply<'a> {
+    #[expect(
+        dead_code,
+        reason = "for the schema; `create` answers with its own type"
+    )]
     Recorded(RecordedReply<'a>),
     Focus(FocusReply),
 }

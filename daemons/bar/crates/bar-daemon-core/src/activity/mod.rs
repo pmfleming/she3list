@@ -8,7 +8,6 @@ mod agenda_tests;
 pub(crate) mod astronomy;
 pub(crate) mod catalog;
 pub(crate) mod config;
-pub(crate) mod contract_examples;
 mod day;
 mod ics;
 mod location_store;
