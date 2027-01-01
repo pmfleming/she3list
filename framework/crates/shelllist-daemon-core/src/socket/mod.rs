@@ -52,13 +52,14 @@
 //! | `flatten` | It cannot be written: a map of unknown length. |
 //! | `untagged` | It is written, and cannot be read: nothing says which variant it is. |
 //! | `tag`, with or without `content` | It is written, and cannot be read. Plain enums have a number in front and need no tag. |
+//! | `skip_serializing` or `skip_deserializing` alone | As bad as the first: one side has the field and the other has not. `skip` is both, and harmless. |
 //!
 //! A list of values that take no bytes, such as `Vec<()>`, does not belong there either: a
 //! few bytes can claim any number of them, and the reader counts them all.
 //!
 //! `serde_json::Value` is the same case as `untagged`. Attributes about names (`rename`,
 //! `alias`, `deny_unknown_fields`) do nothing, and neither does `default`: a field is always
-//! there. `tests/socket/attributes.rs` shows each of the four.
+//! there. `tests/socket/attributes.rs` shows each of them.
 //!
 //! # What is left open for the listener
 //!
