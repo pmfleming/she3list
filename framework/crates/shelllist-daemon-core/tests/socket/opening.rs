@@ -56,6 +56,8 @@ proptest! {
     fn no_other_opening_is_accepted(block in blocks()) {
         if let Ok(opening) = Opening::decode(&block) {
             prop_assert_eq!(opening.encode(), block);
+            // And it is one that can be made, with no zero inside its name.
+            prop_assert_eq!(ApiName::new(opening.name.as_str()), opening.name);
         }
     }
 
