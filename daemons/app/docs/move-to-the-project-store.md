@@ -63,8 +63,11 @@ one file, its last recovery for example, and a test can break one and leave the 
   next start. The store then checks the database, finds it sound and asks (`MissingLog`). The
   daemon answers `TryAgain`: the older usage is there, and only the last changes are lost. The
   journal has a warning, and `parts` says it in `detail`, with the state `Ready`, until the
-  daemon ends or the history is replaced. This problem never makes the history begin empty.
-  For the preferences the person is asked.
+  daemon ends or the history is replaced. The daemon never answers this problem with an empty
+  start. For the preferences the person is asked. **One case is left:** the engine fails on the
+  file for ten minutes, so that the question is another one, and only the look before the empty
+  start gets through and finds that the log is missing. Then the store does what was chosen, and
+  the sound history is deleted.
 * **For the history the daemon answers itself, after ten minutes.** In three other cases the store
   asks a person even about such a file, because nothing shows that it is damaged, or because
   the disk is: the engine fails on it every time, the new file is damaged at once as well, or
