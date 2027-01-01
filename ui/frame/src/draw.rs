@@ -22,7 +22,7 @@ use kit::reason::Reason;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
-use kit::status::{StatusData, Tone as KitTone, sentence_fits};
+use kit::status::{Enter, StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{Mark, TabData, Tabs};
@@ -848,18 +848,17 @@ impl<P: Looks> PanelView<P> {
 
     // ---- The status line ----
 
-    /// What Enter does while the marker is on nothing that takes it, and whether it
-    /// can.
-    fn enter(&self) -> Option<(SharedString, bool)> {
+    /// What Enter does while the marker is on nothing that takes it.
+    fn enter(&self) -> Option<Enter> {
         // The focus can be on the fields while there are none, as on an empty page.
         if self.engine.asks() || self.engine.in_settings() || self.engine.marked().is_some() {
             return None;
         }
         let main = self.commands().find(|command| command.primary)?;
         let word = self.panel.enter(&self.engine);
-        let word = word.unwrap_or_else(|| self.words(main.name));
-        let dim = self.panel.command(main.id).dim.is_some();
-        (!word.is_empty()).then_some((word, !main.asleep && !dim))
+        let name = word.unwrap_or_else(|| self.words(main.name));
+        let asleep = self.button(main).asleep;
+        (!name.is_empty()).then_some(Enter { name, asleep })
     }
 
     fn status(&self, window: &Window) -> StatusData {

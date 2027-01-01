@@ -15,7 +15,7 @@ use kit::list::List;
 use kit::reason::Because;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
-use kit::status::{Status, StatusData, Tone};
+use kit::status::{Enter, Status, StatusData, Tone};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::Tabs;
 use kit::text_field::TextField;
@@ -326,6 +326,11 @@ fn tabs(_: &mut Window, cx: &mut App) -> AnyElement {
 }
 
 fn status(_: &mut Window, cx: &mut App) -> AnyElement {
+    let enter = |name: &'static str, asleep: Option<Because>| {
+        let name = name.into();
+        let asleep = asleep.map(Into::into);
+        Some(Enter { name, asleep })
+    };
     let data = |text: &'static str, tone| StatusData {
         text: text.into(),
         tone,
@@ -333,13 +338,13 @@ fn status(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let all = [
         StatusData {
-            enter: Some(("Connect".into(), true)),
+            enter: enter("Connect", None),
             hints: vec![("/".into(), "Search".into()), ("?".into(), "Keys".into())],
             ..data("Nothing special", Tone::Plain)
         },
         data("It worked", Tone::Ok),
         StatusData {
-            enter: Some(("Do it".into(), false)),
+            enter: enter("Do it", Some(because!("Nothing is chosen"))),
             ..data("Press again to forget the example", Tone::Warn)
         },
         StatusData {
@@ -347,7 +352,7 @@ fn status(_: &mut Window, cx: &mut App) -> AnyElement {
             ..data("Taking it back in 6 s", Tone::Warn)
         },
         StatusData {
-            enter: Some(("Try again".into(), true)),
+            enter: enter("Try again", None),
             ..data(
                 "The example did not answer, and this sentence is far too long to fit beside what Enter does",
                 Tone::Error,

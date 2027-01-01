@@ -77,7 +77,6 @@ until the owner has decided. A new component takes the word that is in the list 
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | How much, from 0 to 1 | `share` in `Gauge` and `Ring`, `at` and `several` in `SliderData`, `lower` and `upper` in `PairData`, `now` in `SeekData`, `left` in `StatusData` and `ToastData`, `Fact::Level` and `Work::Done` in `RowData`. |
 | It cannot be used | `asleep`. But `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. |
-| It can be used | The `bool` beside a sign in `Strip::buttons` and `KeyPart::Does`, and beside the word in `StatusData::enter`, says that it can. `asleep` says that it cannot. |
 | It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |
 | Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |
@@ -92,4 +91,4 @@ until the owner has decided. A new component takes the word that is in the list 
 |---|---|---|
 | `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. Not decided. |
 | `Strip::buttons` | `Vec<(Sign, bool)>` | A picture of buttons. Nobody can press them. |
-| `StatusData::enter` | `Option<(SharedString, bool)>` | It also says what Enter does. Not decided. |
+| `StatusData::enter` | `Option<Enter>` | It also says what Enter does, and why it does nothing now. |

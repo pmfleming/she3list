@@ -6,7 +6,9 @@ use gpui::{
 };
 
 use crate::declare::{Component, Described, Kind};
+use crate::reason::Reason;
 use crate::theme::{TextStyled as _, measure, mix, palette};
+use crate::tip::says_why;
 use crate::tokens::{self, TextSpec, radius, size, space, text};
 
 /// The room between the parts of the line.
@@ -34,6 +36,15 @@ pub enum Tone {
     Why,
 }
 
+/// What Enter does now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Enter {
+    /// That, in a word or two.
+    pub name: SharedString,
+    /// Why it does nothing now.
+    pub asleep: Option<Reason>,
+}
+
 /// The data of a status line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatusData {
@@ -48,8 +59,8 @@ pub struct StatusData {
     pub fit: Option<(TextSpec, u32)>,
     /// Its tone.
     pub tone: Tone,
-    /// What Enter does now, and whether it can.
-    pub enter: Option<(SharedString, bool)>,
+    /// See [`Enter`].
+    pub enter: Option<Enter>,
     /// Other keys and what they do.
     pub hints: Vec<(SharedString, SharedString)>,
     /// How much of a countdown is left, 0 to 1.
@@ -81,7 +92,7 @@ pub fn sentence_fits(
     window: &Window,
 ) -> bool {
     let hints = (data.hints.iter()).map(|(key, does)| key_width(key, does, text::HINT, window));
-    let enter = (data.enter.iter()).map(|(does, _)| key_width("Enter", does, text::STATUS, window));
+    let enter = (data.enter.iter()).map(|it| key_width("Enter", &it.name, text::STATUS, window));
     let keys: Pixels = hints
         .chain(enter)
         .fold(px(0.), |all, width| all + GAP + width);
@@ -121,10 +132,18 @@ impl Component for Status {
     const SCENES: &'static [&'static str] = &["status"];
 
     fn describe(data: &StatusData) -> Described {
-        Described::new(Kind::Status {
+        let enter = data.enter.iter().map(|enter| {
+            let kind = Kind::Words {
+                name: Some("Enter".into()),
+                text: enter.name.clone(),
+            };
+            Described::new(kind).asleep(enter.asleep.clone())
+        });
+        let kind = Kind::Status {
             text: data.whole.clone().unwrap_or_else(|| data.text.clone()),
             tone: data.tone,
-        })
+        };
+        Described::new(kind).with(enter)
     }
 }
 
@@ -228,13 +247,23 @@ impl RenderOnce for Status {
                 (data.hints.into_iter())
                     .map(|(name, does)| key(name, does, colours.ink_soft, text::HINT)),
             )
-            .children(data.enter.map(|(does, can)| {
-                key("Enter".into(), does, colours.accent_over, text::STATUS).opacity(if can {
-                    1.
-                } else {
-                    0.45
-                })
-            }));
+            .children(
+                data.enter
+                    .into_iter()
+                    .zip(&said.parts)
+                    .map(|(enter, said)| {
+                        let can = enter.asleep.is_none();
+                        let shape = key(
+                            "Enter".into(),
+                            enter.name,
+                            colours.accent_over,
+                            text::STATUS,
+                        )
+                        .id("enter")
+                        .opacity(if can { 1. } else { 0.45 });
+                        said.put_on(says_why(shape, enter.asleep.as_ref()), None)
+                    }),
+            );
         said.put_on(line, None)
     }
 }

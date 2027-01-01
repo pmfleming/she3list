@@ -1070,6 +1070,7 @@ A value on a line. Draws a `SliderData`.
 What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 
 - It is a `Kind::Status`.
+- A part of it is a `Kind::Words`. It can sleep, and says why.
 - In [status.rs](src/status.rs), and called "status line".
 
 | Call | What it does |
@@ -1086,7 +1087,7 @@ What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 | `strong` | `usize` | So many bytes at its beginning stand out. |
 | `fit` | `Option<(TextSpec, u32)>` | The size of its letters and how wide they are, in percent, when the usual ones do not fit. See `sentence_fits`. |
 | `tone` | `Tone` | Its tone. |
-| `enter` | `Option<(SharedString, bool)>` | What Enter does now, and whether it can. |
+| `enter` | `Option<Enter>` | See `Enter`. |
 | `hints` | `Vec<(SharedString, SharedString)>` | Other keys and what they do. |
 | `left` | `Option<f32>` | How much of a countdown is left, 0 to 1. |
 | `amber` | `bool` | The words of a warning are amber too, not only their ground. |
@@ -1101,6 +1102,13 @@ What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 | `Error` |  | It failed. |
 | `Busy` |  | It is still at work. |
 | `Why` |  | Why something cannot be done. |
+
+**`Enter`** What Enter does now.
+
+| Field | Type | What it says |
+|---|---|---|
+| `name` | `SharedString` | That, in a word or two. |
+| `asleep` | `Option<Reason>` | Why it does nothing now. |
 
 ## Stepper
 

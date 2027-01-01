@@ -15,7 +15,7 @@ use kit::list::{Item, List, show_row};
 use kit::row::{Fact, RowData, Work};
 use kit::scroll::ScrollArea;
 use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, keys};
-use kit::status::{StatusData, Tone};
+use kit::status::{Enter, StatusData, Tone};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{Mark, TabData, Tabs};
 use kit::text_field::{TextField, TextFieldEvent};
@@ -146,7 +146,10 @@ impl Demo {
             lit: false,
             status: StatusData {
                 text: "Ready".into(),
-                enter: Some(("Connect".into(), true)),
+                enter: Some(Enter {
+                    name: "Connect".into(),
+                    asleep: None,
+                }),
                 ..Default::default()
             },
             list: ScrollHandle::new(),
