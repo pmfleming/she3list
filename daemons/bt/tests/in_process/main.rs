@@ -740,6 +740,26 @@ fn a_connection_does_not_come_back_while_the_daemon_stops() {
     );
 }
 
+/// The journal keeps what is in the log, and the devices and files are the person's. The
+/// end of every other test looks at its log in the same way.
+#[test]
+fn the_log_does_not_say_whose_device_it_is() {
+    alone("the_log_does_not_say_whose_device_it_is", async |world| {
+        *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+        let mut daemon = Daemon::start(&world).await;
+        daemon.sends_a_file(&world).await;
+        let offer = world.offers_a_file();
+        daemon.connects_the_lantern(&world).await;
+        until("a word about the connection", async || {
+            let log = world.log.0.lock().unwrap();
+            String::from_utf8_lossy(&log).contains("device connection changed")
+        })
+        .await;
+        daemon.stop(&world).await;
+        assert!(offer.await.unwrap().is_err());
+    });
+}
+
 /// A device offers a file, and nobody has answered when the daemon stops. The place that
 /// was kept for the file is free again, and the question has ended by itself.
 #[test]

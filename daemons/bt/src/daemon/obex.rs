@@ -188,7 +188,7 @@ impl OutgoingTransfers {
         let file_name = &transfer.file_name;
         let size = transfer.size;
         let queued = obex::outgoing(&request_id, &device_key, file_name, size);
-        tracing::info!(%request_id, %device_key, %file_name, size, "outgoing OBEX transfer queued");
+        tracing::info!(%request_id, %device_key, size, "outgoing OBEX transfer queued");
         let (cancel_sender, cancel_receiver) = oneshot::channel();
         self.cancellations.lock().await.insert(
             request_id.clone(),

@@ -356,7 +356,7 @@ impl IncomingBroker {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(authorization.request_id.clone(), sender);
-        tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, file_name = %authorization.file_name, size = authorization.details.size, "incoming OBEX authorization requested");
+        tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, size = authorization.details.size, "incoming OBEX authorization requested");
         let requested = authorization.event(
             event::AUTHORIZATION_REQUESTED,
             "awaiting-authorization",
@@ -419,7 +419,7 @@ impl IncomingBroker {
             .to_string_lossy()
             .into_owned();
         authorization.destination.accepted = true;
-        tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, file_name = %authorization.file_name, "incoming OBEX transfer queued");
+        tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, "incoming OBEX transfer queued");
         self.tasks.spawn("incoming-obex-transfer", async move {
             let result = crate::task::catch("incoming OBEX transfer", async {
                 monitor_transfer(
@@ -878,7 +878,7 @@ fn remove_reservation(path: &Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        tracing::warn!(path = %path.display(), %error, "could not remove incoming Bluetooth reservation");
+        tracing::warn!(%error, "could not remove incoming Bluetooth reservation");
     }
 }
 

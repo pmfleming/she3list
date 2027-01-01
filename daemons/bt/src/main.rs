@@ -6,6 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 use bt_daemon::{
     Config, api, audio, backend::BluetoothBackend, bluez::BluezBackend, client, daemon,
+    log::WithoutAddresses,
 };
 
 #[derive(Debug, Parser)]
@@ -41,7 +42,7 @@ enum DebugCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(|| WithoutAddresses(std::io::stderr()))
         .with_target(true)
         .with_ansi(std::io::stderr().is_terminal())
         .with_thread_ids(true)

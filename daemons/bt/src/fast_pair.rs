@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use bt_api::model::{Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl};
 
-use crate::{Config, identity::DeviceIdentityRegistry};
+use crate::{Config, identity::DeviceIdentityRegistry, log::peer};
 
 mod audio_switch;
 mod capabilities;
@@ -123,7 +123,7 @@ impl ConnectionState {
         {
             self.links.remove(&address);
             self.retry.failed(address);
-            tracing::warn!(%address, "Fast Pair connection expired without a stream; backing off");
+            tracing::warn!(peer = %peer(address), "Fast Pair connection expired without a stream; backing off");
         }
         if self.links.contains_key(&address)
             || !self.retry.ready(address)
@@ -323,7 +323,7 @@ async fn apply_frames(
         // An unsupported/malformed extension message must not tear down an
         // otherwise healthy battery stream and trigger reconnect churn.
         if let Err(error) = apply_frame(provider, address, frame).await {
-            tracing::warn!(%address, %error, "ignored invalid Fast Pair message");
+            tracing::warn!(peer = %peer(address), %error, "ignored invalid Fast Pair message");
         }
     }
     Ok(())
@@ -351,7 +351,7 @@ async fn apply_frame(
             apply_acknowledgement(provider, address, frame.code, &frame.payload).await;
         }
         _ => {
-            tracing::trace!(%address, group = frame.group, code = frame.code, "ignored Fast Pair frame");
+            tracing::trace!(peer = %peer(address), group = frame.group, code = frame.code, "ignored Fast Pair frame");
         }
     }
     Ok(())
@@ -404,13 +404,13 @@ async fn apply_audio_switch(
             provider.tasks.spawn("fast-pair-seeker-capability", async move {
                 if let Err(error) = worker.answer_audio_switch_query(address).await {
                     // Per SASS, no response within 1s also means unsupported.
-                    tracing::debug!(%address, %error, "Audio Switch seeker capability unavailable");
+                    tracing::debug!(peer = %peer(address), %error, "Audio Switch seeker capability unavailable");
                 }
             });
         }
         AUDIO_SWITCH_NOTIFICATION_CODE => {
             let event = audio_switch::notification(payload)?;
-            tracing::info!(%address, reason = %event.reason, target = %event.target, "Fast Pair audio switched");
+            tracing::info!(peer = %peer(address), reason = %event.reason, target = %event.target, "Fast Pair audio switched");
             provider
                 .update_runtime(address, event, |state| &mut state.last_switch)
                 .await;
@@ -426,7 +426,7 @@ async fn apply_audio_switch(
                 .update_runtime(address, capability, |state| &mut state.multipoint)
                 .await;
         }
-        _ => tracing::trace!(%address, code, "ignored Fast Pair audio switch frame"),
+        _ => tracing::trace!(peer = %peer(address), code, "ignored Fast Pair audio switch frame"),
     }
     Ok(())
 }
@@ -927,7 +927,7 @@ impl FastPairBatteryProvider {
         let account_key = write_account_key(&account_key_characteristic, &shared_key).await?;
         self.account_keys.insert(device_key, account_key)?;
         tracing::info!(
-            address = %device.address(),
+            peer = %peer(device.address()),
             model_id = %hex::encode(model_id),
             "Fast Pair account key provisioned"
         );
@@ -1026,11 +1026,11 @@ impl FastPairBatteryProvider {
                 }
                 match request.accept() {
                     Ok(stream) => {
-                        tracing::debug!(%address, transport = "RFCOMM", "Fast Pair Message Stream connected");
+                        tracing::debug!(peer = %peer(address), transport = "RFCOMM", "Fast Pair Message Stream connected");
                         Self::spawn_reader(Arc::clone(&provider), address, "RFCOMM", stream);
                     }
                     Err(error) => {
-                        tracing::warn!(%address, %error, "could not accept Fast Pair Message Stream");
+                        tracing::warn!(peer = %peer(address), %error, "could not accept Fast Pair Message Stream");
                         provider.connection_ended(address).await;
                     }
                 }
@@ -1045,16 +1045,16 @@ impl FastPairBatteryProvider {
     {
         let owner = Arc::clone(&provider);
         owner.tasks.spawn("fast-pair-reader", async move {
-            tracing::info!(%address, %transport, "Fast Pair battery stream started");
+            tracing::info!(peer = %peer(address), %transport, "Fast Pair battery stream started");
             let result = crate::task::catch(
                 "Fast Pair message stream",
                 run_message_stream(&provider, address, stream),
             )
             .await;
             if let Err(error) = result {
-                tracing::warn!(%address, %transport, error = %error, error_chain = %format!("{error:#}"), "Fast Pair battery stream failed");
+                tracing::warn!(peer = %peer(address), %transport, error = %error, error_chain = %format!("{error:#}"), "Fast Pair battery stream failed");
             } else {
-                tracing::info!(%address, %transport, "Fast Pair battery stream closed");
+                tracing::info!(peer = %peer(address), %transport, "Fast Pair battery stream closed");
             }
             provider.connection_ended(address).await;
         });
@@ -1112,7 +1112,7 @@ impl FastPairBatteryProvider {
             .context("list Fast Pair adapter devices")?;
         for address in addresses {
             if let Err(error) = self.reconcile_device(&adapter, address).await {
-                tracing::warn!(%address, error = %error, error_chain = %format!("{error:#}"), "Fast Pair device reconciliation failed");
+                tracing::warn!(peer = %peer(address), error = %error, error_chain = %format!("{error:#}"), "Fast Pair device reconciliation failed");
             }
         }
         Ok(())
@@ -1175,12 +1175,12 @@ impl FastPairBatteryProvider {
             }).await;
             match result {
                 Ok(Some(stream)) if provider.connections.lock().await.connect_completed(address, attempt) => {
-                    tracing::debug!(%address, ?transport, "Fast Pair Message Stream connected");
+                    tracing::debug!(peer = %peer(address), ?transport, "Fast Pair Message Stream connected");
                     Self::spawn_reader(Arc::clone(&provider), address, "BLE L2CAP", stream);
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::warn!(%address, ?transport, error = %error, error_chain = %format!("{error:#}"), "Fast Pair connection failed");
+                    tracing::warn!(peer = %peer(address), ?transport, error = %error, error_chain = %format!("{error:#}"), "Fast Pair connection failed");
                     provider.connections.lock().await.connection_failed(address, attempt, &error);
                     provider.retry_changed.notify_one();
                 }
@@ -1322,7 +1322,7 @@ impl FastPairBatteryProvider {
         let changed = self.reports.write().await.insert(address, report) != Some(report);
         if changed {
             tracing::debug!(
-                %address,
+                peer = %peer(address),
                 left = ?report.left,
                 right = ?report.right,
                 case = ?report.case,

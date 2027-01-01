@@ -215,7 +215,7 @@ journalctl --user -u bt-daemon.service -f
 RUST_LOG=bt_daemon=trace bt-daemon daemon
 ```
 
-Request parameters, pairing PINs/passkeys, and full transfer paths are not logged. Errors at D-Bus, BlueZ, OBEX, Fast Pair, PipeWire, task, and client boundaries include their operation context and available error chain for later review.
+Request parameters, pairing PINs/passkeys, and the names and paths of files are not logged. Neither are the names and addresses of devices: a device is its opaque `device_key`, or a `peer-…` that stands for its address and means something else after the next start of the daemon. An address in an error of BlueZ, obexd or PipeWire is replaced in the same way. Errors at D-Bus, BlueZ, OBEX, Fast Pair, PipeWire, task, and client boundaries include their operation context and available error chain for later review.
 
 Inspect the canonical protocol metadata and checked fixture with the commands below, or call `bluetooth.protocol.describe` at runtime. Introspection includes JSON parameter schemas, operation-specific parameters, capability requirements, streams, cancellation behavior, compatibility rules, and stable error metadata:
 

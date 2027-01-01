@@ -42,6 +42,19 @@ const SAID: [&str; 4] = [
     "did not end",
     "not the tasks that bluer keeps",
 ];
+/// What the log must not say: the addresses of devices, as a person or BlueZ writes them,
+/// their names, and those of files.
+const THE_PERSONS: [&str; 9] = [
+    "02:00:00:00:00",
+    "02_00_00_00_00",
+    "Lantern",
+    "Keyboard",
+    "Speaker",
+    "Bell",
+    "star.txt",
+    "Loft",
+    "Cellar",
+];
 /// Ends a hung test; nothing waits for this long.
 pub const DEADLINE: Duration = Duration::from_secs(60);
 /// Longer than any answer needs, shorter than the minute that a person has for one.
@@ -153,7 +166,7 @@ impl World {
         let writer = log.clone();
         tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_env_filter("warn,bt_daemon::daemon::run=debug")
+            .with_env_filter("warn,bt_daemon=trace")
             .with_writer(move || writer.clone())
             .init();
         Self {
@@ -240,8 +253,11 @@ impl World {
     }
 
     fn was_broken_off(&self, what: &[&str], signs: &[&str]) {
-        let log = std::mem::take(&mut *self.log.0.lock().unwrap());
-        let log = String::from_utf8(log).unwrap();
+        let log = self.log.take();
+        for line in log.lines() {
+            let found = THE_PERSONS.iter().find(|it| line.contains(*it));
+            assert!(found.is_none(), "in the log: {line}");
+        }
         let mut said: Vec<_> = log
             .lines()
             .filter(|line| signs.iter().any(|it| line.contains(it)))
@@ -518,7 +534,13 @@ pub async fn end_of(run: std::thread::JoinHandle<anyhow::Result<()>>) -> anyhow:
 }
 
 #[derive(Clone, Default)]
-pub struct Log(Arc<Mutex<Vec<u8>>>);
+pub struct Log(pub Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    pub fn take(&self) -> String {
+        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+    }
+}
 
 impl std::io::Write for Log {
     fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {

@@ -16,7 +16,10 @@ use tokio::{
 
 use bt_api::model::Battery;
 
-use crate::vendor_channel::{self, Channels};
+use crate::{
+    log::peer,
+    vendor_channel::{self, Channels},
+};
 
 mod protocol;
 use protocol::{Batteries, FrameDecoder, Reading, Update};
@@ -145,7 +148,7 @@ impl MaestroBatteryProvider {
         };
         let level = |reading: Option<Reading>| reading.map(|reading| reading.level);
         tracing::debug!(
-            %address,
+            peer = %peer(address),
             left = ?level(report.batteries.left),
             right = ?level(report.batteries.right),
             case = ?level(report.batteries.case),
@@ -169,7 +172,7 @@ where
     let mut packets = crate::framing::Reader::new(
         reader,
         move |bytes| decoder.push(bytes),
-        |error| tracing::debug!(%address, %error, "ignored invalid Maestro frame"),
+        |error| tracing::debug!(peer = %peer(address), %error, "ignored invalid Maestro frame"),
     );
     let channel = tokio::time::timeout(ANNOUNCE_TIMEOUT, async {
         loop {
@@ -188,7 +191,7 @@ where
         .await
         .context("write Maestro runtime-info subscription")?;
     writer.flush().await.context("flush Maestro subscription")?;
-    tracing::debug!(%address, channel = channel.id, "subscribed to Maestro runtime info");
+    tracing::debug!(peer = %peer(address), channel = channel.id, "subscribed to Maestro runtime info");
     while let Some(packet) = packets.next().await.context("read Maestro channel")? {
         match protocol::subscription_update(&packet, channel) {
             Ok(Update::Batteries(batteries)) => store(batteries).await,
@@ -196,7 +199,9 @@ where
                 bail!("Pixel Buds ended the Maestro runtime-info stream with status {status}")
             }
             Ok(Update::Ignored) => {}
-            Err(error) => tracing::debug!(%address, %error, "ignored Maestro runtime info"),
+            Err(error) => {
+                tracing::debug!(peer = %peer(address), %error, "ignored Maestro runtime info")
+            }
         }
     }
     Ok(())

@@ -26,6 +26,8 @@ mod framing;
 #[cfg(test)]
 mod frontend_contract;
 mod identity;
+/// What the log does not say: whose device it is.
+pub mod log;
 mod maestro;
 mod management;
 mod obex;

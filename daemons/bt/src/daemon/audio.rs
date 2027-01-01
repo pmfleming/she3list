@@ -85,8 +85,11 @@ fn resolved_device_key(pairing: &PairingBroker, device: &audio::AudioDevice) -> 
         Ok(address) => {
             (!device.adapter.is_empty()).then(|| pairing.device_key(&device.adapter, address))
         }
-        Err(error) => {
-            tracing::warn!(pipewire_id = device.pipewire_id, %error, "PipeWire Bluetooth device has an invalid address");
+        Err(_) => {
+            tracing::warn!(
+                pipewire_id = device.pipewire_id,
+                "PipeWire Bluetooth device has an invalid address"
+            );
             None
         }
     }
