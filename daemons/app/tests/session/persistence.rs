@@ -231,8 +231,14 @@ async fn a_history_without_its_log_is_kept_and_nobody_is_asked() -> Result<()> {
     assert_eq!(part.name, app_api::PERSISTENCE_HISTORY);
     assert_eq!(part.last_recovery, None, "nothing was replaced");
     ensure!(part.detail.contains("last changes are lost"), "{part:?}");
-    let said = fs::read_to_string(journal)?;
-    ensure!(said.contains("goes on without its last changes"), "{said}");
+    // It is written when the store has said so, which may be a moment after it is told.
+    within(async || {
+        let said = fs::read_to_string(&journal)?;
+        Ok(said
+            .contains("goes on without its last changes")
+            .then_some(()))
+    })
+    .await?;
     assert_eq!(points(&mut peer).await?, old);
     session.shutdown().await
 }

@@ -1222,6 +1222,43 @@ async fn a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first() 
     daemon.stop().await;
 }
 
+/// The log comes back when the daemon has gone on without it. It is older than the database by
+/// now and is not read, and what is in it is nowhere else, so nobody deletes it: it gets another
+/// name, and the daemon says which, for as long as it is there.
+#[tokio::test]
+async fn a_history_log_that_comes_back_too_late_is_kept_and_named() {
+    for writes in [false, true] {
+        let directory = with_its_log_away().await;
+        let old = std::fs::read(away(directory.path())).unwrap();
+        let daemon = Daemon::start_on(directory, Faults::default()).await;
+        daemon.until_history_went_on().await;
+        if writes {
+            daemon.record().await;
+        }
+        let directory = daemon.stop().await;
+        std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+        let mut daemon = Daemon::start_on(directory, Faults::default()).await;
+        for _ in 0..2 {
+            daemon.until_history_answers().await;
+            assert_eq!(daemon.points().await, Ok(1 + usize::from(writes)));
+            let kept: Vec<_> = files(daemon.directory.path(), "apphistory")
+                .into_iter()
+                .filter(|name| std::fs::read(daemon.directory.path().join(name)).unwrap() == old)
+                .collect();
+            assert_eq!(kept.len(), 1, "{writes}: the old log is gone");
+            daemon.service.settle_persistence().await;
+            let told = daemon.service.persistence();
+            assert_eq!(told.question, None);
+            let part = told.parts.first().expect("something to say");
+            assert_eq!(part.state, State::Ready);
+            assert!(part.detail.contains(&kept[0]), "{part:?}");
+            assert_eq!(part.last_recovery, None);
+            daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+        }
+        daemon.stop().await;
+    }
+}
+
 /// The engine fails on the file until the daemon gives it up, and the store looks at it only
 /// once more before it would delete it. By then the engine works, and only the log is missing.
 /// That is another question, and it has another answer.
@@ -1267,4 +1304,26 @@ async fn a_directory_beside_the_history_costs_nothing() {
         Persistence::ready(None)
     );
     daemon.stop().await;
+}
+
+/// The log is back just before the daemon goes on without it. So nothing is lost, and nobody is
+/// told that something was.
+#[tokio::test]
+async fn nothing_is_called_lost_if_the_log_came_back_in_time() {
+    let directory = with_its_log_away().await;
+    let mut slow = config(directory.path());
+    // The store does not see by itself that the log is back.
+    slow.retry = Duration::from_secs(60);
+    let fixture = Fixture::history(slow, Arc::clone(&directory));
+    let mut changes = fixture.storage.changes().unwrap();
+    within(changes.wait_for(|_| fixture.storage.is_asked_about()))
+        .await
+        .unwrap();
+    std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    fixture.ready().await;
+    let rows = "SELECT timestamp_ms FROM apphistory__resource_points";
+    assert_eq!(fixture.sql(rows).await.len(), 2);
+    assert_eq!(fixture.storage.state(), Persistence::ready(None));
+    unasked.abort();
 }

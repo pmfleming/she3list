@@ -5,18 +5,15 @@
 //! The daemon runs with or without it. Whoever wants to read or write asks for it each
 //! time and says what happens when it is not there. What is wrong with it, and a
 //! person's answer, go over the socket as `shelllist_daemon_core::persistence`.
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use shelllist_daemon_core::persistence::{
     Choice, Choose, Part, Persistence, Problem, Question, Recovery, State,
 };
 use store::{
-    Broken, Copies, Namespace, NotDone, Overflow, ReadError, Ready, Registration, Request, Row,
-    Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting, Why, WriteError, Written,
+    Broken, Copies, FileHealth, Namespace, NotDone, Overflow, ReadError, Ready, Registration,
+    Request, Row, Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting, Why, WriteError,
+    Written,
 };
 use tokio::sync::watch;
 
@@ -28,10 +25,14 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 /// How long an answer that could not be carried out waits before the next one.
 const ANSWER_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-/// What is said of the usage once it goes on without a log that was missing.
+/// What is said of a database that the store has opened without its log.
 const LAST_CHANGES_LOST: &str = "the last changes are lost: their log, the file with the ending \
                                  `-wal`, was deleted or replaced before they were in the \
                                  database; everything older is there";
+/// What is said of each log that the store has set aside, for as long as it is there.
+const FOREIGN_LOG: &str = "a log that does not belong to this state of the database was set aside \
+                           and not read; what is in it is not in the database, and nobody deletes \
+                           it by itself";
 
 /// What the person chose. A released migration is never edited: add another. The first one
 /// was rewritten, when the list of programs went out of it and when the fields became columns,
@@ -106,26 +107,17 @@ enum Answers {
 /// file is deleted.
 const GOING_BACK: &str = "; going back to that version may help";
 
-/// The last changes of a database, until another one takes its place.
-#[derive(Debug, Clone, Copy)]
-struct Loss {
-    /// [`Recovery::at_ms`] of the last one before it, if there was any.
-    replaced_ms: Option<i64>,
-}
-
 /// Access to one of them.
 pub(crate) struct Storage {
     answers: Answers,
     store: Option<Store>,
     namespace: Option<Namespace>,
-    /// What the daemon has lost by going on without a log that was missing.
-    loss: Mutex<Option<Loss>>,
     /// How long each write took, for the measurements.
     #[cfg(test)]
-    times: Mutex<Vec<Duration>>,
+    times: std::sync::Mutex<Vec<Duration>>,
     /// A fault that strikes after so many writes.
     #[cfg(test)]
-    armed: Mutex<Option<(u32, testing::Fault, testing::Faults)>>,
+    armed: std::sync::Mutex<Option<(u32, testing::Fault, testing::Faults)>>,
 }
 
 impl Storage {
@@ -141,11 +133,10 @@ impl Storage {
             answers,
             namespace,
             store,
-            loss: Mutex::default(),
             #[cfg(test)]
-            times: Mutex::default(),
+            times: std::sync::Mutex::default(),
             #[cfg(test)]
-            armed: Mutex::default(),
+            armed: std::sync::Mutex::default(),
         })
     }
 
@@ -235,10 +226,11 @@ impl Storage {
 
     /// The state as it goes over the socket.
     pub(crate) fn state(&self) -> Persistence {
-        let last_recovery = self.last_recovery();
+        let file = self.file();
+        let last_recovery = file.as_ref().and_then(last_recovery);
         let Err(error) = self.ready() else {
             return Persistence {
-                detail: self.lost(last_recovery.as_ref()).into(),
+                detail: file.as_ref().map(remarks).unwrap_or_default(),
                 ..Persistence::ready(last_recovery)
             };
         };
@@ -285,19 +277,6 @@ impl Storage {
         })
     }
 
-    /// What to say of a database that is in use.
-    fn lost(&self, last_recovery: Option<&Recovery>) -> &'static str {
-        let replaced_ms = last_recovery.map(|it| it.at_ms);
-        let loss = *self.loss.lock().unwrap_or_else(PoisonError::into_inner);
-        let here = loss.is_some_and(|loss| loss.replaced_ms == replaced_ms);
-        if here { LAST_CHANGES_LOST } else { "" }
-    }
-
-    fn set_loss(&self, loss: Option<Loss>) -> Option<Loss> {
-        let mut held = self.loss.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut held, loss)
-    }
-
     /// The store waits for an answer that the daemon gives at once, or has one and carries it
     /// out: then the question is gone a moment before the store says that it opens the database.
     fn goes_on(&self, error: &Unavailable) -> bool {
@@ -308,25 +287,29 @@ impl Storage {
             })
     }
 
-    fn last_recovery(&self) -> Option<Recovery> {
-        let health = self.store.as_ref()?.health();
-        let record = health.files.into_iter().find_map(|it| it.last_recovery)?;
-        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
-        let mut reason = record.reason;
-        if record.deleted && reason.ends_with(GOING_BACK) {
-            reason.truncate(reason.len() - GOING_BACK.len());
+    /// What the store knows of the file beside what it says of the namespace.
+    fn file(&self) -> Option<FileHealth> {
+        self.store.as_ref()?.health().files.pop()
+    }
+
+    /// Have the store carry out an answer, and write down which logs it has set aside for it.
+    async fn recover(
+        &self,
+        namespace: &Namespace,
+        about: i64,
+        request: Request,
+    ) -> Result<(), NotDone> {
+        let logs = || {
+            self.file()
+                .map(|file| file.foreign_logs)
+                .unwrap_or_default()
+        };
+        let before = logs();
+        let done = namespace.recover(about, request).await;
+        for log in logs().iter().filter(|log| !before.contains(log)) {
+            tracing::warn!(log = %log.display(), "{FOREIGN_LOG}");
         }
-        Some(Recovery {
-            at_ms: record.at_ms,
-            reason,
-            restored_from_ms: record.restored_from_ms,
-            last_write_ms: record.last_write_ms,
-            kept: if record.deleted {
-                Vec::new()
-            } else {
-                record.moved_aside.iter().map(text).collect()
-            },
-        })
+        done
     }
 
     /// Carry out what a person chose. The work goes on if the caller goes away.
@@ -340,7 +323,7 @@ impl Storage {
             Choice::StartEmpty => Request::StartEmpty,
             Choice::TryAgain => Request::TryAgain,
         };
-        namespace.recover(answer.question, request).await
+        self.recover(&namespace, answer.question, request).await
     }
 
     /// Answer for the person, for data that is worthless after a few days. Never returns while
@@ -391,29 +374,26 @@ impl Storage {
             }
             let why = &broken.detail;
             tracing::warn!(%why, "a database is given up without a question and begins empty");
-            let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
+            let begun = self.recover(namespace, broken.found_ms, Request::StartEmpty);
             if let Err(error) = begun.await {
                 tracing::warn!(%error, "the database did not begin empty");
             }
         }
     }
 
-    /// It is written down before the store does it, because whoever tells the shell hears of
-    /// the open database as soon as anybody.
+    /// Only the store knows whether the log was still missing when it opened the database.
     async fn go_on_without_the_log(&self, namespace: &Namespace, broken: &Broken) {
-        let why = &broken.detail;
-        let last_write_ms = broken.last_write_ms;
-        tracing::warn!(%why, last_write_ms, "a database goes on without its last changes");
-        let replaced_ms = self.last_recovery().map(|it| it.at_ms);
-        let before = self.set_loss(Some(Loss { replaced_ms }));
-        let gone_on = namespace.recover(broken.found_ms, Request::TryAgain);
-        if let Err(error) = gone_on.await {
-            tracing::warn!(%error, "the database did not go on without its last changes");
-            // Here it may have been opened without them all the same, and be ready later.
-            if !matches!(error, NotDone::Unavailable(_)) {
-                self.set_loss(before);
+        let (why, last_write_ms) = (&broken.detail, broken.last_write_ms);
+        let gone_on = self.recover(namespace, broken.found_ms, Request::TryAgain);
+        match gone_on.await {
+            Ok(()) if self.file().is_some_and(|file| file.without_log) => {
+                tracing::warn!(%why, last_write_ms, "a database goes on without its last changes");
             }
-            tokio::time::sleep(ANSWER_AGAIN).await;
+            Ok(()) => tracing::info!("the log of a database is back, and nothing is lost"),
+            Err(error) => {
+                tracing::warn!(%why, %error, "the database does not go on without its log");
+                tokio::time::sleep(ANSWER_AGAIN).await;
+            }
         }
     }
 
@@ -425,6 +405,39 @@ impl Storage {
             tracing::warn!("the database was not closed in time");
         }
     }
+}
+
+fn last_recovery(file: &FileHealth) -> Option<Recovery> {
+    let record = file.last_recovery.clone()?;
+    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+    let mut reason = record.reason;
+    if record.deleted && reason.ends_with(GOING_BACK) {
+        reason.truncate(reason.len() - GOING_BACK.len());
+    }
+    Some(Recovery {
+        at_ms: record.at_ms,
+        reason,
+        restored_from_ms: record.restored_from_ms,
+        last_write_ms: record.last_write_ms,
+        kept: if record.deleted {
+            Vec::new()
+        } else {
+            record.moved_aside.iter().map(text).collect()
+        },
+    })
+}
+
+/// What there is to say of a database that is in use: nothing, as a rule.
+fn remarks(file: &FileHealth) -> String {
+    let lost = file.without_log.then(|| LAST_CHANGES_LOST.to_owned());
+    let foreign = file
+        .foreign_logs
+        .iter()
+        .map(|log| format!("{FOREIGN_LOG}: {}", log.display()));
+    lost.into_iter()
+        .chain(foreign)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Whether it is only being opened, or checked and then opened: nothing to tell anybody
@@ -479,6 +492,7 @@ fn offer(request: Request) -> Option<Choice> {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+
     pub(crate) use store::testing::{Fault, Faults};
 
     /// A database in a directory of its own, that fails on demand.
@@ -644,7 +658,8 @@ pub(crate) mod testing {
             std::fs::rename(&garbage, file).unwrap();
             let mut changes = self.storage.changes().unwrap();
             let replaced = async {
-                while self.storage.last_recovery().is_none() || self.storage.ready().is_err() {
+                while self.storage.state().last_recovery.is_none() || self.storage.ready().is_err()
+                {
                     changes.changed().await.unwrap();
                 }
             };

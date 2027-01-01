@@ -63,11 +63,19 @@ one file, its last recovery for example, and a test can break one and leave the 
   next start. The store then checks the database, finds it sound and asks (`MissingLog`). The
   daemon answers `TryAgain`: the older usage is there, and only the last changes are lost. The
   journal has a warning, and `parts` says it in `detail`, with the state `Ready`, until the
-  daemon ends or the history is replaced. The daemon never answers this problem with an empty
-  start. For the preferences the person is asked. **One case is left:** the engine fails on the
-  file for ten minutes, so that the question is another one, and only the look before the empty
-  start gets through and finds that the log is missing. Then the store does what was chosen, and
-  the sound history is deleted.
+  daemon ends or the history is replaced. It says so only if the store really opened the file
+  without the log: if that is back in time, it is read and nothing is lost. The daemon never
+  answers this problem with an empty start, also not with one that it chose for another: if the
+  engine fails on the file for ten minutes and only the look before the empty start finds that the
+  log is missing, the store asks again. For the preferences the person is asked.
+* **If the log comes back after that, nobody reads it and nobody deletes it.** It is older than the
+  database by then. The store asks, and after ten minutes the daemon answers. Then the log is renamed
+  to `she3list.apphistory.db.foreign-<time>-wal`, the history is used as it is, and the journal and
+  `detail` say where the log lies, for as long as it does. How long it stays is for the owner to
+  decide.
+* **A directory in the way** of a file that the engine makes, or anything else that the file system
+  refuses before the check, is no question. The history is away with the reason and comes back
+  when that is over.
 * **For the history the daemon answers itself, after ten minutes.** In three other cases the store
   asks a person even about such a file, because nothing shows that it is damaged, or because
   the disk is: the engine fails on it every time, the new file is damaged at once as well, or
@@ -187,7 +195,7 @@ says it in the same words.
   be used for another reason. In every case the stream has the question as it is now.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
   `history` while the history cannot be used, and also later if it once began empty or has lost
-  its last changes with its log. It has
+  its last changes with its log, or a log that is not its own was set aside. It has
   a state, a detail and a last recovery of its own, and never a question. It is
   empty when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
@@ -225,6 +233,9 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
 | The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` for the preferences, `a_history_without_its_log_is_kept_and_nobody_is_asked` for the history |
 | The log of the history missing, also when the engine fails on the file first | `…::a_history_without_its_log_goes_on_without_the_last_changes`, `…::a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first` |
+| The log comes back: too late, and in time | `…::a_history_log_that_comes_back_too_late_is_kept_and_named`, `…::nothing_is_called_lost_if_the_log_came_back_in_time` |
+| Only the last look finds that the log is missing | `…::a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing` |
+| A directory in the place of a file of the engine | `…::a_directory_beside_the_history_costs_nothing` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
