@@ -56,8 +56,8 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Row` | A thing in the list. | Row | Button, Tick | a press | `rows`, `players`, `picker` | [row.rs](src/row.rs) |
 | `ScrollArea` | Scrolls its content up and down. | Holder | | | `scroll` | [scroll.rs](src/scroll.rs) |
 | `Seek` | A piece from its start to its end, and where it is in it. | Slider | | a press, the hand on its picture | `seeks` | [seek.rs](src/seek.rs) |
-| `Sheet` | A panel without a list: a title over columns of cards. | Words | | | `state-sheet` | [sheet.rs](src/sheet.rs) |
-| `SheetCard` | A card with a title. | Words | | | `state-sheet` | [sheet.rs](src/sheet.rs) |
+| `Sheet` | A panel without a list: a name over columns of cards. | Words | | | `state-sheet` | [sheet.rs](src/sheet.rs) |
+| `SheetCard` | A card with a name. | Words | | | `state-sheet` | [sheet.rs](src/sheet.rs) |
 | `Pair` | Two values on a line that keep a distance. | Slider | | a press, the hand on its line | `numbers` | [slider.rs](src/slider.rs) |
 | `Slider` | A value on a line. | Slider | | a press, the hand on its line | `numbers` | [slider.rs](src/slider.rs) |
 | `Status` | What just happened, what Enter does, and which keys help. | Status | Key | | `status` | [status.rs](src/status.rs) |

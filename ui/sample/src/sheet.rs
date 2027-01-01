@@ -77,10 +77,10 @@ fn switch(words: &Words, id: u32, name: &str, on: bool, key: Option<&'static str
 }
 
 pub(crate) fn sheet(words: &Words, cx: &App) -> Sheet {
-    let card = |mark: &'static str, title: &str, content, said: Option<&str>| {
+    let card = |mark: &'static str, name: &str, content, said: Option<&str>| {
         SheetCard {
             mark: Some(mark.into()),
-            title: words.show(title),
+            name: words.show(name),
             content,
             text: said.map(|said| words.show(said)),
         }
@@ -142,7 +142,7 @@ pub(crate) fn sheet(words: &Words, cx: &App) -> Sheet {
         ),
     ];
     Sheet {
-        title: words.show("One corner, one colour, one line"),
+        name: words.show("One corner, one colour, one line"),
         columns: vec![left, right],
     }
 }

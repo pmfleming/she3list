@@ -106,9 +106,9 @@ fn what_stands_in_a_field_or_the_search_is_told_and_not_what_is_around_it(cx: &m
     let said = FieldRow::describe(&asleep).asleep;
     assert_eq!(said, Some(because!("Nobody is there").into()));
     let told = told(cx, |reporter, cx| {
-        let search = cx.new(|cx| TextField::new(cx).label("Search"));
+        let search = cx.new(|cx| TextField::new(cx).name("Search"));
         let secret = cx.new(|cx| {
-            let mut field = TextField::new(cx).label("Word").secret();
+            let mut field = TextField::new(cx).name("Word").secret();
             field.set_text("abc", cx);
             field
         });
@@ -156,7 +156,7 @@ fn two_of_every_control_stand_side_by_side(cx: &mut TestAppContext) {
         let mut both = |first: Id| -> Vec<AnyElement> {
             let id = |at| first + at;
             let named = |name: &str| format!("{name} {first}").into();
-            let text = cx.new(|cx| TextField::new(cx).label(format!("Text {first}")));
+            let text = cx.new(|cx| TextField::new(cx).name(format!("Text {first}")));
             let of = |at, name: &str, value: AnyElement| {
                 let data = FieldData {
                     id: id(at),

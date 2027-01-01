@@ -69,7 +69,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `focused` | `marked` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
-| `caption`, `heading` | `name` |
+| `title`, `label`, `caption`, `heading` | `name` |
 | `on_click`, `on_press`, `callback`, `handler` | `reporter` |
 
 ## Words that are not used for a share
@@ -138,7 +138,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| What the thing is called | `name`. But `title` in `SheetCard` and `Sheet`, and `label` in `TextField`. |
 | The marker is on it | `marked` in `ToastData`, `Row` and `List`. But `FieldData::marker` is `Marker::On`. In `ChartData` `marker` is a mark on the line, which the keyboard has nothing to do with. |
 | The field takes the keys | `editing`. But `FieldData::marker` is `Marker::Open`, `AddressData` and `PairData` say `held` with the part that has the keys, and the search of `ListHead` says `searching`. |
 | The value cannot be saved | `invalid` in `StepperData`, `wrong` with the part in `AddressData`, `Trouble::Invalid` in `FieldData`. |

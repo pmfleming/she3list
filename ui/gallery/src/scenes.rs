@@ -476,7 +476,7 @@ fn fields(window: &mut Window, cx: &mut App) -> AnyView {
     let texts = texts.map(|text| {
         let name = names.next().unwrap_or_default();
         cx.new(|cx| {
-            let mut field = TextField::new(cx).label(name);
+            let mut field = TextField::new(cx).name(name);
             field.set_text(text, cx);
             field
         })
@@ -570,7 +570,7 @@ type Change = fn(&mut TextField, &mut Window, &mut Context<TextField>);
 fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
     let mut field = |name: &'static str, change: Change| {
         cx.new(|cx| {
-            let mut field = TextField::new(cx).label(name).placeholder("Placeholder");
+            let mut field = TextField::new(cx).name(name).placeholder("Placeholder");
             change(&mut field, window, cx);
             field
         })
@@ -588,13 +588,13 @@ fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
         }),
     ];
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx).label("Secret").secret();
+        let mut field = TextField::new(cx).name("Secret").secret();
         field.set_text("example secret", cx);
         field.select(0..7, cx);
         field
     }));
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx).label("Long");
+        let mut field = TextField::new(cx).name("Long");
         let long = "a line that is much longer than the box it stands in, up to here";
         field.set_text(long, cx);
         field.select(usize::MAX..usize::MAX, cx);
@@ -671,7 +671,7 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
 fn empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let search = window.use_keyed_state("search", cx, |_, cx| {
-        let mut field = TextField::new(cx).label("Search").spec(text::SEARCH);
+        let mut field = TextField::new(cx).name("Search").spec(text::SEARCH);
         field.set_text("no such thing", cx);
         field
     });

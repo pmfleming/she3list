@@ -122,15 +122,15 @@ impl Demo {
         let search = cx.new(|cx| {
             TextField::new(cx)
                 .placeholder("Search examples")
-                .label("Search")
+                .name("Search")
                 .spec(text::SEARCH)
         });
-        let name = cx.new(|cx| TextField::new(cx).label("Name"));
+        let name = cx.new(|cx| TextField::new(cx).name("Name"));
         let code = cx.new(|cx| {
             TextField::new(cx)
                 .secret()
                 .placeholder("Six digits")
-                .label("Code")
+                .name("Code")
         });
         let demo = Self {
             focus: cx.focus_handle(),
