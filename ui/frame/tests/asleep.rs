@@ -633,3 +633,22 @@ fn a_field_that_is_not_on_the_picture_is_found(cx: &mut TestAppContext) {
     assert_eq!(unsaid.len(), 2, "{unsaid:?}");
     assert!(unsaid[0].starts_with("\"Name\" is on the screen"));
 }
+
+// ---- Secrets ----
+
+/// A note that holds a secret, with letters that nothing else here has.
+fn secret_note(_: &mut Words, view: &mut View) {
+    view.fields[1].secret = true;
+    view.fields[1].control = text("Qüx7\nZw9k", true);
+}
+
+/// Neither what assistive technology is told nor what a test may print has a letter of it.
+#[gpui::test]
+fn a_secret_note_gives_no_letter_away(cx: &mut TestAppContext) {
+    let (_, told) = told(cx, Shed::new(secret_note), Vec::new());
+    let drawn = format!("{:?}", kit::drawn::take());
+    for all in [format!("{told:?}"), drawn] {
+        assert!(all.contains("Name"), "the note is there: {all}");
+        assert!(!all.contains("Qüx7") && !all.contains("Zw9k"), "{all}");
+    }
+}

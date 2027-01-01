@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Described, Kind, Reports, State, Typed};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::ring;
@@ -83,8 +83,9 @@ pub struct FieldData {
     pub asleep: Option<Reason>,
     /// See [`FieldShape`].
     pub shape: FieldShape,
-    /// What stands there, if that is only words. A control or a picture is told by itself.
-    pub words: Option<SharedString>,
+    /// What stands there, if that is only words: [`Typed::secret`] of a secret, also while its
+    /// letters are shown. A control or a picture is told by itself.
+    pub words: Option<Typed>,
 }
 
 /// A line of a page: a sign, a name, and what can be set. Draws a [`FieldData`] around a

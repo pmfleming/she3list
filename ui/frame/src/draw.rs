@@ -10,6 +10,7 @@ use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
 use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::Typed;
 use kit::drawn;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -533,7 +534,13 @@ impl<P: Looks> PanelView<P> {
                 // At rest it is no more than its lines.
                 Control::Words {
                     text, note: true, ..
-                } if !editing => Some(words::string(text).into()),
+                } if !editing => {
+                    let text = words::string(text);
+                    Some(match field.secret {
+                        true => Typed::secret(&text),
+                        false => text.into(),
+                    })
+                }
                 _ => None,
             },
         };
@@ -810,7 +817,12 @@ impl<P: Looks> PanelView<P> {
                         div().children(text)
                     } else {
                         let lines = words::string(letters);
-                        div().children(lines.split('\n').map(|line| div().child(line.to_owned())))
+                        let hidden = field.secret && !self.revealed.contains(&id);
+                        div().children(
+                            lines
+                                .split('\n')
+                                .map(|line| div().child(seen(line, hidden))),
+                        )
                     };
                     let note = Note {
                         content: content.into_any_element(),
@@ -1012,6 +1024,14 @@ impl<P: Looks> PanelView<P> {
     }
 }
 
+/// A line of a note as it is drawn: a dot for each letter of one that nobody may see.
+fn seen(line: &str, hidden: bool) -> SharedString {
+    match hidden {
+        true => Typed::secret(line).told(),
+        false => line.to_owned().into(),
+    }
+}
+
 fn position(on: bool) -> Position {
     if on { Position::On } else { Position::Off }
 }
@@ -1131,5 +1151,18 @@ impl<P: Looks> PanelView<P> {
             .ghost(ghost)
             .lit(self.engine.keys_are_lit())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seen;
+
+    /// As long as it is, and no letter of it.
+    #[test]
+    fn a_line_of_a_secret_is_drawn_as_dots() {
+        assert_eq!(seen("Qüx7", true), "••••");
+        assert_eq!(seen("Qüx7", false), "Qüx7");
+        assert_eq!(seen("", true), "");
     }
 }

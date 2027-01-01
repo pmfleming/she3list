@@ -20,6 +20,7 @@ mod attach;
 mod said;
 
 use gpui::{Role, SharedString};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::buffer::DOT;
 use crate::reason::Reason;
@@ -157,7 +158,7 @@ pub enum Kind {
         /// What it sets.
         name: SharedString,
         /// The words that stand there, if it is no more than words.
-        words: Option<SharedString>,
+        words: Option<Typed>,
     },
     /// The box that the list is searched with. Assistive technology is told of the text in
     /// it, which has its name.
@@ -261,7 +262,18 @@ pub enum Typed {
     Secret(usize),
 }
 
+impl<T: Into<SharedString>> From<T> for Typed {
+    fn from(text: T) -> Self {
+        Self::Text(text.into())
+    }
+}
+
 impl Typed {
+    /// A secret. Its letters are counted, and not kept.
+    pub fn secret(text: &str) -> Self {
+        Self::Secret(text.graphemes(true).filter(|it| *it != "\n").count())
+    }
+
     /// As it is told: a dot for each letter of a secret.
     pub fn told(&self) -> SharedString {
         match self {

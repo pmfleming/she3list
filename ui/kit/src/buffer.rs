@@ -276,7 +276,7 @@ impl Buffer {
     /// What may be told of it.
     pub fn typed(&self) -> Typed {
         if self.secret {
-            Typed::Secret(self.text.graphemes(true).count())
+            Typed::secret(&self.text)
         } else {
             Typed::Text(self.text.clone().into())
         }

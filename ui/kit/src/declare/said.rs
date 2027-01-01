@@ -113,11 +113,11 @@ impl Said {
             | Kind::Address { value, .. }
             | Kind::Picture {
                 value: Some(value), ..
-            }
+            } => element.aria_value(value.clone()),
+            Kind::Text { value, .. }
             | Kind::Field {
                 words: Some(value), ..
-            } => element.aria_value(value.clone()),
-            Kind::Text { value, .. } => element.aria_value(value.told()),
+            } => element.aria_value(value.told()),
             Kind::Tab { open, at, of, .. } => element
                 .aria_selected(*open)
                 .aria_position_in_set(*at)
