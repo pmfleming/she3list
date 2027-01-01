@@ -5,7 +5,7 @@
 
 use frame::looks::{CommandLook, EnterLook, HeadLook, ListLook, PageLook};
 use frame::parts::{Does as _, alt, command, field, named, pick, tab, text};
-use frame::unsaid::unsaid;
+use frame::unsaid::{unsaid, watch};
 use frame::words::{Instead, Words};
 use frame::{Looks, PanelView};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -222,6 +222,7 @@ fn told(
     acts: Vec<Act>,
 ) -> (Entity<PanelView<Shed>>, Vec<[String; 3]>) {
     cx.update(|cx| kit::init(cx).expect("the font"));
+    watch();
     unsaid();
     let window = cx.open_window(size(px(1040.), px(700.)), |_, cx| {
         let mut view = PanelView::new(Shed::facts(), shed, cx);
@@ -371,7 +372,7 @@ fn a_field_without_a_reason_says_what_the_engine_says(cx: &mut TestAppContext) {
     let (_, told) = told(cx, shed, Vec::new());
     let why = description(&told, "Group", "Tree");
     assert_eq!(why, "Tree is not available");
-    assert!(unsaid().iter().any(|it| it.contains("the field \"Tree\"")));
+    assert!(unsaid().iter().any(|it| it.contains("\"Tree\" sleeps")));
 }
 
 #[gpui::test]

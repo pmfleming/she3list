@@ -424,6 +424,16 @@ impl Described {
         self.component
     }
 
+    /// What assistive technology is told that it is, if it is told of it.
+    pub fn role(&self) -> Option<Role> {
+        self.kind.role()
+    }
+
+    /// What assistive technology is told that it is called.
+    pub fn name(&self) -> Option<&str> {
+        self.kind.name().map(|name| name.as_ref())
+    }
+
     fn belongs_to(&mut self, component: &'static str) {
         self.component = component;
         for part in &mut self.parts {

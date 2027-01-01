@@ -10,6 +10,7 @@ use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
 use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::drawn;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
@@ -35,7 +36,7 @@ use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, 
 use kit_core::core::fit;
 use kit_core::core::ids::{CommandId, FieldId, Label};
 use kit_core::core::say::{Say, Source, Spoken, Tone, spoken};
-use kit_core::core::view::{Chord, Command, Place, Role};
+use kit_core::core::view::{Chord, Command, Place, Role, Tab};
 use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
@@ -71,16 +72,16 @@ fn tone(tone: Tone) -> KitTone {
 }
 
 impl<P: Looks> PanelView<P> {
-    fn commands(&self) -> impl Iterator<Item = &Command> {
+    pub(crate) fn commands(&self) -> impl Iterator<Item = &Command> {
         self.engine.view().commands.iter()
     }
 
-    fn words(&self, label: Label) -> SharedString {
+    pub(crate) fn words(&self, label: Label) -> SharedString {
         self.panel.text(label).into()
     }
 
     /// Why something sleeps, for the component that it is drawn as, with its number there.
-    fn asleep(
+    pub(crate) fn asleep(
         &self,
         (component, id, name): (&'static str, u32, Label),
         asleep: bool,
@@ -128,7 +129,7 @@ impl<P: Looks> PanelView<P> {
 
     /// A command as a button. All that is drawn of a command comes from here, so that it has
     /// one name, and one reason if it sleeps.
-    fn button(&self, command: &Command) -> ButtonData {
+    pub(crate) fn button(&self, command: &Command) -> ButtonData {
         let look = self.panel.command(command.id);
         let name = match command.holding {
             Some(holding) if holding.on => holding.name_on.unwrap_or(command.name),
@@ -405,11 +406,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 tab.marked.then_some(Mark::Unsaved)
             },
-            asleep: self.asleep(
-                ("tab", tab.id.0, tab.name),
-                tab.asleep.is_some(),
-                tab.asleep,
-            ),
+            asleep: self.why_no_tab(tab),
         });
         let open = view.open_tab.map(|tab| tab.0);
         Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
@@ -562,8 +559,14 @@ impl<P: Looks> PanelView<P> {
             .into_any_element()
     }
 
+    /// Why a tab cannot be opened now.
+    pub(crate) fn why_no_tab(&self, tab: &Tab) -> Option<Reason> {
+        let sleeper = ("tab", tab.id.0, tab.name);
+        self.asleep(sleeper, tab.asleep.is_some(), tab.asleep)
+    }
+
     /// Why an option cannot be chosen now.
-    fn why_no_option(&self, of: FieldId, option: &field::Choice) -> Option<Reason> {
+    pub(crate) fn why_no_option(&self, of: FieldId, option: &field::Choice) -> Option<Reason> {
         let id = of.0.wrapping_mul(1000).wrapping_add(option.id.0);
         self.asleep(("option", id, option.name), option.asleep, option.why)
     }
@@ -1022,6 +1025,9 @@ fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
 impl<P: Looks> Render for PanelView<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_in(window, cx);
+        if drawn::is_watched() {
+            self.tell_all();
+        }
         let this = cx.entity();
         let listener = this.clone();
         let reporter = Reporter::new(move |event, _, cx| {

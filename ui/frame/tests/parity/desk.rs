@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use frame::unsaid::nothing_unsaid;
+use frame::unsaid::{nothing_unsaid, watch};
 use frame::{FrameEvent, PanelView, text};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, EntityInputHandler as _, Focusable as _, Keystroke, Modifiers,
@@ -25,6 +25,7 @@ use kit_core::desk::words::{self, letters, string};
 
 use crate::garden::{self, Garden};
 use crate::looks::is_choice;
+use crate::tree;
 
 type View = Entity<PanelView<Garden>>;
 
@@ -66,6 +67,7 @@ fn leaked(name: String) -> &'static str {
 impl Desk {
     /// The panel in this state.
     pub fn open(name: &str) -> Self {
+        watch();
         let mut app = TestAppContext::single();
         let model = garden::Desk::open(name);
         // The panel as it is before anything was shown.
@@ -112,6 +114,7 @@ impl Desk {
             desk.act(Act::Show(garden::state(name)), false);
         }
         desk.compare(&format!("open {name}"));
+        desk.hear(&format!("open {name}"));
         desk
     }
 
@@ -139,8 +142,15 @@ impl Desk {
         for step in steps.split_whitespace() {
             self.step(step);
             self.compare(step);
-            nothing_unsaid(step);
+            self.hear(step);
         }
+    }
+
+    /// What sleeps says why, and what is told is what was put on.
+    fn hear(&mut self, step: &str) {
+        nothing_unsaid(step);
+        let apart = tree::apart(&mut self.cx());
+        assert!(apart.is_empty(), "{step}: {}", apart.join("\n"));
     }
 
     fn step(&mut self, step: &str) {

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frame::PanelView;
-use frame::unsaid::nothing_unsaid;
+use frame::unsaid::{nothing_unsaid, watch};
 use frame::words::{Instead, Words};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
@@ -23,6 +23,9 @@ use kit_core::core::ids::TabId;
 use kit_core::desk::words::{sentence, string};
 use media_core::seam::{Ask, Buttons, News, Want};
 use media_core::show::OnBar;
+
+#[path = "../../../kit/tests/tree/mod.rs"]
+mod tree;
 
 use crate::ids::*;
 use crate::panel::Media;
@@ -82,6 +85,7 @@ impl Desk {
             daemon,
             asked: asked.clone(),
         });
+        watch();
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
             let mut view = crate::media(source, Instead::new(), cx);
@@ -245,9 +249,12 @@ impl Desk {
         })
     }
 
-    /// The record, the engine and the screen say the same, and what sleeps says why.
+    /// The record, the engine and the screen say the same, what sleeps says why, and what is
+    /// told is what was put on.
     fn check(&mut self, step: &str) {
         nothing_unsaid(&format!("after {step}"));
+        let apart = tree::apart(&mut self.cx());
+        assert!(apart.is_empty(), "after {step}: {}", apart.join("\n"));
         let wrong = self.look(|it| {
             let (engine, panel) = (it.engine(), it.panel());
             let model = &panel.model;
