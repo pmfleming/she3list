@@ -41,7 +41,10 @@ fn an_operation_is_over_in_every_way_but_two() {
 #[test]
 fn every_method_says_what_it_does() {
     for method in Method::ALL {
-        let mode = method.policy().expect(method.name()).execution;
+        let policy = method.policy();
+        let mode = policy
+            .unwrap_or_else(|| panic!("{}", method.name()))
+            .execution;
         let expected = match method {
             Method::Execute => ExecutionMode::Operation,
             Method::Refresh

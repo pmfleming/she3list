@@ -1,11 +1,15 @@
-//! What the daemon does for each method: from the message to the service and back.
+//! What the daemon does for each method and each stream: from the message to the service and
+//! back.
 //!
 //! What a method refuses, the service says where it finds it out, see
 //! [`refusal`](shelllist_daemon_tokio::frames::refusal). Here is which answer belongs to it.
 use std::sync::Arc;
 
 use app_api::{
-    applications::{Execute, Handler},
+    applications::{
+        CatalogChanged, Changed, Execute, Handler, Operation, PersistenceChanged, ResourcesChanged,
+        WindowsChanged,
+    },
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
         Settings,
@@ -21,7 +25,7 @@ use shelllist_daemon_core::{
     persistence::{Choose, NotChosen, Persistence},
     socket::{Answer, Never, Refused},
 };
-use shelllist_daemon_tokio::frames::{Asker, refusal};
+use shelllist_daemon_tokio::frames::{Asker, States, refusal};
 
 use crate::{history::HistoryUnavailable, service::ApplicationService};
 
@@ -128,6 +132,37 @@ impl Handler for AppDaemon {
             new_workspace: settings.new_workspace,
             autostart,
         })
+    }
+
+    async fn changed(&self, (): (), _: Asker) -> Answer<States<Changed>, Never> {
+        self.revisions(|now| now.catalog ^ now.settings ^ now.runtime)
+            .await
+    }
+
+    async fn windows_changed(&self, (): (), _: Asker) -> Answer<States<WindowsChanged>, Never> {
+        self.revisions(|now| now.windows).await
+    }
+
+    async fn catalog_changed(&self, (): (), _: Asker) -> Answer<States<CatalogChanged>, Never> {
+        self.revisions(|now| now.catalog ^ now.settings).await
+    }
+
+    /// Whoever has this counts as watching, because the receiver of the readings is in it. It
+    /// goes when the caller stops, and when its connection ends.
+    async fn resources_changed(&self, (): (), _: Asker) -> Answer<States<ResourcesChanged>, Never> {
+        States::of(self.applications.watch_resources())
+    }
+
+    async fn persistence_changed(
+        &self,
+        (): (),
+        _: Asker,
+    ) -> Answer<States<PersistenceChanged>, Never> {
+        States::of(self.applications.subscribe_persistence())
+    }
+
+    async fn operation(&self, id: String, asker: Asker) -> Answer<States<Operation>, NoOperation> {
+        self.steps(id, asker.caller().id()).await
     }
 }
 

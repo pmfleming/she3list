@@ -18,7 +18,7 @@
 //! #     shelllist_daemon_core::declare_api! {
 //! #         on: socket; daemons: [super::LampDaemon]; table: 0;
 //! #         methods { Dim { name: "dim", params: u8, result: bool, handler: dim, example: 1, } }
-//! #         streams { Changed { name: "changed", state: u8, example: 1, } }
+//! #         streams { Changed { name: "changed", state: u8, handler: changed, example: 1, } }
 //! #     }
 //! # }
 //! use std::{ops::ControlFlow, path::Path, time::Duration};

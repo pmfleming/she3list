@@ -434,6 +434,7 @@ impl<S: FrameService> Connection<S> {
         parameters: Body,
         ticket: &WorkTicket,
     ) -> Body {
+        tracing::debug!(caller = self.caller.id(), method = name, "asked");
         let service = &self.daemon.service;
         let call = async { service.call(asker, method, parameters).await };
         let (answer, settled) = match AssertUnwindSafe(call).catch_unwind().await {

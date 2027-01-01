@@ -81,7 +81,7 @@ mod keys {
         streams {
             Opened {
                 name: "keys.opened", part: String, part_example: "first".into(), state: Progress,
-                refuses: NotUnlocked,
+                refuses: NotUnlocked, handler: opened,
                 policy: StreamPolicy { part_bytes: 20, ..StreamPolicy::DEFAULT },
                 example: Progress { done: 50, error: None },
             }
@@ -98,8 +98,8 @@ mod colours {
         table: 0;
         methods {}
         streams {
-            Accent { name: "colours.accent", state: [u8; 3], example: [1, 2, 3], }
-            Dark { name: "colours.dark", state: bool, example: true, }
+            Accent { name: "colours.accent", state: [u8; 3], handler: accent, example: [1, 2, 3], }
+            Dark { name: "colours.dark", state: bool, handler: dark, example: true, }
         }
     }
 }
@@ -118,13 +118,23 @@ mod paint {
 }
 
 struct Keys;
+
+/// The process that asks. Whoever watches gets the state and nothing after it.
+struct Process(u32);
+impl api::Asks for Process {
+    type Watched<W: Watch> = W::State;
+    type Begun = Body;
+    fn begin<W: Watch>(state: W::State) -> Body {
+        W::write_state(&state).unwrap()
+    }
+}
+
 impl keys::Handler for Keys {
-    /// The process that asks.
-    type Caller = u32;
-    async fn names(&self, (): (), caller: u32) -> Answer<Vec<String>, Never> {
+    type Caller = Process;
+    async fn names(&self, (): (), Process(caller): Process) -> Answer<Vec<String>, Never> {
         Ok(vec![format!("of {caller}"); caller as usize])
     }
-    async fn unlock(&self, asked: keys::Unlocking, _: u32) -> Answer<u32, keys::NotUnlocked> {
+    async fn unlock(&self, asked: keys::Unlocking, _: Process) -> Answer<u32, keys::NotUnlocked> {
         if asked.store.is_empty() {
             let field = field_name!("store");
             let rule = Rule::Empty;
@@ -135,6 +145,17 @@ impl keys::Handler for Keys {
         } else {
             Err(Refused::Said(keys::NotUnlocked::Wrong { left: 2 }))
         }
+    }
+    async fn opened(
+        &self,
+        store: String,
+        Process(caller): Process,
+    ) -> Answer<keys::Progress, keys::NotUnlocked> {
+        if store.is_empty() {
+            return Err(Refused::Said(keys::NotUnlocked::Locked(Some(caller))));
+        }
+        let (done, error) = (100, Some(store));
+        Ok(keys::Progress { done, error })
     }
 }
 fn now<T>(work: impl Future<Output = T>) -> T {
@@ -188,7 +209,10 @@ impl Served for Keys {
             return api::refusal(&Refused::NotDone(NotDone::NotServed));
         };
         match keys::Request::read(method, body) {
-            Ok(request) => request.answer(self, caller).await.unwrap_or_else(api::lost),
+            Ok(request) => request
+                .answer(self, Process(caller))
+                .await
+                .unwrap_or_else(api::lost),
             Err(_) => api::refusal(&Refused::NotDone(NotDone::Unreadable)),
         }
     }
@@ -327,6 +351,21 @@ fn a_stream_goes_through_as_types() {
 }
 
 #[test]
+fn a_watch_is_begun_by_the_daemon_as_types() {
+    let begun = |store: &str| {
+        let part = keys::Opened::write_part(&store.into()).unwrap();
+        let watched = keys::Watched::read(keys::Stream::Opened, &part).unwrap();
+        now(watched.begin(&Keys, Process(7)))
+    };
+    let event = keys::Opened::read_event(&begun("first").unwrap()).unwrap();
+    let (done, error) = (100, Some("first".into()));
+    assert_eq!(event, Event::State(keys::Progress { done, error }));
+    let ended = keys::Opened::read_ended(&begun("").unwrap_err());
+    let locked = keys::NotUnlocked::Locked(Some(7));
+    assert_eq!(ended, Ok(Ended::Refused(Refused::Said(locked))));
+}
+
+#[test]
 fn each_daemon_has_its_methods_and_streams() {
     fn follows<C: CallThen<Then = keys::Opened>>() -> Option<keys::Stream> {
         keys::Method::from_number(C::NUMBER)?.then()
@@ -452,5 +491,5 @@ fn an_answer_can_be_waited_for_on_any_thread() {
         let request = keys::Request::read(keys::Method::Names, &body).unwrap();
         sends(request.answer(handler, caller))
     }
-    now(answer(&Keys, 1));
+    now(answer(&Keys, Process(1)));
 }

@@ -35,6 +35,35 @@ async fn a_watch_begins_with_the_whole_state_and_ends_once() {
 }
 
 #[tokio::test]
+async fn the_value_of_a_channel_is_a_state_and_so_is_each_later_one() {
+    let door = Door::usual().await;
+    let mut peer = door.caller().await;
+    door.service.newest.send_replace((5, vec![]));
+    peer.watch(1, &Part::Newest).await;
+    assert_eq!(peer.count(1).await, 5);
+    // What was there at the beginning does not come once more.
+    door.service.newest.send_replace((6, vec![]));
+    assert_eq!(peer.count(1).await, 6);
+    peer.send(Outgoing::stop(1)).await;
+    assert_eq!(peer.ended(1).await, Ended::Stopped);
+    // The channel can count who watches.
+    until(|| door.service.newest.receiver_count() == 0).await;
+}
+
+#[tokio::test]
+async fn a_state_that_is_too_large_ends_the_watch_and_says_so() {
+    let door = Door::usual().await;
+    let mut peer = door.caller().await;
+    let too_large = || Ended::Refused(Refused::Unknown(Unknown::TooLarge));
+    peer.watch(1, &Part::Large).await;
+    assert_eq!(peer.ended(1).await, too_large());
+    peer.watch(2, &Part::Grows).await;
+    assert_eq!(peer.count(2).await, 0);
+    assert_eq!(peer.ended(2).await, too_large());
+    peer.is_heard(3).await;
+}
+
+#[tokio::test]
 async fn a_service_that_panics_ends_the_watch_with_a_ticket() {
     let (logs, _capture) = Logs::start();
     let door = Door::usual().await;

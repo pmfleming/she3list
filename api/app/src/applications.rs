@@ -137,18 +137,29 @@ shelllist_daemon_core::declare_api! {
     streams {
         /// Names the entries, their preferences and what runs, but not the windows. Another
         /// number means: ask again.
-        Changed { name: "applications.changed", state: u64, example: 41, }
+        Changed {
+            name: "applications.changed", state: u64, handler: changed, example: 41,
+        }
         /// The same for the windows.
-        WindowsChanged { name: "windows.changed", state: u64, example: 42, }
+        WindowsChanged {
+            name: "windows.changed", state: u64, handler: windows_changed, example: 42,
+        }
         /// The same for [`Catalog`].
-        CatalogChanged { name: "applications.catalog.changed", state: u64, example: 43, }
+        CatalogChanged {
+            name: "applications.catalog.changed", state: u64, handler: catalog_changed,
+            example: 43,
+        }
         /// The number of the last reading of what the applications use. Whoever watches this
         /// one is what makes the daemon read every two seconds and keep the history finely,
         /// for as long as there is at least one. So watch it while the usage is visible, and
         /// stop when it no longer is.
-        ResourcesChanged { name: "applications.resources.changed", state: u64, example: 7, }
+        ResourcesChanged {
+            name: "applications.resources.changed", state: u64, handler: resources_changed,
+            example: 7,
+        }
         PersistenceChanged {
             name: "applications.persistence.changed", state: persistence::Persistence,
+            handler: persistence_changed,
             example: persistence::Persistence::example_with_part(crate::PERSISTENCE_HISTORY),
         }
         /// One operation that was begun on this connection, from how it is now to its end.
@@ -157,6 +168,7 @@ shelllist_daemon_core::declare_api! {
             name: "applications.operation", part: String,
             part_example: "operation-example".into(), state: OperationResult,
             refuses: NoOperation,
+            handler: operation,
             example: examples::operation(Status::Running),
         }
     }

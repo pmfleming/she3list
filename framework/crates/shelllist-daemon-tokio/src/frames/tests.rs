@@ -86,7 +86,7 @@ mod test_api {
         streams {
             Count {
                 name: "count", part: Part, part_example: Part::Numbers, state: (u64, Vec<u8>),
-                refuses: NotWatched,
+                refuses: NotWatched, handler: count,
                 policy: StreamPolicy { part_bytes: MOST, event_bytes: MOST },
                 example: (1, vec![]),
             }
@@ -129,6 +129,12 @@ pub enum Part {
     Numbers,
     /// Ends by itself after one event.
     Done,
+    /// The newest value of a channel.
+    Newest,
+    /// Its first state is larger than an event may be.
+    Large,
+    /// And this one grows too large.
+    Grows,
     /// Refuses with a word of its own.
     Refuse,
     Panic(String),
@@ -154,6 +160,7 @@ struct Service {
     go: Notify,
     gone: Mutex<Vec<String>>,
     numbers: broadcast::Sender<Arc<Body>>,
+    newest: tokio::sync::watch::Sender<(u64, Vec<u8>)>,
     number: AtomicU64,
     watched: AtomicUsize,
 }
@@ -170,6 +177,7 @@ impl Service {
             go: Notify::new(),
             gone: Mutex::default(),
             numbers: broadcast::channel(1_000).0,
+            newest: tokio::sync::watch::Sender::default(),
             number: AtomicU64::new(0),
             watched: AtomicUsize::new(0),
         }
@@ -241,26 +249,11 @@ impl FrameService for Service {
         }
     }
 
-    async fn watch(&self, _caller: &Caller, _stream: u16, part: &Body) -> Result<Watched, Body> {
-        self.watched.fetch_add(1, Ordering::SeqCst);
-        // Before the state is read, so that nothing falls between the two.
-        let changes = self.numbers.subscribe();
-        let now = || {
-            let number = self.number.load(Ordering::SeqCst);
-            test_api::Count::write_state(&(number, Vec::new())).unwrap()
-        };
-        let refused = |refused| test_api::Count::write_ended(&Ended::Refused(refused)).unwrap();
-        match part.read::<Part>() {
-            Ok(Part::Numbers) => Ok(Watched::following(now(), changes)),
-            Ok(Part::Done) => {
-                let last = test_api::Count::write_state(&(99, vec![0])).unwrap();
-                let last = Change::Event(Arc::new(last));
-                Ok(Watched::new(now(), futures::stream::iter([last])))
-            }
-            Ok(Part::Refuse) => Err(refused(Refused::Said(NotWatched::NoSuchPart))),
-            Ok(Part::Panic(text)) => panic!("{text}"),
-            Ok(Part::Silent) => future::pending().await,
-            Err(_) => Err(refused(Refused::NotDone(NotDone::Unreadable))),
+    async fn watch(&self, caller: &Caller, stream: u16, part: &Body) -> Result<Watched, Body> {
+        let stream = test_api::Stream::from_number(stream).unwrap();
+        match test_api::Watched::read(stream, part) {
+            Ok(asked) => asked.begin(self, Asker::new(caller.clone())).await,
+            Err(_) => Err(of_the_macro::not_begun(NotDone::Unreadable)),
         }
     }
 
@@ -310,6 +303,26 @@ impl test_api::Handler for Service {
         match start {
             Start::Refuse => Err(Refused::Said(NotUnlocked::Wrong)),
             _ => Ok(5),
+        }
+    }
+
+    async fn count(&self, part: Part, _: Asker) -> Answer<States<test_api::Count>, NotWatched> {
+        self.watched.fetch_add(1, Ordering::SeqCst);
+        // Before the state is read, so that nothing falls between the two.
+        let changes = self.numbers.subscribe();
+        let now = (self.number.load(Ordering::SeqCst), Vec::new());
+        match part {
+            Part::Numbers => States::following(&now, changes),
+            Part::Done => States::new(&now, futures::stream::iter([(99, vec![0])])),
+            Part::Newest => States::of(self.newest.subscribe()),
+            Part::Large => States::new(&(0, vec![0; MOST as usize]), futures::stream::empty()),
+            Part::Grows => {
+                let later = [(1, vec![0; MOST as usize]), (2, vec![])];
+                States::new(&now, futures::stream::iter(later))
+            }
+            Part::Refuse => Err(Refused::Said(NotWatched::NoSuchPart)),
+            Part::Panic(text) => panic!("{text}"),
+            Part::Silent => future::pending().await,
         }
     }
 }

@@ -4,7 +4,9 @@
 //! A daemon has this door or the one for lines of JSON ([`JsonlListener`]), at the same
 //! path and never both: the lock beside the socket keeps the second out.
 //!
-//! What the daemon is, it says with a [`FrameService`]. Everything else is decided here.
+//! What the daemon is, it says with the `Handler`s of its tables and
+//! [`serve_tables!`](crate::serve_tables), which make a [`FrameService`] for the listener.
+//! Everything else is decided here.
 //!
 //! # Who comes in
 //!
@@ -127,15 +129,21 @@ mod connection;
 mod outbox;
 mod places;
 mod refusal;
+mod states;
+mod tables;
 
 use places::Places;
 pub use refusal::{refusal, refuse, say};
+pub use states::States;
+#[doc(hidden)]
+pub use tables::of_the_macro;
 
 /// A daemon, as the listener needs it: who it is, what it serves, and how a body becomes a
 /// body. The types are the api's own business; nobody here knows one.
 ///
-/// What [`declare_api!`](shelllist_daemon_core::declare_api) makes has all of it, and
-/// `tests/sample_daemon.rs` is a whole daemon to copy from.
+/// No daemon writes this by hand: [`serve_tables!`](crate::serve_tables) makes it from what
+/// [`declare_api!`](shelllist_daemon_core::declare_api) has made, and `tests/sample_daemon.rs` is
+/// a whole daemon to copy from.
 pub trait FrameService: Send + Sync + 'static {
     /// The same constant that the callers have.
     const OPENING: Opening;
@@ -274,7 +282,8 @@ impl Asker {
     }
 }
 
-/// What a watch gives: the whole state now, and what comes after it.
+/// What a watch gives: the whole state now, and what comes after it, both as bodies. A daemon
+/// gives [`States`].
 ///
 /// Nothing may be lost between the two, so begin to listen for changes *before* reading the
 /// state. A change that is in the state already may come once more.

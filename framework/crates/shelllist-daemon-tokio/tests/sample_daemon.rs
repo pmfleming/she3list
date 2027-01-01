@@ -18,13 +18,10 @@ use sample_api::{
 };
 use shelllist_daemon_core::{
     BlockingCaller, NoAnswer,
-    api::{self, Daemon as _, Watch as _},
-    socket::{Answer, Body, CannotWrite, Ended, Event, Never, NotDone, Opening, Refused, Secret},
+    api::{Daemon as _, Watch as _},
+    socket::{Answer, Body, Ended, Event, Never, Refused, Secret},
 };
-use shelllist_daemon_tokio::frames::{
-    Asker, Caller, Change, FrameLimits, FrameListener, FrameService, ServedMethod, ServedStream,
-    Watched,
-};
+use shelllist_daemon_tokio::frames::{Asker, FrameLimits, FrameListener, States};
 use tokio::sync::{broadcast, oneshot};
 
 // The daemon.
@@ -52,6 +49,13 @@ impl lamp::Handler for Sample {
         }
         Ok(())
     }
+
+    async fn changed(&self, (): (), _: Asker) -> Answer<States<lamp::Changed>, Never> {
+        // First this, and then the state: nothing falls between the two.
+        let events = self.changed.subscribe();
+        let now = self.lamp.lock().unwrap().clone();
+        States::following(&now, events)
+    }
 }
 
 impl safe::Handler for Sample {
@@ -65,93 +69,21 @@ impl safe::Handler for Sample {
         asker.follow::<safe::Open>(&asked.drawer.unwrap_or_default());
         Ok(())
     }
-}
 
-/// What a daemon does with one table of its api.
-macro_rules! of_table {
-    ($table:ident) => {
-        (
-            |number| {
-                let method = $table::Method::from_number(number)?;
-                let then = method.then().map($table::Stream::number);
-                Some(ServedMethod::new(method.name(), method.policy(), then))
-            },
-            |number| {
-                let stream = $table::Stream::from_number(number)?;
-                let (name, part) = (stream.name(), stream.most_part());
-                Some(ServedStream { name, part })
-            },
-        )
-    };
-}
-type Of<T> = fn(u16) -> Option<T>;
-const TABLES: [(Of<ServedMethod>, Of<ServedStream>); 2] = [of_table!(lamp), of_table!(safe)];
-
-fn turned_away(why: NotDone) -> Body {
-    api::refusal(&Refused::NotDone(why))
-}
-
-/// An event that is too large ends the watch, and says so.
-fn began(state: Result<Body, CannotWrite>) -> Result<Body, Body> {
-    state.map_err(|error| api::ended(&Ended::Refused(Refused::Unknown(error.into()))))
-}
-
-impl FrameService for Sample {
-    const OPENING: Opening = SampleDaemon::OPENING;
-
-    fn method(&self, method: u16) -> Option<ServedMethod> {
-        TABLES.iter().find_map(|(of, _)| of(method))
-    }
-
-    fn stream(&self, stream: u16) -> Option<ServedStream> {
-        TABLES.iter().find_map(|(_, of)| of(stream))
-    }
-
-    async fn call(&self, asker: Asker, method: u16, parameters: Body) -> Body {
-        let answer = if let Some(method) = lamp::Method::from_number(method) {
-            match lamp::Request::read(method, &parameters) {
-                Ok(request) => request.answer(self, asker).await,
-                Err(_) => return turned_away(NotDone::Unreadable),
-            }
-        } else if let Some(method) = safe::Method::from_number(method) {
-            match safe::Request::read(method, &parameters) {
-                Ok(request) => request.answer(self, asker).await,
-                Err(_) => return turned_away(NotDone::Unreadable),
-            }
-        } else {
-            return turned_away(NotDone::NotServed);
-        };
-        answer.unwrap_or_else(api::lost)
-    }
-
-    async fn watch(&self, _caller: &Caller, stream: u16, part: &Body) -> Result<Watched, Body> {
-        let unreadable = || api::ended(&Ended::Refused(Refused::NotDone(NotDone::Unreadable)));
-        if let Some(stream) = lamp::Stream::from_number(stream) {
-            let lamp::Watched::Changed(()) =
-                lamp::Watched::read(stream, part).map_err(|_| unreadable())?;
-            // First this, and then the state: nothing falls between the two.
-            let changes = self.changed.subscribe();
-            let state = began(lamp::Changed::write_state(&self.lamp.lock().unwrap()))?;
-            return Ok(Watched::following(state, changes));
+    async fn turns(&self, drawer: u8, _: Asker) -> Answer<States<safe::Turns>, NotOpened> {
+        if drawer > 3 {
+            return Err(Refused::Said(NotOpened::Locked { seconds: None }));
         }
-        if let Some(stream) = safe::Stream::from_number(stream) {
-            let safe::Watched::Turns(drawer) =
-                safe::Watched::read(stream, part).map_err(|_| unreadable())?;
-            if drawer > 3 {
-                return Err(api::ended(&Ended::Refused(Refused::NotDone(
-                    NotDone::NotServed,
-                ))));
-            }
-            let state = began(safe::Turns::write_state(&Door::Turning { percent: 0 }))?;
-            let last = began(safe::Turns::write_state(&Door::Open))?;
-            let changes = futures::stream::iter([Change::Event(Arc::new(last))]);
-            // When the changes are at their end, what was watched has finished.
-            return Ok(Watched::new(state, changes));
-        }
-        Err(api::ended(&Ended::Refused(Refused::NotDone(
-            NotDone::NotServed,
-        ))))
+        // When what follows is at its end, what was watched has finished.
+        let later = futures::stream::iter([Door::Open]);
+        States::new(&Door::Turning { percent: 0 }, later)
     }
+}
+
+shelllist_daemon_tokio::serve_tables! {
+    service: Sample;
+    daemon: SampleDaemon;
+    tables: [lamp, safe];
 }
 
 // And those who use it.
@@ -206,6 +138,11 @@ fn use_it(socket: &Path) {
     assert_eq!(end, Ok(Ended::Finished));
     let turning = Door::Turning { percent: 0 };
     assert_eq!(doors, [turning, Door::Open].map(Event::State));
+
+    // A watch can be refused like a call, before it has a state.
+    let end = daemon.watch::<safe::Turns>(&4, LONG, |_| ControlFlow::Break(()));
+    let locked = NotOpened::Locked { seconds: None };
+    assert_eq!(end, Ok(Ended::Refused(Refused::Said(locked))));
 }
 
 #[tokio::test]
