@@ -234,6 +234,53 @@ theorem contract_store_queue_turns_go_round :
   have := order inside j work
   split <;> split <;> omega
 
+theorem contract_store_queue_nobody_is_passed_twice :
+    ∀ (w : Nat → Aeneas.Std.Slice Bool) (turn : Nat → Std.Usize) (n a b j : Nat), a < b →
+          (∀ k, a ≤ k → k ≤ b →
+            (w k).val.length = n ∧ (w k).val[j]? = some true ∧
+              queue.next_turn (w k) (turn k) = .ok (some (turn (k + 1)))) →
+          turn (a + 1) = turn (b + 1) →
+            ∃ k, a ≤ k ∧ k ≤ b ∧ (turn (k + 1)).val = j := by
+  intro w turn n a b j later run same
+  by_contra never
+  push Not at never
+  -- How many others come before `j` if the turns go round from `last`.
+  let far (last : Nat) : Nat := if last < j then j - last - 1 else j + n - last - 1
+  have served : ∀ k, a ≤ k → k ≤ b → (turn (k + 1)).val < n := by
+    intro k h1 h2
+    obtain ⟨len, -, next⟩ := run k h1 h2
+    obtain ⟨t, ht, some_case, -⟩ := ok_of_spec (next_turn_spec (w k) (turn k))
+    rw [next] at ht
+    simp only [Result.ok.injEq] at ht
+    have := (List.getElem?_eq_some_iff.mp (some_case _ ht.symm).1).1
+    omega
+  -- Each turn that passes `j` over brings his own nearer.
+  have nearer : ∀ k, a < k → k ≤ b → far (turn (k + 1)).val < far (turn k).val := by
+    intro k h1 h2
+    obtain ⟨len, work, next⟩ := run k (by omega) h2
+    have before : (turn k).val < n := by
+      obtain ⟨i, rfl⟩ : ∃ i, k = i + 1 := ⟨k - 1, by omega⟩
+      exact served i (by omega) (by omega)
+    have now := served k (by omega) h2
+    have other := never k (by omega) h2
+    have hj := (List.getElem?_eq_some_iff.mp work).1
+    obtain ⟨t, ht, some_case, -⟩ := ok_of_spec (next_turn_spec (w k) (turn k))
+    rw [next] at ht
+    simp only [Result.ok.injEq] at ht
+    have := (some_case _ ht.symm).2 (by omega) j work
+    simp only [far]
+    split <;> split <;> omega
+  have all : ∀ d, a + 1 + d ≤ b → far (turn (a + 1 + d + 1)).val < far (turn (a + 1)).val := by
+    intro d
+    induction d with
+    | zero => exact fun h => nearer (a + 1) (by omega) h
+    | succ d ih =>
+      intro h
+      exact lt_trans (nearer (a + 1 + d + 1) (by omega) (by omega)) (ih (by omega))
+  have shorter := all (b - a - 1) (by omega)
+  rw [show a + 1 + (b - a - 1) + 1 = b + 1 by omega, same] at shorter
+  exact lt_irrefl _ shorter
+
 /-! ## The file, and several processes -/
 
 theorem contract_store_recovery_alarms_are_bounded :
@@ -243,34 +290,163 @@ theorem contract_store_recovery_alarms_are_bounded :
   split <;> simp <;> scalar_tac
 
 theorem contract_store_recovery_first_opens_checked :
-    ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Exclusive m f c = .ok (.Open b) → f = .Present ∧ c = .Sound ∧ b = m := by
-  intro m b f c h
-  cases f <;> cases c <;> simp_all [recovery.open_action]
+    ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage),
+          recovery.open_action .Exclusive m f c w d = .ok (.Open b) →
+            f = .Present ∧ c = .Sound ∧ b = m := by
+  intro m b f c w d h
+  cases f <;> cases c <;> cases w <;> cases d <;>
+    simp_all [recovery.open_action, recovery.replacement]
 
 theorem contract_store_recovery_nobody_joins :
-    ∀ (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Shared true f c = .ok .StandBack := by
-  intro f c
-  cases f <;> cases c <;> simp [recovery.open_action]
+    ∀ (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage),
+          recovery.open_action .Shared true f c w d = .ok .StandBack := by
+  intro f c w d
+  cases f <;> simp [recovery.open_action]
 
 theorem contract_store_recovery_only_alone_replaces :
     ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
-            (a : recovery.Action),
-          recovery.open_action s m f c = .ok a → recovery.replaces_file a = .ok true → s = .Exclusive := by
-  intro s m f c a h r
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+            s = .Exclusive := by
+  intro s m f c w d a h r
   cases s
   · rfl
   · cases m <;> cases f <;> simp [recovery.open_action] at h <;>
       subst h <;> simp [recovery.replaces_file] at r
 
 theorem contract_store_recovery_only_unreadable_is_replaced :
-    ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (a : recovery.Action),
-          recovery.open_action s m .Present c = .ok a → recovery.replaces_file a = .ok true →
-            c = .Unreadable := by
-  intro s m c a h r
-  cases s <;> cases m <;> cases c <;> simp [recovery.open_action] at h <;>
+    ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok true →
+            c = .Unreadable ∨ (c = .Unclear ∧ w ≠ .Nothing) := by
+  intro s m c w d a h r
+  cases s <;> cases m <;> cases c <;> cases w <;> cases d <;>
+    simp [recovery.open_action, recovery.replacement] at h <;>
     subst h <;> simp_all [recovery.replaces_file]
+
+/-- As long as nobody has chosen to replace a database, whether he waits or was never asked, an
+opener under the rule `Ask` makes a new one only where there never was one. -/
+theorem waits_for_a_choice (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
+    (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action)
+    (unchosen : w = .Keep ∨ (w = .Nothing ∧ d = .Ask))
+    (h : recovery.open_action s m f c w d = .ok a) (r : recovery.replaces_file a = .ok true) :
+    a = .Create ∧ f = .Absent := by
+  rcases unchosen with rfl | ⟨rfl, rfl⟩ <;> cases s <;> cases m <;> cases f <;> cases c <;>
+    simp [recovery.open_action, recovery.replacement] at h <;>
+    subst h <;> simp_all [recovery.replaces_file]
+
+theorem contract_store_recovery_nothing_replaced_unasked :
+    ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (a : recovery.Action),
+          recovery.open_action s m f c .Nothing .Ask = .ok a → recovery.replaces_file a = .ok true →
+            a = .Create ∧ f = .Absent := by
+  intro s m f c a h r
+  exact waits_for_a_choice s m f c .Nothing .Ask a (.inr ⟨rfl, rfl⟩) h r
+
+theorem contract_store_recovery_done_as_chosen :
+    ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage),
+          (recovery.open_action s m f c w d = .ok .Restore → w = .Restore) ∧
+            (recovery.open_action s m f c w d = .ok .StartEmpty →
+              w = .Empty ∨ (w = .Nothing ∧ d = .StartEmpty)) := by
+  intro s m f c w d
+  cases s <;> cases m <;> cases f <;> cases c <;> cases w <;> cases d <;>
+    simp [recovery.open_action, recovery.replacement]
+
+/-! ## What a person is asked, and what becomes of the answer -/
+
+theorem contract_store_recovery_asks_if_there_are_copies :
+    ∀ (c : recovery.Copies),
+          recovery.on_damage c = .ok .StartEmpty ↔ c = .OnlyDamaged ∨ c = .Never := by
+  intro c
+  cases c <;> simp [recovery.on_damage]
+
+theorem contract_store_recovery_deleted_as_laid_down :
+    ∀ (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes c r = .ok true ↔ c = .Never ∨ r = some .DeleteAndStartEmpty := by
+  intro c r
+  rcases r with _ | r
+  · cases c <;> simp [recovery.deletes]
+  · cases c <;> cases r <;> simp [recovery.deletes]
+
+theorem contract_store_recovery_done_as_told :
+    ∀ (told : Bool) (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes_now (some told) c r = .ok told ∧
+            recovery.deletes_now none c r = recovery.deletes c r := by
+  intro told c r
+  simp [recovery.deletes_now]
+
+theorem contract_store_recovery_only_the_open_question :
+    ∀ (o : Option Std.I64) (a : Std.I64) (snapshot busy : Bool) (c : recovery.Copies)
+            (r : recovery.Request),
+          recovery.consider o a snapshot c busy r = .ok .Accept ↔
+            o = some a ∧ busy = false ∧ (r = .RestoreSnapshot → snapshot = true) ∧
+              (r = .DeleteAndStartEmpty → c = .AskEachTime) := by
+  intro o a snapshot busy c r
+  cases busy
+  · rcases o with _ | waiting
+    · simp [recovery.consider]
+    · by_cases same : waiting = a
+      · cases c <;> cases r <;> cases snapshot <;> simp [recovery.consider, recovery.offers, same]
+      · simp [recovery.consider, same]
+  · simp [recovery.consider]
+
+theorem contract_store_recovery_trying_again_replaces_nothing :
+    ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
+          ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+              (d : recovery.Damage) (a : recovery.Action),
+            recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+              a = .Create ∧ f = .Absent := by
+  refine ⟨.Keep, by simp [recovery.chosen_by], ?_⟩
+  intro s m f c d a h r
+  exact waits_for_a_choice s m f c .Keep d a (.inl rfl) h r
+
+theorem contract_store_recovery_asked_is_waited_for :
+    ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
+            (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          b = .No ∨ b = .Unasked →
+            recovery.choice_now none true b f = .ok w → recovery.open_action s m f c w d = .ok a →
+              recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent := by
+  intro b s m f c w d a unchosen now h r
+  have keeps : w = .Keep := by
+    rcases unchosen with rfl | rfl <;> simpa [recovery.choice_now] using now.symm
+  exact waits_for_a_choice s m f c w d a (.inl keeps) h r
+
+theorem contract_store_recovery_trying_again_leaves_the_file :
+    ∀ (asked m : Bool) (b : recovery.Begun) (s : recovery.Session) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.choice_now (some .TryAgain) asked b .Present = .ok w →
+            recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok false := by
+  intro asked m b s c w d a now h
+  have keeps : w = .Keep := by
+    cases b <;> simpa [recovery.choice_now] using now.symm
+  subst keeps
+  cases s <;> cases m <;> cases c <;> simp [recovery.open_action, recovery.replacement] at h <;>
+    subst h <;> simp [recovery.replaces_file]
+
+theorem contract_store_recovery_each_time_means_each_time :
+    ∀ (r : Option recovery.Request) (asked m : Bool) (b : recovery.Begun)
+            (s : recovery.Session) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          r = none ∨ r = some .TryAgain → b = .No ∨ b = .Unasked →
+            recovery.on_damage .AskEachTime = .ok d → recovery.choice_now r asked b f = .ok w →
+              recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+                a = .Create ∧ f = .Absent := by
+  intro r asked m b s f c w d a request unchosen rule now h replaced
+  have asks : d = .Ask := by simpa [recovery.on_damage] using rule.symm
+  have waits : w = .Keep ∨ w = .Nothing := by
+    rcases request with rfl | rfl <;> rcases unchosen with rfl | rfl <;> cases asked <;>
+      cases f <;> simp [recovery.choice_now] at now <;> simp [← now]
+  exact waits_for_a_choice s m f c w d a (waits.imp id fun w => ⟨w, asks⟩) h replaced
+
+theorem contract_store_recovery_a_choice_is_for_one_database :
+    ∀ (placing : Bool) (about : recovery.About),
+          recovery.is_over true placing about true = .ok false → placing = false ∧ about = .This := by
+  intro placing about h
+  cases placing <;> cases about <;> simp_all [recovery.is_over]
+
+/-! ## Which version of the engine may open the file -/
 
 theorem contract_store_engine_copy_before_upgrade :
     recovery.engine_rule .Exclusive .Present false = .ok .SnapshotFirst := by
@@ -299,6 +475,25 @@ theorem contract_store_log_thresholds :
     · by_cases c3 : n.val < 268435456
       · simp [c1, c2, c3]
       · simp [c1, c2, c3]; omega
+
+/-! ## The layout of a directory -/
+
+theorem contract_store_directory_one_layout :
+    ∀ (r : Option directory.Files) (s p : Bool) (w : directory.Files),
+          directory.enter r s p w = .ok .Go ↔ r = some w := by
+  intro r s p w
+  rcases r with _ | r
+  · cases w <;> cases s <;> cases p <;> simp [directory.enter]
+  · cases r <;> cases w <;> simp [directory.enter]
+
+theorem contract_store_directory_nothing_is_hidden :
+    ∀ (r : Option directory.Files) (s p : Bool),
+          (directory.enter r s p .Shared = .ok .WriteDown ↔ r = none ∧ p = false) ∧
+            (directory.enter r s p .PerNamespace = .ok .WriteDown ↔ r = none ∧ s = false) := by
+  intro r s p
+  rcases r with _ | r
+  · cases s <;> cases p <;> simp [directory.enter]
+  · cases r <;> simp [directory.enter]
 
 /-! ## Which snapshot to restore -/
 
