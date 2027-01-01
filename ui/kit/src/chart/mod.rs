@@ -10,12 +10,14 @@
 //! own list of marks from the same geometry. [`Fitted`] shows one that is made for one
 //! size in a room that may be smaller. What they can and cannot draw is in
 //! `ui/README.md`, "Charts".
+//!
+//! No component: it holds the names of the charts.
 
 mod ahead;
 mod bars;
-mod drawing;
-mod fitted;
-mod graph;
+pub(crate) mod drawing;
+pub(crate) mod fitted;
+pub(crate) mod graph;
 mod label;
 mod line;
 mod scale;

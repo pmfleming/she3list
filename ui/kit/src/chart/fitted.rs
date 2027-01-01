@@ -6,7 +6,10 @@ use gpui::{
 };
 
 use super::drawing::{Letters, Mark, Paint, Pen, Spot, Step};
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Fitted>];
 
 /// By how much a picture of a size has to shrink to be seen whole in a room. It never
 /// grows: 1 where there is room enough.

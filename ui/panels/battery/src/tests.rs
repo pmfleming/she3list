@@ -748,7 +748,7 @@ const FIRST_PACK: PackId = PackId(0);
 
 /// The place where the hand takes a line of the battery: its knob, the line, its number.
 fn grip(id: FieldId, at: usize) -> String {
-    format!("grip-{}-{at}", id.0)
+    format!("track-{}-{at}", id.0)
 }
 
 fn field(id: FieldId) -> String {
@@ -1161,6 +1161,7 @@ fn a_week_is_drawn_and_no_list_is_without_end() {
         for id in 1..90 {
             let mut pack = it.battery().packs[0].clone();
             pack.id = battery_core::seam::PackId(id);
+            pack.key = letters(&format!("BAT{}", id + 10));
             it.battery().packs.push(pack);
         }
     })
@@ -2286,10 +2287,10 @@ const PARTS: &[&str] = &[
     "option-14-1",
     "option-23-2",
     "option-23-5",
-    "grip-3-2",
-    "grip-5-2",
-    "grip-8-2",
-    "grip-11-2",
+    "track-3-2",
+    "track-5-2",
+    "track-8-2",
+    "track-11-2",
     "tab-0",
     "tab-1",
     "tab-2",
@@ -2301,13 +2302,13 @@ const PULLS: &[&str] = &[
     "track-15",
     "track-20",
     "track-22",
-    "grip-3-0",
-    "grip-3-1",
-    "grip-3-3",
-    "grip-5-0",
-    "grip-8-0",
-    "grip-8-1",
-    "grip-11-0",
+    "track-3-0",
+    "track-3-1",
+    "track-3-3",
+    "track-5-0",
+    "track-8-0",
+    "track-8-1",
+    "track-11-0",
 ];
 
 /// A field of the open page is opened, moved, and perhaps the daemon tells something that

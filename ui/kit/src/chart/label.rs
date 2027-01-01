@@ -1,5 +1,9 @@
 //! Places for words and numbers, so that no two of them touch, and the room around a chart
 //! that they stand in.
+//!
+//! No component: it holds room for words on a chart, and around it.
+
+use gpui::{Bounds, Pixels, point, px};
 
 /// A box, in pixels from the top left of a drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,6 +16,13 @@ pub struct Area {
     pub right: f32,
     /// Its lower edge.
     pub bottom: f32,
+}
+
+impl From<Area> for Bounds<Pixels> {
+    fn from(area: Area) -> Self {
+        let corner = |x, y| point(px(x), px(y));
+        Self::from_corners(corner(area.left, area.top), corner(area.right, area.bottom))
+    }
 }
 
 impl Area {

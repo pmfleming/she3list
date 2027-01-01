@@ -12,10 +12,13 @@ use super::drawing::{From, Letters, Mark, Paint, Pen, Spot, Wide, paint, under, 
 use super::label::{Area, Margins, Taken};
 use super::line::{Curve, curves};
 use super::scale::{Scale, at_least, extent};
-use crate::declare::{Component, Described, Kind, Reports};
+use crate::declare::{Component, Declared, Described, Kind, Reports};
 use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::Palette;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Chart>];
 
 /// The names of the heights stand in this much room at the left.
 const LEFT: f32 = 52.;
@@ -441,7 +444,7 @@ impl ChartData {
                 } else {
                     mile.ink
                 };
-                let Place { dot, sign } = *place;
+                let Place { dot, sign_at: sign } = *place;
                 if place.threaded() {
                     let thread = vec![dot, (sign.0 - 11., sign.1)];
                     marks.push(Mark::Line(thread, Pen::new(1.5, ink)));

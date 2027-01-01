@@ -2,6 +2,8 @@
 //!
 //! All offsets are UTF-8 byte offsets and always lie between characters. Offsets
 //! that come from outside are moved to the nearest earlier such place.
+//!
+//! No component: it holds the text of a text field, without a window.
 
 use std::ops::Range;
 
@@ -276,7 +278,7 @@ impl Buffer {
     /// What may be told of it.
     pub fn typed(&self) -> Typed {
         if self.secret {
-            Typed::Secret(self.text.graphemes(true).count())
+            Typed::secret(&self.text)
         } else {
             Typed::Text(self.text.clone().into())
         }

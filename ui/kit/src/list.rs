@@ -9,12 +9,15 @@ use gpui::{
     div, px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::row::{Chosen, Heading, Row, RowData, bones};
 use crate::scroll::{ScrollArea, reveal};
 use crate::seam::{Id, Reporter};
 use crate::theme::palette;
 use crate::tokens::{motion, radius, size, space};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<List>];
 
 /// How far outside the view rows are built, so that a scroll shows no gap.
 const BEYOND: Pixels = px(200.);

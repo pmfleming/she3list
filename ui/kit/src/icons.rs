@@ -1,4 +1,6 @@
 //! The design's icons, generated from `design/icons`.
+//!
+//! No component: it holds the signs and the pictures of the design, and the small battery.
 
 use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, canvas, img, svg};
 

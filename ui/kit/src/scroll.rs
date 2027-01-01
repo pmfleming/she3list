@@ -6,9 +6,12 @@ use gpui::{
     div, fill, point, px, size,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::theme::palette;
 use crate::tokens;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<ScrollArea>];
 
 /// Where the mark is along the right edge: its top and its length. `None` when
 /// everything fits. The same numbers as `kit-core`'s `scroll_mark`.

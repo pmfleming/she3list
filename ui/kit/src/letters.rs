@@ -1,5 +1,7 @@
 //! Letters as people see them. One can be several characters: an "e" and its accent, or a
 //! picture of a family. A text is only ever cut between two of them.
+//!
+//! No component: it holds letters as they are seen.
 
 use unicode_segmentation::UnicodeSegmentation as _;
 

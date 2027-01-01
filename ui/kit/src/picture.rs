@@ -11,10 +11,13 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Declared, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::theme::{mix, palette};
 use crate::tokens::{Hue, radius, size};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Artwork>];
 
 /// How wide the ground behind a picture is made. It is out of focus anyway.
 const SOFT: (u32, u32) = (130, 102);

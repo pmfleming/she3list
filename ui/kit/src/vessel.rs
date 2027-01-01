@@ -7,17 +7,20 @@
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
-    Styled as _, Window, div, point, px, size,
+    Styled as _, Window, div, px,
 };
 
 use crate::chart::{Area, Drawing, From, Letters, Mark, Paint, Pen, Spot, Step, Wide, measured};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::Sign;
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::{mix, palette};
 use crate::tokens::Palette;
 use crate::tokens::battery::{HOLLOW, ON_CHARGE};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Grips>, Declared::of::<Vessel>];
 
 /// The top of what is inside.
 const TOP: f32 = 40.;
@@ -541,8 +544,6 @@ pub struct GripsData {
     pub seat: Area,
     /// Where the hand can take it, on the picture.
     pub places: Vec<Area>,
-    /// How large the picture is.
-    pub whole: (f32, f32),
 }
 
 /// Lets the hand take a field at several places of a larger picture, and nowhere else on it.
@@ -571,14 +572,6 @@ impl Component for Grips {
     const SCENES: &'static [&'static str] = &["levels"];
 
     fn describe(data: &GripsData) -> Described {
-        let (wide, high) = data.whole;
-        let places = data.places.iter().map(|place| {
-            Described::new(Kind::Track).reports(Reports::Piece {
-                id: data.id,
-                at: point(px(place.left), px(place.top)),
-                whole: size(px(wide), px(high)),
-            })
-        });
         Described::new(Kind::Slider {
             name: data.name.clone(),
             value: data.value.clone(),
@@ -586,7 +579,7 @@ impl Component for Grips {
         .asleep(data.asleep.clone())
         .is(State::Editing, data.editing)
         .reports(Reports::Press(Part::Field(data.id, On::Whole)))
-        .with(places)
+        .with_places(data.id)
     }
 }
 
@@ -594,26 +587,23 @@ impl RenderOnce for Grips {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let said = Self::said(&self.data);
         let Self { data, reporter } = self;
-        let id = data.id;
-        let over = |area: &Area| {
-            let place = div().absolute().left(px(area.left)).top(px(area.top));
-            place
-                .w(px(area.right - area.left))
-                .h(px(area.bottom - area.top))
-        };
-        let places = said.parts.iter().zip(&data.places).enumerate();
-        let places = places.map(|(at, (said, area))| {
-            let place = over(area)
-                .id(("grip", id * 16 + at as u32))
-                .debug_selector(|| format!("grip-{id}-{at}"));
-            said.put_on(place, Some(&reporter))
-        });
-        let seat = over(&data.seat).id(("grips", id));
+        let Area {
+            left,
+            top,
+            right,
+            bottom,
+        } = data.seat;
+        let seat = div().id(("grips", data.id)).absolute();
+        let seat = seat.left(px(left)).top(px(top));
+        let seat = seat.w(px(right - left)).h(px(bottom - top));
+        let places = data.places.iter().copied().map(Into::into);
+        // Its places have only their own number, and other fields lie on the same picture.
         div()
+            .id(("over", data.id))
             .absolute()
             .inset_0()
             .child(said.put_on(seat, Some(&reporter)))
-            .children(places)
+            .child(said.track_in(&reporter, places))
     }
 }
 

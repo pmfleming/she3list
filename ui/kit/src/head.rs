@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::row::tone_colour;
@@ -18,6 +18,13 @@ use crate::text_field::TextField;
 use crate::theme::{TextStyled as _, measure, mix, palette};
 use crate::tip::{Tip, says_why};
 use crate::tokens::{self, Hue, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[
+    Declared::of::<ListHead>,
+    Declared::of::<PageBody>,
+    Declared::of::<PageHead>,
+];
 
 /// The line over the list: search, the switch of the panel, the settings.
 #[derive(IntoElement)]

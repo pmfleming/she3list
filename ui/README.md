@@ -47,7 +47,8 @@ gallery ► kit, sample, the panels
 - **A component says what it is in one place.** `Component::describe` in
   `ui/kit/src/declare.rs` turns its data into what kind of thing it is, its name, its
   state, why it sleeps, and what it reports. What assistive technology is told, what a
-  press reports and `ui/kit/COMPONENTS.md` all come from there.
+  press reports and `ui/kit/COMPONENTS.md` all come from there. A picture that only one
+  panel has is described the same way, and comes to the frame as a `Pictured`.
 - **The frame does not decide either.** It turns GPUI's events into the engine's
   inputs and draws the engine's state. If the screen does something the engine did
   not say, that is a fault in `ui/frame`, and the parity test is there to find it.
@@ -313,7 +314,9 @@ second. In this order:
    then `redrawn`, which compares the record with what the engine has and answers with
    `Follow`, `Rows` or `Show`.
 5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery, as
-   [`ui/kit/WRITING.md`](kit/WRITING.md) says. Look into `ui/kit/COMPONENTS.md` first.
+   [`ui/kit/WRITING.md`](kit/WRITING.md) says. Look into `ui/kit/COMPONENTS.md` first. What
+   no other panel will have is drawn in the panel: see
+   [A panel's own picture](kit/WRITING.md#a-panels-own-picture).
 6. **The gallery**: a line in `ui/gallery/src/scenes.rs` for its states. Compare them with
    the design's drawings in private (`tests/reference.rs`).
 7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the

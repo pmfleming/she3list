@@ -9,11 +9,8 @@ use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
     Placed, QuestionLook, Stands,
 };
-use frame::{Looks, Meant};
-use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Stateful, Styled as _, Window, div, px,
-};
+use frame::{Looks, Meant, Pictured};
+use gpui::{AnyElement, App, ParentElement as _, SharedString, Styled as _, div, px};
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
 use kit::declare::{Described, Kind as Is, Reports};
 use kit::head::Tile as HeadTile;
@@ -106,11 +103,13 @@ impl Battery {
                 if let Some(battery) = &model.battery {
                     ends.value = format!("{}%", battery.percent).into();
                     if battery.plugged {
-                        row.marks.push(Sign::Plug);
+                        let says = self.words.show("Plugged in");
+                        row.marks.push((Sign::Plug, says, Tone::Plain));
                     }
                 }
                 if model.is_protected() {
-                    row.marks.push(Sign::Shield);
+                    let says = self.words.show("Protected");
+                    row.marks.push((Sign::Shield, says, Tone::Plain));
                 }
                 model.is_busy(Kind::Battery)
             }
@@ -120,7 +119,7 @@ impl Battery {
                 ends.tone = warns(matches!(end, ModeEnd::Limited(_) | ModeEnd::Held));
                 ends.faint = matches!(end, ModeEnd::NotAvailable | ModeEnd::ComesAt(_));
                 row.live = model.mode_on() == Some(mode);
-                row.lamp = row.live.then_some(Tone::Ok);
+                row.lamp = row.live.then(|| (self.words.show("In use"), Tone::Ok));
                 end == ModeEnd::Asked
             }
             Which::Rest(rest) => {
@@ -446,55 +445,16 @@ fn tips(cuts: Vec<Cut>) -> impl Iterator<Item = AnyElement> {
     cuts.into_iter().enumerate().map(tip)
 }
 
-/// A drawing of the panel's own with what it says. That is put on it when it is drawn, and
-/// not before: a page may have no room, or lie behind a question, and is not told then.
-#[derive(IntoElement)]
-struct Spoken {
-    said: Described,
-    shape: Stateful<Div>,
-    /// Who hears of the hand on it, if it is a field.
-    reporter: Option<Reporter>,
-}
-
-impl RenderOnce for Spoken {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let reporter = self.reporter.as_ref();
-        let hand = reporter.map(|it| self.said.track(it));
-        self.said.put_on(self.shape.children(hand), reporter)
-    }
-}
-
-/// What a page says that only stands in its drawing, told where it is drawn.
-fn told(all: Vec<Told>) -> impl Iterator<Item = AnyElement> {
-    let one = |(at, it): (usize, Told)| {
-        let [x, y, w, h] = it.at;
-        let place = div().id(("told", at)).absolute().left(px(x)).top(px(y));
-        let said = Described::new(Is::Picture {
-            name: it.name.into(),
-            value: Some(it.value.into()),
-        });
-        let spoken = Spoken {
-            said,
-            shape: place.w(px(w)).h(px(h)),
-            reporter: None,
-        };
-        spoken.into_any_element()
-    };
-    all.into_iter().enumerate().map(one)
-}
-
-/// A picture that is a field: the hand takes it anywhere, and it says what it is.
-fn dragged(kind: Is, id: FieldId, asleep: Option<Reason>, to: &Reporter, it: Div) -> AnyElement {
-    let said = Described::new(kind)
-        .asleep(asleep)
-        .reports(Reports::Press(Part::Field(id.0, On::Whole)))
-        .with_picture(id.0);
-    let spoken = Spoken {
-        said,
-        shape: it.id(("own", id.0)),
-        reporter: Some(to.clone()),
-    };
-    spoken.into_any_element()
+/// What a page says that only stands in its drawing, told at its place.
+fn told(it: Told) -> Pictured {
+    let [x, y, w, h] = it.at.map(px);
+    let says = Described::new(Is::Picture {
+        name: it.name.into(),
+        value: Some(it.value.into()),
+    });
+    Pictured::new(says, None, move |_, _, _| {
+        div().absolute().left(x).top(y).w(w).h(h)
+    })
 }
 
 impl Looks for Battery {
@@ -724,7 +684,7 @@ impl Looks for Battery {
         asleep: Option<Reason>,
         reporter: &Reporter,
         cx: &App,
-    ) -> AnyElement {
+    ) -> Pictured {
         let colours = palette(cx);
         let wide = measured(cx);
         let voice = self.voice();
@@ -739,11 +699,11 @@ impl Looks for Battery {
                 let data = history::chart(voice, self.moment(), colours);
                 let [_, _, w, h] = history::chart_at(voice.high);
                 let place = div().flex_none().w(px(w)).h(px(h));
-                place.child(Chart::new(data, reporter)).into_any_element()
+                Pictured::component(Chart::new(data, reporter)).within(|it| place.child(it))
             }
             APPS => {
                 let Sums::Known(sum) = self.model.sums() else {
-                    return gpui::Empty.into_any_element();
+                    return Pictured::nothing();
                 };
                 let place = match (self.model.draft, self.pointed) {
                     (Some(Draft::App(place)), _) => Some(place),
@@ -762,15 +722,19 @@ impl Looks for Battery {
                     }
                 };
                 let value = Some(value.into());
-                let place = drawn(marks, (w, h));
-                let place = dragged(Is::Picture { name, value }, id, asleep, reporter, place);
-                let both = div().relative().child(place);
-                both.children(tips(cuts)).into_any_element()
+                let says = Described::new(Is::Picture { name, value })
+                    .asleep(asleep)
+                    .reports(Reports::Press(Part::Field(id.0, On::Whole)))
+                    .with_picture(id.0);
+                let rows = Pictured::new(says, Some(reporter), move |own, _, _| {
+                    drawn(marks, (w, h)).children(own.track())
+                });
+                rows.within(|it| div().relative().child(it).children(tips(cuts)))
             }
             ON_BATTERY | PLUGGED => {
                 let plugged = id == PLUGGED;
                 let data = sleep::lane(voice, plugged, (id.0, name, value, asleep), colours);
-                Lane::new(data, reporter).into_any_element()
+                Pictured::component(Lane::new(data, reporter))
             }
             _ => {
                 let how = Boxed {
@@ -789,27 +753,25 @@ impl Looks for Battery {
                     editing,
                     seat: seat(&self.model, id, voice.high),
                     places: places.map(|it| it.1).collect(),
-                    whole: (WIDE, voice.high),
                 };
-                drawn(marks, (WIDE, voice.high))
-                    .child(Grips::new(data, reporter))
-                    .into_any_element()
+                let whole = drawn(marks, (WIDE, voice.high));
+                Pictured::component(Grips::new(data, reporter)).within(|it| whole.child(it))
             }
         }
     }
 
-    fn ground(&self, engine: &Engine, _: &Reporter, cx: &App) -> AnyElement {
+    fn ground(&self, engine: &Engine, _: &Reporter, cx: &App) -> Pictured {
         let colours = palette(cx);
         let wide = measured(cx);
         let voice = self.voice();
         if engine.state() == PREFS {
             let place = div().relative().size_full();
             let place = place.child(Drawing::new(self.lack_marks(colours)));
-            let told = told(self.lacks_told().into_iter().collect());
-            return place.children(told).into_any_element();
+            let says = self.lacks_told().into_iter().map(told);
+            return Pictured::several(says, |says| place.children(says));
         }
         let Some(row) = self.here(engine.state()) else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         let mut cuts = Vec::new();
         let mut keep = |(marks, cut)| {
@@ -849,8 +811,9 @@ impl Looks for Battery {
             }
         };
         let place = div().relative().size_full().child(Drawing::new(marks));
-        let place = place.children(vessel).children(told(says));
-        place.children(tips(cuts)).into_any_element()
+        let vessel = vessel.into_iter().map(Pictured::component);
+        let says = vessel.chain(says.into_iter().map(told));
+        Pictured::several(says, |says| place.children(says).children(tips(cuts)))
     }
 
     fn over(&mut self, over: Option<(FieldId, Grip)>) -> bool {

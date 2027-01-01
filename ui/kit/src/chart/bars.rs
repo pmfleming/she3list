@@ -1,5 +1,7 @@
 //! A second measure behind the line: bars from a middle line, up for what goes in and
 //! down for what goes out.
+//!
+//! No component: it holds a second measure on a chart. `marks` is drawn by `Chart`.
 
 use gpui::{Rgba, SharedString};
 

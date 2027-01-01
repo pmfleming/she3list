@@ -244,7 +244,6 @@ pub fn levels(_: &mut Window, cx: &mut App) -> AnyElement {
             bottom: 442.,
         },
         places: critical,
-        whole: (300., high),
     };
     let place = |vessel| {
         let place = div().relative().flex_1().h(px(high));

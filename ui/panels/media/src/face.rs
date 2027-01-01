@@ -1,10 +1,10 @@
 //! How the panel looks: signs, pictures and places for what the core tells.
 
-use frame::Looks;
 use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
 };
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use frame::{Looks, Pictured};
+use gpui::{App, SharedString};
 use kit::because;
 use kit::head::Tile;
 use kit::lines::{Figures as Large, KeyPart, Known};
@@ -112,12 +112,14 @@ impl Media {
         let now = self.model.row(player);
         let mut row = RowData::new(player.id.0, art, hue, self.voice().name(player));
         row.live = now.lit;
-        row.lamp = now.lit.then_some(Tone::Ok);
+        // The sign before the time says it, and the light of one that plays.
+        row.says = self.voice().stand(player).into();
+        row.lamp = now.lit.then(|| (row.says.clone(), Tone::Ok));
         row.gone = now.stand == Stand::Closed;
         row.marks = match now.bar {
             OnBar::No => Vec::new(),
-            OnBar::Follows => vec![Sign::Bar],
-            OnBar::Kept => vec![Sign::Pin],
+            OnBar::Follows => vec![(Sign::Bar, self.words.show("In the bar"), Tone::Plain)],
+            OnBar::Kept => vec![(Sign::Pin, self.words.show("Kept in the bar"), Tone::Plain)],
         };
         let sign = match now.stand {
             Stand::Closed => {
@@ -496,9 +498,9 @@ impl Looks for Media {
         asleep: Option<Reason>,
         reporter: &Reporter,
         _: &App,
-    ) -> AnyElement {
+    ) -> Pictured {
         let Some(player) = self.model.here() else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         let line = self.model.line(player);
         let length = line.length.unwrap_or(0);
@@ -510,7 +512,7 @@ impl Looks for Media {
         }
         let data = SeekData {
             id: field.id.0,
-            name: self.words.show("Place in the piece"),
+            name: self.words.text(field.name).into(),
             asleep,
             value: line.now.map_or("—".into(), |now| clock(now / 1000)).into(),
             length: line.length.map(|length| clock(length).into()),
@@ -524,7 +526,7 @@ impl Looks for Media {
             lit: line.lit,
             ticks,
         };
-        Seek::new(data, reporter).into_any_element()
+        Pictured::component(Seek::new(data, reporter))
     }
 
     fn enter(&self, engine: &Engine) -> EnterLook {

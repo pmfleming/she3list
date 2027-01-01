@@ -475,6 +475,8 @@ impl<P: Looks> PanelView<P> {
             Event::Over(id, track, at) => {
                 self.over.get_or_insert((FieldId(id), track.grip(at)));
             }
+            // What lies above reports first, and the hand holds one thing.
+            Event::Grab(..) if self.held.is_some() => {}
             Event::Grab(id, track, at) => {
                 self.over(None, cx);
                 let last = grip(&track, at);

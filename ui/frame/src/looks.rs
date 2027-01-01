@@ -5,10 +5,8 @@
 //! it. The defaults draw everything the engine shows: rows with their names, one
 //! card with all fields, all commands under the name of the page.
 
-use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    div,
-};
+use gpui::{App, ParentElement as _, SharedString, div};
+use kit::button::{Button, ButtonData, Place as Seat};
 use kit::declare::{Described, Kind, Reports};
 use kit::head::Tile;
 use kit::lines::{Figures, KeyPart, Known};
@@ -32,6 +30,7 @@ use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
 
 use crate::meant::Meant;
+use crate::pictured::Pictured;
 
 /// How a field looks.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +61,8 @@ pub struct FieldLook {
     /// Its own picture reaches further out than the lines around it, with room for
     /// the ring.
     pub wide: bool,
-    /// Its own picture has all the room of the page, see [`Block::Picture`].
+    /// Its own picture has all the room of the page, see [`Block::Picture`], or the
+    /// place it has on a [`Block::Stage`].
     pub page: bool,
     /// Its options are tiles with a small bar in each, see [`Looks::strip`].
     pub tiles: bool,
@@ -289,6 +289,41 @@ pub struct Placed {
     pub stands: Stands,
 }
 
+/// A page that is one picture, so wide and so high. Where there is less room, all of it gets
+/// smaller. What lies under the fields and the buttons is [`Looks::scene`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageLook {
+    /// How wide and how high it is.
+    pub size: (f32, f32),
+    /// The fields on it, each with its left, its top, its width and its height. They are
+    /// pictures of the panel with [`FieldLook::page`].
+    pub fields: Vec<(FieldId, [f32; 4])>,
+    /// The commands whose button stands on it, at the top of its place and in the middle.
+    /// Such a one has no other button on the page.
+    pub buttons: Vec<(CommandId, [f32; 4])>,
+}
+
+/// The commands of a panel, for a picture that has buttons on it. Each comes with the name
+/// that it has now, and with its reason if it sleeps: a picture does not say them itself.
+pub struct Commands<'a> {
+    pub(crate) data: &'a dyn Fn(CommandId) -> Option<ButtonData>,
+    pub(crate) lit: bool,
+    pub(crate) reporter: &'a Reporter,
+}
+
+impl Commands<'_> {
+    /// What is drawn of this command, if the panel has it now.
+    pub fn data(&self, id: CommandId) -> Option<ButtonData> {
+        (self.data)(id)
+    }
+
+    /// Its button. Where the head of the page would have one too, [`CommandLook::hidden`]
+    /// leaves that out.
+    pub fn button(&self, id: CommandId, seat: Seat) -> Option<Button> {
+        Some(Button::new(self.data(id)?, seat, self.reporter).lit(self.lit))
+    }
+}
+
 /// A part of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -298,6 +333,8 @@ pub enum Block {
     Shelf(Vec<CommandId>),
     /// Large figures side by side.
     Gauges(Vec<Gauge>),
+    /// The page is one picture with fields and buttons on it, see [`StageLook`].
+    Stage(StageLook),
     /// What is picked, with commands beside it.
     Picked(Vec<Piece>, Vec<CommandId>),
     /// The page has nothing but this picture and these words.
@@ -418,10 +455,10 @@ pub trait Looks: Host + Texts + 'static {
         None
     }
 
-    /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
-    /// can be dragged on has [`Described::track`] laid over it. What is drawn is put on with
-    /// its name, also with the reason if the field does not apply now: nothing around it
-    /// says them.
+    /// A field of the panel's own kind, [`FieldLook::height`] high. It comes with what it
+    /// says of itself: the name of the field, the reason if the field does not apply now, and
+    /// its value. Nothing around it says them. How one is made stands in
+    /// `ui/kit/WRITING.md`, under "A panel's own picture".
     fn own(
         &self,
         _: &Engine,
@@ -429,7 +466,7 @@ pub trait Looks: Host + Texts + 'static {
         asleep: Option<Reason>,
         reporter: &Reporter,
         _: &App,
-    ) -> AnyElement {
+    ) -> Pictured {
         let value = match &field.control {
             Control::Own { value, .. } => string(value),
             _ => String::new(),
@@ -439,22 +476,27 @@ pub trait Looks: Host + Texts + 'static {
             name: self.text(field.name).into(),
             value: Some(value.clone()),
         };
-        let said = Described::new(kind)
+        let says = Described::new(kind)
             .asleep(asleep)
             .reports(Reports::Press(Part::Field(field.id.0, Spot::Whole)));
-        let shape = div().id("own").child(value);
-        said.put_on(shape, Some(reporter)).into_any_element()
+        Pictured::new(says, Some(reporter), |_, _, _| div().child(value))
     }
 
     /// The picture of a page with [`Block::Still`].
-    fn still(&self, _: &Engine, _: &App) -> AnyElement {
-        gpui::Empty.into_any_element()
+    fn still(&self, _: &Engine, _: &App) -> Pictured {
+        Pictured::nothing()
+    }
+
+    /// What lies under the fields and the buttons of a page with [`Block::Stage`]. It gets
+    /// the room of the whole picture, which may be smaller than it was meant.
+    fn scene(&self, _: &Engine, _: &Commands, _: &App) -> Pictured {
+        Pictured::nothing()
     }
 
     /// What lies under the fields of a page with [`Block::Board`]: the cards, the words
     /// and the pictures.
-    fn ground(&self, _: &Engine, _: &Reporter, _: &App) -> AnyElement {
-        gpui::Empty.into_any_element()
+    fn ground(&self, _: &Engine, _: &Reporter, _: &App) -> Pictured {
+        Pictured::nothing()
     }
 
     /// The pointer is over a picture that is a field, there, or over none any more. It
@@ -490,7 +532,7 @@ pub trait Looks: Host + Texts + 'static {
 
     /// A picture that takes the place of the whole page, for a panel that is
     /// neither a list nor a page of fields.
-    fn whole(&self, _: &Engine, _: &Reporter, _: &App) -> Option<AnyElement> {
+    fn whole(&self, _: &Engine, _: &Reporter, _: &App) -> Option<Pictured> {
         None
     }
 

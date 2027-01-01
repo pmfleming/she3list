@@ -8,9 +8,12 @@ use gpui::{
     size,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::icons::{Art, Sign, art};
 use crate::tokens::FAMILY;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Drawing>];
 
 /// A place, in pixels from the top left of the drawing.
 pub type Spot = (f32, f32);

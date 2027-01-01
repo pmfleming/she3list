@@ -10,6 +10,7 @@ use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
 use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::Typed;
 use kit::drawn;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -43,7 +44,7 @@ use kit_core::desk::words;
 use crate::looks::{
     Block, CommandLook, EnterLook, FIELD_NAME, Line, ListLook, Looks, Placed, READ_NAME, Stands,
 };
-use crate::unsaid::{Sleeper, engine_says};
+use crate::unsaid::{Sleeper, Wants, engine_says};
 use crate::view::PanelView;
 
 /// What stands over and under the body of a page, when its head has a line of buttons.
@@ -163,7 +164,7 @@ impl<P: Looks> PanelView<P> {
         }
     }
 
-    fn button_of(&self, id: CommandId) -> Option<ButtonData> {
+    pub(crate) fn button_of(&self, id: CommandId) -> Option<ButtonData> {
         let found = self.commands().find(|command| command.id == id);
         found.map(|command| self.button(command))
     }
@@ -277,13 +278,14 @@ impl<P: Looks> PanelView<P> {
 
     fn page(&self, reporter: &Reporter, cx: &App) -> AnyElement {
         if let Some(whole) = self.panel.whole(&self.engine, reporter, cx) {
-            return whole;
+            return whole.into_any_element();
         }
         let look = self.panel.page(&self.engine);
         let lit = self.engine.keys_are_lit();
         let mut claimed: HashSet<u32> = HashSet::new();
         for block in &look.blocks {
             match block {
+                Block::Stage(stage) => claimed.extend(stage.buttons.iter().map(|(id, _)| id.0)),
                 Block::Shelf(ids) | Block::Picked(_, ids) => {
                     claimed.extend(ids.iter().map(|id| id.0))
                 }
@@ -335,7 +337,7 @@ impl<P: Looks> PanelView<P> {
         // It has all the room under the head, and nothing to scroll.
         let fills = matches!(
             look.blocks[..],
-            [Block::Nothing(..) | Block::Picture(_) | Block::Still]
+            [Block::Nothing(..) | Block::Picture(_) | Block::Still | Block::Stage(..)]
         );
         let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
         for block in look.blocks {
@@ -357,6 +359,7 @@ impl<P: Looks> PanelView<P> {
                     }
                     shelf(buttons, lit, reporter)
                 }
+                Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
                 Block::Picked(things, ids) => Picked {
                     things,
@@ -373,7 +376,10 @@ impl<P: Looks> PanelView<P> {
                     };
                     PagePicture(self.field(place, reporter, cx)).into_any_element()
                 }
-                Block::Still => PagePicture(self.panel.still(&self.engine, cx)).into_any_element(),
+                Block::Still => {
+                    let picture = self.panel.still(&self.engine, cx);
+                    PagePicture(picture.into_any_element()).into_any_element()
+                }
                 Block::Board(height, fields) => {
                     let ground = self.panel.ground(&self.engine, reporter, cx);
                     let fields = fields.iter();
@@ -550,7 +556,7 @@ impl<P: Looks> PanelView<P> {
         note.absolute().inset_0()
     }
 
-    fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
+    pub(crate) fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
         let row = self.row_of(place, None, reporter, cx);
         let field = &self.engine.view().fields[place];
         if field.zone == Zone::Question {
@@ -614,7 +620,13 @@ impl<P: Looks> PanelView<P> {
                 // At rest it is no more than its lines.
                 Control::Words {
                     text, note: true, ..
-                } if !editing => Some(words::string(text).into()),
+                } if !editing => {
+                    let text = words::string(text);
+                    Some(match field.secret {
+                        true => Typed::secret(&text),
+                        false => text.into(),
+                    })
+                }
                 _ => None,
             },
         };
@@ -876,7 +888,12 @@ impl<P: Looks> PanelView<P> {
                         div().children(text)
                     } else {
                         let lines = words::string(letters);
-                        div().children(lines.split('\n').map(|line| div().child(line.to_owned())))
+                        let hidden = field.secret && !self.revealed.contains(&id);
+                        div().children(
+                            lines
+                                .split('\n')
+                                .map(|line| div().child(seen(line, hidden))),
+                        )
                     };
                     let note = Note {
                         content: content.into_any_element(),
@@ -1081,6 +1098,14 @@ impl<P: Looks> PanelView<P> {
     }
 }
 
+/// A line of a note as it is drawn: a dot for each letter of one that nobody may see.
+fn seen(line: &str, hidden: bool) -> SharedString {
+    match hidden {
+        true => Typed::secret(line).told(),
+        false => line.to_owned().into(),
+    }
+}
+
 fn position(on: bool) -> Position {
     if on { Position::On } else { Position::Off }
 }
@@ -1117,7 +1142,10 @@ impl<P: Looks> Render for PanelView<P> {
         let status = self.status(window);
         self.panel
             .room(f32::from(window.viewport_size().height) - AROUND_BODY);
-        let page = (self.engine.page_seen()).then(|| self.page(&reporter, cx));
+        let page = (self.engine.page_seen()).then(|| Wants {
+            all: self.wanted(false),
+            inside: self.page(&reporter, cx),
+        });
         let tabs = self.tabs(&reporter);
         let look = self.panel.list(&self.engine);
         let mut rows = None;
@@ -1137,6 +1165,7 @@ impl<P: Looks> Render for PanelView<P> {
         };
         let mut frame = match (list, page) {
             (None, page) => {
+                let page = page.map(IntoElement::into_any_element);
                 let page = page.unwrap_or_else(|| div().into_any_element());
                 Frame::alone(page, status)
             }
@@ -1149,7 +1178,10 @@ impl<P: Looks> Render for PanelView<P> {
             }
         };
         if let Some(question) = self.question(&reporter, cx) {
-            frame = frame.over(question);
+            frame = frame.over(Wants {
+                all: self.wanted(true),
+                inside: question.into_any_element(),
+            });
         }
 
         // Where things are is known only when this has been drawn.
@@ -1200,7 +1232,7 @@ impl<P: Looks> PanelView<P> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AROUND, AROUND_BODY};
+    use super::{AROUND, AROUND_BODY, seen};
     use kit::tokens::{size, space};
 
     #[test]
@@ -1210,5 +1242,13 @@ mod tests {
         assert_eq!(AROUND.2, f32::from(space::HAIR + space::GAP));
         assert_eq!(AROUND.3, f32::from(size::BAND));
         assert_eq!(f32::from(size::PANEL_HEIGHT) - AROUND_BODY, 618.);
+    }
+
+    /// As long as it is, and no letter of it.
+    #[test]
+    fn a_line_of_a_secret_is_drawn_as_dots() {
+        assert_eq!(seen("Qüx7", true), "••••");
+        assert_eq!(seen("Qüx7", false), "Qüx7");
+        assert_eq!(seen("", true), "");
     }
 }

@@ -20,9 +20,9 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 |---|---|---|---|---|---|---|
 | `Address` | A network address with the length of its prefix, and its bits under it. | Address | Number | a press, the hand on its line | `numbers` | [address.rs](src/address.rs) |
 | `Button` | Does something when it is pressed. | Button | | a press | `buttons` | [button.rs](src/button.rs) |
-| `Chart` | One kind of value over time, or over anything else that goes on to the right. | Picture | | a press, the hand on its picture | `charts`, `histories` | [chart/graph.rs](src/chart/graph.rs) |
 | `Drawing` | Draws marks on a ground of a fixed size. | Ornament | | | `marks` | [chart/drawing.rs](src/chart/drawing.rs) |
 | `Fitted` | Shows something of a size in the middle of the room there is, smaller if it has to be. | Holder | | | `state-time-main` | [chart/fitted.rs](src/chart/fitted.rs) |
+| `Chart` | One kind of value over time, or over anything else that goes on to the right. | Picture | | a press, the hand on its picture | `charts`, `histories` | [chart/graph.rs](src/chart/graph.rs) |
 | `Badge` | A count or a short mark in a filled circle. | Ornament | | | `buttons` | [chip.rs](src/chip.rs) |
 | `Chip` | The key that presses the button it stands in, such as `Alt D`. | Ornament | | | `buttons` | [chip.rs](src/chip.rs) |
 | `Choice` | One of a few: words side by side, words in lines, or pictures. | Choice | Option | a press | `choices` | [choice.rs](src/choice.rs) |
@@ -68,5 +68,5 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Tiles` | One of several, each drawn as it would look. | Choice | Option | a press | `clocks` | [tiles.rs](src/tiles.rs) |
 | `Tip` | A tooltip: what a sign means, its key, or why it sleeps. | Words | | | `colours` | [tip.rs](src/tip.rs) |
 | `Toast` | A card that comes up by itself: who, when, what, and at most two buttons. | Message | | a press | `toasts` | [toast.rs](src/toast.rs) |
-| `Grips` | The places on a larger picture where the hand takes one of its values. | Slider | | a press, the hand on its pieces of a picture | `levels` | [vessel.rs](src/vessel.rs) |
+| `Grips` | The places on a larger picture where the hand takes one of its values. | Slider | | a press, the hand at places of its picture | `levels` | [vessel.rs](src/vessel.rs) |
 | `Vessel` | A battery that stands upright, with its charge and the levels where something happens. | Picture | | | `levels` | [vessel.rs](src/vessel.rs) |

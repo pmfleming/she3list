@@ -68,6 +68,10 @@ fn stand(cx: &App) -> Entity<Stand> {
 struct Bar;
 
 impl Render for Bar {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bar of another program, not of the kit"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colours = kit::theme::palette(cx);
         div()

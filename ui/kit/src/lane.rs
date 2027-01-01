@@ -13,12 +13,15 @@ use gpui::{
 };
 
 use crate::chart::{Area, Drawing, From, Letters, Mark, Paint, Pen, Wide, measured, slice};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::Sign;
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::Palette;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Lane>];
 
 /// How large the picture is.
 pub const SIZE: (f32, f32) = (514., 118.);

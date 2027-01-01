@@ -1,4 +1,6 @@
 //! The design's values, generated from `design/tokens.toml`. Change them there.
+//!
+//! No component: it holds the numbers of the design.
 
 use std::time::Duration;
 

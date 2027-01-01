@@ -4,6 +4,8 @@
 //! What comes keeps the measure of what was, so that the same change looks as steep on
 //! both sides. When it would then end outside its room, or so near that it cannot be told
 //! from now, it has a measure of its own; the axis is broken there to say so.
+//!
+//! No component: it holds what comes after the last value of a chart.
 
 use gpui::{Rgba, SharedString};
 
@@ -87,19 +89,19 @@ pub struct Place {
     /// Its dot on the way.
     pub dot: Spot,
     /// The middle of its sign.
-    pub sign: Spot,
+    pub sign_at: Spot,
 }
 
 impl Place {
     /// Its sign had to go so far from its dot that a thread leads there.
     pub fn threaded(&self) -> bool {
-        self.dot.1 - self.sign.1 > 14.
+        self.dot.1 - self.sign_at.1 > 14.
     }
 
     /// How far a place is from its dot or its sign, whichever is nearer.
     pub fn far(&self, (x, y): Spot) -> f32 {
         let to = |(a, b): Spot| (a - x).hypot(b - y);
-        to(self.dot).min(to(self.sign))
+        to(self.dot).min(to(self.sign_at))
     }
 }
 
@@ -113,7 +115,7 @@ pub fn places(dots: &[(Spot, f32)], foot: f32) -> Vec<Place> {
     let mut places: Vec<_> = (dots.iter())
         .map(|(dot, _)| Place {
             dot: *dot,
-            sign: *dot,
+            sign_at: *dot,
         })
         .collect();
     for at in order {
@@ -121,7 +123,7 @@ pub fn places(dots: &[(Spot, f32)], foot: f32) -> Vec<Place> {
         // On a way that falls steeply the sign beside the dot is over the line already.
         let high = (y + 9. * slope - 13.).min(y).min(limit);
         limit = high - APART;
-        places[at].sign = (x + 19., high);
+        places[at].sign_at = (x + 19., high);
     }
     places
 }
@@ -248,10 +250,10 @@ mod tests {
             let places = places(&both, 514.);
             for (at, place) in places.iter().enumerate() {
                 prop_assert_eq!(place.dot, dots[at]);
-                prop_assert!(place.sign.1 <= place.dot.1);
-                prop_assert!(place.sign.1 <= 514. - 18.);
+                prop_assert!(place.sign_at.1 <= place.dot.1);
+                prop_assert!(place.sign_at.1 <= 514. - 18.);
                 for other in &places[at + 1..] {
-                    prop_assert!((place.sign.1 - other.sign.1).abs() >= APART - 0.01);
+                    prop_assert!((place.sign_at.1 - other.sign_at.1).abs() >= APART - 0.01);
                 }
             }
         }

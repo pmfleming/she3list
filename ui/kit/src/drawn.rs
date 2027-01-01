@@ -1,16 +1,19 @@
 //! What was drawn, for tests.
 //!
-//! [`Described::put_on`] and [`Described::put_plain`] write down here what they put on an
-//! element, whoever calls them: a component, or a function of a panel that draws the data of
-//! one. So a test can ask what stood on the screen, what of it slept and why. Whoever
-//! knows more than is drawn, such as the commands that are hidden, adds that.
+//! [`Said`](crate::declare::Said) writes down here what it puts on an element, whether a
+//! component drew that or a panel. So a test can ask what stood on the screen, what of it
+//! slept and why. Whoever knows more than is drawn, such as the commands that are hidden,
+//! adds that, and also what has to be told of on the screen.
 //!
 //! Only a test switches it on, for its own thread. Else nothing is kept.
+//!
+//! No component: it holds what was drawn, for tests.
 
 use std::cell::RefCell;
 
 use gpui::ElementId;
 
+use crate::behind::is_behind;
 use crate::declare::Described;
 
 /// Something that was described while a test watched.
@@ -25,6 +28,9 @@ pub struct Drawn {
     /// Assistive technology is told of it: it is of a kind that is told of, and does not lie
     /// behind a question.
     pub told: bool,
+    /// It has to be on the screen: something that is told of there has this name, and this
+    /// reason if it sleeps.
+    pub wanted: bool,
 }
 
 thread_local! {
@@ -53,15 +59,34 @@ pub fn add(said: Described) {
     keep(&said, None, false, false);
 }
 
+/// Adds something that has to be told of where this is called, by whoever draws it. What lies
+/// behind a question is not told of, so it is not wanted there.
+pub fn want(said: Described) {
+    if !is_behind() {
+        push(Drawn {
+            said,
+            id: None,
+            seen: false,
+            told: false,
+            wanted: true,
+        });
+    }
+}
+
 pub(crate) fn keep(said: &Described, id: Option<&ElementId>, seen: bool, told: bool) {
+    push(Drawn {
+        said: said.clone(),
+        id: id.cloned(),
+        seen,
+        told,
+        wanted: false,
+    });
+}
+
+fn push(it: Drawn) {
     DRAWN.with_borrow_mut(|drawn| {
         if let Some(drawn) = drawn {
-            drawn.push(Drawn {
-                said: said.clone(),
-                id: id.cloned(),
-                seen,
-                told,
-            });
+            drawn.push(it);
         }
     });
 }

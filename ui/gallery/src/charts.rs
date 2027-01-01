@@ -172,9 +172,11 @@ pub fn marks(_: &mut Window, cx: &mut App) -> AnyElement {
 
 /// The rows of a search that finds places here and elsewhere.
 pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
-    let there = |air: Option<(Art, &'static str)>, time: &'static str, day: &'static str| {
+    type Air = Option<(Art, &'static str, &'static str)>;
+    let there = |air: Air, time: &'static str, day: &'static str| {
         Fact::There(There {
-            air: air.map(|(sky, warm)| (sky, warm.into())),
+            sky: air.map_or("", |it| it.1).into(),
+            air: air.map(|(sky, _, warm)| (sky, warm.into())),
             ink: None,
             time: time.into(),
             day: day.into(),
@@ -184,13 +186,13 @@ pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
         fact,
         ..RowData::new(id, sign, hue, name)
     };
-    let rain = Some((Art::SkyRainDay, "17°"));
-    let night = Some((Art::SkyClearNight, "−3°"));
-    let unknown = Some((Art::SkyUnknown, "–"));
+    let rain = Some((Art::SkyRainDay, "Rain", "17°"));
+    let night = Some((Art::SkyClearNight, "Clear", "−3°"));
+    let unknown = Some((Art::SkyUnknown, "Not known", "–"));
     let saved = [
         place(1, Sign::Target, Hue::Teal, "Here", there(rain, "14:20", "")),
         RowData {
-            ring: Some(Tone::Busy),
+            ring: Some(("Being asked for".into(), Tone::Busy)),
             ..place(
                 2,
                 Sign::Home,
@@ -200,7 +202,7 @@ pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
             )
         },
         RowData {
-            ring: Some(Tone::Plain),
+            ring: Some(("Only here for now".into(), Tone::Plain)),
             ..place(
                 3,
                 Sign::Map,
@@ -210,7 +212,7 @@ pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
             )
         },
         RowData {
-            ring: Some(Tone::Warn),
+            ring: Some(("Perhaps here".into(), Tone::Warn)),
             note: "Region, Country".into(),
             ..place(4, Sign::Map, Hue::Steel, "Unsure", there(rain, "–", ""))
         },

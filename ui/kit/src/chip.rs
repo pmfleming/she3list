@@ -5,10 +5,13 @@ use gpui::{
     px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::icons::{Sign, sign};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{mix, size, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Badge>, Declared::of::<Chip>];
 
 /// The key that presses the button it stands in, such as `Alt D`. A `↵` is drawn:
 /// the font has none, and another font would look different on every machine.
