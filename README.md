@@ -58,7 +58,7 @@ nix develop -c cargo test --locked -p update-worker -p shelllist-update-session 
 nix develop -c cargo test --locked -p 'bar-[!a]*' -p 'bar-a[!p]*'    # all of bar, but not bar-api
 
 # Socket messages: a call of its own, never together with the daemon
-nix develop -c cargo test --locked -p app-api           # or bar-api, bt-api, clip-api, nm-api
+nix develop -c cargo test --locked -p app-api           # or bar-, bt-, clip-, nm-, update-api
 
 # Store: a profile that optimises the engine, which is too slow otherwise
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
@@ -82,7 +82,7 @@ As packages, with tests in a sandbox:
 nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
-nix build .#checks.x86_64-linux.{app,bar,bt,clip,nm}-api
+nix build .#checks.x86_64-linux.{app,bar,bt,clip,nm,update}-api
 nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
