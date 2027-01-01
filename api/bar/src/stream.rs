@@ -32,8 +32,6 @@ pub const OSD_HARDWARE: &str = "osd-hardware.changed";
 pub const NOTIFICATIONS: &str = "notifications.changed";
 /// Active notification collection changed.
 pub const NOTIFICATION_ACTIVE: &str = "notifications.active.changed";
-/// Update readiness changed.
-pub const UPDATES: &str = "updates.changed";
 /// System timezone changed.
 pub const TIMEZONE: &str = "timezone.changed";
 
@@ -64,8 +62,8 @@ const fn ordered(stream: Stream) -> Stream {
     }
 }
 
-static ALL: [Stream; 18] = TABLE;
-const TABLE: [Stream; 18] = {
+static ALL: [Stream; 17] = TABLE;
+const TABLE: [Stream; 17] = {
     use Component::{Activity, Bar, Compositor, Notifications, Power};
     [
         state(THEME, "theme", Bar),
@@ -88,7 +86,6 @@ const TABLE: [Stream; 18] = {
             "notification_active",
             Notifications,
         )),
-        state(UPDATES, "updates", Bar),
         state(TIMEZONE, "timezone", Activity),
     ]
 };

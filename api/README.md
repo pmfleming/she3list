@@ -17,7 +17,7 @@ mistake, and with a type for each word.
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
-| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
+| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 90 methods so far, see [its plan](bar/README.md) |
 | `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |

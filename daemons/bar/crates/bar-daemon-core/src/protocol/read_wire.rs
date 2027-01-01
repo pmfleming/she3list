@@ -113,7 +113,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
         OSD_HARDWARE => osd_hardware,
         NOTIFICATIONS => notifications,
         NOTIFICATION_ACTIVE => notification_active,
-        UPDATES => updates,
         TIMEZONE => timezone,
     }
 }

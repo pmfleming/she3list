@@ -10,7 +10,7 @@ particular to `bar`: the plan, how far it is, and what does not fit.
 
 ## The plan
 
-99 methods and 18 streams. Each row moves as a whole: types, declaration, and the daemon
+90 methods and 17 streams. Each row moves as a whole: types, declaration, and the daemon
 using both for everything it reads and writes there. "Typed before" says what the daemon
 had before the row moved.
 
@@ -30,7 +30,6 @@ had before the row moved.
 | 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |
 | 11 | Theme | `bar-daemon` | `theme.*` (2) | `theme.changed` | yes | done |
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
-| 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
 79 methods and 14 streams are done: all that the panels Media, Time and weather and Displays
 read or call, and all that the daemons say about audio, battery, calendar and
@@ -48,11 +47,6 @@ a test in `protocol.rs` of the daemon the methods. In this order:
 the last JSON that it sends to another daemon. Move them here and let `app-daemon` depend on
 this crate.
 `WorkspaceState.lifecycle` (`workspace::View`) is made by the code that has the lock.
-
-**13. Updates.** `updates.changed` and `updates.refresh` belong to `bar-daemon`. The other
-eight methods are passed on, unread, to the update daemon, which has the same protocol
-name on a bus of its own. Their types belong into its crate. So this waits for the
-decision in `../README.md` about `update`.
 
 **12. Search**, perhaps never. The daemon reads these parameters straight from the text to be
 fast while someone types. A user interface in Rust can call `shelllist-search` itself.

@@ -22,12 +22,7 @@ use serde_json::{Value, json};
 use shelllist_daemon_core::wire::Gap;
 
 /// What has no type yet. The plan in `README.md` says when it gets one.
-const LATER_STREAMS: &[&str] = &[
-    stream::WORKSPACES,
-    stream::WORKAREA,
-    stream::COMPOSITOR,
-    stream::UPDATES,
-];
+const LATER_STREAMS: &[&str] = &[stream::WORKSPACES, stream::WORKAREA, stream::COMPOSITOR];
 
 #[test]
 fn every_stream_is_typed_or_planned() {
