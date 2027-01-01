@@ -2,8 +2,8 @@
 //! to the right.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
+    Styled as _, Window, canvas, div, px,
 };
 
 use super::ahead::{Ahead, Place, Way};
@@ -12,7 +12,8 @@ use super::drawing::{From, Letters, Mark, Paint, Pen, Spot, Wide, paint, under, 
 use super::label::{Area, Taken};
 use super::line::{Curve, curves};
 use super::scale::{Scale, at_least, extent};
-use crate::seam::{Id, Reporter};
+use crate::declare::{Component, Described, Kind, Reports};
+use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::Palette;
 
@@ -570,7 +571,8 @@ fn coloured(line: Vec<Spot>, paint: &Paint) -> Vec<Mark> {
     marks
 }
 
-/// Draws a [`ChartData`] over the whole width and height of its place.
+/// One kind of value over time, or over anything else that goes on to the right. Draws a
+/// [`ChartData`] over the whole width and height of its place.
 #[derive(IntoElement)]
 pub struct Chart {
     data: ChartData,
@@ -588,12 +590,28 @@ impl Chart {
     }
 }
 
+impl Component for Chart {
+    type Data = ChartData;
+    const PURPOSE: &'static str =
+        "One kind of value over time, or over anything else that goes on to the right.";
+    const SCENES: &'static [&'static str] = &["charts"];
+
+    fn describe(data: &ChartData) -> Described {
+        Described::new(Kind::Picture {
+            name: data.name.clone(),
+            value: Some(data.value.clone()),
+        })
+        .reports(Reports::Press(Part::Field(data.id, On::Whole)))
+        .with_picture(data.id)
+    }
+}
+
 impl RenderOnce for Chart {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
-        let (name, value) = (data.name.clone(), data.value.clone());
         let picture = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
@@ -602,17 +620,15 @@ impl RenderOnce for Chart {
                 paint(&marks, bounds.origin, window, cx);
             },
         );
-        div()
+        let chart = div()
             .id(("chart", id))
             .debug_selector(|| format!("chart-{id}"))
-            .role(Role::Image)
-            .aria_label(name)
-            .aria_value(value)
             .relative()
             .size_full()
             .min_h(px(1.))
             .child(picture.absolute().size_full())
-            .child(reporter.track(id, true))
+            .child(said.track(&reporter));
+        said.put_on(chart, Some(&reporter))
     }
 }
 

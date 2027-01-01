@@ -115,6 +115,7 @@ pub(super) async fn fixture() -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::{BarSnapshot, Event, Result, STREAMS, SUBSCRIPTION, fixture, read_wire};
+    use bar_api::stream;
     use std::collections::BTreeSet;
 
     #[tokio::test]
@@ -126,23 +127,22 @@ mod tests {
             value.as_object_mut().unwrap().remove("_publication");
         }
         let mut snapshot: BarSnapshot = serde_json::from_value(payload)?;
-        let keys: BTreeSet<_> = read_wire::STREAM_SPECS
-            .iter()
-            .map(|s| s.snapshot_key)
-            .collect();
+        let keys: BTreeSet<_> = stream::all().map(|s| s.snapshot_key).collect();
         let fields = fixture["snapshot"]["data"]["snapshot"].as_object().unwrap();
         assert_eq!(keys, fields.keys().map(String::as_str).collect());
         assert_eq!(keys.len(), STREAMS.len());
         assert_eq!(STREAMS.iter().collect::<BTreeSet<_>>().len(), STREAMS.len());
-        assert!(read_wire::stream_spec("unknown.changed").is_none());
         assert!(read_wire::initial_stream_data("unknown.changed", &snapshot).is_null());
         for stream in STREAMS {
-            let spec = read_wire::stream_spec(stream).unwrap();
+            let spec = stream::find(stream).unwrap();
             snapshot.publications.insert(
                 (*stream).into(),
                 serde_json::from_value(fields[spec.snapshot_key]["_publication"].clone())?,
             );
-            assert_eq!(spec.project(&snapshot), fields[spec.snapshot_key]);
+            assert_eq!(
+                read_wire::project(spec, &snapshot),
+                fields[spec.snapshot_key]
+            );
             let changed = &fixture["changed"][stream];
             let resubscribed = Event::subscribed(stream, SUBSCRIPTION, &snapshot).into_value();
             assert_eq!(

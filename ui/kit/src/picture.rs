@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderImage,
-    RenderOnce, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Window, div, img, px,
+    RenderOnce, Rgba, SharedString, Styled as _, StyledImage as _, Window, div, img, px,
 };
 use image::{Frame, RgbaImage};
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::theme::{mix, palette};
 use crate::tokens::{Hue, radius, size};
@@ -163,9 +163,24 @@ pub struct Artwork {
     pub name: SharedString,
 }
 
+impl Component for Artwork {
+    type Data = Self;
+    const PURPOSE: &'static str = "The picture of a piece over the whole width, never cut.";
+    const SCENES: &'static [&'static str] = &["artwork"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Picture {
+            name: data.name.clone(),
+            value: None,
+        })
+        .is(State::Gone, data.faded)
+    }
+}
+
 impl RenderOnce for Artwork {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let place = f32::from(size::ARTWORK_WIDTH) / f32::from(size::ARTWORK);
         let shown = match self.cover {
             Cover::Picture(picture) => {
@@ -213,11 +228,9 @@ impl RenderOnce for Artwork {
                     )
             }
         };
-        div()
+        let picture = div()
             .id("artwork")
             .debug_selector(|| "artwork".into())
-            .role(gpui::Role::Image)
-            .aria_label(self.name)
             .relative()
             .flex_none()
             // It reaches a little further than the lines under it.
@@ -226,7 +239,8 @@ impl RenderOnce for Artwork {
             .h(size::ARTWORK)
             .rounded(radius::CORNER)
             .bg(colours.control)
-            .child(shown.opacity(if self.faded { 0.4 } else { 1. }))
+            .child(shown.opacity(if self.faded { 0.4 } else { 1. }));
+        said.put_on(picture, None)
     }
 }
 

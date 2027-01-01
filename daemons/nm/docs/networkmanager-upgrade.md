@@ -27,7 +27,6 @@ CLAT is compiled in but remains opt-in at runtime; these pure suites are not
 CLAT traffic certification. Package provenance is
 installed at `share/nm-daemon/networkmanager-provenance.json`. The version string
 alone cannot identify backports. Recheck upstream releases before future updates.
-The [October rollout](networkmanager-rollout-2026-10-20.md) records the previous pin.
 
 Build without switching the host:
 

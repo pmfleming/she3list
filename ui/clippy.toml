@@ -1,0 +1,44 @@
+# What only one place of the kit may call, for every crate below this folder. Clippy
+# reads it there, and knows what is called also under another name. The daemons are not
+# bound by it. `allow-invalid` is for the crates that do not have GPUI.
+#
+# With a new GPUI, look whether `StatefulInteractiveElement` and `Interactivity`
+# have more of them.
+
+disallowed-types = [
+  { path = "accesskit::Role", allow-invalid = true, reason = "what a thing is, is said with a `Kind` in its `describe`: see ui/kit/WRITING.md" },
+]
+
+disallowed-methods = [
+  { path = "gpui::StatefulInteractiveElement::role", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_label", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_description", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_keyshortcuts", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_active_descendant", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_selected", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_expanded", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_toggled", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_numeric_value", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_numeric_value_step", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_value", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_placeholder", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_min_numeric_value", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_max_numeric_value", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_orientation", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_level", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_position_in_set", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_size_of_set", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_row_index", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_column_index", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_row_count", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::aria_column_count", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::a11y_synthetic_children", allow-invalid = true, reason = "what is told of a thing comes from its `describe`, with `Described::put_on`" },
+  { path = "gpui::StatefulInteractiveElement::on_a11y_action", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "gpui::StatefulInteractiveElement::on_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "gpui::StatefulInteractiveElement::on_aux_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "gpui::Interactivity::on_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "gpui::Interactivity::on_aux_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "kit::reason::Because::read_by_the_macro", allow-invalid = true, reason = "a reason is made with `because!`" },
+  { path = "kit::reason::Reason::of_the_engine", allow-invalid = true, reason = "only ui/frame/src/unsaid.rs knows what the engine says" },
+  { path = "kit::reason::Reason::missing", allow-invalid = true, reason = "only ui/frame/src/unsaid.rs puts something in the place of a reason" },
+]

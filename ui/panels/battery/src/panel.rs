@@ -25,7 +25,9 @@ use frame::Meant;
 use frame::parts::*;
 use frame::text::{folded, folded_letters};
 use frame::words::{Instead, Words};
+use kit::because;
 use kit::lane::Lane;
+use kit::reason::Reason;
 use kit::seam::Grip as Over;
 use kit::tokens::DARK;
 use kit::vessel;
@@ -516,8 +518,8 @@ impl Battery {
     /// Why the core says no, for a label.
     fn why(&mut self, wish: Wish) -> Option<Label> {
         let why = self.model.why(wish)?;
-        let text = self.voice().why(why);
-        Some(self.words.keep(text))
+        let why = self.voice().why(why);
+        Some(self.words.keep_reason(why))
     }
 
     /// The same, but not because something else is being saved: that passes, and a
@@ -565,6 +567,7 @@ impl Battery {
             has_page: true,
             search: Some(SearchBox {
                 asleep: false,
+                why: None,
                 text: Vec::new(),
             }),
             rows,
@@ -725,12 +728,12 @@ impl Battery {
         let down = self.home() == DOWN;
         let page = Place::Page;
         let none = match (self.home(), nothing) {
-            (DOWN, _) => Some("The power service does not answer"),
-            (NEW, _) => Some("Nothing is known yet"),
-            (_, true) => Some("Nothing found"),
+            (DOWN, _) => Some(because!("The power service does not answer")),
+            (NEW, _) => Some(because!("Nothing is known yet")),
+            (_, true) => Some(because!("Nothing found")),
             _ => None,
         };
-        let none = none.map(|text| self.words.label(text));
+        let none = none.map(|because| self.words.why(because));
         if nothing && !down {
             let w = &mut self.words;
             let mut clear = command(w, CLEAR, Chord::None, page, "Clear the search")
@@ -766,7 +769,7 @@ impl Battery {
         };
         let use_why = none.or_else(|| match mode {
             Some(mode) => self.why_for_long(Wish::Mode(mode)),
-            None => Some(self.words.label("Choose a power mode first")),
+            None => Some(self.words.why(because!("Choose a power mode first"))),
         });
         let once = none.or_else(|| self.why_for_long(Wish::Once));
         let pause = none.or_else(|| self.why_for_long(Wish::Pause));
@@ -780,7 +783,7 @@ impl Battery {
         let follow = none.or_else(|| self.why_for_long(Wish::Follow));
         let types = none.or_else(|| {
             let why = self.number_here().err()?;
-            Some(self.words.keep(why))
+            Some(self.words.keep_reason(why))
         });
         let voice = self.voice();
         let paused = self.model.this().is_some_and(|it| it.paused);
@@ -838,8 +841,8 @@ impl Battery {
         let on = model.row == Which::Battery;
         let page = model.page;
         let w = &mut self.words;
-        let no = none.or_else(|| bare.then(|| w.label("No battery here")));
-        let only = no.or_else(|| (!on).then(|| w.label("On the row Battery")));
+        let no = none.or_else(|| bare.then(|| w.why(because!("No battery here"))));
+        let only = no.or_else(|| (!on).then(|| w.why(because!("On the row Battery"))));
         view.tabs = vec![
             tab(w, FIRST, Chord::None, first, none),
             tab(w, LEVELS, Chord::F(7), "Levels", no),
@@ -941,7 +944,9 @@ impl Battery {
         look.view_only = true;
         all.extend([look, moment]);
         // Without a sum there is nothing to choose, and neither is drawn.
-        let none = sure.is_none().then(|| w.label("Nothing to show yet"));
+        let none = sure
+            .is_none()
+            .then(|| w.why(because!("Nothing to show yet")));
         let control = pick(w, &PERIODS.map(|it| it.1), period, Layout::Line);
         let mut look = field(w, PERIOD, "Period", Zone::Tab(USED), control);
         look.help = sure.map(|sure| w.keep(sure));
@@ -960,12 +965,12 @@ impl Battery {
             let on = tunes.and_then(|it| tune_of(&it, tune));
             let name = self.voice().tune(tune);
             let why = match (tunes, on) {
-                (None, _) => Some("Power modes are not available"),
-                (_, None) => Some("This computer does not have it"),
+                (None, _) => Some(because!("Power modes are not available")),
+                (_, None) => Some(because!("This computer does not have it")),
                 _ => None,
             };
             let w = &mut self.words;
-            let why = why.map(|it| w.label(it));
+            let why = why.map(|it| w.why(it));
             let mut it = field(w, id, "", Zone::Tab(FIRST), switch(on == Some(true)))
                 .help(w, help)
                 .off(why);
@@ -978,7 +983,7 @@ impl Battery {
         let times = self.model.times();
         let battery = self.model.battery.is_some();
         let no = !self.model.dozes();
-        let no = no.then(|| self.words.label("Automatic sleep is not available"));
+        let no = no.then(|| self.words.why(because!("Automatic sleep is not available")));
         let twin = sleep::is_twin(&self.model);
         let said = |panel: &Self, plugged| match &times {
             Some(times) => panel.voice().idle(times, plugged),
@@ -1000,13 +1005,17 @@ impl Battery {
             all.push(it.help(w, "One line for both").off(no));
         }
         let help = said(self, true);
-        let why = no.or_else(|| twin.then(|| self.words.label("Same as on battery")));
+        let why = no.or_else(|| twin.then(|| self.words.why(because!("Same as on battery"))));
         let it = self.own(PLUGGED, "Idle, plugged in", FIRST, help, true);
         all.push(it.off(why));
         let lid = times.map_or(0, |it| place_of(&LIDS, &it.lid));
         let sleep = self.model.sleep.as_ref();
         let can = |rest| sleep.is_none_or(|_| self.model.can(rest) != Can::No);
         let (suspend, hibernate) = (can(Rest::Suspend), can(Rest::Hibernate));
+        let [no_suspend, no_hibernate] = [Rest::Suspend, Rest::Hibernate].map(|rest| {
+            let why = self.voice().cannot(rest);
+            self.words.keep_reason(why)
+        });
         let w = &mut self.words;
         let mut control = pick(w, &LIDS.map(|it| it.1), lid, Layout::Line);
         if let Control::Pick {
@@ -1017,12 +1026,12 @@ impl Battery {
                 *chosen = None;
             }
             for (option, (lid, _)) in options.iter_mut().zip(LIDS) {
-                option.asleep = match lid {
-                    Lid::Suspend => !suspend,
-                    Lid::Hibernate => !hibernate,
-                    Lid::Both => !hibernate || !suspend,
-                    _ => false,
+                option.why = match lid {
+                    Lid::Suspend | Lid::Both if !suspend => Some(no_suspend),
+                    Lid::Hibernate | Lid::Both if !hibernate => Some(no_hibernate),
+                    _ => None,
                 };
+                option.asleep = option.why.is_some();
             }
         }
         let it = field(w, LID, "Lid closed", Zone::Tab(FIRST), control);
@@ -1054,11 +1063,11 @@ impl Battery {
         let help = self.voice().limits_now();
         let it = self.own(LIMITS, "Limits", LEVELS, help, true);
         let why = match (limits, calibrates) {
-            (false, _) => Some("This battery has no limits"),
-            (_, true) => Some("Calibrating: Alt C stops it"),
+            (false, _) => Some(because!("This battery has no limits")),
+            (_, true) => Some(because!("Calibrating: Alt C stops it")),
             _ => None,
         };
-        all.push(it.off(why.map(|why| self.words.label(why))));
+        all.push(it.off(why.map(|why| self.words.why(why))));
         let w = &mut self.words;
         let mut tell =
             field(w, FULL, "", on, switch(levels.full)).help(w, "When the battery has reached it");
@@ -1079,6 +1088,7 @@ impl Battery {
             ),
         ];
         let modes = self.model.modes.is_some();
+        let no_modes = (!modes).then(|| self.words.why(because!("Power modes are not available")));
         for (line, level, [at, switched, does], name) in two {
             let voice = self.voice();
             let help = voice.starts(line, level.on);
@@ -1094,13 +1104,14 @@ impl Battery {
             if let Control::Pick { options, .. } = &mut control {
                 for option in options.iter_mut().skip(1) {
                     option.asleep = !modes;
+                    option.why = no_modes;
                 }
             }
             let off = match line {
-                Line::Low => "Low battery is off",
-                _ => "Critical battery is off",
+                Line::Low => because!("Low battery is off"),
+                _ => because!("Critical battery is off"),
             };
-            let off = (!level.on).then(|| w.label(off));
+            let off = (!level.on).then(|| w.why(off));
             let it = field(w, does, name, on, control).help(w, "What happens then");
             all.push(it.off(off));
         }
@@ -1115,7 +1126,7 @@ impl Battery {
             Guard::NotKnown => Some(self.voice().why(Why::NotKnown)),
             _ => None,
         };
-        let cannot = cannot.map(|it| self.words.keep(it));
+        let cannot = cannot.map(|it| self.words.keep_reason(it));
         let help = self.voice().reserve(None);
         let it = self.own(RESERVE_AT, "Hibernate", LEVELS, help, false);
         all.push(it.off(cannot));
@@ -1129,7 +1140,7 @@ impl Battery {
         }
         it.acts = true;
         all.push(it);
-        let off = (!is_on).then(|| w.label("Hibernating at a level is off"));
+        let off = (!is_on).then(|| w.why(because!("Hibernating at a level is off")));
         let (low, high) = (i64::from(WARN_LOW), i64::from(WARN_HIGH));
         // The engine takes a number without a value for a wrong one. No warning is 0 seconds
         // long, so that stands for one that nobody has told, and is written as "–".
@@ -1518,7 +1529,7 @@ impl Battery {
                     RESERVE => Wish::Rest(Rest::Hibernate),
                     _ => Wish::Calibrate,
                 });
-                let why = why.map(|why| self.voice().why(why));
+                let why = why.map(|why| self.voice().why(why).text().to_string());
                 self.words.fill(
                     "{} · nothing done",
                     &[&why.unwrap_or_else(|| self.is_over())],
@@ -1603,9 +1614,9 @@ impl Battery {
     fn is_over(&self) -> String {
         let voice = self.voice();
         match self.home() {
-            MAIN if self.model.battery.is_none() => voice.why(Why::NoBattery),
+            MAIN if self.model.battery.is_none() => voice.why(Why::NoBattery).text().to_string(),
             MAIN => voice.say("It has changed"),
-            _ => voice.why(Why::Down),
+            _ => voice.why(Why::Down).text().to_string(),
         }
     }
 
@@ -1624,7 +1635,7 @@ impl Battery {
     }
 
     /// The number that Alt V opens, or why there is none.
-    fn number_here(&self) -> Result<FieldId, String> {
+    fn number_here(&self) -> Result<FieldId, Reason> {
         let model = &self.model;
         let voice = self.voice();
         if model.page == Sheet::Levels {
@@ -1632,10 +1643,13 @@ impl Battery {
             return Ok(if limits { LIMITS } else { LOW });
         }
         match model.row {
-            Which::Rest(_) if !model.dozes() => Err(voice.say("Automatic sleep is not available")),
+            Which::Rest(_) if !model.dozes() => Err(voice.why(Why::NoIdle)),
             Which::Rest(_) if model.battery.is_none() => Ok(PLUGGED),
             Which::Rest(_) => Ok(ON_BATTERY),
-            _ => Err(voice.say("No number to type on this page")),
+            _ => {
+                let why = because!("No number to type on this page");
+                Err(self.words.because(why, []))
+            }
         }
     }
 
@@ -1643,7 +1657,7 @@ impl Battery {
     fn types(&mut self, engine: &Engine) -> Vec<Act> {
         let first = match self.number_here() {
             Ok(first) => first,
-            Err(why) => return vec![self.say(why, Tone::Why)],
+            Err(why) => return vec![self.say(why.text().to_string(), Tone::Why)],
         };
         let numbers = [LIMITS, LOW, CRITICAL, RESERVE_AT, WARN, ON_BATTERY, PLUGGED];
         let marked = engine.field_id().filter(|id| {

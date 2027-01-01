@@ -1,12 +1,14 @@
 //! Buttons, in the four places the design has for them.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::chip::Chip;
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
@@ -52,7 +54,7 @@ pub struct ButtonData {
     /// The key that presses it.
     pub key: Option<SharedString>,
     /// Why it cannot be used now. It still reports presses.
-    pub asleep: Option<SharedString>,
+    pub asleep: Option<Reason>,
     /// Whether it is held down, for a button that stays down.
     pub on: Option<bool>,
     /// It removes something.
@@ -96,7 +98,7 @@ fn whole_key(key: SharedString) -> SharedString {
     }
 }
 
-/// Draws a [`ButtonData`].
+/// Does something when it is pressed. Draws a [`ButtonData`].
 #[derive(IntoElement)]
 pub struct Button {
     data: ButtonData,
@@ -151,9 +153,28 @@ impl Button {
     }
 }
 
+impl Component for Button {
+    type Data = ButtonData;
+    const PURPOSE: &'static str = "Does something when it is pressed.";
+    const SCENES: &'static [&'static str] = &["buttons"];
+
+    fn describe(data: &ButtonData) -> Described {
+        let kind = Kind::Button {
+            name: data.name.clone(),
+            on: data.on,
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Busy, data.busy)
+            .is(State::Danger, data.danger)
+            .reports(Reports::Press(Part::Command(data.id)))
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self {
             data,
             place,
@@ -198,14 +219,15 @@ impl RenderOnce for Button {
             "button"
         };
         let tip = Tip {
-            text: data.asleep.clone().unwrap_or_else(|| data.name.clone()),
+            text: match &data.asleep {
+                Some(why) => why.text().clone(),
+                None => data.name.clone(),
+            },
             key: data.key.clone().filter(|_| !asleep).map(whole_key),
         };
         let shape = div()
             .id((name, data.id))
             .debug_selector(|| format!("button-{}", data.id))
-            .role(Role::Button)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_none()
@@ -244,10 +266,6 @@ impl RenderOnce for Button {
                 .pr(px(9.))
                 .gap(space::SMALL),
             Place::Search => shape.h(px(36.)).px(px(7.)).gap(px(5.)),
-        };
-        let shape = match data.on {
-            Some(on) => shape.aria_toggled(if on { Toggled::True } else { Toggled::False }),
-            None => shape,
         };
         let shape = match width {
             Some(width) => shape.w(width),
@@ -295,6 +313,6 @@ impl RenderOnce for Button {
                     .child(sign(Sign::Enter, px(12.), colours.on_accent))
             }))
             .tooltip(tip.build());
-        reporter.attach(shape, Part::Command(data.id))
+        said.put_on(shape, Some(&reporter))
     }
 }

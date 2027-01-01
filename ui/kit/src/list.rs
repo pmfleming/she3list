@@ -5,10 +5,11 @@ use std::ops::Range;
 
 use gpui::{
     AnimationExt as _, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    RenderOnce, ScrollHandle, SharedString, SpringAnimation, SpringConfig, Styled as _, Window,
+    div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::row::{Chosen, Heading, Row, RowData, bones};
 use crate::scroll::{ScrollArea, reveal};
 use crate::seam::{Id, Reporter};
@@ -20,6 +21,7 @@ const BEYOND: Pixels = px(200.);
 
 /// An entry of the list.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "nearly all of them are rows")]
 pub enum Item {
     /// A heading: its name and how many follow.
     Heading(SharedString, Option<SharedString>),
@@ -82,7 +84,7 @@ pub fn show_row(handle: &ScrollHandle, items: &[Item], id: Id) {
     handle.set_offset(offset);
 }
 
-/// Draws the items.
+/// The headings and rows of a panel. Only those in view are built.
 #[derive(IntoElement)]
 pub struct List {
     items: Vec<Item>,
@@ -149,9 +151,22 @@ impl List {
     }
 }
 
+impl Component for List {
+    type Data = Self;
+    const PURPOSE: &'static str = "The headings and rows of a panel.";
+    const SCENES: &'static [&'static str] = &["rows", "picker", "frame"];
+
+    fn describe(data: &Self) -> Described {
+        let rows = data.items.iter().filter(|it| matches!(it, Item::Row(_)));
+        let count = rows.count();
+        Described::new(Kind::List { count })
+    }
+}
+
 impl RenderOnce for List {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let tops = tops(&self.items);
         let total = tops[self.items.len()];
         let seen = match self.handle.bounds().size.height {
@@ -192,7 +207,6 @@ impl RenderOnce for List {
                 )
         });
 
-        let count = self.items.iter().filter_map(row_of).count();
         let (reporter, page_open, lit) = (self.reporter, self.page_open, self.lit);
         let (marked, aside, ghost) = (self.marked, self.aside, self.ghost);
         let shown = self
@@ -230,13 +244,12 @@ impl RenderOnce for List {
         });
         let content = div()
             .id("rows")
-            .role(Role::List)
-            .aria_size_of_set(count)
             .relative()
             .mx(space::ROW_GAP)
             .h(total)
             .children(fill)
             .children(entries);
+        let content = said.put_on(content, None);
         ScrollArea::new("list", &self.handle, content)
     }
 }

@@ -5,12 +5,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 use kit::Art;
 use kit::chart::{Drawing, Fitted, scaled, wide};
-use kit::seam::{Id, Reporter};
+use kit::declare::{Described, Kind, Reports};
+use kit::reason::Reason;
+use kit::seam::{Id, Part, Reporter, Spot};
 use kit::theme::palette;
 
 use crate::ground::{HEIGHT, Hit, SKY, WIDTH, art_at};
@@ -77,8 +79,12 @@ pub struct Sight {
     pub view: View,
     /// What it remembers.
     pub memory: Memory,
+    /// What it is called.
+    pub name: SharedString,
     /// What it says to those who do not see it.
     pub says: SharedString,
+    /// Why its field does not apply now.
+    pub asleep: Option<Reason>,
     /// The field it belongs to and who is told of the hand, if it answers to it.
     pub field: Option<(Id, Reporter)>,
 }
@@ -99,7 +105,22 @@ impl RenderOnce for Sight {
             View::Sign(art) => vec![art_at(*art, (WIDTH / 2., HEIGHT / 2.), 184.)],
         };
         *self.memory.hits.borrow_mut() = hits;
-        let hand = self.field.map(|(id, reporter)| reporter.track(id, true));
+        let said = Described::new(Kind::Picture {
+            name: self.name,
+            value: Some(self.says),
+        })
+        .asleep(self.asleep);
+        let (said, hand) = match &self.field {
+            Some((id, reporter)) => {
+                let id = *id;
+                let said = said
+                    .reports(Reports::Press(Part::Field(id, Spot::Whole)))
+                    .with_picture(id);
+                let hand = said.track(reporter);
+                (said, Some(hand))
+            }
+            None => (said, None),
+        };
         let shrunk = self.memory.shrunk;
         let picture = Fitted::new((WIDTH, HEIGHT), move |by, _, _| {
             shrunk.set(Some(by));
@@ -113,11 +134,7 @@ impl RenderOnce for Sight {
                 .children(hand)
                 .into_any_element()
         });
-        div()
-            .id("sight")
-            .role(Role::Image)
-            .aria_label(self.says)
-            .size_full()
-            .child(picture)
+        let hears = self.field.as_ref().map(|(_, reporter)| reporter);
+        said.put_on(div().id("sight").size_full().child(picture), hears)
     }
 }

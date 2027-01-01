@@ -49,7 +49,10 @@ impl Formatter for Python {
 }
 
 pub fn python_json(value: &Value) -> Result<String> {
-    // serde_json::Map uses sorted BTreeMap keys (preserve_order is not enabled).
+    // The keys are sorted here, because `preserve_order` of serde_json would keep the
+    // order of insertion, and any package in the same Cargo call can turn it on.
+    let mut value = value.clone();
+    value.sort_all_objects();
     // Let serde handle JSON escaping and nesting; customize only the v1 wire rules.
     let mut serializer = serde_json::Serializer::with_formatter(Vec::new(), Python);
     value.serialize(&mut serializer)?;
@@ -57,4 +60,19 @@ pub fn python_json(value: &Value) -> Result<String> {
 }
 pub fn fingerprint(value: &Value) -> Result<String> {
     Ok(crate::fs::hash(python_json(value)?.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keys_are_sorted_at_every_level_whatever_order_they_were_inserted_in() {
+        let value = json!({ "b": [{ "z": 1, "a": 2 }], "a": { "d": null, "c": "\u{e9}" } });
+        assert_eq!(
+            python_json(&value).unwrap(),
+            r#"{"a": {"c": "\u00e9", "d": null}, "b": [{"a": 2, "z": 1}]}"#
+        );
+    }
 }

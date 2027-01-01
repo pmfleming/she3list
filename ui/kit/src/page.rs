@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind};
 use crate::field_row::Card;
 use crate::icons::{Art, art};
 use crate::question::{Picture, Piece};
@@ -19,7 +20,7 @@ use crate::tokens::{Hue, TextSpec, radius, size, space, text};
 /// How full something is, with its picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gauge {
-    /// 0 to 1, or nothing while nobody knows.
+    /// The share of it that is full, 0 to 1. Nothing while nobody knows.
     pub share: Option<f32>,
     /// What it is.
     pub art: Art,
@@ -31,54 +32,73 @@ pub struct Gauge {
     pub hue: Hue,
 }
 
-/// A line of [`Gauge`]s.
+/// How full several things are, side by side. A line of [`Gauge`]s.
 #[derive(IntoElement)]
 pub struct Gauges(pub Vec<Gauge>);
 
+impl Component for Gauges {
+    type Data = Self;
+    const PURPOSE: &'static str = "How full several things are, side by side.";
+    const SCENES: &'static [&'static str] = &["lines"];
+
+    fn describe(data: &Self) -> Described {
+        let gauges = data.0.iter().map(|gauge| {
+            Described::new(Kind::Words {
+                name: gauge.name.clone(),
+                text: gauge.value.clone(),
+            })
+        });
+        Described::new(Kind::Holder).with(gauges)
+    }
+}
+
 impl RenderOnce for Gauges {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         // Those with a name are smaller, so that both words fit.
         let named = self.0.iter().any(|it| it.name.is_some());
         let (side, glyph) = if named { (84., 62.) } else { (96., 48.) };
         let stroke = if named { 6. } else { 8. };
-        div()
-            .flex()
-            .flex_none()
-            .justify_around()
-            .px(px(if named { 0. } else { 28. }))
-            .h(px(if named { 132. } else { 146. }))
-            .pt(px(if named { 2. } else { 8. }))
-            .children(self.0.into_iter().map(|it| {
-                let ink = match it.share {
-                    Some(_) => colours.ink,
-                    None => colours.ink_faint,
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        Ring::new(it.share, px(side), px(stroke), it.hue.rgba())
-                            .middle(art(it.art, px(glyph))),
-                    )
-                    .child(
-                        div()
-                            .mt(px(if named { 0. } else { 8. }))
-                            .text(TextSpec {
-                                size: px(if named { 18. } else { 20. }),
-                                ..text::QUESTION
-                            })
-                            .text_color(ink)
-                            .child(it.value),
-                    )
-                    .children(it.name.map(|name| {
-                        div()
-                            .text(text::STATUS)
-                            .text_color(colours.ink_soft)
-                            .child(name)
-                    }))
-            }))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .justify_around()
+                .px(px(if named { 0. } else { 28. }))
+                .h(px(if named { 132. } else { 146. }))
+                .pt(px(if named { 2. } else { 8. }))
+                .children(self.0.into_iter().map(|it| {
+                    let ink = match it.share {
+                        Some(_) => colours.ink,
+                        None => colours.ink_faint,
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            Ring::new(it.share, px(side), px(stroke), it.hue.rgba())
+                                .middle(art(it.art, px(glyph))),
+                        )
+                        .child(
+                            div()
+                                .mt(px(if named { 0. } else { 8. }))
+                                .text(TextSpec {
+                                    size: px(if named { 18. } else { 20. }),
+                                    ..text::QUESTION
+                                })
+                                .text_color(ink)
+                                .child(it.value),
+                        )
+                        .children(it.name.map(|name| {
+                            div()
+                                .text(text::STATUS)
+                                .text_color(colours.ink_soft)
+                                .child(name)
+                        }))
+                })),
+        )
     }
 }
 
@@ -96,8 +116,19 @@ pub struct Picked {
     pub reporter: Reporter,
 }
 
+impl Component for Picked {
+    type Data = Self;
+    const PURPOSE: &'static str = "The things that are picked, and buttons to pick all or none.";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for Picked {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let (reporter, lit) = (self.reporter, self.lit);
         let big = self.things.len() == 1 && self.buttons.is_empty();
         let things = self.things.into_iter().map(|piece| Picture {
@@ -113,18 +144,20 @@ impl RenderOnce for Picked {
             .gap(px(18.))
             .children(things);
         if self.buttons.is_empty() {
-            return line.justify_center();
+            return said.put_plain(line.justify_center());
         }
-        line.child(div().flex_1()).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::TIGHT)
-                .mr(px(-2.))
-                .children(
-                    (self.buttons.into_iter())
-                        .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
-                ),
+        said.put_plain(
+            line.child(div().flex_1()).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::TIGHT)
+                    .mr(px(-2.))
+                    .children(
+                        (self.buttons.into_iter())
+                            .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
+                    ),
+            ),
         )
     }
 }
@@ -140,18 +173,31 @@ pub struct Shelf {
     pub reporter: Reporter,
 }
 
+impl Component for Shelf {
+    type Data = Self;
+    const PURPOSE: &'static str = "Buttons at the right end under the cards of a page.";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for Shelf {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let (reporter, lit) = (self.reporter, self.lit);
-        div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .gap(space::TIGHT)
-            .children(
-                (self.buttons.into_iter())
-                    .map(|data| Button::new(data, Place::Shelf, &reporter).lit(lit)),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .gap(space::TIGHT)
+                .children(
+                    (self.buttons.into_iter())
+                        .map(|data| Button::new(data, Place::Shelf, &reporter).lit(lit)),
+                ),
+        )
     }
 }
 
@@ -164,20 +210,37 @@ pub struct Nothing {
     pub text: Option<SharedString>,
 }
 
+impl Component for Nothing {
+    type Data = Self;
+    const PURPOSE: &'static str =
+        "A page with nothing on it: a picture in the middle, perhaps words under it.";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: data.text.clone().unwrap_or_default(),
+        })
+    }
+}
+
 impl RenderOnce for Nothing {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(20.))
-            .child(Picture {
-                pieces: self.pieces,
-                big: true,
-            })
-            .children(self.text.map(|words| div().text(text::ROW).child(words)))
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(20.))
+                .child(Picture {
+                    pieces: self.pieces,
+                    big: true,
+                })
+                .children(self.text.map(|words| div().text(text::ROW).child(words))),
+        )
     }
 }
 
@@ -185,16 +248,30 @@ impl RenderOnce for Nothing {
 #[derive(IntoElement)]
 pub struct PagePicture(pub AnyElement);
 
+impl Component for PagePicture {
+    type Data = Self;
+    const PURPOSE: &'static str =
+        "A picture that is all there is on a page: it has all the room under the head.";
+    const SCENES: &'static [&'static str] = &["state-time-main"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for PagePicture {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .pt(px(4.))
-            .px(px(16.))
-            .pb(space::GAP)
-            .child(self.0)
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .pt(px(4.))
+                .px(px(16.))
+                .pb(space::GAP)
+                .child(self.0),
+        )
     }
 }
 
@@ -207,12 +284,23 @@ pub enum Stand {
     Holes(usize),
 }
 
-/// Draws a [`Stand`].
+/// What stands in for a list while there is none. Draws a [`Stand`].
 #[derive(IntoElement)]
 pub struct StandIn(pub Stand);
 
+impl Component for StandIn {
+    type Data = Self;
+    const PURPOSE: &'static str = "What stands in for a list while there is none.";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
+
 impl RenderOnce for StandIn {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         const WIDTHS: [f32; 7] = [0.52, 0.64, 0.44, 0.58, 0.70, 0.48, 0.60];
         let colours = palette(cx);
         let count = match self.0 {
@@ -246,15 +334,17 @@ impl RenderOnce for StandIn {
                 ),
             }
         });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .px(space::ROW_GAP)
-            .gap(size::ROW_GAP)
-            .children(rows)
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .px(space::ROW_GAP)
+                .gap(size::ROW_GAP)
+                .children(rows),
+        )
     }
 }
 
@@ -262,8 +352,19 @@ impl RenderOnce for StandIn {
 #[derive(IntoElement)]
 pub struct PageBones;
 
+impl Component for PageBones {
+    type Data = Self;
+    const PURPOSE: &'static str = "The grey shape of a whole page.";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
+
 impl RenderOnce for PageBones {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let bone = |width: f32, height: f32| {
             div()
@@ -291,56 +392,58 @@ impl RenderOnce for PageBones {
         };
         let card = || Card::default().children((0..4).map(line));
         let seats = (0..5).map(|_| bone(56., 44.));
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .px(space::PAGE)
-                    .pt(space::ROW_GAP)
-                    .gap(space::ROW_GAP)
-                    .child(bone(72., 72.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .child(bone(150., 16.).mt(space::ROW_GAP))
-                            .child(bone(70., 10.).mt(px(12.))),
-                    )
-                    .child(bone(160., 48.)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .h(size::SEATS)
-                    .mt(px(-14.))
-                    .px(space::PAGE)
-                    .gap(space::TIGHT)
-                    .children(seats),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .pt(space::HAIR)
-                    .px(space::PAGE)
-                    .gap(space::GAP)
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(140.))
-                            .rounded(radius::CORNER)
-                            .bg(mix(colours.control, 0.5, colours.view)),
-                    )
-                    .child(card())
-                    .child(card()),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .px(space::PAGE)
+                        .pt(space::ROW_GAP)
+                        .gap(space::ROW_GAP)
+                        .child(bone(72., 72.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .child(bone(150., 16.).mt(space::ROW_GAP))
+                                .child(bone(70., 10.).mt(px(12.))),
+                        )
+                        .child(bone(160., 48.)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_end()
+                        .h(size::SEATS)
+                        .mt(px(-14.))
+                        .px(space::PAGE)
+                        .gap(space::TIGHT)
+                        .children(seats),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .pt(space::HAIR)
+                        .px(space::PAGE)
+                        .gap(space::GAP)
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(px(140.))
+                                .rounded(radius::CORNER)
+                                .bg(mix(colours.control, 0.5, colours.view)),
+                        )
+                        .child(card())
+                        .child(card()),
+                ),
+        )
     }
 }
 

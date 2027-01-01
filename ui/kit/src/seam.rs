@@ -26,10 +26,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window,
-    canvas, div, point, px, size,
+    App, Bounds, DispatchPhase, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Styled as _, Window, canvas, div, px,
 };
 
 /// The caller's name for a command, a tab, a row, a field or an option.
@@ -145,75 +144,6 @@ impl Reporter {
     /// Reports an event.
     pub fn report(&self, event: Event, window: &mut Window, cx: &mut App) {
         (self.0)(event, window, cx);
-    }
-
-    /// Makes `element` report presses and the pointer as `part`.
-    pub(crate) fn attach(&self, element: Stateful<Div>, part: Part) -> Stateful<Div> {
-        use gpui::StatefulInteractiveElement as _;
-        let (press, point) = (self.clone(), self.clone());
-        element
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                press.report(Event::Press(part), window, cx);
-            })
-            // Not GPUI's own hover events: those also come when something is drawn
-            // under a pointer that rests, and stay away when a part moves to
-            // another place of the page.
-            .on_mouse_move(move |_, window, cx| {
-                point.report(Event::Point(part), window, cx);
-            })
-    }
-
-    /// Something laid over a line or a picture that lets the hand take hold of it.
-    pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
-        self.hold(id, picture, None)
-    }
-
-    /// The same over a piece of a larger picture. The piece lies at `at` on it, and the
-    /// hand is counted from the corner of the whole, which is so large.
-    pub fn piece(&self, id: Id, at: (f32, f32), whole: (f32, f32)) -> impl IntoElement + use<> {
-        self.hold(id, true, Some((at, whole)))
-    }
-
-    fn hold(
-        &self,
-        id: Id,
-        picture: bool,
-        part: Option<((f32, f32), (f32, f32))>,
-    ) -> impl IntoElement + use<> {
-        let (reporter, over) = (self.clone(), self.clone());
-        let hold = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, _| {
-                let bounds = match part {
-                    None => bounds,
-                    Some(((left, top), (wide, high))) => Bounds::new(
-                        bounds.origin - point(px(left), px(top)),
-                        size(px(wide), px(high)),
-                    ),
-                };
-                let track = Track { bounds, picture };
-                let over_box = hitbox.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
-                    {
-                        reporter.report(Event::Grab(id, track, event.position), window, cx);
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && picture && over_box.is_hovered(window) {
-                        over.report(Event::Over(id, track, event.position), window, cx);
-                    }
-                });
-            },
-        );
-        div()
-            .debug_selector(|| format!("track-{id}"))
-            .absolute()
-            .inset_0()
-            .child(hold.size_full())
     }
 }
 
@@ -387,7 +317,7 @@ pub fn keys(
 
 #[cfg(test)]
 mod tests {
-    use gpui::Keystroke;
+    use gpui::{Keystroke, point, size};
 
     use super::*;
 

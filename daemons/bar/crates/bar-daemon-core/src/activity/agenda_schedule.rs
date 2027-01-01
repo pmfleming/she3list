@@ -1,19 +1,12 @@
 //! Validate editor wall-time text natively before reducing it to instants.
 use super::{
     agenda_projection::date,
-    agenda_store::model::{Schedule, ScheduleMode},
+    agenda_store::model::{Schedule, ScheduleMode, validate_schedule},
 };
 use anyhow::{Context, Result, ensure};
+use bar_api::activity::agenda::Request;
 use chrono::{DateTime, Offset};
-use serde::Deserialize;
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    pub mode: ScheduleMode,
-    pub start_text: String,
-    pub end_text: String,
-    pub timezone: String,
-}
+
 pub(crate) fn parse(request: Request) -> Result<Schedule> {
     ensure!(
         request.start_text.len() <= 128
@@ -66,7 +59,7 @@ pub(crate) fn parse(request: Request) -> Result<Schedule> {
             }
         }
     };
-    schedule.validate(false)?;
+    validate_schedule(&schedule, false)?;
     Ok(schedule)
 }
 #[cfg(test)]

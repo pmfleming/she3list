@@ -215,6 +215,8 @@ pub enum Shape {
 pub struct SearchBox {
     /// It cannot be used now.
     pub asleep: bool,
+    /// Why not.
+    pub why: Option<Label>,
     /// The text it is drawn with.
     pub text: Text,
 }

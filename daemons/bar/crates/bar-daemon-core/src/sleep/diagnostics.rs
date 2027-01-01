@@ -1,19 +1,7 @@
 //! Read-only evidence, not a substitute for logind's capability/policy checks.
 use std::{fs, path::Path};
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct SleepDiagnostics {
-    pub hardware: Option<String>,
-    pub suspend_mode: Option<String>,
-    pub supported_suspend_modes: Vec<String>,
-    pub disk_swap_available: Option<bool>,
-    pub resume_device_configured: Option<bool>,
-    pub hibernate_issues: Vec<String>,
-    pub guidance: Vec<String>,
-}
+use bar_api::power::sleep::SleepDiagnostics;
 
 fn text(root: &Path, relative: &str) -> Option<String> {
     fs::read_to_string(root.join(relative))

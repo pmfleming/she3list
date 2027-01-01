@@ -16,6 +16,8 @@ use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wi
 use battery_core::used::{Line as Usage, Sums, Who, percent_of};
 use frame::text::folded;
 use frame::words::Words;
+use kit::because;
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 
@@ -64,6 +66,18 @@ impl Voice<'_> {
 
     pub fn fill(&self, sentence: &str, parts: &[&str]) -> String {
         self.words.fill(sentence, parts)
+    }
+
+    fn because(&self, because: Because) -> Reason {
+        self.words.because(because, [])
+    }
+
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
+        self.words.because(because, names)
     }
 
     /// Two sentences on one line. An empty one is left out.
@@ -291,12 +305,25 @@ impl Voice<'_> {
         }
     }
 
-    fn blocks(&self) -> String {
+    /// Why it does not sleep.
+    fn blocks(&self) -> Reason {
         if self.model.blocks(Rest::Suspend) == Some(Why::Awake) {
-            return self.say("Keep awake is on · Alt W ends it");
+            return self.because(because!("Keep awake is on · Alt W ends it"));
+        }
+        let app = self.blocker().unwrap_or_default().0;
+        match app.trim().is_empty() {
+            true => self.because(because!("An application blocks it")),
+            false => self.because_of(because!("{} blocks it"), [&app]),
+        }
+    }
+
+    /// The same for the line at rest, with what the application says of it, if that is short.
+    fn blocks_at_rest(&self) -> String {
+        let blocks = self.blocks().text().to_string();
+        if self.model.blocks(Rest::Suspend) == Some(Why::Awake) {
+            return blocks;
         }
         let (app, why) = self.blocker().unwrap_or_default();
-        let blocks = self.fill("{} blocks it", &[&app]);
         if app.chars().count() + why.chars().count() > 30 || why.is_empty() {
             return blocks;
         }
@@ -440,7 +467,7 @@ impl Voice<'_> {
             _ => {}
         }
         let now = match end {
-            RestEnd::NotPossible => self.cannot(rest),
+            RestEnd::NotPossible => self.cannot(rest).text().to_string(),
             _ if model.can(rest) == Can::Asks => return self.say("Asks for your password"),
             _ => self.say("Ready"),
         };
@@ -451,54 +478,62 @@ impl Voice<'_> {
         }
     }
 
-    pub fn cannot(&self, rest: Rest) -> String {
-        self.say(match rest {
-            Rest::Suspend => "This computer cannot suspend",
-            _ => "This computer cannot hibernate",
+    pub fn cannot(&self, rest: Rest) -> Reason {
+        self.because(match rest {
+            Rest::Suspend => because!("This computer cannot suspend"),
+            _ => because!("This computer cannot hibernate"),
         })
     }
 
     // ---- Why not ----
 
-    pub fn why(&self, why: Why) -> String {
-        self.say(match why {
-            Why::Down => "The service does not answer",
-            Why::Away => "The service is away · try again",
-            Why::NothingYet => "Nothing is known yet",
-            Why::NoBattery => "No battery here",
-            Why::NoLimits => "This battery has no limits",
-            Why::Busy => "The battery is still busy",
-            Why::Calibrating => "Calibrating: Alt C stops it",
-            Why::OncePaused => "Full charge waits: Alt P goes on",
-            Why::OnceAlready => "Charging to 100% already",
-            Why::PlugFirst => "Plug in first",
-            Why::NoLimitOn => "No limit is on: it charges full",
-            Why::NoPause => "Charging cannot be paused here",
-            Why::NoCalibrate => "This battery cannot be calibrated",
-            Why::NoModes => "Power modes are not available",
-            Why::Held => return self.fill("{} holds the mode", &[&self.holder()]),
-            Why::Switching(mode) => return self.fill("Switching to {}", &[&self.mode(mode)]),
-            Why::LevelsOn => "Levels are on",
-            Why::InUse => "In use already",
-            Why::NoTune => "This computer does not have it",
-            Why::NoIdle => "Automatic sleep is not available",
-            Why::NoNumber => "That cannot be",
-            Why::NotKnown => "Not known how it is set",
-            Why::Unanswered => "No answer yet · retry or drop",
+    pub fn why(&self, why: Why) -> Reason {
+        self.because(match why {
+            Why::Down => because!("The service does not answer"),
+            Why::Away => because!("The service is away · try again"),
+            Why::NothingYet => because!("Nothing is known yet"),
+            Why::NoBattery => because!("No battery here"),
+            Why::NoLimits => because!("This battery has no limits"),
+            Why::Busy => because!("The battery is still busy"),
+            Why::Calibrating => because!("Calibrating: Alt C stops it"),
+            Why::OncePaused => because!("Full charge waits: Alt P goes on"),
+            Why::OnceAlready => because!("Charging to 100% already"),
+            Why::PlugFirst => because!("Plug in first"),
+            Why::NoLimitOn => because!("No limit is on: it charges full"),
+            Why::NoPause => because!("Charging cannot be paused here"),
+            Why::NoCalibrate => because!("This battery cannot be calibrated"),
+            Why::NoModes => because!("Power modes are not available"),
+            Why::Held => {
+                let holder = self.holder();
+                return match holder.trim().is_empty() {
+                    true => self.because(because!("An application holds the mode")),
+                    false => self.because_of(because!("{} holds the mode"), [&holder]),
+                };
+            }
+            Why::Switching(mode) => {
+                return self.because_of(because!("Switching to {}"), [&self.mode(mode)]);
+            }
+            Why::LevelsOn => because!("Levels are on"),
+            Why::InUse => because!("In use already"),
+            Why::NoTune => because!("This computer does not have it"),
+            Why::NoIdle => because!("Automatic sleep is not available"),
+            Why::NoNumber => because!("That cannot be"),
+            Why::NotKnown => because!("Not known how it is set"),
+            Why::Unanswered => because!("No answer yet · retry or drop"),
             Why::Resting(rest) => {
-                let doing = self.say(match rest {
-                    Rest::Lock => "locking",
-                    Rest::Suspend => "suspending",
-                    Rest::Hibernate => "hibernating",
+                let doing = self.because(match rest {
+                    Rest::Lock => because!("Locking"),
+                    Rest::Suspend => because!("Suspending"),
+                    Rest::Hibernate => because!("Hibernating"),
                 });
-                return self.fill("One moment: {}", &[&doing]);
+                return self.words.within(doing, because!("One moment: {}"));
             }
             Why::Cannot(rest) => return self.cannot(rest),
             Why::Blocked | Why::Awake => return self.blocks(),
-            Why::NothingToStop => "Nothing to stop",
-            Why::NothingFailed => "Nothing has failed",
-            Why::Reading => "Reading already",
-            Why::Saving => "Still saving",
+            Why::NothingToStop => because!("Nothing to stop"),
+            Why::NothingFailed => because!("Nothing has failed"),
+            Why::Reading => because!("Reading already"),
+            Why::Saving => because!("Still saving"),
         })
     }
 
@@ -516,7 +551,7 @@ impl Voice<'_> {
             Rule::LowAt(at) => number("Low is at {}%", at),
             Rule::SevenDays => self.say("At most 7 days"),
             Rule::Order => self.say("Suspend comes before hibernate"),
-            Rule::Cannot => self.cannot(Rest::Hibernate),
+            Rule::Cannot => self.cannot(Rest::Hibernate).text().to_string(),
         }
     }
 
@@ -841,10 +876,10 @@ impl Voice<'_> {
     fn rest_at_rest(&self, rest: Rest) -> String {
         let model = self.model;
         if model.can(rest) == Can::No {
-            return self.cannot(rest);
+            return self.cannot(rest).text().to_string();
         }
         if model.blocks(rest).is_some() {
-            return self.blocks();
+            return self.blocks_at_rest();
         }
         if rest == Rest::Lock {
             return self.say("Locks before every sleep");
@@ -1007,7 +1042,7 @@ impl Voice<'_> {
             }
             if said("protect protection limits stop resume charging") {
                 return Some(match model.limits() {
-                    None => self.why(Why::NoLimits),
+                    None => self.why(Why::NoLimits).text().to_string(),
                     Some(limits) => {
                         let range = Self::range((limits.resume, limits.stop));
                         let on = if limits.on {
@@ -1028,7 +1063,7 @@ impl Voice<'_> {
             if said("calibrate") {
                 return Some(match model.why(Wish::Calibrate) {
                     None => self.say("Alt C calibrates"),
-                    Some(why) => self.fill("Calibrate: {}", &[&small(&self.why(why))]),
+                    Some(why) => self.fill("Calibrate: {}", &[&small(self.why(why).text())]),
                 });
             }
             if said("health cycles serial") {
@@ -1211,12 +1246,16 @@ impl Voice<'_> {
             return match model.reserve_guard() {
                 Guard::NotKnown => self.why(Why::NotKnown),
                 _ => self.cannot(Rest::Hibernate),
-            };
+            }
+            .text()
+            .to_string();
         };
         reserve.at = at.unwrap_or(reserve.at);
         let level = reserve.at.to_string();
         let but = match model.guard(&reserve) {
-            Guard::Cannot | Guard::NotKnown => return self.cannot(Rest::Hibernate),
+            Guard::Cannot | Guard::NotKnown => {
+                return self.cannot(Rest::Hibernate).text().to_string();
+            }
             Guard::On => return self.fill("Hibernates at {}%", &[&level]),
             Guard::Off => "off",
             Guard::Blocked => "blocked now",
@@ -1286,7 +1325,7 @@ impl Voice<'_> {
     /// What the limits do, while they are marked.
     pub fn limits_now(&self) -> String {
         let Some(limits) = self.model.limits() else {
-            return self.why(Why::NoLimits);
+            return self.why(Why::NoLimits).text().to_string();
         };
         let wanted = Self::range((limits.resume, limits.stop));
         if !limits.on {
@@ -1480,7 +1519,7 @@ impl Voice<'_> {
     pub fn word(&self, word: &Word) -> (String, Tone) {
         let warn = |text: &str| (self.say(text), Tone::Warn);
         match *word {
-            Word::Why(why) => (self.why(why), Tone::Why),
+            Word::Why(why) => (self.why(why).text().to_string(), Tone::Why),
             Word::Done(want) => self.done(want),
             Word::Failed(want, true) => {
                 (self.fill("{}: no answer", &[&self.thing(want)]), Tone::Warn)

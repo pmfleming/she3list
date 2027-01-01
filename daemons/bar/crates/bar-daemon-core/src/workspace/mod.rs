@@ -1060,7 +1060,7 @@ fn validate_context(
 }
 
 fn new_epoch() -> String {
-    crate::state::publication::Publication::new().epoch
+    crate::state::publication::epoch()
 }
 
 /// The named, or else focused, monitor and its ordinary active workspace.

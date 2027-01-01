@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use bar_api::displays::output::Observed as Output;
 use shelllist_hyprland::monitor::{self, Mode, Position, Rule};
 
 const SETTLE: Duration = Duration::from_secs(5);
@@ -9,76 +9,21 @@ const SETTLE: Duration = Duration::from_secs(5);
 // invalidates settling evidence. Topology changes and failed reads reset sooner.
 const MAX_OBSERVATION_GAP: Duration = Duration::from_secs(65);
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-pub(crate) struct Output {
-    pub id: i64,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub description: String,
-    #[serde(default)]
-    pub make: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub serial: String,
-    pub width: u32,
-    pub height: u32,
-    pub disabled: bool,
-    #[serde(default)]
-    pub focused: bool,
-    pub scale: f64,
-    #[serde(rename = "refreshRate")]
-    pub refresh_rate: f64,
-    #[serde(default)]
-    pub x: i32,
-    #[serde(default)]
-    pub y: i32,
-    #[serde(default)]
-    pub transform: u8,
-    #[serde(default, rename = "availableModes")]
-    pub available_modes: Vec<String>,
-    #[serde(default, rename = "mirrorOf", deserialize_with = "mirror_reference")]
-    pub mirror_of: String,
-    #[serde(default)]
-    pub vrr: Option<bool>,
-    #[serde(default, rename = "currentFormat")]
-    pub current_format: Option<String>,
-    #[serde(default, rename = "colorManagementPreset")]
-    pub color_management_preset: Option<String>,
-    #[serde(default, rename = "sdrBrightness")]
-    pub sdr_brightness: Option<f64>,
-    #[serde(default, rename = "sdrSaturation")]
-    pub sdr_saturation: Option<f64>,
-    #[serde(default, rename = "hardwareDetails")]
-    pub hardware_details: super::layout::advanced::Hardware,
-    // DPMS intentionally does not participate in eligibility: idle blanking
-    // must not turn another display on.
+/// What the policy needs to know of a display. DPMS is not part of it, and `Output` does not
+/// have it: idle blanking must not turn another display on.
+pub(crate) trait OutputRules: Sized {
+    fn internal(&self) -> bool;
+    fn external(&self) -> bool;
+    fn active(&self) -> bool;
+    fn mirrored(&self) -> bool;
+    fn has_active_mirrors(&self, outputs: &[Output]) -> bool;
+    fn mirror_source<'a>(&self, outputs: &'a [Output]) -> Option<&'a Output>;
+    fn usable(&self) -> bool;
+    fn command(&self, disable: bool) -> Result<shelllist_hyprland::Lua>;
 }
 
-fn mirror_reference<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<String, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Reference {
-        Name(String),
-        Id(i64),
-        None(()),
-    }
-    let value = match Reference::deserialize(deserializer)? {
-        Reference::Name(value) => value,
-        Reference::Id(value) => value.to_string(),
-        Reference::None(()) => String::new(),
-    };
-    Ok(if value == "none" || value == "-1" {
-        String::new()
-    } else {
-        value
-    })
-}
-
-impl Output {
-    pub fn internal(&self) -> bool {
+impl OutputRules for Output {
+    fn internal(&self) -> bool {
         ["eDP-", "LVDS-", "DSI-"]
             .iter()
             .any(|prefix| self.name.starts_with(prefix))
@@ -88,13 +33,13 @@ impl Output {
             .iter()
             .any(|prefix| self.name.starts_with(prefix))
     }
-    pub(super) fn active(&self) -> bool {
+    fn active(&self) -> bool {
         !self.disabled && self.width > 0 && self.height > 0
     }
-    pub(super) fn mirrored(&self) -> bool {
+    fn mirrored(&self) -> bool {
         !self.mirror_of.is_empty() && self.mirror_of != "none" && self.mirror_of != "-1"
     }
-    pub(super) fn has_active_mirrors(&self, outputs: &[Output]) -> bool {
+    fn has_active_mirrors(&self, outputs: &[Output]) -> bool {
         outputs.iter().any(|output| {
             output.active()
                 && output
@@ -102,7 +47,7 @@ impl Output {
                     .is_some_and(|source| source.name == self.name)
         })
     }
-    pub(super) fn mirror_source<'a>(&self, outputs: &'a [Output]) -> Option<&'a Output> {
+    fn mirror_source<'a>(&self, outputs: &'a [Output]) -> Option<&'a Output> {
         self.mirrored()
             .then(|| {
                 outputs
@@ -112,10 +57,10 @@ impl Output {
             .flatten()
     }
     // A mirror cannot keep a desktop alive after its source is disabled.
-    pub(super) fn usable(&self) -> bool {
+    fn usable(&self) -> bool {
         self.active() && !self.mirrored()
     }
-    pub fn command(&self, disable: bool) -> Result<shelllist_hyprland::Lua> {
+    fn command(&self, disable: bool) -> Result<shelllist_hyprland::Lua> {
         // Automatic docking may mutate only compositor-reported internal
         // connectors. Syntax encoding belongs to the shared Hyprland adapter.
         if !self.internal()

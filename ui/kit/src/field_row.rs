@@ -6,9 +6,12 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::ring;
 use crate::seam::{Id, Part, Reporter, Spot};
+use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
 
@@ -38,8 +41,6 @@ pub enum Trouble {
     Saving,
     /// It waits until another one is saved.
     Waiting,
-    /// It does not apply now.
-    Absent,
 }
 
 /// How the value takes its place.
@@ -84,11 +85,16 @@ pub struct FieldData {
     pub marker: Marker,
     /// See [`Trouble`].
     pub trouble: Trouble,
+    /// Why it does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// See [`FieldShape`].
     pub shape: FieldShape,
+    /// What stands there, if that is only words. A control or a picture is told by itself.
+    pub words: Option<SharedString>,
 }
 
-/// Draws a [`FieldData`] around a value.
+/// A line of a page: a sign, a name, and what can be set. Draws a [`FieldData`] around a
+/// value.
 #[derive(IntoElement)]
 pub struct FieldRow {
     data: FieldData,
@@ -126,17 +132,55 @@ impl FieldRow {
     }
 }
 
+impl Component for FieldRow {
+    type Data = FieldData;
+    const PURPOSE: &'static str = "A line of a page: a sign, a name, and what can be set.";
+    const SCENES: &'static [&'static str] = &["fields", "numbers", "choices"];
+
+    fn describe(data: &FieldData) -> Described {
+        let kind = Kind::Field {
+            name: data.name.clone(),
+            words: data.words.clone(),
+        };
+        // What can be pressed of a larger picture says so itself: this lies over all of it.
+        let reports = match data.shape {
+            FieldShape::Free(..) => Reports::Nothing,
+            _ => Reports::Press(Part::Field(data.id, Spot::Whole)),
+        };
+        // What stands there does not know of it. If that is only words, the line says it.
+        let trouble = data.trouble.told().filter(|_| data.words.is_none());
+        let trouble = trouble.map(|(words, tone)| {
+            let text = format!("{}: {words}", data.name).into();
+            Described::new(Kind::Status { text, tone })
+        });
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Marked, data.marker == Marker::On)
+            .is(State::Editing, data.marker == Marker::Open)
+            .is(State::Invalid, data.trouble == Trouble::Invalid)
+            .is(State::Failed, data.trouble == Trouble::Failed)
+            .is(State::Saving, data.trouble == Trouble::Saving)
+            .is(State::Waiting, data.trouble == Trouble::Waiting)
+            .reports(reports)
+            .with(trouble)
+    }
+}
+
 impl RenderOnce for FieldRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let FieldData {
             id,
             sign: name_sign,
             name,
             marker,
             trouble,
+            asleep,
             shape,
+            words: _,
         } = self.data;
+        let asleep = asleep.is_some();
         let at_work = marker != Marker::None;
         let band = match shape {
             FieldShape::Tall(band) => Some(band),
@@ -171,7 +215,7 @@ impl RenderOnce for FieldRow {
                     colours.accent_over,
                 ))
             }))
-            .children((trouble == Trouble::Absent).then(|| slash(colours.ink_soft)));
+            .children(asleep.then(|| slash(colours.ink_soft)));
         let ring = match (marker, trouble) {
             (_, Trouble::Invalid) => Some(colours.error),
             (Marker::Open, _) => Some(colours.accent_over),
@@ -182,8 +226,16 @@ impl RenderOnce for FieldRow {
             FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
             _ => None,
         };
+        // Its sign and its ring say it, and here it is in words.
+        let trouble_at = |x: Pixels, y: Pixels| {
+            said.parts.iter().map(move |said| {
+                let place = div().id("trouble").absolute().top(y).left(x);
+                said.put_on(place.size(size::SEAT_MARK), None)
+            })
+        };
         if let FieldShape::Free(x, y) = shape {
             let line = div()
+                .id(("field", id))
                 .debug_selector(|| format!("field-{id}"))
                 .absolute()
                 .inset_0()
@@ -198,7 +250,8 @@ impl RenderOnce for FieldRow {
                         .rounded_full()
                         .bg(colours.accent_over)
                 }));
-            return line.child(self.value).into_any_element();
+            let line = line.child(self.value).children(trouble_at(px(x), px(y)));
+            return said.put_on(line, Some(&self.reporter));
         }
         let value = match shape {
             FieldShape::Box => div()
@@ -263,9 +316,9 @@ impl RenderOnce for FieldRow {
             .w_full()
             .gap(space::GAP)
             // One that is a picture as wide as the card says so in its own way.
-            .opacity(match (trouble, shape) {
-                (_, FieldShape::Wide(_) | FieldShape::Page) => 1.,
-                (Trouble::Absent, _) => 0.45,
+            .opacity(match shape {
+                FieldShape::Wide(_) | FieldShape::Page => 1.,
+                _ if asleep => 0.45,
                 _ => 1.,
             })
             .children((marker == Marker::On).then(|| {
@@ -326,9 +379,21 @@ impl RenderOnce for FieldRow {
                 .child(seat)
                 .child(label.child(name)),
         };
-        self.reporter
-            .attach(line.child(value), Part::Field(id, Spot::Whole))
-            .into_any_element()
+        let line = line.child(value).children(trouble_at(px(0.), px(0.)));
+        said.put_on(line, Some(&self.reporter))
+    }
+}
+
+impl Trouble {
+    /// That in words, and how it sounds.
+    fn told(self) -> Option<(&'static str, Tone)> {
+        Some(match self {
+            Self::None => return None,
+            Self::Invalid => ("Not valid", Tone::Error),
+            Self::Failed => ("Not saved", Tone::Error),
+            Self::Saving => ("Being saved", Tone::Busy),
+            Self::Waiting => ("Waits to be saved", Tone::Warn),
+        })
     }
 }
 
@@ -371,17 +436,30 @@ impl gpui::ParentElement for Card {
     }
 }
 
+impl Component for Card {
+    type Data = Self;
+    const PURPOSE: &'static str = "A card that holds the fields that belong together.";
+    const SCENES: &'static [&'static str] = &["fields", "numbers"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full()
-            .px(space::PAGE)
-            .py(space::SMALL)
-            .rounded(radius::CORNER)
-            .bg(palette(cx).tile)
-            .children(self.0)
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .px(space::PAGE)
+                .py(space::SMALL)
+                .rounded(radius::CORNER)
+                .bg(palette(cx).tile)
+                .children(self.0),
+        )
     }
 }

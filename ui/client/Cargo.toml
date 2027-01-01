@@ -19,6 +19,8 @@ shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" 
 
 [dev-dependencies]
 app-api = { path = "../../api/app" }
+bar-api = { path = "../../api/bar" }
+clip-api = { path = "../../api/clip" }
 proptest = "1"
 rustix = { version = "1", features = ["process"] }
 tempfile = "3"

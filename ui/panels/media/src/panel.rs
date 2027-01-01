@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use frame::parts::*;
 use frame::words::{Instead, Words};
+use kit::because;
 use kit::picture::Picture;
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Layout, Value, Zone};
@@ -318,8 +319,8 @@ impl Media {
     /// Why the core says no, for a label.
     fn why(&mut self, wish: Wish) -> Option<Label> {
         let why = self.model.why(wish)?;
-        let text = self.voice().why(why);
-        Some(self.words.keep(text))
+        let why = self.voice().why(why);
+        Some(self.words.keep_reason(why))
     }
 
     /// The same, but not because something else is under way: that passes, and a
@@ -346,6 +347,7 @@ impl Media {
             has_page: true,
             search: Some(SearchBox {
                 asleep: false,
+                why: None,
                 text: Vec::new(),
             }),
             rows,
@@ -428,7 +430,7 @@ impl Media {
 
     /// The page, or what stands in its place.
     fn page(&mut self, bare: bool, nothing: bool, view: &mut View) {
-        let none = nothing.then(|| self.words.label("Nothing is selected"));
+        let none = nothing.then(|| self.words.why(because!("Nothing is selected")));
         let why = |it: &mut Self, wish| none.or_else(|| it.why(wish));
         let main = self.main_name();
         let page = Place::Page;
@@ -484,7 +486,7 @@ impl Media {
         self.keys_of_the_tabs(none, view);
 
         let asleep = none.or_else(|| match (bare, self.why(Wish::PlayOrPause)) {
-            (true, None) => Some(self.words.label("No player is open")),
+            (true, None) => Some(self.words.why(because!("No player is open"))),
             (true, why) => why,
             _ => None,
         });
@@ -627,7 +629,10 @@ impl Media {
         let keeper = self.model.kept.and_then(|id| self.model.player(id));
         let keeper = keeper.map(|it| self.voice().name(it));
         let no_bar = self.why_for_long(Wish::FollowOrNot);
-        let no = down.then(|| self.words.label("The media service does not answer"));
+        let no = down.then(|| {
+            self.words
+                .why(because!("The media service does not answer"))
+        });
         let shows = self.model.show_short;
         let w = &mut self.words;
         view.tabs = vec![

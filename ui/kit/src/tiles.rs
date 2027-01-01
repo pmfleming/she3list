@@ -2,15 +2,18 @@
 //! the bar in each of them.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use crate::choice::ring;
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
+use crate::tip::says_why;
 use crate::tokens::{radius, space, text};
 
 /// A piece as the bar shows it: its picture and the buttons beside it.
@@ -31,17 +34,19 @@ pub struct TileData {
     pub name: SharedString,
     /// Its picture.
     pub strip: Strip,
-    /// It cannot be chosen now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be chosen now. It still reports presses.
+    pub asleep: Option<Reason>,
 }
 
-/// Draws the tiles of a field.
+/// One of several, each drawn as it would look.
 #[derive(IntoElement)]
 pub struct Tiles {
     /// The field they belong to.
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The tiles in their order.
     pub tiles: Vec<TileData>,
     /// The chosen one.
@@ -52,12 +57,48 @@ pub struct Tiles {
     pub reporter: Reporter,
 }
 
+impl Tiles {
+    /// A tile fades by itself only while its field applies: else all of the field fades, and
+    /// it would fade twice.
+    fn fades(field: Option<&Reason>, tile: &TileData) -> bool {
+        field.is_none() && tile.asleep.is_some()
+    }
+}
+
+impl Component for Tiles {
+    type Data = Self;
+    const PURPOSE: &'static str = "One of several, each drawn as it would look.";
+    const SCENES: &'static [&'static str] = &["clocks"];
+
+    fn describe(data: &Self) -> Described {
+        let tiles = data.tiles.iter().map(|tile| {
+            let kind = Kind::Option {
+                name: tile.name.clone(),
+                chosen: data.chosen == Some(tile.id),
+            };
+            Described::new(kind)
+                .asleep(data.asleep.as_ref().or(tile.asleep.as_ref()).cloned())
+                .reports(Reports::Press(Part::Field(data.id, Spot::Option(tile.id))))
+        });
+        let kind = Kind::Choice {
+            name: data.name.clone(),
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.editing)
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with(tiles)
+    }
+}
+
 impl RenderOnce for Tiles {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let field = self.id;
-        let tiles = self.tiles.into_iter().map(|tile| {
+        let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
             let on = self.chosen == Some(tile.id);
+            let fades = Self::fades(self.asleep.as_ref(), &tile);
             let (ground, over, ink) = if on {
                 (colours.chosen, colours.chosen, colours.on_chosen)
             } else {
@@ -85,9 +126,6 @@ impl RenderOnce for Tiles {
             let shape = div()
                 .id(("tile", field * 100 + tile.id))
                 .debug_selector(|| format!("option-{field}-{}", tile.id))
-                .role(Role::RadioButton)
-                .aria_label(tile.name.clone())
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .relative()
                 .flex()
                 .flex_col()
@@ -100,7 +138,7 @@ impl RenderOnce for Tiles {
                 .rounded(radius::CORNER)
                 .bg(ground)
                 .hover(|style| style.bg(over))
-                .opacity(if tile.asleep { 0.45 } else { 1. })
+                .opacity(if fades { 0.45 } else { 1. })
                 .text(text::TEXT)
                 .text_color(ink)
                 .child(bar)
@@ -110,17 +148,42 @@ impl RenderOnce for Tiles {
                     radius::CORNER,
                     colours.accent_over,
                 ));
-            self.reporter
-                .attach(shape, Part::Field(field, Spot::Option(tile.id)))
+            said.put_on(says_why(shape, said.asleep.as_ref()), Some(&self.reporter))
         });
-        div()
+        let group = div()
             .id(("tiles", field))
-            .role(Role::RadioGroup)
-            .aria_label(self.name)
             .flex()
             .w_full()
             .my(px(5.))
             .gap(space::ITEM)
-            .children(tiles)
+            .children(tiles);
+        said.put_on(group, Some(&self.reporter))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Strip, TileData, Tiles};
+    use crate::because;
+    use crate::icons::Sign;
+    use crate::picture::Cover;
+
+    #[test]
+    fn a_tile_fades_once() {
+        let tile = |asleep: bool| TileData {
+            id: 1,
+            name: "Tracks".into(),
+            strip: Strip {
+                cover: Cover::Sign(Sign::Note),
+                buttons: Vec::new(),
+            },
+            asleep: asleep.then(|| because!("It has no tracks").into()),
+        };
+        let off = because!("Nothing plays").into();
+        assert!(Tiles::fades(None, &tile(true)));
+        assert!(!Tiles::fades(None, &tile(false)));
+        // The line of the field around them fades, and they with it.
+        assert!(!Tiles::fades(Some(&off), &tile(true)));
+        assert!(!Tiles::fades(Some(&off), &tile(false)));
     }
 }

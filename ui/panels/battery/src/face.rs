@@ -6,35 +6,39 @@ use battery_core::seam::{Can, Does, Lid, Rest};
 use battery_core::show::{ModeEnd, RestEnd};
 use battery_core::used::Sums;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook, Placed,
-    QuestionLook, Stands,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    Placed, QuestionLook, Stands,
 };
 use frame::{Looks, Meant};
-use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _};
-use gpui::{div, px};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, div, px,
+};
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
+use kit::declare::{Described, Kind as Told, Reports};
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Ends, Fact, RowData, Work};
-use kit::seam::{Grip, Reporter};
+use kit::seam::{Grip, Part, Reporter, Spot as On};
 use kit::status::Tone;
 use kit::theme::palette;
 use kit::tip::Tip;
 use kit::tokens::{Hue, Palette};
-use kit::vessel::Grips;
+use kit::vessel::{Grips, GripsData};
 use kit::{Art, Cell, Fill, Icon, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::field::{Control, Field};
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, StateId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, StateId, TabId};
 use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
 
 use crate::board::{Cut, Spot, WIDE, high_in, struck, words};
 use crate::ids::*;
-use crate::levels::{Boxed, fill, mode_sign, numbers, places, rows};
+use crate::levels::{Boxed, fill, mode_sign, numbers, places, rows, seat};
 use crate::panel::{Battery, Pointed, does_at};
 use crate::said::{LIDS, hour};
 use crate::{band, energy, health, history, levels, sleep};
@@ -430,7 +434,21 @@ fn tips(cuts: Vec<Cut>) -> impl Iterator<Item = AnyElement> {
     cuts.into_iter().enumerate().map(tip)
 }
 
+/// A picture that is a field: the hand takes it anywhere, and it says what it is.
+fn dragged(kind: Told, id: FieldId, asleep: Option<Reason>, to: &Reporter, it: Div) -> AnyElement {
+    let said = Described::new(kind)
+        .asleep(asleep)
+        .reports(Reports::Press(Part::Field(id.0, On::Whole)))
+        .with_picture(id.0);
+    let place = it.child(said.track(to)).id(("own", id.0));
+    said.put_on(place, Some(to)).into_any_element()
+}
+
 impl Looks for Battery {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Search power")
     }
@@ -646,11 +664,23 @@ impl Looks for Battery {
         }
     }
 
-    fn own(&self, engine: &Engine, field: &Field, reporter: &Reporter, cx: &App) -> AnyElement {
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        cx: &App,
+    ) -> AnyElement {
         let colours = palette(cx);
         let wide = measured(cx);
         let voice = self.voice();
         let id = field.id;
+        let name = self.words.text(field.name).into();
+        let value: SharedString = match &field.control {
+            Control::Own { value, .. } => string(value).into(),
+            _ => SharedString::default(),
+        };
         match id {
             MOMENT => {
                 let data = history::chart(voice, self.moment(), colours);
@@ -669,14 +699,17 @@ impl Looks for Battery {
                 };
                 let (marks, cuts) = energy::rows(voice, sum, place, colours, &wide);
                 let [_, _, w, h] = energy::apps_at(voice.high);
-                let place = drawn(marks, (w, h)).child(reporter.track(id.0, true));
-                place.children(tips(cuts)).into_any_element()
+                let value = Some(value);
+                let place = drawn(marks, (w, h));
+                let place = dragged(Told::Picture { name, value }, id, asleep, reporter, place);
+                let both = div().relative().child(place);
+                both.children(tips(cuts)).into_any_element()
             }
             ON_BATTERY | PLUGGED => {
                 let plugged = id == PLUGGED;
                 let marks = sleep::marks(voice, plugged, field.off, colours, &wide);
                 let place = drawn(marks, kit::lane::SIZE);
-                place.child(reporter.track(id.0, true)).into_any_element()
+                dragged(Told::Slider { name, value }, id, asleep, reporter, place)
             }
             _ => {
                 let how = Boxed {
@@ -684,19 +717,21 @@ impl Looks for Battery {
                     open: self.open == Some(id),
                     saving: self.is_saving(id),
                 };
-                let _ = engine;
+                let editing = how.open;
                 let marks = numbers(voice, id, how, colours);
-                let areas = places(&self.model, id, voice.high)
-                    .into_iter()
-                    .map(|it| it.1);
-                let grips = Grips {
+                let places = places(&self.model, id, voice.high).into_iter();
+                let data = GripsData {
                     id: id.0,
-                    areas: areas.collect(),
+                    name,
+                    value,
+                    asleep,
+                    editing,
+                    seat: seat(&self.model, id, voice.high),
+                    places: places.map(|it| it.1).collect(),
                     whole: (WIDE, voice.high),
-                    reporter: reporter.clone(),
                 };
                 drawn(marks, (WIDE, voice.high))
-                    .child(grips)
+                    .child(Grips::new(data, reporter))
                     .into_any_element()
             }
         }
@@ -742,16 +777,16 @@ impl Looks for Battery {
         self.points(over)
     }
 
-    fn enter(&self, _: &Engine) -> Option<SharedString> {
+    fn enter(&self, _: &Engine) -> EnterLook {
         // Beside the ways out of a failure there is no room for it.
         let offers = self.state != PREFS && self.is_hinted(AGAIN_HINT);
-        Some(match self.here(self.state) {
-            Some(_) if offers => SharedString::default(),
-            Some(row) => self.voice().enter(row).into(),
-            None if self.state == NOTHING => self.words.show("Clear"),
-            None if self.home() == DOWN => self.words.show("Ask again"),
-            None => SharedString::default(),
-        })
+        match self.here(self.state) {
+            Some(_) if offers => EnterLook::Nothing,
+            Some(row) => EnterLook::Main(Some(self.voice().enter(row).into())),
+            None if self.state == NOTHING => EnterLook::Main(Some(self.words.show("Clear"))),
+            None if self.home() == DOWN => EnterLook::Main(Some(self.words.show("Ask again"))),
+            None => EnterLook::Nothing,
+        }
     }
 
     fn left(&self) -> Option<f32> {

@@ -149,17 +149,32 @@ pub fn places(model: &Model, id: FieldId, high: f32) -> Vec<(Line, Area)> {
     {
         if lines_of(id).contains(line) {
             all.extend(areas.into_iter().map(|area| (*line, area)));
-            let [x, y, w, h] = number_box(*line, &rows);
-            let area = Area {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            };
-            all.push((*line, area));
+            all.push((*line, area(number_box(*line, &rows))));
         }
     }
     all
+}
+
+/// Where the numbers of a field stand.
+pub fn seat(model: &Model, id: FieldId, high: f32) -> Area {
+    let rows = rows(model.has_several(), high);
+    let boxes = lines_of(id)
+        .iter()
+        .map(|line| area(number_box(*line, &rows)));
+    let both = |a: Area, b: Area| Area {
+        bottom: b.bottom,
+        ..a
+    };
+    boxes.reduce(both).unwrap_or(area([0., 0., WIDE, high]))
+}
+
+fn area([x, y, w, h]: Spot) -> Area {
+    Area {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
 /// What the hand has taken.

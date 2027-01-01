@@ -1,6 +1,8 @@
 //! What the core tells, in words.
 
 use frame::words::Words;
+use kit::because;
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 use media_core::model::{Doing, Model, Player};
@@ -25,15 +27,6 @@ pub fn hour(minute: u32) -> String {
     format!("{:02}:{:02}", minute / 60 % 24, minute % 60)
 }
 
-/// A sentence for the middle of another one.
-fn low(sentence: &str) -> String {
-    let mut letters = sentence.chars();
-    match letters.next() {
-        Some(first) => first.to_lowercase().chain(letters).collect(),
-        None => String::new(),
-    }
-}
-
 /// The panel's words and its record, which is all a sentence needs.
 #[derive(Clone, Copy)]
 pub struct Voice<'a> {
@@ -44,6 +37,18 @@ pub struct Voice<'a> {
 impl Voice<'_> {
     fn say(&self, text: &str) -> String {
         self.words.say(text)
+    }
+
+    fn because(&self, because: Because) -> Reason {
+        self.words.because(because, [])
+    }
+
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
+        self.words.because(because, names)
     }
 
     fn fill(&self, sentence: &str, parts: &[&str]) -> String {
@@ -108,14 +113,18 @@ impl Voice<'_> {
     }
 
     /// "30 s back"
-    fn step(&self, by: i64) -> String {
+    fn step(&self, by: i64) -> Reason {
         let far = by.unsigned_abs().to_string();
-        let way = if by < 0 { "{} s back" } else { "{} s on" };
-        self.fill(way, &[&far])
+        let way = if by < 0 {
+            because!("{} s back")
+        } else {
+            because!("{} s on")
+        };
+        self.because_of(way, [&far])
     }
 
-    /// What is under way.
-    pub fn doing(&self, doing: Doing) -> String {
+    /// What is under way. It is also why something else has to wait.
+    pub fn doing(&self, doing: Doing) -> Reason {
         let players: Vec<PlayerId> = match &self.model.errand {
             Some(errand) => errand.parts.iter().filter_map(|it| it.player).collect(),
             None => Vec::new(),
@@ -125,52 +134,55 @@ impl Voice<'_> {
         let (name, app) = (name.unwrap_or_default(), app.unwrap_or_default());
         match doing {
             Doing::Pausing => match players.len() {
-                0 | 1 => self.fill("Pausing {}", &[&name]),
-                2 => self.say("Pausing both"),
-                all => self.fill("Pausing all {}", &[&all.to_string()]),
+                0 | 1 => self.because_of(because!("Pausing {}"), [&name]),
+                2 => self.because(because!("Pausing both")),
+                all => self.because_of(because!("Pausing all {}"), [&all.to_string()]),
             },
-            Doing::Starting => self.fill("Starting {}", &[&name]),
-            Doing::Going(to) => self.fill("Going to {}", &[&clock(to / 1000)]),
+            Doing::Starting => self.because_of(because!("Starting {}"), [&name]),
+            Doing::Going(to) => self.because_of(because!("Going to {}"), [&clock(to / 1000)]),
             Doing::Stepping(by) => self.step(by),
-            Doing::Turning(true) => self.fill("Next in {}", &[&app]),
-            Doing::Turning(false) => self.fill("Previous in {}", &[&app]),
-            Doing::Keeping => self.fill("Keeping {}", &[&name]),
-            Doing::Following => self.say("Letting the bar follow"),
-            Doing::Setting(_) => self.say("Saving the bar buttons"),
-            Doing::Ruling(_) => self.say("Saving"),
-            Doing::Checking => self.fill("Asking {}", &[&app]),
+            Doing::Turning(true) => self.because_of(because!("Next in {}"), [&app]),
+            Doing::Turning(false) => self.because_of(because!("Previous in {}"), [&app]),
+            Doing::Keeping => self.because_of(because!("Keeping {}"), [&name]),
+            Doing::Following => self.because(because!("Letting the bar follow")),
+            Doing::Setting(_) => self.because(because!("Saving the bar buttons")),
+            Doing::Ruling(_) => self.because(because!("Saving")),
+            Doing::Checking => self.because_of(because!("Asking {}"), [&app]),
         }
     }
 
     /// Why something cannot be done.
-    pub fn why(&self, why: Why) -> String {
-        let of = |sentence, id| self.fill(sentence, &[&self.app_of(id)]);
-        let named = |sentence, id| self.fill(sentence, &[&self.name_of(id)]);
+    pub fn why(&self, why: Why) -> Reason {
+        let of = |sentence, id| self.because_of(sentence, [&self.app_of(id)]);
+        let named = |sentence, id| self.because_of(sentence, [&self.name_of(id)]);
         match why {
-            Why::Down => self.say("The media service does not answer"),
-            Why::NoPlayer => self.say("No player is open"),
-            Why::NotChosen => self.say("Nothing is selected"),
-            Why::OnlyShort => self.say("Only short sounds are here"),
-            Why::Closed(id) => of("{} was closed", id),
-            Why::NoPlay(id) => of("{} cannot be started from here", id),
-            Why::NoPause(id) => of("{} cannot be paused from here", id),
-            Why::NoWindow(id) => of("{} has no window to show", id),
-            Why::NoPrevious(id) => of("{} gives no previous", id),
-            Why::NoNext(id) => of("{} gives no next", id),
-            Why::NoSeek(id) => of("{} allows no other place", id),
-            Why::NoLength => self.say("No length told, so no place to choose"),
-            Why::NoAim => self.say("Choose a place first: Alt T"),
-            Why::AtEnd => self.say("At its end already"),
-            Why::AtStart => self.say("At its start already"),
-            Why::Pausing => self.say("Pausing already"),
-            Why::Busy(doing) => self.fill("Wait: {}", &[&low(&self.doing(doing))]),
-            Why::Reading => self.say("Looking already"),
-            Why::Quiet => self.say("Nothing plays"),
-            Why::NoDoubt => self.say("Nothing waits for an answer"),
-            Why::JustPaused => self.say("Paused just now · press again to play"),
-            Why::JustPlayed(id) => named("{} plays since a moment ago · press again to pause", id),
-            Why::JustEnded(id) => named("{} has just ended · press again", id),
-            Why::JustTook(id) => named("{} has just taken the bar", id),
+            Why::Down => self.because(because!("The media service does not answer")),
+            Why::NoPlayer => self.because(because!("No player is open")),
+            Why::NotChosen => self.because(because!("Nothing is selected")),
+            Why::OnlyShort => self.because(because!("Only short sounds are here")),
+            Why::Closed(id) => of(because!("{} was closed"), id),
+            Why::NoPlay(id) => of(because!("{} cannot be started from here"), id),
+            Why::NoPause(id) => of(because!("{} cannot be paused from here"), id),
+            Why::NoWindow(id) => of(because!("{} has no window to show"), id),
+            Why::NoPrevious(id) => of(because!("{} gives no previous"), id),
+            Why::NoNext(id) => of(because!("{} gives no next"), id),
+            Why::NoSeek(id) => of(because!("{} allows no other place"), id),
+            Why::NoLength => self.because(because!("No length told, so no place to choose")),
+            Why::NoAim => self.because(because!("Choose a place first: Alt T")),
+            Why::AtEnd => self.because(because!("At its end already")),
+            Why::AtStart => self.because(because!("At its start already")),
+            Why::Pausing => self.because(because!("Pausing already")),
+            Why::Busy(doing) => {
+                let doing = self.doing(doing);
+                self.words.within(doing, because!("Wait: {}"))
+            }
+            Why::Reading => self.because(because!("Looking already")),
+            Why::Quiet => self.because(because!("Nothing plays")),
+            Why::NoDoubt => self.because(because!("Nothing waits for an answer")),
+            Why::JustPaused => self.because(because!("Paused just now · press again to play")),
+            Why::JustPlayed(id) => named(because!("{} has just begun · press again to pause"), id),
+            Why::JustEnded(id) => named(because!("{} has just ended · press again"), id),
+            Why::JustTook(id) => named(because!("{} has just taken the bar"), id),
         }
     }
 
@@ -195,7 +207,7 @@ impl Voice<'_> {
         let plain = |text| (text, Tone::Plain);
         let bad = |text| (text, Tone::Warn);
         match word {
-            Word::Why(why) => (self.why(*why), Tone::Why),
+            Word::Why(why) => (self.why(*why).text().to_string(), Tone::Why),
             Word::Paused { name, at, still } => {
                 let name = string(name);
                 let said = match at {
@@ -230,7 +242,7 @@ impl Voice<'_> {
             Word::IsPaused(name) => good(with("{} is paused", name)),
             Word::At { name, at } => good(self.fill("{} at {}", &[&string(name), &clock(*at)])),
             Word::Stepped { name, by } => {
-                good(self.fill("{} · {}", &[&string(name), &self.step(*by)]))
+                good(self.fill("{} · {}", &[&string(name), self.step(*by).text()]))
             }
             Word::Began(name) => plain(with("{} began · nothing jumped", name)),
             Word::StartedElsewhere(name) => plain(with("{} was started elsewhere", name)),
@@ -295,7 +307,7 @@ impl Voice<'_> {
     pub fn bottom(&self, say: Say) -> String {
         match say {
             Say::Down => self.say("Media service unavailable"),
-            Say::Doing(doing) => self.doing(doing),
+            Say::Doing(doing) => self.doing(doing).text().to_string(),
             Say::Reading => self.say("Looking for media players"),
             Say::MayPlay(id) => self.fill("{} may still play", &[&self.name_of(id)]),
             Say::Closed(id, at) => {

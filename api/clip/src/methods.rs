@@ -50,7 +50,8 @@ fn entry(edge: Option<u32>) -> EntryParams {
 }
 
 shelllist_daemon_core::declare_api! {
-    reply: Reply;
+    daemons: [crate::ClipDaemon];
+    reply: Reply, published: published;
     SessionBegin {
         name: "clipboard.session.begin", params: Value, result: Session, handler: session_begin,
         reply: |session| Reply::Session { session }, response_key: "session",
@@ -69,7 +70,7 @@ shelllist_daemon_core::declare_api! {
     SessionWait {
         name: "clipboard.session.wait", params: SessionParams, result: Session, handler: session_wait,
         reply: |session| Reply::Session { session }, response_key: "session",
-        policy: READ, stream: None::<&str>, example: session(),
+        policy: READ, example: session(),
     }
     HistoryQuery {
         name: "clipboard.history.query", params: QueryParams, result: HistoryReply, handler: history_query,
@@ -86,12 +87,12 @@ shelllist_daemon_core::declare_api! {
     Details {
         name: "clipboard.entry.details", params: EntryParams, result: EntryDetails, handler: details,
         reply: |entry| Reply::Entry { entry }, response_key: "entry",
-        policy: READ, stream: None::<&str>, example: entry(None),
+        policy: READ, example: entry(None),
     }
     Thumbnail {
         name: "clipboard.entry.thumbnail", params: EntryParams, result: EntryThumbnail, handler: thumbnail,
         reply: |thumbnail| Reply::Thumbnail { thumbnail }, response_key: "thumbnail",
-        policy: READ, stream: None::<&str>, example: entry(Some(512)),
+        policy: READ, example: entry(Some(512)),
     }
     Action {
         name: "clipboard.entry.action", params: ActionParams, result: Operation, handler: action,
@@ -119,7 +120,7 @@ shelllist_daemon_core::declare_api! {
     EditCancel {
         name: "clipboard.entry.edit.cancel", params: EditCancelParams, result: EditCancelled, handler: edit_cancel,
         reply: |edit| Reply::EditCancelled { edit }, response_key: "edit",
-        policy: EFFECT, stream: None::<&str>, example: EditCancelParams { edit_id: "edit-opaque".into() },
+        policy: EFFECT, example: EditCancelParams { edit_id: "edit-opaque".into() },
     }
     SetPaused {
         name: "clipboard.capture.setPaused", params: PauseParams, result: PauseReply, handler: set_paused,
@@ -159,18 +160,18 @@ shelllist_daemon_core::declare_api! {
     GetSettings {
         name: "clipboard.settings.get", params: Value, result: SettingsReply, handler: get_settings,
         reply: Reply::Settings, response_key: "settings", whole_body: true,
-        policy: READ, stream: None::<&str>, example: json!({}),
+        policy: READ, example: json!({}),
     }
     UpdateSettings {
         name: "clipboard.settings.update", params: SettingsUpdate, result: ClipboardSettings, handler: update_settings,
         reply: |settings| Reply::SettingsUpdated { settings }, response_key: "settings",
-        policy: EFFECT, stream: None::<&str>,
+        policy: EFFECT,
         example: SettingsUpdate { max_entries: Some(1000), max_entry_bytes: Some(16_777_216), collapse_self_echoes: Some(true), ..SettingsUpdate::default() },
     }
     WipePrepare {
         name: "clipboard.history.wipe.prepare", params: Value, result: Challenge, handler: wipe_prepare,
         reply: |challenge| Reply::Challenge { challenge }, response_key: "challenge",
-        policy: EFFECT, stream: None::<&str>, example: json!({}),
+        policy: EFFECT, example: json!({}),
     }
     WipeCommit {
         name: "clipboard.history.wipe.commit", params: WipeParams, result: Operation, handler: wipe_commit,
@@ -181,15 +182,16 @@ shelllist_daemon_core::declare_api! {
     OperationStatus {
         name: "clipboard.operation.status", params: OperationStatusParams, result: Operation, handler: operation_status,
         reply: |operation| Reply::Operation { operation }, response_key: "operation",
-        policy: READ, stream: None::<&str>,
+        policy: READ,
         example: OperationStatusParams { operation_id: "operation-opaque".into() },
     }
 }
 
-/// A method in the frozen contract of clip.
-pub(crate) fn registry_entry(method: Method) -> Value {
-    let mut entry = method.registry_entry();
+/// The entry of a method in the frozen contract of clip.
+fn published(method: Method, mut entry: Value) -> Value {
     if let Some(entry) = entry.as_object_mut() {
+        // There, a method without a stream says so.
+        entry.entry("stream").or_insert(Value::Null);
         for name in ["params_schema", "result_schema", "policy"] {
             entry.remove(name);
         }

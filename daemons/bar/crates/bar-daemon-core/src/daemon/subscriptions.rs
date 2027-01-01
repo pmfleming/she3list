@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use super::owner::Owner;
-use serde_json::{Value, json};
+use bar_api::replies::{
+    Cancelled, ErrorCode, RequestKind, Subscribed, Subscription, error, success,
+};
+use serde_json::Value;
 use shelllist_daemon_tokio::{EventCorrelation, EventEmitter, OwnedTaskRegistry, directed_emitter};
 use tokio::sync::broadcast::error::RecvError;
 use zbus::{message::Header, object_server::SignalEmitter};
@@ -25,7 +28,7 @@ impl BarDaemon {
     pub(super) fn new(api: ApiService, state: StateStore) -> Self {
         Self {
             boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
-                shelllist_daemon_core::ApiIdentity::new(protocol::NAME, protocol::VERSION as u32),
+                bar_api::API,
                 64,
                 16,
                 state.component().request_bytes(),
@@ -73,8 +76,11 @@ impl BarDaemon {
                 if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(params_json) {
                     return protocol::invalid_params_json(&error).to_string();
                 }
-                return api::error("owner-required", "search requires a transport owner")
-                    .to_string();
+                return error(
+                    ErrorCode::OwnerRequired,
+                    "search requires a transport owner",
+                )
+                .to_string();
             };
             let search = self.search.clone();
             let owner = owner.clone();
@@ -93,8 +99,11 @@ impl BarDaemon {
             "battery.operation.start" | "battery.operation.status" | "battery.operation.cancel"
         ) {
             let Some(owner) = lifetime.as_ref() else {
-                return api::error("owner-required", "operation requires a transport owner")
-                    .to_string();
+                return error(
+                    ErrorCode::OwnerRequired,
+                    "operation requires a transport owner",
+                )
+                .to_string();
             };
             return admitted.encode(
                 &self
@@ -128,15 +137,15 @@ impl BarDaemon {
         if let Some(stream) = streams.iter().find(|stream| {
             !protocol::STREAMS.contains(&stream.as_str()) || !self.state.owns_stream(stream)
         }) {
-            return api::error(
-                "unsupported-stream",
+            return error(
+                ErrorCode::UnsupportedStream,
                 format!("Unsupported bar-api stream: {stream}"),
             )
             .to_string();
         }
         let id = self.subscriptions.next_id("subscription");
         let state = self.state.clone();
-        if let Err(error) = self.subscriptions.spawn_until(
+        if let Err(cause) = self.subscriptions.spawn_until(
             id.clone(),
             owner.as_ref().map(|owner| owner.name().to_owned()),
             async move {
@@ -148,9 +157,10 @@ impl BarDaemon {
             },
             forward_events(state, emitter, id.clone(), streams),
         ) {
-            return api::error("subscription-unavailable", error.to_string()).to_string();
+            return error(ErrorCode::SubscriptionUnavailable, cause.to_string()).to_string();
         }
-        api::success(json!({ "subscription": { "id": id } })).to_string()
+        let subscription = Subscription { id };
+        success(Subscribed { subscription }).to_string()
     }
 
     pub(super) async fn cancel_owned(&self, request_id: &str, owner: Option<&str>) -> String {
@@ -159,11 +169,14 @@ impl BarDaemon {
             Err(response) => return response,
         };
         if self.subscriptions.cancel_owned(request_id, owner).await {
-            return api::success(json!({ "cancelled": request_id, "kind": "subscription" }))
-                .to_string();
+            let cancelled = Cancelled {
+                cancelled: request_id.into(),
+                kind: RequestKind::Subscription,
+            };
+            return success(cancelled).to_string();
         }
-        api::error(
-            "request-not-found",
+        error(
+            ErrorCode::RequestNotFound,
             format!("No active request named {request_id}"),
         )
         .to_string()
@@ -285,6 +298,9 @@ async fn emit_event(emitter: &EventEmitter<'_>, event: Event) {
         tracing::warn!(%stream, %error, "bar-api event could not be emitted");
     }
 }
+
+#[cfg(test)]
+mod wire_text;
 
 #[cfg(test)]
 mod tests {

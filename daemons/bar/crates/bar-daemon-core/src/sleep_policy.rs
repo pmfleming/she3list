@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+pub(crate) use bar_api::power::sleep::{LidAction, SleepPolicy, SleepPolicyState, SleepProfile};
 use shelllist_daemon_core::XdgRoot;
 use tokio::sync::Mutex;
 
@@ -23,59 +23,26 @@ pub(crate) use hypridle::run;
 static POLICY_WRITE: Mutex<()> = Mutex::const_new(());
 const MAX_MINUTES: u32 = bar_battery_helper_api::MAX_MINUTES;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SleepProfile {
-    /// Zero disables automatic sleep.
-    pub sleep_minutes: u32,
-    /// Additional time asleep, not another inactivity deadline. Zero means suspend only.
-    pub hibernate_minutes: u32,
-}
-
-impl Default for SleepProfile {
-    fn default() -> Self {
-        Self {
-            sleep_minutes: 30,
-            hibernate_minutes: 0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SleepPolicy {
-    /// Older policies retain logind's declarative lid behavior.
-    #[serde(default)]
-    pub lid_action: lid::LidAction,
-    #[serde(default)]
-    pub critical_battery: critical::Policy,
-    pub same_profile: bool,
-    pub battery: SleepProfile,
-    pub plugged: SleepProfile,
-}
-
-impl Default for SleepPolicy {
-    fn default() -> Self {
-        Self {
-            lid_action: lid::LidAction::System,
-            critical_battery: critical::Policy::default(),
-            same_profile: true,
-            battery: SleepProfile::default(),
-            plugged: SleepProfile::default(),
-        }
-    }
-}
-
-impl SleepPolicy {
+/// What a policy means.
+pub(crate) trait PolicyRules: Sized {
     // The general idle/lid API does not own critical-battery settings. Clients
     // may omit this field (serde defaults) or submit an older full snapshot.
+    fn with_stored_critical(self, previous: &Self) -> Self;
+    fn validate(&self) -> Result<()>;
+    fn profile(&self, plugged: bool) -> &SleepProfile;
+    fn uses_timed_hibernation(&self) -> bool;
+    fn idle_profile(&self, plugged: bool, expected_minutes: u32) -> Result<&SleepProfile>;
+    fn profile_name(&self, plugged: bool) -> &'static str;
+}
+
+impl PolicyRules for SleepPolicy {
     fn with_stored_critical(mut self, previous: &Self) -> Self {
         self.critical_battery = previous.critical_battery;
         self
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.critical_battery.validate()?;
+    fn validate(&self) -> Result<()> {
+        critical::validate_policy(&self.critical_battery)?;
         for profile in [&self.battery, &self.plugged] {
             if profile.sleep_minutes > MAX_MINUTES || profile.hibernate_minutes > MAX_MINUTES {
                 bail!("sleep and hibernate delays must be 0 (Never) or 1–10080 minutes");
@@ -84,7 +51,7 @@ impl SleepPolicy {
         Ok(())
     }
 
-    pub(crate) fn profile(&self, plugged: bool) -> &SleepProfile {
+    fn profile(&self, plugged: bool) -> &SleepProfile {
         if self.same_profile || !plugged {
             &self.battery
         } else {
@@ -95,7 +62,7 @@ impl SleepPolicy {
     fn uses_timed_hibernation(&self) -> bool {
         [self.profile(false), self.profile(true)].iter().any(|p| {
             p.hibernate_minutes > 0
-                && (p.sleep_minutes > 0 || self.lid_action == lid::LidAction::Profile)
+                && (p.sleep_minutes > 0 || self.lid_action == LidAction::Profile)
         })
     }
 
@@ -116,23 +83,6 @@ impl SleepPolicy {
             "battery"
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SleepPolicyState {
-    pub available: bool,
-    pub policy: SleepPolicy,
-    pub active_profile: String,
-    pub hibernate_available: bool,
-    /// Supported and currently authorized/uninhibited, including helper policy.
-    #[serde(default)]
-    pub hibernate_ready: bool,
-    pub hibernate_error: Option<String>,
-    pub lid: lid::LidState,
-    #[serde(default)]
-    pub critical_battery: critical::State,
-    pub last_error: Option<String>,
-    pub error: Option<String>,
 }
 
 fn policy_path() -> PathBuf {
@@ -636,7 +586,7 @@ mod tests {
             );
         }
         let valid = SleepPolicy {
-            lid_action: lid::LidAction::Lock,
+            lid_action: LidAction::Lock,
             ..Default::default()
         };
         save_json_atomic(&path, &valid).await.unwrap();
@@ -665,7 +615,7 @@ mod tests {
                     percent: 2,
                     grace_seconds: 30,
                 },
-                lid_action: lid::LidAction::Suspend,
+                lid_action: LidAction::Suspend,
                 battery: SleepProfile {
                     sleep_minutes: 12,
                     hibernate_minutes: 0,

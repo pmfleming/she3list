@@ -7,11 +7,13 @@
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, point, px, size,
 };
 
 use crate::chart::{Area, From, Letters, Mark, Paint, Pen, Spot, Step, Wide};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::Sign;
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::mix;
 use crate::tokens::Palette;
@@ -476,41 +478,96 @@ pub fn on_card(ink: Rgba, share: f32, colours: &Palette) -> Rgba {
     mix(ink, share, colours.card)
 }
 
-/// Lets the hand take a field at several places of a larger picture. The hand is
-/// counted from the corner of that picture, not from the place it took hold of.
-#[derive(IntoElement)]
-pub struct Grips {
-    /// The field.
+/// The data of a field that is a part of a larger picture, which has other fields on it too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GripsData {
+    /// Reported as [`Part::Field`], and as what is dragged.
     pub id: Id,
-    /// The places, on the picture.
-    pub areas: Vec<Area>,
+    /// What it sets, for assistive technology.
+    pub name: SharedString,
+    /// The value in words, for the same. The picture shows it.
+    pub value: SharedString,
+    /// Why it does not apply now.
+    pub asleep: Option<Reason>,
+    /// The hand or the keys have it.
+    pub editing: bool,
+    /// Where its value stands on the picture: assistive technology finds it there.
+    pub seat: Area,
+    /// Where the hand can take it, on the picture.
+    pub places: Vec<Area>,
     /// How large the picture is.
     pub whole: (f32, f32),
-    /// Who hears of the hand.
-    pub reporter: Reporter,
+}
+
+/// Lets the hand take a field at several places of a larger picture, and nowhere else on it.
+/// Draws a [`GripsData`], of which nothing is seen. The hand is counted from the corner of
+/// the picture, not from the place it took hold of.
+#[derive(IntoElement)]
+pub struct Grips {
+    data: GripsData,
+    reporter: Reporter,
+}
+
+impl Grips {
+    /// It is laid over the whole picture.
+    pub fn new(data: GripsData, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            reporter: reporter.clone(),
+        }
+    }
+}
+
+impl Component for Grips {
+    type Data = GripsData;
+    const PURPOSE: &'static str =
+        "The places on a larger picture where the hand takes one of its values.";
+    const SCENES: &'static [&'static str] = &["levels"];
+
+    fn describe(data: &GripsData) -> Described {
+        let (wide, high) = data.whole;
+        let places = data.places.iter().map(|place| {
+            Described::new(Kind::Track).reports(Reports::Piece {
+                id: data.id,
+                at: point(px(place.left), px(place.top)),
+                whole: size(px(wide), px(high)),
+            })
+        });
+        Described::new(Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        })
+        .asleep(data.asleep.clone())
+        .is(State::Editing, data.editing)
+        .reports(Reports::Press(Part::Field(data.id, On::Whole)))
+        .with(places)
+    }
 }
 
 impl RenderOnce for Grips {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self {
-            id,
-            areas,
-            whole,
-            reporter,
-        } = self;
-        let places = areas.into_iter().enumerate().map(move |(at, area)| {
-            let place = div()
-                .id(("grip", id * 16 + at as u32))
-                .debug_selector(|| format!("grip-{id}-{at}"))
-                .absolute()
-                .left(px(area.left))
-                .top(px(area.top))
+        let said = Self::said(&self.data);
+        let Self { data, reporter } = self;
+        let id = data.id;
+        let over = |area: &Area| {
+            let place = div().absolute().left(px(area.left)).top(px(area.top));
+            place
                 .w(px(area.right - area.left))
                 .h(px(area.bottom - area.top))
-                .child(reporter.piece(id, (area.left, area.top), whole));
-            reporter.attach(place, Part::Field(id, On::Whole))
+        };
+        let places = said.parts.iter().zip(&data.places).enumerate();
+        let places = places.map(|(at, (said, area))| {
+            let place = over(area)
+                .id(("grip", id * 16 + at as u32))
+                .debug_selector(|| format!("grip-{id}-{at}"));
+            said.put_on(place, Some(&reporter))
         });
-        div().absolute().inset_0().children(places)
+        let seat = over(&data.seat).id(("grips", id));
+        div()
+            .absolute()
+            .inset_0()
+            .child(said.put_on(seat, Some(&reporter)))
+            .children(places)
     }
 }
 

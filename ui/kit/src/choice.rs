@@ -2,15 +2,17 @@
 
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Rgba, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Icon, Sign, sign};
+use crate::reason::Reason;
 use crate::scroll::ScrollArea;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
-use crate::tip::Tip;
+use crate::tip::{Tip, says_why};
 use crate::tokens::{TextSpec, radius, size, space, text};
 
 /// How high one line of a long list is, and how much room is around the lines.
@@ -27,8 +29,8 @@ pub struct OptionData {
     pub icon: Option<Icon>,
     /// Its name.
     pub name: SharedString,
-    /// It cannot be chosen now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be chosen now. It still reports presses.
+    pub asleep: Option<Reason>,
 }
 
 /// How the options stand.
@@ -53,6 +55,8 @@ pub struct ChoiceData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The options in their order.
     pub options: Vec<OptionData>,
     /// The chosen one.
@@ -79,15 +83,41 @@ impl ChoiceData {
         match Some(option.id) {
             id if id == self.wanted => Pick::Wanted,
             id if id == self.chosen => Pick::Chosen,
-            _ if option.asleep => Pick::Asleep,
+            _ if option.asleep.is_some() => Pick::Asleep,
             _ => Pick::No,
         }
+    }
+
+    /// What a choice says of itself, however its options are laid out. While the field does
+    /// not apply, a press on an option is answered with the reason of the field.
+    fn describe(&self) -> Described {
+        let options = self.options.iter().map(|option| {
+            let pick = self.pick(option);
+            let kind = Kind::Option {
+                name: option.name.clone(),
+                chosen: pick == Pick::Chosen,
+            };
+            Described::new(kind)
+                .asleep(self.asleep.as_ref().or(option.asleep.as_ref()).cloned())
+                .is(State::Wanted, pick == Pick::Wanted)
+                .reports(Reports::Press(Part::Field(
+                    self.id,
+                    Spot::Option(option.id),
+                )))
+        });
+        let kind = Kind::Choice {
+            name: self.name.clone(),
+        };
+        Described::new(kind)
+            .asleep(self.asleep.clone())
+            .is(State::Editing, self.editing)
+            .reports(Reports::Press(Part::Field(self.id, Spot::Whole)))
+            .with(options)
     }
 }
 
 /// The part of an option that all arrangements share.
 fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
-    let name = option.name.clone();
     div()
         .id(("option", option.id))
         .debug_selector(|| {
@@ -98,9 +128,6 @@ fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
             };
             format!("{chosen}-{field}-{}", option.id)
         })
-        .role(Role::RadioButton)
-        .aria_label(name)
-        .aria_selected(pick == Pick::Chosen)
         .flex()
         .items_center()
         .rounded_full()
@@ -117,7 +144,8 @@ pub(crate) fn ring(editing: bool, corner: Pixels, colour: Rgba) -> Option<AnyEle
     editing.then(|| ring.into_any_element())
 }
 
-/// Draws a [`ChoiceData`].
+/// One of a few: words side by side, words in lines, or pictures. Draws a
+/// [`ChoiceData`].
 #[derive(IntoElement)]
 pub struct Choice {
     data: ChoiceData,
@@ -134,9 +162,20 @@ impl Choice {
     }
 }
 
+impl Component for Choice {
+    type Data = ChoiceData;
+    const PURPOSE: &'static str = "One of a few: words side by side, words in lines, or pictures.";
+    const SCENES: &'static [&'static str] = &["choices"];
+
+    fn describe(data: &ChoiceData) -> Described {
+        data.describe()
+    }
+}
+
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let field = data.id;
         let signs = match data.arrangement {
@@ -144,7 +183,7 @@ impl RenderOnce for Choice {
             _ => None,
         };
         let pictures = data.arrangement == Arrangement::Pictures || signs.is_some();
-        let entry = |it: &OptionData| {
+        let entry = |(it, said): (&OptionData, &Described)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_accent,
@@ -186,7 +225,10 @@ impl RenderOnce for Choice {
             }));
             let shape = if pictures {
                 let tip = Tip {
-                    text: it.name.clone(),
+                    text: match &said.asleep {
+                        Some(why) => why.text().clone(),
+                        None => it.name.clone(),
+                    },
                     key: None,
                 };
                 shape.tooltip(tip.build())
@@ -196,31 +238,30 @@ impl RenderOnce for Choice {
                     weight: 500.,
                     ..text::STATUS
                 };
-                shape
+                says_why(shape, said.asleep.as_ref())
                     .text(spec)
                     .text_color(ink)
                     .whitespace_nowrap()
                     .child(it.name.clone())
             };
-            reporter.attach(shape, Part::Field(field, Spot::Option(it.id)))
+            said.put_on(shape, Some(&reporter))
         };
         let count = data.options.len().max(1);
         let columns = match data.arrangement {
             Arrangement::Lines(columns) => columns.max(1),
             _ => count,
         };
-        let lines = data.options.chunks(columns).map(|line| {
+        let options: Vec<_> = data.options.iter().zip(&said.parts).collect();
+        let lines = options.chunks(columns).map(|line| {
             let empty = columns - line.len();
             div()
                 .flex()
                 .gap(space::HAIR)
-                .children(line.iter().map(entry))
+                .children(line.iter().copied().map(entry))
                 .children((0..empty).map(|_| div().flex_1()))
         });
         let group = div()
             .id(("choice", field))
-            .role(Role::RadioGroup)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_col()
@@ -230,6 +271,7 @@ impl RenderOnce for Choice {
             .bg(colours.control)
             .children(lines)
             .children(ring(data.editing, radius::CORNER, colours.accent_over));
+        let group = said.put_on(group, Some(&reporter));
         if !pictures || signs.is_some() {
             return group.flex_1().into_any_element();
         }
@@ -252,7 +294,7 @@ impl RenderOnce for Choice {
     }
 }
 
-/// A long list in a window of a few lines.
+/// One of many: a long list in a window of a few lines. Draws a [`ChoiceData`].
 #[derive(IntoElement)]
 pub struct Reel {
     data: ChoiceData,
@@ -274,9 +316,20 @@ impl Reel {
     }
 }
 
+impl Component for Reel {
+    type Data = ChoiceData;
+    const PURPOSE: &'static str = "One of many: a long list in a window of a few lines.";
+    const SCENES: &'static [&'static str] = &["choices"];
+
+    fn describe(data: &ChoiceData) -> Described {
+        data.describe()
+    }
+}
+
 impl RenderOnce for Reel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self {
             data,
             lines,
@@ -284,7 +337,7 @@ impl RenderOnce for Reel {
             reporter,
         } = self;
         let field = data.id;
-        let entries = data.options.iter().map(|it| {
+        let entries = data.options.iter().zip(&said.parts).map(|(it, said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_chosen,
@@ -308,7 +361,7 @@ impl RenderOnce for Reel {
                 Pick::Wanted => shape.border_2().border_color(colours.error),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };
-            reporter.attach(shape, Part::Field(field, Spot::Option(it.id)))
+            said.put_on(says_why(shape, said.asleep.as_ref()), Some(&reporter))
         });
         let content = div()
             .flex()
@@ -316,10 +369,8 @@ impl RenderOnce for Reel {
             .py(REEL_EDGE)
             .px(px(3.))
             .children(entries);
-        div()
+        let reel = div()
             .id(("reel", field))
-            .role(Role::ListBox)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_1()
@@ -328,6 +379,7 @@ impl RenderOnce for Reel {
             .rounded(radius::CORNER)
             .bg(colours.control)
             .child(ScrollArea::new("lines", &handle, content))
-            .children(ring(data.editing, radius::CORNER, colours.accent_over))
+            .children(ring(data.editing, radius::CORNER, colours.accent_over));
+        said.put_on(reel, Some(&reporter))
     }
 }

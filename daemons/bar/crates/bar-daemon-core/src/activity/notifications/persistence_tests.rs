@@ -1,6 +1,6 @@
 use super::*;
 use crate::activity::notifications::{
-    database::Fault, model::ActiveNotification, settings::Settings,
+    database::Fault, model::ActiveNotification, rules::*, settings::Settings,
 };
 use tempfile::tempdir;
 

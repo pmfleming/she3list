@@ -2,17 +2,19 @@
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, RenderOnce, Rgba,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, canvas, div,
-    point, prelude::FluentBuilder as _, px, relative,
+    SharedString, Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    relative,
 };
 
 use crate::button::{Button, ButtonData, Place};
 use crate::chart::{Mark, Pen, paint};
 use crate::chip::{Badge, Chip};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
+use crate::tip::says_why;
 use crate::tokens::{self, Hue, Palette, TextSpec, radius, size, space, text};
 
 /// What stands at the right end of a row.
@@ -23,7 +25,7 @@ pub enum Fact {
     None,
     /// A few words, in the colour of their tone.
     Text(SharedString, Tone),
-    /// How full something is, 0 to 1, and the same in words.
+    /// How full something is: the share of it, 0 to 1, and the same in words.
     Level(f32, SharedString),
     /// Something new, counted.
     Count(SharedString),
@@ -70,9 +72,9 @@ pub struct There {
 pub enum Work {
     /// It is busy and nobody knows for how long.
     Running,
-    /// This much is done, 0 to 1.
+    /// So much is done: the share of it, 0 to 1.
     Done(f32),
-    /// The same, but it does not go on now.
+    /// The same share, but it does not go on now.
     Stands(f32),
 }
 
@@ -107,15 +109,15 @@ pub struct RowData {
     /// A line at the bottom.
     pub work: Option<Work>,
     /// What can be done on the row itself; seen on the chosen row only.
-    pub actions: Vec<ButtonData>,
+    pub buttons: Vec<ButtonData>,
     /// A few quiet words after its name that tell it from another one.
     pub note: SharedString,
     /// A dashed ring in its tile: something about it is not settled. The sign of a
     /// warning takes the colour too.
     pub ring: Option<Tone>,
-    /// It is not in the list yet. Its tile is hollow, and a press on it is this command,
-    /// which adds it.
-    pub adds: Option<Id>,
+    /// It is not in the list yet. Its tile is hollow, and is this button, which adds it. Of
+    /// the button only its name and why it sleeps are seen.
+    pub adds: Option<ButtonData>,
 }
 
 impl RowData {
@@ -135,7 +137,7 @@ impl RowData {
             tick: None,
             fact: Fact::None,
             work: None,
-            actions: Vec::new(),
+            buttons: Vec::new(),
             note: SharedString::default(),
             ring: None,
             adds: None,
@@ -168,7 +170,7 @@ pub enum Chosen {
     Aside,
 }
 
-/// Draws a [`RowData`]. The fill of the chosen row is drawn by the list, which
+/// A thing in the list. Draws a [`RowData`]. The fill of the chosen row is drawn by the list, which
 /// lets it glide from row to row.
 #[derive(IntoElement)]
 pub struct Row {
@@ -215,9 +217,55 @@ impl Row {
     }
 }
 
+impl Component for Row {
+    type Data = Self;
+    const PURPOSE: &'static str = "A thing in the list.";
+    const SCENES: &'static [&'static str] = &["rows", "players", "picker"];
+
+    fn describe(row: &Self) -> Described {
+        let data = &row.data;
+        let name = || match data.note.as_ref() {
+            "" => data.name.clone(),
+            note => format!("{}, {note}", data.name).into(),
+        };
+        // Nothing answers on a shade of a row.
+        let reports = |part| match row.ghost {
+            true => Reports::Nothing,
+            false => Reports::Press(part),
+        };
+        let tick = data.tick.map(|picked| {
+            let name = name();
+            Described::new(Kind::Tick { name, picked }).reports(reports(Part::Tick(data.id)))
+        });
+        let adds = data.adds.as_ref().map(|adds| {
+            let said = Button::describe(adds);
+            match row.ghost {
+                true => said.reports(Reports::Nothing),
+                false => said,
+            }
+        });
+        let kind = Kind::Row {
+            name: name(),
+            chosen: row.chosen != Chosen::No,
+        };
+        let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
+        Described::new(kind)
+            .is(State::Marked, row.marked)
+            .is(State::Busy, busy)
+            .is(State::Live, data.live)
+            .is(State::Quiet, data.quiet)
+            .is(State::Blocked, data.blocked)
+            .is(State::Gone, data.gone)
+            .reports(reports(Part::Row(data.id)))
+            .with(tick)
+            .with(adds)
+    }
+}
+
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let Self {
             data,
             chosen,
@@ -226,7 +274,6 @@ impl RenderOnce for Row {
             lit,
             reporter,
         } = self;
-        let is_chosen = chosen != Chosen::No;
         let filled = matches!(chosen, Chosen::Open | Chosen::Closed);
         let id = data.id;
         let ground = Rgba {
@@ -252,7 +299,7 @@ impl RenderOnce for Row {
             .mx(px(-4.))
             .size(size::ROW_TILE)
             .rounded_full()
-            .map(|tile| match data.adds {
+            .map(|tile| match &data.adds {
                 None => tile.bg(mix(data.hue.rgba(), share, under)),
                 Some(_) => tile.border(px(1.5)).border_color(if filled {
                     colours.accent_over
@@ -281,7 +328,7 @@ impl RenderOnce for Row {
                         (_, _, true) => 0.62,
                         _ => 1.,
                     })
-                    .child(match (data.adds, data.ring) {
+                    .child(match (&data.adds, data.ring) {
                         (Some(_), _) => data.icon.draw(side, colours.ink_strong),
                         (_, Some(Tone::Warn)) => data.icon.draw(side, colours.warn),
                         _ => data.icon.draw(side, colours.ink),
@@ -308,15 +355,10 @@ impl RenderOnce for Row {
                     .bg(tone_colour(tone, colours))
             }))
             .children(data.tick.map(|picked| {
+                let said = said.part(|it| matches!(it.kind, Kind::Tick { .. }));
                 let shape = div()
                     .id(("tick", id))
                     .debug_selector(|| format!("tick-{id}"))
-                    .role(Role::CheckBox)
-                    .aria_toggled(if picked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
                     .absolute()
                     .left(px(-7.))
                     .top(px(-7.))
@@ -334,17 +376,17 @@ impl RenderOnce for Row {
                     })
                     .bg(if picked { colours.accent } else { ground })
                     .children(picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)));
-                reporter.attach(shape, Part::Tick(id))
+                said.put_on(shape, Some(&reporter))
             }));
         let tile = match data.adds {
-            Some(adds) => {
+            Some(_) => {
+                let said = said.part(|it| matches!(it.kind, Kind::Button { .. }));
                 let tile = tile
                     .id(("adds", id))
                     .debug_selector(|| format!("adds-{id}"))
-                    .role(Role::Button);
-                reporter
-                    .attach(tile, Part::Command(adds))
-                    .into_any_element()
+                    .opacity(if said.asleep.is_some() { 0.45 } else { 1. });
+                let tile = says_why(tile, said.asleep.as_ref());
+                said.put_on(tile, Some(&reporter)).into_any_element()
             }
             None => tile.into_any_element(),
         };
@@ -394,7 +436,7 @@ impl RenderOnce for Row {
                 Some(ends.into_any_element())
             }
             Fact::There(there) => Some(there.draw(colours).into_any_element()),
-            _ if filled && !data.actions.is_empty() => None,
+            _ if filled && !data.buttons.is_empty() => None,
             Fact::None => None,
             // That it is gone is why it looks as it does.
             Fact::Text(text, tone) if data.gone => Some(
@@ -404,13 +446,13 @@ impl RenderOnce for Row {
                     .into_any_element(),
             ),
             Fact::Text(text, tone) => Some(words(text, tone).into_any_element()),
-            Fact::Level(level, text) => Some(
+            Fact::Level(share, text) => Some(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(gauge(level, ink(Tone::Plain)))
+                    .child(gauge(share, ink(Tone::Plain)))
                     .child(words(text, Tone::Plain))
                     .into_any_element(),
             ),
@@ -439,18 +481,20 @@ impl RenderOnce for Row {
                 Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
             }
         };
-        let actions = if filled { data.actions } else { Vec::new() };
-        let actions: Vec<_> = (actions.into_iter())
-            .map(|action| Button::new(action, Place::Row, &reporter).lit(lit))
+        // They answer, so a shade has none.
+        let buttons = if filled && !ghost {
+            data.buttons
+        } else {
+            Vec::new()
+        };
+        let buttons: Vec<_> = (buttons.into_iter())
+            .map(|data| Button::new(data, Place::Row, &reporter).lit(lit))
             .collect();
 
         let shape = div()
             .id(("row", id))
             .debug_selector(|| format!("row-{id}"))
             .group("row")
-            .role(Role::ListItem)
-            .aria_label(data.name.clone())
-            .aria_selected(is_chosen)
             .relative()
             .flex()
             .flex_none()
@@ -537,8 +581,8 @@ impl RenderOnce for Row {
             }))
             .children(fact)
             .children(
-                (!actions.is_empty())
-                    .then(|| div().flex().flex_none().gap(space::TIGHT).children(actions)),
+                (!buttons.is_empty())
+                    .then(|| div().flex().flex_none().gap(space::TIGHT).children(buttons)),
             )
             .children(match chosen {
                 Chosen::No | Chosen::Aside => None,
@@ -548,7 +592,7 @@ impl RenderOnce for Row {
             .children(data.work.map(|work| {
                 let line = div().absolute().left(px(24.)).right(px(24.)).bottom(px(5.));
                 match work {
-                    Work::Done(done) | Work::Stands(done) => line.bottom(px(7.)).child(
+                    Work::Done(share) | Work::Stands(share) => line.bottom(px(7.)).child(
                         div()
                             .h(size::PROGRESS)
                             .rounded_full()
@@ -557,7 +601,7 @@ impl RenderOnce for Row {
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .w(relative(done.clamp(0., 1.)))
+                                    .w(relative(share.clamp(0., 1.)))
                                     .bg(match work {
                                         Work::Stands(_) => colours.ink_faint,
                                         _ => colours.accent,
@@ -567,10 +611,8 @@ impl RenderOnce for Row {
                     Work::Running => line.child(wave(id, colours.accent)),
                 }
             }));
-        if ghost {
-            return shape.opacity(0.4);
-        }
-        reporter.attach(shape, Part::Row(id))
+        let shape = if ghost { shape.opacity(0.4) } else { shape };
+        said.put_on(shape, Some(&reporter))
     }
 }
 
@@ -641,7 +683,7 @@ fn arrow(left: bool, colour: Rgba) -> gpui::Div {
 }
 
 /// A small battery-shaped glyph.
-fn gauge(level: f32, ink: Rgba) -> impl IntoElement + use<> {
+fn gauge(share: f32, ink: Rgba) -> impl IntoElement + use<> {
     div()
         .w(px(22.))
         .h(px(10.))
@@ -653,7 +695,7 @@ fn gauge(level: f32, ink: Rgba) -> impl IntoElement + use<> {
         .child(
             div()
                 .h_full()
-                .w(relative(level.clamp(0.12, 1.)))
+                .w(relative(share.clamp(0.12, 1.)))
                 .rounded_full()
                 .bg(ink),
         )
@@ -710,13 +752,27 @@ pub struct Heading {
     pub busy: bool,
 }
 
+impl Component for Heading {
+    type Data = Self;
+    const PURPOSE: &'static str = "The heading over a group of rows.";
+    const SCENES: &'static [&'static str] = &["rows", "picker"];
+
+    fn describe(data: &Self) -> Described {
+        let name = match &data.count {
+            Some(count) => format!("{}, {count}", data.name).into(),
+            None => data.name.clone(),
+        };
+        let kind = Kind::Heading { name };
+        Described::new(kind).is(State::Busy, data.busy)
+    }
+}
+
 impl RenderOnce for Heading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        div()
+        let said = Self::said(&self);
+        let line = div()
             .id(self.name.clone())
-            .role(Role::Heading)
-            .aria_label(self.name.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -732,7 +788,8 @@ impl RenderOnce for Heading {
             })
             .child(self.name)
             .child(div().flex_1().h(px(1.)).bg(colours.hairline))
-            .children(self.count)
+            .children(self.count);
+        said.put_on(line, None)
     }
 }
 

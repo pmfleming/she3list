@@ -184,8 +184,8 @@ impl<P: Looks> PanelView<P> {
         let hint = panel.search_hint();
         let search = cx.new(|cx| {
             TextField::new(cx)
-                .placeholder(hint)
-                .label("Search")
+                .placeholder(hint.clone())
+                .label(hint)
                 .spec(steps::SEARCH)
         });
         cx.subscribe(&search, |view, _, event, cx| view.on_search(*event, cx))
@@ -619,13 +619,14 @@ impl<P: Looks> PanelView<P> {
         };
         let (words, chosen) = self.engine.search();
         let words = string(words);
-        let asleep = match &self.engine.view().search {
-            Some(search) => search.asleep,
-            None => true,
-        };
+        let asleep = self.why_no_search();
+        // A panel without a search still has the box for it, which nobody sees.
+        let shown = self.engine.view().search.is_some();
         fill(&self.search, &words, chosen, cx);
-        self.search
-            .update(cx, |search, cx| search.set_editable(!asleep, cx));
+        self.search.update(cx, |search, cx| {
+            search.set_asleep(asleep, cx);
+            search.set_shown(shown, cx);
+        });
 
         let open = match self.engine.focus() {
             Focus::Field if self.engine.edit().is_some() => self.engine.field_place(),
@@ -636,6 +637,7 @@ impl<P: Looks> PanelView<P> {
                 continue;
             };
             let id = (field.id.0, on_question(field));
+            let asleep = self.why_off(field);
             let shown = self.revealed.contains(&field.id.0);
             let entry = self.boxes.entry(id).or_insert_with(|| {
                 let look = self.panel.field(field.id);
@@ -656,6 +658,7 @@ impl<P: Looks> PanelView<P> {
                 .detach();
                 made
             });
+            entry.update(cx, |field, cx| field.set_asleep(asleep, cx));
             let words = string(text);
             let words = if *note {
                 text::on_one_line(&words)

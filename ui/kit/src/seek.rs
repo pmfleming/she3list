@@ -2,11 +2,12 @@
 
 use gpui::{
     App, Bounds, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    point, px, size as area,
+    Rgba, SharedString, Styled as _, Window, canvas, div, point, px, size as area,
 };
 
-use crate::seam::{Id, Reporter};
+use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::reason::Reason;
+use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::text;
 
@@ -19,7 +20,7 @@ pub const MIDDLE: Pixels = px(22.);
 /// How thick the line is.
 const LINE: Pixels = px(12.);
 
-/// The mark on the line. Places are shares of the line, 0 to 1.
+/// The mark on the line. What it holds is its share of the line, 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum SeekMark {
     /// There is none.
@@ -40,21 +41,23 @@ pub struct SeekData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The place in words.
     pub value: SharedString,
     /// How long it is, in words. Without a length the line is dotted.
     pub length: Option<SharedString>,
-    /// How far it has come.
-    pub now: Option<f32>,
+    /// Where it is now: the share of the line that it has come, 0 to 1.
+    pub share: Option<f32>,
     /// See [`SeekMark`].
     pub mark: SeekMark,
     /// It moves now.
     pub lit: bool,
-    /// Where even times are.
+    /// The shares of the line at which even times are.
     pub ticks: Vec<f32>,
 }
 
-/// Draws a [`SeekData`].
+/// A piece from its start to its end, and where it is in it. Draws a [`SeekData`].
 #[derive(IntoElement)]
 pub struct Seek {
     data: SeekData,
@@ -106,15 +109,38 @@ fn bar(at: Pixels, middle: Pixels, more: Pixels, ink: Rgba, window: &mut Window)
     window.paint_quad(gpui::fill(bounds, ink).corner_radii(half.width));
 }
 
+impl Component for Seek {
+    type Data = SeekData;
+    const PURPOSE: &'static str = "A piece from its start to its end, and where it is in it.";
+    const SCENES: &'static [&'static str] = &["seeks"];
+
+    fn describe(data: &SeekData) -> Described {
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        };
+        let aims = matches!(data.mark, SeekMark::Aim(_));
+        let asked = matches!(data.mark, SeekMark::Asked(_));
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, aims)
+            .is(State::Busy, asked)
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with_picture(data.id)
+    }
+}
+
 impl RenderOnce for Seek {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = *palette(cx);
+        let said = Self::said(&self.data);
         let SeekData {
             id,
-            name,
-            value,
+            name: _,
+            asleep: _,
+            value: _,
             length,
-            now,
+            share,
             mark,
             lit,
             ticks,
@@ -151,7 +177,7 @@ impl RenderOnce for Seek {
                     SeekMark::Asked(at) => Some((place(at), false)),
                     _ => None,
                 };
-                let now = now.map(place);
+                let now = share.map(place);
                 if let Some(now) = now.filter(|now| *now > from + px(0.5)) {
                     // Its round end reaches just as far as the place.
                     let end = now - LINE / 2.;
@@ -197,12 +223,9 @@ impl RenderOnce for Seek {
                 }
             },
         );
-        div()
+        let shape = div()
             .id(("seek", id))
             .debug_selector(|| format!("seek-{id}"))
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_value(value)
             .relative()
             .w_full()
             .h(HEIGHT)
@@ -216,6 +239,7 @@ impl RenderOnce for Seek {
                     .text_color(colours.ink)
                     .child(length)
             }))
-            .child(self.reporter.track(id, true))
+            .child(said.track(&self.reporter));
+        said.put_on(shape, Some(&self.reporter))
     }
 }

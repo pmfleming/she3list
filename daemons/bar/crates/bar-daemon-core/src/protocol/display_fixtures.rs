@@ -1,21 +1,34 @@
 //! Offline examples pass typed observations through live reply, store and event serializers.
 //! No compositor, persistence or transaction executor is invoked here.
-use super::{
-    display_wire::{self, Empty, Failure, Patch, Token},
-    read_wire,
-};
+use super::read_wire;
 use crate::{
-    display_policy::{DisplayPolicy, contract_examples, layout::Preview},
+    display_policy::{DisplayPolicy, DisplayPolicyState, contract_examples, published},
+    protocol::sleep_wire::failed,
     state::StateStore,
+};
+use bar_api::{
+    displays::{
+        focus::{Empty, Patch},
+        layout::{Preview, Token},
+    },
+    replies::ErrorCode,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-fn rejected<T: DeserializeOwned>(failure: Failure) -> Value {
+fn rejected<T: DeserializeOwned>(failure: ErrorCode) -> Value {
     let error = serde_json::from_value::<T>(json!({"unknown": true}))
         .err()
         .expect("strict request schema");
-    failure.reply(&error.into())
+    refused(failure, error.into())
+}
+
+fn refused(failure: ErrorCode, error: anyhow::Error) -> Value {
+    failed(failure)(error).reply()
+}
+
+fn changed(state: &DisplayPolicyState) -> Value {
+    super::success(json!({ "display_policy": published(state.clone()) }))
 }
 
 pub(super) async fn fixture() -> Value {
@@ -72,12 +85,32 @@ pub(super) async fn fixture() -> Value {
     }
     let mut replies = Map::new();
     for (method, state, failure) in [
-        ("displayLayout.preview", "preview", Failure::Layout),
-        ("displayLayout.confirm", "confirmed", Failure::Layout),
-        ("displayLayout.revert", "reverted", Failure::Layout),
-        ("displayFocus.set", "focus", Failure::Focus),
-        ("displayFocus.reset", "focusReset", Failure::Focus),
-        ("displayPolicy.set", "policy", Failure::Policy),
+        (
+            "displayLayout.preview",
+            "preview",
+            ErrorCode::DisplayLayoutFailed,
+        ),
+        (
+            "displayLayout.confirm",
+            "confirmed",
+            ErrorCode::DisplayLayoutFailed,
+        ),
+        (
+            "displayLayout.revert",
+            "reverted",
+            ErrorCode::DisplayLayoutFailed,
+        ),
+        ("displayFocus.set", "focus", ErrorCode::DisplayFocusFailed),
+        (
+            "displayFocus.reset",
+            "focusReset",
+            ErrorCode::DisplayFocusFailed,
+        ),
+        (
+            "displayPolicy.set",
+            "policy",
+            ErrorCode::DisplayPolicyFailed,
+        ),
     ] {
         let (params, rejected) = match method {
             "displayLayout.preview" => {
@@ -94,7 +127,7 @@ pub(super) async fn fixture() -> Value {
                 })
                 .unwrap();
                 let mut draft = normalized.clone();
-                let observed = serde_json::to_value(&states["initial"]).unwrap();
+                let observed = serde_json::to_value(published(states["initial"].clone())).unwrap();
                 for setting in draft["outputs"].as_array_mut().unwrap() {
                     setting["relative"] = Value::Null;
                     let output = observed["outputs"]
@@ -140,15 +173,18 @@ pub(super) async fn fixture() -> Value {
             _ => unreachable!(),
         };
         let uncertain = match failure {
-            Failure::Layout => "Display layout request timed out; unconfirmed changes will revert",
-            Failure::Focus => "Focus settings request timed out",
-            Failure::Policy => "Preference persistence outcome unknown",
+            ErrorCode::DisplayLayoutFailed => {
+                "Display layout request timed out; unconfirmed changes will revert"
+            }
+            ErrorCode::DisplayFocusFailed => "Focus settings request timed out",
+            ErrorCode::DisplayPolicyFailed => "Preference persistence outcome unknown",
+            _ => unreachable!(),
         };
         replies.insert(method.into(), json!({
             "params": params,
-            "success": read_wire::reconcile_reply(display_wire::reply(Ok(states[state].clone()), failure), &captured[state]),
-            "failed": display_wire::reply(Err(anyhow::anyhow!("compositor unavailable").context("Display control failed")), failure),
-            "uncertain": failure.reply(&anyhow::anyhow!("deadline has elapsed").context(uncertain)),
+            "success": read_wire::reconcile_reply(changed(&states[state]), &captured[state]),
+            "failed": refused(failure, anyhow::anyhow!("compositor unavailable").context("Display control failed")),
+            "uncertain": refused(failure, anyhow::anyhow!("deadline has elapsed").context(uncertain)),
             "invalid_params": {"unknown": true}, "rejected": rejected, "recovery": state,
         }));
     }
@@ -158,5 +194,5 @@ pub(super) async fn fixture() -> Value {
         .err()
         .unwrap();
     json!({"snapshots": snapshots, "events": events, "replies": replies,
-        "invalidDraft": {"params":invalid_draft, "reply":Failure::Layout.reply(&error.into())}})
+        "invalidDraft": {"params":invalid_draft, "reply":refused(ErrorCode::DisplayLayoutFailed, error.into())}})
 }

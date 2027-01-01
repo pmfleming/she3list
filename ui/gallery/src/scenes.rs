@@ -2,20 +2,22 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityInputHandler as _,
-    Focusable as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, Size,
-    Styled as _, Window, div, px, rgb, size,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, Size, Styled as _, Window, div, px, rgb, size,
 };
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::{Badge, Chip};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
+use kit::reason::Because;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
-use kit::status::{Status, StatusData, Tone};
+use kit::status::{Enter, Status, StatusData, Tone};
 use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::Tabs;
+use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::theme::{TextStyled as _, palette};
 use kit::tip::Tip;
@@ -243,6 +245,12 @@ pub(crate) fn sheet(cx: &App) -> gpui::Div {
         .text_color(palette(cx).ink)
 }
 
+/// A place for one of several things of which a panel has one only, so that they are
+/// not taken for the same.
+pub(crate) fn apart(at: usize) -> gpui::Stateful<gpui::Div> {
+    div().id(("one", at)).flex().flex_col().flex_none()
+}
+
 pub(crate) fn line() -> gpui::Div {
     div().flex().flex_none().items_center().gap(space::GAP)
 }
@@ -260,8 +268,14 @@ fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
 
 fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
-    let states = |first: u32| {
-        let data = |at, name: &'static str| ButtonData::new(first + at, Sign::Play, name).key("P");
+    let states = |line: u32| {
+        let data = |at, name: &'static str| {
+            let name = match line {
+                0 => name.into(),
+                line => format!("{name} {line}"),
+            };
+            ButtonData::new(line * 10 + at, Sign::Play, name).key("P")
+        };
         vec![
             data(0, "Ready"),
             ButtonData {
@@ -277,7 +291,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
                 ..data(3, "Busy")
             },
             ButtonData {
-                asleep: Some("Not now".into()),
+                asleep: Some(because!("Not now").into()),
                 ..data(4, "Asleep")
             },
         ]
@@ -295,7 +309,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
         Place::Act,
     ];
     let lines = places.into_iter().enumerate().map(|(at, place)| {
-        let states = states(at as u32 * 10).into_iter();
+        let states = states(at as u32).into_iter();
         line().children(states.map(|data| {
             let enter = place == Place::Main;
             Button::new(data, place, &none).enter(enter)
@@ -305,7 +319,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
     let marks = line()
         .child(
             Button::new(
-                ButtonData::new(90, Sign::Play, "Lit").key("Alt P"),
+                ButtonData::new(100, Sign::Play, "Lit").key("Alt P"),
                 Place::Seat,
                 &none,
             )
@@ -325,16 +339,17 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
 fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let mut id = 0;
-    let mut switches = |asleep, letter: Option<&'static str>| {
+    let mut switches = |asleep: Option<Because>, key: Option<&'static str>| {
         let positions = [Position::Off, Position::On, Position::Mixed];
         line().children(positions.map(|position| {
             id += 1;
+            let name = format!("Example {id}");
             let data = SwitchData {
                 part: Part::Field(id, Spot::Whole),
-                name: "Example".into(),
+                name: name.into(),
                 position,
-                asleep,
-                letter: letter.map(Into::into),
+                asleep: asleep.map(Into::into),
+                key: key.map(Into::into),
                 sign: None,
                 lit: false,
             };
@@ -342,21 +357,33 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
         }))
     };
     sheet(cx)
-        .child(switches(false, None))
-        .child(switches(false, Some("W")))
-        .child(switches(true, None))
+        .child(switches(None, None))
+        .child(switches(None, Some("W")))
+        .child(switches(Some(because!("Not now")), None))
         .into_any_element()
 }
 
 fn tabs(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
+    // Only the signs of the tabs are seen.
+    let others = demo::tabs().into_iter().map(|tab| TabData {
+        id: tab.id + 10,
+        name: format!("{} elsewhere", tab.name).into(),
+        ..tab
+    });
+    let others = Tabs::new(others.collect(), Some(13), &none);
     sheet(cx)
         .child(Tabs::new(demo::tabs(), Some(1), &none).key("Ctrl Tab", false))
-        .child(Tabs::new(demo::tabs(), Some(3), &none).key("Ctrl Tab", true))
+        .child(others.key("Ctrl Tab", true))
         .into_any_element()
 }
 
 fn status(_: &mut Window, cx: &mut App) -> AnyElement {
+    let enter = |name: &'static str, asleep: Option<Because>| {
+        let name = name.into();
+        let asleep = asleep.map(Into::into);
+        Some(Enter { name, asleep })
+    };
     let data = |text: &'static str, tone| StatusData {
         text: text.into(),
         tone,
@@ -364,21 +391,21 @@ fn status(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let all = [
         StatusData {
-            enter: Some(("Connect".into(), true)),
+            enter: enter("Connect", None),
             hints: vec![("/".into(), "Search".into()), ("?".into(), "Keys".into())],
             ..data("Nothing special", Tone::Plain)
         },
         data("It worked", Tone::Ok),
         StatusData {
-            enter: Some(("Do it".into(), false)),
+            enter: enter("Do it", Some(because!("Nothing is chosen"))),
             ..data("Press again to forget the example", Tone::Warn)
         },
         StatusData {
-            left: Some(0.6),
+            share: Some(0.6),
             ..data("Taking it back in 6 s", Tone::Warn)
         },
         StatusData {
-            enter: Some(("Try again".into(), true)),
+            enter: enter("Try again", None),
             ..data(
                 "The example did not answer, and this sentence is far too long to fit beside what Enter does",
                 Tone::Error,
@@ -392,12 +419,26 @@ fn status(_: &mut Window, cx: &mut App) -> AnyElement {
         data("Still at work", Tone::Busy),
         data("Not while it is connected", Tone::Why),
     ];
-    sheet(cx).children(all.map(Status::new)).into_any_element()
+    // A panel has one of them, so they have to be kept apart here.
+    let all = all.into_iter().zip(0_usize..);
+    let all = all.map(|(data, at)| apart(at).child(Status::new(data)));
+    sheet(cx).children(all).into_any_element()
 }
 
 struct Fields {
     texts: Vec<Entity<TextField>>,
 }
+
+/// The names of the fields with a text, and how they stand.
+const FIELDS: [(&str, Marker, Trouble); 7] = [
+    ("At rest", Marker::None, Trouble::None),
+    ("Marked", Marker::On, Trouble::None),
+    ("Editing", Marker::Open, Trouble::None),
+    ("Invalid", Marker::Open, Trouble::Invalid),
+    ("Saving", Marker::None, Trouble::Saving),
+    ("Waiting", Marker::None, Trouble::Waiting),
+    ("Failed", Marker::On, Trouble::Failed),
+];
 
 fn fields(window: &mut Window, cx: &mut App) -> AnyView {
     let texts = [
@@ -409,9 +450,12 @@ fn fields(window: &mut Window, cx: &mut App) -> AnyView {
         "Waits for its turn",
         "Not saved",
     ];
+    let names = FIELDS.map(|(name, ..)| name);
+    let mut names = names.into_iter();
     let texts = texts.map(|text| {
+        let name = names.next().unwrap_or_default();
         cx.new(|cx| {
-            let mut field = TextField::new(cx);
+            let mut field = TextField::new(cx).label(name);
             field.set_text(text, cx);
             field
         })
@@ -429,47 +473,44 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
         name: name.into(),
         marker: Marker::None,
         trouble: Trouble::None,
+        asleep: None,
         shape,
+        words: None,
     }
 }
 
 impl Render for Fields {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let none = Reporter::none();
-        let states = [
-            ("At rest", Marker::None, Trouble::None),
-            ("Marked", Marker::On, Trouble::None),
-            ("Editing", Marker::Open, Trouble::None),
-            ("Invalid", Marker::Open, Trouble::Invalid),
-            ("Saving", Marker::None, Trouble::Saving),
-            ("Waiting", Marker::None, Trouble::Waiting),
-            ("Failed", Marker::On, Trouble::Failed),
-        ];
         let data = |id, name, marker, trouble, shape| FieldData {
             marker,
             trouble,
             ..field(id, name, shape)
         };
-        let boxes = states.into_iter().zip(&self.texts).enumerate();
+        let boxes = FIELDS.into_iter().zip(&self.texts).enumerate();
         let boxes = boxes.map(|(at, ((name, marker, trouble), field))| {
             let data = data(at as u32, name, marker, trouble, FieldShape::Box);
             FieldRow::new(data, field.clone(), &none)
         });
-        let switch = |id, asleep| {
+        let switch = |id, name: &'static str, asleep: Option<Because>| {
             let data = SwitchData {
                 part: Part::Field(id, Spot::Whole),
-                name: "Example".into(),
+                name: name.into(),
                 position: Position::On,
-                asleep,
-                letter: None,
+                asleep: asleep.map(Into::into),
+                key: None,
                 sign: None,
                 lit: false,
             };
             Switch::new(data, &none)
         };
+        let absent = because!("It is not there");
         let others = [
             FieldRow::new(
-                field(20, "A bare value", FieldShape::Bare),
+                FieldData {
+                    words: Some("198.51.100.7".into()),
+                    ..field(20, "A bare value", FieldShape::Bare)
+                },
                 div().child("198.51.100.7"),
                 &none,
             ),
@@ -481,18 +522,15 @@ impl Render for Fields {
                     Trouble::None,
                     FieldShape::End,
                 ),
-                switch(1, false),
+                switch(21, "At the end, with a long name", None),
                 &none,
             ),
             FieldRow::new(
-                data(
-                    22,
-                    "Does not apply",
-                    Marker::None,
-                    Trouble::Absent,
-                    FieldShape::End,
-                ),
-                switch(2, true),
+                FieldData {
+                    asleep: Some(absent.into()),
+                    ..field(22, "Does not apply", FieldShape::End)
+                },
+                switch(22, "Does not apply", Some(absent)),
                 &none,
             ),
         ];
@@ -504,35 +542,38 @@ impl Render for Fields {
 
 struct Texts(Vec<Entity<TextField>>);
 
+/// What is done with a text before it is looked at.
+type Change = fn(&mut TextField, &mut Window, &mut Context<TextField>);
+
 /// The text field alone; `active` says which one has the caret.
 fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
-    let mut field = |change: fn(&mut TextField, &mut Window, &mut Context<TextField>)| {
+    let mut field = |name: &'static str, change: Change| {
         cx.new(|cx| {
-            let mut field = TextField::new(cx).placeholder("Placeholder");
+            let mut field = TextField::new(cx).label(name).placeholder("Placeholder");
             change(&mut field, window, cx);
             field
         })
     };
     let mut texts = vec![
-        field(|_, _, _| {}),
-        field(|field, _, cx| {
+        field("Empty", |_, _, _| {}),
+        field("Selected", |field, _, cx| {
             field.set_text("some words selected", cx);
             field.select(5..10, cx);
         }),
-        field(|field, window, cx| {
+        field("Composing", |field, window, cx| {
             field.set_text("before after", cx);
             field.select(7..7, cx);
             field.replace_and_mark_text_in_range(None, "composed", Some(4..4), window, cx);
         }),
     ];
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx).secret();
+        let mut field = TextField::new(cx).label("Secret").secret();
         field.set_text("example secret", cx);
         field.select(0..7, cx);
         field
     }));
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx);
+        let mut field = TextField::new(cx).label("Long");
         let long = "a line that is much longer than the box it stands in, up to here";
         field.set_text(long, cx);
         field.select(usize::MAX..usize::MAX, cx);
@@ -580,7 +621,7 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
         name: "A name of more than twenty-four letters is set smaller and may take two lines before it is cut off at the end".into(),
         state: Some(("Mounted".into(), Some(Tone::Ok))),
         main: Some(ButtonData {
-            asleep: Some("Not now".into()),
+            asleep: Some(because!("Not now").into()),
             ..ButtonData::new(1, Sign::Open, "Open").key("O")
         }),
         enter: false,
@@ -609,13 +650,14 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
 fn empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let search = window.use_keyed_state("search", cx, |_, cx| {
-        let mut field = TextField::new(cx).spec(text::SEARCH);
+        let mut field = TextField::new(cx).label("Search").spec(text::SEARCH);
         field.set_text("no such thing", cx);
         field
     });
     let head = ListHead {
         search,
         searching: true,
+        asleep: None,
         inside: Vec::new(),
         switch: None,
         buttons: Vec::new(),

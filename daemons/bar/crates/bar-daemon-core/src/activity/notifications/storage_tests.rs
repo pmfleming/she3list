@@ -39,11 +39,8 @@ fn persisted_preview_matches_rust_projection_and_replacement_is_atomic() {
             db.apply(Mutation::Save(Box::new(n.clone()))).await.unwrap();
             let rows = db.candidates("é").await.unwrap();
             assert_eq!(rows.len(), 1);
-            let expected = Preview::from_active(&n, "é");
-            assert_eq!(
-                serde_json::to_value(&rows[0]).unwrap(),
-                serde_json::to_value(&expected).unwrap()
-            );
+            let expected = Candidate::from_active(&n, "é");
+            assert_eq!(rows[0].preview, expected.preview);
             assert_eq!(rows[0].identity_icon, "captured-icon");
             assert_eq!(rows[0].repeat_key, expected.repeat_key);
             assert_eq!(rows[0].group_key, expected.group_key);

@@ -95,8 +95,8 @@ a Nix daemon/network (after Cargo dependencies are available).
 
 Existing invocations must change from `python3 .../tools/local-build.py` to
 `.../tools/local-build` (or the rebuilt installed `local-build`). Framework Nix
-checks/CI and active sibling CI/launcher entrypoints are migrated together.
-CI using the checkout launcher installs Rust before invoking it. Historical
+checks and active sibling launcher entrypoints are migrated together. The checkout
+launcher needs Rust installed before it is invoked. Historical
 review documents retain the commands used to produce their original evidence.
 
 ## Migration validation
