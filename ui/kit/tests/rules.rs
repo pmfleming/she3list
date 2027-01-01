@@ -35,8 +35,8 @@ struct Field {
 struct Function {
     on: String,
     name: String,
-    /// What it takes.
-    takes: Vec<String>,
+    /// What it takes, with the type.
+    takes: Vec<(String, Type)>,
 }
 
 /// A name without the `r#` that lets it be a word of the language.
@@ -133,7 +133,7 @@ impl<'a> Visit<'a> for Source {
             }
             let takes = function.sig.inputs.iter().filter_map(|it| match it {
                 syn::FnArg::Typed(it) => match &*it.pat {
-                    syn::Pat::Ident(name) => Some(plain(&name.ident)),
+                    syn::Pat::Ident(name) => Some((plain(&name.ident), (*it.ty).clone())),
                     _ => None,
                 },
                 syn::FnArg::Receiver(_) => None,
@@ -326,6 +326,8 @@ struct Words {
     types: BTreeMap<String, String>,
     /// A word that is not used, and what is said instead.
     instead: BTreeMap<String, String>,
+    /// A word that is not used for one type: that type, and what is said instead.
+    instead_for: BTreeMap<String, (String, String)>,
     /// Fields that have another type: `Strip::buttons`.
     other: BTreeMap<String, String>,
 }
@@ -344,6 +346,7 @@ impl Words {
             let [_, first, second, ..] = cells[..] else {
                 continue;
             };
+            let third = cells.get(3).copied().unwrap_or_default();
             let first = first.split('`').skip(1).step_by(2).map(str::to_owned);
             let second = second.to_owned();
             match section {
@@ -352,6 +355,10 @@ impl Words {
                     .extend(first.map(|it| (it, second.replace('`', "")))),
                 "Words that are not used" => {
                     words.instead.extend(first.map(|it| (it, second.clone())));
+                }
+                "Words that are not used for a share" => {
+                    let of = (second.replace('`', ""), third.to_owned());
+                    words.instead_for.extend(first.map(|it| (it, of.clone())));
                 }
                 "Where a word has another type" => {
                     words
@@ -363,11 +370,23 @@ impl Words {
         }
         words
     }
+
+    /// What is said instead of this word for something of this type, if it is one of
+    /// those that are not used for that type.
+    fn instead_for(&self, name: &str, of: &Type) -> Option<&String> {
+        let (written, instead) = self.instead_for.get(name)?;
+        is_or_may_be(of, written).then_some(instead)
+    }
 }
 
 /// Whether a field has the type that is written so.
 fn is_type(of: &Type, written: &str) -> bool {
     *of == syn::parse_str::<Type>(written).unwrap_or_else(|_| panic!("{written} is no type"))
+}
+
+/// The same for one that can be missing as well.
+fn is_or_may_be(of: &Type, written: &str) -> bool {
+    is_type(of, written) || is_type(of, &format!("Option<{written}>"))
 }
 
 /// The fields and the methods that do not keep to the words.
@@ -378,7 +397,13 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
         let file = &source.file;
         let components = source.with(&["Component"]);
         for Field { whole, name, of } in &source.fields {
-            if let Some(instead) = words.instead.get(name) {
+            // What is no component has words of its own too: `left` is a side of an `Area`.
+            let for_it = || {
+                words
+                    .instead_for(name, of)
+                    .filter(|_| !components.is_empty())
+            };
+            if let Some(instead) = words.instead.get(name).or_else(for_it) {
                 wrong.push(format!(
                     "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
                      use. Call it {instead}, see ui/kit/WORDS.md."
@@ -389,7 +414,7 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
                 continue;
             };
             used.insert(name.clone());
-            let fits = is_type(of, right) || is_type(of, &format!("Option<{right}>"));
+            let fits = is_or_may_be(of, right);
             match words.other.get(whole) {
                 Some(other) if is_type(of, other) && !fits => {
                     used.insert(whole.clone());
@@ -410,8 +435,9 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
             if !components.contains(&it.on.as_str()) {
                 continue;
             }
-            for name in it.takes.iter().chain([&it.name]) {
-                if let Some(instead) = words.instead.get(name) {
+            let takes = (it.takes.iter()).map(|(name, of)| (name, words.instead_for(name, of)));
+            for (name, for_it) in takes.chain([(&it.name, None)]) {
+                if let Some(instead) = words.instead.get(name).or(for_it) {
                     wrong.push(format!(
                         "ui/kit/src/{file}: `{}::{}` says `{name}`, a word that the kit does \
                          not use. Say {instead}, see ui/kit/WORDS.md.",
@@ -437,6 +463,7 @@ fn fields_keep_to_the_words() {
     // The tables are found.
     assert_eq!(words.types["asleep"], "Reason");
     assert_eq!(words.instead["letter"], "`key`");
+    assert_eq!(words.instead_for["now"].1, "`share`");
     assert_eq!(words.other["Strip::buttons"], "Vec<(Sign, bool)>");
     nothing(other_words(&kit(), &words));
 }
@@ -460,6 +487,33 @@ fn a_word_that_is_not_used_is_found() {
             "`Fan::disabled` says `actions`",
         ],
     );
+}
+
+/// Words that say something else as well are told apart by the type.
+#[test]
+fn a_share_with_another_name_is_found() {
+    let fan = "pub struct FanData { pub left: f32, pub level: SharedString, pub at: usize }
+         pub enum Blade { Turns { now: Option<f32>, share: Option<f32> }, Stands(f32) }
+         pub struct Area { pub left: Pixels }";
+    let drawn = "impl Component for Fan {}
+         impl Fan { pub fn turned(self, progress: f32, now: u64) -> Self { self } }";
+    let both = format!("{fan} {drawn}");
+    let words = Words {
+        instead_for: Words::read().instead_for,
+        ..Words::default()
+    };
+    let wrong = other_words(&[Source::of("fan.rs", &both)], &words);
+    says(
+        &wrong,
+        &[
+            "the field `FanData::left` has a word that the kit does not use. Call it `share`",
+            "the field `Blade::Turns::now` has a word",
+            "`Fan::turned` says `progress`",
+        ],
+    );
+    assert_eq!(wrong.len(), 3);
+    // Without a component they can be anything, such as the sides of an area.
+    nothing(other_words(&[Source::of("area.rs", fan)], &words));
 }
 
 /// The names that a test uses, without what it only brings in.

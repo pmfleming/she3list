@@ -107,6 +107,7 @@ does. All others need work that is not done unless a document says so.
 | Everything that can be asleep says why. Built. In the kit the compiler holds it. That a panel gives the engine the reason, only tests hold. | 1 Jan 2027 |
 | A reason has at most 8 words. A name that is filled in counts as one, and there is no lower limit. Reasons that were longer are reworded. Built. A sentence that is too long does not compile. One that becomes too long with another inside it is drawn, and the tests find it. | 1 Jan 2027 |
 | In the kit a list of buttons is called `buttons`, and the key that presses something is called `key`. Built. Two lists keep the name of their place, `inside` the search box and the `seats` of a page. | 1 Jan 2027 |
+| In the kit the word for an amount from 0 to 1 is `share`. Built. | 1 Jan 2027 |
 
 ## Media
 
