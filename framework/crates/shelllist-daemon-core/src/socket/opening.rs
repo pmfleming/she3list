@@ -76,7 +76,7 @@ impl fmt::Debug for ApiName {
 }
 
 /// What the sources of an api come to. Two builds whose types could differ have
-/// different ones.
+/// different ones. See [`fingerprint`](super::fingerprint) for how it is made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fingerprint([u8; FINGERPRINT_BYTES]);
 

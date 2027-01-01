@@ -10,8 +10,8 @@
 //! changes. Then it reads the block of the other side and asks [`Opening::check`]. Both
 //! sides see the same two blocks, so both come to the same answer, and no further byte has
 //! to say it. On a [`Mismatch`] the connection is closed, and nothing was read with the
-//! wrong types. Nobody negotiates, and nobody counts a version: that is what the
-//! [`Fingerprint`] is for.
+//! wrong types. Nobody negotiates, and nobody counts a version: the [`Fingerprint`] is made
+//! from the sources by [`fingerprint()`].
 //!
 //! **The frame.** A header of 15 bytes and a body, see [`Header`]. All numbers in a header
 //! have the high byte first. The header is outside the body, so one encoded event goes to
@@ -75,6 +75,7 @@
 //!   [`Unknown::TooLarge`]. If one arrives all the same, the caller takes it as unknown too.
 mod body;
 mod event;
+mod fingerprint;
 mod frame;
 mod opening;
 mod reader;
@@ -84,6 +85,7 @@ mod writer;
 
 pub use body::{Body, CannotRead, CannotWrite};
 pub use event::{Ended, Event, Never};
+pub use fingerprint::fingerprint;
 pub use frame::{BadFrame, FromCaller, FromDaemon, HEADER_BYTES, Header};
 pub use opening::{
     ApiName, FINGERPRINT_BYTES, Fingerprint, MARK, Mismatch, NAME_BYTES, OPENING_BYTES, Opening,

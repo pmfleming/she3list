@@ -1,6 +1,7 @@
 //! The socket as a listener and a caller use it, from outside the crate.
 mod attributes;
 mod bodies;
+mod fingerprints;
 mod frames;
 mod opening;
 mod refusals;
