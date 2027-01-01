@@ -66,6 +66,25 @@ async fn a_daemon_that_does_not_say_what_follows_still_ends_the_number() {
 }
 
 #[tokio::test]
+async fn another_stream_than_the_declared_one_does_not_follow() {
+    let (logs, _capture) = Logs::start();
+    let service = Service {
+        then: COUNT + 1,
+        ..Service::new()
+    };
+    let door = Door::open(service, FrameLimits::default()).await;
+    let mut peer = door.caller().await;
+    peer.start(1, &Start::Go(Part::Numbers)).await;
+    assert_eq!(peer.answer::<u8, NotUnlocked>(1).await, Ok(5));
+    let ended = peer.ended(1).await;
+    let failed = matches!(ended, Ended::Refused(Refused::Failed { .. }));
+    assert!(failed, "{ended:?}");
+    assert_eq!(logs.matching(&["ERROR", "start"]).len(), 1);
+    assert_eq!(door.service.watched.load(Ordering::SeqCst), 0);
+    peer.is_heard(2).await;
+}
+
+#[tokio::test]
 async fn a_daemon_that_goes_away_ends_what_follows_too() {
     let mut door = Door::usual().await;
     let mut peer = door.caller().await;

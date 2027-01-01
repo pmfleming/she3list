@@ -106,6 +106,29 @@ async fn too_many_calls_of_one_caller_are_turned_away() {
     assert_eq!(door.service.begun.load(Ordering::SeqCst), 2);
 }
 
+/// Otherwise somebody who never reads could have any number of answers kept.
+#[tokio::test]
+async fn a_call_counts_until_its_answer_is_written() {
+    let door = Door::open(served_at_once(1), FrameLimits::default()).await;
+    let mut peer = door.caller().await;
+    peer.watch(1, &Part::Numbers).await;
+    door.service.watchers(1).await;
+    // More than the socket takes, and nobody reads it. Everything else waits behind it.
+    door.service.count(2 * 1024 * 1024);
+    peer.work(2, Work::Finish).await;
+    door.service.begun(1).await;
+    door.service.go.notify_one();
+    door.service.ended(1).await;
+    sleep(SOON).await;
+    peer.work(3, Work::Finish).await;
+    sleep(SOON).await;
+    assert_eq!(peer.count(1).await, 0);
+    assert_eq!(peer.count(1).await, 1);
+    assert!(peer.answer::<Vec<u8>, Never>(2).await.is_ok());
+    assert_eq!(peer.refused(3).await, Refused::NotDone(NotDone::Busy));
+    peer.is_heard(4).await;
+}
+
 #[tokio::test]
 async fn too_many_calls_in_all_are_turned_away() {
     let limits = FrameLimits {

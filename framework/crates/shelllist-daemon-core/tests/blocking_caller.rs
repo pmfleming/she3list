@@ -265,6 +265,28 @@ fn a_watch_goes_on_until_the_daemon_ends_it() {
 }
 
 #[test]
+fn an_event_over_its_limit_is_a_missed_one() {
+    let played = Played::new(|stream| {
+        let mut daemon = Daemon::open(stream);
+        daemon.read().unwrap();
+        daemon.event(1, &Event::State(1));
+        let large = Body::write(&vec![0_u8; 300], 1024).unwrap();
+        daemon.send(Outgoing::event(1, large));
+        daemon.event(1, &Event::State(3));
+        daemon.ended(1, &Ended::Finished);
+    });
+    let mut caller = played.connect().unwrap();
+    let mut seen = Vec::new();
+    let end = caller.watch::<Count>(&9, LONG, |event| {
+        seen.push(event);
+        ControlFlow::Continue(())
+    });
+    assert_eq!(end, Ok(Ended::Finished));
+    assert_eq!(seen, [Event::State(1), Event::Missed(1), Event::State(3)]);
+    played.end();
+}
+
+#[test]
 fn a_watch_that_its_reader_ends_is_stopped() {
     let played = Played::new(|stream| {
         let mut daemon = Daemon::open(stream);

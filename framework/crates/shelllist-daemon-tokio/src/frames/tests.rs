@@ -145,6 +145,8 @@ struct Service {
     execution: ExecutionMode,
     time: u32,
     at_once: usize,
+    /// The stream that `start` is said to go on with.
+    then: u16,
     /// How often the slow method was begun and ended.
     begun: AtomicUsize,
     ended: AtomicUsize,
@@ -162,6 +164,7 @@ impl Service {
             execution: ExecutionMode::Effect,
             time: 30_000,
             at_once: 8,
+            then: COUNT,
             begun: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             go: Notify::new(),
@@ -218,7 +221,7 @@ impl FrameService for Service {
             max_owner_in_flight: self.at_once,
             ..MethodPolicy::new(execution, Sensitivity::Effect, "test")
         };
-        let then = (method == START).then_some(COUNT);
+        let then = (method == START).then_some(self.then);
         Some(ServedMethod::new(name, Some(policy), then))
     }
 
