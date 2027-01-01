@@ -68,7 +68,7 @@ send click 34 696
 expect "another button opens the sample" which sample
 send click 158 696
 expect "another one Time and weather" which time-weather
-send click 220 696
+send click 282 696
 expect "and its own this one" which audio
 expect "with the keyboard" grabbing true
 sized "as a list again" 453x656
