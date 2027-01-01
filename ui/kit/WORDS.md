@@ -24,7 +24,7 @@ The type is that of a public field. A field that may be missing has it in an `Op
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
-| `asleep` | `Reason` | Why it cannot be used now. Without a reason it is awake. It still reports presses. |
+| `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. It still reports presses. |
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
@@ -34,7 +34,9 @@ The type is that of a public field. A field that may be missing has it in an `Op
 | `chosen` | `Id` | Which one of a set it is. There is at most one. |
 | `reporter` | `Reporter` | Who hears of presses. |
 
-`asleep` is a reason of at most 8 words. A name that is filled in counts as one word.
+`asleep` is the only word for what cannot be used now, and it always holds the reason. A
+reason has at most 8 words; a name that is filled in counts as one, and there is no lower
+limit. `because!` makes it, and counts while the program is compiled.
 
 ## Words that look alike and are not one idea
 
@@ -76,7 +78,7 @@ until the owner has decided. A new component takes the word that is in the list 
 | It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | How much, from 0 to 1 | `share` in `Gauge` and `Ring`, `at` and `several` in `SliderData`, `lower` and `upper` in `PairData`, `now` in `SeekData`, `left` in `StatusData` and `ToastData`, `Fact::Level` and `Work::Done` in `RowData`. |
-| It cannot be used | `asleep`. But `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. |
+| It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
 | It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |
 | Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |

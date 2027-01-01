@@ -54,7 +54,8 @@ gallery ► kit, sample, the panels
   points for bytes, scrolling, and which text box has GPUI's focus.
 - **A panel** implements three traits: the engine's `Host` (draw a state, hear
   what happened) and `Texts` (its words), and the frame's `Looks` (signs, pictures,
-  the order of its cards). `ui/panels/media` is the example to copy, see below.
+  the order of its cards, and which of its sentences are reasons). `ui/panels/media` is
+  the example to copy, see below.
 - **The shell runs once** for each compositor. It holds a lock on
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
@@ -63,6 +64,12 @@ gallery ► kit, sample, the panels
   `status` never tells what was typed.
 - **No panel is connected to its daemon yet.** What it takes is there, see "Talking to a
   daemon". `ui/shell/src/daemons.rs` says where the connections go.
+- **What sleeps says why.** What cannot be used now sleeps, and nothing in the kit can sleep
+  without a `Reason` (`ui/kit/src/reason.rs`). `because!("{} is not joined")` makes one and
+  does not compile one of more than 8 words. A panel keeps it with `Words::why` and gives the
+  engine the label. The engine holds that a thing sleeps and why in two places, so there a
+  panel can still forget the reason: the frame then draws "… is not available" and
+  `frame::unsaid` keeps that it was missing, for the tests to find.
 - **Nobody takes the keyboard by accident.** A window that wants the keyboard
   needs a `KeyboardPermit`, and that exists only when `SHE3LIST_KEYBOARD=take` is
   set. The unit that starts the finished shell sets it. A program started by hand
@@ -280,17 +287,16 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    lists. `seam.rs` has the types of what the daemon tells and is asked. `Model::hear`
    takes news, `Model::wish` what the person wants, `Model::pass` that time has passed;
    each gives back what to ask and what to say. `Model::why` is the one place that knows
-   when something cannot be done. Its sentences have at most 8 words, a name that is filled
-   in counted as one. `show.rs` works out what is to be seen. The time is an
+   when something cannot be done. `show.rs` works out what is to be seen. The time is an
    argument everywhere. `Model::due` says when to call `pass`
    next. After a call nothing may be due any more, whatever the state, also while the daemon
    is gone; otherwise the panel wakes a thousand times a second and nobody sees it. Have
    `chance.rs` check that after every event.
 3. **Tests of the core**: `promises.rs` has one for every promise, by its name, and
    `chance.rs` checks them after random events.
-4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence,
-   `panel.rs` the `Host`, `face.rs` the `Looks`, `source.rs` the trait behind which the
-   daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
+4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence, the
+   reasons among them with `because!`, `panel.rs` the `Host`, `face.rs` the `Looks`,
+   `source.rs` the trait behind which the daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
    There is one way from a change to the screen, `Media::after`: send what is asked,
    then `redrawn`, which compares the record with what the engine has and answers with
    `Follow`, `Rows` or `Show`.
@@ -300,7 +306,8 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    the design's drawings in private (`tests/reference.rs`).
 7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the
    made-up daemon, and random play after which the record, the engine and the screen
-   must say the same.
+   must say the same. After every step `frame::unsaid::nothing_unsaid` says what sleeps
+   without a reason.
 8. **The shell**: a line in `ui/shell/src/panels.rs`, and a script in `ui/nested/tests`.
 9. The workspace finds the crates by their folders. Name them in `ui/default.nix`, in the
    commands of this file and the root `README.md`, and give the core `overflow-checks` in
@@ -311,6 +318,10 @@ What to know about the engine before you begin:
 - `Act::Follow` changes rows, values, names and what sleeps, but it cannot add a
   command or a tab, and it leaves the field alone on which the marker is. A value that
   the daemon decides must be put there with `Act::Put` (`Media::truth`).
+- Whatever has `asleep` or `off` also has `why`. The type does not ask for it, the tests do.
+  The engine says the reason of a command, a field and a tab when it is pressed. It does not
+  say that of an option or of the search box: those are told by the kit, in a tip and to
+  assistive technology.
 - A field whose value is not a draft but a request has `acts: true`.
 - What a panel answers to an effect that waits for no answer comes after everything
   else. Do not compute it from what may have changed by then.
@@ -401,8 +412,8 @@ These have no test, so look at them when GPUI moves:
 
 ## Decided for every panel
 
-The owner decided these on 31 December 2026. They are not built unless a line says so.
-The full list is in `docs/decisions.md`.
+The owner decided these on 31 December 2026, the last one on 1 January 2027. They are not
+built unless a line says so. The full list is in `docs/decisions.md`.
 
 - **A daemon that goes away:** the panel keeps its last data for about a second and
   only then says that the data is not available, so a quick restart is not seen.
@@ -416,6 +427,8 @@ The full list is in `docs/decisions.md`.
   goes to a pop-up.
 - **A database that cannot be opened:** the shell tells the person and offers to restore
   the last snapshot, to start empty, or to wait.
+- **What cannot be used now** says why, in at most 8 words, a name that is filled in counted
+  as one. Built.
 
 ## Gaps still open
 

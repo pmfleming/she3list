@@ -1,7 +1,7 @@
 //! Rust code as the tests read it that hold the rules of `ui/kit/WRITING.md`.
 //!
 //! It knows words, texts and brackets, which is enough for code that `cargo fmt` has laid
-//! out. `ui/gallery/tests` uses it too.
+//! out.
 
 #![allow(dead_code, unused_imports, reason = "each test program uses a part")]
 

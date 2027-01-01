@@ -60,7 +60,10 @@ compiler then names every place that has to know it.
 | Every component has a test. | `every_component_has_a_test`, the same file |
 | Every component has a scene, and the scene is there. | `every_component_has_a_scene` in `ui/gallery/tests/components.rs` |
 | COMPONENTS.md is what the sources say, and each component says what it is for. | `components_md_is_what_the_sources_say` in `tests/documents.rs` |
-| Why something sleeps is said in at most 8 words. | `a_reason_has_at_most_8_words` in `ui/gallery/tests/reasons.rs` |
+| Nothing sleeps without a reason. | No test: what can sleep holds an `Option<Reason>`, and nothing else for it. |
+| A reason has at most 8 words. A name that is filled in counts as one. | No test: `because!` in [reason.rs](src/reason.rs) does not compile a longer one. |
+| A reason is made with `because!`. | `a_reason_is_made_with_because_only` in `tests/rules.rs` |
+| The reason is the panel's own, and short enough also if it is made of two sentences. | `what_sleeps_in_a_scene_says_why` in `ui/gallery/tests/told.rs`. The tests of each panel ask the same after every step, with `frame::unsaid::nothing_unsaid`. |
 | Everything in a panel that assistive technology is told of has a name. | `everything_in_a_panel_has_a_name` in `ui/gallery/tests/told.rs` |
 | A scene looks as it did. | `ui/gallery/tests/screenshots.rs` |
 
@@ -74,10 +77,15 @@ A failure says which file it is about and what to do. The tests read the sources
   the id of the element: `.id(("option", option.id))`.
 - **A component inside another** is no part of it. A button on a row describes itself. A
   part is what the component draws by itself, such as the tick of a row.
-- **What sleeps still reports presses.** The engine answers them with the reason. So never
-  leave `.reports(…)` away because something sleeps.
-- **A reason comes from above.** The kit has no sentence of its own for it. Who does not know
-  the reason gives an empty one, and then nothing is said. Never fill one in.
+- **What sleeps still reports presses.** What a press on it does is for the engine to say. So
+  never leave `.reports(…)` away because something sleeps.
+- **A reason comes from above.** The kit has no sentence of its own for it, and there is none
+  that says nothing. Whoever puts a thing to sleep knows why:
+  `asleep: Some(because!("Nothing is chosen").into())`, or
+  `Reason::new(because!("{} is not joined"), &[name])`. A panel gives the engine a label
+  instead, made with `Words::why` or `Words::why_of`.
+- **What is in a field sleeps with it.** A value that is drawn in a field takes the reason of
+  the field, also if a part of it has one of its own.
 - **A name is told even if it is not drawn.** A button that is only a sign has one.
 - **A secret** is described with its dots, and `Kind::Text` says that it is one. Nobody
   passes the value on.

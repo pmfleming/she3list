@@ -91,6 +91,7 @@ does. All others need work that is not done unless a document says so.
 | `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. The engine changes; the contract stays as written. | 31 Dec 2026 |
 | Escape in a panel's list closes the panel. | 31 Dec 2026 |
 | Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
+| Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs have to be checked again with the new types. | 1 Jan 2027 |
 
 ## Every panel
 
@@ -103,6 +104,9 @@ does. All others need work that is not done unless a document says so.
 | Dark only for version 1. A light set of colours can follow. | 31 Dec 2026 |
 | Shortcuts as drawn: Super I opens the Tray, Super O Audio, Super F1 Messages, Super comma goes to a pop-up. | 31 Dec 2026 |
 | Words are never coloured. A small amber sign stands before a countdown, and before "Blocked", "Held" and "Limited" at the end of a row. The kit and the pictures of every panel change. This differs from the drawing. | 31 Dec 2026 |
+| Everything that can be asleep says why. Built. | 1 Jan 2027 |
+| A reason has at most 8 words. A name that is filled in counts as one, and there is no lower limit. Reasons that were longer are reworded. Built. | 1 Jan 2027 |
+| In the kit a list of buttons is called `buttons`, and the key that presses something is called `key`. Built. | 1 Jan 2027 |
 
 ## Media
 
