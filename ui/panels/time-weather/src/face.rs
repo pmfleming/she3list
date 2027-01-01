@@ -27,7 +27,7 @@ use time_weather_core::find::{LETTERS, Net};
 use time_weather_core::model::{City, Tab};
 use time_weather_core::seam::{CityId, Light, Sky};
 use time_weather_core::show::{Fact, Ring, Tile, degrees};
-use time_weather_core::sky::{days, has_hours, weather};
+use time_weather_core::sky::{Weather, days, has_hours, weather};
 
 use crate::ground::{COLD_INK, WARM_INK};
 use crate::ids::*;
@@ -57,22 +57,31 @@ impl TimeWeather {
         if found || model.has_twin(city) {
             row.note = self.voice().whereabouts(&city.told).into();
         }
+        // What its picture, its ring and its sign say is the line under its name on its page.
+        let stands = || SharedString::from(self.voice().under(city));
+        if matches!(now.tile, Tile::Here | Tile::Home) {
+            row.says = stands();
+        }
         if now.tile == Tile::Here && city.told.home {
-            row.marks = vec![Sign::Home];
+            row.marks = vec![(Sign::Home, stands(), Tone::Plain)];
         }
         row.ring = match now.ring {
             Ring::None => None,
             Ring::Asked => Some(Tone::Busy),
             Ring::Estimate => Some(Tone::Plain),
             Ring::Doubt => Some(Tone::Warn),
-        };
+        }
+        .map(|tone| (stands(), tone));
         let warm = now.air.and_then(|it| it.warm);
         let art = match now.air {
             Some(air) => picture(weather(air.code), air.light),
             None => Art::SkyUnknown,
         };
+        let sky = now.air.map_or(Weather::Unknown, |air| weather(air.code));
+        let sky = self.voice().sky(sky);
         row.fact = RowFact::There(There {
             air: (!found).then(|| (art, warm.map_or("–".into(), warmth).into())),
+            sky: if found { String::new() } else { sky }.into(),
             ink: warm.and_then(|warm| match degrees(warm) {
                 16.. => Some(WARM_INK),
                 ..=0 => Some(COLD_INK),

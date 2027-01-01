@@ -112,12 +112,14 @@ impl Media {
         let now = self.model.row(player);
         let mut row = RowData::new(player.id.0, art, hue, self.voice().name(player));
         row.live = now.lit;
-        row.lamp = now.lit.then_some(Tone::Ok);
+        // The sign before the time says it, and the light of one that plays.
+        row.says = self.voice().stand(player).into();
+        row.lamp = now.lit.then(|| (row.says.clone(), Tone::Ok));
         row.gone = now.stand == Stand::Closed;
         row.marks = match now.bar {
             OnBar::No => Vec::new(),
-            OnBar::Follows => vec![Sign::Bar],
-            OnBar::Kept => vec![Sign::Pin],
+            OnBar::Follows => vec![(Sign::Bar, self.words.show("In the bar"), Tone::Plain)],
+            OnBar::Kept => vec![(Sign::Pin, self.words.show("Kept in the bar"), Tone::Plain)],
         };
         let sign = match now.stand {
             Stand::Closed => {

@@ -61,7 +61,7 @@ pub fn rows() -> Vec<RowData> {
         },
         RowData {
             live: true,
-            lamp: Some(Tone::Ok),
+            lamp: Some(("In use".into(), Tone::Ok)),
             ..row(2, Art::Headphones, Hue::Lilac, "Sample headphones")
         },
         RowData {
@@ -70,7 +70,7 @@ pub fn rows() -> Vec<RowData> {
             ..row(3, Art::Mouse, Hue::Sage, "Test mouse")
         },
         RowData {
-            fact: Fact::Count("2".into()),
+            fact: Fact::Count("2".into(), "2 new files".into()),
             ..row(4, Art::Phone, Hue::Teal, "Placeholder phone")
         },
         RowData {
@@ -91,12 +91,12 @@ pub fn rows() -> Vec<RowData> {
         RowData {
             blocked: true,
             quiet: true,
-            fact: Fact::Sign(Sign::Ban, Tone::Error),
+            fact: Fact::Sign(Sign::Ban, "Blocked".into(), Tone::Error),
             ..row(7, Art::Unknown, Hue::Rose, "Blocked thing")
         },
         RowData {
             fact: Fact::Text("Failed".into(), Tone::Error),
-            lamp: Some(Tone::Error),
+            lamp: Some(("Failed".into(), Tone::Error)),
             ..row(8, Art::Laptop, Hue::Steel, "Mock laptop")
         },
     ]

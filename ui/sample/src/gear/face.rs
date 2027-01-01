@@ -63,11 +63,15 @@ impl Gear {
         row.live = it.joined && !plain;
         row.quiet = it.away;
         row.blocked = it.shut_out;
-        row.lamp = row.live.then_some(Tone::Ok);
+        row.lamp = row.live.then(|| (self.words.show("Joined"), Tone::Ok));
         row.tick = (self.many && !plain).then(|| self.picks.contains(&at));
         row.fact = match it.level {
-            _ if it.shut_out => Fact::Sign(Sign::Ban, Tone::Error),
-            _ if it.news > 0 && it.known && !plain => Fact::Count(it.news.to_string().into()),
+            _ if it.shut_out => Fact::Sign(Sign::Ban, self.words.show("Shut out"), Tone::Error),
+            _ if it.news > 0 && it.known && !plain => {
+                let news = it.news.to_string();
+                let says = self.words.fill("{} new files", &[&news]);
+                Fact::Count(news.into(), says.into())
+            }
             Some(level) => Fact::Level(level as f32 / 100., percent(level)),
             None => match it.step {
                 Some(step) if !it.known && !plain => {

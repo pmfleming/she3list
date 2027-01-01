@@ -77,3 +77,66 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
         ]
     );
 }
+
+/// What stands at the right end is most of what a row is there for.
+#[test]
+fn a_row_tells_what_stands_at_its_right_end() {
+    let told = |fact| {
+        let data = RowData {
+            fact,
+            live: true,
+            ..RowData::new(1, Art::Disk, Hue::Sand, "Moss")
+        };
+        let row = Row::new(data, Chosen::No, &Reporter::none());
+        Row::describe(&row).description().unwrap().to_string()
+    };
+    assert_eq!(told(Fact::None), "In use");
+    let text = Fact::Text("Nothing plugged in".into(), Tone::Plain);
+    assert_eq!(told(text), "In use · Nothing plugged in");
+    assert_eq!(told(Fact::Level(0.43, "43%".into())), "In use · 43%");
+    let news = Fact::Count("2".into(), "2 new files".into());
+    assert_eq!(told(news), "In use · 2 new files");
+    let banned = Fact::Sign(Sign::Ban, "Shut out".into(), Tone::Error);
+    assert_eq!(told(banned), "In use · Shut out");
+    let there = There {
+        air: Some((Art::SkyRainDay, "17°".into())),
+        sky: "Rain".into(),
+        ink: None,
+        time: "03:20".into(),
+        day: "+1".into(),
+    };
+    assert_eq!(told(Fact::There(there)), "In use · Rain, 17°, 03:20 +1");
+    let muted = Fact::Told(Sign::Mute, "Muted".into(), Tone::Plain);
+    assert_eq!(told(muted), "In use · Muted");
+}
+
+/// Also its picture, its light, its ring and the signs on it, each once.
+#[test]
+fn a_row_tells_what_its_signs_say() {
+    let data = RowData {
+        says: "Paused".into(),
+        lamp: Some(("Paused".into(), Tone::Warn)),
+        ring: Some(("Not saved".into(), Tone::Busy)),
+        marks: vec![
+            (Sign::Pin, "Kept in the bar".into(), Tone::Plain),
+            (Sign::Call, "In a call".into(), Tone::Warn),
+        ],
+        fact: Fact::Told(Sign::Pause, "1:35".into(), Tone::Plain),
+        ..RowData::new(1, Art::Disk, Hue::Sand, "Moss")
+    };
+    let said = Row::describe(&Row::new(data, Chosen::No, &Reporter::none()));
+    assert_eq!(
+        said.description().unwrap(),
+        "Paused · Not saved · Kept in the bar · In a call · 1:35"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a sign on a row does not say what it is")]
+fn a_sign_on_a_row_without_words_is_found() {
+    let data = RowData {
+        marks: vec![(Sign::Pin, "".into(), Tone::Plain)],
+        ..RowData::new(1, Art::Disk, Hue::Sand, "Moss")
+    };
+    Row::describe(&Row::new(data, Chosen::No, &Reporter::none()));
+}

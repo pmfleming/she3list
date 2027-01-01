@@ -20,7 +20,8 @@ use crate::tokens::{self, Hue, Palette, TextSpec, radius, size, space, text};
 /// The components of this file.
 pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Heading>, Declared::of::<Row>];
 
-/// What stands at the right end of a row.
+/// What stands at the right end of a row. Assistive technology is told of it: what has no
+/// words on the screen has them here.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Fact {
     /// Nothing.
@@ -30,11 +31,12 @@ pub enum Fact {
     Text(SharedString, Tone),
     /// How full something is: the share of it, 0 to 1, and the same in words.
     Level(f32, SharedString),
-    /// Something new, counted.
-    Count(SharedString),
-    /// A sign, in the colour of its tone.
-    Sign(Sign, Tone),
-    /// A sign and a few words, in the colour of their tone. Heavier unless plain.
+    /// Something new, counted, and what was counted, such as "2 new files".
+    Count(SharedString, SharedString),
+    /// A sign in the colour of its tone, and what it says.
+    Sign(Sign, SharedString, Tone),
+    /// A sign and a few words, in the colour of their tone. Heavier unless plain. If the
+    /// sign says more than the words, [`RowData::says`] has that.
     Told(Sign, SharedString, Tone),
     /// What time it is there, and what the weather is like.
     There(There),
@@ -45,12 +47,47 @@ pub enum Fact {
 pub struct There {
     /// The sky and how warm it is. `None` for a place that has none.
     pub air: Option<(Art, SharedString)>,
+    /// What the sky is, in words.
+    pub sky: SharedString,
     /// The colour of the number, if it says something.
     pub ink: Option<Rgba>,
     /// The time.
     pub time: SharedString,
     /// How many days it is ahead or behind, such as "+1".
     pub day: SharedString,
+}
+
+impl Fact {
+    /// What is told of it.
+    fn words(&self) -> SharedString {
+        match self {
+            Self::None => SharedString::default(),
+            Self::Text(words, _) | Self::Level(_, words) | Self::Told(_, words, _) => words.clone(),
+            Self::Count(_, says) | Self::Sign(_, says, _) => in_words(says),
+            Self::There(there) => there.words(),
+        }
+    }
+}
+
+impl There {
+    fn words(&self) -> SharedString {
+        let warm = self.air.as_ref().map(|(_, warm)| warm);
+        let time = match self.day.as_ref() {
+            "" => self.time.clone(),
+            day => format!("{} {day}", self.time).into(),
+        };
+        let all = [(!self.sky.is_empty()).then_some(&self.sky), warm];
+        let all = all.into_iter().flatten().chain([&time]);
+        let all: Vec<&str> = all.map(SharedString::as_ref).collect();
+        all.join(", ").into()
+    }
+}
+
+/// What a sign or a light says. One that says nothing stops a debug build: nobody who cannot
+/// see it would know of it.
+fn in_words(says: &SharedString) -> SharedString {
+    debug_assert!(!says.is_empty(), "a sign on a row does not say what it is");
+    says.clone()
 }
 
 /// What a row does right now.
@@ -84,10 +121,14 @@ pub struct RowData {
     /// It is gone. It is only here because it is the chosen one: a broken ring is
     /// around its picture.
     pub gone: bool,
-    /// Signs before the right end that say what else it is.
-    pub marks: Vec<Sign>,
-    /// A light at the corner of the tile.
-    pub lamp: Option<Tone>,
+    /// What its picture says, or the sign at its right end, if no words on the row do, such
+    /// as "Paused". Only assistive technology is told of it.
+    pub says: SharedString,
+    /// Signs before the right end that say what else it is, each with what it says and in
+    /// the colour of its tone.
+    pub marks: Vec<(Sign, SharedString, Tone)>,
+    /// A light at the corner of the tile, and what it says.
+    pub lamp: Option<(SharedString, Tone)>,
     /// Whether it is picked, while several rows are being picked.
     pub tick: Option<bool>,
     /// The right end.
@@ -98,9 +139,9 @@ pub struct RowData {
     pub buttons: Vec<ButtonData>,
     /// A few quiet words after its name that tell it from another one.
     pub note: SharedString,
-    /// A dashed ring in its tile: something about it is not settled. The sign of a
-    /// warning takes the colour too.
-    pub ring: Option<Tone>,
+    /// A dashed ring in its tile: something about it is not settled, and that is said here.
+    /// The sign of a warning takes the colour too.
+    pub ring: Option<(SharedString, Tone)>,
     /// It is not in the list yet. Its tile is hollow, and is this button, which adds it. Of
     /// the button only its name and why it sleeps are seen.
     pub adds: Option<ButtonData>,
@@ -118,6 +159,7 @@ impl RowData {
             quiet: false,
             blocked: false,
             gone: false,
+            says: SharedString::default(),
             marks: Vec::new(),
             lamp: None,
             tick: None,
@@ -235,13 +277,19 @@ impl Component for Row {
             chosen: row.chosen != Chosen::No,
         };
         let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
-        Described::new(kind)
+        let lights = [&data.lamp, &data.ring].into_iter().flatten();
+        let signs = lights.map(|it| &it.0);
+        let signs = signs.chain(data.marks.iter().map(|it| &it.1));
+        let said = Described::new(kind)
             .is(State::Marked, row.marked)
             .is(State::Busy, busy)
             .is(State::Live, data.live)
             .is(State::Quiet, data.quiet)
             .is(State::Blocked, data.blocked)
             .is(State::Gone, data.gone)
+            .says(data.says.clone());
+        let said = signs.fold(said, |said, says| said.says(in_words(says)));
+        said.says(data.fact.words())
             .reports(reports(Part::Row(data.id)))
             .with(tick)
             .with(adds)
@@ -293,8 +341,8 @@ impl RenderOnce for Row {
                     colours.outline
                 }),
             })
-            .children(data.ring.map(|tone| {
-                let ink = ring_colour(tone, colours);
+            .children(data.ring.as_ref().map(|(_, tone)| {
+                let ink = ring_colour(*tone, colours);
                 let ring = canvas(
                     |_, _, _| {},
                     move |bounds, (), window, cx| {
@@ -314,9 +362,9 @@ impl RenderOnce for Row {
                         (_, _, true) => 0.62,
                         _ => 1.,
                     })
-                    .child(match (&data.adds, data.ring) {
+                    .child(match (&data.adds, &data.ring) {
                         (Some(_), _) => data.icon.draw(side, colours.ink_strong),
-                        (_, Some(Tone::Warn)) => data.icon.draw(side, colours.warn),
+                        (_, Some((_, Tone::Warn))) => data.icon.draw(side, colours.warn),
                         _ => data.icon.draw(side, colours.ink),
                     }),
             )
@@ -329,7 +377,7 @@ impl RenderOnce for Row {
                     .border_dashed()
                     .border_color(colours.warn)
             }))
-            .children(data.lamp.map(|tone| {
+            .children(data.lamp.map(|(_, tone)| {
                 div()
                     .absolute()
                     .right(px(-4.))
@@ -434,8 +482,8 @@ impl RenderOnce for Row {
                         .into_any_element(),
                 )
             }
-            Fact::Count(count) => Some(Badge(count).into_any_element()),
-            Fact::Sign(name, tone) => {
+            Fact::Count(count, _) => Some(Badge(count).into_any_element()),
+            Fact::Sign(name, _, tone) => {
                 Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
             }
         };
@@ -526,16 +574,15 @@ impl RenderOnce for Row {
             )
             .children((!data.marks.is_empty()).then(|| {
                 let marks = data.marks.into_iter();
-                let ink = if filled {
-                    colours.on_chosen
-                } else {
-                    colours.ink
-                };
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(space::SMALL)
-                    .children(marks.map(|name| sign(name, px(22.), ink)))
+                let marks = marks.map(|(name, _, tone)| {
+                    let ink = match tone {
+                        Tone::Plain if filled => colours.on_chosen,
+                        Tone::Plain => colours.ink,
+                        tone => tone_colour(tone, colours),
+                    };
+                    sign(name, px(22.), ink)
+                });
+                div().flex().flex_none().gap(space::SMALL).children(marks)
             }))
             .children(fact)
             .children(

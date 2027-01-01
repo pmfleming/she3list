@@ -54,7 +54,7 @@ use kit::page::{Gauge, Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, S
 use kit::picture::{Artwork, Cover};
 use kit::question::{Picture, Question};
 use kit::ring::Ring;
-use kit::row::{Chosen, Heading, Row, RowData, Work};
+use kit::row::{Chosen, Fact, Heading, Row, RowData, There, Work};
 use kit::scroll::ScrollArea;
 use kit::seam::{Id, Part, Reporter, Spot};
 use kit::seek::{Seek, SeekData, SeekMark};
