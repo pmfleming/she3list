@@ -1,11 +1,13 @@
 //! Captive-portal decisions only. Browser execution and compositor intent belong to the UI.
-use anyhow::Result;
-use nm_api::events::{ConnectEvent, Data, Event};
+use anyhow::{Result, anyhow};
+use nm_api::events::ConnectStep;
 use nm_api::params::{ClaimParams, CompleteParams, PortalMode, PrepareParams};
-use nm_api::registry::Stream;
+use nm_api::refusals::NoPortal;
 use nm_api::replies::{
     PortalChoice, PortalClaimed, PortalCompleted, PortalDecision, PortalIntent, RequestStatus,
 };
+
+use shelllist_daemon_tokio::frames::say;
 use std::{
     path::Path,
     sync::{Mutex, OnceLock},
@@ -15,12 +17,13 @@ pub(crate) mod ledger;
 
 use crate::{
     daemon_runtime::DaemonRuntime,
-    error::{DomainError, ErrorOperation},
+    error::{DomainError, ErrorOperation, Rule, field_name},
     model::{ConnectStatus, ConnectivityStatus, PrimaryConnectionIdentity},
 };
 
-pub(crate) fn invalid(message: &str) -> anyhow::Error {
-    DomainError::validation(ErrorOperation::Connectivity, message).into()
+fn proof_field(rule: Rule, message: &str) -> anyhow::Error {
+    let field = field_name!("connect_request_id");
+    DomainError::validation(ErrorOperation::Connectivity, field, rule, message).into()
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -59,12 +62,15 @@ fn episode_context<'a>(
     let primary = status
         .primary_connection
         .as_ref()
-        .ok_or_else(|| invalid("no primary connection"))?;
+        .ok_or_else(|| say(NoPortal::NotConnected, "no primary connection"))?;
     if nm_owner.is_empty() || primary.path == "/" || primary.uuid.is_empty() {
-        return Err(invalid("primary connection identity is unavailable"));
+        return Err(say(
+            NoPortal::NotConnected,
+            "primary connection identity is unavailable",
+        ));
     }
     // NM's unique bus owner fences restarts; the active-object path fences reconnects.
-    let episode = serde_json::to_string(&(nm_owner, &primary.path, &primary.uuid))?;
+    let episode = format!("{nm_owner} {} {}", primary.path, primary.uuid);
     Ok((episode, primary))
 }
 
@@ -83,12 +89,17 @@ pub(crate) fn validate(
             .and_then(activated_by)
             .is_some_and(|(path, uuid)| path == current.path && uuid == current.uuid);
         if params.fallback || !status.captive_portal || !activated {
-            return Err(invalid(
+            return Err(say(
+                NoPortal::NotProven,
                 "automatic portal launch requires this caller's successful connect on the current captive connection",
             ));
         }
     } else if params.connect_request_id.is_some() {
-        return Err(invalid(
+        let rule = Rule::Against {
+            other: field_name!("mode"),
+        };
+        return Err(proof_field(
+            rule,
             "manual portal launch does not take a connect request",
         ));
     }
@@ -106,37 +117,30 @@ pub(crate) fn validate(
 }
 
 /// Path and UUID of the connection that a finished connect request activated.
-fn activated_by(proof: &RequestStatus) -> Option<(String, String)> {
-    let RequestStatus::Finished {
-        stream: Stream::WifiConnect,
-        event,
-        ..
-    } = proof
-    else {
+fn activated_by(proof: &RequestStatus) -> Option<(&str, &str)> {
+    let RequestStatus::Finished { outcome, .. } = proof else {
         return None;
     };
-    let Data::WifiConnect(ConnectEvent::Succeeded { result, .. }) = Event::read(event).ok()??.data
-    else {
+    let ConnectStep::Connected(result) = &outcome.step else {
         return None;
     };
     let active = result
         .active_connection
+        .as_ref()
         .filter(|_| result.status == ConnectStatus::Connected)?;
-    Some((active.path, active.uuid))
+    Some((&active.path, &active.uuid))
 }
 
 pub(crate) fn prepare(
     runtime: &DaemonRuntime,
-    owner: Option<&str>,
-    params: PrepareParams,
+    owner: &str,
+    params: &PrepareParams,
 ) -> Result<PortalDecision> {
-    let owner = owner.ok_or_else(|| invalid("portal launch requires a transport owner"))?;
     let proof = match (&params.mode, &params.connect_request_id) {
-        (PortalMode::Automatic, Some(id)) if !id.is_empty() && id.len() <= 256 => {
-            Some(runtime.request_status(id, Some(owner)))
-        }
-        (PortalMode::Automatic, _) => {
-            return Err(invalid(
+        (PortalMode::Automatic, Some(id)) => Some(runtime.operations().status(id, owner)),
+        (PortalMode::Automatic, None) => {
+            return Err(proof_field(
+                Rule::Missing,
                 "automatic portal launch requires a connect request",
             ));
         }
@@ -145,7 +149,7 @@ pub(crate) fn prepare(
     let (nm_owner, status) =
         runtime.call_read(ErrorOperation::Connectivity, |nm| nm.portal_snapshot())?;
     let now = now_ms();
-    let intent = validate(&params, &nm_owner, &status, proof.as_ref(), now)?;
+    let intent = validate(params, &nm_owner, &status, proof.as_ref(), now)?;
     let fallback = params.fallback;
     let intent =
         runtime.with_portal_ledger(|ledger| ledger.reserve(intent, owner, fallback, now))?;
@@ -175,11 +179,8 @@ pub(crate) fn prepare(
     })
 }
 
-/// A refused step explains a sign-in page that never opened.
-pub(crate) fn log_refusal<T>(step: &str, result: Result<T>) -> Result<T> {
-    result.inspect_err(|error| {
-        tracing::warn!(step, error = %crate::error::err_chain(error), "portal launch refused");
-    })
+fn not_recorded(message: impl Into<std::borrow::Cow<'static, str>>) -> anyhow::Error {
+    say(NoPortal::NotRecorded, message)
 }
 
 /// Opened when it is first needed; an error stays until the daemon starts again.
@@ -194,23 +195,26 @@ impl PortalLedger {
     ) -> Result<T> {
         let ledger = self.0.get_or_init(|| {
             let opened = path
-                .ok_or_else(|| invalid("XDG_RUNTIME_DIR required for portal launch policy"))
+                .ok_or_else(|| anyhow!("XDG_RUNTIME_DIR required for portal launch policy"))
                 .and_then(|path| ledger::Ledger::open(path.to_owned()));
             Mutex::new(opened.map_err(|error| error.to_string()))
         });
         let mut guard = ledger
             .lock()
-            .map_err(|_| invalid("portal ledger poisoned"))?;
-        action(guard.as_mut().map_err(|e| invalid(e))?)
+            .map_err(|_| not_recorded("portal ledger poisoned"))?;
+        action(
+            guard
+                .as_mut()
+                .map_err(|error| not_recorded(error.clone()))?,
+        )
     }
 }
 
 pub(crate) fn claim(
     runtime: &DaemonRuntime,
-    owner: Option<&str>,
-    params: ClaimParams,
+    owner: &str,
+    params: &ClaimParams,
 ) -> Result<PortalClaimed> {
-    let owner = owner.ok_or_else(|| invalid("portal claim requires a transport owner"))?;
     let (nm_owner, status) =
         runtime.call_read(ErrorOperation::Connectivity, |nm| nm.portal_snapshot())?;
     let episode = episode(&nm_owner, &status)?;
@@ -229,10 +233,9 @@ pub(crate) fn claim(
 
 pub(crate) fn complete(
     runtime: &DaemonRuntime,
-    owner: Option<&str>,
+    owner: &str,
     params: CompleteParams,
 ) -> Result<PortalCompleted> {
-    let owner = owner.ok_or_else(|| invalid("portal completion requires a transport owner"))?;
     runtime
         .with_portal_ledger(|ledger| ledger.complete(&params.launch_id, owner, params.outcome))?;
     tracing::info!(launch_id = %params.launch_id, outcome = ?params.outcome, "portal launch completed");
@@ -244,13 +247,11 @@ pub(crate) fn complete(
 
 #[cfg(test)]
 mod tests {
-    use super::ledger::Mode;
-    use super::{episode, safe_url, validate};
+    use super::{PortalMode as Mode, episode, safe_url, validate};
     use crate::model::{ConnectivityStatus, ConnectivityStatusExt, PrimaryConnectionIdentity};
-    use crate::test_support::messages::connect_succeeded;
-    use nm_api::events::{ConnectEvent, Data};
+    use crate::test_support::messages::{connect_begun, connect_succeeded};
+    use nm_api::events::{ConnectProgress, ConnectStep};
     use nm_api::params::PrepareParams;
-    use nm_api::registry::Stream;
     use nm_api::replies::RequestStatus;
 
     pub(super) fn status() -> ConnectivityStatus {
@@ -279,16 +280,19 @@ mod tests {
         proof_with(status.primary_connection.clone())
     }
     fn proof_with(active: Option<Box<PrimaryConnectionIdentity>>) -> RequestStatus {
-        let mut event = connect_succeeded("connect-1");
-        let Data::WifiConnect(ConnectEvent::Succeeded { result, .. }) = &mut event.data else {
+        let mut step = connect_succeeded();
+        let ConnectStep::Connected(result) = &mut step else {
             unreachable!()
         };
         result.active_connection = active;
+        let outcome = Box::new(ConnectProgress {
+            revision: 3,
+            step,
+            ..connect_begun()
+        });
         RequestStatus::Finished {
-            request_id: "connect-1".into(),
-            stream: Stream::WifiConnect,
-            event: event.into_value(),
-            operation_revision: 3,
+            revision: 3,
+            outcome,
         }
     }
     #[test]

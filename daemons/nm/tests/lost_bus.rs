@@ -1,4 +1,6 @@
 //! What systemd sees when the system bus is lost, on private buses and without systemd.
+use nm_api::NmDaemon;
+use shelllist_daemon_core::{BlockingCaller, api::Daemon as _};
 use std::{
     io::{BufRead as _, BufReader, Read as _},
     os::unix::fs::PermissionsExt as _,
@@ -77,7 +79,9 @@ fn a_lost_system_bus_is_a_failure_of_the_process() {
         .unwrap();
     let mut daemon = Process(daemon);
     let started = Instant::now();
-    while !folder.path().join("nm-daemon.sock").exists() {
+    let socket = folder.path().join(format!("{}.sock", NmDaemon::SOCKET));
+    // It listens before it has asked for the bus, and says who it is once it serves.
+    while BlockingCaller::connect(NmDaemon, &socket, DEADLINE).is_err() {
         let ended = daemon.0.try_wait().unwrap();
         assert!(ended.is_none(), "{}", said(&mut daemon));
         assert!(started.elapsed() < DEADLINE, "it does not start");

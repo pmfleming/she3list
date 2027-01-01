@@ -344,10 +344,11 @@ fn vpn_activation_error(id: &str, reason: TypedReason, state_name: &str) -> anyh
         crate::error::ErrorSource::NetworkManager,
         format!("{id} failed to connect"),
     )
-    .with_detail("reason", reason.name)
-    .with_detail("reason_category", serde_json::json!(reason.category))
+    .with_detail("reason", &reason.name)
+    .with_detail("reason_category", reason.category.as_str())
     .with_detail("reason_code", reason.code)
     .with_detail("vpn_state", state_name)
+    .with_reason(reason)
     .into()
 }
 
@@ -478,14 +479,14 @@ mod tests {
 
         // NM_VPN_CONNECTION_STATE_REASON_NO_SECRETS
         let missing_secrets = vpn_failure(&status(Some(6), 1, 9)).expect("failure");
-        let report = ErrorReport::from_error(&missing_secrets, ErrorOperation::Unknown);
+        let report = ErrorReport::from_error(&missing_secrets, ErrorOperation::Initialize);
         assert_eq!(report.code, ErrorCode::SecretRequired);
-        assert_eq!(report.details["reason"], "no-secrets");
-        assert_eq!(report.details["reason_category"], "authentication");
+        assert_eq!(report.detail("reason"), Some("no-secrets"));
+        assert_eq!(report.detail("reason_category"), Some("authentication"));
 
         let login_failed = vpn_failure(&status(Some(6), 1, 10)).expect("failure");
         assert_eq!(
-            ErrorReport::from_error(&login_failed, ErrorOperation::Unknown).code,
+            ErrorReport::from_error(&login_failed, ErrorOperation::Initialize).code,
             ErrorCode::WrongPassword
         );
 

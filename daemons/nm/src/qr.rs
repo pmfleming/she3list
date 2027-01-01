@@ -6,14 +6,16 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use nm_api::replies::{WifiQr, WifiQrAuth};
+use shelllist_daemon_core::socket::Secret;
 
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::model::{WepKeyType, validate_ssid_bytes};
 
 /// Maximum WPA passphrase length; longer values are a 64-character raw PSK.
 const MAX_PASSPHRASE_CHARS: usize = 63;
 const RAW_PSK_CHARS: usize = 64;
 const MAX_WEP_KEY_CHARS: usize = 58;
+const MAX_RENDERED: usize = 1024;
 
 pub(crate) fn wifi_qr_payload(
     auth_type: &str,
@@ -36,7 +38,11 @@ pub(crate) fn wifi_qr_payload(
 
 /// Render only bounded, validated Wi-Fi payloads. No subprocesses, files or logs.
 pub(crate) fn render_share(payload: &str) -> Result<String> {
-    anyhow::ensure!(payload.len() <= 1024, "Wi-Fi QR payload is too large");
+    if payload.len() > MAX_RENDERED {
+        let most = MAX_RENDERED as u32;
+        let rule = Rule::Length { least: 1, most };
+        return Err(broken_payload(rule, "Wi-Fi QR payload is too large").into());
+    }
     parse_wifi_qr(payload)?;
     let code = qrcode::QrCode::new(payload.as_bytes())?;
     Ok(code
@@ -76,7 +82,7 @@ fn wifi_qr_value(value: &str) -> String {
 pub(crate) struct ParsedWifiQr {
     /// What may be shown and logged.
     pub(crate) code: WifiQr,
-    pub(crate) password: Option<String>,
+    pub(crate) password: Option<Secret<String>>,
 }
 
 pub(crate) fn key_management_hint(auth: WifiQrAuth) -> Option<&'static str> {
@@ -124,7 +130,10 @@ pub(crate) fn parse_wifi_qr(payload: &str) -> Result<ParsedWifiQr> {
         has_password: password.is_some(),
         wep_key_type,
     };
-    Ok(ParsedWifiQr { code, password })
+    Ok(ParsedWifiQr {
+        code,
+        password: password.map(Secret::new),
+    })
 }
 
 /// Splits `key:value;` fields, honouring MECARD backslash escapes and the
@@ -235,10 +244,15 @@ fn wep_key_type_for(password: &str) -> WepKeyType {
     }
 }
 
-fn qr_error(message: impl Into<String>, field: &str) -> anyhow::Error {
-    DomainError::validation(ErrorOperation::QrOperation, message.into())
+fn qr_error(message: impl std::fmt::Display, field: &str) -> anyhow::Error {
+    broken_payload(Rule::Form, message)
         .with_detail("field", field)
         .into()
+}
+
+fn broken_payload(rule: Rule, message: impl std::fmt::Display) -> DomainError {
+    let field = field_name!("payload");
+    DomainError::validation(ErrorOperation::QrOperation, field, rule, message)
 }
 
 #[cfg(test)]
@@ -248,7 +262,7 @@ mod tests {
     use crate::model::WepKeyType;
     fn parse_error(payload: &str) -> ErrorReport {
         let error = parse_wifi_qr(payload).err().expect("rejected payload");
-        ErrorReport::from_error(&error, ErrorOperation::Unknown)
+        ErrorReport::from_error(&error, ErrorOperation::Initialize)
     }
 
     #[test]
@@ -308,7 +322,11 @@ mod tests {
             assert_eq!(wifi_qr_payload(auth, ssid, password, hidden), expected);
             let parsed = parse_wifi_qr(expected).unwrap();
             assert_eq!(parsed.code.ssid, ssid);
-            assert_eq!(parsed.password.as_deref(), password);
+            let given = parsed
+                .password
+                .as_ref()
+                .map(|it| it.reveal_secret().as_str());
+            assert_eq!(given, password);
             assert_eq!(parsed.code.hidden, hidden);
             match parsed.code.auth {
                 WifiQrAuth::Sae => assert_eq!(key_management_hint(parsed.code.auth), Some("sae")),
@@ -325,9 +343,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let wire = serde_json::to_value(parsed.code).unwrap();
-            assert_eq!(wire["has_password"], password.is_some());
-            assert!(wire.get("password").is_none());
+            assert_eq!(parsed.code.has_password, password.is_some());
         }
         let raw_psk = "0123456789abcdef".repeat(4);
         assert_eq!(
@@ -348,7 +364,7 @@ mod tests {
         ] {
             let parsed = parse_wifi_qr(payload).unwrap();
             assert_eq!(parsed.code.ssid, ssid);
-            assert_eq!(parsed.password, None);
+            assert!(parsed.password.is_none());
         }
     }
 
@@ -382,7 +398,8 @@ mod tests {
             let report = parse_error(payload);
             assert_eq!(report.code, ErrorCode::ValidationError, "{payload}");
             assert_eq!(report.operation, ErrorOperation::QrOperation, "{payload}");
-            assert_eq!(report.details["field"], field, "{payload}");
+            assert_eq!(report.field(), Some("payload"), "{payload}");
+            assert_eq!(report.detail("field"), Some(field), "{payload}");
             let diagnostic = format!("{} {:?}", report.message, report.details);
             assert!(!diagnostic.contains("hunter2"));
             assert!(!diagnostic.contains("correcthorse"));

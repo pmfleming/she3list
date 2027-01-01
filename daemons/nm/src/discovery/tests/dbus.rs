@@ -288,7 +288,7 @@ fn run_browsing_test() {
             .await
             .unwrap_err();
         assert_eq!(
-            ErrorReport::from_error(&error, ErrorOperation::Unknown).code,
+            ErrorReport::from_error(&error, ErrorOperation::Initialize).code,
             ErrorCode::Timeout
         );
 
@@ -297,7 +297,7 @@ fn run_browsing_test() {
             .await
             .unwrap_err();
         assert_eq!(
-            ErrorReport::from_error(&error, ErrorOperation::Unknown).code,
+            ErrorReport::from_error(&error, ErrorOperation::Initialize).code,
             ErrorCode::Timeout
         );
     });

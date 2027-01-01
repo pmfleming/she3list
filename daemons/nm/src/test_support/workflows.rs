@@ -4,14 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::sync_dbus::Proxy;
 use anyhow::{Context, Result};
-use serde_json::Value;
+use tokio::sync::watch;
 use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
 use super::TestPeer;
 use crate::command::{CommandFailure, CommandOutput, CommandRequest, CommandRunner};
+use crate::daemon_runtime::{Operation, Progress};
 use crate::nm::{ConnectionSettings, NM_PATH, Nm, SETTINGS_PATH};
 use crate::variant::value_map;
 
@@ -176,41 +176,15 @@ impl FakeNm {
         self.state.lock().unwrap().cancellation.clone()
     }
 
-    pub(crate) fn terminal_event(
+    /// An operation of this NetworkManager for its work to run in, and what it tells. What
+    /// the script cancels is this operation.
+    pub(crate) fn operation<S: Progress>(
         &self,
-        run: impl FnOnce(shelllist_daemon_tokio::EventEmitter<'static>),
-    ) -> Result<Value> {
-        let proxy = Proxy::new(&self.peer.client, ":1.0", "/test", nm_api::INTERFACE)?;
-        let events = proxy.receive_signal("Event")?;
-        let emitter = shelllist_daemon_tokio::EventEmitter::from(
-            SignalEmitter::new(self.peer.server.inner(), "/test")?.into_owned(),
-        );
-        run(emitter.clone());
-        // Same-connection fence: inspect every event emitted by the worker,
-        // rather than accepting its first terminal signal and missing duplicates.
-        emitter.emit_sync(
-            nm_api::INTERFACE,
-            "hotspot",
-            serde_json::json!({"event":"test-complete"}),
-        )?;
-        let mut terminal = None;
-        for message in events {
-            let (_, json): (String, String) = message.body().deserialize()?;
-            let event: Value = serde_json::from_str(&json)?;
-            if event["event"] == "test-complete" {
-                break;
-            }
-            if matches!(
-                event["event"].as_str(),
-                Some("cancelled" | "failed" | "succeeded")
-            ) {
-                anyhow::ensure!(
-                    terminal.replace(event).is_none(),
-                    "duplicate terminal events"
-                );
-            }
-        }
-        terminal.ok_or_else(|| anyhow::anyhow!("operation emitted no terminal event"))
+        first: S,
+    ) -> Result<(Operation<S>, watch::Receiver<S>)> {
+        let (operation, told) = Operation::alone(self.nm.scoped()?, first);
+        self.state.lock().unwrap().cancellation = operation.shared_cancellation();
+        Ok((operation, told))
     }
 }
 
@@ -625,11 +599,13 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
         || {
             use crate::application::{Application, ConnectOutcome, ConnectRequest};
             let fake = FakeNm::new([Outcome::Connected, Outcome::Connected], false)?;
-            let request =
-                ConnectRequest::single(crate::model::example_connect_target(false), None, None);
+            let request = ConnectRequest::single(
+                crate::model::example_connect_target(false),
+                Default::default(),
+            );
             for network in ["Wi-Fi network", "saved network"] {
                 fake.state.lock().unwrap().current = None;
-                let outcome = Application::new(&fake.nm).connect(&request, None, |_| Ok(()))?;
+                let outcome = Application::new(&fake.nm).connect(&request, None, |_| ())?;
                 let ConnectOutcome::Succeeded(result) = outcome else {
                     panic!("link did not finish")
                 };
@@ -645,7 +621,10 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
             }
             assert_eq!(fake.state.lock().unwrap().deleted, 0);
             assert!(fake.nm.wifi_status()?.active);
-            let payloads = crate::daemon_status::refresh_payloads(&fake.nm, true, false, false);
+            let payloads = crate::daemon_status::refresh_payloads(
+                &fake.nm,
+                crate::daemon_runtime::SharedPayloadDemand::ALL,
+            );
             assert_eq!(payloads.connectivity.unwrap().code, 0);
             assert_eq!(fake.state.lock().unwrap().connectivity_checks, 0);
             // Preserve the explicit diagnostic probe API.
@@ -665,7 +644,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
         ),
         || {
             use crate::application::{
-                Application, ConnectCandidate, ConnectOutcome, ConnectRequest, ConnectStep,
+                Application, ConnectCandidate, ConnectOutcome, ConnectRequest,
             };
             use crate::model::{ConnectFailureReason, NmObjectPath};
             for (script, attempts, reason) in [
@@ -684,7 +663,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                 let fake = FakeNm::new(script, false)?;
                 let mut target = crate::model::example_connect_target(false);
                 target.ap_path = Some(NmObjectPath::parse(AP1.into())?);
-                let mut request = ConnectRequest::single(target.clone(), None, None);
+                let mut request = ConnectRequest::single(target.clone(), Default::default());
                 target.ap_path = Some(NmObjectPath::parse(AP2.into())?);
                 let alternate = ConnectCandidate {
                     target,
@@ -693,11 +672,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                     strength: Some(70),
                 };
                 request.alternatives = vec![alternate.clone(), alternate];
-                let mut finished = 0;
-                let outcome = Application::new(&fake.nm).connect(&request, None, |event| {
-                    finished += usize::from(matches!(event, ConnectStep::Finished { .. }));
-                    Ok(())
-                })?;
+                let outcome = Application::new(&fake.nm).connect(&request, None, |_| ())?;
                 let result = match outcome {
                     ConnectOutcome::Succeeded(result) => {
                         assert!(reason.is_none());
@@ -721,7 +696,6 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                     }
                 );
                 assert_eq!(state.deleted, attempts - usize::from(reason.is_none()));
-                assert_eq!(finished, 1);
             }
             Ok(())
         },
@@ -739,6 +713,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
             use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
             use crate::model::{HotspotSecurity, VpnSelector, WifiBand};
             use crate::nm::HotspotRequest;
+            use shelllist_daemon_core::socket::Secret;
             for outcome in [Outcome::DhcpFailed, Outcome::CancelBeforeWait] {
                 for vpn in [false, true] {
                     let fake = FakeNm::new([outcome], vpn)?;
@@ -759,7 +734,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
                             .start_hotspot(
                                 &HotspotRequest {
                                     ssid: Some("Test".into()),
-                                    passphrase: Some("test password".into()),
+                                    passphrase: Some(Secret::new("test password".into())),
                                     security: HotspotSecurity::WpaPsk,
                                     band: WifiBand::Auto,
                                     channel: None,
@@ -771,7 +746,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
                             .unwrap_err()
                     };
                     assert_eq!(
-                        ErrorReport::from_error(&error, ErrorOperation::Unknown).code,
+                        ErrorReport::from_error(&error, ErrorOperation::Initialize).code,
                         if outcome == Outcome::CancelBeforeWait {
                             ErrorCode::Cancelled
                         } else {

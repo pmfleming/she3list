@@ -10,7 +10,7 @@ use nm_api::model::{DiscoveredService, DiscoveryAddress, DiscoverySnapshot, Disc
 use nm_api::params::AddressFamily;
 use zbus::{Connection, Proxy};
 
-use crate::error::{DomainError, ErrorOperation, ensure_domain};
+use crate::error::{DomainError, ErrorOperation, Rule, ensure_domain, field_name};
 
 pub(crate) const RESOLVED_DESTINATION: &str = "org.freedesktop.resolve1";
 pub(crate) const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
@@ -65,6 +65,8 @@ impl ServiceQuery {
         if name.as_ref().is_some_and(|name| name.len() > 63) {
             return Err(DomainError::validation(
                 ErrorOperation::Discovery,
+                field_name!("name"),
+                Rule::Length { least: 1, most: 63 },
                 "DNS-SD service instance names must not exceed 63 bytes",
             )
             .into());
@@ -73,6 +75,11 @@ impl ServiceQuery {
         if interface_index < 0 {
             return Err(DomainError::validation(
                 ErrorOperation::Discovery,
+                field_name!("interface_index"),
+                Rule::Range {
+                    least: 0,
+                    most: i32::MAX.into(),
+                },
                 "discovery interface_index must be zero or a positive interface index",
             )
             .into());
@@ -466,6 +473,8 @@ fn validate_service_type(service_type: &str) -> Result<()> {
     } else {
         Err(DomainError::validation(
             ErrorOperation::Discovery,
+            field_name!("service_type"),
+            Rule::Form,
             "service_type must be one DNS-SD type such as _googlecast._tcp",
         )
         .into())

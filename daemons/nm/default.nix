@@ -37,8 +37,6 @@ let
     nativeCheckInputs = [ pkgs.dbus ];
     postInstall = ''
       install -Dm644 ${./packaging/systemd/nm-daemon.service} $out/share/systemd/user/nm-daemon.service
-      install -Dm644 ${./packaging/dbus/org.laufan.NmDaemon.service} \
-        $out/share/dbus-1/services/org.laufan.NmDaemon.service
       install -Dm644 ${./packaging/systemd/nm-cast-policy.service} \
         $out/lib/systemd/system/nm-cast-policy.service
       install -Dm644 ${./packaging/dbus/org.laufan.NmCastPolicy.conf} \
@@ -51,13 +49,11 @@ let
       substituteInPlace $out/lib/NetworkManager/dispatcher.d/90-nm-cast-policy \
         --replace-fail @out@ $out
       patchShebangs $out/lib/NetworkManager/dispatcher.d/90-nm-cast-policy
-      substituteInPlace \
-        $out/share/systemd/user/nm-daemon.service \
-        $out/share/dbus-1/services/org.laufan.NmDaemon.service \
+      substituteInPlace $out/share/systemd/user/nm-daemon.service \
         --replace-fail @out@ $out
     '';
     meta = {
-      description = "NetworkManager JSON/JSONL adapter and user D-Bus daemon";
+      description = "The network daemon of the shell, and its command line";
       mainProgram = "nm-daemon";
       license = pkgs.lib.licenses.mit;
       platforms = [ system ];

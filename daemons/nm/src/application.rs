@@ -1,6 +1,7 @@
+use crate::auth::Credentials;
 use crate::error::{
-    DomainError, ErrorCodeExt, ErrorOperation, ErrorReport, best_effort, cancellation_requested,
-    check_cancellation, ensure_domain, operation_result,
+    DomainError, ErrorCodeExt, ErrorOperation, ErrorReport, FieldName, Rule, best_effort,
+    cancellation_requested, check_cancellation, ensure_domain, field_name, operation_result,
 };
 use crate::model::{
     AccessPoint, ActiveConnectionSelector, AttemptStatus, ConnectAttemptSummary,
@@ -9,21 +10,22 @@ use crate::model::{
     DisconnectStatus, HotspotCapabilities, HotspotStartResult, HotspotStatus, HotspotStopResult,
     InterfaceName, NetworkConnectionSummary, NetworkDeactivateResult, NetworkDeviceSummary,
     NetworkEntry, NetworkInventory, NetworkSnapshotMetadata, NetworkSnapshotMetadataExt,
-    NetworkSnapshotSource, NetworkStateSummary, NmObjectPath, ProfileActivationResult,
-    ProfileSelector, RadioPowerResult, SavedWifiConnection, ScanRequestOptions,
-    VpnActivationResult, VpnDisconnectResult, VpnProfileSummary, VpnSelector, VpnStatus,
-    WepKeyType, WifiBand, WifiBandExt, WifiBandSelectionResult, WifiBandStatus, WifiConnectTarget,
-    WifiConnectTargetExt, WifiPowerResult, WifiProfileDetails, WifiProfileSecret,
-    WifiProfileUpdate, WifiSharePayload, WifiStatus, connect_target_for_network,
+    NetworkSnapshotSource, NetworkStateSummary, ProfileActivationResult, ProfileSelector,
+    RadioPowerResult, SSID_LENGTH, SavedWifiConnection, ScanRequestOptions, VpnActivationResult,
+    VpnDisconnectResult, VpnProfileSummary, VpnSelector, VpnStatus, WifiBand, WifiBandExt,
+    WifiBandSelectionResult, WifiBandStatus, WifiConnectTarget, WifiConnectTargetExt,
+    WifiPowerResult, WifiProfileDetails, WifiStatus, connect_target_for_network,
     connect_target_for_network_access_point, connect_target_for_network_key, validate_ssid_bytes,
 };
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::generated::REQUEST_TIMEOUT_MAX;
+use crate::generated::{REQUEST_TIMEOUT_MAX, SCAN_DEFAULT_TIMEOUT};
 use crate::nm::{HotspotRequest, Nm};
 use crate::{cache, connect};
 use anyhow::Result;
+use nm_api::params::{NetworksParams, ProfileOperationParams};
+use nm_api::replies::{NetworksReply, ProfileReply};
 
 /// Transport-neutral operations layer; boundaries only translate requests and results.
 pub(crate) struct Application<'a> {
@@ -205,14 +207,14 @@ impl<'a> Application<'a> {
         operation_result(ErrorOperation::Status, self.nm.set_airplane_mode(enabled))
     }
 
-    pub(crate) fn networks(&self, request: NetworksRequest) -> Result<NetworksResult> {
+    pub(crate) fn networks(&self, params: &NetworksParams) -> Result<NetworksReply> {
         operation_result(
             ErrorOperation::Networks,
             (|| {
-                request.validate()?;
+                let request = NetworksRequest::of(params)?;
                 let loaded = self.load_networks(&request)?;
                 let networks = self.enrich_access_points(loaded.access_points)?;
-                Ok(NetworksResult {
+                Ok(NetworksReply {
                     networks,
                     snapshot: loaded.snapshot,
                 })
@@ -223,11 +225,11 @@ impl<'a> Application<'a> {
     pub(crate) fn network_snapshot(
         &self,
         access_points: Vec<AccessPoint>,
-    ) -> Result<NetworksResult> {
+    ) -> Result<NetworksReply> {
         operation_result(
             ErrorOperation::Networks,
             (|| {
-                Ok(NetworksResult {
+                Ok(NetworksReply {
                     networks: self.enrich_access_points(access_points)?,
                     snapshot: NetworkSnapshotMetadata::live(NetworkSnapshotSource::Scan),
                 })
@@ -239,20 +241,22 @@ impl<'a> Application<'a> {
         &self,
         request: ScanRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ScanStep) -> Result<()>,
-    ) -> Result<ScanResult> {
-        self.scan_prepared(request.prepare()?, cancellation, emit)
+        warned: impl FnOnce(&ErrorReport),
+    ) -> Result<Vec<AccessPoint>> {
+        self.scan_prepared(request.prepare()?, cancellation, warned)
     }
 
+    /// `warned` hears at once that NetworkManager did not scan, when what it knew before is
+    /// good enough.
     pub(crate) fn scan_prepared(
         &self,
         request: PreparedScanRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ScanStep) -> Result<()>,
-    ) -> Result<ScanResult> {
+        warned: impl FnOnce(&ErrorReport),
+    ) -> Result<Vec<AccessPoint>> {
         operation_result(
             ErrorOperation::Scan,
-            self.scan_prepared_inner(request, cancellation, emit),
+            self.scan_prepared_inner(request, cancellation, warned),
         )
     }
 
@@ -260,24 +264,19 @@ impl<'a> Application<'a> {
         &self,
         request: PreparedScanRequest,
         cancellation: Option<&AtomicBool>,
-        mut emit: impl FnMut(&ScanStep) -> Result<()>,
-    ) -> Result<ScanResult> {
+        warned: impl FnOnce(&ErrorReport),
+    ) -> Result<Vec<AccessPoint>> {
         check_scan_cancelled(cancellation)?;
-        emit(&ScanStep::Status {
-            message: "starting Wi-Fi scan",
-        })?;
         let options = ScanRequestOptions {
             timeout: request.timeout,
             ifname: request.ifname,
             ssid_bytes: request.ssid_bytes,
         };
-        let warning = self.scan_warning(options, request.strict, cancellation, &mut emit)?;
+        if let Some(warning) = self.scan_warning(options, request.strict, cancellation)? {
+            warned(&warning);
+        }
         check_scan_cancelled(cancellation)?;
-        let access_points = self.finish_scan(request.cache, &mut emit)?;
-        Ok(ScanResult {
-            access_points,
-            warning,
-        })
+        self.finish_scan(request.cache)
     }
 
     fn scan_warning(
@@ -285,52 +284,36 @@ impl<'a> Application<'a> {
         options: ScanRequestOptions,
         strict: bool,
         cancellation: Option<&AtomicBool>,
-        emit: &mut impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<Option<ErrorReport>> {
         let warning = match self.nm.scan_with_options(options, cancellation) {
             Ok(()) => None,
             Err(err) if cancellation_requested(cancellation) => return Err(err),
             Err(err) => {
                 let err = ensure_domain(ErrorOperation::Scan, err);
-                let error = ErrorReport::from_error(&err, ErrorOperation::Scan);
-                emit(&ScanStep::Warning { error: &error })?;
                 if strict {
                     return Err(err);
                 }
-                Some(error)
+                Some(ErrorReport::from_error(&err, ErrorOperation::Scan))
             }
         };
         Ok(warning)
     }
 
-    fn finish_scan(
-        &self,
-        cache_result: bool,
-        emit: &mut impl FnMut(&ScanStep) -> Result<()>,
-    ) -> Result<Vec<AccessPoint>> {
+    fn finish_scan(&self, cache_result: bool) -> Result<Vec<AccessPoint>> {
         let access_points = self.nm.list_all_access_points()?;
-        let networks_found = access_points.len();
         if cache_result {
             self.nm
                 .cache()
                 .write_live_scan_snapshot(false, &access_points)?;
+            self.nm.cache().write_complete(access_points.len())?;
         }
-        emit(&ScanStep::Snapshot {
-            networks_found,
-            access_points: &access_points,
-        })?;
-        if cache_result {
-            self.nm.cache().write_complete(networks_found)?;
-        }
-        emit(&ScanStep::Complete { networks_found })?;
         Ok(access_points)
     }
 
     pub(crate) fn connect_request_for_key(
         &self,
         key: &str,
-        password: Option<String>,
-        wep_key_type: Option<WepKeyType>,
+        credentials: Credentials,
         enterprise_identity: Option<String>,
     ) -> Result<ConnectRequest> {
         operation_result(
@@ -347,8 +330,7 @@ impl<'a> Application<'a> {
                 }
                 let request = ConnectRequest {
                     network_key: Some(key.to_string()),
-                    password,
-                    wep_key_type,
+                    credentials,
                     candidate,
                     alternatives,
                 };
@@ -358,15 +340,16 @@ impl<'a> Application<'a> {
         )
     }
 
+    /// `tell` hears how far it is, and not how it ends: that is what this gives.
     pub(crate) fn connect(
         &self,
         request: &ConnectRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ConnectStep) -> Result<()>,
+        tell: impl FnMut(Connecting),
     ) -> Result<ConnectOutcome> {
         operation_result(
             ErrorOperation::Connect,
-            self.connect_inner(request, cancellation, emit),
+            self.connect_inner(request, cancellation, tell),
         )
     }
 
@@ -374,12 +357,12 @@ impl<'a> Application<'a> {
         &self,
         request: &ConnectRequest,
         cancellation: Option<&AtomicBool>,
-        mut emit: impl FnMut(&ConnectStep) -> Result<()>,
+        mut tell: impl FnMut(Connecting),
     ) -> Result<ConnectOutcome> {
-        if let Some(outcome) = start_connect(request, cancellation, &mut emit)? {
-            return Ok(outcome);
+        tell(Connecting::of(ConnectPhase::Starting));
+        if cancellation_requested(cancellation) {
+            return Ok(ConnectOutcome::Cancelled);
         }
-        let target_identity = request.identity();
         // A network-key request represents a roaming-compatible AP group. Try
         // at most one alternate candidate; explicit legacy BSSID/AP requests
         // remain strict and therefore contain no alternatives.
@@ -388,58 +371,61 @@ impl<'a> Application<'a> {
         let mut attempts = Vec::with_capacity(total);
         let mut candidate = &request.candidate;
         let mut attempt = 1;
-        let outcome = loop {
+        loop {
             let candidate_info = candidate.info(attempt, total);
-            emit_trying_candidate(&target_identity, &candidate_info, &mut emit)?;
+            let trying = |phase| Connecting {
+                phase,
+                candidate: Some(candidate_info.clone()),
+                previous_reason: None,
+            };
+            tell(trying(ConnectPhase::TryingAccessPoint));
             let started_at = Instant::now();
             let result = self.run_connect_candidate(
                 request,
                 candidate,
                 total == 1,
                 cancellation,
-                (&target_identity, &candidate_info),
-                &mut emit,
+                &mut |phase| tell(trying(phase)),
             );
 
-            if let Some(outcome) = finish_connect_cancellation(request, cancellation, &mut emit)? {
-                return Ok(outcome);
+            if cancellation_requested(cancellation) {
+                return Ok(ConnectOutcome::Cancelled);
             }
             let error = match result {
                 Ok(result) => {
-                    break self.successful_connect_outcome(
+                    return Ok(self.successful_connect_outcome(
                         result,
                         candidate_info,
                         started_at,
                         attempts,
-                    );
+                    ));
                 }
                 Err(error) => error,
             };
             let report = ErrorReport::from_error(&error, ErrorOperation::Connect);
             if report.code == crate::error::ErrorCode::Cancelled {
-                return cancelled_connect(request, &mut emit, &report.message);
+                return Ok(ConnectOutcome::Cancelled);
             }
-            let credential_failure = report.details.contains_key("credential_outcome");
+            let credential_failure = report.detail("credential_outcome").is_some();
             let reason = record_failed_attempt(&mut attempts, &candidate_info, started_at, report);
             if !credential_failure
                 && retryable_candidate_failure(reason)
                 && let Some(next) = alternative.take()
             {
-                emit_retry(
-                    &target_identity,
-                    &candidate_info,
-                    next.info(2, total),
-                    reason,
-                    &mut emit,
-                )?;
+                tell(Connecting {
+                    phase: ConnectPhase::RetryingAlternative,
+                    candidate: Some(next.info(2, total)),
+                    previous_reason: Some(reason),
+                });
                 candidate = next;
                 attempt += 1;
                 continue;
             }
-            break final_failed_connect_outcome(self.nm, request, error, attempts, total > 1);
-        };
-        emit_finished_connect(request, &outcome, &mut emit)?;
-        Ok(outcome)
+            let publish = total > 1;
+            return Ok(failed_connect_outcome(
+                self.nm, request, error, attempts, publish,
+            ));
+        }
     }
 
     fn run_connect_candidate(
@@ -448,26 +434,14 @@ impl<'a> Application<'a> {
         candidate: &ConnectCandidate,
         publish_failure: bool,
         cancellation: Option<&AtomicBool>,
-        progress_context: (&ConnectTargetIdentity, &ConnectCandidateInfo),
-        emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
+        progress: &mut dyn FnMut(ConnectPhase),
     ) -> Result<ConnectResult> {
-        let (target, candidate_info) = progress_context;
-        let mut progress = |phase| {
-            emit(&ConnectStep::Progress {
-                phase,
-                target,
-                message: connect_phase_message(phase),
-                candidate: Some(candidate_info),
-                previous_reason: None,
-            })
-        };
         connect::connect_target(
             self.nm,
             &candidate.target,
-            request.password.as_deref(),
-            request.wep_key_type,
+            &request.credentials,
             cancellation,
-            &mut progress,
+            progress,
             publish_failure,
         )
     }
@@ -508,43 +482,41 @@ impl<'a> Application<'a> {
 
     pub(crate) fn profile_operation(
         &self,
-        operation: ProfileOperation,
-    ) -> Result<ProfileOperationResult> {
+        operation: ProfileOperationParams,
+    ) -> Result<ProfileReply> {
         operation_result(
             ErrorOperation::ProfileOperation,
             self.profile_operation_inner(operation),
         )
     }
 
-    fn profile_operation_inner(
-        &self,
-        operation: ProfileOperation,
-    ) -> Result<ProfileOperationResult> {
+    fn profile_operation_inner(&self, operation: ProfileOperationParams) -> Result<ProfileReply> {
+        use ProfileOperationParams as Params;
         let message = match operation {
-            ProfileOperation::Details { path } => {
+            Params::Details { path } => {
                 return self
                     .nm
                     .wifi_profile_details_by_path(path.as_str())
-                    .map(|details| ProfileOperationResult::Details(Box::new(details)));
+                    .map(|details| ProfileReply::Details(Box::new(details)));
             }
-            ProfileOperation::RevealSecret { path } => {
+            Params::RevealSecret { path } => {
                 return self
                     .nm
                     .wifi_profile_secret_by_path(path.as_str())
-                    .map(ProfileOperationResult::Secret);
+                    .map(ProfileReply::Secret);
             }
-            ProfileOperation::Share { path } => {
+            Params::Share { path } => {
                 return self
                     .nm
                     .wifi_share_payload_by_path(path.as_str())
-                    .map(ProfileOperationResult::Share);
+                    .map(ProfileReply::Share);
             }
-            ProfileOperation::Update { path, settings } => {
+            Params::Update { path, settings } => {
                 self.nm
                     .update_wifi_profile_by_path(path.as_str(), &settings)?;
                 "Saved Wi-Fi profile settings updated"
             }
-            ProfileOperation::Delete { path } => {
+            Params::Delete { path } => {
                 tracing::info!(
                     profile_path = path.as_str(),
                     "deleting saved Wi-Fi profile by explicit path"
@@ -556,31 +528,41 @@ impl<'a> Application<'a> {
                 );
                 "Saved Wi-Fi profile deleted"
             }
-            ProfileOperation::SetRemember { path, enabled } => self
+            // It also ends the connects to the network, and only the daemon knows of those.
+            Params::Forget { .. } => {
+                return Err(DomainError::internal(
+                    ErrorOperation::ProfileOperation,
+                    "only the daemon can forget a network",
+                )
+                .into());
+            }
+            Params::SetRemember { path, enabled } => self
                 .nm
                 .set_connection_remember_by_path(path.as_str(), enabled)?,
-            ProfileOperation::SetAutoconnect { path, enabled } => {
+            Params::SetAutoconnect { path, enabled } => {
                 self.nm
                     .set_connection_autoconnect_by_path(path.as_str(), enabled)?;
                 "Saved Wi-Fi profile autoconnect updated"
             }
-            ProfileOperation::SetCasting { path, enabled } => {
+            Params::SetCasting { path, enabled } => {
                 self.nm
                     .set_connection_casting_by_path(path.as_str(), enabled)?;
                 "Saved Wi-Fi profile Cast discovery updated"
             }
-            ProfileOperation::SetMacRandomization { path, randomized } => {
+            Params::SetMacRandomization { path, randomized } => {
                 self.nm
                     .set_connection_mac_randomization_by_path(path.as_str(), randomized)?;
                 "Saved Wi-Fi profile MAC privacy updated"
             }
-            ProfileOperation::SetSendHostname { path, enabled } => {
+            Params::SetSendHostname { path, enabled } => {
                 self.nm
                     .set_connection_send_hostname_by_path(path.as_str(), enabled)?;
                 "Saved Wi-Fi profile DHCP hostname privacy updated"
             }
         };
-        Ok(ProfileOperationResult::Updated { message })
+        Ok(ProfileReply::Done {
+            message: message.into(),
+        })
     }
 
     pub(crate) fn disconnect(&self) -> Result<DisconnectResult> {
@@ -694,27 +676,27 @@ pub(crate) trait BackgroundScanScheduler {
 }
 
 #[derive(Debug)]
-pub(crate) struct NetworksRequest {
-    pub(crate) cached: bool,
-    pub(crate) refresh_cache: bool,
-    pub(crate) refresh_timeout: Duration,
+struct NetworksRequest {
+    cached: bool,
+    refresh_cache: bool,
+    refresh_timeout: Duration,
 }
 
 impl NetworksRequest {
-    pub(crate) fn new(cached: bool, refresh_cache: bool, refresh_timeout: Duration) -> Self {
-        Self {
-            cached,
-            refresh_cache,
-            refresh_timeout,
-        }
-    }
-
-    fn validate(&self) -> Result<()> {
+    fn of(params: &NetworksParams) -> Result<Self> {
+        let refresh_timeout = params
+            .refresh_timeout
+            .map_or(SCAN_DEFAULT_TIMEOUT, Duration::from_secs);
         validate_request_timeout(
-            self.refresh_timeout,
+            refresh_timeout,
             ErrorOperation::Networks,
-            "refresh_timeout",
-        )
+            field_name!("refresh_timeout"),
+        )?;
+        Ok(Self {
+            cached: params.cached,
+            refresh_cache: params.refresh_cache,
+            refresh_timeout,
+        })
     }
 }
 
@@ -722,12 +704,6 @@ impl NetworksRequest {
 struct LoadedNetworks {
     access_points: Vec<AccessPoint>,
     snapshot: NetworkSnapshotMetadata,
-}
-
-#[derive(Debug)]
-pub(crate) struct NetworksResult {
-    pub(crate) networks: Vec<NetworkEntry>,
-    pub(crate) snapshot: NetworkSnapshotMetadata,
 }
 
 #[derive(Debug)]
@@ -741,15 +717,13 @@ pub(crate) struct ScanRequest {
 
 impl ScanRequest {
     pub(crate) fn prepare(self) -> Result<PreparedScanRequest> {
-        validate_request_timeout(self.timeout, ErrorOperation::Scan, "timeout")?;
+        validate_request_timeout(self.timeout, ErrorOperation::Scan, field_name!("timeout"))?;
         Ok(PreparedScanRequest {
             timeout: self.timeout,
             strict: self.strict,
             cache: self.cache,
             ifname: self.ifname,
-            ssid_bytes: validated_ssids(self.ssids).map_err(|error| {
-                DomainError::validation(ErrorOperation::Scan, &error).with_cause(error)
-            })?,
+            ssid_bytes: validated_ssids(self.ssids)?,
         })
     }
 }
@@ -761,30 +735,6 @@ pub(crate) struct PreparedScanRequest {
     cache: bool,
     ifname: Option<InterfaceName>,
     ssid_bytes: Vec<Vec<u8>>,
-}
-
-/// Synchronous notifications borrow data retained by the scan result.
-#[derive(Debug)]
-pub(crate) enum ScanStep<'a> {
-    Status {
-        message: &'a str,
-    },
-    Warning {
-        error: &'a ErrorReport,
-    },
-    Snapshot {
-        networks_found: usize,
-        access_points: &'a [AccessPoint],
-    },
-    Complete {
-        networks_found: usize,
-    },
-}
-
-#[derive(Debug)]
-pub(crate) struct ScanResult {
-    pub(crate) access_points: Vec<AccessPoint>,
-    pub(crate) warning: Option<ErrorReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -832,64 +782,46 @@ impl ConnectCandidate {
 
 pub(crate) struct ConnectRequest {
     pub(crate) network_key: Option<String>,
-    pub(crate) password: Option<String>,
-    pub(crate) wep_key_type: Option<WepKeyType>,
+    pub(crate) credentials: Credentials,
     pub(crate) candidate: ConnectCandidate,
     pub(crate) alternatives: Vec<ConnectCandidate>,
 }
 
 impl ConnectRequest {
-    pub(crate) fn single(
-        target: WifiConnectTarget,
-        password: Option<String>,
-        wep_key_type: Option<WepKeyType>,
-    ) -> Self {
+    pub(crate) fn single(target: WifiConnectTarget, credentials: Credentials) -> Self {
         Self {
             network_key: None,
-            password,
-            wep_key_type,
+            credentials,
             candidate: ConnectCandidate::from_target(target),
             alternatives: Vec::new(),
         }
     }
 
-    fn identity(&self) -> ConnectTargetIdentity {
+    pub(crate) fn identity(&self) -> ConnectTargetIdentity {
         ConnectTargetIdentity::from_target(&self.candidate.target, self.network_key.as_deref())
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        self.candidate.target.validate().map_err(|error| {
-            DomainError::validation(ErrorOperation::Connect, &error)
-                .with_cause(error)
-                .into()
-        })
+        self.candidate.target.validate(ErrorOperation::Connect)
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum ConnectStep<'a> {
-    Started {
-        phase: ConnectPhase,
-        target: &'a ConnectTargetIdentity,
-        message: &'a str,
-    },
-    Progress {
-        phase: ConnectPhase,
-        target: &'a ConnectTargetIdentity,
-        message: &'a str,
-        candidate: Option<&'a ConnectCandidateInfo>,
-        previous_reason: Option<ConnectFailureReason>,
-    },
-    Finished {
-        phase: ConnectPhase,
-        target: &'a ConnectTargetIdentity,
-        outcome: &'a ConnectOutcome,
-    },
-    Cancelled {
-        phase: ConnectPhase,
-        target: &'a ConnectTargetIdentity,
-        message: String,
-    },
+/// How far a connect is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Connecting {
+    pub(crate) phase: ConnectPhase,
+    pub(crate) candidate: Option<ConnectCandidateInfo>,
+    pub(crate) previous_reason: Option<ConnectFailureReason>,
+}
+
+impl Connecting {
+    const fn of(phase: ConnectPhase) -> Self {
+        Self {
+            phase,
+            candidate: None,
+            previous_reason: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -899,85 +831,35 @@ pub(crate) enum ConnectOutcome {
         result: ConnectResult,
         error: ErrorReport,
     },
-    Cancelled {
-        message: String,
-    },
-}
-
-#[derive(Debug)]
-pub(crate) enum ProfileOperation {
-    Details {
-        path: NmObjectPath,
-    },
-    Update {
-        path: NmObjectPath,
-        settings: Box<WifiProfileUpdate>,
-    },
-    RevealSecret {
-        path: NmObjectPath,
-    },
-    Delete {
-        path: NmObjectPath,
-    },
-    SetRemember {
-        path: NmObjectPath,
-        enabled: bool,
-    },
-    SetAutoconnect {
-        path: NmObjectPath,
-        enabled: bool,
-    },
-    SetCasting {
-        path: NmObjectPath,
-        enabled: bool,
-    },
-    SetMacRandomization {
-        path: NmObjectPath,
-        randomized: bool,
-    },
-    Share {
-        path: NmObjectPath,
-    },
-    SetSendHostname {
-        path: NmObjectPath,
-        enabled: bool,
-    },
-}
-
-#[derive(Debug)]
-pub(crate) enum ProfileOperationResult {
-    Updated { message: &'static str },
-    Details(Box<WifiProfileDetails>),
-    Secret(WifiProfileSecret),
-    Share(WifiSharePayload),
+    Cancelled,
 }
 
 fn validate_request_timeout(
     timeout: Duration,
     operation: ErrorOperation,
-    field: &'static str,
+    field: FieldName,
 ) -> Result<()> {
     if timeout.is_zero() || timeout > REQUEST_TIMEOUT_MAX {
-        return Err(DomainError::validation(
-            operation,
-            format!(
-                "{field} must be between 1 ms and {} ms",
-                REQUEST_TIMEOUT_MAX.as_millis()
-            ),
-        )
-        .with_detail("field", field)
-        .with_detail("max_ms", crate::deadline::duration_ms(REQUEST_TIMEOUT_MAX))
-        .into());
+        let most = REQUEST_TIMEOUT_MAX.as_secs();
+        let rule = Rule::Range {
+            least: 1,
+            most: most.cast_signed(),
+        };
+        let message = format!("the time must be between 1 and {most} seconds");
+        return Err(DomainError::validation(operation, field, rule, message).into());
     }
     Ok(())
 }
 
-pub(crate) fn validated_ssids(ssids: Vec<String>) -> Result<Vec<Vec<u8>>> {
+fn validated_ssids(ssids: Vec<String>) -> Result<Vec<Vec<u8>>> {
     ssids
         .into_iter()
         .map(|ssid| {
             let bytes = ssid.into_bytes();
-            validate_ssid_bytes(&bytes)?;
+            validate_ssid_bytes(&bytes).map_err(|error| {
+                let (operation, field) = (ErrorOperation::Scan, field_name!("ssids"));
+                DomainError::validation(operation, field, SSID_LENGTH, &error).with_cause(error)
+            })?;
             Ok(bytes)
         })
         .collect()
@@ -996,103 +878,6 @@ fn connect_error(target: &WifiConnectTarget, error: &ErrorReport) -> ConnectResu
 
 fn check_scan_cancelled(cancellation: Option<&AtomicBool>) -> Result<()> {
     check_cancellation(cancellation, ErrorOperation::Scan, "Wi-Fi scan cancelled")
-}
-
-fn start_connect(
-    request: &ConnectRequest,
-    cancellation: Option<&AtomicBool>,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-) -> Result<Option<ConnectOutcome>> {
-    let target = request.identity();
-    emit(&ConnectStep::Started {
-        phase: ConnectPhase::Starting,
-        target: &target,
-        message: "starting Wi-Fi connection",
-    })?;
-    if cancellation_requested(cancellation) {
-        return cancelled_connect(request, emit, "cancelled before connection attempt started")
-            .map(Some);
-    }
-    Ok(None)
-}
-
-fn connect_phase_message(phase: ConnectPhase) -> &'static str {
-    match phase {
-        ConnectPhase::Starting => "starting Wi-Fi connection",
-        ConnectPhase::TryingAccessPoint => "trying Wi-Fi access point",
-        ConnectPhase::CheckingActive => "checking current Wi-Fi connection",
-        ConnectPhase::ActivatingSavedProfile => "activating saved NetworkManager profile",
-        ConnectPhase::CreatingProfile => "creating NetworkManager Wi-Fi profile",
-        ConnectPhase::Rescanning => "rescanning for selected Wi-Fi network",
-        ConnectPhase::Verifying => "verifying Wi-Fi activation",
-        ConnectPhase::RetryingAlternative => "retrying an alternate Wi-Fi access point",
-        ConnectPhase::Connected => "Wi-Fi connection succeeded",
-        ConnectPhase::Failed => "Wi-Fi connection failed",
-        ConnectPhase::Cancelled => "Wi-Fi connection cancelled",
-    }
-}
-
-fn emit_trying_candidate(
-    target: &ConnectTargetIdentity,
-    candidate: &ConnectCandidateInfo,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-) -> Result<()> {
-    emit(&ConnectStep::Progress {
-        phase: ConnectPhase::TryingAccessPoint,
-        target,
-        message: &candidate_message("trying", candidate),
-        candidate: Some(candidate),
-        previous_reason: None,
-    })
-}
-
-fn candidate_message(action: &str, candidate: &ConnectCandidateInfo) -> String {
-    match (&candidate.band, candidate.channel) {
-        (Some(band), Some(channel)) => format!(
-            "{action} {band} access point on channel {channel} (attempt {}/{})",
-            candidate.attempt, candidate.total
-        ),
-        (Some(band), None) => format!(
-            "{action} {band} access point (attempt {}/{})",
-            candidate.attempt, candidate.total
-        ),
-        _ => format!(
-            "{action} Wi-Fi access point (attempt {}/{})",
-            candidate.attempt, candidate.total
-        ),
-    }
-}
-
-fn retry_message(
-    previous: &ConnectCandidateInfo,
-    next: &ConnectCandidateInfo,
-    reason: ConnectFailureReason,
-) -> String {
-    let previous_band = previous.band.as_deref().unwrap_or("selected");
-    let next_band = next.band.as_deref().unwrap_or("alternate");
-    let failure = match reason {
-        ConnectFailureReason::DhcpFailed => "connected but did not receive an IP address",
-        ConnectFailureReason::NotFound => "became unavailable",
-        ConnectFailureReason::Timeout => "timed out",
-        _ => "failed",
-    };
-    format!("{previous_band} access point {failure}; trying {next_band}")
-}
-
-fn emit_retry(
-    target: &ConnectTargetIdentity,
-    previous: &ConnectCandidateInfo,
-    next: ConnectCandidateInfo,
-    reason: ConnectFailureReason,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-) -> Result<()> {
-    emit(&ConnectStep::Progress {
-        phase: ConnectPhase::RetryingAlternative,
-        target,
-        message: &retry_message(previous, &next, reason),
-        candidate: Some(&next),
-        previous_reason: Some(reason),
-    })
 }
 
 fn retryable_candidate_failure(reason: ConnectFailureReason) -> bool {
@@ -1144,7 +929,7 @@ fn record_failed_attempt(
     reason
 }
 
-fn final_failed_connect_outcome(
+fn failed_connect_outcome(
     nm: &Nm,
     request: &ConnectRequest,
     error: anyhow::Error,
@@ -1186,34 +971,6 @@ fn recovery_message(ssid: &str, attempts: &[ConnectAttemptSummary]) -> String {
     format!("Connected to {ssid} on {connected_band} after {failed_band} failed")
 }
 
-fn emit_finished_connect(
-    request: &ConnectRequest,
-    outcome: &ConnectOutcome,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-) -> Result<()> {
-    let phase = match outcome {
-        ConnectOutcome::Succeeded(_) => ConnectPhase::Connected,
-        ConnectOutcome::Failed { .. } => ConnectPhase::Failed,
-        ConnectOutcome::Cancelled { .. } => ConnectPhase::Cancelled,
-    };
-    emit(&ConnectStep::Finished {
-        phase,
-        target: &request.identity(),
-        outcome,
-    })
-}
-
-fn finish_connect_cancellation(
-    request: &ConnectRequest,
-    cancellation: Option<&AtomicBool>,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-) -> Result<Option<ConnectOutcome>> {
-    if cancellation_requested(cancellation) {
-        return cancelled_connect(request, emit, "connection attempt was cancelled").map(Some);
-    }
-    Ok(None)
-}
-
 fn log_unavailable_cache<T>(state: &cache::CacheRead<T>) {
     tracing::warn!(
         message = %state.unavailable_message("Wi-Fi scan cache").unwrap_or_default(),
@@ -1228,17 +985,18 @@ fn resolve_connect_candidates(
 ) -> Result<(ConnectCandidate, Vec<ConnectCandidate>)> {
     let Some(network) = network else {
         if !key.contains('|') {
-            // Protocol-v1 SSID-only keys retain their generic fallback. It has
-            // no trustworthy AP group from which to build alternate candidates.
+            // A key with nothing but the SSID has no trustworthy group of access points
+            // from which to build alternate candidates.
             return Ok((
                 ConnectCandidate::from_target(connect_target_for_network_key(
+                    ErrorOperation::Connect,
                     key,
                     enterprise_identity,
                 )?),
                 Vec::new(),
             ));
         }
-        return Err(DomainError::validation(
+        return Err(DomainError::not_found(
             ErrorOperation::Connect,
             "selected Wi-Fi network is no longer available; refresh the network list",
         )
@@ -1326,22 +1084,6 @@ fn candidate_matches_profile_restrictions(
             .is_none_or(|channel| candidate.channel == Some(channel))
 }
 
-fn cancelled_connect(
-    request: &ConnectRequest,
-    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
-    message: &str,
-) -> Result<ConnectOutcome> {
-    let outcome = ConnectOutcome::Cancelled {
-        message: message.to_string(),
-    };
-    emit(&ConnectStep::Cancelled {
-        phase: ConnectPhase::Cancelled,
-        target: &request.identity(),
-        message: message.to_string(),
-    })?;
-    Ok(outcome)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1376,7 +1118,7 @@ mod tests {
         };
         let error = excessive.prepare().unwrap_err();
         let report =
-            crate::error::ErrorReport::from_error(&error, crate::error::ErrorOperation::Unknown);
+            crate::error::ErrorReport::from_error(&error, crate::error::ErrorOperation::Initialize);
         assert_eq!(report.code, crate::error::ErrorCode::ValidationError);
     }
 }

@@ -5,45 +5,50 @@ use clap::{
     builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
 };
 use nm_api::params::LogLevel;
-use serde::de::DeserializeOwned;
 
 use crate::model::{Bssid, HotspotSecurity, InterfaceName, NmObjectPath, WepKeyType, WifiBand};
 
-/// Reads a word of the wire, and lists the words that there are.
-fn word<T: DeserializeOwned + Clone + Send + Sync + 'static>(
+/// Reads one of the `words`, and lists them in a refusal.
+fn word<T: Clone + Send + Sync + 'static>(
     words: impl IntoIterator<Item = impl Into<PossibleValue>>,
+    read: fn(&str) -> Option<T>,
 ) -> impl TypedValueParser<Value = T> {
-    PossibleValuesParser::new(
-        words
-            .into_iter()
-            .map(Into::into)
-            .collect::<Vec<PossibleValue>>(),
-    )
-    .try_map(|word| serde_json::from_value(serde_json::Value::String(word)))
+    let words: Vec<PossibleValue> = words.into_iter().map(Into::into).collect();
+    PossibleValuesParser::new(words).try_map(move |word| read(&word).ok_or("no such word"))
 }
 
 fn hotspot_security() -> impl TypedValueParser<Value = HotspotSecurity> {
-    word([
+    let words = [
         PossibleValue::new("wpa-psk").help("WPA2-Personal; the widest-compatibility secure option"),
         PossibleValue::new("sae").help("WPA3-Personal"),
-    ])
+    ];
+    word(words, HotspotSecurity::parse)
 }
 
 fn wifi_band() -> impl TypedValueParser<Value = WifiBand> {
-    word(["auto", "2.4", "5", "6"])
+    word(["auto", "2.4", "5", "6"], |band| match band {
+        "auto" => Some(WifiBand::Auto),
+        "2.4" => Some(WifiBand::Ghz2_4),
+        "5" => Some(WifiBand::Ghz5),
+        "6" => Some(WifiBand::Ghz6),
+        _ => None,
+    })
 }
 
 fn log_level() -> impl TypedValueParser<Value = LogLevel> {
-    word(["error", "warn", "info", "debug", "trace"])
+    word(LogLevel::ALL.iter().map(|it| it.as_str()), LogLevel::parse)
 }
 
 fn wep_key_type() -> impl TypedValueParser<Value = WepKeyType> {
-    word(["key", "phrase"])
+    word(
+        WepKeyType::ALL.iter().map(|it| it.as_str()),
+        WepKeyType::parse,
+    )
 }
 
 #[derive(Parser)]
 #[command(name = "nm-daemon")]
-#[command(about = "NetworkManager JSON/JSONL API adapter and user D-Bus service")]
+#[command(about = "The network daemon, and commands that ask it")]
 pub struct Cli {
     /// Increase stderr logging verbosity (-v info, -vv debug). Detailed logs always go to the log file.
     #[arg(short, long, global = true, action = ArgAction::Count)]
@@ -52,7 +57,7 @@ pub struct Cli {
     /// (see `debug logs`) and other commands use $XDG_RUNTIME_DIR/nm-daemon/nm-daemon.log.
     #[arg(long, global = true)]
     pub log_file: Option<PathBuf>,
-    /// Bypass the user D-Bus service and run the command implementation in this process.
+    /// Do the command in this process, also when the daemon runs.
     #[arg(long, global = true)]
     pub direct: bool,
     #[command(subcommand)]
@@ -95,16 +100,14 @@ fn unsaid(error: clap::Error) -> clap::Error {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Run the long-lived user D-Bus service.
+    /// Run the daemon, until it is stopped.
     Daemon,
-    /// Run a long-lived JSON Lines client session for graphical frontends.
-    Client,
-    /// Wi-Fi NetworkManager API operations.
+    /// Wi-Fi networks and their saved profiles.
     Wifi {
         #[command(subcommand)]
         command: WifiCommand,
     },
-    /// NetworkManager-wide API operations.
+    /// Devices and connections of every kind.
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -130,12 +133,11 @@ pub enum Command {
 pub enum WifiCommand {
     /// List visible Wi-Fi networks enriched with saved-profile matches and capabilities.
     Networks(ListOptions),
-    /// Request a one-shot scan, wait for completion, then emit an nm-api JSON response.
+    /// Scan, and list the networks that are there.
     Scan(ScanOptions),
-    /// Connect to an SSID using NetworkManager D-Bus.
+    /// Connect to a network by its name.
     Connect(ConnectOptions),
-    /// Connect to an exact JSON target request read from stdin.
-    ConnectTarget(ConnectTargetOptions),
+
     /// List saved Wi-Fi NetworkManager profiles.
     Saved,
     /// Manage a saved Wi-Fi NetworkManager profile by D-Bus object path.
@@ -266,17 +268,7 @@ pub struct HotspotStartOptions {
 #[derive(Subcommand)]
 pub enum DebugCommand {
     /// Compare nm-daemon's active/cached Wi-Fi data with nmcli.
-    Diagnose {
-        /// Emit JSON instead of debug text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print the combined Shelllist contract fixture.
-    ContractFixture,
-    /// Print per-method contract fixtures for API/schema checks.
-    ContractFixtures,
-    /// Print the canonical D-Bus method and stream registry.
-    ProtocolRegistry,
+    Diagnose,
     /// Ask the running daemon for its log, oldest record first.
     Logs(LogsOptions),
 }
@@ -299,9 +291,6 @@ pub struct LogsOptions {
     /// start again and carry on from there.
     #[arg(long)]
     pub follow: bool,
-    /// One JSON object per line.
-    #[arg(long)]
-    pub json: bool,
 }
 
 #[derive(Clone, Args)]
@@ -328,7 +317,7 @@ pub struct ScanOptions {
     /// Write latest snapshot/status files under $XDG_RUNTIME_DIR/nm-daemon.
     #[arg(long)]
     pub cache: bool,
-    /// Suppress the access-point JSON response (intended for cache refresh timers).
+    /// Print nothing of what was found, for a timer that refreshes the cache.
     #[arg(long)]
     pub quiet: bool,
     /// Restrict scan to a Wi-Fi interface.
@@ -349,19 +338,15 @@ pub struct ConnectOptions {
     /// Restrict connection to a visible BSSID.
     #[arg(long)]
     pub bssid: Option<Bssid>,
+    /// Connect with this Wi-Fi interface.
+    #[arg(long)]
+    pub ifname: Option<InterfaceName>,
     /// Treat the SSID as hidden and request a targeted scan before connecting.
     #[arg(long)]
     pub hidden: bool,
     /// Key-management/security hint for hidden or ambiguous targets: open, owe, wpa-psk, sae, wep, wpa-eap.
     #[arg(long)]
     pub key_mgmt: Option<String>,
-    /// Interpret password as a WEP key or WEP passphrase.
-    #[arg(long, value_parser = wep_key_type())]
-    pub wep_key_type: Option<WepKeyType>,
-}
-
-#[derive(Clone, Args)]
-pub struct ConnectTargetOptions {
     /// Interpret password as a WEP key or WEP passphrase.
     #[arg(long, value_parser = wep_key_type())]
     pub wep_key_type: Option<WepKeyType>,

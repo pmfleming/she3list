@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -6,15 +6,13 @@ use std::time::{Duration, Instant};
 
 use crate::sync_dbus::Connection;
 use anyhow::{Context, Result};
-use nm_api::events::{
-    PersistenceOutcome, PromptRetired, SecretEvent, SecretPrompt, SecretPromptFlags,
-};
+use nm_api::events::{PromptRetired, SecretEvent, SecretPrompt, SecretPromptFlags};
 use nm_api::params::SecretProvideParams;
-use nm_api::registry::Stream;
 use nm_api::replies::{
-    PersistenceStatus, SecretAnswer, SecretCapabilities, SecretEvents, SecretKeyring,
-    SecretProvided, SecretStorage,
+    PersistenceStatus, SecretAnswer, SecretCapabilities, SecretProvided, SecretStorage,
 };
+use shelllist_daemon_core::socket::Secret;
+use shelllist_daemon_tokio::frames::say;
 use zbus::message::Header;
 
 #[cfg(test)]
@@ -25,7 +23,9 @@ mod persistence;
 mod regressions;
 mod session;
 mod storage;
+mod watchers;
 pub(crate) use lifecycle::watch_network_manager;
+pub(crate) use watchers::watch;
 use zbus::OwnedObjectPath;
 
 use crate::daemon_runtime::DaemonRuntime;
@@ -112,11 +112,11 @@ impl SecretAgentInterface {
     }
 }
 
-pub(crate) async fn export_secret_agent(
-    system_connection: &zbus::Connection,
-    runtime: &Arc<DaemonRuntime>,
-) -> Result<()> {
-    system_connection
+/// Puts the agent on the connection to the system bus, where NetworkManager calls it.
+pub(crate) async fn export(runtime: &Arc<DaemonRuntime>) -> Result<()> {
+    let system = runtime.network_manager_connection();
+    system
+        .inner()
         .object_server()
         .at(SECRET_AGENT_OBJECT_PATH, SecretAgentInterface::new(runtime))
         .await
@@ -142,10 +142,9 @@ fn retire_requests(owner: Option<String>) -> Vec<(String, Sender<SecretResponse>
 fn change_network_manager_owner(runtime: &Arc<DaemonRuntime>, owner: Option<String>) {
     let cancelled = retire_requests(owner.clone());
     runtime.network_manager_owner_changed(owner.as_deref());
-    let weak = Arc::downgrade(runtime);
     for (id, sender) in cancelled {
         let _ = sender.send(SecretResponse::cancelled());
-        emit_secret_cancelled(&weak, &id);
+        emit_secret_cancelled(&id);
     }
 }
 
@@ -195,9 +194,8 @@ impl SecretAgentInterface {
             .activation
             .as_ref()
             .map(|scope| scope.track_credentials());
-        let runtime = self.runtime.clone();
         // Register before scheduling work, not only when a prompt is needed.
-        let inflight = InflightRegistration::new(&request, &runtime)?;
+        let inflight = InflightRegistration::new(&request)?;
         let delivery_request = Arc::clone(&request);
         let (connection, save) = secret_worker(move || {
             let _inflight = inflight;
@@ -206,20 +204,17 @@ impl SecretAgentInterface {
                 &request,
                 connection,
                 apply_stored_secret,
-                |request, connection| {
-                    wait_for_secret_response(&runtime, request, connection, &mut save)
-                },
+                |request, connection| wait_for_secret_response(request, connection, &mut save),
             )?;
             Ok::<_, SecretAgentError>((connection, save))
         })
         .await?;
         if let Err(error) = ensure_delivery_live(&delivery_request) {
-            emit_secret_retired(&self.runtime, &delivery_request);
+            emit_secret_retired(&delivery_request);
             return Err(error);
         }
         Ok(persistence::after_reply(
             connection,
-            self.runtime.clone(),
             delivery_request.id.clone(),
             delivery_request.connection_path.clone(),
             delivery_request.nm_owner.clone(),
@@ -241,7 +236,7 @@ impl SecretAgentInterface {
         let key = PendingSecretRequest::key_for(connection_path.as_str(), setting_name);
         if let Some((request_id, sender)) = cancel_pending_by_key(&key) {
             let _ = sender.send(SecretResponse::cancelled());
-            emit_secret_cancelled(&self.runtime, &request_id);
+            emit_secret_cancelled(&request_id);
         }
         Ok(())
     }
@@ -278,7 +273,7 @@ impl SecretAgentInterface {
             with_pending_registry(|registry| registry.cancel_connection(connection_path.as_str()));
         for (request_id, sender) in cancelled {
             let _ = sender.send(SecretResponse::cancelled());
-            emit_secret_cancelled(&self.runtime, &request_id);
+            emit_secret_cancelled(&request_id);
         }
         // NM owns deletion. Never recurse into NM or wait on a confirmation
         // that may itself be waiting for this callback. An empty NM commit
@@ -372,15 +367,11 @@ fn secret_value_present(
 }
 
 fn wait_for_secret_response(
-    runtime: &Weak<DaemonRuntime>,
     request: &Arc<PendingSecretRequest>,
     mut connection: ConnectionSettings,
     save: &mut Option<persistence::Save>,
 ) -> SecretResult<ConnectionSettings> {
-    let owners = runtime
-        .upgrade()
-        .map(|runtime| runtime.subscriber_owners(Stream::WifiSecret))
-        .unwrap_or_default();
+    let owners = with_pending_registry(|registry| registry.watchers.clone());
     ensure_delivery_live(request)?;
     if let Some(activation) = &request.activation {
         activation.note_frontend_availability(!owners.is_empty());
@@ -390,10 +381,10 @@ fn wait_for_secret_response(
             "no frontend is subscribed to secret requests".into(),
         ));
     }
-    let registration = publish_prompt(runtime, request, owners)?;
+    let registration = publish_prompt(request, owners)?;
     let response = receive_live_response(&registration, request).inspect_err(|_| {
         remove_pending(&request.id);
-        emit_secret_retired(runtime, request);
+        emit_secret_retired(request);
     })?;
     if response.cancelled {
         request.stop(crate::activation::CredentialStop::Cancelled);
@@ -405,14 +396,13 @@ fn wait_for_secret_response(
 /// Register the prompt for `owners` and announce it. A lost delivery owner
 /// outranks either step's own failure.
 fn publish_prompt(
-    runtime: &Weak<DaemonRuntime>,
     request: &Arc<PendingSecretRequest>,
     owners: Vec<String>,
 ) -> SecretResult<PendingRegistration> {
     let (registration, displaced_request_id) =
         unless_delivery_lost(request, register_pending(request, owners))?;
     if let Some(displaced_request_id) = displaced_request_id {
-        emit_secret_cancelled(runtime, &displaced_request_id);
+        emit_secret_cancelled(&displaced_request_id);
     }
     // Publication and NM cancellation share the registry lock: a cancelled lookup
     // cannot publish a prompt, nor can "requested" be queued after "cancelled".
@@ -422,7 +412,7 @@ fn publish_prompt(
                 "secret request cancelled before prompting".into(),
             ));
         }
-        emit_secret_requested(runtime, request);
+        emit_secret_event(SecretEvent::Requested(prompt_of(request)));
         Ok(())
     });
     unless_delivery_lost(request, published)?;
@@ -439,18 +429,15 @@ fn unless_delivery_lost<T>(
     })
 }
 
-fn emit_secret_retired(runtime: &Weak<DaemonRuntime>, request: &PendingSecretRequest) {
-    emit_secret_event(
-        runtime,
-        &request.id,
-        SecretEvent::Cancelled {
-            reason: Some(if Instant::now() >= request.deadline {
-                PromptRetired::Expired
-            } else {
-                PromptRetired::ActivationFinished
-            }),
-        },
-    );
+fn emit_secret_retired(request: &PendingSecretRequest) {
+    emit_secret_event(SecretEvent::Cancelled {
+        request_id: request.id.clone(),
+        reason: Some(if Instant::now() >= request.deadline {
+            PromptRetired::Expired
+        } else {
+            PromptRetired::ActivationFinished
+        }),
+    });
 }
 
 fn ensure_delivery_live(request: &PendingSecretRequest) -> SecretResult<()> {
@@ -507,91 +494,52 @@ pub(crate) fn capabilities_when(registered: bool) -> SecretCapabilities {
     SecretCapabilities {
         registered,
         agent_path: SECRET_AGENT_OBJECT_PATH.into(),
-        keyring: SecretKeyring {
-            available: false,
-            persistence_supported: false,
-            default_save: false,
-            prompt_handling: "none".into(),
-            prompt_policy: "none".into(),
-            deprecated: true,
-        },
         storage: SecretStorage {
             provider: STORAGE_PROVIDER.into(),
             persistence_supported: true,
             default_save: true,
-            confirmation: "terminal_activation_and_explicit_to_disk".into(),
-            temporary_saved_profile: "separate_volatile_clone".into(),
-            legacy_agent_owned: "explicit_migration_required".into(),
         },
-        events: SecretEvents {
-            stream: Stream::WifiSecret,
-            implemented: true,
-            persistence_outcomes: true,
-        },
-        message: "NetworkManager owns durable credentials; delivery and verified persistence are separate outcomes".into(),
     }
 }
 
-pub(crate) fn provide(owner: Option<&str>, params: SecretProvideParams) -> Result<SecretProvided> {
+pub(crate) fn provide(owner: &str, params: SecretProvideParams) -> Result<SecretProvided> {
     if !params.cancel {
         let rejection = with_pending_registry(|registry| {
             registry
                 .requests
                 .get(&params.request_id)
-                .filter(|entry| {
-                    owner.is_some_and(|owner| entry.owners.contains(owner)) && entry.request.live()
-                })
+                .filter(|entry| entry.owners.contains(owner) && entry.request.live())
                 .and_then(|entry| entry.request.policy.rejection(params.save))
         });
         if let Some(reason) = rejection {
-            return Err(crate::error::DomainError::validation(crate::error::ErrorOperation::SecretOperation,
-                "This retention choice cannot be honored by the current profile; use a temporary connection or explicit migration")
-                .with_detail("reason", reason).with_detail("delivered", false).into());
+            return Err(say(
+                reason,
+                "this retention choice cannot be honored by the current profile",
+            ));
         }
     }
-    let accepted = if let Some(sender) = remove_pending_for_owner(&params.request_id, owner) {
-        sender
-            .send(SecretResponse {
-                password: params.password,
-                values: params.values.into_iter().collect(),
-                save: params.save,
-                cancelled: params.cancel,
-            })
-            .is_ok()
-    } else {
-        false
-    };
-    use PersistenceStatus::{NotRequested, NotStarted, Pending};
-    use SecretAnswer::{Accepted, Cancelled, Unavailable};
-    let (status, persistence_status, message) = match (accepted, params.cancel, params.save) {
-        (true, true, _) => (
-            Cancelled,
-            NotRequested,
-            "Pending NetworkManager secret request cancelled",
-        ),
-        (true, false, true) => (
-            Accepted,
-            Pending,
-            "Secret received; the wifi.secret stream reports NetworkManager delivery and persistence separately",
-        ),
-        (true, false, false) => (
-            Accepted,
-            NotRequested,
-            "Secret received; waiting for NetworkManager delivery",
-        ),
-        (false, _, _) => (
-            Unavailable,
-            NotStarted,
-            "No pending SecretAgent request matched request_id",
-        ),
+    let (cancel, save) = (params.cancel, params.save);
+    let accepted = remove_pending_for_owner(&params.request_id, owner).is_some_and(|sender| {
+        let response = SecretResponse {
+            password: params.password,
+            values: params.values,
+            save,
+            cancelled: cancel,
+        };
+        sender.send(response).is_ok()
+    });
+    let (status, persistence_status) = match (accepted, cancel, save) {
+        (true, true, _) => (SecretAnswer::Cancelled, PersistenceStatus::NotRequested),
+        (true, false, true) => (SecretAnswer::Accepted, PersistenceStatus::Pending),
+        (true, false, false) => (SecretAnswer::Accepted, PersistenceStatus::NotRequested),
+        (false, _, _) => (SecretAnswer::Unavailable, PersistenceStatus::NotStarted),
     };
     Ok(SecretProvided {
         status,
         request_id: params.request_id,
         accepted,
-        save_requested: params.save && !params.cancel,
+        save_requested: save && !cancel,
         persistence_status,
-        message: message.into(),
     })
 }
 
@@ -636,10 +584,7 @@ fn remove_pending(request_id: &str) -> Option<Sender<SecretResponse>> {
     with_pending_registry(|registry| registry.remove(request_id))
 }
 
-fn remove_pending_for_owner(
-    request_id: &str,
-    owner: Option<&str>,
-) -> Option<Sender<SecretResponse>> {
+fn remove_pending_for_owner(request_id: &str, owner: &str) -> Option<Sender<SecretResponse>> {
     with_pending_registry(|registry| registry.remove_for_owner(request_id, owner))
 }
 
@@ -655,7 +600,7 @@ struct InflightRegistration {
 }
 
 impl InflightRegistration {
-    fn new(request: &PendingSecretRequest, runtime: &Weak<DaemonRuntime>) -> SecretResult<Self> {
+    fn new(request: &PendingSecretRequest) -> SecretResult<Self> {
         with_pending_registry(|registry| {
             if !registry.is_current_owner(request.nm_owner.as_deref()) {
                 return Err(SecretAgentError::Failed(
@@ -664,7 +609,7 @@ impl InflightRegistration {
             }
             if let Some((id, sender)) = registry.cancel_by_key(&request.key) {
                 let _ = sender.send(SecretResponse::cancelled());
-                emit_secret_cancelled(runtime, &id);
+                emit_secret_cancelled(&id);
             }
             registry
                 .inflight
@@ -706,9 +651,10 @@ fn with_pending_registry<T>(action: impl FnOnce(&mut PendingRegistry) -> T) -> T
     action(&mut registry)
 }
 
-fn emit_secret_requested(runtime: &Weak<DaemonRuntime>, request: &PendingSecretRequest) {
+fn prompt_of(request: &PendingSecretRequest) -> SecretPrompt {
     let timeout = request.deadline.saturating_duration_since(Instant::now());
-    let prompt = SecretPrompt {
+    SecretPrompt {
+        request_id: request.id.clone(),
         connection_path: request.connection_path.clone(),
         setting_name: request.setting_name.clone(),
         hints: request.hints.clone(),
@@ -722,8 +668,7 @@ fn emit_secret_requested(runtime: &Weak<DaemonRuntime>, request: &PendingSecretR
         storage_provider: STORAGE_PROVIDER.into(),
         migration_required: request.policy.migration_required,
         timeout_ms: crate::deadline::duration_ms(timeout),
-    };
-    emit_secret_event(runtime, &request.id, SecretEvent::Requested(prompt));
+    }
 }
 
 /// NM_SECRET_AGENT_GET_SECRETS_FLAG_* decoded for the frontend, so a form can
@@ -740,35 +685,35 @@ fn secret_flag_details(flags: u32) -> SecretPromptFlags {
     }
 }
 
-fn emit_secret_cancelled(runtime: &Weak<DaemonRuntime>, request_id: &str) {
-    emit_secret_event(runtime, request_id, SecretEvent::Cancelled { reason: None });
+fn emit_secret_cancelled(request_id: &str) {
+    emit_secret_event(SecretEvent::Cancelled {
+        request_id: request_id.into(),
+        reason: None,
+    });
 }
 
 fn emit_secret_persistence(
-    runtime: &Weak<DaemonRuntime>,
     request_id: &str,
     connection_path: &str,
     outcome: SecretPersistenceOutcome,
 ) {
-    let (status, error) = match outcome {
-        SecretPersistenceOutcome::Stored => (PersistenceOutcome::Stored, None),
-        SecretPersistenceOutcome::Failed(error) => (PersistenceOutcome::Failed, Some(error)),
+    let stored = match outcome {
+        SecretPersistenceOutcome::Stored => true,
+        SecretPersistenceOutcome::Failed(error) => {
+            tracing::warn!(request_id, connection_path, %error, "NetworkManager did not keep a secret");
+            false
+        }
     };
-    let event = SecretEvent::Persistence {
-        status,
-        error,
+    emit_secret_event(SecretEvent::Persistence {
+        request_id: request_id.into(),
+        stored,
         connection_path: connection_path.into(),
         storage_provider: STORAGE_PROVIDER.into(),
-    };
-    emit_secret_event(runtime, request_id, event);
+    });
 }
 
-fn emit_secret_event(runtime: &Weak<DaemonRuntime>, request_id: &str, event: SecretEvent) {
-    let Some(runtime) = runtime.upgrade() else {
-        tracing::warn!(request_id, "daemon runtime unavailable for secret event");
-        return;
-    };
-    runtime.emit_external(request_id.to_string(), event);
+fn emit_secret_event(event: SecretEvent) {
+    watchers::tell(event);
 }
 
 fn apply_secret_response(
@@ -778,10 +723,12 @@ fn apply_secret_response(
 ) -> SecretResult<Option<persistence::Save>> {
     reject_cancelled_response(response.cancelled)?;
     if let Some(reason) = request.policy.rejection(response.save) {
-        return Err(SecretAgentError::NoSecrets(reason.into()));
+        return Err(SecretAgentError::NoSecrets(format!("{reason:?}")));
     }
     let mut values = response_values(request, response.password, response.values);
-    values.retain(|key, value| request.secret_keys.contains(key) && !value.is_empty());
+    values.retain(|key, value| {
+        request.secret_keys.contains(key) && !value.reveal_secret().is_empty()
+    });
     if values.is_empty() {
         return Err(SecretAgentError::NoSecrets(
             "secret request contained no requested values".to_string(),
@@ -810,10 +757,10 @@ fn reject_cancelled_response(cancelled: bool) -> SecretResult<()> {
 
 fn response_values(
     request: &PendingSecretRequest,
-    password: Option<String>,
-    mut values: HashMap<String, String>,
-) -> HashMap<String, String> {
-    if let Some(password) = password.filter(|password| !password.is_empty()) {
+    password: Option<Secret<String>>,
+    mut values: SecretValues,
+) -> SecretValues {
+    if let Some(password) = password.filter(|password| !password.reveal_secret().is_empty()) {
         values
             .entry(request.primary_secret_key().to_string())
             .or_insert(password);
@@ -824,11 +771,16 @@ fn response_values(
 fn apply_response_values(
     connection: &mut ConnectionSettings,
     request: &PendingSecretRequest,
-    values: &HashMap<String, String>,
+    values: &SecretValues,
 ) -> zbus::fdo::Result<()> {
-    values
-        .iter()
-        .try_for_each(|(key, value)| apply_password(connection, &request.setting_name, key, value))
+    values.iter().try_for_each(|(key, value)| {
+        apply_password(
+            connection,
+            &request.setting_name,
+            key,
+            value.reveal_secret(),
+        )
+    })
 }
 
 fn apply_password(
@@ -947,9 +899,12 @@ impl PendingSecretRequest {
     }
 }
 
+/// The values by the names that NetworkManager has for them.
+type SecretValues = BTreeMap<String, Secret<String>>;
+
 struct SecretResponse {
-    password: Option<String>,
-    values: HashMap<String, String>,
+    password: Option<Secret<String>>,
+    values: SecretValues,
     save: bool,
     cancelled: bool,
 }
@@ -958,7 +913,7 @@ impl SecretResponse {
     fn cancelled() -> Self {
         Self {
             password: None,
-            values: HashMap::new(),
+            values: SecretValues::new(),
             save: false,
             cancelled: true,
         }
@@ -981,6 +936,8 @@ struct PendingRegistry {
     inflight: HashMap<String, Arc<AtomicBool>>,
     nm_owner: Option<String>,
     requests: HashMap<String, PendingEntry>,
+    /// Who watches `wifi.secret`, once for each watch.
+    watchers: Vec<String>,
 }
 
 impl PendingRegistry {
@@ -1026,12 +983,12 @@ impl PendingRegistry {
     fn remove_for_owner(
         &mut self,
         request_id: &str,
-        owner: Option<&str>,
+        owner: &str,
     ) -> Option<Sender<SecretResponse>> {
         let authorized = self
             .requests
             .get(request_id)
-            .is_some_and(|entry| owner.is_some_and(|owner| entry.owners.contains(owner)));
+            .is_some_and(|entry| entry.owners.contains(owner));
         if !authorized {
             return None;
         }
@@ -1088,13 +1045,13 @@ impl Drop for PendingRegistration {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
     use super::{
-        PendingSecretRequest, SecretResponse, SecretValue, apply_secret_response, register_pending,
-        storage,
+        PendingSecretRequest, Secret, SecretResponse, SecretValue, apply_secret_response,
+        register_pending, storage,
     };
     use crate::nm::ConnectionSettings;
     #[test]
@@ -1104,8 +1061,7 @@ mod tests {
             let mut request = pending_request("early-cancel", "early-cancel-key");
             request.flags = super::ALLOW_INTERACTION;
             let key = request.key.clone();
-            let guard =
-                super::InflightRegistration::new(&request, &std::sync::Weak::new()).unwrap();
+            let guard = super::InflightRegistration::new(&request).unwrap();
             let (entered, started) = mpsc::channel();
             let (release, wait) = mpsc::channel();
             let worker = std::thread::spawn(move || {
@@ -1143,9 +1099,9 @@ mod tests {
     fn cancelled_lookup_cannot_register_and_old_guard_cannot_remove_replacement() {
         let old = Arc::new(pending_request("old-lookup", "replaced-lookup-key"));
         let current = Arc::new(pending_request("new-lookup", "replaced-lookup-key"));
-        let runtime = std::sync::Weak::new();
-        let old_guard = super::InflightRegistration::new(&old, &runtime).unwrap();
-        let current_guard = super::InflightRegistration::new(&current, &runtime).unwrap();
+
+        let old_guard = super::InflightRegistration::new(&old).unwrap();
+        let current_guard = super::InflightRegistration::new(&current).unwrap();
         assert!(matches!(
             register_pending(&old, vec![":1.1".into()]),
             Err(super::SecretAgentError::UserCanceled(_))
@@ -1201,9 +1157,9 @@ mod tests {
                         request,
                         SecretResponse {
                             password: None,
-                            values: HashMap::from([
-                                ("pin".into(), "1234".into()),
-                                ("not-requested".into(), "ignored".into()),
+                            values: BTreeMap::from([
+                                ("pin".into(), Secret::new("1234".into())),
+                                ("not-requested".into(), Secret::new("ignored".into())),
                             ]),
                             save: true,
                             cancelled: false,
@@ -1332,73 +1288,6 @@ pub(crate) mod leftovers {
             self.request.receiver.recv().is_ok_and(|it| it.cancelled)
                 && self.lookup.load(Ordering::Acquire)
                 && self.save.load(Ordering::Acquire)
-        }
-    }
-}
-
-/// Prompts and their events without a NetworkManager that asks, for the test that
-/// records the exact text of every message.
-#[cfg(test)]
-pub(crate) mod recorded {
-    use super::{
-        ALLOW_INTERACTION, Arc, DaemonRuntime, OwnedObjectPath, PendingRegistration,
-        PendingSecretRequest, REQUEST_NEW, SecretPersistenceOutcome, emit_secret_cancelled,
-        emit_secret_persistence, emit_secret_requested, emit_secret_retired, register_pending,
-    };
-
-    const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
-
-    pub(crate) struct Prompt {
-        pub(crate) id: String,
-        _registration: PendingRegistration,
-    }
-
-    /// Asks `owners`. `persistent` says that NetworkManager keeps the secret,
-    /// `migration` that an agent kept it until now.
-    pub(crate) fn ask(
-        runtime: &Arc<DaemonRuntime>,
-        owners: Vec<String>,
-        setting: &str,
-        hints: &[&str],
-        persistent: bool,
-        migration: bool,
-    ) -> Prompt {
-        let path = OwnedObjectPath::try_from(PROFILE).unwrap();
-        let hints = hints.iter().map(ToString::to_string).collect();
-        let flags = ALLOW_INTERACTION | if persistent { 0 } else { REQUEST_NEW };
-        let mut request = PendingSecretRequest::new(path, setting, hints, flags);
-        if persistent {
-            request.policy.persistent.insert("psk".into());
-        }
-        request.policy.migration_required = migration;
-        request.save_supported = persistent && !migration;
-        let request = Arc::new(request);
-        let Ok((registration, _)) = register_pending(&request, owners) else {
-            panic!("the prompt was not registered");
-        };
-        emit_secret_requested(&Arc::downgrade(runtime), &request);
-        Prompt {
-            id: request.id.clone(),
-            _registration: registration,
-        }
-    }
-
-    /// The events that follow a prompt, in no particular order.
-    pub(crate) fn follow(runtime: &Arc<DaemonRuntime>) {
-        let weak = Arc::downgrade(runtime);
-        let path = OwnedObjectPath::try_from(PROFILE).unwrap();
-        let mut request = PendingSecretRequest::new(path, "vpn", Vec::new(), 0);
-        request.id = "secret-retired".into();
-        emit_secret_retired(&weak, &request);
-        request.deadline = std::time::Instant::now();
-        emit_secret_retired(&weak, &request);
-        emit_secret_cancelled(&weak, "secret-displaced");
-        super::emit_secret_event(&weak, "secret-delivered", super::SecretEvent::Delivered {});
-        for outcome in [
-            SecretPersistenceOutcome::Stored,
-            SecretPersistenceOutcome::Failed("NetworkManager changed before saving".into()),
-        ] {
-            emit_secret_persistence(&weak, "secret-saved", PROFILE, outcome);
         }
     }
 }

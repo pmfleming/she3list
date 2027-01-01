@@ -1,25 +1,23 @@
-//! `debug logs`: asks the running daemon for its log, page by page, over its socket. The
-//! database is the daemon's alone, so without a daemon there is no log to show. The socket
-//! and not the bus, because a call on the bus would start the daemon.
-use std::io::{self, BufRead as _, BufReader, Write as _};
+//! `debug logs`: asks the running daemon for its log, page by page. The database is the
+//! daemon's alone, so without a daemon there is no log to show.
+use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
-use nm_api::{
-    API, ClientMessage, SOCKET, ServerMessage, WireError,
-    methods::DaemonLogs,
-    params::{LogsParams, MAX_LOG_RECORDS},
-    read_result,
-    replies::{LogPage, LogRecord},
-};
+use anyhow::{Context as _, Result, anyhow, bail};
+use nm_api::NmDaemon;
+use nm_api::operations::Logs;
+use nm_api::params::{LogsParams, MAX_LOG_RECORDS};
+use nm_api::replies::{LogPage, LogRecord};
 use rustix::event::{PollFd, PollFlags, poll};
+use shelllist_daemon_core::BlockingCaller;
+use shelllist_daemon_core::blocking_caller::{CannotConnect, NoAnswer};
+use shelllist_daemon_core::socket::Refused;
 
 use crate::Config;
 use crate::cli::LogsOptions;
-use crate::log_store::{Record, number};
+use crate::text::Why as _;
 
 /// Between two looks for new records, or for a daemon that has stopped.
 const FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
@@ -27,16 +25,10 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 const NOT_RUNNING: &str = "nm-daemon is not running. It alone can read its log, so there is \
     nothing to show until it is started.";
-const TOO_OLD: &str = "The nm-daemon that is running is from before this command and cannot \
-    give its log. Restart it.";
+const OTHER_BUILD: &str = "The nm-daemon that is running is from another build than this \
+    command. Restart it.";
 const STOPPED: &str = "nm-daemon has stopped.";
 const WAITING: &str = "nm-daemon has stopped. Waiting for it to start again.";
-
-/// Says why there is nothing to show. Not as JSON: this command is for people.
-fn end(why: &str) -> anyhow::Error {
-    eprintln!("{why}");
-    crate::output::reported_error()
-}
 
 /// Prints the records to `output`. With `follow` it ends when nobody reads that any more,
 /// and what happens to the daemon meanwhile goes to `notes`.
@@ -49,7 +41,7 @@ pub(crate) fn print(
     let mut daemon = Daemon::of(config)?;
     // It has to be there at the start, also to be followed.
     if !daemon.connect()? {
-        return Err(end(NOT_RUNNING));
+        bail!(NOT_RUNNING);
     }
     let mut ask = |params: &LogsParams, output: &mut _| {
         if options.follow {
@@ -58,7 +50,7 @@ pub(crate) fn print(
             daemon
                 .page(params)?
                 .map(Some)
-                .map_err(|why| end(&why.text()))
+                .map_err(|why| anyhow!(why.text()))
         }
     };
     let mut params = LogsParams {
@@ -94,7 +86,7 @@ pub(crate) fn print(
         }
     }
     for page in pages.iter().rev() {
-        if !write(page, options.json, output)? {
+        if !write(page, output)? {
             return Ok(());
         }
     }
@@ -115,7 +107,7 @@ pub(crate) fn print(
             continue;
         }
         seen = page.newest;
-        if !write(&page.records, options.json, output)? {
+        if !write(&page.records, output)? {
             return Ok(());
         }
         if !page.more && closed_within(output, FOLLOW_INTERVAL)? {
@@ -139,7 +131,7 @@ fn closed_within(output: &impl AsFd, time: Duration) -> Result<bool> {
 enum NoPage {
     /// No daemon, or it went away.
     Stopped,
-    /// It is ending or too busy, in its own words.
+    /// It is ending, too busy or too slow.
     Refused(String),
 }
 
@@ -154,37 +146,29 @@ impl NoPage {
 
 struct Daemon {
     socket: PathBuf,
-    stream: Option<BufReader<UnixStream>>,
+    caller: Option<BlockingCaller<NmDaemon>>,
 }
 
 impl Daemon {
     fn of(config: &Config) -> Result<Self> {
-        let folder = config.runtime_dir.as_ref();
-        let folder = folder.ok_or_else(|| end(NOT_RUNNING))?;
+        let socket = crate::command_line::socket(config).context(NOT_RUNNING)?;
         Ok(Self {
-            socket: folder.join(format!("{SOCKET}.sock")),
-            stream: None,
+            socket,
+            caller: None,
         })
     }
 
     /// False when none is running.
     fn connect(&mut self) -> Result<bool> {
-        let stream = match UnixStream::connect(&self.socket) {
-            Ok(stream) => stream,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                return Ok(false);
+        match BlockingCaller::connect(NmDaemon, &self.socket, ANSWER_WAIT) {
+            Ok(caller) => self.caller = Some(caller),
+            // The second is one that is ending.
+            Err(CannotConnect::NotRunning | CannotConnect::Closed) => return Ok(false),
+            Err(CannotConnect::Mismatch(_) | CannotConnect::Silent) => bail!(OTHER_BUILD),
+            Err(why) => {
+                return Err(why).with_context(|| format!("connect to {}", self.socket.display()));
             }
-            Err(error) => {
-                return Err(error).with_context(|| format!("connect to {}", self.socket.display()));
-            }
-        };
-        stream.set_read_timeout(Some(ANSWER_WAIT))?;
-        self.stream = Some(BufReader::new(stream));
+        }
         Ok(true)
     }
 
@@ -204,7 +188,7 @@ impl Daemon {
                 Err(NoPage::Stopped) => Some(WAITING.to_owned()),
                 // The last words of a daemon that is ending say less than that it ended.
                 Err(NoPage::Refused(_)) if !asked => None,
-                Err(NoPage::Refused(why)) => Some(format!("{why}. Trying again.")),
+                Err(NoPage::Refused(why)) => Some(format!("{why} Trying again.")),
             };
             if let Some(note) = note.filter(|_| !said) {
                 let _ = writeln!(notes, "{note}");
@@ -218,72 +202,32 @@ impl Daemon {
     }
 
     fn page(&mut self, params: &LogsParams) -> Result<std::result::Result<LogPage, NoPage>> {
-        if self.stream.is_none() && !self.connect()? {
+        if self.caller.is_none() && !self.connect()? {
             return Ok(Err(NoPage::Stopped));
         }
-        let answer = self.ask(params);
-        if !matches!(answer, Ok(Ok(_))) {
-            // It may still answer the old question, or it is gone.
-            self.stream = None;
-        }
-        answer
-    }
-
-    fn ask(&mut self, params: &LogsParams) -> Result<std::result::Result<LogPage, NoPage>> {
-        let stream = self.stream.as_mut().context("not connected")?;
-        let request = ClientMessage::call::<DaemonLogs>("1", params, None)?;
-        let line = serde_json::to_string(&request)? + "\n";
-        let mut answer = String::new();
-        let heard = stream
-            .get_mut()
-            .write_all(line.as_bytes())
-            .and_then(|()| stream.read_line(&mut answer));
-        match heard {
-            Ok(_) if answer.ends_with('\n') => {}
-            Ok(_) => return Ok(Err(NoPage::Stopped)),
-            Err(error) => {
-                return match error.kind() {
-                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => {
-                        Ok(Err(NoPage::Stopped))
-                    }
-                    io::ErrorKind::WouldBlock => {
-                        let why = "nm-daemon does not answer".to_owned();
-                        Ok(Err(NoPage::Refused(why)))
-                    }
-                    _ => Err(error).context("ask nm-daemon for its log"),
-                };
+        let caller = self.caller.as_mut().context("not connected")?;
+        let why = match caller.call::<Logs>(params, ANSWER_WAIT) {
+            Ok(page) => return Ok(Ok(page)),
+            // It keeps no log that it could give, or the question is wrong.
+            Err(NoAnswer::Refused(why @ (Refused::Said(_) | Refused::Invalid { .. }))) => {
+                bail!(why.why())
             }
-        }
-        let reply = match ServerMessage::parse(&answer)? {
-            ServerMessage::Response { result, .. } => result.map_err(|refused| refused.error),
-            ServerMessage::TransportError(why) => Err(why),
-            other => anyhow::bail!("nm-daemon answered something else: {other:?}"),
+            Err(NoAnswer::Refused(why)) => NoPage::Refused(why.why()),
+            Err(NoAnswer::Closed) => NoPage::Stopped,
+            Err(NoAnswer::Late) => NoPage::Refused("nm-daemon does not answer.".to_owned()),
+            Err(why) => return Err(why).context("ask nm-daemon for its log"),
         };
-        let reply = match reply {
-            Ok(reply) => reply,
-            Err(why) => return Ok(Err(NoPage::Refused(why))),
-        };
-        match read_result::<DaemonLogs>(API, reply.get()) {
-            Err(WireError::Refused(error)) => {
-                if error.message.starts_with("unsupported D-Bus method") {
-                    Err(end(TOO_OLD))
-                } else if matches!(error.code.as_str(), "not-found" | "validation-error") {
-                    // It keeps no log that it could give, or the question is wrong.
-                    Err(end(&error.message))
-                } else {
-                    Ok(Err(NoPage::Refused(error.message)))
-                }
-            }
-            page => Ok(Ok(page?)),
-        }
+        // It is gone, or may still answer the old question.
+        self.caller = None;
+        Ok(Err(why))
     }
 }
 
 /// False when nobody reads any more.
-fn write(records: &[LogRecord], json: bool, output: &mut impl io::Write) -> io::Result<bool> {
+fn write(records: &[LogRecord], output: &mut impl io::Write) -> io::Result<bool> {
     let written = records
         .iter()
-        .try_for_each(|record| writeln!(output, "{}", line(record, json)))
+        .try_for_each(|record| writeln!(output, "{}", line(record)))
         .and_then(|()| output.flush());
     match written {
         // The other end of the pipe, such as `head`, has seen enough.
@@ -292,31 +236,8 @@ fn write(records: &[LogRecord], json: bool, output: &mut impl io::Write) -> io::
     }
 }
 
-fn line(record: &LogRecord, json: bool) -> String {
-    let level = number(record.level);
-    if json {
-        let mut value = serde_json::json!({
-            "timestamp_ms": record.timestamp_ms,
-            "run_ms": record.run_ms,
-            "level": level,
-            "target": record.target,
-            "message": record.message,
-            "fields": record.fields,
-        });
-        if record.cut {
-            value["cut"] = true.into();
-        }
-        value.sort_all_objects();
-        return value.to_string();
-    }
-    let mut line = crate::logging::format_record(&Record {
-        timestamp_ms: record.timestamp_ms,
-        run_ms: record.run_ms,
-        level,
-        target: record.target.clone(),
-        message: record.message.clone(),
-        fields: record.fields.to_string(),
-    });
+fn line(record: &LogRecord) -> String {
+    let mut line = crate::logging::format_log(record);
     if record.cut {
         line.push_str(" […]");
     }

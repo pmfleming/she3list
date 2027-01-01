@@ -1,6 +1,7 @@
 //! NetworkManager error mapping and sizing around the shared blocking lane.
 use crate::error::{DomainError, ErrorOperation};
 use anyhow::Result;
+use shelllist_daemon_core::socket::{NotDone, Refused};
 use shelllist_daemon_tokio::LaneError;
 
 pub(super) struct BlockingLane {
@@ -22,14 +23,23 @@ impl BlockingLane {
     }
 
     fn error(&self, operation: ErrorOperation, error: LaneError) -> anyhow::Error {
-        let message = match error {
-            LaneError::Full => "daemon work queue is full",
-            LaneError::Closed => "daemon runtime has stopped",
-            LaneError::Panicked => "daemon blocking job panicked",
+        let (message, refused) = match error {
+            LaneError::Full => (
+                "daemon work queue is full",
+                Some(Refused::NotDone(NotDone::Busy)),
+            ),
+            LaneError::Closed => (
+                "daemon runtime has stopped",
+                Some(Refused::NotDone(NotDone::Stopping)),
+            ),
+            LaneError::Panicked => ("daemon blocking job panicked", None),
         };
-        DomainError::internal(operation, message)
-            .with_detail("queue", self.name)
-            .into()
+        let error = DomainError::internal(operation, message).with_detail("queue", self.name);
+        match refused {
+            Some(refused) => error.refusing(refused),
+            None => error,
+        }
+        .into()
     }
 
     pub(super) fn try_submit(

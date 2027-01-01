@@ -270,7 +270,7 @@ impl CommandFailure {
             .with_detail(
                 "exit_code",
                 self.exit_code
-                    .map_or(serde_json::Value::Null, serde_json::Value::from),
+                    .map_or_else(|| "none".to_owned(), |code| code.to_string()),
             )
             .with_detail("stdout", self.stdout)
             .with_detail("stderr", self.stderr)

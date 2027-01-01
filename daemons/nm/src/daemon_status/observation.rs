@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use anyhow::Result;
-use nm_api::replies::{Publication, StatusReading};
+use nm_api::replies::{Observed, Publication, StatusReading};
 
 use crate::error::{DomainError, ErrorOperation, recover_lock};
 use crate::model::WifiStatus;
@@ -65,10 +65,7 @@ impl StatusObservations {
             .is_some_and(|shown| shown.path == path)
     }
 
-    pub(crate) fn observe(
-        &self,
-        mut read: impl FnMut() -> Result<WifiStatus>,
-    ) -> Result<StatusReading> {
+    pub(crate) fn observe(&self, mut read: impl FnMut() -> Result<WifiStatus>) -> Result<Observed> {
         let _capture = recover_lock(&self.capture, "status capture");
         for _ in 0..MAX_READ_ATTEMPTS {
             let generation = recover_lock(&self.state, "status observation").generation;
@@ -100,8 +97,8 @@ fn read_status(read: &mut impl FnMut() -> Result<WifiStatus>) -> Option<Box<Wifi
 
 impl State {
     /// Stamp `value` with its publication identity, advancing the revision
-    /// (and rolling the epoch at the JSON-safe limit) only when it changed.
-    fn publish(&mut self, value: Option<Box<WifiStatus>>) -> StatusReading {
+    /// (and rolling the epoch at its limit) only when it changed.
+    fn publish(&mut self, value: Option<Box<WifiStatus>>) -> Observed {
         if self.value.as_ref() != Some(&value) {
             if self.revision == MAX_REVISION {
                 self.previous_epoch = Some(std::mem::replace(
@@ -113,25 +110,25 @@ impl State {
             self.revision += 1;
             self.value = Some(value.clone());
         }
-        let publication = Publication {
+        let at = Publication {
             epoch: self.epoch.clone(),
             revision: self.revision,
             previous_epoch: self.previous_epoch.clone(),
         };
-        match value {
-            Some(status) => StatusReading::Available {
-                status,
-                publication,
-            },
-            None => StatusReading::Unavailable { publication },
-        }
+        let what = value.map_or(StatusReading::Unavailable, StatusReading::Available);
+        Observed { at, what }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REVISION, Result, StatusObservations};
-    use crate::test_support::messages::{as_json, wifi_status, wifi_status_at};
+    use super::{MAX_REVISION, Observed, Result, StatusObservations, WifiStatus};
+    use crate::test_support::messages::{wifi_status, wifi_status_at};
+
+    /// Whether Wi-Fi is active; `None` when that cannot be observed.
+    fn active(observed: &Observed) -> Option<bool> {
+        observed.status().map(|status| status.active)
+    }
 
     #[test]
     fn unchanged_reads_share_watch_identity_and_unavailable_is_ordered() {
@@ -141,14 +138,11 @@ mod tests {
         let unavailable = observations
             .observe(|| anyhow::bail!("synthetic unavailable"))
             .unwrap();
-        assert_eq!(as_json(&unavailable)["available"], false);
-        assert_eq!(as_json(&unavailable)["_publication"]["revision"], 2);
+        assert_eq!(active(&unavailable), None);
+        assert_eq!(unavailable.at.revision, 2);
         let restored = observations.observe(|| Ok(wifi_status(true))).unwrap();
-        assert_eq!(as_json(&restored)["_publication"]["revision"], 3);
-        assert_eq!(
-            as_json(&a)["_publication"]["epoch"],
-            as_json(&restored)["_publication"]["epoch"]
-        );
+        assert_eq!(restored.at.revision, 3);
+        assert_eq!(a.at.epoch, restored.at.epoch);
     }
 
     #[test]
@@ -182,8 +176,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reads, 2);
-        assert_eq!(as_json(&value)["active"], false);
-        assert_eq!(as_json(&value)["_publication"]["revision"], 1);
+        assert_eq!(active(&value), Some(false));
+        assert_eq!(value.at.revision, 1);
     }
 
     #[test]
@@ -196,7 +190,12 @@ mod tests {
         assert!(observations.shows_access_point("/ap/1"));
         assert!(!observations.shows_access_point("/ap/2"));
         observations
-            .observe(|| Ok(crate::contract::inactive_status()))
+            .observe(|| {
+                Ok(WifiStatus {
+                    access_point: None,
+                    ..wifi_status(false)
+                })
+            })
             .unwrap();
         assert!(!observations.shows_access_point("/ap/1"));
     }
@@ -232,44 +231,11 @@ mod tests {
         // The invalidated value is never published; the retried one is, and the
         // capture after it shares its identity.
         let stale = stale.join().unwrap().unwrap();
-        assert_eq!(as_json(&stale)["active"], false);
+        assert_eq!(active(&stale), Some(false));
         let current = current.join().unwrap().unwrap();
-        assert_eq!(as_json(&current)["active"], false);
-        assert_eq!(as_json(&current)["_publication"]["revision"], 1);
-        assert_eq!(
-            as_json(&stale)["_publication"],
-            as_json(&current)["_publication"]
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn real_subscription_serializer_preserves_unavailable_publication() {
-        use crate::{
-            daemon_status::{SharedPayloads, SubscriptionState},
-            protocol::Stream,
-        };
-        let (emitter, mut events, _server) = crate::test_support::p2p_signal_capture().await;
-        let mut subscription = SubscriptionState::new(
-            "status-owned".into(),
-            Some("owner".into()),
-            vec![Stream::WifiStatus],
-            emitter.into(),
-        );
-        let observations = StatusObservations::default();
-        let available = observations.observe(|| Ok(wifi_status(false))).unwrap();
-        let unavailable = observations
-            .observe(|| anyhow::bail!("synthetic unavailable"))
-            .unwrap();
-        for value in [&available, &unavailable] {
-            subscription.emit_changes(&SharedPayloads {
-                status: Some(value.clone()),
-                ..Default::default()
-            });
-        }
-        let received = crate::test_support::next_events(&mut events, "wifi.status", 2).await;
-        assert_eq!(received[0]["data"]["status"], as_json(&available));
-        assert_eq!(received[1]["data"]["status"], as_json(&unavailable));
-        assert_eq!(received[1]["subscription_id"], "status-owned");
+        assert_eq!(active(&current), Some(false));
+        assert_eq!(current.at.revision, 1);
+        assert_eq!(stale.at, current.at);
     }
 
     #[test]
@@ -291,13 +257,13 @@ mod tests {
                     first.nm,
                     tokio::runtime::Handle::current(),
                 )?;
-                let initial = as_json(&runtime.call_status()?);
-                assert_eq!(initial["available"], true);
+                let initial = runtime.call_status()?;
+                assert!(initial.status().is_some());
                 first.peer.server.release_name(crate::nm::NM_DEST)?;
                 runtime.network_manager_owner_changed(None);
-                let unavailable = as_json(&runtime.call_status()?);
-                assert_eq!(unavailable["available"], false);
-                assert_eq!(unavailable["_publication"]["revision"], 2);
+                let unavailable = runtime.call_status()?;
+                assert_eq!(active(&unavailable), None);
+                assert_eq!(unavailable.at.revision, 2);
                 // Keep the old unique endpoint alive: availability must follow the
                 // authoritative name owner, not whichever retired peer still replies.
                 let replacement = FakeNm::on_bus(&bus, [])?;
@@ -310,14 +276,10 @@ mod tests {
                         .map(|name| name.as_str()),
                 );
                 assert!(retired_scope.ensure_current_owner().is_err());
-                let restored = as_json(&runtime.call_status()?);
-                assert_eq!(restored["available"], true);
-                assert_eq!(restored["active"], true);
-                assert_eq!(restored["_publication"]["revision"], 3);
-                assert_eq!(
-                    restored["_publication"]["epoch"],
-                    initial["_publication"]["epoch"]
-                );
+                let restored = runtime.call_status()?;
+                assert_eq!(active(&restored), Some(true));
+                assert_eq!(restored.at.revision, 3);
+                assert_eq!(restored.at.epoch, initial.at.epoch);
                 assert!(first.state.lock().unwrap().activations.is_empty());
                 assert!(replacement.state.lock().unwrap().activations.is_empty());
                 tokio::runtime::Handle::current().block_on(runtime.shutdown());
@@ -337,13 +299,10 @@ mod tests {
         };
         let rolled = observations.observe(|| Ok(wifi_status(true))).unwrap();
         let next = observations.observe(|| Ok(wifi_status(false))).unwrap();
-        assert_eq!(as_json(&rolled)["_publication"]["revision"], 1);
-        assert_eq!(as_json(&next)["_publication"]["revision"], 2);
-        assert_eq!(as_json(&next)["_publication"]["previous_epoch"], old_epoch);
-        assert_ne!(as_json(&next)["_publication"]["epoch"], old_epoch);
-        assert_eq!(
-            as_json(&next)["_publication"]["epoch"],
-            as_json(&rolled)["_publication"]["epoch"]
-        );
+        assert_eq!(rolled.at.revision, 1);
+        assert_eq!(next.at.revision, 2);
+        assert_eq!(next.at.previous_epoch.as_ref(), Some(&old_epoch));
+        assert_ne!(next.at.epoch, old_epoch);
+        assert_eq!(next.at.epoch, rolled.at.epoch);
     }
 }

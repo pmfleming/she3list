@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
 
+use shelllist_daemon_core::socket::Refused;
 use zbus::OwnedObjectPath;
 
 use super::mdns_policy;
 use crate::command::SystemCommandRunner;
-use crate::error::{ErrorOperation, ErrorReport};
+use crate::error::{ErrorOperation, ErrorReport, Problem};
 use crate::nl80211::UnavailableWirelessTelemetry;
 use crate::nm::{ConnectionSettings, NM_PATH, Nm, owned_value};
 use crate::test_support::TestPeer;
@@ -237,21 +238,18 @@ fn run_policy_test() {
         .unwrap();
         let result = if !enabled && initial == 2 {
             // Exercise the advanced editor route as well as the direct CLI toggle.
-            let update = serde_json::from_value(serde_json::json!({
-                "autoconnect": true, "metered": "auto", "hidden": false,
-                "mac_address_policy": "stable", "send_hostname": false,
-                "ipv4": { "method": "auto" }, "ipv6": { "method": "auto" },
-                "advanced": { "casting_enabled": enabled }
-            }))
-            .unwrap();
+            let mut update = nm_api::model::WifiProfileUpdate::default();
+            (update.autoconnect, update.advanced.casting_enabled) = (true, Some(enabled));
+            (update.metered, update.mac_address_policy) = ("auto".into(), "stable".into());
+            (update.ipv4.method, update.ipv6.method) = (Some("auto".into()), Some("auto".into()));
             nm.update_wifi_profile_by_path(PROFILE, &update)
         } else {
             nm.set_connection_casting_by_path(PROFILE, enabled)
         };
         if reject || switched || reject_firewall {
-            let report = ErrorReport::from_error(&result.unwrap_err(), ErrorOperation::Unknown);
-            assert_eq!(report.details["profile_saved"], true);
-            assert_eq!(report.details["live_applied"], false);
+            let report = ErrorReport::from_error(&result.unwrap_err(), ErrorOperation::Initialize);
+            let why = report.failure().why;
+            assert_eq!(why, Refused::Said(Problem::SavedNotApplied));
             assert!(report.message.contains("Profile saved"));
         } else {
             result.unwrap();

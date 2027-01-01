@@ -5,29 +5,24 @@
 //! root with the right to change the firewall; `nm-credential-migrate`, which a person runs
 //! once and which reads the keyring; and `nm-portal-launch`, which opens a browser and must
 //! outlive the daemon. Nothing in this process has more rights than its user.
-mod actions;
 mod activation;
-mod app;
+mod api;
 mod application;
 mod auth;
 mod cache;
 mod cast_policy;
 pub mod cli;
-mod client;
 mod command;
+mod command_line;
 mod config;
 mod connect;
 mod connect_cancel;
 mod connect_error;
 mod connect_wait;
-mod contract;
 mod credential_migration;
 mod daemon;
 mod daemon_band;
 mod daemon_connect;
-mod daemon_dispatch;
-mod daemon_event;
-mod daemon_forward;
 mod daemon_hotspot;
 mod daemon_methods;
 mod daemon_qr;
@@ -54,19 +49,18 @@ mod network_credentials;
 mod networkmanager_compatibility;
 mod nl80211;
 mod nm;
-mod output;
 mod portal;
-mod protocol;
 mod qr;
 mod random;
 mod sync_dbus;
+mod text;
 mod variant;
 
 #[cfg(test)]
 mod test_support;
 
-pub use app::{report_error, run_command};
 pub use cast_policy::run as run_cast_policy;
+pub use command_line::{report_error, run_command};
 pub use config::Config;
 pub use credential_migration::{
     discard_legacy as discard_legacy_credential, run as credential_inventory,

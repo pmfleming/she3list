@@ -25,7 +25,6 @@ impl Default for NetworkUpdates {
 }
 impl NetworkUpdates {
     pub(crate) fn project(&mut self, current: &NetworksReply) -> Option<NetworksDelta> {
-        // Never wrap or publish an integer that QML cannot represent exactly.
         if self.revision == MAX_REVISION {
             *self = Self::default();
         }
@@ -91,11 +90,11 @@ fn has_changed(previous: &NetworkEntry, current: &NetworkEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{MAX_REVISION, NetworkUpdates};
-    use crate::daemon_status::{SharedPayloads, SubscriptionState};
+
     use crate::model::{
         NetworkSnapshotMetadata, NetworkSnapshotMetadataExt, NetworkSnapshotSource,
     };
-    use crate::protocol::Stream;
+
     use crate::test_support::messages::{self, network};
     use nm_api::replies::NetworksReply;
     fn networks(key: &str, strength: u8) -> NetworksReply {
@@ -155,46 +154,6 @@ mod tests {
         assert_eq!(b.added[0].key, "b");
         assert!(b.removed.is_empty());
     }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn real_dbus_emission_preserves_subscription_cursor_and_replacement_baseline() {
-        let (emitter, mut events, _server) = crate::test_support::p2p_signal_capture().await;
-        let mut first = SubscriptionState::new(
-            "first".into(),
-            Some("owner-a".into()),
-            vec![Stream::WifiNetworks],
-            emitter.clone().into(),
-        );
-        for (key, strength) in [("a", 50), ("a", 60), ("b", 70)] {
-            first.emit_changes(&SharedPayloads {
-                networks: Some(networks(key, strength)),
-                ..Default::default()
-            });
-        }
-        let mut replacement = SubscriptionState::new(
-            "replacement".into(),
-            Some("owner-b".into()),
-            vec![Stream::WifiNetworks],
-            emitter.into(),
-        );
-        replacement.emit_changes(&SharedPayloads {
-            networks: Some(networks("b", 70)),
-            ..Default::default()
-        });
-        let received = crate::test_support::next_events(&mut events, "wifi.networks", 4).await;
-        for (index, value) in received[..3].iter().enumerate() {
-            assert_eq!(value["subscription_id"], "first");
-            assert_eq!(value["data"]["base_revision"], index);
-            assert_eq!(value["data"]["revision"], index + 1);
-            assert_eq!(value["data"]["epoch"], received[0]["data"]["epoch"]);
-        }
-        assert_eq!(received[3]["subscription_id"], "replacement");
-        assert_eq!(received[3]["data"]["initial"], true);
-        assert_eq!(received[3]["data"]["base_revision"], 0);
-        assert_eq!(received[3]["data"]["revision"], 1);
-        assert_ne!(received[3]["data"]["epoch"], received[0]["data"]["epoch"]);
-        assert_eq!(received[3]["data"]["added"][0]["key"], "b");
-    }
-
     #[test]
     fn exhausted_cursor_starts_a_new_full_epoch_without_rounding_or_wrapping() {
         let mut updates = NetworkUpdates::default();

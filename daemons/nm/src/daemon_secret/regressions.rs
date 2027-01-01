@@ -6,7 +6,7 @@ use super::{
 use crate::test_support::{TestPeer, workflows::isolated};
 use anyhow::Result;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex,
     mpsc::{self, Receiver, Sender},
 };
 use std::time::Duration;
@@ -49,7 +49,6 @@ impl DeferredReply {
         let release = self.release.clone();
         persistence::after_reply(
             "synthetic-password".into(),
-            Weak::new(),
             "test-dispatch".into(),
             "/test/profile".into(),
             None,

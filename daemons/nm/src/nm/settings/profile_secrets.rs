@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 
+use shelllist_daemon_core::socket::Secret;
+
 use crate::auth::WifiPasswordFormat;
 use crate::variant::setting_text;
 
@@ -9,7 +11,7 @@ use super::{
     ConnectionSettings, WEP_KEYS, WifiSecretKind, has_wep_settings, setting_string_list,
     setting_u32, wep_secret_key, wifi_secret_kind,
 };
-use crate::error::{DomainError, ErrorOperation};
+use crate::error::{DomainError, ErrorOperation, Rule, field_name};
 use crate::model::{WepKeyType, WifiProfileUpdate};
 
 pub(crate) use crate::network_credentials::{
@@ -97,7 +99,7 @@ pub(super) fn profile_secret_values(
     settings: &ConnectionSettings,
     secrets: Option<&ConnectionSettings>,
     spec: &ProfileSecretSpec,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, Secret<String>> {
     let Some(setting_name) = spec.setting_name else {
         return BTreeMap::new();
     };
@@ -105,7 +107,7 @@ pub(super) fn profile_secret_values(
         .iter()
         .filter_map(|key| {
             setting_secret_string(settings, secrets, setting_name, key)
-                .map(|value| (key.to_string(), value))
+                .map(|value| (key.to_string(), Secret::new(value)))
         })
         .collect()
 }
@@ -117,18 +119,24 @@ pub(super) fn update_profile_secrets(
     let spec = profile_secret_spec(settings);
     let replacements = secret_replacements(&spec, update);
     if replacements.is_empty() {
-        anyhow::ensure!(
-            update.password.as_deref().is_none_or(str::is_empty),
-            "this Wi-Fi profile has no editable primary secret"
-        );
+        if new_password(update).is_some() {
+            return Err(DomainError::validation(
+                ErrorOperation::ProfileOperation,
+                field_name!("settings.password"),
+                Rule::Form,
+                "this Wi-Fi profile has no editable primary secret",
+            )
+            .into());
+        }
         return Ok(());
     }
     let Some(setting_name) = spec.setting_name else {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.secrets"),
+            Rule::Form,
             "this Wi-Fi profile does not have editable secrets",
         )
-        .with_detail("field", "secrets")
         .into());
     };
     for (key, value) in &replacements {
@@ -141,6 +149,11 @@ pub(super) fn update_profile_secrets(
     Ok(())
 }
 
+fn new_password(update: &WifiProfileUpdate) -> Option<&str> {
+    let password = update.password.as_ref()?.reveal_secret().as_str();
+    Some(password).filter(|password| !password.is_empty())
+}
+
 fn secret_replacements<'a>(
     spec: &'a ProfileSecretSpec,
     update: &'a WifiProfileUpdate,
@@ -148,14 +161,9 @@ fn secret_replacements<'a>(
     let mut replacements = update
         .secrets
         .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .map(|(key, value)| (key.as_str(), value.reveal_secret().as_str()))
         .collect::<Vec<_>>();
-    let Some((primary, password)) = spec.primary_secret_key.zip(
-        update
-            .password
-            .as_deref()
-            .filter(|password| !password.is_empty()),
-    ) else {
+    let Some((primary, password)) = spec.primary_secret_key.zip(new_password(update)) else {
         return replacements;
     };
     if !update.secrets.contains_key(primary) {
@@ -174,18 +182,20 @@ fn validate_replacement(
         // The name is not said: it is the secret itself when a caller swaps the two.
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.secrets"),
+            Rule::Form,
             "`secrets` has a name that is not valid for this Wi-Fi profile",
         )
-        .with_detail("field", "secrets")
-        .with_detail("allowed_secret_keys", spec.secret_keys.to_vec())
+        .with_detail("allowed_secret_keys", spec.secret_keys.join(" "))
         .into());
     }
     if value.is_empty() {
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
+            field_name!("settings.secrets"),
+            Rule::Empty,
             format!("secret '{key}' must not be empty"),
         )
-        .with_detail("field", format!("secrets.{key}"))
         .into());
     }
     validate_profile_secret(settings, spec, key, value)
@@ -216,11 +226,7 @@ fn validate_profile_secret(
     format.validate(
         value,
         ErrorOperation::ProfileOperation,
-        if spec.kind == "password" {
-            "secrets.psk"
-        } else {
-            "secrets"
-        },
+        field_name!("settings.secrets"),
     )
 }
 
@@ -290,16 +296,15 @@ fn secret_flags(settings: &ConnectionSettings, setting_name: &str, flags_key: &s
 #[test]
 fn a_secret_in_the_place_of_its_name_is_not_repeated() {
     use crate::error::ErrorReport;
+    use shelllist_daemon_core::socket::Secret;
     let section = crate::variant::value_map([("key-mgmt", "wpa-psk".into())]).unwrap();
     let mut settings = ConnectionSettings::from([("802-11-wireless-security".to_owned(), section)]);
     let update = WifiProfileUpdate {
-        secrets: [("hunter2".to_owned(), "psk".to_owned())].into(),
+        secrets: [("hunter2".to_owned(), Secret::new("psk".to_owned()))].into(),
         ..Default::default()
     };
     let error = update_profile_secrets(&mut settings, &update).unwrap_err();
-    let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
-    let said = crate::output::api_error_value_for(&report);
-    assert!(!said.to_string().contains("hunter2"), "{said}");
-    assert_eq!(said["error"]["details"]["field"], "secrets");
-    assert_eq!(said["error"]["details"]["allowed_secret_keys"][0], "psk");
+    let report = ErrorReport::from_error(&error, ErrorOperation::Initialize);
+    assert!(!format!("{report:?}").contains("hunter2"), "{report:?}");
+    assert_eq!(report.field(), Some("settings.secrets"));
 }

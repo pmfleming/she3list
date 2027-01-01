@@ -2,35 +2,38 @@ use std::os::unix::net::UnixStream;
 
 pub(crate) mod bus;
 pub(crate) mod messages;
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+pub(crate) mod peer;
 pub(crate) mod performance;
 pub(crate) mod workflows;
 
 use crate::sync_dbus::Connection;
 use zbus::Guid;
 
-/// Compares what the daemon says for each number of NetworkManager with the list of this name
-/// in `nm_api::fixtures::FROZEN_WORDS`, and that every other number is unknown.
-pub(crate) fn same_codes<W: serde::Serialize>(name: &str, say: impl Fn(u32) -> W) {
-    let (_, frozen) = nm_api::fixtures::FROZEN_WORDS
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find(|(it, _)| *it == name)
-        .expect(name);
-    let known: Vec<Vec<serde_json::Value>> = serde_json::from_str(frozen).unwrap();
+/// Compares what the daemon says for each number of NetworkManager with the list of this name,
+/// and that every other number is unknown.
+pub(crate) fn same_codes(name: &str, say: impl Fn(u32) -> String) {
+    let known: Vec<_> = known_words(name).collect();
     for code in 0..=1000 {
-        let mut said = match serde_json::json!(say(code)) {
-            serde_json::Value::Array(words) => words,
-            word => vec![word],
-        };
-        said.insert(0, code.into());
-        match known.iter().find(|it| it[0] == code) {
-            Some(known) => assert_eq!(&said, known, "{name}"),
+        let said = say(code);
+        match known.iter().find(|(it, _)| *it == code.to_string()) {
+            Some((_, known)) => assert_eq!(said, *known, "{name} {code}"),
             None => assert!(
-                said[1..].iter().all(|it| it == "unknown"),
-                "{name}: {said:?}"
+                said.split(' ').all(|it| it == "unknown"),
+                "{name} {code}: {said}"
             ),
         }
     }
+}
+
+/// What NetworkManager says, and the words for it: lists that do not change, because files of
+/// the daemon and habits of people have them.
+pub(crate) fn known_words(list: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let lines = include_str!("../test_support/codes.txt").lines();
+    lines.filter_map(move |line| {
+        let (name, rest) = line.split_once('\t')?;
+        rest.split_once('\t').filter(|_| name == list)
+    })
 }
 
 struct TestEndpoint;
@@ -110,55 +113,4 @@ impl TestPeer {
             _runtime: runtime,
         }
     }
-}
-
-/// A P2P signal emitter and the stream receiving what it emits; both
-/// connections stay alive with the returned stream.
-pub(crate) async fn p2p_signal_capture() -> (
-    zbus::object_server::SignalEmitter<'static>,
-    zbus::MessageStream,
-    zbus::Connection,
-) {
-    use zbus::connection::Builder;
-    let (server, client) = UnixStream::pair().unwrap();
-    let (server, client) = tokio::try_join!(
-        Builder::unix_stream(server)
-            .server(Guid::generate())
-            .p2p()
-            .build(),
-        Builder::unix_stream(client).p2p().build(),
-    )
-    .unwrap();
-    let emitter = zbus::object_server::SignalEmitter::new(&server, nm_api::OBJECT_PATH)
-        .unwrap()
-        .into_owned();
-    (emitter, zbus::MessageStream::from(&client), server)
-}
-
-/// The next `count` daemon `Event` signal payloads, all on `stream`.
-pub(crate) async fn next_events(
-    events: &mut zbus::MessageStream,
-    stream: &str,
-    count: usize,
-) -> Vec<serde_json::Value> {
-    use futures::StreamExt;
-    let collect = async {
-        let mut values = Vec::new();
-        while values.len() < count {
-            let message = events.next().await.unwrap().unwrap();
-            if message
-                .header()
-                .member()
-                .is_some_and(|name| name.as_str() == "Event")
-            {
-                let (actual, body): (String, String) = message.body().deserialize().unwrap();
-                assert_eq!(actual, stream);
-                values.push(serde_json::from_str(&body).unwrap());
-            }
-        }
-        values
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(3), collect)
-        .await
-        .unwrap()
 }
