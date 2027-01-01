@@ -177,6 +177,7 @@ impl<'de> Deserialize<'de> for Careless {
     }
 }
 
+#[expect(clippy::disallowed_types, reason = "no body of ours has it")]
 #[test]
 fn no_error_has_a_piece_of_its_input() {
     assert!(leaks("a k7!V b") && leaks("[90, 113]") && !leaks("the body ends too early"));
