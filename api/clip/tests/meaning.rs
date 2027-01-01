@@ -9,8 +9,8 @@ use clip_api::{
     examples,
     model::{EntryDetails, FilePreview, History, OperationStatus, Search},
     params::{
-        DeleteEntriesParams, EditCommitParams, EntryTarget, Page, PublishParams,
-        PublishTextParams, QueryParams, SearchParams, SensitiveTextParams,
+        DeleteEntriesParams, EditCommitParams, EntryTarget, Page, PublishParams, PublishTextParams,
+        QueryParams, SearchParams, SensitiveTextParams,
     },
 };
 use shelllist_daemon_core::{
@@ -78,14 +78,19 @@ fn no_debug_text_has_what_was_copied() {
     };
     let said = format!("{password:?}");
     assert_eq!(said, "SensitiveTextParams { expiry_seconds: 30, .. }");
-    assert_eq!(PublishSensitive::NAME, "clipboard.selection.publishSensitive");
+    assert_eq!(
+        PublishSensitive::NAME,
+        "clipboard.selection.publishSensitive"
+    );
 }
 
 /// What may be dropped when the caller goes away, and what goes on.
 #[test]
 fn every_method_says_what_it_does() {
     for method in Method::ALL {
-        let policy = method.policy().unwrap_or_else(|| panic!("{}", method.name()));
+        let policy = method
+            .policy()
+            .unwrap_or_else(|| panic!("{}", method.name()));
         let expected = match method {
             Method::Action | Method::Interactive => ExecutionMode::Operation,
             Method::SessionWait
