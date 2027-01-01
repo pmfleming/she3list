@@ -695,14 +695,14 @@ impl<P: Looks> PanelView<P> {
                 stops,
                 ..
             } => {
-                let at = |v: i64| share(stops, v, *min, *max);
+                let share = |v: i64| share(stops, v, *min, *max);
                 let data = SliderData {
                     id,
                     name,
                     asleep,
-                    at: at(*value),
-                    several: if field.mixed {
-                        look.several.iter().map(|v| at(*v)).collect()
+                    share: share(*value),
+                    shares: if field.mixed {
+                        look.several.iter().map(|v| share(*v)).collect()
                     } else {
                         Vec::new()
                     },
@@ -746,22 +746,22 @@ impl<P: Looks> PanelView<P> {
                 held,
                 stops,
             } => {
-                let at = |v: i64| share(stops, v, *min, *max);
+                let share = |v: i64| share(stops, v, *min, *max);
                 let data = PairData {
                     id,
                     name,
                     asleep,
-                    lower: at(*lower),
-                    upper: at(*upper),
+                    lower: share(*lower),
+                    upper: share(*upper),
                     values: [said(*lower).into(), said(*upper).into()],
-                    least: at(lower + gap),
-                    forbidden: look.forbidden.map_or(0., at),
+                    least: share(lower + gap),
+                    forbidden: look.forbidden.map_or(0., share),
                     held: editing.then_some(match held {
                         Which::Lower => End::Lower,
                         Which::Upper => End::Upper,
                     }),
                     ticks: (look.ticks.iter())
-                        .map(|v| (at(*v), said(*v).into()))
+                        .map(|v| (share(*v), said(*v).into()))
                         .collect(),
                 };
                 (
@@ -1020,7 +1020,7 @@ fn shelf(buttons: Vec<ButtonData>, lit: bool, reporter: &Reporter) -> AnyElement
     .into_any_element()
 }
 
-/// Where a value stands on its line, 0 to 1: by the stops of an uneven one.
+/// The share of its line at which a value stands, 0 to 1: by the stops of an uneven one.
 fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
     if stops.len() < 2 {
         return (value - min) as f32 / (max - min).max(1) as f32;

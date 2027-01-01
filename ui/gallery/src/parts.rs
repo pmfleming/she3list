@@ -25,14 +25,14 @@ use kit::{Art, Sign};
 
 use crate::scenes::{apart, field, sheet};
 
-fn slider(id: u32, at: f32) -> SliderData {
+fn slider(id: u32, share: f32) -> SliderData {
     SliderData {
         id,
         name: SharedString::default(),
         asleep: None,
-        at,
-        several: Vec::new(),
-        value: format!("{}%", (at * 100.).round()).into(),
+        share,
+        shares: Vec::new(),
+        value: format!("{}%", (share * 100.).round()).into(),
         editing: false,
     }
 }
@@ -59,7 +59,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
         (
             bare(4, "Several"),
             SliderData {
-                several: vec![0.35, 0.55],
+                shares: vec![0.35, 0.55],
                 ..slider(4, 0.35)
             },
         ),

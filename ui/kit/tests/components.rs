@@ -397,8 +397,8 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
             id: 7,
             name: "Example".into(),
             asleep: None,
-            at: 0.5,
-            several: Vec::new(),
+            share: 0.5,
+            shares: Vec::new(),
             value: "50%".into(),
             editing: false,
         };

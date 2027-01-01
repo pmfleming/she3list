@@ -20,7 +20,7 @@ pub const PAIR_HEIGHT: Pixels = px(82.);
 /// See [`PAIR_HEIGHT`].
 pub const PAIR_BAND: Pixels = px(76.);
 
-/// The data of a slider. Places are shares of the line, 0 to 1.
+/// The data of a slider. Every share is one of the line, 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliderData {
     /// The field it belongs to.
@@ -29,10 +29,10 @@ pub struct SliderData {
     pub name: SharedString,
     /// Why its field does not apply now. It still reports presses.
     pub asleep: Option<Reason>,
-    /// Where the value stands.
-    pub at: f32,
-    /// Where the values of several things stand, when they differ.
-    pub several: Vec<f32>,
+    /// Where the value stands: its share of the line.
+    pub share: f32,
+    /// The shares of several things, when they differ. Then `share` is not drawn.
+    pub shares: Vec<f32>,
     /// The value in words.
     pub value: SharedString,
     /// It is being moved.
@@ -57,11 +57,11 @@ impl Slider {
 }
 
 /// A handle with the ground of the card around it. `width` is that of the mark.
-fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette) -> Div {
+fn handle(share: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette) -> Div {
     let whole = (width + gap * 2., height + gap * 2.);
     div()
         .absolute()
-        .left(relative(at.clamp(0., 1.)))
+        .left(relative(share.clamp(0., 1.)))
         .top((LINE - whole.1) / 2.)
         .ml(-whole.0 / 2.)
         .w(whole.0)
@@ -79,7 +79,7 @@ impl Component for Slider {
 
     fn describe(data: &SliderData) -> Described {
         // No value is drawn while there are several.
-        let value = match data.several[..] {
+        let value = match data.shares[..] {
             [] => data.value.clone(),
             _ => SharedString::default(),
         };
@@ -90,7 +90,7 @@ impl Component for Slider {
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
-            .is(State::Mixed, !data.several.is_empty())
+            .is(State::Mixed, !data.shares.is_empty())
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with_line(data.id)
     }
@@ -101,7 +101,7 @@ impl RenderOnce for Slider {
         let colours = palette(cx);
         let said = Self::said(&self.data);
         let data = self.data;
-        let mixed = !data.several.is_empty();
+        let mixed = !data.shares.is_empty();
         let line = div()
             .relative()
             .flex_1()
@@ -109,10 +109,10 @@ impl RenderOnce for Slider {
             .rounded_full()
             .bg(colours.control);
         let line = if mixed {
-            line.children(data.several.iter().map(|at| {
+            line.children(data.shares.iter().map(|share| {
                 div()
                     .absolute()
-                    .left(relative(at.clamp(0., 1.)))
+                    .left(relative(share.clamp(0., 1.)))
                     .top_0()
                     .ml(-LINE / 2.)
                     .size(LINE)
@@ -126,11 +126,11 @@ impl RenderOnce for Slider {
             line.child(
                 div()
                     .h_full()
-                    .w(relative(data.at.clamp(0., 1.)))
+                    .w(relative(data.share.clamp(0., 1.)))
                     .rounded_l_full()
                     .bg(colours.accent),
             )
-            .child(handle(data.at, width, px(32.), px(5.), colours))
+            .child(handle(data.share, width, px(32.), px(5.), colours))
         };
         // The hand may take hold a little above and below the line.
         let hold = div()
@@ -170,7 +170,7 @@ pub enum End {
     Upper,
 }
 
-/// The data of a linked pair. Places are shares of the line, 0 to 1.
+/// The data of a linked pair. Every share is one of the line, 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairData {
     /// The field it belongs to.
@@ -179,19 +179,19 @@ pub struct PairData {
     pub name: SharedString,
     /// Why its field does not apply now. It still reports presses.
     pub asleep: Option<Reason>,
-    /// Where the lower mark stands.
+    /// Where the lower mark stands: its share of the line.
     pub lower: f32,
-    /// Where the upper mark stands.
+    /// Where the upper mark stands: its share of the line.
     pub upper: f32,
     /// Both values in words.
     pub values: [SharedString; 2],
-    /// How far the least distance reaches, counted from the lower mark.
+    /// The share at which the least distance from the lower mark ends.
     pub least: f32,
-    /// The beginning of the line, up to here, cannot be taken.
+    /// The share at the beginning of the line that cannot be taken.
     pub forbidden: f32,
     /// The mark that the keys move, while it is being edited.
     pub held: Option<End>,
-    /// Places with their words, shown while it is being edited.
+    /// Shares with their words, shown while it is being edited.
     pub ticks: Vec<(f32, SharedString)>,
 }
 
@@ -256,11 +256,11 @@ impl RenderOnce for Pair {
                 .w(relative((to.min(1.) - from).max(0.)))
                 .bg(colour)
         };
-        let mark = |end, at| {
+        let mark = |end, share| {
             let width = if held == Some(end) { px(2.) } else { px(4.) };
-            handle(at, width, px(28.), px(4.), colours)
+            handle(share, width, px(28.), px(4.), colours)
         };
-        let figure = |end: End, at: f32, words: SharedString| {
+        let figure = |end: End, share: f32, words: SharedString| {
             let ink = match held {
                 Some(other) if other != end => colours.ink_soft,
                 _ => colours.ink,
@@ -269,7 +269,7 @@ impl RenderOnce for Pair {
             let place = div()
                 .absolute()
                 .top(px(-31.))
-                .left(relative(at))
+                .left(relative(share))
                 .w(px(60.))
                 .text(text::HEADING)
                 .text_size(text::STATUS.size)
@@ -322,11 +322,11 @@ impl RenderOnce for Pair {
             .children(
                 (if held.is_some() { ticks } else { Vec::new() })
                     .into_iter()
-                    .map(|(at, words)| {
+                    .map(|(share, words)| {
                         div()
                             .absolute()
                             .top(px(26.))
-                            .left(relative(at))
+                            .left(relative(share))
                             .ml(px(-30.))
                             .w(px(60.))
                             .text_center()

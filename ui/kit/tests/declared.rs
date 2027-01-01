@@ -318,8 +318,8 @@ fn slider() -> SliderData {
         id: 1,
         name: "Loudness".into(),
         asleep: None,
-        at: 0.5,
-        several: vec![0.2, 0.5],
+        share: 0.5,
+        shares: vec![0.2, 0.5],
         value: "50%".into(),
         editing: true,
     }
