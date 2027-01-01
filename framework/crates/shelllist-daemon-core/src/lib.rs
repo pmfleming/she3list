@@ -44,12 +44,6 @@ mod jsonl_wire;
 mod made_up;
 mod manifest;
 mod operation;
-#[expect(
-    clippy::disallowed_types,
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "its JSON schemas, as long as lines of JSON have these types"
-)]
 pub mod persistence;
 #[expect(
     clippy::disallowed_types,

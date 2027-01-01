@@ -70,6 +70,9 @@ pub enum Unknown {
     TooLarge,
     /// The result could not be written.
     Unwritable,
+    /// The daemon did it, and what it was done to has not said whether it took: a database,
+    /// another program.
+    Unconfirmed,
     /// The method broke off in the middle. The journal has the rest beside this ticket.
     Broke { ticket: u64 },
 }
