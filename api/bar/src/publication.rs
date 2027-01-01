@@ -34,12 +34,11 @@ impl<T> std::ops::Deref for Published<T> {
     }
 }
 
-/// A state as it is sent, with sorted keys. The daemon gives no publication only in tests.
+/// A state as it is sent. The daemon gives no publication only in tests.
 pub fn project(state: &impl Serialize, publication: Option<&Publication>) -> Value {
     let mut state = serde_json::to_value(state).expect("serializable bar state");
     if let Some(publication) = publication {
         state["_publication"] = json!(publication);
     }
-    state.sort_all_objects();
     state
 }

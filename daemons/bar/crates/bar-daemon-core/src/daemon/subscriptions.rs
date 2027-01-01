@@ -301,8 +301,6 @@ async fn emit_event(emitter: &EventEmitter<'_>, event: Event) {
 
 #[cfg(test)]
 mod socket_tests;
-#[cfg(test)]
-mod wire_text;
 
 #[cfg(test)]
 mod tests {

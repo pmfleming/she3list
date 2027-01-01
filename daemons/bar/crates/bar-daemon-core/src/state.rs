@@ -47,8 +47,7 @@ impl DomainData {
             encodings: std::sync::atomic::AtomicUsize::new(0),
         })
     }
-    /// The data as JSON text, encoded on first use. A value tree writes its
-    /// keys sorted, as the per-subscriber envelopes this replaces did.
+    /// The data as JSON text, encoded on first use and shared by all subscribers.
     pub(crate) fn encoded(&self) -> Arc<serde_json::value::RawValue> {
         self.encoded
             .get_or_init(|| {

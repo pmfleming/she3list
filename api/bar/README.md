@@ -16,7 +16,6 @@ had before the row moved.
 
 | # | Subject | Daemon | Methods | Streams | Typed before | State |
 |---|---|---|---|---|---|---|
-| 0 | Freeze | all | 99 | 18 | | done |
 | 1 | Media | `bar-daemon` | `media.operation` | `media.changed` | parameters, results and state; dispatch by hand | done |
 | 1 | Snapshots, subscriptions, the parts of every event | all | `bar.snapshot` | | by hand | done |
 | 2 | Locations, weather, time zone | `activity-daemon` | `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | state typed except the texts for display; the parameters inside functions; replies with `json!` | done |
@@ -41,8 +40,8 @@ new message.
 ### What is left
 
 A method or stream without a type still works as before; `methods()` and `State::STREAMS`
-do not have it, and `LATER_METHODS` and `LATER_STREAMS` in `tests/wire.rs` name what is
-left. In this order:
+do not have it. `LATER_STREAMS` in `tests/messages.rs` names the streams that are left, and
+a test in `protocol.rs` of the daemon the methods. In this order:
 
 **10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
 `shelllist-daemon-core`, because `app-daemon` sends them too. Move them here and let
@@ -57,26 +56,15 @@ decision in `../README.md` about `update`.
 **12. Search**, perhaps never. The daemon reads these parameters straight from the text to be
 fast while someone types. A user interface in Rust can call `shelllist-search` itself.
 
-## The frozen text
+## The tests
 
-`test_support/wire-v2.txt` has one message on each line: a name, a tab, the exact text.
-The daemon wrote it before anything moved. It has every method and stream: the registry
-entries, requests, replies, refusals and events. Its first words say what a line is:
+`src/examples.rs` has a message of every kind with everything optional in it, made of types.
+`tests/messages.rs` holds that what one side writes the other reads as the same, and that
+every method and stream has its type, its example and its daemon.
 
-| Name | Text |
-|---|---|
-| `registry method …`, `registry stream …` | an entry of the published contract |
-| `request <method> …` | the parameters of a call |
-| `reply <method> …`, `refusal <method> …` | the answer |
-| `event <stream> …` | an event |
-| `record …` | a whole line of the socket, with an answer or event inside |
-| `asked <method> …` | what the daemon asks the location service of the system |
-
-The rest of the name says where it came from; `socket.` means that a real daemon in a
-temporary directory was asked over a socket.
-
-`daemons/bar/crates/bar-daemon-core/src/daemon/subscriptions/wire_text.rs` makes the text
-again from the daemon and compares. The vendor, model and serial number of the battery,
+`daemons/bar/crates/bar-daemon-core/src/daemon/subscriptions/socket_tests.rs` starts each
+daemon in a temporary directory, asks it over a socket as a caller does, and reads the
+answers with the types from here. The vendor, model and serial number of the battery,
 places, identifiers and times are made up.
 
 ## Where things are
@@ -95,10 +83,9 @@ In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and
 there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
 To move a slice: the types and the table here; a line in `states!` for each stream; the
-codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
-`tests/wire.rs`, and their family out of `LATER_METHODS` there. A test fails for each of
-these that is forgotten. In the daemon, the entry in
-`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
+codes in `replies.rs`; the module in `modules!`; an answer of each method in `answers!` of
+`tests/messages.rs`. A test fails for each of these that is forgotten. In the daemon, the
+family goes out of `LATER` in the tests of `protocol.rs`, the entry there becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
 A test asks each daemon who serves every method of its tables. It also sends those that refuse
 wrong parameters before they do anything. The others it does not send, because most of them would
 act, such as `powerSleep.suspend`.
@@ -117,9 +104,6 @@ act, such as `powerSleep.suspend`.
   not follow from the types: examples that lack fields, results with a sentence in them.
   So most methods have `registry:` in `declare_api!`. Remove it when the contract may
   change; what the macro makes is better.
-* **Names of types are on the wire.** `invalid type: null, expected struct Request` is in
-  the answer to wrong parameters. Where three things are called `Request`, each is
-  in a small module of its own, and has a good name outside (`pub use … as …`).
 * **Refusals differ by family.** `location*` and `agenda.*` have a code of their own for wrong
   parameters, `audio.*` and `battery.operation.*` the bare reason, `displayLayout.*`,
   `displayProfiles.*` and `displayFocus.*` both. See `protocol::refuse`.

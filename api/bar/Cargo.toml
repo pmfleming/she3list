@@ -15,11 +15,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 
-# GPUI turns this on for every package in one Cargo call. The tests here run with it,
-# those of the daemons without it, and both compare with the same text.
-[dev-dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
-
 [lints.rust]
 unsafe_code = "forbid"
 

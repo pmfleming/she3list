@@ -73,8 +73,6 @@ impl Event {
     }
 }
 
-/// A value tree's text. It leaves the order of the keys to `serde_json`, which sorts them
-/// in a build without `preserve_order`, and the daemon has no other.
 fn encode(value: &Value) -> Arc<RawValue> {
     serde_json::value::to_raw_value(value)
         .expect("serializable bar event data")
