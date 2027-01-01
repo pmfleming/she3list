@@ -17,6 +17,7 @@ use kit::button::{Button, ButtonData, Place};
 use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports};
+
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::list::{Item, List, show_row};
@@ -580,6 +581,71 @@ fn things_on_a_picture_are_told_and_pressed_one_by_one(cx: &mut TestAppContext) 
     assert_eq!(told, all);
     assert_eq!(tree::said(named[1].1, "description"), "Loud");
     assert_eq!(tree::apart(cx), [""; 0]);
+}
+
+/// Whatever is told otherwise than it was put on, and whatever is told twice or not at all.
+#[gpui::test]
+fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
+    let (_, cx) = show(cx, |reporter, _, _| {
+        let part = Part::Field(7, Spot::Whole);
+        let switch = SwitchData {
+            part,
+            name: "Example".into(),
+            position: Position::On,
+            asleep: None,
+            key: None,
+            sign: None,
+            lit: false,
+        };
+        let tab = |id, name: &'static str| TabData {
+            id,
+            sign: Sign::Bell,
+            name: name.into(),
+            key: None,
+            asleep: None,
+            mark: None,
+        };
+        let tabs = vec![tab(1, "Radio"), tab(2, "Light")];
+        let slider = SliderData {
+            id: 8,
+            name: "Loudness".into(),
+            asleep: None,
+            share: 0.5,
+            shares: Vec::new(),
+            value: "50%".into(),
+            editing: false,
+        };
+        div()
+            .child(Switch::new(switch, reporter))
+            .child(Tabs::new(tabs, Some(1), reporter))
+            .child(Slider::new(slider, reporter))
+            .into_any_element()
+    });
+    let (things, put) = tree::once(cx);
+    let wrong = tree::differ(&things, &put);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let missed = |change: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut things = things.clone();
+        change(&mut things);
+        tree::differ(&things, &put).is_empty()
+    };
+    let keys = [
+        "value",
+        "toggled",
+        "selected",
+        "position_in_set",
+        "size_of_set",
+        "on_action",
+    ];
+    for key in keys {
+        let missed = missed(&|things| {
+            let thing = things.iter_mut().find(|it| !it[key].is_null());
+            thing.unwrap_or_else(|| panic!("nothing has {key}"))[key] = "another".into();
+        });
+        assert!(!missed, "another {key} is not found");
+    }
+    assert!(!missed(&|things| things.push(things[0].clone())), "twice");
+    assert!(!missed(&|things| things.truncate(1)), "not at all");
 }
 
 /// Two of them share a picture, each all over it.

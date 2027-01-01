@@ -215,18 +215,36 @@ fn fault(drawn: &Drawn) -> Option<String> {
 /// Whether something of this kind can be what stands for a field. A tab or a heading can have
 /// the same name, and says nothing of the field.
 fn stands_for_a_field(kind: &Kind) -> bool {
-    matches!(
-        kind,
+    match kind {
         Kind::Switch { .. }
-            | Kind::Choice { .. }
-            | Kind::Slider { .. }
-            | Kind::Number { .. }
-            | Kind::Address { .. }
-            | Kind::Text { .. }
-            | Kind::Field { .. }
-            | Kind::Picture { .. }
-            | Kind::Things { .. }
-    )
+        | Kind::Choice { .. }
+        | Kind::Slider { .. }
+        | Kind::Number { .. }
+        | Kind::Address { .. }
+        | Kind::Text { .. }
+        | Kind::Field { .. }
+        | Kind::Picture { .. }
+        | Kind::Things { .. } => true,
+        Kind::Button { .. }
+        | Kind::Option { .. }
+        | Kind::Search
+        | Kind::Tabs
+        | Kind::Tab { .. }
+        | Kind::List { .. }
+        | Kind::Row { .. }
+        | Kind::Tick { .. }
+        | Kind::Heading { .. }
+        | Kind::Thing { .. }
+        | Kind::Question { .. }
+        | Kind::Message { .. }
+        | Kind::Status { .. }
+        | Kind::Key { .. }
+        | Kind::Panel
+        | Kind::Words { .. }
+        | Kind::Track
+        | Kind::Holder
+        | Kind::Ornament => false,
+    }
 }
 
 /// What is wrong with what one drawing of a panel tells of its fields: one is on the screen,

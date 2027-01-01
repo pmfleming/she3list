@@ -21,7 +21,7 @@
 mod attach;
 mod said;
 
-use gpui::{Role, SharedString};
+use gpui::{AccessibleAction, Role, SharedString, Toggled};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::buffer::DOT;
@@ -445,6 +445,97 @@ impl Kind {
     }
 }
 
+/// What assistive technology is told of a thing beside its role, its name and its
+/// description.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stand {
+    /// Its value in words.
+    pub value: Option<SharedString>,
+    /// Whether it is on.
+    pub on: Option<Toggled>,
+    /// Whether it is the chosen one.
+    pub chosen: Option<bool>,
+    /// Which one of several it is, counted from 1.
+    pub at: Option<usize>,
+    /// How many there are of them, or in it.
+    pub of: Option<usize>,
+    /// What the three positions of a switch do not say. It begins the description.
+    pub words: Option<&'static str>,
+}
+
+impl Kind {
+    /// What else is told of it. This is the one place that says it, and every kind has to be
+    /// named here.
+    pub fn stand(&self) -> Stand {
+        let none = Stand::default();
+        let turned = |on: bool| Stand {
+            on: Some(on.into()),
+            ..Stand::default()
+        };
+        let value = |value: &SharedString| Stand {
+            value: Some(value.clone()),
+            ..Stand::default()
+        };
+        match self {
+            Self::Button { on, .. } => on.map(turned).unwrap_or_default(),
+            Self::Switch { position, .. } => match position {
+                Position::On => turned(true),
+                Position::Off => turned(false),
+                // Both stand in the middle.
+                Position::Mixed | Position::Unknown => Stand {
+                    on: Some(Toggled::Mixed),
+                    words: Some(match position {
+                        Position::Mixed => "On for some",
+                        _ => "Not known",
+                    }),
+                    ..none
+                },
+            },
+            Self::Option { chosen: on, .. } | Self::Tick { picked: on, .. } => turned(*on),
+            Self::Slider { value: it, .. }
+            | Self::Number { value: it, .. }
+            | Self::Address { value: it, .. }
+            | Self::Picture {
+                value: Some(it), ..
+            } => value(it),
+            Self::Text { value: it, .. }
+            | Self::Field {
+                words: Some(it), ..
+            } => value(&it.told()),
+            Self::Tab { open, at, of, .. } => Stand {
+                chosen: Some(*open),
+                at: Some(*at),
+                of: Some(*of),
+                ..none
+            },
+            Self::List { count } => Stand {
+                of: Some(*count),
+                ..none
+            },
+            Self::Row { chosen, .. } | Self::Thing { chosen, .. } => Stand {
+                chosen: Some(*chosen),
+                ..none
+            },
+            Self::Choice { .. }
+            | Self::Field { words: None, .. }
+            | Self::Search
+            | Self::Tabs
+            | Self::Heading { .. }
+            | Self::Picture { value: None, .. }
+            | Self::Things { .. }
+            | Self::Question { .. }
+            | Self::Message { .. }
+            | Self::Status { .. }
+            | Self::Key { .. }
+            | Self::Panel
+            | Self::Words { .. }
+            | Self::Track
+            | Self::Holder
+            | Self::Ornament => none,
+        }
+    }
+}
+
 impl Described {
     /// Something of this kind that can be used and reports nothing.
     pub fn new(kind: Kind) -> Self {
@@ -555,15 +646,7 @@ impl Described {
     /// and last why it sleeps. What two of them say is told once. GPUI cannot say by itself
     /// that something sleeps, that it is at work or that it is wrong.
     pub fn description(&self) -> Option<SharedString> {
-        let position = match self.kind {
-            // Both stand in the middle.
-            Kind::Switch { position, .. } => match position {
-                Position::Mixed => Some("On for some"),
-                Position::Unknown => Some("Not known"),
-                Position::On | Position::Off => None,
-            },
-            _ => None,
-        };
+        let position = self.kind.stand().words;
         let states = self.states.iter().filter_map(|state| state.told());
         let why = self.asleep.as_ref().map(|why| why.text().as_ref());
         let mut all: Vec<&str> = Vec::new();
@@ -573,6 +656,16 @@ impl Described {
             }
         }
         (!all.is_empty()).then(|| all.join(" · ").into())
+    }
+
+    /// What assistive technology can do with it. A text that is typed tells its owner of a
+    /// press by itself, and takes the keys.
+    pub fn answers(&self) -> &'static [AccessibleAction] {
+        match (&self.kind, self.reports) {
+            (Kind::Text { .. }, _) => &[AccessibleAction::Click, AccessibleAction::Focus],
+            (_, Reports::Press(_)) => &[AccessibleAction::Click],
+            _ => &[],
+        }
     }
 
     /// Whether it is a part of that component, and not all of it.

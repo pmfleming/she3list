@@ -6,14 +6,13 @@ use std::ops::Deref;
 
 use gpui::{
     AnyElement, App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    Stateful, StatefulInteractiveElement as _, Styled as _, div,
 };
 
 use super::{Described, Kind, Reports, attach};
 use crate::behind::is_behind;
 use crate::drawn;
 use crate::seam::{Part, Reporter};
-use crate::switch::Position;
 
 /// A description that something is drawn with. It can be read as a [`Described`].
 ///
@@ -147,7 +146,6 @@ impl Said {
             let id = element.interactivity().element_id.clone();
             drawn::keep(&self.0, id.as_ref(), true, role.is_some());
         }
-        let toggled = |on| if on { Toggled::True } else { Toggled::False };
         let element = match role {
             Some(role) => element.role(role),
             None => element,
@@ -156,32 +154,26 @@ impl Said {
             Some(name) => element.aria_label(name),
             None => element,
         };
-        let element = match &self.kind {
-            Kind::Button { on: Some(on), .. } => element.aria_toggled(toggled(*on)),
-            Kind::Switch { position, .. } => element.aria_toggled(match position {
-                Position::Off => Toggled::False,
-                Position::On => Toggled::True,
-                Position::Mixed | Position::Unknown => Toggled::Mixed,
-            }),
-            Kind::Option { chosen, .. } => element.aria_toggled(toggled(*chosen)),
-            Kind::Tick { picked, .. } => element.aria_toggled(toggled(*picked)),
-            Kind::Slider { value, .. }
-            | Kind::Number { value, .. }
-            | Kind::Address { value, .. }
-            | Kind::Picture {
-                value: Some(value), ..
-            } => element.aria_value(value.clone()),
-            Kind::Text { value, .. }
-            | Kind::Field {
-                words: Some(value), ..
-            } => element.aria_value(value.told()),
-            Kind::Tab { open, at, of, .. } => element
-                .aria_selected(*open)
-                .aria_position_in_set(*at)
-                .aria_size_of_set(*of),
-            Kind::List { count } => element.aria_size_of_set(*count),
-            Kind::Row { chosen, .. } | Kind::Thing { chosen, .. } => element.aria_selected(*chosen),
-            _ => element,
+        let stand = self.kind.stand();
+        let element = match stand.value {
+            Some(value) => element.aria_value(value),
+            None => element,
+        };
+        let element = match stand.on {
+            Some(on) => element.aria_toggled(on),
+            None => element,
+        };
+        let element = match stand.chosen {
+            Some(chosen) => element.aria_selected(chosen),
+            None => element,
+        };
+        let element = match stand.at {
+            Some(at) => element.aria_position_in_set(at),
+            None => element,
+        };
+        let element = match stand.of {
+            Some(of) => element.aria_size_of_set(of),
+            None => element,
         };
         let element = match self.description() {
             Some(words) => element.aria_description(words),

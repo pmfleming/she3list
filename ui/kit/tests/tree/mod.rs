@@ -7,8 +7,9 @@
 use std::collections::HashMap;
 
 use gpui::VisualTestContext;
+use kit::declare::Described;
 use kit::drawn::{self, Drawn};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// All that is told of the window, as GPUI writes it. GPUI panics if two things cannot be
 /// told apart.
@@ -58,29 +59,65 @@ pub fn said<'a>(thing: &'a Value, key: &str) -> &'a str {
     thing[key].as_str().unwrap_or_default()
 }
 
-/// What is told and was not put on, and what was put on and is not told. Draws the window
-/// once more.
+/// All that is told of this, as GPUI writes it.
+fn told(said: &Described) -> Value {
+    let stand = said.kind.stand();
+    let answers = said.answers().iter().map(|it| format!("{it:?}"));
+    let answers: Vec<_> = answers.collect();
+    let all = [
+        ("role", said.role().map(|it| format!("{it:?}").into())),
+        ("label", said.name().map(|it| it.as_str().into())),
+        (
+            "description",
+            said.description().map(|it| it.as_str().into()),
+        ),
+        ("value", stand.value.map(|it| it.as_str().into())),
+        ("toggled", stand.on.map(|it| format!("{it:?}").into())),
+        ("selected", stand.chosen.map(Value::from)),
+        ("position_in_set", stand.at.map(Value::from)),
+        ("size_of_set", stand.of.map(Value::from)),
+        ("on_action", (!answers.is_empty()).then(|| json!(answers))),
+    ];
+    let all = all.into_iter();
+    let all = all.filter_map(|(key, it)| Some((key.to_owned(), it?)));
+    Value::Object(all.collect())
+}
+
+/// What is told and was not put on, and what was put on and is not told, one for one and in
+/// all that is told of it. Draws the window once more.
 pub fn apart(cx: &mut VisualTestContext) -> Vec<String> {
+    let (things, put) = once(cx);
+    differ(&things, &put)
+}
+
+/// What one drawing of the window tells, and what was put on in it.
+pub fn once(cx: &mut VisualTestContext) -> (Vec<Value>, Vec<Drawn>) {
     drawn::watch();
+    // Until nothing is left to be drawn.
+    tree(cx);
     drawn::take();
-    let things = things(&tree(cx));
-    let put: Vec<Drawn> = (drawn::take().into_iter()).filter(|it| it.told).collect();
-    let is = |thing: &Value, drawn: &Drawn| {
-        let told = &drawn.said;
-        format!("{:?}", told.role().unwrap()) == said(thing, "role")
-            && told.name().unwrap_or_default().as_ref() == said(thing, "label")
-            && said(thing, "description") == told.description().unwrap_or_default().as_ref()
-    };
+    let tree = cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json()
+    });
+    let put = drawn::take().into_iter().filter(|it| it.told);
+    let tree = serde_json::from_str(&tree.expect("a tree of what is told")).unwrap();
+    (things(&tree), put.collect())
+}
+
+/// The same of what is told and what was put on.
+pub fn differ(things: &[Value], put: &[Drawn]) -> Vec<String> {
+    let mut left: Vec<&Value> = things.iter().collect();
     let mut wrong = Vec::new();
-    for thing in &things {
-        if !put.iter().any(|drawn| is(thing, drawn)) {
-            wrong.push(format!("told, and nobody put it on: {thing}"));
+    for drawn in put {
+        let told = told(&drawn.said);
+        match left.iter().position(|it| **it == told) {
+            Some(at) => drop(left.swap_remove(at)),
+            None => wrong.push(format!("put on, and not told so: {told} by {drawn:?}")),
         }
     }
-    for drawn in &put {
-        if !things.iter().any(|thing| is(thing, drawn)) {
-            wrong.push(format!("put on, and not told: {drawn:?}"));
-        }
-    }
+    let left = left.into_iter();
+    wrong.extend(left.map(|it| format!("told, and nobody put it on so: {it}")));
     wrong
 }
