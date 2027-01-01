@@ -106,17 +106,13 @@ struct Chose {
 
 impl Report {
     /// The report of a recovery that begins now, or goes on after the process
-    /// that began it was killed. `judged`: the database that is to be replaced.
-    fn begin(
-        layout: &Layout,
-        reason: &str,
-        choice: Option<Chose>,
-        judged: Option<Mark>,
-    ) -> io::Result<Self> {
+    /// that began it was killed.
+    fn begin(layout: &Layout, plan: &Plan<'_>) -> io::Result<Self> {
+        let judged = plan.judged.map(|judged| judged.mark);
         let mut report = Self::read(layout)?.unwrap_or_default();
         report.placing = false;
-        report.told = choice.map(|choice| choice.deletes);
-        report.record.chosen = choice.map(|choice| choice.request);
+        report.told = plan.choice.map(|choice| choice.deletes);
+        report.record.chosen = plan.choice.map(|choice| choice.request);
         let another = judged.is_some() && report.about.is_some_and(|about| about != judged);
         if report.about.is_none() || judged.is_some() {
             report.about = Some(judged);
@@ -124,8 +120,9 @@ impl Report {
         let record = &mut report.record;
         // What was wrong with an earlier one is not what is wrong with this.
         if record.reason.is_empty() || another {
-            reason.clone_into(&mut record.reason);
+            plan.reason.clone_into(&mut record.reason);
         }
+        add_new(&mut record.moved_aside, plan.strays);
         record.at_ms = files::now_ms();
         record.last_write_ms = record.last_write_ms.max(last_write_ms(layout));
         Ok(report)
@@ -202,7 +199,7 @@ impl Report {
         }
         if chosen {
             // First, so that nothing takes its place meanwhile.
-            note_question(layout)?;
+            note_question(layout, Mark::of(&layout.main()))?;
         }
         Self::finish(layout)?;
         Ok(None)
@@ -479,12 +476,71 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
 /// Write down that a person is asked, so that nothing is replaced without his
 /// answer after a restart either. Also where damage is always asked about: at
 /// the next start, something else may be laid down.
-pub(crate) fn note_question(layout: &Layout) -> io::Result<()> {
-    if files::present(&layout.asked())? {
+///
+/// It also says which database that was, and which log lay beside it. As long as
+/// that log is there it stays so, whatever takes the place of the database
+/// (`has_strange_log`).
+pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<()> {
+    let asked = &layout.asked();
+    let log = log_beside(layout);
+    let there = files::present(asked)?;
+    if there && files::read_line(asked, "log")? == log {
         return Ok(());
     }
-    let at_ms = files::now_ms().to_string();
-    files::write_record(&layout.asked(), &[("at_ms", at_ms)])
+    let mut lines = vec![("at_ms", files::now_ms().to_string())];
+    lines.extend(about.map(|about| ("file", about.to_string())));
+    lines.extend(log.map(|log| ("log", log.to_string())));
+    match files::write_record(asked, &lines) {
+        // The question itself is written down already.
+        Err(error) if there => {
+            tracing::error!(%error, "it is not written down which log lies beside the database");
+            Ok(())
+        }
+        written => written,
+    }
+}
+
+/// The log beside the database, if there is anything in it.
+fn log_beside(layout: &Layout) -> Option<Mark> {
+    Mark::of(&layout.log()).filter(|log| !log.is_empty())
+}
+
+/// Whether the log beside the database is known to be that of another one, which
+/// was there before. The engine would read it into this one, and put old pages
+/// over new ones. What is known: the two files that were there together when the
+/// store opened them last, and when it asked a person about them.
+///
+/// A file that was put back with its own log has a log that nobody knows, and is
+/// read with it.
+fn has_strange_log(layout: &Layout, main: Mark) -> io::Result<bool> {
+    let Some(log) = log_beside(layout) else {
+        return Ok(false);
+    };
+    let opened = files::read_line::<Identity>(&layout.engine(), "file")?;
+    let with = files::read_line::<Identity>(&layout.engine(), "log")?;
+    if opened.is_some_and(|opened| opened != main.identity)
+        && with.is_none_or(|with| with == log.identity)
+    {
+        return Ok(true);
+    }
+    // The store has written into neither of them since then, so this finds a
+    // database that was written over and is still the same file.
+    let asked = files::read_line::<Mark>(&layout.asked(), "file")?;
+    let with = files::read_line::<Mark>(&layout.asked(), "log")?;
+    Ok(
+        asked.is_some_and(|asked| asked.identity == main.identity && asked != main)
+            && with == Some(log),
+    )
+}
+
+/// The store is about to write into the two files that a question was about, so
+/// how they looked says nothing any more.
+fn forget_looks(layout: &Layout) -> io::Result<()> {
+    let asked = &layout.asked();
+    if !files::present(asked)? {
+        return Ok(());
+    }
+    files::write_record(asked, &[("at_ms", files::now_ms().to_string())])
 }
 
 /// Ask every process to close the database so that it can be checked.
@@ -522,6 +578,10 @@ const UNFINISHED: &str = "a writer was killed; waiting until a process that has 
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
 const REPLACED: &str = "another file took the place of the database while it was being opened";
+const STRANGE_LOG: &str = "another file was put in the place of the database, and the log of \
+                           the old one is still beside it, with the ending `-wal`; the two do not \
+                           belong together, so neither was touched; remove that log, or put the \
+                           log of this file there";
 
 /// The store itself has used the database since it was last looked at, so that
 /// may look different now. It still has to be the same file: nobody knows
@@ -720,8 +780,22 @@ pub(crate) fn open(
     let mut distrusted = wish.distrusted;
     let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
     let mut why = String::new();
-    if let Some(unread) = meet_engine(layout, session, version)? {
-        (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
+    let mut strays = Vec::new();
+    let strange = match judged {
+        Some(judged) if alone => has_strange_log(layout, judged.mark)?,
+        _ => false,
+    };
+    if strange && matches!(chosen, Chosen::Nothing | Chosen::Keep) {
+        (check, why) = (Check::Unclear, STRANGE_LOG.into());
+    } else {
+        if strange {
+            // Nobody has looked at this database without that log yet. It may be
+            // sound, and then it stays, whatever was chosen.
+            strays = files::part(&main)?;
+        }
+        if let Some(unread) = meet_engine(layout, session, version)? {
+            (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
+        }
     }
     judged = seen_again(&main, judged)?;
     let mut refusals = 0;
@@ -799,6 +873,7 @@ pub(crate) fn open(
             Action::Open { clear_marker } => {
                 if alone {
                     Report::finish(layout)?;
+                    forget_looks(layout)?;
                 }
                 let _nobody_reads = match &together {
                     Some(together) => Some(together.quiet(config, layout, &stopping)?),
@@ -828,7 +903,7 @@ pub(crate) fn open(
                     only.database = Some(database.trace());
                     still_there()?;
                     if alone {
-                        settle_in(layout, &database, version)?;
+                        settle_in(layout, &database, version, expected)?;
                         // The log is empty, whatever the last writer left.
                         if let Some(together) = &together {
                             together.turn.note(false)?;
@@ -905,11 +980,17 @@ pub(crate) fn open(
             Action::Restore | Action::StartEmpty => {
                 let faults = &config.faults;
                 faults.replace(Fault::ReplaceBeforeReplacing, &main)?;
+                let mut plan = Plan {
+                    reason: &why,
+                    choice,
+                    judged,
+                    strays: &strays,
+                };
                 let done = match action {
-                    Action::Restore => restore(layout, &why, choice, judged, faults),
+                    Action::Restore => restore(layout, &plan, faults),
                     _ => {
-                        let choice = choice.filter(|_| chosen == Chosen::Empty);
-                        start_empty(layout, &why, choice, judged, faults)
+                        plan.choice = choice.filter(|_| chosen == Chosen::Empty);
+                        start_empty(layout, &plan, faults)
                     }
                 };
                 // Nothing has happened to the other one. What was chosen for this
@@ -1001,13 +1082,22 @@ fn meet_engine(
 }
 
 /// What the first process to have the file does for those that follow, while
-/// it is still alone: empty the log and say which engine is in use.
-fn settle_in(layout: &Layout, database: &Database, version: &str) -> Result<(), EngineError> {
+/// it is still alone: empty the log and say which engine is in use, and with which
+/// two files.
+fn settle_in(
+    layout: &Layout,
+    database: &Database,
+    version: &str,
+    file: Identity,
+) -> Result<(), EngineError> {
     let connection = database.connect()?;
     engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
     container::note_engine(&connection, version)?;
     engine::empty_log(&connection)?;
-    files::write_record(&layout.engine(), &[("version", version.to_owned())])?;
+    let mut lines = vec![("version", version.to_owned()), ("file", file.to_string())];
+    let log = Identity::of(&layout.log()).ok();
+    lines.extend(log.map(|log| ("log", log.to_string())));
+    files::write_record(&layout.engine(), &lines)?;
     Ok(())
 }
 
@@ -1094,6 +1184,17 @@ pub(crate) fn pick(layout: &Layout) -> Result<Picked, EngineError> {
     }
 }
 
+/// A replacement, as it was decided.
+struct Plan<'a> {
+    reason: &'a str,
+    /// What a person has asked for, if he has.
+    choice: Option<Chose>,
+    /// The database that is replaced. No other one is touched.
+    judged: Option<Sight>,
+    /// What lay beside it and belongs to an earlier one. It was moved aside.
+    strays: &'a [PathBuf],
+}
+
 /// Put the newest good snapshot in the place of the database, and move aside
 /// what is left of that. Only a process that is alone may do this, with every
 /// handle of its own closed. `false`: there is no good snapshot, and nothing was
@@ -1101,15 +1202,9 @@ pub(crate) fn pick(layout: &Layout) -> Result<Picked, EngineError> {
 ///
 /// The process may be killed at any moment. The next one finds what was chosen
 /// and the report of this one, and begins again.
-fn restore(
-    layout: &Layout,
-    reason: &str,
-    choice: Option<Chose>,
-    judged: Option<Sight>,
-    faults: &Faults,
-) -> Result<bool, EngineError> {
-    untouched(&layout.main(), judged)?;
-    let mut report = Report::begin(layout, reason, choice, judged.map(|judged| judged.mark))?;
+fn restore(layout: &Layout, plan: &Plan<'_>, faults: &Faults) -> Result<bool, EngineError> {
+    untouched(&layout.main(), plan.judged)?;
+    let mut report = Report::begin(layout, plan)?;
     let picked = pick(layout)?;
     let Some(snapshot) = picked.good else {
         if files::present(&layout.recovering())? {
@@ -1120,7 +1215,7 @@ fn restore(
         }
         return Ok(false);
     };
-    clear_the_place(layout, &mut report, judged, faults)?;
+    clear_the_place(layout, &mut report, plan.judged, faults)?;
     for path in &picked.damaged {
         reject_snapshot(layout, &mut report, path)?;
     }
@@ -1132,18 +1227,11 @@ fn restore(
     conclude(layout, &report, faults)
 }
 
-/// The same with an empty database. The snapshots stay. `choice`: what a person
-/// has asked for, if he has.
-fn start_empty(
-    layout: &Layout,
-    reason: &str,
-    choice: Option<Chose>,
-    judged: Option<Sight>,
-    faults: &Faults,
-) -> Result<bool, EngineError> {
-    untouched(&layout.main(), judged)?;
-    let mut report = Report::begin(layout, reason, choice, judged.map(|judged| judged.mark))?;
-    clear_the_place(layout, &mut report, judged, faults)?;
+/// The same with an empty database. The snapshots stay.
+fn start_empty(layout: &Layout, plan: &Plan<'_>, faults: &Faults) -> Result<bool, EngineError> {
+    untouched(&layout.main(), plan.judged)?;
+    let mut report = Report::begin(layout, plan)?;
+    clear_the_place(layout, &mut report, plan.judged, faults)?;
     report.record.restored_from_ms = None;
     report.record.at_ms = files::now_ms();
     report.placing = true;

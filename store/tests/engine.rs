@@ -44,7 +44,7 @@ async fn the_engine_version_is_known() {
         core.unwrap().contains(&format!("version = \"{version}\"")),
         "{version}"
     );
-    assert_eq!(recorded(root.path()), format!("version={version}\n"));
+    assert!(recorded(root.path()).starts_with(&format!("version={version}\n")));
     assert!(
         upgrade_copies(root.path()).is_empty(),
         "a new database needs no copy"
@@ -71,7 +71,7 @@ async fn a_new_engine_starts_with_a_verified_copy() {
             .to_string_lossy()
             .ends_with(&format!("-before-turso-{version}.db"))
     );
-    assert_eq!(recorded(root.path()), format!("version={version}\n"));
+    assert!(recorded(root.path()).starts_with(&format!("version={version}\n")));
     // Periodic snapshots do not push it out.
     for body in ["two", "three", "four", "five"] {
         add(&handle, "alpha", body).await.unwrap();

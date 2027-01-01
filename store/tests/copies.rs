@@ -1546,3 +1546,189 @@ async fn no_report_leads_through_a_link() {
     ready(&store, "alpha").await;
     assert!(elsewhere.path().join(name).exists());
 }
+
+/// The store ends, and somebody puts a backup in the place of the database, as
+/// one file. That is what is there then, and not what the log of the old one
+/// makes of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_is_what_it_was() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let theirs = a_backup(copies).await;
+        for way in WAYS {
+            let root = tempfile::tempdir().unwrap();
+            let store = start(root.path(), alpha(copies));
+            add(&ready(&store, "alpha").await, "alpha", SECRET)
+                .await
+                .unwrap();
+            assert!(store.shutdown(SOON).await);
+            put(way, &theirs, &main_file(root.path()));
+            let store = start(root.path(), alpha(copies));
+            let handle = ready(&store, "alpha").await;
+            let rows = bodies(&handle, "alpha").await;
+            let sound = rows.iter().filter(|row| row.starts_with(THEIRS)).count();
+            assert_eq!((rows.len(), sound), (300, 300), "{copies:?} {way:?}");
+        }
+    }
+}
+
+/// Give a file the place of another in one of the `WAYS`.
+fn put(way: Option<Fault>, contents: &[u8], place: &Path) {
+    match way {
+        None => {
+            let backup = place.with_extension("backup");
+            std::fs::write(&backup, contents).unwrap();
+            std::fs::rename(backup, place).unwrap();
+            return;
+        }
+        Some(Fault::ByDeletingAndCopying) => std::fs::remove_file(place).unwrap(),
+        Some(_) => {}
+    }
+    std::fs::write(place, contents).unwrap();
+}
+
+/// A database whose process was killed, with the secret in the log.
+async fn killed(root: &Path, copies: Copies) {
+    let store = start(root, alpha(copies));
+    add(&ready(&store, "alpha").await, "alpha", SECRET)
+        .await
+        .unwrap();
+    end_as_if_killed(store, &main_file(root)).await;
+}
+
+/// The process was killed, so the log of the old database is still there when
+/// the backup takes its place. It is not read into that, and nothing is thrown
+/// away: a person is asked. Without that log, or with its own, the backup is
+/// opened, and it is as well if he chooses anything else, because it is sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_of_another_database_is_not_read() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let theirs = a_backup(copies).await;
+        for way in [None, Some(Fault::ByDeletingAndCopying)] {
+            for answer_with in [None, Some(Request::TryAgain), Some(Request::StartEmpty)] {
+                let case = format!("{copies:?} {way:?} {answer_with:?}");
+                let root = tempfile::tempdir().unwrap();
+                killed(root.path(), copies).await;
+                let main = main_file(root.path());
+                let log = PathBuf::from(format!("{}-wal", main.display()));
+                let old = std::fs::read(&log).unwrap();
+                put(way, &theirs, &main);
+                // Also at the next start.
+                for number in 0..2 {
+                    let store = start(root.path(), alpha(copies));
+                    looked_at(&store).await;
+                    let found = store.namespace("alpha").broken();
+                    let found = found.unwrap_or_else(|| panic!("{case}, start {number}: ready"));
+                    assert_eq!(found.problem, Problem::Unclear, "{case}");
+                    assert!(found.detail.contains("log"), "{case}: {}", found.detail);
+                    assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
+                    assert!(std::fs::read(&log).unwrap() == old, "{case}");
+                    assert!(store.shutdown(SOON).await);
+                }
+                let store = start(root.path(), alpha(copies));
+                let found = broken(&store, "alpha").await;
+                match answer_with {
+                    // The store looks again by itself.
+                    None => std::fs::remove_file(&log).unwrap(),
+                    Some(Request::TryAgain) => {
+                        let again = answer(&store, "alpha", found.found_ms, Request::TryAgain);
+                        assert!(again.await.is_err(), "{case}");
+                        std::fs::remove_file(&log).unwrap();
+                    }
+                    Some(request) => {
+                        let done = answer(&store, "alpha", found.found_ms, request).await;
+                        assert_eq!(done, Ok(()), "{case}");
+                        let kept = holding(root.path(), SECRET);
+                        let keeps = usize::from(copies != Copies::Never);
+                        assert_eq!(kept.len(), keeps, "{case}: {kept:?}");
+                        assert!(
+                            kept.iter()
+                                .all(|path| store.health().set_aside.contains(path))
+                        );
+                    }
+                }
+                let handle = ready(&store, "alpha").await;
+                let rows = bodies(&handle, "alpha").await;
+                let sound = rows.iter().filter(|row| row.starts_with(THEIRS)).count();
+                assert_eq!((rows.len(), sound), (300, 300), "{case}");
+            }
+        }
+    }
+}
+
+/// A database that is put back with the log that belongs to it is opened with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_put_back_with_its_own_log() {
+    let copies = Copies::Snapshots;
+    for way in WAYS {
+        let root = tempfile::tempdir().unwrap();
+        killed(root.path(), copies).await;
+        let main = main_file(root.path());
+        let log = PathBuf::from(format!("{}-wal", main.display()));
+        let both = [&main, &log].map(|path| std::fs::read(path).unwrap());
+        for (path, contents) in [&main, &log].into_iter().zip(both) {
+            put(way, &contents, path);
+        }
+        let store = start(root.path(), alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        assert_eq!(bodies(&handle, "alpha").await, [SECRET], "{way:?}");
+    }
+}
+
+/// The person is asked about a damaged database, and copies a backup over it.
+/// It is the same file, and still not the one that the log belongs to.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_of_a_damaged_database_is_not_read_into_a_backup() {
+    for copies in [Copies::Snapshots, Copies::AskEachTime] {
+        let theirs = a_backup(copies).await;
+        for (way, restarts) in WAYS.into_iter().flat_map(|way| [(way, false), (way, true)]) {
+            let case = format!("{copies:?} {way:?}, restarts {restarts}");
+            let root = tempfile::tempdir().unwrap();
+            killed(root.path(), copies).await;
+            let main = main_file(root.path());
+            std::fs::write(&main, "not a database".repeat(1000)).unwrap();
+            let mut store = start(root.path(), alpha(copies));
+            broken(&store, "alpha").await;
+            if restarts {
+                assert!(store.shutdown(SOON).await);
+                put(way, &theirs, &main);
+                store = start(root.path(), alpha(copies));
+            } else {
+                put(way, &theirs, &main);
+            }
+            let namespace = store.namespace("alpha");
+            until("it is looked at again", || {
+                namespace.ready().is_ok()
+                    || namespace
+                        .broken()
+                        .is_some_and(|found| found.detail.contains("log of"))
+            })
+            .await;
+            assert!(namespace.broken().is_some(), "{case}: ready");
+            assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
+            std::fs::remove_file(format!("{}-wal", main.display())).unwrap();
+            let handle = ready(&store, "alpha").await;
+            let rows = bodies(&handle, "alpha").await;
+            let sound = rows.iter().filter(|row| row.starts_with(THEIRS)).count();
+            assert_eq!((rows.len(), sound), (300, 300), "{case}");
+        }
+    }
+}
+
+/// The log beside another file is still that of the first one. If that comes
+/// back, they are opened together, and the last writes are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_comes_back_finds_its_log() {
+    let copies = Copies::Snapshots;
+    let theirs = a_backup(copies).await;
+    let root = tempfile::tempdir().unwrap();
+    killed(root.path(), copies).await;
+    let main = main_file(root.path());
+    let away = root.path().join("away");
+    std::fs::rename(&main, &away).unwrap();
+    std::fs::write(&main, theirs).unwrap();
+    let store = start(root.path(), alpha(copies));
+    broken(&store, "alpha").await;
+    std::fs::rename(&away, &main).unwrap();
+    let handle = ready(&store, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, [SECRET]);
+}

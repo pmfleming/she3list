@@ -286,7 +286,7 @@ async fn files_are_private_and_links_are_refused() {
 }
 
 /// A sound database with one committed row that a snapshot has, and one that
-/// only the live file has.
+/// only the live file has, or rather its log: the process was killed.
 async fn worth_keeping(root: &Path) -> Vec<u8> {
     let store = start(root, alpha());
     let handle = ready(&store, "alpha").await;
@@ -295,7 +295,7 @@ async fn worth_keeping(root: &Path) -> Vec<u8> {
     add(&handle, "alpha", "only in the live file")
         .await
         .unwrap();
-    assert!(store.shutdown(SOON).await);
+    end_as_if_killed(store, &main_file(root)).await;
     std::fs::read(main_file(root)).unwrap()
 }
 

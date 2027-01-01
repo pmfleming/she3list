@@ -212,6 +212,25 @@ impl Identity {
     }
 }
 
+/// As a line of a record has it.
+impl fmt::Display for Identity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} {}", self.number, self.made)
+    }
+}
+
+impl FromStr for Identity {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (number, made) = text.split_once(' ').unwrap_or((text, ""));
+        Ok(Self {
+            number: number.parse()?,
+            made: made.parse()?,
+        })
+    }
+}
+
 impl From<&fs::Metadata> for Identity {
     fn from(meta: &fs::Metadata) -> Self {
         let made = meta.created().ok();
@@ -239,6 +258,10 @@ impl Mark {
     pub(crate) fn of(path: &Path) -> Option<Self> {
         let meta = fs::symlink_metadata(path).ok()?;
         Some(Self::from(&meta))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.length == 0
     }
 }
 
@@ -278,10 +301,12 @@ impl Sight {
 /// As a line of a record has it.
 impl fmt::Display for Mark {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Identity { number, made } = self.identity;
         let (seconds, rest) = self.modified;
-        let length = self.length;
-        write!(formatter, "{number} {made} {length} {seconds} {rest}")
+        write!(
+            formatter,
+            "{} {} {seconds} {rest}",
+            self.identity, self.length
+        )
     }
 }
 
@@ -708,6 +733,20 @@ pub(crate) fn delete_taken(
     Ok(())
 }
 
+/// Move aside what belongs to a database without the database itself, because it
+/// belongs to another one. The answer is the new names.
+pub(crate) fn part(main: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut stamp = now_ms();
+    while !set_aside(main, stamp)?.is_empty() {
+        stamp += 1;
+    }
+    for suffix in SIDE_FILES {
+        move_one(main, stamp, suffix)?;
+    }
+    main.parent().map_or(Ok(()), sync_directory)?;
+    set_aside(main, stamp)
+}
+
 /// What a move that was not finished has moved. Its name was free when it was
 /// chosen, so nothing else has it.
 pub(crate) fn half_moved(main: &Path) -> io::Result<Vec<PathBuf>> {
@@ -923,6 +962,14 @@ fn write_lines(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
 
 /// A record that is not there is an empty one, and what cannot be understood is
 /// left out. Any other error may pass, and nobody may take it for either.
+/// The value of a line that appears once. `None` as well if it is not what such a
+/// line has.
+pub(crate) fn read_line<T: FromStr>(path: &Path, name: &str) -> io::Result<Option<T>> {
+    let mut lines = read_record(path)?.into_iter();
+    let line = lines.find(|(found, _)| found == name);
+    Ok(line.and_then(|(_, value)| value.parse().ok()))
+}
+
 pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
     let text = match fs::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),

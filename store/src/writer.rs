@@ -200,7 +200,7 @@ impl Writer {
                 }
                 Err(mut failure) => {
                     if let Some(finding) = failure.finding.take() {
-                        let Err(error) = self.note_question() else {
+                        let Err(error) = self.note_question(finding.mark) else {
                             self.await_choice(&finding, failure.detail);
                             continue;
                         };
@@ -260,11 +260,11 @@ impl Writer {
     /// may come before the answer, would know nothing of the question, and
     /// replace the database if that is what was laid down. If the question is
     /// open already, it stays.
-    fn note_question(&self) -> Result<(), EngineError> {
+    fn note_question(&self, about: Option<Mark>) -> Result<(), EngineError> {
         let shared = &self.shared;
         let faults = &shared.config.faults;
         let noted = faults.fail(Fault::Question);
-        let noted = noted.and_then(|()| Ok(session::note_question(&shared.layout)?));
+        let noted = noted.and_then(|()| Ok(session::note_question(&shared.layout, about)?));
         match noted {
             Err(error) if self.question.is_some() => {
                 tracing::error!(%error, "a restart may replace the database without an answer");
@@ -509,6 +509,11 @@ impl Writer {
         });
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
+        if matches!(leave, Leave::Stop)
+            && let Err(error) = turns::leave_no_log(&connection, &shared.layout)
+        {
+            tracing::warn!(%error, "the log stays beside the database");
+        }
         shared.set_live(None);
         drop(connection);
         live.close();

@@ -340,7 +340,7 @@ async fn a_file_that_comes_back_is_used() {
         let store = start(root.path(), alpha());
         let handle = ready(&store, "alpha").await;
         add(&handle, "alpha", "one").await.unwrap();
-        assert!(store.shutdown(SOON).await);
+        end_as_if_killed(store, &main).await;
         let away = |suffix: &str| {
             let name = format!("{}{suffix}", main.display());
             (PathBuf::from(&name), PathBuf::from(format!("{name}.away")))
@@ -545,7 +545,7 @@ async fn looking_does_not_change_the_question() {
             store::sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
         });
         handle.write(rows.collect()).await.unwrap();
-        assert!(store.shutdown(SOON).await);
+        end_as_if_killed(store, &main_file(root.path())).await;
     }
     let main = main_file(root.path());
     let log = PathBuf::from(format!("{}-wal", main.display()));
