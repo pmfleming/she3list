@@ -27,6 +27,7 @@
       ./src
       ./tests
       ./benches
+      ./packaging/systemd
       ../../api/app
       ../../store/Cargo.toml
       ../../store/README.md

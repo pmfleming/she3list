@@ -1,4 +1,5 @@
-//! Opt-in, real user-manager test. Creates only uniquely named temporary units.
+//! Opt-in, a real user-manager test that creates only uniquely named temporary units, and
+//! always, what the unit of the daemon itself says.
 use anyhow::{Context, Result};
 use std::{
     fs,
@@ -177,4 +178,26 @@ fn tool(name: &str) -> Result<PathBuf> {
         .map(|root| root.join(name))
         .find(|path| path.is_file())
         .with_context(|| format!("missing {name}"))
+}
+
+/// An end without a failure stays an end. After one with a failure the unit never gives up,
+/// and waits longer each time.
+#[test]
+fn the_unit_starts_it_again_for_as_long_as_it_takes() {
+    let text = include_str!("../packaging/systemd/app-daemon.service");
+    let (unit, service) = text.split_once("[Service]\n").unwrap();
+    let says = |section: &'static str, name| -> Vec<_> {
+        let lines = section.lines();
+        lines.filter(|line| line.starts_with(name)).collect()
+    };
+    assert_eq!(says(unit, "StartLimit"), ["StartLimitIntervalSec=0"]);
+    assert_eq!(
+        says(service, "Restart"),
+        [
+            "Restart=on-failure",
+            "RestartSec=2",
+            "RestartSteps=4",
+            "RestartMaxDelaySec=30"
+        ]
+    );
 }

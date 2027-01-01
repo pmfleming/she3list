@@ -3,12 +3,16 @@ Description=Shelllist application catalog and activation service
 PartOf=graphical-session.target
 After=graphical-session.target bar-daemon.service
 Wants=bar-daemon.service
+# The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=@out@/bin/app-daemon daemon
 Restart=on-failure
 RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
 
 [Install]
 WantedBy=graphical-session.target
