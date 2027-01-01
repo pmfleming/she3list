@@ -146,6 +146,13 @@ line.ask::<methods::Refresh>(&params, Duration::from_secs(5), |result| Some(News
 Reading, JSON and types are worked on in the background; only `news` and the panel run on
 GPUI's thread. A flood of events leaves time for everything else there.
 
+**A daemon that speaks frames** has a `client::FrameClient` instead, with the types of a
+declaration for the binary socket. What differs is at the head of `ui/client/src/lib.rs`: the
+whole state comes by itself after `Began` and `Missed`, and a daemon of another build is
+`Away(Why::Mismatch(_))` and is not tried again until its socket is another one. That is a
+fault of the installation, so a panel says it in one sentence. No daemon speaks frames yet, and
+`client-gpui` does not know this client.
+
 **Only the daemon's own methods** go down a line. `declare_api!` writes down for each method
 who answers it (`CallTo`), and `ask` and `Client::call` take no other:
 

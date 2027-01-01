@@ -6,9 +6,9 @@ Shared Rust infrastructure for the seven daemons in `daemons/`: `app`, `bar`, `b
 
 | Crate | Responsibility |
 | --- | --- |
-| `shelllist-daemon-core` | Protocol envelopes, JSONL wire types, fixtures, staged/atomic files, bounded reads and owner-scoped operations |
+| `shelllist-daemon-core` | The binary socket (`socket`, `api`) and its caller for command lines, protocol envelopes, JSONL wire types, fixtures, staged/atomic files, bounded reads and owner-scoped operations |
 | `sample-api` | A made-up api on the binary socket, to copy for a new one; the framework tests its macros in it |
-| `shelllist-daemon-tokio` | D-Bus/JSONL transport, subscriptions, connection-scoped owner monitoring, task groups, bounded blocking lanes, resume detection and async file helpers |
+| `shelllist-daemon-tokio` | The listener for the binary socket (`frames`), D-Bus/JSONL transport, subscriptions, connection-scoped owner monitoring, task groups, bounded blocking lanes, resume detection and async file helpers |
 | `shelllist-hyprland` | Optional bounded Hyprland IPC, typed monitor-command encoding, work-area and compositor-preference interpretation |
 | `shelllist-search` | Prepared catalogs and deterministic Unicode, fuzzy and typo-tolerant result ranking; execution and caller lifetimes belong to the consuming daemon |
 | `shelllist-local-build` | Native snapshot/build CLI and source-policy tests; not a daemon dependency |
@@ -47,6 +47,22 @@ Transport tests require `dbus-daemon`, supplied by the development and check env
 ## Nix outputs and caching
 
 The root flake exposes `localBuild`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
+
+## The binary socket
+
+Daemons and their callers move from lines of JSON to frames with typed bodies, one daemon at a
+time. Everything needed is there, and no daemon speaks it yet.
+
+| What | Where it is explained |
+|---|---|
+| The bytes | `shelllist_daemon_core::socket`, and [its contract](contracts/socket-frames.md) |
+| Declaring an api | `shelllist_daemon_core::api`, and `sample-api` to copy |
+| Serving it | `shelllist_daemon_tokio::frames`, and `tests/sample_daemon.rs` there to copy |
+| Calling it | `client::FrameClient` in `ui/client` for the shell, `BlockingCaller` for command lines |
+| How both sides behave | [the contract of a connection](contracts/socket-connection.md) |
+
+A daemon serves one of the two at `$XDG_RUNTIME_DIR/<name>.sock`, never both. Both ends must be
+the same build: another one is turned away by its first 72 bytes.
 
 ## Direct Unix JSONL ingress
 
