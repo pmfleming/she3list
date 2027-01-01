@@ -11,7 +11,9 @@ use crate::{
     },
     classification::classify,
     history_store::StoredEntry,
-    model::{EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation, ImageMetadata},
+    model::{
+        EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation, ImageMetadata,
+    },
     selection::{file_word, read_path},
 };
 use image::{DynamicImage, ImageReader, Limits};
@@ -325,7 +327,11 @@ fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
         .take(MAX_FILES + 1)
         .collect()
 }
-fn file_preview(uri: &str, operation: FileSelectionOperation, file_scheme_only: bool) -> Option<FilePreview> {
+fn file_preview(
+    uri: &str,
+    operation: FileSelectionOperation,
+    file_scheme_only: bool,
+) -> Option<FilePreview> {
     let url = Url::parse(uri).ok()?;
     if file_scheme_only && url.scheme() != "file" {
         return None;

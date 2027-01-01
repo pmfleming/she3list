@@ -9,7 +9,8 @@ use super::{
 };
 use crate::{
     backend::{
-        BackendError, BackendErrorKind, BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error,
+        BackendError, BackendErrorKind, BackendResult, EntryTarget, invalid_data as invalid_entry,
+        operation_error,
     },
     history_store::{HistoryStore, Unfinished},
     model::{EntryAction, EntryKind, OperationKind, OperationResult, OperationStatus},
@@ -92,7 +93,8 @@ impl HistoryBackend {
             tracing::warn!(%error, "Published entry could not be marked current");
         }
         self.selection_changed()?;
-        Ok(crate::model::acted(EntryAction::Copy,
+        Ok(crate::model::acted(
+            EntryAction::Copy,
             "Entry published to the Wayland clipboard",
         ))
     }
@@ -122,7 +124,8 @@ impl HistoryBackend {
         self.artifact_registry()
             .and_then(|it| it.activate_if_generated(&path))
             .map_err(|error| error.of_kind(BackendErrorKind::OperationFailed))?;
-        let mut result = crate::model::acted(EntryAction::ImageAsFile,
+        let mut result = crate::model::acted(
+            EntryAction::ImageAsFile,
             if created {
                 "Image file copied"
             } else {
@@ -183,7 +186,8 @@ impl HistoryBackend {
             opaque_id: id.to_owned(),
             expected_revision,
         }])?;
-        Ok(crate::model::acted(EntryAction::Delete,
+        Ok(crate::model::acted(
+            EntryAction::Delete,
             &format!("Clipboard entry deleted. {LEFT_AFTER_DELETING}"),
         ))
     }
@@ -191,7 +195,8 @@ impl HistoryBackend {
         // The worker validates every target and deletes in one SQL transaction.
         self.delete(targets)?;
         let count = targets.len();
-        Ok(crate::model::completed(OperationKind::DeleteMany,
+        Ok(crate::model::completed(
+            OperationKind::DeleteMany,
             &format!(
                 "{count} clipboard {} deleted. {LEFT_AFTER_DELETING}",
                 if count == 1 { "entry" } else { "entries" }
@@ -207,7 +212,12 @@ impl HistoryBackend {
         let store = self.store()?;
         let revision = store.summary(id, expected)?.revision;
         store.favorite(id, revision, favorite)?;
-        Ok(crate::model::acted(if favorite { EntryAction::Favorite } else { EntryAction::Unfavorite },
+        Ok(crate::model::acted(
+            if favorite {
+                EntryAction::Favorite
+            } else {
+                EntryAction::Unfavorite
+            },
             "Favorite state updated",
         ))
     }
@@ -232,7 +242,8 @@ impl HistoryBackend {
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
         let removed = cleanup(self, |images| images.reconcile(GRACE))?;
-        Ok(crate::model::acted(EntryAction::Cleanup,
+        Ok(crate::model::acted(
+            EntryAction::Cleanup,
             &format!("Clipboard caches cleared; {removed} unreferenced generated files removed"),
         ))
     }

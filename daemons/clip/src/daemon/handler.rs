@@ -75,7 +75,11 @@ impl Handler for ClipDaemon {
         self.api.thumbnail(params).await
     }
 
-    async fn action(&self, params: ActionParams, asker: Asker) -> Answer<OperationResult, NotActed> {
+    async fn action(
+        &self,
+        params: ActionParams,
+        asker: Asker,
+    ) -> Answer<OperationResult, NotActed> {
         let result = self.api.action(params, asker.caller().id()).await?;
         if result.status == OperationStatus::Started {
             asker.follow::<Action>(&result.id);
@@ -131,7 +135,11 @@ impl Handler for ClipDaemon {
         Ok(result)
     }
 
-    async fn publish(&self, params: PublishParams, _: Asker) -> Answer<OperationResult, NotPublished> {
+    async fn publish(
+        &self,
+        params: PublishParams,
+        _: Asker,
+    ) -> Answer<OperationResult, NotPublished> {
         self.api.publish(params).await
     }
 

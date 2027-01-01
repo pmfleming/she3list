@@ -9,7 +9,7 @@ use std::{
 use clip_api::{
     model::{
         Capture, CaptureState, Challenge, Committed, Edit, EntryDetails, EntryThumbnail, History,
-        HistoryRevision, HistoryState, OperationResult, OperationStatus, Search, Seal, Session,
+        HistoryRevision, HistoryState, OperationResult, OperationStatus, Seal, Search, Session,
         Settings, UpdatedSettings,
     },
     params::{
@@ -343,11 +343,7 @@ impl ApiService {
         self.actions.wait_session(&params, owner).await
     }
 
-    pub async fn history_query(
-        &self,
-        params: QueryParams,
-        owner: &str,
-    ) -> Answer<History, NoPage> {
+    pub async fn history_query(&self, params: QueryParams, owner: &str) -> Answer<History, NoPage> {
         let collapse = self.settings.collapse_self_echoes()?;
         // The lock orders clock observations with the snapshots they label: the page
         // carries its own revision. A search takes long, and must not keep every other
@@ -407,10 +403,7 @@ impl ApiService {
         Ok(self.actions.details(params).await?.into())
     }
 
-    pub async fn thumbnail(
-        &self,
-        params: ThumbnailParams,
-    ) -> Answer<EntryThumbnail, NoThumbnail> {
+    pub async fn thumbnail(&self, params: ThumbnailParams) -> Answer<EntryThumbnail, NoThumbnail> {
         self.actions.thumbnail(params).await
     }
 

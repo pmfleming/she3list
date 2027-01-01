@@ -177,13 +177,13 @@ impl SettingsManager {
             }
         };
         let state = SettingsState {
-                recording,
-                load_error,
-                limits: StorePolicy::default(),
-                capture_verified: false,
-                capture_error: Some("Capture state has not been verified".into()),
-                stopped: None,
-            };
+            recording,
+            load_error,
+            limits: StorePolicy::default(),
+            capture_verified: false,
+            capture_error: Some("Capture state has not been verified".into()),
+            stopped: None,
+        };
         let told = watch::Sender::new(state.capture(&capture));
         Self {
             state: StdMutex::new(state),

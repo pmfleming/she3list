@@ -6,11 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 use clip_api::params::FileSelectionOperation;
 use clip_daemon::{
-    Config,
-    backend::ClipboardBackend,
-    client,
-    history::HistoryBackend,
-    history_store::HistoryStore,
+    Config, backend::ClipboardBackend, client, history::HistoryBackend, history_store::HistoryStore,
 };
 
 #[derive(Debug, Parser)]

@@ -142,7 +142,10 @@ async fn a_search_is_read_page_by_page_until_the_history_changes() {
     };
     let (least, most) = (0, clip_api::MAX_QUERY_BYTES as u32);
     let length = Rule::Length { least, most };
-    let range = Rule::Range { least: 1, most: 200 };
+    let range = Rule::Range {
+        least: 1,
+        most: 200,
+    };
     for (params, field, rule) in [
         (long, field_name!("query"), length),
         (many, field_name!("limit"), range),

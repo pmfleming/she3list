@@ -2,7 +2,9 @@ use std::{sync::Arc, time::Instant};
 
 use clip_api::{
     model::{Committed, Edit},
-    params::{ActionParams, EditCancelParams, EditCommitParams, EntryAction, EntryParams, SettingsUpdate},
+    params::{
+        ActionParams, EditCancelParams, EditCommitParams, EntryAction, EntryParams, SettingsUpdate,
+    },
     refusals::{NoEntry, NotActed, NotSaved},
 };
 use shelllist_daemon_core::socket::{Answer, Refused, Secret};
@@ -149,8 +151,18 @@ async fn an_edit_that_is_refused_changes_nothing_and_is_over() {
         ("session", "stale value", 1024, NotSaved::NoSession),
         ("revision", "stale value", 1024, changed),
         ("expiry", "stale value", 1024, NotSaved::NoEdit),
-        ("own limit", "stale value", 2, NotSaved::TooLarge { most: 2 }),
-        ("hard limit", &oversized, u64::MAX, NotSaved::TooLarge { most }),
+        (
+            "own limit",
+            "stale value",
+            2,
+            NotSaved::TooLarge { most: 2 },
+        ),
+        (
+            "hard limit",
+            &oversized,
+            u64::MAX,
+            NotSaved::TooLarge { most },
+        ),
     ] {
         let backend = Arc::new(FakeBackend::with_entries(vec![entry()]));
         let service = ClipboardService::new(backend.clone());
@@ -234,7 +246,11 @@ fn settings_out_of_range_are_refused_by_name() {
     for it in [0, MAX_FAVORITES.end() + 1] {
         assert_eq!(field(favorites(it)), Err("max_favorites".into()));
     }
-    for it in [MAX_ENTRY_BYTES.start() - 1, MAX_ENTRY_BYTES.end() + 1, u64::MAX] {
+    for it in [
+        MAX_ENTRY_BYTES.start() - 1,
+        MAX_ENTRY_BYTES.end() + 1,
+        u64::MAX,
+    ] {
         assert_eq!(field(bytes(it)), Err("max_entry_bytes".into()));
     }
     assert_eq!(field(SettingsUpdate::default()), Ok(()));

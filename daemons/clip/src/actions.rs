@@ -201,7 +201,11 @@ impl ClipboardService {
     ) -> Answer<OperationResult, NotPublished> {
         if !is_mime(&params.mime) {
             let field = field_name!("mime");
-            return Err(Invalid { field, rule: Rule::Form }.into());
+            return Err(Invalid {
+                field,
+                rule: Rule::Form,
+            }
+            .into());
         }
         let bytes = params.bytes.reveal_secret().as_ref();
         self.publish_content(field_name!("bytes"), &params.mime, bytes, max_entry_bytes)
@@ -227,7 +231,11 @@ impl ClipboardService {
         max_entry_bytes: u64,
     ) -> Answer<OperationResult, NotPublished> {
         if bytes.is_empty() {
-            return Err(Invalid { field, rule: Rule::Empty }.into());
+            return Err(Invalid {
+                field,
+                rule: Rule::Empty,
+            }
+            .into());
         }
         // Before it is copied.
         crate::selection::validate_size(bytes.len() as u64, max_entry_bytes)?;
@@ -349,7 +357,11 @@ impl ClipboardService {
     ) -> Answer<OperationResult, NotActed> {
         let Some(session_id) = &params.session_id else {
             let field = field_name!("session_id");
-            return Err(Invalid { field, rule: Rule::Missing }.into());
+            return Err(Invalid {
+                field,
+                rule: Rule::Missing,
+            }
+            .into());
         };
         let has_target = self.sessions.validate_paste(session_id, owner).await;
         let has_target =
@@ -370,8 +382,8 @@ impl ClipboardService {
     ) -> Answer<Edit, NotEditable> {
         validate_entry_id(&params.entry_id, field_name!("entry_id"))?;
         let details = self.entry(&params.entry_id, params.revision).await?;
-        let Some(value) = editable_value(details.text, details.entry.kind)
-            .filter(|_| !details.preview_truncated)
+        let Some(value) =
+            editable_value(details.text, details.entry.kind).filter(|_| !details.preview_truncated)
         else {
             return Err(Refused::Said(NotEditable::NotForThis));
         };
@@ -531,7 +543,10 @@ fn validate_region(region: ScreenshotRegion) -> Result<(), Invalid> {
         // Each side alone would do.
         let other = field_name!("height");
         let field = field_name!("width");
-        return Err(Invalid { field, rule: Rule::Against { other } });
+        return Err(Invalid {
+            field,
+            rule: Rule::Against { other },
+        });
     }
     Ok(())
 }
@@ -539,15 +554,30 @@ fn validate_region(region: ScreenshotRegion) -> Result<(), Invalid> {
 pub(crate) fn validate_settings(update: &SettingsUpdate) -> Result<(), Invalid> {
     let entries = update.max_entries.map(i64::from);
     let (least, most) = MAX_ENTRIES.into_inner();
-    in_range(field_name!("max_entries"), entries, least.into(), most.into())?;
+    in_range(
+        field_name!("max_entries"),
+        entries,
+        least.into(),
+        most.into(),
+    )?;
     let favorites = update.max_favorites.map(i64::from);
     let (least, most) = MAX_FAVORITES.into_inner();
-    in_range(field_name!("max_favorites"), favorites, least.into(), most.into())?;
+    in_range(
+        field_name!("max_favorites"),
+        favorites,
+        least.into(),
+        most.into(),
+    )?;
     // What does not fit is above every limit.
     let signed = |bytes| i64::try_from(bytes).unwrap_or(i64::MAX);
     let bytes = update.max_entry_bytes.map(signed);
     let (least, most) = MAX_ENTRY_BYTES.into_inner();
-    in_range(field_name!("max_entry_bytes"), bytes, signed(least), signed(most))
+    in_range(
+        field_name!("max_entry_bytes"),
+        bytes,
+        signed(least),
+        signed(most),
+    )
 }
 
 fn in_range(field: FieldName, value: Option<i64>, least: i64, most: i64) -> Result<(), Invalid> {
@@ -577,9 +607,7 @@ fn complete_text(details: &EntryDetails) -> BackendResult<&str> {
 fn open_url(value: &str) -> BackendResult<OperationResult> {
     let url = Url::parse(value.trim()).map_err(|_| invalid("URL is malformed"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(invalid(
-            "Only HTTP and HTTPS URLs can be opened directly",
-        ));
+        return Err(invalid("Only HTTP and HTTPS URLs can be opened directly"));
     }
     spawn("xdg-open", &[url.as_str()])?;
     Ok(acted(EntryAction::OpenUrl, "URL opened"))
@@ -743,4 +771,3 @@ fn validate_revision(expected: Option<u64>, actual: u64) -> BackendResult<()> {
         _ => Ok(()),
     }
 }
-

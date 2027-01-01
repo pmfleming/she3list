@@ -92,11 +92,7 @@ impl SessionManager {
         Ok(use_session(session))
     }
 
-    pub async fn validate_paste(
-        &self,
-        id: &str,
-        owner: &str,
-    ) -> Result<bool, NoSession> {
+    pub async fn validate_paste(&self, id: &str, owner: &str) -> Result<bool, NoSession> {
         self.with_session(id, owner, |session| session.target.is_some())
             .await
     }
@@ -156,7 +152,11 @@ impl SessionManager {
                     .as_ref()
                     .is_none_or(|task| task.is_finished())
                 {
-                    return Ok(view(id.into(), session.target.is_some(), SessionState::Finished));
+                    return Ok(view(
+                        id.into(),
+                        session.target.is_some(),
+                        SessionState::Finished,
+                    ));
                 }
             }
             sleep(Duration::from_millis(20)).await;
@@ -222,6 +222,10 @@ fn view(id: String, target_available: bool, state: SessionState) -> SessionView 
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 async fn active_target() -> Option<Target> {
     let mut command = Command::new("hyprctl");
     command.args(["-j", "activewindow"]).kill_on_drop(true);
@@ -414,7 +418,10 @@ mod tests {
                 .unwrap();
         assert_eq!(completed.state, SessionState::Finished);
         manager.remove_expired().await;
-        assert_eq!(manager.wait(&id, owner).await.unwrap().state, SessionState::Finished);
+        assert_eq!(
+            manager.wait(&id, owner).await.unwrap().state,
+            SessionState::Finished
+        );
         assert!(manager.hidden(&id, owner).await.is_err());
         assert!(!manager.arm_paste(&id, owner).await);
 

@@ -132,7 +132,9 @@ impl State {
             return;
         }
         let data: &[u8] = match mime {
-            "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" => self.text.reveal_secret().as_bytes(),
+            "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" => {
+                self.text.reveal_secret().as_bytes()
+            }
             "x-kde-passwordManagerHint" => b"secret",
             "application/x-shelllist-sensitive" => b"1",
             _ => return,
@@ -306,7 +308,12 @@ mod tests {
     fn sensitive_markers_are_always_offered_and_invalid_requests_never_open_wayland() {
         assert!(super::MIMES.contains(&"x-kde-passwordManagerHint"));
         assert!(super::MIMES.contains(&"application/x-shelllist-sensitive"));
-        for (text, seconds) in [("", 0), (&*"1".repeat(257), 0), ("123456", 301), ("123456", 9)] {
+        for (text, seconds) in [
+            ("", 0),
+            (&*"1".repeat(257), 0),
+            ("123456", 301),
+            ("123456", 9),
+        ] {
             let text = super::Secret::new(text.to_owned());
             assert!(super::publish(text, seconds).is_err());
         }

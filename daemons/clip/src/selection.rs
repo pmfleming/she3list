@@ -245,14 +245,12 @@ pub(crate) fn validate_size(size: u64, configured_limit: u64) -> BackendResult<(
 }
 
 fn validate_mime(mime: &str) -> BackendResult<()> {
-    is_mime(mime)
-        .then_some(())
-        .ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::InvalidData,
-                "Clipboard MIME type is invalid for Wayland publishing",
-            )
-        })
+    is_mime(mime).then_some(()).ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::InvalidData,
+            "Clipboard MIME type is invalid for Wayland publishing",
+        )
+    })
 }
 
 pub(crate) fn is_mime(mime: &str) -> bool {
@@ -359,9 +357,7 @@ mod tests {
                     .publish_files(operation, uri.to_vec(), limit)
                     .unwrap_err()
                     .kind,
-                crate::backend::BackendErrorKind::TooLarge {
-                    most: limit
-                }
+                crate::backend::BackendErrorKind::TooLarge { most: limit }
             );
         }
         let directory = tempfile::tempdir().unwrap();

@@ -208,7 +208,13 @@ mod tests {
         let large = Refused::Said(NotPublished::TooLarge { most: 7 });
         assert_eq!(refused(Kind::TooLarge { most: 7 }), large);
         // No file of an entry is a matter of a page, so that is a fault.
-        assert!(matches!(refused::<NoPage>(Kind::FileGone), Refused::Failed { .. }));
-        assert!(matches!(refused::<Never>(Kind::Unavailable), Refused::Failed { .. }));
+        assert!(matches!(
+            refused::<NoPage>(Kind::FileGone),
+            Refused::Failed { .. }
+        ));
+        assert!(matches!(
+            refused::<Never>(Kind::Unavailable),
+            Refused::Failed { .. }
+        ));
     }
 }

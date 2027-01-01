@@ -116,21 +116,22 @@ mod tests {
             "editor --in {input} {output}",
             "",
         ] {
-            assert!(ImageEditorCommand::from_lines(invalid).is_err(), "{invalid:?}");
+            assert!(
+                ImageEditorCommand::from_lines(invalid).is_err(),
+                "{invalid:?}"
+            );
         }
         let directory = tempfile::tempdir().expect("temporary directory");
         let input = directory.path().join("input image; $.png");
         let output = directory.path().join("output image; $.png");
         std::fs::write(&input, b"input").expect("write input");
-        let success = ImageEditorCommand::from_lines(
-            "sh\n-c\ncp \"$1\" \"$2\"\neditor\n{input}\n{output}",
-        )
-        .expect("success editor");
+        let success =
+            ImageEditorCommand::from_lines("sh\n-c\ncp \"$1\" \"$2\"\neditor\n{input}\n{output}")
+                .expect("success editor");
         success.run(&input, &output).await.expect("editor succeeds");
         assert_eq!(std::fs::read(&output).unwrap(), b"input");
-        let failure =
-            ImageEditorCommand::from_lines("sh\n-c\nexit 9\neditor\n{input}\n{output}")
-                .expect("failure editor");
+        let failure = ImageEditorCommand::from_lines("sh\n-c\nexit 9\neditor\n{input}\n{output}")
+            .expect("failure editor");
         assert!(failure.run(&input, &output).await.is_err());
     }
 }

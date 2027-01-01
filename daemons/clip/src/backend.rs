@@ -5,8 +5,8 @@ use shelllist_daemon_core::socket::Secret;
 use tokio::sync::broadcast;
 
 use crate::model::{
-    BackendStatus, EntryAction, EntryDetails, EntryThumbnail, HistoryPage, OperationResult, ReplacementResult,
-    SearchPage, SearchRequest,
+    BackendStatus, EntryAction, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
+    ReplacementResult, SearchPage, SearchRequest,
 };
 
 pub const MAX_WAYLAND_SELECTION_BYTES: u64 = clip_api::MAX_CONTENT_BYTES as u64;

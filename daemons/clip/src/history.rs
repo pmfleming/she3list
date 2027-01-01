@@ -391,20 +391,25 @@ impl HistoryBackend {
         }
         self.selection.publish(mime, bytes, max_bytes)?;
         self.selection_changed()?;
-        Ok(crate::model::completed(OperationKind::Publish,
+        Ok(crate::model::completed(
+            OperationKind::Publish,
             "Content published to the Wayland clipboard",
         ))
     }
 
-    fn publish_sensitive_sync(&self, text: Secret<String>, seconds: u16) -> BackendResult<OperationResult> {
+    fn publish_sensitive_sync(
+        &self,
+        text: Secret<String>,
+        seconds: u16,
+    ) -> BackendResult<OperationResult> {
         // Never insert, stage to disk, or fall back to an ordinary publisher.
-        self.selection
-            .publish_sensitive(text, seconds)?;
+        self.selection.publish_sensitive(text, seconds)?;
         // The clipboard no longer holds any history entry.
         if let Err(error) = self.store().and_then(|store| store.clear_current()) {
             tracing::warn!(%error, "Current entry could not be cleared");
         }
-        Ok(crate::model::completed(OperationKind::PublishSensitive,
+        Ok(crate::model::completed(
+            OperationKind::PublishSensitive,
             "Sensitive content copied without history",
         ))
     }
@@ -421,7 +426,8 @@ impl HistoryBackend {
             max_bytes,
         )?;
         self.selection_changed()?;
-        Ok(crate::model::completed(OperationKind::PublishFiles,
+        Ok(crate::model::completed(
+            OperationKind::PublishFiles,
             &format!(
                 "Mirrored {count} {} to the clipboard",
                 if count == 1 { "file" } else { "files" }
@@ -743,7 +749,10 @@ mod tests {
         };
         // Copying an older entry publishes its bytes and makes it current and newest.
         let copied = mutate(&old.id, BackendMutation::Restore { max_bytes: 1024 }).await;
-        assert_eq!(copied.unwrap().kind, OperationKind::Entry(EntryAction::Copy));
+        assert_eq!(
+            copied.unwrap().kind,
+            OperationKind::Entry(EntryAction::Copy)
+        );
         assert_eq!(
             *recorder.0.lock().unwrap(),
             [("text/plain".to_owned(), b"old".to_vec())]

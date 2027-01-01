@@ -6,6 +6,8 @@ use std::{
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
+#[cfg(test)]
+use crate::model::{EntryKind, EntrySummary};
 use crate::{
     backend::{
         BackendError, BackendMutation, BackendResult, ClipboardBackend, EntryTarget, FileSelection,
@@ -17,8 +19,6 @@ use crate::{
         OperationResult, ReplacementResult, acted, completed, paginate,
     },
 };
-#[cfg(test)]
-use crate::model::{EntryKind, EntrySummary};
 
 #[derive(Clone)]
 pub struct FakeBackend {
@@ -299,7 +299,10 @@ impl ClipboardBackend for FakeBackend {
         _region: ScreenshotRegion,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        Ok(completed(OperationKind::Screenshot, "Fake screenshot copied"))
+        Ok(completed(
+            OperationKind::Screenshot,
+            "Fake screenshot copied",
+        ))
     }
 
     async fn publish(
@@ -314,7 +317,10 @@ impl ClipboardBackend for FakeBackend {
                 "Published clipboard content must have a MIME type and non-empty bytes",
             ));
         }
-        Ok(completed(OperationKind::Publish, "Fake clipboard content published"))
+        Ok(completed(
+            OperationKind::Publish,
+            "Fake clipboard content published",
+        ))
     }
 
     async fn publish_files(
@@ -322,7 +328,10 @@ impl ClipboardBackend for FakeBackend {
         _: FileSelection,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        Ok(completed(OperationKind::PublishFiles, "Fake file selection published"))
+        Ok(completed(
+            OperationKind::PublishFiles,
+            "Fake file selection published",
+        ))
     }
 
     async fn mutate(
@@ -347,11 +356,15 @@ impl ClipboardBackend for FakeBackend {
             ));
         }
         match mutation {
-            BackendMutation::Restore { .. } => Ok(acted(EntryAction::Copy, "Fake operation completed")),
+            BackendMutation::Restore { .. } => {
+                Ok(acted(EntryAction::Copy, "Fake operation completed"))
+            }
             BackendMutation::ImageAsFile { .. } => {
                 Ok(acted(EntryAction::ImageAsFile, "Fake operation completed"))
             }
-            BackendMutation::Annotate { .. } => Ok(acted(EntryAction::Annotate, "Fake operation completed")),
+            BackendMutation::Annotate { .. } => {
+                Ok(acted(EntryAction::Annotate, "Fake operation completed"))
+            }
             BackendMutation::Remove => self.remove(opaque_id),
             BackendMutation::SetFavorite(value) => self.favorite(opaque_id, value),
             BackendMutation::Wipe => self.wipe(),

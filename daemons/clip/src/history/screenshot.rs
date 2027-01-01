@@ -13,7 +13,8 @@ use super::operation::{OperationCompletion, OperationControl, private_file, uniq
 use super::{HistoryBackend, run_blocking};
 use crate::{
     backend::{
-        BackendError, BackendErrorKind, BackendResult, InteractiveScreenshot, ScreenshotMode, ScreenshotRegion, operation_error,
+        BackendError, BackendErrorKind, BackendResult, InteractiveScreenshot, ScreenshotMode,
+        ScreenshotRegion, operation_error,
     },
     model::{OperationKind, OperationResult, OperationStatus},
 };
@@ -56,7 +57,8 @@ impl HistoryBackend {
                 .lock()
                 .map_err(|_| super::lock_error())?;
             publish_capture(&backend, &staged.0, max_bytes)?;
-            Ok(crate::model::completed(OperationKind::Screenshot,
+            Ok(crate::model::completed(
+                OperationKind::Screenshot,
                 "Screenshot published to the Wayland clipboard",
             ))
         })

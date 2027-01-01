@@ -43,7 +43,11 @@ fn no_answer<E: fmt::Debug>(why: NoAnswer<E>) -> anyhow::Error {
 }
 
 /// Puts what comes from `content` on the clipboard.
-pub fn publish(runtime_dir: Option<&Path>, mime: String, content: impl std::io::Read) -> Result<()> {
+pub fn publish(
+    runtime_dir: Option<&Path>,
+    mime: String,
+    content: impl std::io::Read,
+) -> Result<()> {
     let mut bytes = Vec::new();
     let most = MAX_CONTENT_BYTES as u64;
     content.take(most + 1).read_to_end(&mut bytes)?;
@@ -91,7 +95,11 @@ pub fn screenshot(runtime_dir: Option<&Path>, screen: bool, annotate: bool) -> R
     anyhow::ensure!(
         last.status.is_over(),
         "Screenshot outcome unknown; do not replay ({})",
-        if matches!(ended, Ended::Closing) { "the daemon stops" } else { "nothing more is told" }
+        if matches!(ended, Ended::Closing) {
+            "the daemon stops"
+        } else {
+            "nothing more is told"
+        }
     );
     anyhow::ensure!(
         last.status == OperationStatus::Completed,
