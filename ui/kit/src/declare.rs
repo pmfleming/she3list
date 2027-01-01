@@ -12,6 +12,7 @@
 
 use gpui::{Div, Role, SharedString, Stateful, StatefulInteractiveElement as _, Toggled};
 
+use crate::buffer::DOT;
 use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
 use crate::status::Tone;
@@ -105,10 +106,8 @@ pub enum Kind {
     Text {
         /// What belongs there.
         name: SharedString,
-        /// The text as it is drawn: dots for a secret that is hidden.
-        value: SharedString,
-        /// It is a secret. Nobody may pass `value` on, whether it is hidden or not.
-        secret: bool,
+        /// What is typed there.
+        value: Typed,
     },
     /// A line of a page with something that can be set in it.
     Field {
@@ -206,6 +205,27 @@ pub enum Kind {
     Ornament,
 }
 
+/// What is typed somewhere, as far as others may know it. Of a secret that is its length,
+/// also while its letters are shown: whatever is made from a description, and whatever
+/// prints one, cannot give it away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// The text.
+    Text(SharedString),
+    /// So many letters of a secret.
+    Secret(usize),
+}
+
+impl Typed {
+    /// As it is told: a dot for each letter of a secret.
+    pub fn told(&self) -> SharedString {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Secret(length) => DOT.repeat(*length).into(),
+        }
+    }
+}
+
 /// What can be true of a thing beside what its [`Kind`] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -254,8 +274,10 @@ impl Kind {
             Self::Slider { .. } => Role::Slider,
             Self::Number { .. } => Role::SpinButton,
             Self::Address { .. } => Role::Group,
-            Self::Text { secret: false, .. } => Role::TextInput,
-            Self::Text { secret: true, .. } => Role::PasswordInput,
+            Self::Text { value, .. } => match value {
+                Typed::Text(_) => Role::TextInput,
+                Typed::Secret(_) => Role::PasswordInput,
+            },
             Self::Field { .. } => Role::Group,
             Self::Search { .. } => Role::Search,
             Self::Tabs => Role::TabList,
@@ -377,10 +399,10 @@ impl Described {
             Kind::Slider { value, .. }
             | Kind::Number { value, .. }
             | Kind::Address { value, .. }
-            | Kind::Text { value, .. }
             | Kind::Picture {
                 value: Some(value), ..
             } => element.aria_value(value.clone()),
+            Kind::Text { value, .. } => element.aria_value(value.told()),
             Kind::Tab { open, at, of, .. } => element
                 .aria_selected(*open)
                 .aria_position_in_set(*at)

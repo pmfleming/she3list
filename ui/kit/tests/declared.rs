@@ -10,7 +10,7 @@ use kit::button::{Button, ButtonData, Place};
 use kit::chart::{Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
-use kit::declare::{Component, Described, Kind, State, components};
+use kit::declare::{Component, Described, Kind, State, Typed, components};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
@@ -39,9 +39,9 @@ use kit::toast::{Toast, ToastData};
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 
-type Draw = fn(&Reporter, &mut App) -> Vec<AnyElement>;
+type Draw = dyn Fn(&Reporter, &mut App) -> Vec<AnyElement>;
 
-struct Stage(Draw);
+struct Stage(Box<Draw>);
 
 impl Render for Stage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -52,7 +52,10 @@ impl Render for Stage {
 
 /// What a screen reader is told of these, one line for each thing, further in for what
 /// is inside another.
-fn told(cx: &mut TestAppContext, draw: Draw) -> Vec<String> {
+fn told(
+    cx: &mut TestAppContext,
+    draw: impl Fn(&Reporter, &mut App) -> Vec<AnyElement> + 'static,
+) -> Vec<String> {
     fn walk(nodes: &serde_json::Value, id: &str, depth: usize, lines: &mut Vec<String>) {
         let node = &nodes[id];
         let said = |key: &str| {
@@ -74,7 +77,7 @@ fn told(cx: &mut TestAppContext, draw: Draw) -> Vec<String> {
         }
     }
     cx.update(|cx| kit::init(cx).unwrap());
-    let (_, cx) = cx.add_window_view(|_, _| Stage(draw));
+    let (_, cx) = cx.add_window_view(|_, _| Stage(Box::new(draw)));
     cx.simulate_accessibility_activation();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -494,17 +497,25 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
     );
 }
 
+/// Not in the description, not when that is printed, and not in what is told.
 #[gpui::test]
-fn a_secret_is_marked_as_one_also_when_it_is_shown(cx: &mut TestAppContext) {
+fn nobody_learns_a_secret_from_what_is_told(cx: &mut TestAppContext) {
     let field = cx.new(|cx| TextField::new(cx).label("Word").secret());
-    field.update(cx, |field, cx| {
-        field.set_text("abc", cx);
-        field.reveal(true, cx);
-        field.set_asleep(Some(because!("Not now").into()), cx);
-        let said = TextField::describe(field);
-        assert!(matches!(said.kind, Kind::Text { secret: true, .. }));
-        assert_eq!(said.asleep, Some(because!("Not now").into()));
-    });
+    field.update(cx, |field, cx| field.set_text("Moss7", cx));
+    for shown in [false, true] {
+        field.update(cx, |field, cx| {
+            field.reveal(shown, cx);
+            let said = TextField::describe(field);
+            let Kind::Text { value, .. } = &said.kind else {
+                panic!("a field for text is {:?}", said.kind);
+            };
+            assert_eq!(*value, Typed::Secret(5));
+            assert!(!format!("{said:?}").contains("Moss"), "{said:?}");
+        });
+        let field = field.clone();
+        let told = told(cx, move |_, _| vec![field.clone().into_any_element()]);
+        assert_eq!(told, ["PasswordInput label=Word value=•••••"]);
+    }
 }
 
 fn row(reporter: &Reporter) -> Row {

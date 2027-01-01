@@ -576,8 +576,7 @@ impl Component for TextField {
     fn describe(data: &Self) -> Described {
         let kind = Kind::Text {
             name: data.label.clone(),
-            value: data.buffer.shown().into(),
-            secret: data.buffer.is_secret(),
+            value: data.buffer.typed(),
         };
         Described::new(kind).asleep(data.asleep.clone())
     }

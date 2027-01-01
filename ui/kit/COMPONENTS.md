@@ -80,7 +80,7 @@ that it is. They are in [declare.rs](src/declare.rs).
 | `Slider` | A value on a line. The hand drags it. | `{ name: SharedString, value: SharedString }` | `Slider` |
 | `Number` | A number that is typed or counted up and down. | `{ name: SharedString, value: SharedString }` | `SpinButton` |
 | `Address` | A network address. Its parts are its numbers. | `{ name: SharedString, value: SharedString }` | `Group` |
-| `Text` | A text that can be typed. | `{ name: SharedString, value: SharedString, secret: bool }` | `TextInput`, `PasswordInput` |
+| `Text` | A text that can be typed. | `{ name: SharedString, value: Typed }` | `TextInput` |
 | `Field` | A line of a page with something that can be set in it. | `{ name: SharedString }` | `Group` |
 | `Search` | The box that the list is searched with. | `{ name: SharedString }` | `Search` |
 | `Tabs` | The line of tabs under a page. Its parts are the tabs. |  | `TabList` |
@@ -93,6 +93,7 @@ that it is. They are in [declare.rs](src/declare.rs).
 | `Question` | A question over the panel, which has to be answered first. | `{ text: SharedString }` | `AlertDialog` |
 | `Message` | Something that comes up by itself. | `{ name: SharedString, text: SharedString, tone: Tone }` | `Alert` |
 | `Status` | The line that says what just happened. | `{ text: SharedString, tone: Tone }` | `Status` |
+| `Key` | A key that stands by itself, and what it does. | `{ name: SharedString }` | `Note` |
 | `Panel` | The whole panel. |  | `Group` |
 | `Words` | Words to read, which nothing can be done with. Assistive technology is not told of them yet. | `{ name: Option<SharedString>, text: SharedString }` | It is not told. |
 | `Holder` | It gives other things their place and says nothing itself. |  | It is not told. |
@@ -860,7 +861,6 @@ The heading over a group of rows.
 A thing in the list. Draws a `RowData`. The fill of the chosen row is drawn by the list, which lets it glide from row to row.
 
 - It is a `Kind::Row`, and reports `Part::Row(id)`. States: `Marked`, `Busy`, `Live`, `Quiet`, `Blocked`, `Gone`.
-- A part of it is a `Kind::Button`, and reports `Part::Command(adds)`.
 - A part of it is a `Kind::Tick`, and reports `Part::Tick(id)`.
 - In [row.rs](src/row.rs), and called "row".
 
@@ -891,7 +891,7 @@ A thing in the list. Draws a `RowData`. The fill of the chosen row is drawn by t
 | `buttons` | [`Vec<ButtonData>`](#button) | What can be done on the row itself; seen on the chosen row only. |
 | `note` | `SharedString` | A few quiet words after its name that tell it from another one. |
 | `ring` | [`Option<Tone>`](#status) | A dashed ring in its tile: something about it is not settled. The sign of a warning takes the colour too. |
-| `adds` | `Option<Id>` | It is not in the list yet. Its tile is hollow, and a press on it is this command, which adds it. |
+| `adds` | [`Option<ButtonData>`](#button) | It is not in the list yet. Its tile is hollow, and is this button, which adds it. Of the button only its name and why it sleeps are seen. |
 
 | Call | What it does |
 |---|---|
@@ -1070,7 +1070,7 @@ A value on a line. Draws a `SliderData`.
 What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 
 - It is a `Kind::Status`.
-- A part of it is a `Kind::Words`. It can sleep, and says why.
+- A part of it is a `Kind::Key`. It can sleep, and says why.
 - In [status.rs](src/status.rs), and called "status line".
 
 | Call | What it does |
@@ -1224,6 +1224,7 @@ A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))
 | `TextField::insert(text: &str, window: &mut Window, cx: &mut Context<Self>)` | Puts `text` in the place of what is selected, as if it were typed. |
 | `TextField::set_ink(ink: Option<Hsla>, cx: &mut Context<Self>)` | Draws the text in another colour, such as that of a failure. |
 | `TextField::set_asleep(asleep: Option<Reason>, cx: &mut Context<Self>)` | Why nothing can be typed now, if it cannot. It can still be read, selected and copied. |
+| `TextField::set_shown(shown: bool, cx: &mut Context<Self>)` | Whether it is on the screen. Nothing is typed into a text that nobody sees. |
 
 **`TextFieldEvent`** What a field reports.
 
