@@ -677,6 +677,30 @@ fn with_unit_pruning_off_bands_are_shown_and_never_selected() {
     );
 }
 
+#[test]
+fn a_band_that_holds_something_pinned_is_left_out_whole_and_the_other_one_is_not() {
+    let profile = Profile::modern();
+    let shown = inventory(&profile, &armed());
+    let kept = profile.path.join(COLD[0]).join("out/libpkg.rlib");
+    let policy = Policy {
+        excluded_projects: vec![kept.clone()],
+        ..armed()
+    };
+    let planned = replan(&shown, &policy, profile.at, Trigger::Manual, u64::MAX);
+    for path in [&profile.path, &profile.path.join("build")] {
+        let planned = planned.candidates.iter().find(|c| c.path == *path);
+        assert_eq!(planned.unwrap().reason, Reason::Pinned);
+    }
+    for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+        clean(&profile, &shown, &policy, trigger);
+    }
+    for unit in COLD {
+        assert!(profile.path.join(unit).exists(), "{unit}");
+    }
+    assert!(kept.exists());
+    assert!(!profile.path.join("incremental/app-1abc").exists());
+}
+
 // A profile with a band of cold units inside it, as plans see them.
 fn measured(name: &str, gib: u64, age_days: u64, band_gib: u64, at: u64) -> Vec<Candidate> {
     let project = format!("/home/u/Projects/{name}");

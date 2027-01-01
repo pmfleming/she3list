@@ -119,11 +119,12 @@ fn a_target_is_not_below_the_floor_and_pins_are_plain_paths() {
 }
 
 #[test]
-fn a_pin_holds_for_everything_below_it_and_for_nothing_beside_it() {
+fn a_pin_holds_for_what_is_in_it_and_what_it_is_in_and_for_nothing_beside_it() {
     let policy = examples::policy();
     let pins = |path: &str| policy.pins(path.as_ref());
     assert!(pins("/home/user/Projects/kept") && pins("/home/user/Projects/kept/target"));
-    assert!(!pins("/home/user/Projects/kept-not") && !pins("/home/user/Projects"));
+    assert!(pins("/home/user/Projects") && pins("/"));
+    assert!(!pins("/home/user/Projects/kept-not") && !pins("/home/user/Projects/other/kept"));
 }
 
 /// What may be dropped when the caller goes away, and what goes on.

@@ -136,3 +136,58 @@ fn a_stopped_removal_goes_on_although_it_has_changed_what_is_left_by_itself() {
     assert_eq!(run.resumed, vec![modules.clone()], "{run:?}");
     assert_eq!(files(&modules), 0);
 }
+
+#[test]
+fn a_cache_that_holds_something_pinned_is_left_out_whole() {
+    let pinned = |config: &Config, path: &Path| Config {
+        policy: Policy {
+            excluded_projects: vec![path.into()],
+            auto_enabled: true,
+            ..config.policy.clone()
+        },
+        ..config.clone()
+    };
+    let at = now() + 31 * DAY;
+    let low = |_: &Path| Ok(crate::model::GIB);
+    for legacy in [true, false] {
+        let (_temp, config, profile) = build_script_profile(legacy);
+        let inside = profile.join(if legacy { "deps" } else { "incremental" });
+        let before = tree_files(&profile);
+        // Selected before the pin was there, and looked at with it.
+        let shown = measured(&config, at, &idle);
+        assert!(shown.candidates.iter().any(|c| c.eligible));
+        let config = pinned(&config, &inside);
+        let planned = measured(&config, at, &idle);
+        let whole = planned.candidates.iter().find(|c| c.path == profile);
+        let whole = whole.unwrap();
+        assert!(!whole.eligible && whole.reason == Reason::Pinned);
+        for snapshot in [&shown, &planned] {
+            for trigger in [Trigger::Manual, Trigger::Shutdown, Trigger::Pressure] {
+                let cleanup = Cleanup {
+                    activity: &idle,
+                    available: &low,
+                    ..Cleanup::live(&config)
+                };
+                let cancel = AtomicBool::new(false);
+                let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);
+                assert_eq!(run.unwrap().removed, 0, "{trigger:?}");
+            }
+        }
+        assert_eq!(tree_files(&profile), before);
+    }
+    // The same for what an earlier cleanup has begun.
+    let (_temp, config, modules) = node_modules();
+    interrupt(&config);
+    let config = pinned(&config, &modules.join("pkg/lib"));
+    let run = manual(&config, &idle);
+    assert_eq!((run.removed, files(&modules)), (0, 3), "{run:?}");
+    assert!(state::interrupted(&config).unwrap().is_empty());
+    // And for an agent session that a request names.
+    let mut scratch = Scratch::new();
+    let notes = scratch.session(SESSION).join("scratchpad/notes.md");
+    scratch.config.policy.excluded_projects = vec![notes.clone()];
+    let snapshot = scratch.measured(now());
+    let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!((run.removed, run.skipped), (0, 1), "{run:?}");
+    assert!(notes.exists());
+}

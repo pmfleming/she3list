@@ -109,7 +109,7 @@ pub struct Policy {
     pub warm_hours: u64,
     pub retention_days: u64,
     pub log_retention_days: u64,
-    /// Absolute paths. Nothing below them is ever eligible. At most
+    /// Absolute paths. Nothing below them is ever eligible, and nothing that they are in. At most
     /// [`MOST_EXCLUDED`](Self::MOST_EXCLUDED).
     pub excluded_projects: Vec<PathBuf>,
     /// Remove units that nobody uses any more from inside Cargo profiles that are in use. It
@@ -213,12 +213,13 @@ impl Policy {
         Ok(())
     }
 
-    /// Whether the owner keeps this path, or a folder that it is in.
+    /// Whether the owner keeps this path, a folder that it is in, or something in it:
+    /// removing it would take what is kept.
     #[must_use]
     pub fn pins(&self, path: &Path) -> bool {
         self.excluded_projects
             .iter()
-            .any(|kept| path.starts_with(kept))
+            .any(|kept| path.starts_with(kept) || kept.starts_with(path))
     }
 }
 
