@@ -1,10 +1,11 @@
 //! A network address with the length of its prefix, and its bits under it.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
@@ -29,6 +30,15 @@ pub struct AddressData {
     pub wrong: Option<usize>,
 }
 
+impl AddressData {
+    /// All of it, as it is written.
+    fn whole(&self) -> String {
+        (self.parts.iter().zip(["", ".", ".", ".", "/"]))
+            .flat_map(|(part, before)| [before, part.as_ref()])
+            .collect()
+    }
+}
+
 /// Draws an [`AddressData`].
 #[derive(IntoElement)]
 pub struct Address {
@@ -46,16 +56,44 @@ impl Address {
     }
 }
 
+impl Component for Address {
+    type Data = AddressData;
+    const NAME: &'static str = "address";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &AddressData) -> Described {
+        let names = ["Number 1", "Number 2", "Number 3", "Number 4", "Length"];
+        let parts = (0..).zip(names).zip(&data.parts);
+        let parts = parts.map(|((at, name), value)| {
+            let kind = Kind::Number {
+                name: name.into(),
+                value: value.clone(),
+            };
+            Described::new(kind)
+                .is(State::Editing, data.held == Some(at))
+                .is(State::Invalid, data.wrong == Some(at))
+                .reports(Part::Field(data.id, Spot::Part(at as u32)))
+        });
+        let kind = Kind::Address {
+            name: data.name.clone(),
+            value: data.whole().into(),
+        };
+        Described::new(kind)
+            .is(State::Editing, data.held.is_some())
+            .is(State::Invalid, data.wrong.is_some())
+            .with(parts)
+    }
+}
+
 impl RenderOnce for Address {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
-        let whole: String = (data.parts.iter().zip(["", ".", ".", ".", "/"]))
-            .flat_map(|(part, before)| [before, part.as_ref()])
-            .collect();
+        let whole = data.whole();
         let mut line = Vec::new();
-        for (at, part) in data.parts.iter().enumerate() {
+        for ((at, part), said) in data.parts.iter().enumerate().zip(&said.parts) {
             if at > 0 {
                 let between = if at == 4 { "/" } else { "." };
                 let dot = div().flex_none().w(px(4.7)).text_color(colours.ink_faint);
@@ -86,12 +124,7 @@ impl RenderOnce for Address {
             } else {
                 shape
             };
-            let spot = Spot::Part(at as u32);
-            line.push(
-                reporter
-                    .attach(shape, Part::Field(id, spot))
-                    .into_any_element(),
-            );
+            line.push(said.put_on(shape, Some(&reporter)).into_any_element());
         }
         let ring = data.held.map(|_| {
             let colour = if data.wrong.is_some() {
@@ -122,12 +155,9 @@ impl RenderOnce for Address {
                         )
                     }))
             });
-        div()
+        let shape = div()
             .id(("address", id))
             .debug_selector(|| format!("shows-{id}-{whole}"))
-            .role(Role::Group)
-            .aria_label(data.name)
-            .aria_value(whole)
             .flex()
             .flex_col()
             .flex_1()
@@ -163,6 +193,7 @@ impl RenderOnce for Address {
                             .h(px(12.))
                             .child(reporter.track(id, false)),
                     ),
-            )
+            );
+        said.put_on(shape, None)
     }
 }

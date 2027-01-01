@@ -1,11 +1,12 @@
 //! The tabs of a page.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::chip::Chip;
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
@@ -69,9 +70,34 @@ impl Tabs {
     }
 }
 
+impl Component for Tabs {
+    type Data = Self;
+    const NAME: &'static str = "tabs";
+    const SCENES: &'static [&'static str] = &["tabs"];
+
+    fn describe(data: &Self) -> Described {
+        let count = data.tabs.len();
+        let tabs = data.tabs.iter().zip(1..).map(|(tab, at)| {
+            let kind = Kind::Tab {
+                name: tab.name.clone(),
+                open: Some(tab.id) == data.chosen,
+                at,
+                of: count,
+            };
+            Described::new(kind)
+                .asleep(tab.asleep.clone())
+                .is(State::Failed, tab.mark == Some(Mark::Error))
+                .is(State::Unsaved, tab.mark == Some(Mark::Unsaved))
+                .reports(Part::Tab(tab.id))
+        });
+        Described::new(Kind::Tabs).with(tabs)
+    }
+}
+
 impl RenderOnce for Tabs {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let Self {
             tabs,
             chosen,
@@ -79,10 +105,9 @@ impl RenderOnce for Tabs {
             lit,
             reporter,
         } = self;
-        let count = tabs.len();
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
-        let tabs = tabs.into_iter().enumerate().map(|(at, tab)| {
+        let tabs = tabs.into_iter().zip(&said.parts).map(|(tab, said)| {
             let open = Some(tab.id) == chosen;
             let asleep = tab.asleep.is_some();
             let ink = match () {
@@ -133,11 +158,6 @@ impl RenderOnce for Tabs {
                 .id(("tab", tab.id))
                 .debug_selector(|| format!("tab-{}", tab.id))
                 .group("tab")
-                .role(Role::Tab)
-                .aria_label(tab.name)
-                .aria_selected(open)
-                .aria_position_in_set(at + 1)
-                .aria_size_of_set(count)
                 .flex()
                 .flex_1()
                 .h_full()
@@ -151,11 +171,10 @@ impl RenderOnce for Tabs {
                         .opacity(if asleep { 0.35 } else { 1. })
                         .child(Chip::new(key, colours.ink_soft))
                 }));
-            reporter.attach(place, Part::Tab(tab.id))
+            said.put_on(place, Some(&reporter))
         });
-        div()
+        let line = div()
             .id("tabs")
-            .role(Role::TabList)
             .flex()
             .flex_none()
             .items_center()
@@ -169,6 +188,7 @@ impl RenderOnce for Tabs {
                 div()
                     .opacity(if leads { 1. } else { 0.35 })
                     .child(Chip::new(key, colours.ink_soft).lit(lit && leads))
-            }))
+            }));
+        said.put_on(line, None)
     }
 }

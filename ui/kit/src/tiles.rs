@@ -2,11 +2,12 @@
 //! the bar in each of them.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use crate::choice::ring;
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
 use crate::seam::{Id, Part, Reporter, Spot};
@@ -52,11 +53,36 @@ pub struct Tiles {
     pub reporter: Reporter,
 }
 
+impl Component for Tiles {
+    type Data = Self;
+    const NAME: &'static str = "tiles";
+    const SCENES: &'static [&'static str] = &["clocks"];
+
+    fn describe(data: &Self) -> Described {
+        let tiles = data.tiles.iter().map(|tile| {
+            let kind = Kind::Option {
+                name: tile.name.clone(),
+                chosen: data.chosen == Some(tile.id),
+            };
+            Described::new(kind)
+                .asleep(tile.asleep)
+                .reports(Part::Field(data.id, Spot::Option(tile.id)))
+        });
+        let kind = Kind::Choice {
+            name: data.name.clone(),
+        };
+        Described::new(kind)
+            .is(State::Editing, data.editing)
+            .with(tiles)
+    }
+}
+
 impl RenderOnce for Tiles {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let field = self.id;
-        let tiles = self.tiles.into_iter().map(|tile| {
+        let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
             let on = self.chosen == Some(tile.id);
             let (ground, over, ink) = if on {
                 (colours.chosen, colours.chosen, colours.on_chosen)
@@ -85,9 +111,6 @@ impl RenderOnce for Tiles {
             let shape = div()
                 .id(("tile", field * 100 + tile.id))
                 .debug_selector(|| format!("option-{field}-{}", tile.id))
-                .role(Role::RadioButton)
-                .aria_label(tile.name.clone())
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .relative()
                 .flex()
                 .flex_col()
@@ -110,17 +133,15 @@ impl RenderOnce for Tiles {
                     radius::CORNER,
                     colours.accent_over,
                 ));
-            self.reporter
-                .attach(shape, Part::Field(field, Spot::Option(tile.id)))
+            said.put_on(shape, Some(&self.reporter))
         });
-        div()
+        let group = div()
             .id(("tiles", field))
-            .role(Role::RadioGroup)
-            .aria_label(self.name)
             .flex()
             .w_full()
             .my(px(5.))
             .gap(space::ITEM)
-            .children(tiles)
+            .children(tiles);
+        said.put_on(group, None)
     }
 }

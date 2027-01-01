@@ -15,12 +15,12 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, px, relative,
-    size,
+    Render, ShapedLine, SharedString, Style, Styled as _, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
 
 use crate::buffer::{Buffer, Step};
+use crate::declare::{Component, Described, Kind, State};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, text};
 
@@ -544,19 +544,31 @@ impl EntityInputHandler for TextField {
     }
 }
 
+impl Component for TextField {
+    type Data = Self;
+    const NAME: &'static str = "text field";
+    const SCENES: &'static [&'static str] = &[
+        "text-at-rest",
+        "text-selected",
+        "text-composing",
+        "text-secret",
+        "text-long",
+    ];
+
+    fn describe(data: &Self) -> Described {
+        let kind = Kind::Text {
+            name: data.label.clone(),
+            value: data.buffer.shown().into(),
+            secret: data.buffer.is_secret(),
+        };
+        Described::new(kind).is(State::Locked, !data.editable)
+    }
+}
+
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let secret = self.buffer.is_secret();
-        let role = if secret {
-            Role::PasswordInput
-        } else {
-            Role::TextInput
-        };
-        div()
+        let text = div()
             .id("text")
-            .role(role)
-            .aria_label(self.label.clone())
-            .aria_value(self.buffer.shown())
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .w_full()
@@ -566,7 +578,8 @@ impl Render for TextField {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
-            .child(Line(cx.entity()))
+            .child(Line(cx.entity()));
+        Self::describe(self).put_on(text, None)
     }
 }
 

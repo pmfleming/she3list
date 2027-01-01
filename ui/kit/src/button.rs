@@ -1,11 +1,12 @@
 //! Buttons, in the four places the design has for them.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::chip::Chip;
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::row::tone_colour;
 use crate::seam::{Id, Part, Reporter};
@@ -151,9 +152,28 @@ impl Button {
     }
 }
 
+impl Component for Button {
+    type Data = ButtonData;
+    const NAME: &'static str = "button";
+    const SCENES: &'static [&'static str] = &["buttons"];
+
+    fn describe(data: &ButtonData) -> Described {
+        let kind = Kind::Button {
+            name: data.name.clone(),
+            on: data.on,
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Busy, data.busy)
+            .is(State::Danger, data.danger)
+            .reports(Part::Command(data.id))
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self {
             data,
             place,
@@ -204,8 +224,6 @@ impl RenderOnce for Button {
         let shape = div()
             .id((name, data.id))
             .debug_selector(|| format!("button-{}", data.id))
-            .role(Role::Button)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_none()
@@ -244,10 +262,6 @@ impl RenderOnce for Button {
                 .pr(px(9.))
                 .gap(space::SMALL),
             Place::Search => shape.h(px(36.)).px(px(7.)).gap(px(5.)),
-        };
-        let shape = match data.on {
-            Some(on) => shape.aria_toggled(if on { Toggled::True } else { Toggled::False }),
-            None => shape,
         };
         let shape = match width {
             Some(width) => shape.w(width),
@@ -295,6 +309,6 @@ impl RenderOnce for Button {
                     .child(sign(Sign::Enter, px(12.), colours.on_accent))
             }))
             .tooltip(tip.build());
-        reporter.attach(shape, Part::Command(data.id))
+        said.put_on(shape, Some(&reporter))
     }
 }

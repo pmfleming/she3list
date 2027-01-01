@@ -2,10 +2,10 @@
 
 use gpui::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, point, px, relative,
+    RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, point, px, relative,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::seam::{Id, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{Palette, radius, text};
@@ -69,9 +69,26 @@ fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette
         .child(div().size_full().rounded(px(2.)).bg(colours.accent_over))
 }
 
+impl Component for Slider {
+    type Data = SliderData;
+    const NAME: &'static str = "slider";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &SliderData) -> Described {
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        };
+        Described::new(kind)
+            .is(State::Editing, data.editing)
+            .is(State::Mixed, !data.several.is_empty())
+    }
+}
+
 impl RenderOnce for Slider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let data = self.data;
         let mixed = !data.several.is_empty();
         let line = div()
@@ -111,12 +128,9 @@ impl RenderOnce for Slider {
             .right_0()
             .top(px(-8.))
             .bottom(px(-8.));
-        div()
+        let shape = div()
             .id(("slider", data.id))
             .debug_selector(|| format!("slider-{}", data.id))
-            .role(Role::Slider)
-            .aria_label(data.name)
-            .aria_value(data.value.clone())
             .flex()
             .flex_1()
             .items_center()
@@ -132,7 +146,8 @@ impl RenderOnce for Slider {
                     .text_right()
                     .whitespace_nowrap()
                     .children((!mixed).then_some(data.value)),
-            )
+            );
+        said.put_on(shape, None)
     }
 }
 
@@ -184,12 +199,28 @@ impl Pair {
     }
 }
 
+impl Component for Pair {
+    type Data = PairData;
+    const NAME: &'static str = "pair";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &PairData) -> Described {
+        let [low, high] = &data.values;
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: format!("{low} to {high}").into(),
+        };
+        Described::new(kind).is(State::Editing, data.held.is_some())
+    }
+}
+
 impl RenderOnce for Pair {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let PairData {
             id,
-            name,
+            name: _,
             lower,
             upper,
             values: [low, high],
@@ -296,16 +327,14 @@ impl RenderOnce for Pair {
                     .bottom(px(-8.))
                     .child(self.reporter.track(id, false)),
             );
-        div()
+        let shape = div()
             .id(("pair", id))
             .debug_selector(|| format!("shows-{id}-{low} to {high}"))
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_value(format!("{low} to {high}"))
             .relative()
             .flex_1()
             .h(PAIR_HEIGHT)
             .rounded(radius::CORNER)
-            .child(line)
+            .child(line);
+        said.put_on(shape, None)
     }
 }

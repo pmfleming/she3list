@@ -6,6 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::ring;
 use crate::seam::{Id, Part, Reporter, Spot};
@@ -111,9 +112,31 @@ impl FieldRow {
     }
 }
 
+impl Component for FieldRow {
+    type Data = FieldData;
+    const NAME: &'static str = "field row";
+    const SCENES: &'static [&'static str] = &["fields", "numbers", "choices"];
+
+    fn describe(data: &FieldData) -> Described {
+        let kind = Kind::Field {
+            name: data.name.clone(),
+        };
+        Described::new(kind)
+            .is(State::Marked, data.marker == Marker::On)
+            .is(State::Editing, data.marker == Marker::Open)
+            .is(State::Invalid, data.trouble == Trouble::Invalid)
+            .is(State::Failed, data.trouble == Trouble::Failed)
+            .is(State::Saving, data.trouble == Trouble::Saving)
+            .is(State::Waiting, data.trouble == Trouble::Waiting)
+            .is(State::Absent, data.trouble == Trouble::Absent)
+            .reports(Part::Field(data.id, Spot::Whole))
+    }
+}
+
 impl RenderOnce for FieldRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let FieldData {
             id,
             sign: name_sign,
@@ -288,8 +311,7 @@ impl RenderOnce for FieldRow {
                 .child(seat)
                 .child(label.child(name)),
         };
-        self.reporter
-            .attach(line.child(value), Part::Field(id, Spot::Whole))
+        said.put_on(line.child(value), Some(&self.reporter))
     }
 }
 
@@ -329,6 +351,16 @@ pub struct Card(Vec<AnyElement>);
 impl gpui::ParentElement for Card {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.0.extend(elements);
+    }
+}
+
+impl Component for Card {
+    type Data = Self;
+    const NAME: &'static str = "card";
+    const SCENES: &'static [&'static str] = &["fields", "numbers"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
     }
 }
 

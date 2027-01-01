@@ -464,8 +464,23 @@ impl Declared {
 
 /// Every component of the kit. A new one is added here; a test says so if it is not.
 pub fn components() -> Vec<Declared> {
-    use crate::switch;
-    vec![Declared::of::<switch::Switch>()]
+    use crate::*;
+    vec![
+        Declared::of::<address::Address>(),
+        Declared::of::<button::Button>(),
+        Declared::of::<choice::Choice>(),
+        Declared::of::<choice::Reel>(),
+        Declared::of::<field_row::Card>(),
+        Declared::of::<field_row::FieldRow>(),
+        Declared::of::<seek::Seek>(),
+        Declared::of::<slider::Pair>(),
+        Declared::of::<slider::Slider>(),
+        Declared::of::<stepper::Stepper>(),
+        Declared::of::<switch::Switch>(),
+        Declared::of::<tabs::Tabs>(),
+        Declared::of::<text_field::TextField>(),
+        Declared::of::<tiles::Tiles>(),
+    ]
 }
 
 /// The files of the kit that hold no component, and what they hold instead. Every other

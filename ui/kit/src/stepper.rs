@@ -1,10 +1,11 @@
 //! A number between a minus and a plus.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
@@ -46,17 +47,40 @@ impl Stepper {
     }
 }
 
+impl Component for Stepper {
+    type Data = StepperData;
+    const NAME: &'static str = "stepper";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &StepperData) -> Described {
+        let step = |spot, name: &'static str| {
+            let kind = Kind::Button {
+                name: name.into(),
+                on: None,
+            };
+            Described::new(kind).reports(Part::Field(data.id, spot))
+        };
+        let kind = Kind::Number {
+            name: data.name.clone(),
+            value: format!("{}{}", data.value, data.unit).into(),
+        };
+        Described::new(kind)
+            .is(State::Editing, data.editing)
+            .is(State::Invalid, data.invalid)
+            .with([step(Spot::Less, "Less"), step(Spot::More, "More")])
+    }
+}
+
 impl RenderOnce for Stepper {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
         let step = |spot, icon, name: &'static str| {
             let shape = div()
                 .id(name)
                 .debug_selector(|| format!("{name}-{id}"))
-                .role(Role::Button)
-                .aria_label(name)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -64,7 +88,10 @@ impl RenderOnce for Stepper {
                 .h_full()
                 .hover(|style| style.bg(colours.control_over))
                 .child(sign(icon, size::SIGN, colours.ink_soft));
-            reporter.attach(shape, Part::Field(id, spot))
+            match said.at(Part::Field(id, spot)) {
+                Some(said) => said.put_on(shape, Some(&reporter)),
+                None => shape,
+            }
         };
         let ring = match () {
             () if data.invalid && data.editing => Some(colours.error),
@@ -85,11 +112,8 @@ impl RenderOnce for Stepper {
         } else {
             number
         };
-        div()
+        let shape = div()
             .id(("stepper", id))
-            .role(Role::SpinButton)
-            .aria_label(data.name)
-            .aria_value(format!("{}{}", data.value, data.unit))
             .relative()
             .flex()
             .flex_none()
@@ -123,6 +147,7 @@ impl RenderOnce for Stepper {
                     .rounded(radius::CORNER)
                     .border_2()
                     .border_color(colour)
-            }))
+            }));
+        said.put_on(shape, None)
     }
 }

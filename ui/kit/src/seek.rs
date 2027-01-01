@@ -2,10 +2,10 @@
 
 use gpui::{
     App, Bounds, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    point, px, size as area,
+    Rgba, SharedString, Styled as _, Window, canvas, div, point, px, size as area,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::seam::{Id, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::text;
@@ -106,13 +106,32 @@ fn bar(at: Pixels, middle: Pixels, more: Pixels, ink: Rgba, window: &mut Window)
     window.paint_quad(gpui::fill(bounds, ink).corner_radii(half.width));
 }
 
+impl Component for Seek {
+    type Data = SeekData;
+    const NAME: &'static str = "seek";
+    const SCENES: &'static [&'static str] = &["seeks"];
+
+    fn describe(data: &SeekData) -> Described {
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        };
+        let aims = matches!(data.mark, SeekMark::Aim(_));
+        let asked = matches!(data.mark, SeekMark::Asked(_));
+        Described::new(kind)
+            .is(State::Editing, aims)
+            .is(State::Busy, asked)
+    }
+}
+
 impl RenderOnce for Seek {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = *palette(cx);
+        let said = Self::describe(&self.data);
         let SeekData {
             id,
-            name,
-            value,
+            name: _,
+            value: _,
             length,
             now,
             mark,
@@ -197,12 +216,9 @@ impl RenderOnce for Seek {
                 }
             },
         );
-        div()
+        let shape = div()
             .id(("seek", id))
             .debug_selector(|| format!("seek-{id}"))
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_value(value)
             .relative()
             .w_full()
             .h(HEIGHT)
@@ -216,6 +232,7 @@ impl RenderOnce for Seek {
                     .text_color(colours.ink)
                     .child(length)
             }))
-            .child(self.reporter.track(id, true))
+            .child(self.reporter.track(id, true));
+        said.put_on(shape, None)
     }
 }

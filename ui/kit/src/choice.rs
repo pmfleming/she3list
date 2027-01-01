@@ -2,10 +2,11 @@
 
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Rgba, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::scroll::ScrollArea;
 use crate::seam::{Id, Part, Reporter, Spot};
@@ -80,11 +81,31 @@ impl ChoiceData {
             _ => Pick::No,
         }
     }
+
+    /// What a choice says of itself, however its options are laid out.
+    fn describe(&self) -> Described {
+        let options = self.options.iter().map(|option| {
+            let pick = self.pick(option);
+            let kind = Kind::Option {
+                name: option.name.clone(),
+                chosen: pick == Pick::Chosen,
+            };
+            Described::new(kind)
+                .asleep(option.asleep)
+                .is(State::Wanted, pick == Pick::Wanted)
+                .reports(Part::Field(self.id, Spot::Option(option.id)))
+        });
+        let kind = Kind::Choice {
+            name: self.name.clone(),
+        };
+        Described::new(kind)
+            .is(State::Editing, self.editing)
+            .with(options)
+    }
 }
 
 /// The part of an option that all arrangements share.
 fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
-    let name = option.name.clone();
     div()
         .id(("option", option.id))
         .debug_selector(|| {
@@ -95,9 +116,6 @@ fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
             };
             format!("{chosen}-{field}-{}", option.id)
         })
-        .role(Role::RadioButton)
-        .aria_label(name)
-        .aria_selected(pick == Pick::Chosen)
         .flex()
         .items_center()
         .rounded_full()
@@ -131,13 +149,24 @@ impl Choice {
     }
 }
 
+impl Component for Choice {
+    type Data = ChoiceData;
+    const NAME: &'static str = "choice";
+    const SCENES: &'static [&'static str] = &["choices"];
+
+    fn describe(data: &ChoiceData) -> Described {
+        data.describe()
+    }
+}
+
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self { data, reporter } = self;
         let field = data.id;
         let pictures = data.arrangement == Arrangement::Pictures;
-        let entry = |it: &OptionData| {
+        let entry = |(it, said): (&OptionData, &Described)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_accent,
@@ -195,25 +224,24 @@ impl RenderOnce for Choice {
                     .whitespace_nowrap()
                     .child(it.name.clone())
             };
-            reporter.attach(shape, Part::Field(field, Spot::Option(it.id)))
+            said.put_on(shape, Some(&reporter))
         };
         let count = data.options.len().max(1);
         let columns = match data.arrangement {
             Arrangement::Lines(columns) => columns.max(1),
             _ => count,
         };
-        let lines = data.options.chunks(columns).map(|line| {
+        let options: Vec<_> = data.options.iter().zip(&said.parts).collect();
+        let lines = options.chunks(columns).map(|line| {
             let empty = columns - line.len();
             div()
                 .flex()
                 .gap(space::HAIR)
-                .children(line.iter().map(entry))
+                .children(line.iter().copied().map(entry))
                 .children((0..empty).map(|_| div().flex_1()))
         });
         let group = div()
             .id(("choice", field))
-            .role(Role::RadioGroup)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_col()
@@ -223,6 +251,7 @@ impl RenderOnce for Choice {
             .bg(colours.control)
             .children(lines)
             .children(ring(data.editing, radius::CORNER, colours.accent_over));
+        let group = said.put_on(group, None);
         if !pictures {
             return group.flex_1().into_any_element();
         }
@@ -267,9 +296,20 @@ impl Reel {
     }
 }
 
+impl Component for Reel {
+    type Data = ChoiceData;
+    const NAME: &'static str = "reel";
+    const SCENES: &'static [&'static str] = &["choices"];
+
+    fn describe(data: &ChoiceData) -> Described {
+        data.describe()
+    }
+}
+
 impl RenderOnce for Reel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self {
             data,
             lines,
@@ -277,7 +317,7 @@ impl RenderOnce for Reel {
             reporter,
         } = self;
         let field = data.id;
-        let entries = data.options.iter().map(|it| {
+        let entries = data.options.iter().zip(&said.parts).map(|(it, said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_chosen,
@@ -301,7 +341,7 @@ impl RenderOnce for Reel {
                 Pick::Wanted => shape.border_2().border_color(colours.error),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };
-            reporter.attach(shape, Part::Field(field, Spot::Option(it.id)))
+            said.put_on(shape, Some(&reporter))
         });
         let content = div()
             .flex()
@@ -309,10 +349,8 @@ impl RenderOnce for Reel {
             .py(REEL_EDGE)
             .px(px(3.))
             .children(entries);
-        div()
+        let reel = div()
             .id(("reel", field))
-            .role(Role::ListBox)
-            .aria_label(data.name.clone())
             .relative()
             .flex()
             .flex_1()
@@ -321,6 +359,7 @@ impl RenderOnce for Reel {
             .rounded(radius::CORNER)
             .bg(colours.control)
             .child(ScrollArea::new("lines", &handle, content))
-            .children(ring(data.editing, radius::CORNER, colours.accent_over))
+            .children(ring(data.editing, radius::CORNER, colours.accent_over));
+        said.put_on(reel, None)
     }
 }
