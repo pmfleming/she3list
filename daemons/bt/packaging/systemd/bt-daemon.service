@@ -2,6 +2,8 @@
 Description=Shelllist Bluetooth user service
 Documentation=https://github.com/pmfleming/bt-daemon
 After=graphical-session.target bluetooth.target
+# The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=dbus
@@ -10,7 +12,9 @@ ExecStart=@out@/bin/bt-daemon daemon
 StateDirectory=bt-daemon
 StateDirectoryMode=0700
 Restart=on-failure
-RestartSec=2s
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
 # The daemon ends within 30 seconds, and says what did not end in time.
 TimeoutStopSec=40s
 
