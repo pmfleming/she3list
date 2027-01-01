@@ -4,20 +4,32 @@
 //! the standard library. The shell has its own in `ui/client`, which never waits.
 //!
 //! ```no_run
+//! # use shelllist_daemon_core::{api::Daemon, declare_api, socket::{ApiName, Fingerprint, Opening}};
+//! # #[derive(Debug, Clone, Copy)]
+//! # pub struct LampDaemon;
+//! # impl Daemon for LampDaemon {
+//! #     const OPENING: Opening = Opening {
+//! #         name: ApiName::new("lamp"),
+//! #         fingerprint: Fingerprint::from_bytes([0; 32]),
+//! #     };
+//! #     const SOCKET: &'static str = "lamp";
+//! # }
+//! # mod lamp {
+//! #     shelllist_daemon_core::declare_api! {
+//! #         on: socket; daemons: [super::LampDaemon]; table: 0;
+//! #         methods { Dim { name: "dim", params: u8, result: bool, handler: dim, example: 1, } }
+//! #         streams { Changed { name: "changed", state: u8, example: 1, } }
+//! #     }
+//! # }
 //! use std::{ops::ControlFlow, path::Path, time::Duration};
-//! use shelllist_daemon_core::{
-//!     BlockingCaller, CallShape, WatchShape,
-//!     socket::{Event, Never, Opening},
-//! };
+//! use shelllist_daemon_core::BlockingCaller;
 //!
-//! # fn example(opening: Opening) -> Result<(), Box<dyn std::error::Error>> {
-//! const DOUBLE: CallShape<u32, u32, Never> = CallShape::new(1, 16, 16);
-//! const COUNT: WatchShape<(), u32, Never> = WatchShape::new(1, 0, 16);
-//!
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let patience = Duration::from_secs(5);
-//! let mut daemon = BlockingCaller::connect(Path::new("/run/a.sock"), &opening, patience)?;
-//! println!("{}", daemon.call(DOUBLE, &21, patience)?);
-//! let end = daemon.watch(COUNT, &(), patience, |event| {
+//! let socket = Path::new("/run/user/1000/lamp.sock");
+//! let mut daemon = BlockingCaller::connect(LampDaemon, socket, patience)?;
+//! println!("{}", daemon.call::<lamp::Dim>(&20, patience)?);
+//! let end = daemon.watch::<lamp::Changed>(&(), patience, |event| {
 //!     println!("{event:?}");
 //!     ControlFlow::Continue(())
 //! })?;
@@ -28,6 +40,7 @@
 //!
 //! # What it decides
 //!
+//! - It takes the methods and streams of its daemon only. Another one does not compile.
 //! - It never tries again, neither the connection nor a call. Whoever typed the command
 //!   decides that.
 //! - A daemon of another build is [`CannotConnect::Mismatch`], and nothing was asked of it.
@@ -37,25 +50,27 @@
 //!   [`NoAnswer::nothing_happened`].
 //! - An answer over its limit is not kept, and counts as [`Unknown::TooLarge`]. An event
 //!   over its limit counts as one that was missed.
+//! - A method whose work goes on after its answer is called with [`BlockingCaller::call_then`],
+//!   and what follows is read like a watch. With [`BlockingCaller::call`] it is not heard.
 //! - A watch that its reader ends is stopped, and its last frame is waited for.
 //! - Its connection is of no use after an error other than a refusal, and says so again.
 use std::{
     collections::VecDeque,
     error, fmt,
     io::{self, ErrorKind, Read as _, Write as _},
+    marker::PhantomData,
     ops::ControlFlow,
     os::unix::net::UnixStream,
     path::Path,
     time::{Duration, Instant},
 };
 
-use serde::{Serialize, de::DeserializeOwned};
-
 use crate::{
-    CallShape, ReadBuffer, WatchShape,
+    ReadBuffer,
+    api::{Call, CallThen, CallTo, Daemon, Watch, WatchOf},
     socket::{
-        Answer, Arrived, BadFrame, Body, CannotRead, CannotWrite, Ended, Event, FrameReader,
-        FromDaemon, Header as _, Mismatch, OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
+        Arrived, BadFrame, Body, CannotRead, CannotWrite, Ended, Event, FrameReader, FromDaemon,
+        Header as _, Mismatch, OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
     },
 };
 
@@ -173,8 +188,43 @@ impl From<io::Error> for Over {
 /// What came for the number that is open. `None` is a body over its limit.
 type Came = (FromDaemon, Option<Body>);
 
-/// One connection to one daemon. What it decides is in [the module](self).
-pub struct BlockingCaller {
+/// The most bytes of what may come for a number. `None`: nobody reads that kind.
+#[derive(Clone, Copy)]
+struct Most {
+    answer: Option<u32>,
+    event: Option<u32>,
+    ended: Option<u32>,
+}
+
+impl Most {
+    const fn of_call<C: Call>() -> Self {
+        Self {
+            answer: Some(C::MOST_ANSWER),
+            event: None,
+            ended: None,
+        }
+    }
+
+    const fn of_watch<W: Watch>() -> Self {
+        Self {
+            answer: None,
+            event: Some(W::MOST_EVENT),
+            ended: Some(W::MOST_ENDED),
+        }
+    }
+
+    const fn of(self, header: &FromDaemon) -> Option<u32> {
+        match header {
+            FromDaemon::Answer { .. } => self.answer,
+            FromDaemon::Event { .. } => self.event,
+            FromDaemon::Ended { .. } => self.ended,
+        }
+    }
+}
+
+/// One connection to the daemon `D`. What it decides is in [the module](self).
+pub struct BlockingCaller<D> {
+    daemon: PhantomData<D>,
     stream: UnixStream,
     buffer: ReadBuffer,
     frames: FrameReader<FromDaemon>,
@@ -184,18 +234,35 @@ pub struct BlockingCaller {
     over: Option<Over>,
 }
 
-impl BlockingCaller {
+/// What follows the answer of a method whose work goes on. See [`BlockingCaller::call_then`].
+#[must_use = "what follows is not heard without it"]
+pub struct Following<'a, D, W> {
+    caller: &'a mut BlockingCaller<D>,
+    number: u64,
+    patience: Duration,
+    stream: PhantomData<W>,
+}
+
+impl<D: Daemon, W: Watch> Following<'_, D, W> {
+    /// As [`BlockingCaller::watch`].
+    pub fn watch(
+        self,
+        each: impl FnMut(Event<W::State>) -> ControlFlow<()>,
+    ) -> Result<Ended<W::Refused>, NoAnswer<W::Refused>> {
+        self.caller.follow::<W>(self.number, self.patience, each)
+    }
+}
+
+impl<D: Daemon> BlockingCaller<D> {
     /// Connects, and makes sure that the other side is the same build of the same api.
-    pub fn connect(
-        socket: &Path,
-        opening: &Opening,
-        patience: Duration,
-    ) -> Result<Self, CannotConnect> {
+    pub fn connect(_daemon: D, socket: &Path, patience: Duration) -> Result<Self, CannotConnect> {
+        let opening = &D::OPENING;
         let stream = UnixStream::connect(socket).map_err(|error| match error.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => CannotConnect::NotRunning,
             kind => CannotConnect::Failed(kind),
         })?;
         let mut caller = Self {
+            daemon: PhantomData,
             stream,
             buffer: ReadBuffer::default(),
             frames: FrameReader::new(),
@@ -236,21 +303,54 @@ impl BlockingCaller {
     }
 
     /// Calls a method and waits for its answer.
-    pub fn call<P: Serialize, R: DeserializeOwned, E: DeserializeOwned>(
+    pub fn call<C: CallTo<D>>(
         &mut self,
-        shape: CallShape<P, R, E>,
-        parameters: &P,
+        parameters: &C::Params,
         patience: Duration,
-    ) -> Result<R, NoAnswer<E>> {
+    ) -> Result<C::Result, NoAnswer<C::Refused>> {
+        self.ask::<C>(parameters, patience, Most::of_call::<C>())
+            .map(|(result, _)| result)
+    }
+
+    /// Calls a method whose work goes on after its answer, and gives what follows besides the
+    /// result. After a refusal nothing follows.
+    #[allow(clippy::type_complexity, reason = "two types of one method")]
+    pub fn call_then<C: CallTo<D> + CallThen>(
+        &mut self,
+        parameters: &C::Params,
+        patience: Duration,
+    ) -> Result<(C::Result, Following<'_, D, C::Then>), NoAnswer<C::Refused>> {
+        // Both, because what follows can come with the same read as the answer.
+        let most = Most {
+            answer: Some(C::MOST_ANSWER),
+            ..Most::of_watch::<C::Then>()
+        };
+        let (result, number) = self.ask::<C>(parameters, patience, most)?;
+        let following = Following {
+            caller: self,
+            number,
+            patience,
+            stream: PhantomData,
+        };
+        Ok((result, following))
+    }
+
+    fn ask<C: Call>(
+        &mut self,
+        parameters: &C::Params,
+        patience: Duration,
+        most: Most,
+    ) -> Result<(C::Result, u64), NoAnswer<C::Refused>> {
         let until = Instant::now() + patience;
-        let body = Body::write(parameters, shape.parameters()).map_err(NoAnswer::Unwritable)?;
+        let body = C::write_params(parameters).map_err(NoAnswer::Unwritable)?;
         let number = self.next_number();
-        self.send(Outgoing::call(number, shape.method(), body), Some(until))?;
+        self.send(Outgoing::call(number, C::NUMBER, body), Some(until))?;
         loop {
-            match self.next(number, shape.answer(), Some(until))? {
+            match self.next(number, most, Some(until))? {
                 (FromDaemon::Answer { .. }, Some(body)) => {
-                    let answer: Answer<R, E> = body.read().map_err(NoAnswer::Unreadable)?;
-                    return answer.map_err(NoAnswer::Refused);
+                    let answer = C::read_answer(&body).map_err(NoAnswer::Unreadable)?;
+                    let result = answer.map_err(NoAnswer::Refused)?;
+                    return Ok((result, number));
                 }
                 (FromDaemon::Answer { .. }, None) => {
                     return Err(NoAnswer::Refused(Refused::Unknown(Unknown::TooLarge)));
@@ -261,28 +361,37 @@ impl BlockingCaller {
     }
 
     /// Watches until the daemon ends it or `each` gives `Break`. It gives how it ended.
-    pub fn watch<P: Serialize, T: DeserializeOwned, E: DeserializeOwned>(
+    pub fn watch<W: WatchOf<D>>(
         &mut self,
-        shape: WatchShape<P, T, E>,
-        part: &P,
+        part: &W::Part,
         patience: Duration,
-        mut each: impl FnMut(Event<T>) -> ControlFlow<()>,
-    ) -> Result<Ended<E>, NoAnswer<E>> {
-        let mut until = Some(Instant::now() + patience);
-        let body = Body::write(part, shape.part()).map_err(NoAnswer::Unwritable)?;
+        each: impl FnMut(Event<W::State>) -> ControlFlow<()>,
+    ) -> Result<Ended<W::Refused>, NoAnswer<W::Refused>> {
+        let body = W::write_part(part).map_err(NoAnswer::Unwritable)?;
         let number = self.next_number();
-        self.send(Outgoing::watch(number, shape.stream(), body), until)?;
+        let until = Some(Instant::now() + patience);
+        self.send(Outgoing::watch(number, W::NUMBER, body), until)?;
+        self.follow::<W>(number, patience, each)
+    }
+
+    fn follow<W: Watch>(
+        &mut self,
+        number: u64,
+        patience: Duration,
+        mut each: impl FnMut(Event<W::State>) -> ControlFlow<()>,
+    ) -> Result<Ended<W::Refused>, NoAnswer<W::Refused>> {
+        let mut until = Some(Instant::now() + patience);
         let mut stopped = false;
         loop {
-            let event = match self.next(number, shape.event(), until)? {
+            let event = match self.next(number, Most::of_watch::<W>(), until)? {
                 (FromDaemon::Ended { .. }, Some(body)) => {
-                    return body.read().map_err(NoAnswer::Unreadable);
+                    return W::read_ended(&body).map_err(NoAnswer::Unreadable);
                 }
                 (FromDaemon::Ended { .. }, None) => {
                     return Ok(Ended::Refused(Refused::Unknown(Unknown::TooLarge)));
                 }
                 (FromDaemon::Event { .. }, Some(body)) => {
-                    body.read().map_err(NoAnswer::Unreadable)?
+                    W::read_event(&body).map_err(NoAnswer::Unreadable)?
                 }
                 (FromDaemon::Event { .. }, None) => Event::Missed(1),
                 (FromDaemon::Answer { .. }, _) => continue,
@@ -328,7 +437,7 @@ impl BlockingCaller {
     }
 
     /// The next frame of `number`. What comes for others is from calls that were given up.
-    fn next(&mut self, number: u64, most: u32, until: Option<Instant>) -> Result<Came, Over> {
+    fn next(&mut self, number: u64, most: Most, until: Option<Instant>) -> Result<Came, Over> {
         loop {
             while let Some(came) = self.came.pop_front() {
                 if came.0.number() == number {
@@ -354,7 +463,8 @@ impl BlockingCaller {
             };
             let (frames, came) = (&mut self.frames, &mut self.came);
             let read = self.buffer.take(count, |mut bytes| {
-                let limit = |header: &FromDaemon| (header.number() == number).then_some(most);
+                let limit =
+                    |header: &FromDaemon| most.of(header).filter(|_| header.number() == number);
                 while let Some(arrived) = frames.feed(&mut bytes, limit)? {
                     match arrived {
                         Arrived::Frame { header, body } => came.push_back((header, Some(body))),

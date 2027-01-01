@@ -2,7 +2,6 @@
 
 pub mod api;
 pub mod blocking_caller;
-mod call_shape;
 #[expect(
     clippy::disallowed_types,
     clippy::disallowed_methods,
@@ -18,7 +17,6 @@ mod caller;
 mod contract;
 mod decimal;
 pub use blocking_caller::{BlockingCaller, CannotConnect, NoAnswer};
-pub use call_shape::{CallShape, WatchShape};
 pub use caller::{
     ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
 };

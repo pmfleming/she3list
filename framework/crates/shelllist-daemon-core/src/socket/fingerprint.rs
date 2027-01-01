@@ -22,7 +22,6 @@ macro_rules! sources {
 const CORE: &[(&str, &str)] = sources![
     "api.rs",
     "blocking_caller.rs",
-    "call_shape.rs",
     "caller.rs",
     "contract.rs",
     "decimal.rs",
