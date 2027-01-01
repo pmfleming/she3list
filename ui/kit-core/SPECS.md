@@ -95,7 +95,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. On 31 December 2026 the whole core went through in one run of about six minutes: 20,869 lines of Lean, no errors.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 20,924 lines of Lean on 1 January 2027, no errors. On a quiet machine that takes about six minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
@@ -116,4 +116,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are in `proofs/KitCore`, at the root of the repository. Since they were made, `Choice` and `SearchBox` have each got a part `why`. No function reads it, but the types are others now, so the proofs have to be checked again.
+The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`. No function of the core reads it, and no promise speaks of it.
