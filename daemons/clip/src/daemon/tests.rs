@@ -1,0 +1,239 @@
+//! The daemon on its socket, with a history that waits where the test tells it to. What needs
+//! no such thing is in `tests/session.rs`, with a process of its own.
+use std::sync::Arc;
+
+use clip_api::{
+    clipboard::{
+        CancelOperation, EditBegin, EditCancel, HistoryQuery, Interactive, Operation,
+        OperationStatus, WipePrepare,
+    },
+    model::OperationStatus as Status,
+    params::{
+        EditCancelParams, EntryParams, InteractiveScreenshot, OperationParams, QueryParams,
+        ScreenshotMode,
+    },
+    refusals::{NoOperation, NoPage, NotCancelled},
+};
+use shelllist_daemon_core::socket::{Ended, NotDone, Refused};
+use tokio::{sync::oneshot, task::JoinHandle};
+
+use super::{bind, serve};
+use crate::{
+    api::ApiService,
+    backend::ClipboardBackend,
+    fake::{DetailsGate, FakeBackend, text_entry, until_inactive},
+};
+
+#[path = "../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+#[allow(dead_code, reason = "the tests of the process use more of it")]
+mod peer;
+
+type Peer = peer::Peer<clip_api::ClipDaemon>;
+
+const REGION: InteractiveScreenshot = InteractiveScreenshot {
+    mode: ScreenshotMode::Region,
+    annotate: false,
+};
+
+struct Running {
+    folder: tempfile::TempDir,
+    stop: oneshot::Sender<()>,
+    daemon: JoinHandle<anyhow::Result<()>>,
+    backend: Arc<FakeBackend>,
+}
+
+impl Running {
+    async fn start(backend: FakeBackend) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let mine = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(folder.path(), mine).unwrap();
+        let listener = bind(Some(folder.path().into())).await.unwrap();
+        let backend = Arc::new(backend);
+        let api = Arc::new(ApiService::new(backend.clone()));
+        let (stop, stopped) = oneshot::channel();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let daemon = tokio::spawn(serve(api, listener, stopped, std::future::pending()));
+        Self {
+            folder,
+            stop,
+            daemon,
+            backend,
+        }
+    }
+
+    async fn peer(&self) -> Peer {
+        let socket = self.folder.path().join("clip-daemon.sock");
+        Peer::open(clip_api::ClipDaemon, &socket).await.unwrap()
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.daemon.await.unwrap().unwrap();
+    }
+}
+
+fn which(id: &str) -> OperationParams {
+    OperationParams {
+        operation_id: id.into(),
+    }
+}
+
+/// Work that goes on until the sender of it says how it ended.
+fn work(count: usize) -> (Vec<oneshot::Sender<bool>>, FakeBackend) {
+    let (finish, waiting) = (0..count).map(|_| oneshot::channel()).unzip();
+    (finish, FakeBackend::default().with_operations(waiting))
+}
+
+#[tokio::test]
+async fn a_caller_has_sixteen_operations_and_everybody_together_sixty_four() {
+    let (mut finish, backend) = work(66);
+    let running = Running::start(backend).await;
+    let mut peers = Vec::new();
+    for _ in 0..4 {
+        let mut peer = running.peer().await;
+        let mut ids = Vec::new();
+        for _ in 0..16 {
+            let begun = peer.call::<Interactive>(&REGION).await.unwrap().unwrap();
+            ids.push(begun.id);
+        }
+        let more = peer.call::<Interactive>(&REGION).await.unwrap();
+        assert_eq!(more, Err(Refused::NotDone(NotDone::Busy)));
+        peers.push((peer, ids));
+    }
+    let mut another = running.peer().await;
+    let more = another.call::<Interactive>(&REGION).await.unwrap();
+    assert_eq!(more, Err(Refused::NotDone(NotDone::Busy)));
+    // Somebody else's are not known, and one's own make room when they end.
+    let (peer, ids) = &mut peers[0];
+    let which_one = which(&ids[0]);
+    let theirs = another.call::<OperationStatus>(&which_one).await;
+    let not_known = Err(Refused::Said(NoOperation::NotKnown));
+    assert_eq!(theirs.unwrap(), not_known);
+    finish.remove(0).send(true).unwrap();
+    let mut steps = peer.watch::<Operation>(&ids[0]).await.unwrap();
+    let last = steps.until(|it| it.status.is_over()).await.unwrap();
+    assert_eq!(last.status, Status::Completed);
+    assert_eq!(steps.end().await.unwrap(), Ended::Finished);
+    peer.call::<Interactive>(&REGION).await.unwrap().unwrap();
+
+    // All of one caller end with it, and nobody else's.
+    let (gone, ids) = peers.remove(1);
+    drop(gone);
+    for id in &ids {
+        until_inactive(running.backend.as_ref(), id).await;
+    }
+    another.call::<Interactive>(&REGION).await.unwrap().unwrap();
+    let (peer, ids) = &mut peers[1];
+    for id in ids {
+        let own = peer.call::<OperationStatus>(&which(id)).await.unwrap();
+        assert_eq!(own.unwrap().status, Status::Started);
+    }
+    running.stop().await;
+}
+
+/// Its caller is gone before the daemon has said that it began.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_that_begins_after_its_caller_has_gone_ends_at_once() {
+    let (_finish, mut backend) = work(1);
+    let gate = DetailsGate::new(0);
+    backend.hooks.operation_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut events = running.backend.operation_events();
+    let mut peer = running.peer().await;
+    peer.ask::<Interactive>(&REGION).await.unwrap();
+    gate.entered.notified().await;
+    drop(peer);
+    gate.release.add_permits(1);
+    let started = events.recv().await.unwrap();
+    assert_eq!(started.status, Status::Started);
+    let ended = events.recv().await.unwrap();
+    assert_eq!((ended.id, ended.status), (started.id, Status::Cancelled));
+    assert!(running.backend.active_operations().unwrap().is_empty());
+    assert!(events.try_recv().is_err(), "it was begun once");
+    running.stop().await;
+}
+
+/// The same for an edit, which nobody could save any more: the daemon that stops has to wait
+/// for the call, and what it has begun is let go.
+#[tokio::test]
+async fn a_daemon_that_stops_gives_the_answer_that_it_owes() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::with_entries(vec![text_entry("made-up")]);
+    backend.hooks.details_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut peer = running.peer().await;
+    let params = EntryParams {
+        entry_id: "made-up".into(),
+        revision: None,
+    };
+    let mut edit = peer.ask::<EditBegin>(&params).await.unwrap();
+    gate.entered.notified().await;
+    let Running { stop, daemon, .. } = running;
+    stop.send(()).unwrap();
+    // The daemon begins nothing new, also for somebody whom it knows.
+    loop {
+        match peer.call::<WipePrepare>(&()).await.unwrap() {
+            Ok(_) => tokio::task::yield_now().await,
+            Err(refused) => {
+                assert_eq!(refused, Refused::NotDone(NotDone::Stopping));
+                break;
+            }
+        }
+    }
+    gate.release.add_permits(1);
+    let edit = edit.answer().await.unwrap().unwrap();
+    assert_eq!(edit.value.reveal_secret(), "made-up");
+    daemon.await.unwrap().unwrap();
+}
+
+/// Whoever types asks with every letter. The older question is refused in a word.
+#[tokio::test]
+async fn a_newer_question_ends_the_older_one() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::default();
+    backend.hooks.query_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut peer = running.peer().await;
+    let typed = |query: &str| QueryParams {
+        query: query.into(),
+        ..QueryParams::default()
+    };
+    let mut first = peer.ask::<HistoryQuery>(&typed("o")).await.unwrap();
+    gate.entered.notified().await;
+    let mut second = peer.ask::<HistoryQuery>(&typed("or")).await.unwrap();
+    let ended = first.answer().await.unwrap();
+    assert_eq!(ended, Err(Refused::Said(NoPage::Superseded)));
+    gate.release.add_permits(1);
+    second.answer().await.unwrap().unwrap();
+    running.stop().await;
+}
+
+/// Somebody else can end neither, and what is over is not ended again.
+#[tokio::test]
+async fn an_operation_and_an_edit_are_ended_only_by_whoever_began_them() {
+    let (_finish, waiting) = oneshot::channel();
+    let backend = FakeBackend::with_entries(vec![text_entry("made-up")]);
+    let running = Running::start(backend.with_operations(vec![waiting])).await;
+    let (mut mine, mut theirs) = (running.peer().await, running.peer().await);
+    let params = EntryParams {
+        entry_id: "made-up".into(),
+        revision: Some(1),
+    };
+    let edit = mine.call::<EditBegin>(&params).await.unwrap().unwrap();
+    let edit = EditCancelParams { edit_id: edit.id };
+    let begun = mine.call::<Interactive>(&REGION).await.unwrap().unwrap();
+    let begun = which(&begun.id);
+    let refused = theirs.call::<CancelOperation>(&begun).await.unwrap();
+    assert_eq!(refused, Err(Refused::Said(NotCancelled::NotKnown)));
+    assert_eq!(theirs.call::<EditCancel>(&edit).await.unwrap(), Ok(false));
+    let ended = mine.call::<CancelOperation>(&begun).await.unwrap();
+    assert_eq!(ended.unwrap().status, Status::Cancelled);
+    let refused = mine.call::<CancelOperation>(&begun).await.unwrap();
+    assert_eq!(refused, Err(Refused::Said(NotCancelled::TooLate)));
+    for there in [true, false] {
+        assert_eq!(mine.call::<EditCancel>(&edit).await.unwrap(), Ok(there));
+    }
+    running.stop().await;
+}

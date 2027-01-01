@@ -19,6 +19,8 @@ use crate::{
 
 mod handler;
 mod streams;
+#[cfg(test)]
+mod tests;
 
 /// The daemon as its callers meet it.
 pub struct ClipDaemon {

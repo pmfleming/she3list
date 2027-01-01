@@ -1,0 +1,187 @@
+//! The largest messages, against the limits that the api promises for them, and a reader that
+//! does not take its answers.
+use anyhow::{Result, ensure};
+use clip_api::{
+    MAX_CONTENT_BYTES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
+    clipboard::{
+        Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery, HistoryRevision, Interactive,
+        OperationStatus, Publish, UpdateSettings,
+    },
+    model::{EntryKind, OperationStatus as Status},
+    params::{
+        EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams, PublishParams,
+        QueryParams, ScreenshotMode, SettingsUpdate,
+    },
+    refusals::{NoOperation, NotPublished},
+};
+use shelllist_daemon_core::{
+    api::Call as _,
+    socket::{Refused, Secret},
+};
+use tokio::time::{Duration, sleep, timeout};
+
+use crate::support::{Peer, Session, copied, history, no, peer::PATIENCE, until};
+
+/// The whole content of the clipboard, and not a byte more.
+const MOST: usize = MAX_CONTENT_BYTES;
+
+async fn allow_the_largest(peer: &mut Peer) -> Result<()> {
+    let most = SettingsUpdate {
+        max_entry_bytes: Some(MOST as u64),
+        ..SettingsUpdate::default()
+    };
+    let settings = peer.call::<UpdateSettings>(&most).await?.map_err(no)?;
+    ensure!(settings.settings.max_entry_bytes == MOST as u64);
+    Ok(())
+}
+
+fn content(bytes: usize) -> PublishParams {
+    PublishParams {
+        // As long as one may be.
+        mime: format!("application/{}", "x".repeat(255 - "application/".len())),
+        bytes: Secret::new(vec![0xff; bytes].into()),
+    }
+}
+
+/// It goes through the socket to the clipboard, and from there into the history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_largest_content_is_published_and_a_byte_more_is_not() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    allow_the_largest(&mut peer).await?;
+    let published = peer.call::<Publish>(&content(MOST)).await?.map_err(no)?;
+    assert_eq!(published.status, Status::Completed);
+    let types = session.screen.pastable().unwrap();
+    assert_eq!(types, [content(0).mime]);
+
+    // Refused by the limit of the clipboard, which the settings cannot raise.
+    let refused = peer.call::<Publish>(&content(MOST + 1)).await?;
+    let most = MOST as u64;
+    assert_eq!(refused, Err(Refused::Said(NotPublished::TooLarge { most })));
+    // Nobody even sends what is larger than any message.
+    assert!(peer.call::<Publish>(&content(MOST + 4096)).await.is_err());
+    assert_eq!(session.screen.published(), 1);
+    // The connection is as good as before.
+    peer.call::<HistoryRevision>(&()).await?.map_err(no)?;
+    session.shutdown().await
+}
+
+/// What a program with a text of 64 MiB copies is stored, and only its start is ever sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_largest_entry_is_told_by_its_start() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    allow_the_largest(&mut peer).await?;
+    let text = vec![b'x'; MOST].leak();
+    let entry = copied(&session, &mut peer, "text/plain", text).await?;
+    assert_eq!(entry.byte_size, MOST as u64);
+    let params = EntryParams {
+        entry_id: entry.id,
+        revision: Some(entry.revision),
+    };
+    let details = peer.call::<Details>(&params).await?.map_err(no)?;
+    assert!(details.preview_truncated);
+    assert!(details.text.unwrap().reveal_secret().len() <= MAX_TEXT_BYTES);
+    session.shutdown().await
+}
+
+/// A text of the most that can be edited goes both ways, in letters of four bytes.
+#[tokio::test]
+async fn the_largest_text_is_edited_whole() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let text = "🦀".repeat(MAX_TEXT_BYTES / 4).leak();
+    let entry = copied(&session, &mut peer, "text/plain", text.as_bytes()).await?;
+    let params = EntryParams {
+        entry_id: entry.id,
+        revision: Some(entry.revision),
+    };
+    let edit = peer.call::<EditBegin>(&params).await?.map_err(no)?;
+    assert_eq!(edit.value.reveal_secret(), text);
+    let value = "é".repeat(MAX_TEXT_BYTES / 2);
+    let commit = EditCommitParams {
+        edit_id: edit.id,
+        value: Secret::new(value.clone()),
+        paste_session_id: None,
+    };
+    let committed = peer.call::<EditCommit>(&commit).await?.map_err(no)?;
+    assert_eq!(committed.entry.text.unwrap().reveal_secret(), &value);
+    session.shutdown().await
+}
+
+/// Two hundred entries with the longest names, types and previews there are.
+#[tokio::test]
+async fn the_largest_page_fits() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let mime: &str = format!("text/x-{}", "y".repeat(89)).leak();
+    // The daemon records what is there when it looks, so each has to be seen.
+    for n in 0..=MAX_QUERY_LIMIT {
+        let text = format!("{n:03} {}", "🦀".repeat(200)).leak();
+        copied(&session, &mut peer, mime, text.as_bytes()).await?;
+    }
+    let page = history(&mut peer).await?;
+    assert_eq!(page.entries.len(), MAX_QUERY_LIMIT);
+    assert!(page.next.is_some() && page.current.is_some());
+    for entry in &page.entries {
+        assert_eq!(entry.kind, EntryKind::Text);
+        assert!(entry.preview.len() > 240 && entry.preview.len() <= 256);
+    }
+    let length = HistoryQuery::write_answer(&Ok(page))?.length() as usize;
+    assert!(length > 60_000, "{length}: no large page");
+    assert!(length <= MOST_PAGE_BYTES, "{length}");
+    assert!(MOST_PAGE_BYTES as u32 <= HistoryQuery::MOST_ANSWER);
+    session.shutdown().await
+}
+
+/// A shell that hangs keeps nobody waiting, and what it has begun ends with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_hangs_ends_alone() -> Result<()> {
+    let (mut session, mut healthy) = Session::recording().await?;
+    let text = "🦀".repeat(MAX_TEXT_BYTES / 4).leak();
+    let entry = copied(&session, &mut healthy, "text/plain", text.as_bytes()).await?;
+    let mut changes = healthy.watch::<HistoryChanged>(&()).await?;
+    changes.state().await?;
+    let mut hanging = session.peer().await?;
+    hanging.watch::<HistoryChanged>(&()).await?.state().await?;
+    let region = InteractiveScreenshot {
+        mode: ScreenshotMode::Region,
+        annotate: false,
+    };
+    let theirs = hanging.call::<Interactive>(&region).await?.map_err(no)?;
+    hanging.hang();
+    let params = EntryParams {
+        entry_id: entry.id,
+        revision: None,
+    };
+    for _ in 0..8 {
+        hanging.ask::<Details>(&params).await?;
+    }
+    // Everybody else is answered and told meanwhile, until the daemon gives up on it: then
+    // the one place for a picture is free again.
+    let mut reads = 0;
+    let own = timeout(PATIENCE, async {
+        loop {
+            healthy.call::<HistoryRevision>(&()).await?.map_err(no)?;
+            reads += 1;
+            if let Ok(own) = healthy.call::<Interactive>(&region).await? {
+                return anyhow::Ok(own);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    ensure!(reads > 1, "nothing was waited for");
+    copied(&session, &mut healthy, "text/plain", b"something else").await?;
+    changes.state().await?;
+    let status = |id: &str| OperationParams {
+        operation_id: id.into(),
+    };
+    let refused = healthy.call::<OperationStatus>(&status(&theirs.id)).await?;
+    assert_eq!(refused, Err(Refused::Said(NoOperation::NotKnown)));
+    let mine = healthy.call::<OperationStatus>(&status(&own.id)).await?;
+    assert_eq!(mine.map_err(no)?.status, Status::Started);
+    let query = QueryParams::default();
+    until("the page is whole", async || {
+        let page = healthy.call::<HistoryQuery>(&query).await?.map_err(no)?;
+        Ok((page.total == 2).then_some(()))
+    })
+    .await?;
+    session.shutdown().await
+}
