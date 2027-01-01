@@ -328,3 +328,71 @@ async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() 
     assert_eq!(refused, Refused::Said(why));
     assert_eq!(f.calls().len(), calls, "nothing was started");
 }
+
+async fn build_ahead(f: &Fixture) -> anyhow::Result<i32> {
+    update_worker::cli::administer_as(&f.config, &["build-pending"]).await
+}
+
+/// The system of the pending plan is built once, and nothing else becomes of it until somebody
+/// asks for the update.
+#[tokio::test]
+async fn what_is_pending_is_built_ahead_once_and_not_installed() {
+    let f = approved().await;
+    let id = plan(&f);
+    let lock = f.read("flake/flake.lock");
+    let held = update_worker::fs::lock(&f.config.deployment_lock, false)
+        .unwrap()
+        .unwrap();
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls, "a rebuild is under way");
+    drop(held);
+    build_ahead(&f).await.unwrap();
+    let built: Value = serde_json::from_slice(&f.read("built-lock")).unwrap();
+    assert_eq!(built["nodes"]["nixpkgs"]["locked"]["rev"], revision('c'));
+    let ahead = f.config.state_directory.join("update/ahead");
+    let link = ahead.join(&id).join("build-1");
+    assert_eq!(fs::canonicalize(link).unwrap(), f.root().join("candidate"));
+    assert!(!f.root().join("switch-mode").exists());
+    assert_eq!(f.profile("active"), f.root().join("original"));
+    assert_eq!(f.profile("profile"), f.root().join("original"));
+    assert_eq!(f.read("flake/flake.lock"), lock);
+    assert!(!f.root().join("state/update/attempt.json").exists());
+    assert!(!transaction::Transaction::path(&f.config).exists());
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls, "it was built already");
+    assert_eq!(plan(&f), id);
+    f.system_job(Job::Update(id)).await.unwrap();
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
+    // Nothing is pending, so nothing is kept for it.
+    build_ahead(&f).await.unwrap();
+    assert_eq!(fs::read_dir(ahead).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_plan_that_does_not_build_ahead_is_not_tried_again_by_itself() {
+    let f = approved().await;
+    let id = plan(&f);
+    f.mark("fail-build");
+    assert!(build_ahead(&f).await.is_err());
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls);
+    // It is no attempt of the person, who can still ask for it.
+    assert!(update::last_attempt(&f.config).is_none());
+    fs::remove_file(f.root().join("fail-build")).unwrap();
+    f.system_job(Job::Update(id)).await.unwrap();
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
+}
+
+/// What the last rebuild did not approve is not built either.
+#[tokio::test]
+async fn nothing_is_built_ahead_where_an_update_would_be_refused() {
+    let f = approved().await;
+    fs::write(f.config.flake_directory.join("flake.lock"), b"{}").unwrap();
+    assert_eq!(why_not(&f), Some(WhyNot::LockChanged));
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls);
+}
