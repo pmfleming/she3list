@@ -194,7 +194,7 @@ pub struct Question {
 impl Component for Question {
     type Data = Self;
     const NAME: &'static str = "question";
-    const SCENES: &'static [&'static str] = &["questions", "frame-over"];
+    const SCENES: &'static [&'static str] = &["questions"];
 
     fn describe(data: &Self) -> Described {
         Described::new(Kind::Question {

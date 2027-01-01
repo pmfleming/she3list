@@ -78,9 +78,14 @@ impl Component for Slider {
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &SliderData) -> Described {
+        // No value is drawn while there are several.
+        let value = match data.several[..] {
+            [] => data.value.clone(),
+            _ => SharedString::default(),
+        };
         let kind = Kind::Slider {
             name: data.name.clone(),
-            value: data.value.clone(),
+            value,
         };
         Described::new(kind)
             .asleep(data.asleep.clone())

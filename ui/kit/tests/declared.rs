@@ -134,8 +134,8 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
         [
             "Switch label=Wi-Fi toggled=False",
             "Switch label=Wi-Fi toggled=True",
-            "Switch label=Wi-Fi toggled=Mixed",
-            "Switch label=Wi-Fi toggled=Mixed",
+            "Switch label=Wi-Fi description=On for some toggled=Mixed",
+            "Switch label=Wi-Fi description=Not known toggled=Mixed",
         ]
     );
 }
@@ -171,6 +171,8 @@ fn a_button_is_told_with_its_reason(cx: &mut TestAppContext) {
         };
         let held = ButtonData {
             on: Some(false),
+            busy: true,
+            danger: true,
             ..ButtonData::new(2, Sign::Mic, "Listen")
         };
         let all = [asleep, held].map(|it| Button::new(it, Place::Seat, reporter));
@@ -180,7 +182,7 @@ fn a_button_is_told_with_its_reason(cx: &mut TestAppContext) {
         told,
         [
             "Button label=Play description=Not now",
-            "Button label=Listen toggled=False"
+            "Button label=Listen description=Busy toggled=False"
         ]
     );
 }
@@ -227,8 +229,8 @@ fn the_tabs_say_which_is_open_and_which_sleeps(cx: &mut TestAppContext) {
         [
             "TabList",
             "  Tab label=Main selected=true",
-            "  Tab label=Settings selected=false",
-            "  Tab label=About description=Pick one first selected=false",
+            "  Tab label=Settings description=Not saved selected=false",
+            "  Tab label=About description=Failed · Pick one first selected=false",
         ]
     );
 }
@@ -298,7 +300,7 @@ fn one_of_several_is_told_the_same_way_however_it_is_drawn(cx: &mut TestAppConte
     let options = [
         "RadioGroup label=Mode",
         "  RadioButton label=Quiet toggled=True",
-        "  RadioButton label=Loud toggled=False",
+        "  RadioButton label=Loud description=Asked for, not saved toggled=False",
         "  RadioButton label=Off description=Nothing plays toggled=False",
     ];
     assert_eq!(told[..4], options);
@@ -371,7 +373,7 @@ fn a_value_on_a_line_is_told_in_words(cx: &mut TestAppContext) {
     assert_eq!(
         told,
         [
-            "Slider label=Loudness value=50%",
+            "Slider label=Loudness value= description=Several values",
             "Slider label=Charge value=20% to 80%",
             "Slider label=Place value=1:20",
         ]
@@ -425,7 +427,7 @@ fn a_number_and_an_address_name_their_parts(cx: &mut TestAppContext) {
             "  SpinButton label=Its net: number 1 value=192",
             "  SpinButton label=Its net: number 2 value=0",
             "  SpinButton label=Its net: number 3 value=2",
-            "  SpinButton label=Its net: number 4 value=700",
+            "  SpinButton label=Its net: number 4 value=700 description=Not valid",
             "  SpinButton label=Its net: length value=24",
         ]
     );
@@ -677,13 +679,76 @@ fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
     assert_eq!(
         told,
         [
-            "Heading label=Near by, 2",
-            "ListItem label=Example disk, the old one selected=true",
+            "Heading label=Near by, 2 description=Busy",
+            "ListItem label=Example disk, the old one description=Busy · Out of reach selected=true",
             "  Button label=Save Example disk",
             "    CheckBox label=Pick Example disk, the old one toggled=True",
             "  Button label=Play",
         ]
     );
+}
+
+#[gpui::test]
+fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
+    let told = told(cx, |reporter, _| {
+        let plain = |id, name: &'static str| RowData::new(id, Art::Disk, Hue::Sand, name);
+        let rows = [
+            RowData {
+                live: true,
+                ..plain(1, "Moss")
+            },
+            RowData {
+                quiet: true,
+                ..plain(2, "Fern")
+            },
+            RowData {
+                blocked: true,
+                ..plain(3, "Reed")
+            },
+            RowData {
+                gone: true,
+                ..plain(4, "Slate")
+            },
+        ];
+        let rows = rows.map(|data| Row::new(data, Chosen::No, reporter));
+        rows.map(IntoElement::into_any_element).into()
+    });
+    assert_eq!(
+        told,
+        [
+            "ListItem label=Moss description=In use selected=false",
+            "ListItem label=Fern description=Out of reach selected=false",
+            "ListItem label=Reed description=Not allowed selected=false",
+            "ListItem label=Slate description=Gone selected=false",
+        ]
+    );
+}
+
+/// What stands in the line is told by itself and knows nothing of it. Only words do not.
+#[gpui::test]
+fn what_is_wrong_with_a_field_is_told_once(cx: &mut TestAppContext) {
+    let all = [
+        (Trouble::Invalid, "Not valid", "Not valid"),
+        (Trouble::Failed, "Not saved", "Failed"),
+        (Trouble::Saving, "Being saved", "Being saved"),
+        (Trouble::Waiting, "Waits to be saved", "Waits to be saved"),
+    ];
+    for (trouble, beside, itself) in all {
+        let told = told(cx, move |reporter, _| {
+            let control = field(trouble, Marker::None);
+            let words = FieldData {
+                id: 7,
+                name: "Its net".into(),
+                words: Some("Moss".into()),
+                ..field(trouble, Marker::None)
+            };
+            let line = |data| FieldRow::new(data, div(), reporter).into_any_element();
+            vec![line(control), line(words)]
+        });
+        let beside = format!("Status label=Its name: {beside}");
+        let itself = format!("Group label=Its net value=Moss description={itself}");
+        assert_eq!(told, [beside, itself]);
+    }
 }
 
 #[test]
@@ -790,7 +855,7 @@ fn a_picture_says_what_it_shows(cx: &mut TestAppContext) {
     assert_eq!(
         told,
         [
-            "Image label=Example song",
+            "Image label=Example song description=Gone",
             "Image label=Warmth value=12 to 19 degrees"
         ]
     );

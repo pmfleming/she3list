@@ -86,7 +86,6 @@ impl Component for Address {
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.held.is_some())
-            .is(State::Invalid, data.wrong.is_some())
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with(parts)
             .with_line(data.id)

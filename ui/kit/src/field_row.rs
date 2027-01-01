@@ -127,6 +127,12 @@ impl Component for FieldRow {
             name: data.name.clone(),
             words: data.words.clone(),
         };
+        // What stands there does not know of it. If that is only words, the line says it.
+        let trouble = data.trouble.told().filter(|_| data.words.is_none());
+        let trouble = trouble.map(|(words, tone)| {
+            let text = format!("{}: {words}", data.name).into();
+            Described::new(Kind::Status { text, tone })
+        });
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Marked, data.marker == Marker::On)
@@ -136,7 +142,7 @@ impl Component for FieldRow {
             .is(State::Saving, data.trouble == Trouble::Saving)
             .is(State::Waiting, data.trouble == Trouble::Waiting)
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
-            .with(data.trouble.told(&data.name))
+            .with(trouble)
     }
 }
 
@@ -332,19 +338,15 @@ impl RenderOnce for FieldRow {
 }
 
 impl Trouble {
-    /// What is told of it beside the field that is called `name`.
-    fn told(self, name: &str) -> Option<Described> {
-        let (words, tone) = match self {
+    /// That in words, and how it sounds.
+    fn told(self) -> Option<(&'static str, Tone)> {
+        Some(match self {
             Self::None => return None,
             Self::Invalid => ("Not valid", Tone::Error),
             Self::Failed => ("Not saved", Tone::Error),
             Self::Saving => ("Being saved", Tone::Busy),
             Self::Waiting => ("Waits to be saved", Tone::Warn),
-        };
-        Some(Described::new(Kind::Status {
-            text: format!("{name}: {words}").into(),
-            tone,
-        }))
+        })
     }
 }
 

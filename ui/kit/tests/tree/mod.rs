@@ -8,7 +8,6 @@ use std::collections::HashMap;
 
 use gpui::VisualTestContext;
 use kit::drawn::{self, Drawn};
-use kit::reason::Reason;
 use serde_json::Value;
 
 /// All that is told of the window, as GPUI writes it. GPUI panics if two things cannot be
@@ -68,10 +67,9 @@ pub fn apart(cx: &mut VisualTestContext) -> Vec<String> {
     let put: Vec<Drawn> = (drawn::take().into_iter()).filter(|it| it.told).collect();
     let is = |thing: &Value, drawn: &Drawn| {
         let told = &drawn.said;
-        let why = told.asleep.as_ref().map_or("", |why| Reason::text(why));
         format!("{:?}", told.role().unwrap()) == said(thing, "role")
             && told.name().unwrap_or_default().as_ref() == said(thing, "label")
-            && said(thing, "description").ends_with(why)
+            && said(thing, "description") == told.description().unwrap_or_default().as_ref()
     };
     let mut wrong = Vec::new();
     for thing in &things {

@@ -353,7 +353,7 @@ fn still_looking_is_said_while_it_looks(cx: &mut TestAppContext) {
     let looks = Shed::new(|_, view| (view.bar.look.asleep, view.bar.tone) = (true, Tone::Busy));
     let (_, looks) = told(cx, looks, Vec::new());
     let why = description(&looks, "Button", "Look around");
-    assert_eq!(why, "Still looking");
+    assert_eq!(why, "Busy · Still looking");
     assert!(unsaid().is_empty());
     let rests = Shed::new(|_, view| view.bar.look.asleep = true);
     let (_, rests) = told(cx, rests, Vec::new());

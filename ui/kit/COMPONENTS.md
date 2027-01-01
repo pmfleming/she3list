@@ -47,7 +47,7 @@ How a component is written is in [WRITING.md](WRITING.md), and which words it ta
 | [`StandIn`](#standin) | Ornament | What stands in for a list while there is none. | [page.rs](src/page.rs) | `stand-ins` |
 | [`Artwork`](#artwork) | Picture | The picture of a piece over the whole width, never cut. | [picture.rs](src/picture.rs) | `artwork` |
 | [`Picture`](#picture) | Ornament | The picture over a question, or in the middle of an empty page. | [question.rs](src/question.rs) | `questions`, `stand-ins` |
-| [`Question`](#question) | Question | The card of a question. | [question.rs](src/question.rs) | `questions`, `frame-over` |
+| [`Question`](#question) | Question | The card of a question. | [question.rs](src/question.rs) | `questions` |
 | [`Ring`](#ring) | Ornament | A ring that is filled clockwise from the top. | [ring.rs](src/ring.rs) | `lines`, `toasts` |
 | [`Heading`](#heading) | Heading | The heading over a group of rows. | [row.rs](src/row.rs) | `rows`, `picker` |
 | [`Row`](#row) | Row | A thing in the list. | [row.rs](src/row.rs) | `rows`, `players`, `picker` |
@@ -127,7 +127,7 @@ What can be true of a thing beside what its kind holds.
 
 A network address with the length of its prefix, and its bits under it. Draws an `AddressData`.
 
-- It is a `Kind::Address`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Whole))`. States: `Editing`, `Invalid`. It can sleep, and says why.
+- It is a `Kind::Address`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Whole))`. States: `Editing`. It can sleep, and says why.
 - A part of it is a `Kind::Number`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Part(at as u32)))`. States: `Editing`, `Invalid`. It can sleep, and says why.
 - The hand can drag on its line: it reports `Event::Grab`.
 - In [address.rs](src/address.rs), and called "address".
@@ -414,8 +414,8 @@ A card that holds the fields that belong together.
 
 A line of a page: a sign, a name, and what can be set. Draws a `FieldData` around a value.
 
-- It is a `Kind::Status`.
-- A part of it is a `Kind::Field`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Whole))`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`. It can sleep, and says why.
+- It is a `Kind::Status`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Whole))`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`. It can sleep, and says why.
+- A part of it is a `Kind::Field`.
 - In [field_row.rs](src/field_row.rs), and called "field row".
 
 | Call | What it does |

@@ -300,6 +300,29 @@ pub enum State {
     Locked,
 }
 
+impl State {
+    /// How it is told in words. `None` for what nobody has to be told: where the marker is,
+    /// what takes the keys, and that something removes what its name says it removes.
+    pub fn told(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Marked | Self::Editing | Self::Danger => return None,
+            Self::Busy => "Busy",
+            Self::Mixed => "Several values",
+            Self::Invalid => "Not valid",
+            Self::Failed => "Failed",
+            Self::Saving => "Being saved",
+            Self::Waiting => "Waits to be saved",
+            Self::Unsaved => "Not saved",
+            Self::Wanted => "Asked for, not saved",
+            Self::Live => "In use",
+            Self::Quiet => "Out of reach",
+            Self::Blocked => "Not allowed",
+            Self::Gone => "Gone",
+            Self::Locked => "Only to read",
+        })
+    }
+}
+
 impl Kind {
     /// What assistive technology is told that it is. `None` for what it is not told of.
     pub fn role(&self) -> Option<Role> {
@@ -443,6 +466,25 @@ impl Described {
         self.kind.name()
     }
 
+    /// What assistive technology is told of it beside its name and its value: how it stands,
+    /// and last why it sleeps. GPUI cannot say by itself that something sleeps, that it is at
+    /// work or that it is wrong.
+    pub fn description(&self) -> Option<SharedString> {
+        let position = match self.kind {
+            // Both stand in the middle.
+            Kind::Switch { position, .. } => match position {
+                Position::Mixed => Some("On for some"),
+                Position::Unknown => Some("Not known"),
+                Position::On | Position::Off => None,
+            },
+            _ => None,
+        };
+        let states = self.states.iter().filter_map(|state| state.told());
+        let why = self.asleep.as_ref().map(|why| why.text().as_ref());
+        let all: Vec<&str> = position.into_iter().chain(states).chain(why).collect();
+        (!all.is_empty()).then(|| all.join(" · ").into())
+    }
+
     fn belongs_to(&mut self, component: &'static str) {
         self.component = component;
         for part in &mut self.parts {
@@ -531,9 +573,8 @@ impl Described {
             Kind::Row { chosen, .. } => element.aria_selected(*chosen),
             _ => element,
         };
-        // GPUI cannot say that something sleeps, only why.
-        let element = match &self.asleep {
-            Some(why) => element.aria_description(why.text().clone()),
+        let element = match self.description() {
+            Some(words) => element.aria_description(words),
             None => element,
         };
         let Some(reporter) = reporter else {

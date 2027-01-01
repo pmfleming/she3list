@@ -3,11 +3,13 @@
 #[path = "../../kit/tests/tree/mod.rs"]
 mod tree;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use frame::unsaid::{nothing_unsaid, watch};
 use gallery::Scene;
 use gpui::{AnyView, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use kit::declare::components;
+use kit::drawn;
 use tree::said;
 
 struct Root(AnyView);
@@ -49,6 +51,32 @@ fn what_is_told_is_what_was_put_on(_: &mut TestAppContext) {
         let wrong = tree::apart(&mut open(&scene));
         assert!(wrong.is_empty(), "{}: {}", scene.name, wrong.join("\n"));
     }
+}
+
+/// Who looks for an example of a component finds it in the scenes that it names.
+#[gpui::test]
+fn a_component_is_in_each_scene_that_it_names(_: &mut TestAppContext) {
+    let mut seen = BTreeMap::new();
+    for scene in gallery::scenes() {
+        open(&scene);
+        let drawn = drawn::take().into_iter().filter(|it| it.seen);
+        let names: BTreeSet<_> = drawn.map(|it| it.said.component()).collect();
+        seen.insert(scene.name.to_string(), names);
+    }
+    let mut wrong = Vec::new();
+    for it in components() {
+        for scene in it.scenes.iter().filter(|scene| seen.contains_key(**scene)) {
+            if !seen[*scene].contains(it.type_name()) {
+                wrong.push(format!(
+                    "ui/kit/src/{}: `{}` names the scene {scene:?}, and is not in it. Name one \
+                     that shows it.",
+                    it.file(),
+                    it.type_name()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
 /// Roles that hold others and need no name.
@@ -106,7 +134,7 @@ fn a_switch_that_sleeps_says_why(_: &mut TestAppContext) {
 #[gpui::test]
 fn looking_again_says_why_it_has_to_wait(_: &mut TestAppContext) {
     let why = description("state-refreshing", "Button", "Look around");
-    assert_eq!(why, "Still looking");
+    assert_eq!(why, "Busy · Still looking");
 }
 
 /// Enter opens the page in any case, so the button takes a press and the panel answers it.
