@@ -359,7 +359,7 @@ async fn measure_recorded_in_the_background() -> Result<()> {
 /// How long a panel counts as watching that hangs and reads nothing any more: until the
 /// buffer of its connection is full and a write to it has waited too long.
 #[tokio::test]
-#[ignore = "waits for a full buffer, about six minutes"]
+#[ignore = "waits for a full buffer, about ten minutes"]
 async fn measure_a_watcher_that_hangs() -> Result<()> {
     let session = Session::start(true).await?;
     let files = process(&session)?.join("fd");

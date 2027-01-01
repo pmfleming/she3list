@@ -314,7 +314,12 @@ impl test_api::Handler for Service {
         match part {
             Part::Numbers => States::following(&now, changes),
             Part::Done => States::new(&now, futures::stream::iter([(99, vec![0])])),
-            Part::Newest => States::of(self.newest.subscribe()),
+            Part::Newest => {
+                let values = self.newest.subscribe();
+                // One comes before the state is read.
+                self.newest.send_modify(|(number, _)| *number += 1);
+                States::of(values)
+            }
             Part::Large => States::new(&(0, vec![0; MOST as usize]), futures::stream::empty()),
             Part::Grows => {
                 let later = [(1, vec![0; MOST as usize]), (2, vec![])];

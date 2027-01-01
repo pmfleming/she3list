@@ -611,8 +611,9 @@ pub fn running(pid: Pid) -> bool {
     fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_pid()))
         .is_ok_and(|stat| !stat.contains(") Z"))
 }
+/// Sooner than after the ten seconds that a launcher has: then it would end by itself.
 pub async fn stopped(pid: Pid) -> Result<()> {
-    timeout(DEADLINE, async {
+    timeout(Duration::from_secs(7), async {
         while running(pid) {
             sleep(Duration::from_millis(10)).await;
         }

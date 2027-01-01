@@ -40,10 +40,10 @@ async fn the_value_of_a_channel_is_a_state_and_so_is_each_later_one() {
     let mut peer = door.caller().await;
     door.service.newest.send_replace((5, vec![]));
     peer.watch(1, &Part::Newest).await;
-    assert_eq!(peer.count(1).await, 5);
-    // What was there at the beginning does not come once more.
-    door.service.newest.send_replace((6, vec![]));
     assert_eq!(peer.count(1).await, 6);
+    // What is in the first state does not come once more.
+    door.service.newest.send_replace((7, vec![]));
+    assert_eq!(peer.count(1).await, 7);
     peer.send(Outgoing::stop(1)).await;
     assert_eq!(peer.ended(1).await, Ended::Stopped);
     // The channel can count who watches.
