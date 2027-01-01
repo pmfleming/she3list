@@ -29,9 +29,9 @@ and 18 GiB of Nix store.
 ./check.sh probe --out OUT                            # which Rust Aeneas accepts
 ```
 
-`OUT` must be empty or not exist. The proof repository is `$TV_PROOFS`, or a
-`she3list-proofs` folder found next to the checkout's parent. These commands record
-nothing; `tv prove` runs the same checkers and writes the results to the ledger.
+`OUT` must be empty or not exist. The proofs are in `$TV_PROOFS`, or in
+`proofs/` at the root of the checkout. These commands record nothing; `tv prove`
+runs the same checkers and writes the results to the ledger.
 
 ## Calling the checks from another program
 
@@ -50,7 +50,7 @@ $lean_check --toolchain     # what a toolchain hash covers, as JSON
 ```
 
 Both ignore the caller's `PATH` and tool settings, work on copies inside `OUT`,
-and can run in parallel. Neither writes to the proof repository. `LEAN_NUM_THREADS`
+and can run in parallel. Neither writes to the folder with the proofs. `LEAN_NUM_THREADS`
 and `CARGO_BUILD_JOBS` default to 6. With `CHECK_CARGO_HOME` set to a Cargo home,
 crates come from the downloads in it and nothing is fetched. The two bundled independent checkers ignore the
 limit and use every core for about a second.
@@ -300,7 +300,7 @@ a release build of a proved crate needs `overflow-checks = true`.
 | Lake tried to rebuild modules in the read-only store after I dropped generated C files to save space | Kept them |
 | The Kani repository needs a git submodule to build | Built the front end from the published crate |
 | Lean 4.38 refuses `decide +native` unless an option allows it, so a planted cheat failed too early | The self-test turns the option on, so that the axiom gate is really tested |
-| The proof repository's Lake files can be edited by whoever writes proofs, yet the comparator trusts them | The check supplies its own |
+| The Lake files beside the proofs can be edited by whoever writes proofs, yet the comparator trusts them | The check supplies its own |
 | Aeneas quotes the source path in a Lean comment, so a folder whose name starts with `-` opens a nested comment and the model does not compile | The scripts always pass a relative path |
 | Parallel Cargo runs waited for each other's lock in the shared Cargo home | Each run gets its own; `CHECK_CARGO_HOME` can point crates with dependencies at a shared one |
 | When Aeneas refuses one function, it still writes a model with `sorry` in its place | `lean-check` stops on Aeneas's exit code; the axiom gate would also refuse it |

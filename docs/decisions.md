@@ -29,7 +29,7 @@ does. All others need work that is not done unless a document says so.
 | Specifications are on the code and point to proofs. A higher tier of evidence needs no lower one. | 31 Dec 2026 |
 | Only the owner approves or retires a contract. No tool or agent runs `tv approve` or `tv approve --retire`. | 31 Dec 2026 |
 | For now the key that signs approvals is unlocked by the desktop keyring as it is. That does not stop a program running as the owner from signing, so the rule above is a rule and not a lock. Stronger protection follows if the project matures. | 31 Dec 2026 |
-| The proofs move into this repository, in a folder of their own. The signed approvals are kept in this repository too, in the ledger. | 31 Dec 2026 |
+| The proofs move into this repository, in a folder of their own. Done: `proofs/`. The signed approvals are kept in this repository too, in the ledger. | 31 Dec 2026 |
 | The quality and performance lenses stay in their own repositories and run once for each finished panel, not on every change. | 31 Dec 2026 |
 | The quality lens gates on "no worse than the baseline": every imported package is held to its own baseline, and new crates to the lens's limits. | 31 Dec 2026 |
 | The permanent ledger of proofs and approvals is a tracked file in this repository, beside the contracts. It changes only by commits that the owner makes or approves, and every merge is checked for changes to it. | 31 Dec 2026 |
@@ -86,12 +86,14 @@ does. All others need work that is not done unless a document says so.
 
 | Decided | Date |
 |---|---|
-| `kit.draft.not_lost`: a second F1 keeps the draft that already waits. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| `kit.focus.in_sight`: when the search box goes inactive, the marker moves to the first thing that can be used. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| Escape in a panel's list closes the panel. | 31 Dec 2026 |
+| `kit.draft.not_lost`: a second F1 keeps the draft that already waits. Built; the contract stayed as written. | 31 Dec 2026 |
+| `kit.focus.in_sight`: when the search box goes inactive, the marker moves to the first thing that can be used. Built; the contract stayed as written. | 31 Dec 2026 |
+| `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. Built; the contract stayed as written. | 31 Dec 2026 |
+| Escape in a panel's list closes the panel. An open page is folded away first. Built; the contract is `kit.focus.escape`. | 31 Dec 2026 |
+| Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
 | Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
-| Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs have to be checked again with the new types. | 1 Jan 2027 |
+| Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs hold with the new types: all 49 were checked again. | 1 Jan 2027 |
+| A draft that waits while the value of its field changes is kept, and Escape gives the new value. The cost is known: Enter then saves the older text over the newer value, and the text is in sight before that. Built, for a draft behind the log, the settings or a question. | 1 Jan 2027 |
 
 ## Every panel
 
@@ -175,6 +177,6 @@ Two more decisions about Audio are under "Other panels".
 
 ## Still with the owner
 
-- The twenty questions in `ui/kit-core/ENGINE.md`, section 14, other than Escape: they are best judged by trying the gallery.
+- The twenty questions in `ui/kit-core/ENGINE.md`, section 15, other than Escape in the list: they are best judged by trying the gallery.
 - The checks at the real keyboard in `ui/README.md`, "To check by hand".
 - Reading and signing the contracts.

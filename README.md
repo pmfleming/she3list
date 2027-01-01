@@ -12,6 +12,7 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
 | `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
+| `proofs/` | The Lean proofs of the contracts, and the owner's signed approvals. | [proofs/README.md](proofs/README.md) |
 | `docs/` | What the owner decided, and when. It outranks the other documents. | [docs/decisions.md](docs/decisions.md) |
 
 ## Where it stands
@@ -90,16 +91,17 @@ nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-re
 
 The proof tools (Lean, Aeneas, Kani) are a flake of their own in
 `lenses/tv/toolchain`, because they are large and have their own pins; `tv` builds
-them when it needs them. The proofs live in a repository of their own.
+them when it needs them. The proofs are in `proofs/`, where `tv` finds them.
 
 ```sh
-export TV_LEDGER=… TV_PROOFS=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
+export TV_LEDGER=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
 nix develop -c target/release/tv scan
 nix develop -c target/release/tv prove
 nix develop .#everything -c target/release/tv gate
 ```
 
-`tv prove` also writes the generated Lean files into the proof repository. `tv test`
+`tv prove` also writes the generated Lean files into `proofs/`. They are committed with
+the code they were made from. Only the owner approves or retires a contract. `tv test`
 and `tv gate` run the tests of every package, one after the other. They need
 the shell called `everything`, which has the libraries of the daemons and of GPUI. The
 first run compiles everything, which takes a while and tens of gigabytes.

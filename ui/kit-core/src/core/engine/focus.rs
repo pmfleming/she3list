@@ -1,6 +1,6 @@
 //! Where the marker may go.
 
-use super::{Behind, CommandId, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
+use super::{Behind, CommandId, Effect, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
 use crate::core::field::Zone;
 use crate::core::ids::TabId;
 use crate::core::plain::{around, at, digit, is, place_in};
@@ -237,19 +237,25 @@ impl Engine {
     /// drawing, its chosen part comes back; otherwise the caret is at its
     /// end.
     pub(super) fn focus_search(&mut self) {
-        // The search lies under an open question and cannot have the marker.
-        if self.asks() {
+        if !self.search_can_be_marked() {
             return;
         }
         self.mark_search();
+        self.let_go();
         self.field = None;
-        self.edit = None;
+    }
+
+    /// May the marker go into the search? Not if there is none or it sleeps,
+    /// and not while it lies under a question. The marker then stays where it
+    /// is; after a drawing that is the first thing that can be used.
+    fn search_can_be_marked(&self) -> bool {
+        self.search_open() && !self.asks()
     }
 
     /// The same, but an edit that is open stays open for the moment: whoever
     /// calls this leaves it later, so that what was typed is told.
     pub(super) fn mark_search(&mut self) {
-        if self.focus == Focus::Search || self.asks() {
+        if self.focus == Focus::Search || !self.search_can_be_marked() {
             return;
         }
         self.focus = Focus::Search;
@@ -298,18 +304,43 @@ impl Engine {
         }
     }
 
+    /// Closes an open edit because the marker goes elsewhere. Whoever wants the
+    /// bar to say what became of it has called `leave` before; of a changed
+    /// edit that nobody has left the panel hears.
+    fn let_go(&mut self) {
+        if self.is_changed() && !self.asks() {
+            if let Some(id) = self.field_id() {
+                self.tell(Effect::DraftLost(id));
+            }
+        }
+        self.edit = None;
+    }
+
     /// Puts the marker on a field without opening it.
     pub(super) fn focus_field(&mut self, place: Option<usize>) {
+        self.let_go();
         self.focus = Focus::Field;
         self.field = place;
-        self.edit = None;
+    }
+
+    /// Puts the marker back on a field, if it can be seen there.
+    pub(super) fn focus_seen(&mut self, id: FieldId) {
+        if let Some(place) = self.view.any_field(id) {
+            if self.field_seen(place) {
+                self.focus_field(Some(place));
+            }
+        }
     }
 
     /// Puts the marker into the list.
     pub(super) fn focus_list(&mut self) {
+        // The list lies under an open question and cannot have the marker.
+        if self.asks() {
+            return;
+        }
+        self.let_go();
         self.focus = Focus::List;
         self.field = None;
-        self.edit = None;
     }
 
     /// Can the command be seen? `page_open` asks as if the page were open.

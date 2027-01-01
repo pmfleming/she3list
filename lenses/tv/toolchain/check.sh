@@ -7,20 +7,19 @@
 #   ./check.sh probe --out DIR                      which Rust Aeneas accepts
 #
 # These run a checker and write its documents to DIR. They record nothing: that
-# is what `tv prove` does. The proof repository is $TV_PROOFS, or
-# ../she3list-proofs beside a folder above this checkout. For `lean`, the proof is
-# its <Crate>/Proof.lean unless --proof names another. REPORT.md documents options,
-# exit codes and the documents.
+# is what `tv prove` does. The proofs are in $TV_PROOFS, or in proofs/
+# at the root of this checkout. For `lean`, the proof is its <Crate>/Proof.lean
+# unless --proof names another. REPORT.md documents options, exit codes and the
+# documents.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 examples="$here/../examples"
 proofs="${TV_PROOFS:-}"
 if [ -z "$proofs" ]; then
-  for d in "$here"/../../../../she3list-proofs "$here"/../../../../../she3list-proofs; do
-    [ ! -f "$d/lakefile.toml" ] || { proofs="$d"; break; }
-  done
+  d="$here/../../../proofs"
+  [ ! -f "$d/lakefile.toml" ] || proofs="$d"
 fi
-need_proofs() { [ -n "$proofs" ] || { echo "check.sh: set TV_PROOFS to the proof repository" >&2; exit 3; }; }
+need_proofs() { [ -n "$proofs" ] || { echo "check.sh: set TV_PROOFS to the folder with the proofs" >&2; exit 3; }; }
 run() { local tool="$1"; shift; nix run --cores 6 -j 2 "$here#$tool" -- "$@"; }
 
 # The contracts reach a checker through a folder that `tv` writes.
