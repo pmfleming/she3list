@@ -118,7 +118,7 @@ impl RenderOnce for Gauges {
 #[derive(IntoElement)]
 pub struct Picked {
     /// The first few of them.
-    pub things: Vec<Piece>,
+    pub pieces: Vec<Piece>,
     /// The buttons at the right end.
     pub buttons: Vec<ButtonData>,
     /// Lights the keys.
@@ -141,8 +141,8 @@ impl RenderOnce for Picked {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let said = Self::said(&self);
         let (reporter, lit) = (self.reporter, self.lit);
-        let big = self.things.len() == 1 && self.buttons.is_empty();
-        let things = self.things.into_iter().map(|piece| Picture {
+        let big = self.pieces.len() == 1 && self.buttons.is_empty();
+        let pictures = self.pieces.into_iter().map(|piece| Picture {
             pieces: vec![piece],
             big,
         });
@@ -153,7 +153,7 @@ impl RenderOnce for Picked {
             .h(px(146.))
             .px(space::HAIR)
             .gap(px(18.))
-            .children(things);
+            .children(pictures);
         if self.buttons.is_empty() {
             return said.put_plain(line.justify_center());
         }

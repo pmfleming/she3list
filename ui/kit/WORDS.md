@@ -23,6 +23,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `icon` | `Icon` | What stands for the thing: a sign or a coloured picture. |
 | `art` | `Art` | One of the design's coloured pictures. |
 | `cover` | `Cover` | The picture of a piece, or the sign of its kind. |
+| `pieces` | `Vec<Piece>` | What the picture over a page or a question is made of, from left to right. |
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
@@ -82,6 +83,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `title`, `label`, `caption`, `heading` | `name` |
+| `picture`, `things` | `pieces` |
 | `on_click`, `on_press`, `callback`, `handler` | `reporter` |
 
 ## Where a word that is not used says something else
@@ -89,6 +91,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | Field | What it says |
 |---|---|
 | `Hand::Moved::held` | The left button is down. Nobody asks what the hand has. |
+| `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
 
 ## Words that are not used for a share
 
@@ -136,7 +139,6 @@ and the reason.
 | `Way::broken` | What comes has a measure of its own on the chart. |
 | `Kind::Tab::open` | It is the one that is seen. |
 | `Drawn::seen`, `Drawn::told`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
-| `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
 | `KeyPress::shift`, `KeyPress::ctrl`, `KeyPress::alt`, `KeyPress::meta` | It is held down beside the key. |
 
 ## Not decided
@@ -146,7 +148,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |
 | Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |
 | `mark` has four meanings | What a tab tells in `TabData`, the mark on the line in `SeekData`, a number before the title in `SheetCard`, and signs in `RowData::marks`. |
 | `parts` has two meanings | The numbers of an address in `AddressData`, and keys with their signs in `KeysLine`. |

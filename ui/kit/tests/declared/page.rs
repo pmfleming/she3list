@@ -33,7 +33,7 @@ fn what_gives_buttons_or_a_picture_their_place_says_nothing() {
         reporter: Reporter::none(),
     });
     holds::<Picked>(&Picked {
-        things: Vec::new(),
+        pieces: Vec::new(),
         buttons: Vec::new(),
         lit: false,
         reporter: Reporter::none(),

@@ -667,7 +667,7 @@ impl Looks for TimeWeather {
         let hue = city.map_or(Hue::Steel, |it| tile(self.model.tile(it)).1);
         let name = city.map_or_else(String::new, |it| self.voice().name(it));
         QuestionLook {
-            picture: vec![
+            pieces: vec![
                 Piece::Tile(Sign::Map.into(), hue),
                 Piece::Into,
                 Piece::Plain(Art::Bin.into()),

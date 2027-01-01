@@ -650,7 +650,7 @@ impl Looks for Battery {
         let now = model.battery.as_ref().map_or(0, |it| it.percent);
         if self.state == CALIBRATE {
             return QuestionLook {
-                picture: vec![
+                pieces: vec![
                     cell(now, Fill::Good),
                     Piece::Into,
                     cell(1, Fill::Critical),
@@ -666,7 +666,7 @@ impl Looks for Battery {
         let (at, warn) = reserve.map_or((0, 0), |it| (it.at, it.warn));
         let after = voice.fill("{} s", &[&warn.to_string()]);
         QuestionLook {
-            picture: vec![
+            pieces: vec![
                 cell(at, Fill::Critical),
                 Piece::Into,
                 Piece::Named(Art::Hibernate.into(), after.into()),

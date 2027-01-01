@@ -361,8 +361,8 @@ impl<P: Looks> PanelView<P> {
                 }
                 Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
-                Block::Picked(things, ids) => Picked {
-                    things,
+                Block::Picked(pieces, ids) => Picked {
+                    pieces,
                     buttons: pick(ids).collect(),
                     lit,
                     reporter: reporter.clone(),
@@ -938,7 +938,7 @@ impl<P: Looks> PanelView<P> {
         }
         let mut look = self.panel.question(&self.engine);
         let left = self.engine.seconds_left();
-        for piece in &mut look.picture {
+        for piece in &mut look.pieces {
             if let (Piece::Left(seconds, share), Some(left)) = (piece, left) {
                 (*seconds, *share) = (left, self.share_left().unwrap_or(0.));
             }
@@ -954,7 +954,7 @@ impl<P: Looks> PanelView<P> {
             }
         }
         Some(Question {
-            picture: look.picture,
+            pieces: look.pieces,
             text: look.text,
             fields: fields.map(|at| self.field(at, reporter, cx)).collect(),
             cancel,

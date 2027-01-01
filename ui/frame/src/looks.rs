@@ -365,7 +365,7 @@ pub struct PageLook {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QuestionLook {
     /// The picture. A [`Piece::Left`] gets the seconds of the engine's countdown.
-    pub picture: Vec<Piece>,
+    pub pieces: Vec<Piece>,
     /// The words.
     pub text: SharedString,
 }
@@ -438,7 +438,7 @@ pub trait Looks: Host + Texts + 'static {
     /// The question that is open.
     fn question(&self, engine: &Engine) -> QuestionLook {
         QuestionLook {
-            picture: Vec::new(),
+            pieces: Vec::new(),
             text: match engine.view().question {
                 Some(question) => self.text(question.says).into(),
                 None => SharedString::default(),

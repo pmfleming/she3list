@@ -453,19 +453,16 @@ impl Looks for Gear {
 
     fn question(&self, engine: &Engine) -> QuestionLook {
         let laptop = Piece::Plain(Art::Laptop.into());
-        let (picture, text) = match engine.state() {
+        let (pieces, text) = match engine.state() {
             CONFIRM => {
                 let of = self.dropped();
-                let mut picture = vec![laptop, Piece::Cut];
+                let mut pieces = vec![laptop, Piece::Cut];
                 let shown = if of.len() == 3 { 3 } else { 2 };
-                picture.extend(of.iter().take(shown).map(|at| self.tile(*at)));
+                pieces.extend(of.iter().take(shown).map(|at| self.tile(*at)));
                 if of.len() > 3 {
-                    picture.push(Piece::More(format!("+{}", of.len() - 2).into()));
+                    pieces.push(Piece::More(format!("+{}", of.len() - 2).into()));
                 }
-                (
-                    picture,
-                    self.words.fill("Drop {}?", &[&self.dropped_name()]),
-                )
+                (pieces, self.words.fill("Drop {}?", &[&self.dropped_name()]))
             }
             FORM => (
                 vec![laptop, Piece::Link(Hue::Sage), self.tile(self.here)],
@@ -485,7 +482,7 @@ impl Looks for Gear {
             }
         };
         QuestionLook {
-            picture,
+            pieces,
             text: text.into(),
         }
     }

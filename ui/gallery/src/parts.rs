@@ -343,8 +343,8 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         lit: false,
     };
     let tile = Piece::Tile(Art::Speaker.into(), Hue::Steel);
-    let ask = |picture, text: &'static str, fields, no, act| Question {
-        picture,
+    let ask = |pieces, text: &'static str, fields, no, act| Question {
+        pieces,
         text: text.into(),
         fields,
         cancel: Some(cancel(no)),
@@ -440,7 +440,7 @@ pub fn stand_ins(_: &mut Window, _: &mut App) -> AnyElement {
         ..Default::default()
     };
     let picked = Picked {
-        things: vec![
+        pieces: vec![
             Piece::Tile(Art::Buds.into(), Hue::Steel),
             Piece::Tile(Art::Phone.into(), Hue::Teal),
             Piece::More("+4".into()),
