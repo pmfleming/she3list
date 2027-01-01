@@ -15,7 +15,7 @@ use battery_core::charge::{Guard, Mile, Zone};
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, pair, span, total};
-use battery_core::levels::{Line, levels_fit, reserve_fits};
+use battery_core::levels::{Line, levels_wrong, reserve_wrong};
 use battery_core::model::{
     ANSWER_MS, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, WORK_MS, kind,
 };
@@ -721,7 +721,7 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             }
         }
         // battery.known.absurd
-        prop_assert!(m.reserve().is_none_or(|it| reserve_fits(&it)));
+        prop_assert!(m.reserve().is_none_or(|it| reserve_wrong(&it).is_none()));
         let can_be = |it: &Span| span(pair(it)).is_some();
         let times = m.times();
         prop_assert!(times.is_none_or(|it| can_be(&it.battery) && can_be(&it.plugged)));
@@ -864,7 +864,7 @@ fn nothing_is_made_up(m: &Model, told: &Told) -> Result<(), TestCaseError> {
     prop_assert_eq!(m.battery.is_some(), told.battery.is_some());
     prop_assert_eq!(&m.modes, &told.modes);
     prop_assert_eq!(m.mode_on().is_some(), told.modes.is_some());
-    let reserve = told.sleep.reserve.filter(reserve_fits);
+    let reserve = told.sleep.reserve.filter(|it| reserve_wrong(it).is_none());
     prop_assert!(busy(Kind::Reserve) && reserve.is_some() || m.reserve() == reserve);
     if reserve.is_none() {
         let cannot = told.sleep.hibernate == Can::No;
@@ -1039,7 +1039,7 @@ fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
         }
         // battery.levels.valid
         Want::Levels(levels) => {
-            prop_assert!(levels_fit(levels));
+            prop_assert!(levels_wrong(levels).is_none());
             // battery.ask.offered
             let told = m.battery.as_ref().unwrap().levels;
             let same = [(levels.low, told.low), (levels.critical, told.critical)]
@@ -1047,7 +1047,7 @@ fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
                 .all(|(it, told)| it.does == Does::Keep || it.does == told.does);
             prop_assert!(same || m.modes.is_some());
         }
-        Want::Reserve(reserve) => prop_assert!(reserve_fits(reserve)),
+        Want::Reserve(reserve) => prop_assert!(reserve_wrong(reserve).is_none()),
         // battery.idle.valid
         Want::Idle(idle) => {
             let told = m.idle.unwrap();

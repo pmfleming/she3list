@@ -4,7 +4,7 @@ use battery_core::charge::{Ahead, Doing, Guard, Mile, Zone, minutes};
 use battery_core::clock::{MINUTE, day_of, local, minute_of, weekday};
 use battery_core::draft::{Draft, IdleDraft};
 use battery_core::idle::{Hand, stands, total};
-use battery_core::levels::{Line, Rule};
+use battery_core::levels::{Line, Rule, Wrong};
 use battery_core::model::{Model, Page, Row};
 use battery_core::news::Turn;
 use battery_core::past::Spot;
@@ -517,7 +517,15 @@ impl Voice<'_> {
             Why::InUse => because!("In use already"),
             Why::NoTune => because!("This computer does not have it"),
             Why::NoIdle => because!("Automatic sleep is not available"),
-            Why::NoNumber => because!("That cannot be"),
+            Why::NoNumber(wrong) => match wrong {
+                Wrong::Stop => because!("Stop takes 1 to 100%"),
+                Wrong::Resume => because!("Resume has to be below stop"),
+                Wrong::Critical => because!("Critical cannot be above low"),
+                Wrong::Low => because!("Low takes at most 100%"),
+                Wrong::Reserve => because!("Hibernating takes 1 to 20%"),
+                Wrong::Warning => because!("The warning takes 30 to 300 seconds"),
+                Wrong::Times => because!("Sleep cannot wait longer than 7 days"),
+            },
             Why::NotKnown => because!("Not known how it is set"),
             Why::Unanswered => because!("No answer yet · retry or drop"),
             Why::Resting(rest) => {

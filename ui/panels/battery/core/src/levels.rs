@@ -43,6 +43,26 @@ pub enum Rule {
     Cannot,
 }
 
+/// Which number cannot be asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum Wrong {
+    /// Stop is not between 1 and 100.
+    Stop,
+    /// Resume is not below stop.
+    Resume,
+    /// Critical is above low.
+    Critical,
+    /// Low is above 100.
+    Low,
+    /// It would hibernate above or below where it can.
+    Reserve,
+    /// The warning is too short or too long.
+    Warning,
+    /// It would wait for more than seven days.
+    Times,
+}
+
 /// The lowest charge at which a computer hibernates by itself.
 pub const RESERVE_LOW: u32 = 1;
 /// The highest.
@@ -107,15 +127,33 @@ pub fn stop_within(at: u32, resume: u32) -> u32 {
     between(at, between(resume.saturating_add(1), 0, 100), 100)
 }
 
-/// May these levels be asked for?
-pub fn levels_fit(levels: &Levels) -> bool {
-    levels.critical.at <= levels.low.at && levels.low.at <= 100
+/// What of these limits cannot be asked for.
+pub fn limits_wrong(resume: u32, stop: u32) -> Option<Wrong> {
+    match limits_rule(Some(resume), Some(stop)) {
+        None => None,
+        Some(Rule::Stop) => Some(Wrong::Stop),
+        Some(_) => Some(Wrong::Resume),
+    }
 }
 
-/// May this be asked for?
-pub fn reserve_fits(reserve: &Reserve) -> bool {
-    reserve.at >= RESERVE_LOW
-        && reserve.at <= RESERVE_HIGH
-        && reserve.warn >= WARN_LOW
-        && reserve.warn <= WARN_HIGH
+/// What of these levels cannot be asked for.
+pub fn levels_wrong(levels: &Levels) -> Option<Wrong> {
+    if levels.low.at > 100 {
+        Some(Wrong::Low)
+    } else if levels.critical.at > levels.low.at {
+        Some(Wrong::Critical)
+    } else {
+        None
+    }
+}
+
+/// What of this cannot be asked for.
+pub fn reserve_wrong(reserve: &Reserve) -> Option<Wrong> {
+    if reserve.at < RESERVE_LOW || reserve.at > RESERVE_HIGH {
+        Some(Wrong::Reserve)
+    } else if reserve.warn < WARN_LOW || reserve.warn > WARN_HIGH {
+        Some(Wrong::Warning)
+    } else {
+        None
+    }
 }

@@ -14,7 +14,7 @@ use battery_core::charge::{Ahead, Doing, Guard, Mile, OLD, Zone};
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
-use battery_core::levels::{Line, Rule, stop_within};
+use battery_core::levels::{Line, Rule, Wrong, stop_within};
 use battery_core::model::{
     ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS, kind,
 };
@@ -469,7 +469,9 @@ fn a_limit_is_only_asked_for_if_it_can_be() {
     m.drag_line(20);
     assert_eq!(m.line_at(Line::Stop), Some(56), "not under the other one");
     let turn = m.wish(start(), Wish::Limits(90, 80));
-    assert_eq!(turn.says, Some(Word::Why(Why::NoNumber)));
+    assert_eq!(turn.says, Some(Word::Why(Why::NoNumber(Wrong::Resume))));
+    let why = m.why(Wish::Limits(90, 101));
+    assert_eq!(why, Some(Why::NoNumber(Wrong::Stop)));
 }
 
 /// `battery.limits.holds`
@@ -611,10 +613,19 @@ fn the_levels_keep_their_order() {
         at: 0,
         warn: 60,
     };
-    assert_eq!(m.why(Wish::Reserve(reserve)), Some(Why::NoNumber));
-    let mut wrong = levels();
-    wrong.critical.at = 30;
-    assert_eq!(m.why(Wish::Levels(wrong)), Some(Why::NoNumber));
+    let wrong = |wrong| Some(Why::NoNumber(wrong));
+    assert_eq!(m.why(Wish::Reserve(reserve)), wrong(Wrong::Reserve));
+    let reserve = Reserve {
+        at: 5,
+        warn: 301,
+        ..reserve
+    };
+    assert_eq!(m.why(Wish::Reserve(reserve)), wrong(Wrong::Warning));
+    let mut over = levels();
+    over.critical.at = 30;
+    assert_eq!(m.why(Wish::Levels(over.clone())), wrong(Wrong::Critical));
+    over.low.at = 101;
+    assert_eq!(m.why(Wish::Levels(over)), wrong(Wrong::Low));
 }
 
 /// `battery.levels.off`
@@ -1446,7 +1457,7 @@ fn it_does_not_hibernate_after_more_than_seven_days() {
         battery: days(720, 10_000),
         ..idle()
     });
-    assert_eq!(m.why(long), Some(Why::NoNumber));
+    assert_eq!(m.why(long), Some(Why::NoNumber(Wrong::Times)));
     // There is no time left after the first one.
     told.idle.as_mut().unwrap().battery = days(10_080, 0);
     let mut m = panel_of(told.clone());

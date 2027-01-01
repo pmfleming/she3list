@@ -1,6 +1,7 @@
 //! What there is to show and to say, as facts. The view has the words for them.
 
 use crate::charge::{Guard, Zone, done_at};
+use crate::levels::Wrong;
 use crate::model::{Kind, Model, Page, Row, Trouble};
 use crate::seam::{
     Can, Cause, Does, Idle, Levels, Mode, Outlook, Pack, PackId, Phase, Reserve, Rest, Span, Tune,
@@ -92,8 +93,8 @@ pub enum Why {
     NoTune,
     /// Nothing sleeps by itself here.
     NoIdle,
-    /// The number cannot be.
-    NoNumber,
+    /// This number cannot be.
+    NoNumber(Wrong),
     /// What is set now is not known.
     NotKnown,
     /// No answer came the last time.

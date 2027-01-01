@@ -1,7 +1,7 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
 use crate::idle::{can_be, is_soon, pair};
-use crate::levels::{levels_fit, limits_rule, reserve_fits};
+use crate::levels::{Wrong, levels_wrong, limits_wrong, reserve_wrong};
 use crate::model::{Count, Kind, Model, Trouble, kind};
 use crate::news::Turn;
 use crate::seam::{Can, Does, Idle, Levels, Lid, Mode, Now, Rest, Tune, Tunes, Want};
@@ -239,8 +239,8 @@ impl Model {
                     Some(Why::NoBattery)
                 } else if self.is_busy(Kind::Levels) {
                     Some(Why::Saving)
-                } else if !levels_fit(levels) {
-                    Some(Why::NoNumber)
+                } else if let Some(wrong) = levels_wrong(levels) {
+                    Some(Why::NoNumber(wrong))
                 } else if self.modes.is_none() && self.is_other_mode(levels) {
                     Some(Why::NoModes)
                 } else {
@@ -256,10 +256,8 @@ impl Model {
                     Some(Why::Saving)
                 } else if self.reserve().is_none() {
                     Some(Why::NotKnown)
-                } else if !reserve_fits(reserve) {
-                    Some(Why::NoNumber)
                 } else {
-                    None
+                    no_number(reserve_wrong(reserve))
                 }
             }
             Want::Idle(idle) => {
@@ -268,7 +266,7 @@ impl Model {
                 } else if self.is_busy(Kind::Idle) {
                     Some(Why::Saving)
                 } else if !self.fits(idle) {
-                    Some(Why::NoNumber)
+                    Some(Why::NoNumber(Wrong::Times))
                 } else {
                     self.why_not_lid(idle.lid)
                 }
@@ -404,13 +402,7 @@ impl Model {
             return Some(Why::Calibrating);
         }
         match want {
-            Want::Limits(_, resume, stop) => {
-                if limits_rule(Some(*resume), Some(*stop)).is_some() {
-                    Some(Why::NoNumber)
-                } else {
-                    None
-                }
-            }
+            Want::Limits(_, resume, stop) => no_number(limits_wrong(*resume, *stop)),
             Want::Once(_) => {
                 let on = match pack.limits {
                     Some(limits) => limits.on,
@@ -543,5 +535,13 @@ impl Model {
                 }
             }
         }
+    }
+}
+
+/// A number that cannot be, as the reason why nothing is asked for.
+fn no_number(wrong: Option<Wrong>) -> Option<Why> {
+    match wrong {
+        Some(wrong) => Some(Why::NoNumber(wrong)),
+        None => None,
     }
 }

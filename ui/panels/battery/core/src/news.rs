@@ -4,7 +4,7 @@ use crate::charge::Zone;
 use crate::clock::between;
 use crate::draft::Draft;
 use crate::idle::can_be;
-use crate::levels::reserve_fits;
+use crate::levels::reserve_wrong;
 use crate::model::{
     Errand, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, Service, Trouble, kind,
 };
@@ -158,7 +158,7 @@ fn believe(battery: &mut Battery, now: i64) {
 /// one number that is not known none of it can be changed, and none is shown as known.
 fn believe_reserve(told: Option<Reserve>) -> Option<Reserve> {
     match told {
-        Some(reserve) if reserve_fits(&reserve) => Some(reserve),
+        Some(reserve) if reserve_wrong(&reserve).is_none() => Some(reserve),
         _ => None,
     }
 }
