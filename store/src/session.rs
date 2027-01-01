@@ -299,13 +299,14 @@ impl Report {
                 "deleted" => record.deleted = true,
                 "moved_aside" | "bad_snapshot" => {
                     let named = PathBuf::from(value);
-                    if !files::is_set_aside(layout, &named) {
-                        foreign.push(named);
-                    } else if name == "moved_aside" {
-                        record.moved_aside.push(named);
+                    let (known, all) = if name == "moved_aside" {
+                        let known = files::is_database_set_aside(layout, &named);
+                        (known, &mut record.moved_aside)
                     } else {
-                        record.bad_snapshots.push(named);
-                    }
+                        let known = files::is_snapshot_set_aside(layout, &named);
+                        (known, &mut record.bad_snapshots)
+                    };
+                    if known { all } else { &mut foreign }.push(named);
                 }
                 _ => {}
             }

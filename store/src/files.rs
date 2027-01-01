@@ -472,12 +472,25 @@ pub(crate) fn is_database_aside(path: &Path) -> bool {
 /// from anywhere is deleted only if this holds. The path is compared as it is
 /// written: nothing is looked up, so no link can lead away from there.
 pub(crate) fn is_set_aside(layout: &Layout, path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    let (Some(place), Some(from)) = (path.parent(), name.and_then(set_aside_from)) else {
-        return false;
-    };
-    (place == layout.directory && layout.main().file_name() == Some(from.as_ref()))
-        || (place == layout.snapshots() && layout.snapshot_named(from).is_some())
+    is_database_set_aside(layout, path) || is_snapshot_set_aside(layout, path)
+}
+
+/// The database or what belongs to it. They are in the store's own directory,
+/// which is never a link.
+pub(crate) fn is_database_set_aside(layout: &Layout, path: &Path) -> bool {
+    let main = layout.main();
+    path.parent() == Some(&layout.directory)
+        && set_aside_name(path).is_some_and(|from| main.file_name() == Some(from.as_ref()))
+}
+
+/// A snapshot. Their directory is looked at before anything in it is deleted.
+pub(crate) fn is_snapshot_set_aside(layout: &Layout, path: &Path) -> bool {
+    path.parent() == Some(&layout.snapshots())
+        && set_aside_name(path).is_some_and(|from| layout.snapshot_named(from).is_some())
+}
+
+fn set_aside_name(path: &Path) -> Option<&str> {
+    set_aside_from(path.file_name()?.to_str()?)
 }
 
 /// What exists of a set that was moved aside.

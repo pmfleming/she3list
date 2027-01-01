@@ -1522,3 +1522,27 @@ async fn a_choice_is_void_for_a_file_that_came_after_it() {
         }
     }
 }
+
+/// A report may have been written by anybody. Nothing below `snapshots/` is
+/// deleted because of it, and least of all where a link leads to.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_report_leads_through_a_link() {
+    let copies = Copies::Never;
+    let root = tempfile::tempdir().unwrap();
+    with_secret(root.path(), copies).await;
+    damage_file(&main_file(root.path())).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let name = "she3list.alpha-7.db.unreadable-8";
+    std::fs::write(elsewhere.path().join(name), "a letter").unwrap();
+    let snapshots = root.path().join("snapshots");
+    let _ = std::fs::remove_dir_all(&snapshots);
+    std::os::unix::fs::symlink(elsewhere.path(), &snapshots).unwrap();
+    let report = format!(
+        "at_ms=5\nreason=x\nmoved_aside={}\n",
+        snapshots.join(name).display()
+    );
+    std::fs::write(root.path().join("she3list.alpha.recovering"), report).unwrap();
+    let store = start(root.path(), alpha(copies));
+    ready(&store, "alpha").await;
+    assert!(elsewhere.path().join(name).exists());
+}
