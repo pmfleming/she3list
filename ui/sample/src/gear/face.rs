@@ -61,7 +61,7 @@ impl Gear {
         let mut row = RowData::new(at as u32, self.art(at), it.hue, it.name.clone());
         let percent = |level: i64| SharedString::from(format!("{level}%"));
         row.live = it.joined && !plain;
-        row.quiet = it.away;
+        row.away = it.away;
         row.blocked = it.shut_out;
         row.lamp = row.live.then(|| (self.words.show("Joined"), Tone::Ok));
         row.tick = (self.many && !plain).then(|| self.picks.contains(&at));
@@ -359,13 +359,13 @@ impl Looks for Gear {
             DOWN => (
                 self.head(radio(), "Radio", "Broken off", Some(Tone::Error)),
                 nothing(
-                    vec![laptop(), Piece::Cut, Piece::Dead(Art::Bt.into())],
+                    vec![laptop(), Piece::Cut, Piece::Away(Art::Bt.into())],
                     None,
                 ),
             ),
             OFF => (
                 self.head(radio(), "Radio", "Not on", None),
-                nothing(vec![Piece::Dead(Art::Bt.into())], None),
+                nothing(vec![Piece::Away(Art::Bt.into())], None),
             ),
             PREFS => {
                 let gear = Tile::Icon(Sign::Gear.into(), Hue::Sage);

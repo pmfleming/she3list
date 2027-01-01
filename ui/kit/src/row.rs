@@ -143,7 +143,7 @@ pub struct RowData {
     /// It is in use now, and its name is heavier.
     pub live: bool,
     /// It is out of reach, and fades.
-    pub quiet: bool,
+    pub away: bool,
     /// It may not be used, and its picture fades more.
     pub blocked: bool,
     /// It is gone. It is only here because it is the chosen one: a broken ring is
@@ -184,7 +184,7 @@ impl RowData {
             hue,
             name: name.into(),
             live: false,
-            quiet: false,
+            away: false,
             blocked: false,
             gone: false,
             says: SharedString::default(),
@@ -312,7 +312,7 @@ impl Component for Row {
             .is(State::Marked, row.marked)
             .is(State::Busy, busy)
             .is(State::Live, data.live)
-            .is(State::Quiet, data.quiet)
+            .is(State::Away, data.away)
             .is(State::Blocked, data.blocked)
             .is(State::Gone, data.gone)
             .says(data.says.clone());
@@ -384,7 +384,7 @@ impl RenderOnce for Row {
             }))
             .child(
                 div()
-                    .opacity(match (data.blocked, data.gone, data.quiet) {
+                    .opacity(match (data.blocked, data.gone, data.away) {
                         (true, _, _) => 0.35,
                         (_, true, _) => 0.55,
                         (_, _, true) => 0.62,
@@ -600,7 +600,7 @@ impl RenderOnce for Row {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .opacity(if data.quiet { 0.62 } else { 1. })
+                    .opacity(if data.away { 0.62 } else { 1. })
                     .text(if data.live { text::ROW_LIVE } else { text::ROW })
                     .text_color(if data.gone {
                         colours.ink_soft

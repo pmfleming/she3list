@@ -27,6 +27,8 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
 | `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. What reports presses does so also while it sleeps. |
+| `away` | `bool` | The thing is out of reach, and fades. A picture that says so of a thing is `Piece::Away`. |
+| `gone` | `bool` | The thing, or whose it is, is gone. It is only here because it is the chosen one. |
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
@@ -73,6 +75,8 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `held`, `searching` | `editing` |
 | `wrong` | `invalid` |
+| `quiet`, `dead` | `away` |
+| `faded` | `gone` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `title`, `label`, `caption`, `heading` | `name` |
@@ -116,16 +120,13 @@ and the reason.
 | `ButtonData::on`, `Kind::Button::on` | It stays down when it is pressed, and is down. |
 | `ButtonData::danger` | It removes something. |
 | `RowData::live` | The thing is in use. |
-| `RowData::quiet` | The thing is out of reach. |
 | `RowData::blocked` | The thing may not be used at all. |
-| `RowData::gone` | The thing is gone, and here only because it is the chosen one. |
 | `RowData::tick`, `Kind::Tick::picked` | The row is picked, while several are being picked. |
 | `PageHead::brief` | A very long name is cut, and does not get smaller. |
 | `ReadLine::locked` | It can only be read, among things that can be set. |
 | `Known::keeps` | It is never cut short. |
 | `StatusData::amber` | The words of a warning are amber too. |
 | `StepperData::fresh` | The next digit takes the place of the number. |
-| `Artwork::faded` | The thing is gone. |
 | `ChartData::filled`, `Letters::large`, `Picture::big` | How it is drawn. |
 | `Ends::faint` | The words say what could be, and not what is. |
 | `Level::on` | Something happens at this level of a battery. One that is switched off is drawn too, and the hand can take it. |
@@ -146,7 +147,6 @@ until the owner has decided. A new component takes the word that is in the list 
 | Idea | Words today |
 |---|---|
 | It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
-| It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |
 | Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |
 | `mark` has four meanings | What a tab tells in `TabData`, the mark on the line in `SeekData`, a number before the title in `SheetCard`, and signs in `RowData::marks`. |

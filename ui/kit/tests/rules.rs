@@ -496,7 +496,7 @@ struct Words {
     /// Fields that have a word that is not used, and say something else with it:
     /// `Hand::Moved::held`.
     elsewhere: BTreeSet<String>,
-    /// Fields that are a `bool` with a word of their own: `RowData::gone`.
+    /// Fields that are a `bool` with a word of their own: `RowData::live`.
     bare: BTreeSet<String>,
 }
 

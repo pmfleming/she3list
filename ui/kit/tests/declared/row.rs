@@ -5,7 +5,7 @@ pub fn row(reporter: &Reporter) -> Row {
         tick: Some(true),
         adds: Some(ButtonData::new(9, Sign::Plus, "Save Example disk")),
         work: Some(Work::Busy),
-        quiet: true,
+        away: true,
         note: "the old one".into(),
         buttons: vec![ButtonData::new(5, Sign::Play, "Play")],
         ..RowData::new(2, Art::Disk, Hue::Sand, "Example disk")
@@ -16,7 +16,7 @@ pub fn row(reporter: &Reporter) -> Row {
 #[gpui::test]
 fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
     let said = Row::describe(&row(&Reporter::none()).marked(true));
-    assert_eq!(said.states, [State::Marked, State::Busy, State::Quiet]);
+    assert_eq!(said.states, [State::Marked, State::Busy, State::Away]);
     assert_eq!(said.reports, Reports::Press(Part::Row(2)));
     let ghost = Row::describe(&row(&Reporter::none()).ghost(true));
     let reports = [&ghost].into_iter().chain(&ghost.parts);
@@ -52,7 +52,7 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
                 ..plain(1, "Moss")
             },
             RowData {
-                quiet: true,
+                away: true,
                 ..plain(2, "Fern")
             },
             RowData {

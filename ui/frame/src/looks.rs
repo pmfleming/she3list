@@ -238,7 +238,7 @@ pub enum Line {
         /// The colour of the sign.
         hue: Hue,
         /// Whose it is, is gone.
-        faded: bool,
+        gone: bool,
         /// What it shows.
         name: SharedString,
     },

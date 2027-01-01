@@ -42,13 +42,13 @@ fn rings(width: u32, height: u32) -> Cover {
 }
 
 pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
-    let picture = |at, cover, faded| {
+    let picture = |at, cover, gone| {
         let name = format!("Example {at}").into();
         // As wide as in a card.
         apart(at).w(px(515.)).child(Artwork {
             cover,
             hue: Hue::Clay,
-            faded,
+            gone,
             name,
         })
     };

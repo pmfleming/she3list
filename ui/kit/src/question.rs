@@ -29,7 +29,7 @@ pub enum Piece {
     /// The same with a sign that nearly fills it, for the middle of an empty page.
     Large(Sign, Hue),
     /// The same in grey, for what does not answer.
-    Dead(Icon),
+    Away(Icon),
     /// Only the outline of a tile, with a sign.
     Outline(Sign),
     /// The two beside it are linked.
@@ -102,7 +102,7 @@ impl RenderOnce for Picture {
             Piece::Large(name, hue) => tile(mix(hue.rgba(), tokens::mix::HUE_HEAD, colours.view))
                 .child(sign(name, px(52.), colours.ink))
                 .into_any_element(),
-            Piece::Dead(icon) => tile(colours.control)
+            Piece::Away(icon) => tile(colours.control)
                 .opacity(0.6)
                 .child(icon.draw_grey(px(inner), colours.ink_faint))
                 .into_any_element(),

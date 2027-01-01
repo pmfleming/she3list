@@ -489,12 +489,12 @@ impl<P: Looks> PanelView<P> {
             Line::Artwork {
                 cover,
                 hue,
-                faded,
+                gone,
                 name,
             } => Artwork {
                 cover,
                 hue,
-                faded,
+                gone,
                 name,
             }
             .into_any_element(),

@@ -65,7 +65,7 @@ pub fn rows() -> Vec<RowData> {
             ..row(2, Art::Headphones, Hue::Lilac, "Sample headphones")
         },
         RowData {
-            quiet: true,
+            away: true,
             fact: Fact::Level(0.08, "8%".into()),
             ..row(3, Art::Mouse, Hue::Sage, "Test mouse")
         },
@@ -90,7 +90,7 @@ pub fn rows() -> Vec<RowData> {
         },
         RowData {
             blocked: true,
-            quiet: true,
+            away: true,
             fact: Fact::Sign(Sign::Ban, "Blocked".into(), Tone::Error),
             ..row(7, Art::Unknown, Hue::Rose, "Blocked thing")
         },

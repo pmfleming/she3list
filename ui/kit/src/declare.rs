@@ -333,7 +333,7 @@ pub enum State {
     /// The thing is in use now.
     Live,
     /// The thing is out of reach.
-    Quiet,
+    Away,
     /// The thing may not be used.
     Blocked,
     /// The thing is gone.
@@ -360,7 +360,7 @@ impl State {
             Self::Unsaved => "Not saved",
             Self::Wanted => "Asked for, not saved",
             Self::Live => "In use",
-            Self::Quiet => "Out of reach",
+            Self::Away => "Out of reach",
             Self::Blocked => "Not allowed",
             Self::Gone => "Gone",
             Self::Locked => "Only to read",

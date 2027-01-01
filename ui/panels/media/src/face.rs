@@ -197,7 +197,7 @@ impl Media {
             Line::Artwork {
                 cover: self.cover(player),
                 hue,
-                faded: player.closed,
+                gone: player.closed,
                 name: self
                     .words
                     .fill("Picture of {}", &[&self.voice().name(player)])

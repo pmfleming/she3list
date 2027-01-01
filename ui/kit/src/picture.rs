@@ -161,7 +161,7 @@ pub struct Artwork {
     /// The colour of a sign.
     pub hue: Hue,
     /// Whose it is, is gone.
-    pub faded: bool,
+    pub gone: bool,
     /// What it shows, for assistive technology.
     pub name: SharedString,
 }
@@ -176,7 +176,7 @@ impl Component for Artwork {
             name: data.name.clone(),
             value: None,
         })
-        .is(State::Gone, data.faded)
+        .is(State::Gone, data.gone)
     }
 }
 
@@ -242,7 +242,7 @@ impl RenderOnce for Artwork {
             .h(size::ARTWORK)
             .rounded(radius::CORNER)
             .bg(colours.control)
-            .child(shown.opacity(if self.faded { 0.4 } else { 1. }));
+            .child(shown.opacity(if self.gone { 0.4 } else { 1. }));
         said.put_on(picture, None)
     }
 }
