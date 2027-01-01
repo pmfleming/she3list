@@ -6,8 +6,8 @@
 //!
 //! # What a table has
 //!
-//! All of it is plain items in the module of the declaration, so that a listener and a
-//! client need only a few lines around it:
+//! All of it is plain items in the module of the declaration. A daemon writes the `Handler`,
+//! and names its tables to the listener with `serve_tables!` of `shelllist-daemon-tokio`:
 //!
 //! | Item | What it is |
 //! |---|---|
@@ -16,8 +16,9 @@
 //! | `most_from_caller` | the limit for [`FrameReader::feed`](crate::socket::FrameReader::feed) in a daemon |
 //! | `Method::most_from_daemon`, `Stream::most_from_daemon` | the same in a caller, for what it opened the number with |
 //! | `Request`, `Watched` | parameters, or the part that is watched, read out of a [`Body`] |
-//! | `Handler` | what the daemon does for each method; a method without it does not compile |
+//! | `Handler` | what the daemon does for each method and gives for each stream; without one of them it does not compile |
 //! | `Request::answer` | calls it and writes its [`Answer`] |
+//! | `Watched::begin` | the same for a stream, for the listener that the `Caller` belongs to, see [`Asks`] |
 //! | a unit struct for each | its types, as [`Call`] or [`Watch`] |
 //! | tests | see below |
 //!
@@ -151,6 +152,18 @@ pub trait Watch: Debug + Copy + Send + Sync + 'static {
     }
 }
 
+/// Who asks a daemon, as the listener knows it from the connection, and what the listener takes
+/// for a watch. The listener has the one type that implements this, and a daemon names it as
+/// the `Caller` of its `Handler`.
+pub trait Asks: Send {
+    /// What a daemon gives to whoever watches `W`: the state now, and what comes after it.
+    type Watched<W: Watch>;
+    /// The same as the listener sends it.
+    type Begun;
+
+    fn begin<W: Watch>(watched: Self::Watched<W>) -> Self::Begun;
+}
+
 /// A method that the daemon `D` answers.
 #[diagnostic::on_unimplemented(
     message = "`{D}` does not answer the method `{Self}`",
@@ -238,8 +251,8 @@ impl From<CannotWrite> for Unknown {
 #[doc(hidden)]
 pub mod of_the_macro {
     use super::{
-        BTreeSet, Body, Call, CannotRead, CannotWrite, ExecutionMode, LEAST_ANSWER, Message,
-        MethodPolicy, Sensitivity, Watch, made_up, texts,
+        Answer, BTreeSet, Body, Call, CannotRead, CannotWrite, Ended, ExecutionMode, LEAST_ANSWER,
+        Message, MethodPolicy, Refused, Sensitivity, Watch, made_up, texts,
     };
 
     /// How many methods, and how many streams, a table can have.
@@ -263,6 +276,17 @@ pub mod of_the_macro {
         } else {
             None
         }
+    }
+
+    /// From what a daemon gives for a watch to what the listener sends.
+    pub fn begun<W: Watch, A: super::Asks>(
+        watched: Answer<A::Watched<W>, W::Refused>,
+    ) -> Result<A::Begun, Body> {
+        watched.map(A::begin::<W>).map_err(|refused| {
+            W::write_ended(&Ended::Refused(refused)).unwrap_or_else(|error| {
+                super::ended(&Ended::Refused(Refused::Unknown(error.into())))
+            })
+        })
     }
 
     /// Stops the build when two tables of a crate have the same number.
@@ -463,6 +487,7 @@ macro_rules! declare_socket_api {
                 $(part: $part:ty, part_example: $part_example:expr,)?
                 state: $state:ty,
                 $(refuses: $stream_refused:ty,)?
+                handler: $watched_by:ident,
                 $(policy: $stream_policy:expr,)?
                 example: $state_example:expr,
             }
@@ -631,11 +656,11 @@ macro_rules! declare_socket_api {
             }
         }
 
-        /// What the daemon does for each method.
+        /// What the daemon does for each method, and what it gives to whoever watches a stream.
         pub trait Handler: Sync {
             /// Who asks, as the listener knows it from the connection. Never read from a
             /// message.
-            type Caller: Send;
+            type Caller: $crate::api::Asks;
             $(fn $handler(
                 &self,
                 params: $params,
@@ -646,6 +671,19 @@ macro_rules! declare_socket_api {
                     <$method as $crate::api::Call>::Refused,
                 >,
             > + Send;)*
+            $($(
+                /// Begins to watch it, anew also for a reader that has missed something.
+                fn $watched_by(
+                    &self,
+                    part: <$stream as $crate::api::Watch>::Part,
+                    caller: Self::Caller,
+                ) -> impl ::core::future::Future<
+                    Output = $crate::socket::Answer<
+                        <Self::Caller as $crate::api::Asks>::Watched<$stream>,
+                        <$stream as $crate::api::Watch>::Refused,
+                    >,
+                > + Send;
+            )*)?
         }
 
         /// What a caller wants to watch: the stream and the part of it.
@@ -667,6 +705,19 @@ macro_rules! declare_socket_api {
                 let _ = body;
                 match stream { $($(Stream::$stream => {
                     <$stream as $crate::api::Watch>::read_part(body).map(Self::$stream)
+                }),*)? }
+            }
+            /// Lets the daemon begin, and gives the listener what it has to send. The error is the
+            /// body of the end.
+            pub async fn begin<H: Handler>(
+                self,
+                handler: &H,
+                caller: H::Caller,
+            ) -> Result<<H::Caller as $crate::api::Asks>::Begun, $crate::socket::Body> {
+                let _ = (handler, &caller);
+                match self { $($(Self::$stream(part) => {
+                    let watched = handler.$watched_by(part, caller).await;
+                    $crate::api::of_the_macro::begun::<$stream, H::Caller>(watched)
                 }),*)? }
             }
         }

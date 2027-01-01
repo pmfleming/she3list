@@ -2,8 +2,14 @@
 
 One crate for each daemon with everything that is said on its socket: requests, replies
 and events as Rust types. The daemon writes with them and its callers read with them, so
-a change on one side does not compile until the other follows. `app` is the first and
-the pattern; `clip` is the example for a daemon with large content and with replies that
+a change on one side does not compile until the other follows.
+
+**`app` is on the binary socket**, where nothing is JSON, and is the pattern for all.
+[How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
+others still speak lines of JSON, and most of this file is about them, until the last has
+moved. Nothing new begins with it.
+
+Of the others, `clip` is the example for a daemon with large content and with replies that
 are more than one field; `bar` shows it for a large protocol that is older than its
 types; `nm` for one with secrets, with refusals that quote the line and column of a
 mistake, and with a type for each word.
@@ -17,20 +23,24 @@ mistake, and with a type for each word.
 | `api/nm` | `nm-api` | `daemons/nm` |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
-also the protocol name in the messages, such as `"protocol":"app-api"`. `api/default.nix`
+also the name in the opening of the socket, and the protocol name in lines of JSON, such as
+`"protocol":"clip-api"`. `api/default.nix`
 finds the folders by itself and makes a check of each.
 
 ## What goes in
 
 **In:** the parameters, results and event data; the method names with their policies and
-examples; the names of the socket, streams, error codes and states; the rules for
-changing a message (the crate documentation has them, see `api/app/src/lib.rs`); the
-frozen contract in `test_support/`.
+examples; the names of the socket, streams, refusals and states; the rules for
+changing a message (the crate documentation has them, see `api/app/src/lib.rs`); with lines
+of JSON also the frozen contract in `test_support/`.
 
 **Not in:** a runtime (`tokio`), a bus (`zbus`), files, databases, or anything that does
 work. Calculations on a type stay in the daemon as an extension trait
-(`daemons/app/src/model.rs`), so the type itself has only data. `serde`, `serde_json`,
-`schemars` and `shelllist-daemon-core` are enough; the user interface has them anyway.
+(`daemons/app/src/model.rs`), so the type itself has only data. `serde` and
+`shelllist-daemon-core` are enough, and with lines of JSON `serde_json` and `schemars`; the
+user interface has them anyway.
+
+## With lines of JSON
 
 A line on the socket is an envelope that is the same for all daemons. That part is in
 `shelllist-daemon-core`: `ClientMessage`, `ServerMessage`, `read_result`. What a daemon says
@@ -49,10 +59,10 @@ policy and example, and makes from them:
 * for each method, which daemon answers it (`CallTo`), so that a connection to another one
   cannot be asked it.
 
-**The daemon is a type.** `pub struct AppDaemon;` with `impl Target for AppDaemon` in `lib.rs`
-says the protocol and the socket, and `daemons: [crate::AppDaemon];` at the head of
+**The daemon is a type.** `pub struct ClipDaemon;` with `impl Target for ClipDaemon` in `lib.rs`
+says the protocol and the socket, and `daemons: [crate::ClipDaemon];` at the head of
 `declare_api!` whose methods follow. A caller connects with it:
-`client::Options::session(AppDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+`client::Options::session(ClipDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
 five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
 take any method; a daemon is not concerned at all.
 
@@ -92,9 +102,11 @@ one runs as root, one a person runs once, and one must outlive the daemon. `src/
 says which. Its test in-process is `src/daemon/in_process_tests.rs`, inside the library,
 because it needs the made-up NetworkManager of the other tests.
 
-## How to move a daemon
+## How to give lines of JSON their types
 
-The bytes on the socket must not change. So:
+Only for a daemon that stays on lines of JSON for a while. `storage` and `update`, which have
+no types yet, do not need it: their types can begin on the binary socket. The bytes on the
+socket must not change. So:
 
 1. **Freeze first, with the old code.** Write a test that makes one message of every
    kind (each reply, event and refusal, with all fields filled) and compares the
@@ -149,7 +161,7 @@ For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.ni
 
 ## The order of the keys
 
-On the wire, keys are sorted, because a `serde_json::Value` sorts them. GPUI switches on
+This too is only about lines of JSON. On the wire, keys are sorted, because a `serde_json::Value` sorts them. GPUI switches on
 `preserve_order` of `serde_json`, and then it does not. Cargo gives a feature to all
 packages in one call, so the same crate could write another text in the user interface.
 
@@ -159,7 +171,7 @@ packages in one call, so the same crate could write another text in the user int
 * The tests of an api crate switch the feature **on** (a dev-dependency), and one
   test fails if it is off. The tests of the daemon run **without** it. Both compare the
   same frozen file.
-* Therefore never test both in one call: `cargo test -p app-api -p app-daemon` gives the
+* Therefore never test both in one call: `cargo test -p clip-api -p clip-daemon` gives the
   feature to the daemon too, and proves less. The same goes for a pattern like `bar-*`,
   which matches `bar-api`.
 * A type written directly with `serde_json::to_string` has its fields as declared, with
@@ -168,15 +180,19 @@ packages in one call, so the same crate could write another text in the user int
 ## Tests
 
 ```sh
-nix develop -c cargo test --locked -p app-api       # one call
-nix develop -c cargo test --locked -p app-daemon    # and another
-nix build .#checks.x86_64-linux.app-api .#app-daemon
+nix develop -c cargo test --locked -p clip-api       # one call
+nix develop -c cargo test --locked -p clip-daemon    # and another
+nix build .#checks.x86_64-linux.clip-api .#clip-daemon
 ```
 
 In the crate (`tests/`): the exact text, the round trip, a message with fields from a
 newer daemon, the example of every method, and `neutral.rs`, which reads `cargo tree` and
 fails when a runtime or a bus appears. In the daemon: the frozen text again, and the
 session tests over the real socket.
+
+On the binary socket the declaration writes most of these, and there is no frozen text. What
+is left for the crate is `neutral.rs` and the tests of what a message means, such as
+`api/app/tests/meaning.rs`.
 
 ## The other daemons
 

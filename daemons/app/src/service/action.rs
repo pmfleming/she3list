@@ -11,7 +11,10 @@ use crate::{
     catalog::Catalog,
     hyprland::{self, Client, Snapshot},
     launch::{self, LaunchReceipt},
-    model::{OperationResult, PlacementStatus, WorkspacePlacement, status},
+    model::{
+        CloseStatus, OperationResult, OperationStatus as Status, PlacementStatus,
+        WorkspacePlacement,
+    },
 };
 
 use super::{
@@ -19,7 +22,13 @@ use super::{
     identity::{resolve_target, target_window},
 };
 use crate::ownership::Snapshot as OwnershipSnapshot;
-use shelllist_daemon_core::workspace_wire::LaunchTarget;
+use app_api::refusals::NotBegun;
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Refused, Rule},
+    workspace_wire::LaunchTarget,
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 
 mod close;
 
@@ -61,7 +70,7 @@ impl PreparedAction {
         anyhow::ensure!(
             self.params.launch_target == LaunchTarget::Default
                 || (regular && self.params.action == ApplicationAction::Launch),
-            "workspace override requires a desktop application launch"
+            not_with_this_action()
         );
         if !(self.params.action.launches() && regular) {
             return Ok(self);
@@ -75,7 +84,10 @@ impl PreparedAction {
             anyhow::ensure!(
                 self.params.launch_target == LaunchTarget::Default
                     && (desktop_action || !settings.is_some_and(|s| s.new_workspace)),
-                "matching workspace owner required for this launch target"
+                say(
+                    NotBegun::NoWorkspace,
+                    "matching workspace owner required for this launch target"
+                )
             );
             return Ok(self);
         };
@@ -95,17 +107,38 @@ impl PreparedAction {
     async fn current_workspace(&self) -> anyhow::Result<Option<String>> {
         anyhow::ensure!(
             self.params.launch_target != LaunchTarget::New,
-            "temporary workspace creation disabled"
+            say(
+                NotBegun::NoWorkspace,
+                "temporary workspace creation disabled"
+            )
         );
         if self.params.launch_target == LaunchTarget::Default {
             return Ok(self.params.workspace_id.clone());
         }
-        Ok(Some(hyprland::ipc().active_workspace().await?.selector()?))
+        let unknown = |error: anyhow::Error| {
+            say(
+                NotBegun::CurrentUnknown,
+                format!("the current workspace is unknown: {error}"),
+            )
+        };
+        let current = hyprland::ipc().active_workspace().await.map_err(unknown)?;
+        Ok(Some(current.selector().map_err(unknown)?))
     }
 
     pub(super) fn target_id(&self) -> &str {
         &self.params.target_id
     }
+}
+
+fn not_with_this_action() -> anyhow::Error {
+    let rule = Rule::Against {
+        other: field_name!("action"),
+    };
+    let field = field_name!("launch_target");
+    refuse(
+        Refused::<NotBegun>::Invalid { field, rule },
+        "workspace override requires a desktop application launch",
+    )
 }
 
 /// Launches may reserve temporary workspaces unless explicitly disabled.
@@ -117,13 +150,13 @@ pub(super) struct ActionOutcome {
     message: String,
     launch: Option<LaunchReceipt>,
     close: Option<crate::model::CloseObservation>,
-    status: &'static str,
+    status: Status,
 }
 
 pub(super) fn operation_result(
     id: String,
     params: &ExecuteParams,
-    status: &str,
+    status: Status,
     message: String,
     launch: Option<&LaunchReceipt>,
 ) -> OperationResult {
@@ -140,9 +173,9 @@ pub(super) fn operation_result(
         revision: 1,
         close: None,
         id,
-        action: params.action.as_str().into(),
+        action: params.action,
         target_id: params.target_id.clone(),
-        status: status.into(),
+        status,
         message,
         launch_backend,
         launch_scope,
@@ -152,7 +185,7 @@ pub(super) fn operation_result(
 
 impl ActionOutcome {
     pub(super) fn apply(self, result: &mut OperationResult) {
-        result.status = self.status.into();
+        result.status = self.status;
         result.message = self.message;
         result.close = self.close;
         if let Some(receipt) = self.launch {
@@ -167,7 +200,7 @@ impl ActionOutcome {
             message: format!("{verb} {}", display_name(catalog, target_id)),
             launch: None,
             close: None,
-            status: status::COMPLETED,
+            status: Status::Completed,
         }
     }
 }
@@ -186,7 +219,7 @@ impl LaunchProgress<'_> {
         let progress = operation_result(
             self.operation_id.into(),
             params,
-            status::RUNNING,
+            Status::Running,
             "Launch handed off; waiting for window placement".into(),
             Some(receipt),
         );
@@ -444,7 +477,7 @@ impl ActionOutcome {
                         placement.status = PlacementStatus::Failed;
                         placement.reason = Some(error.to_string());
                     }
-                    _ => outcome.status = status::FAILED, // No placement, or placement succeeded but focus failed.
+                    _ => outcome.status = Status::Failed, // No placement, or placement succeeded but focus failed.
                 }
                 outcome.message.push_str(&format!(
                     "; placement/focus failed: {error}. The app has already started."
@@ -659,7 +692,7 @@ async fn close_application(
             let mut result = operation_result(
                 progress.operation_id.into(),
                 params,
-                status::RUNNING,
+                Status::Running,
                 "Close requested; observing targeted windows".into(),
                 None,
             );
@@ -670,16 +703,16 @@ async fn close_application(
     )
     .await;
     let mut outcome = ActionOutcome::new(catalog, &params.target_id, "Close requested for");
-    outcome.message = match close.status.as_str() {
-        "closed" => "Requested windows closed".into(),
-        "still-open" => format!(
+    outcome.message = match close.status {
+        CloseStatus::Closed => "Requested windows closed".into(),
+        CloseStatus::StillOpen => format!(
             "Close requested; {} window(s) still open. Focus a window to check for a save prompt.",
             close.remaining_window_ids.len()
         ),
         _ => "Close outcome unknown; check windows before trying again".into(),
     };
     if let Some(error) = &close.dispatch_error {
-        outcome.status = status::FAILED;
+        outcome.status = Status::Failed;
         outcome.message.push_str(&format!(
             ". Some close requests could not be dispatched: {error}"
         ));

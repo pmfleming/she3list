@@ -1,8 +1,13 @@
 use anyhow::{Context, Result};
-use app_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
-use futures::StreamExt;
+use app_api::{
+    AppDaemon,
+    applications::{Execute, Operation, Persistence, Query, Refresh},
+    model::{ApplicationPage, ApplicationSummary, OperationResult, OperationStatus},
+    params::{ExecuteParams, QueryParams},
+};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use shelllist_daemon_core::{api::Daemon as _, socket::Refused};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -18,17 +23,20 @@ use tokio::{
     sync::broadcast,
     time::{sleep, timeout},
 };
-use zbus::{Connection, Proxy, proxy::SignalStream};
+use zbus::Connection;
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
 /// While other builds fill the disk, a new database can take ten seconds.
 const OPENING: Duration = Duration::from_secs(60);
 
+#[path = "../../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+pub mod peer;
 pub mod private_bus;
+
+pub type Peer = peer::Peer<AppDaemon>;
 
 pub struct Session {
     pub root: tempfile::TempDir,
-    pub connection: Connection,
     address: String,
     daemon: Child,
     daemon_command: Command,
@@ -38,12 +46,22 @@ pub struct Session {
 
 impl Session {
     pub async fn start(uwsm: bool) -> Result<Self> {
-        Self::start_with_workers(uwsm, 2).await
+        Self::start_with(uwsm, 2, false).await
+    }
+
+    /// The daemon writes its launches down, as it does on a desktop with temporary
+    /// workspaces. Nobody is there to make one.
+    pub async fn start_recording_launches() -> Result<Self> {
+        Self::start_with(true, 2, true).await
     }
 
     /// Configure one or two workers in the fake desktop fixture's child daemon,
     /// independently of the calling test's Tokio runtime.
-    pub async fn start_with_workers(uwsm: bool, daemon_workers: usize) -> Result<Self> {
+    pub async fn start_with(
+        uwsm: bool,
+        daemon_workers: usize,
+        temporary_workspaces: bool,
+    ) -> Result<Self> {
         anyhow::ensure!(
             (1..=2).contains(&daemon_workers),
             "private fixture worker bound"
@@ -107,22 +125,18 @@ impl Session {
         let compositor = MockCompositor::start(root.path()).await?;
         let (bus, address) =
             private_bus::start(tool("dbus-daemon")?, root.path(), DEADLINE).await?;
-        let connection = zbus::connection::Builder::address(address.as_str())
-            .build()
-            .await?;
-        // Another build of the daemon can be measured with the same session.
-        let binary = std::env::var_os("APP_DAEMON_TEST_BINARY")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_app-daemon").into());
-        let mut command = Command::new(binary);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_app-daemon"));
         command
             .arg("daemon")
             .stdout(Stdio::null())
             .kill_on_drop(true);
         environment(&mut command, root.path(), &address, daemon_workers);
+        if temporary_workspaces {
+            command.env_remove("SHELLLIST_TEMPORARY_WORKSPACES");
+        }
         let daemon = command.spawn()?;
         let session = Self {
             root,
-            connection,
             address,
             daemon,
             daemon_command: command,
@@ -143,6 +157,11 @@ impl Session {
         Ok(kill_process(self.daemon_pid()?, Signal::KILL)?)
     }
 
+    /// As [`Self::crash`], and over when this is.
+    pub async fn kill(&mut self) -> Result<()> {
+        Ok(self.daemon.kill().await?)
+    }
+
     /// One more daemon with the same files, the same bus and the same compositor.
     pub fn another_daemon(&mut self) -> Result<Child> {
         Ok(self.daemon_command.spawn()?)
@@ -150,7 +169,7 @@ impl Session {
 
     pub async fn crash_restart(&mut self) -> Result<()> {
         // SIGKILL the private OS process: no graceful owner cleanup or unlink.
-        self.daemon.kill().await?;
+        self.kill().await?;
         self.start_again().await
     }
 
@@ -159,28 +178,35 @@ impl Session {
         self.until_started().await
     }
 
-    /// The daemon has its name and answers, and both its databases are open or will not be
-    /// soon.
-    async fn until_started(&self) -> Result<()> {
-        let bus = zbus::fdo::DBusProxy::new(&self.connection).await?;
+    pub fn socket(&self) -> PathBuf {
+        let name = format!("run/{}.sock", AppDaemon::SOCKET);
+        self.root.path().join(name)
+    }
+
+    /// A connection of its own. The daemon may not listen yet.
+    pub async fn peer(&self) -> Result<Peer> {
         timeout(DEADLINE, async {
-            while !bus.name_has_owner(BUS_NAME.try_into()?).await? {
+            loop {
+                if let Ok(peer) = Peer::open(AppDaemon, &self.socket()).await {
+                    return peer;
+                }
                 sleep(Duration::from_millis(10)).await;
             }
-            Result::<()>::Ok(())
         })
-        .await??;
-        let proxy = self.proxy().await?;
-        let response = call(&proxy, "applications.refresh", json!({})).await?;
-        anyhow::ensure!(response["ok"] == true, "refresh failed: {response}");
-        // The daemon does not wait for a slow disk, but most tests need what is on it. An
-        // older build does not know the method.
+        .await
+        .context("nobody listens")
+    }
+
+    /// The daemon answers, and both its databases are open or will not be soon.
+    async fn until_started(&self) -> Result<()> {
+        let mut peer = self.peer().await?;
+        refresh(&mut peer).await?;
+        // The daemon does not wait for a slow disk, but most tests need what is on it.
         timeout(OPENING, async {
             loop {
-                let now = call(&proxy, "applications.persistence", json!({})).await?;
-                let now = &now["data"]["persistence"];
-                let parts = now["parts"].as_array().into_iter().flatten();
-                if !parts.chain([now]).any(|it| opening(&it["detail"])) {
+                let now = peer.call::<Persistence>(&()).await?.map_err(no)?;
+                let mut details = now.parts.iter().map(|part| &part.detail);
+                if !opening(&now.detail) && !details.any(|it| opening(it)) {
                     return Ok(());
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -189,25 +215,6 @@ impl Session {
         .await?
     }
 
-    pub fn bridge(&self) -> Result<Child> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_app-daemon"))
-            .arg("client")
-            .env_clear()
-            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
-            .env("HOME", self.root.path())
-            .env("XDG_RUNTIME_DIR", self.root.path().join("run"))
-            .env("RUST_LOG", "error")
-            .env("TOKIO_WORKER_THREADS", "2")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()?)
-    }
-
-    pub async fn proxy(&self) -> Result<Proxy<'_>> {
-        Ok(Proxy::new(&self.connection, BUS_NAME, OBJECT_PATH, INTERFACE).await?)
-    }
     pub async fn other_connection(&self) -> Result<Connection> {
         Ok(zbus::connection::Builder::address(self.address.as_str())
             .build()
@@ -259,9 +266,6 @@ impl Session {
     }
 
     async fn validate_history_after_shutdown(&self) -> Result<()> {
-        if std::env::var_os("APP_DAEMON_TEST_BINARY").is_some() {
-            return Ok(()); // An older build keeps its data elsewhere.
-        }
         // The daemon has let go of its database, and it opens as what it should be.
         let directory = self.state_path("she3list");
         for file in ["she3list.app.db", "she3list.apphistory.db"] {
@@ -290,7 +294,7 @@ impl Session {
     }
 }
 
-fn opening(detail: &Value) -> bool {
+fn opening(detail: &str) -> bool {
     detail == "the database is being opened" || detail == "the namespace is being prepared"
 }
 
@@ -548,68 +552,73 @@ impl Drop for MockCompositor {
     }
 }
 
-pub async fn call(proxy: &Proxy<'_>, method: &str, params: Value) -> Result<Value> {
-    raw_call(proxy, method, &params.to_string()).await
+/// A refusal where the test expects none.
+pub fn no<E: std::fmt::Debug>(refused: Refused<E>) -> anyhow::Error {
+    anyhow::anyhow!("refused: {refused:?}")
 }
 
-pub async fn accept(proxy: &Proxy<'_>, params: Value) -> Result<String> {
-    let response = call(proxy, "applications.execute", params).await?;
-    anyhow::ensure!(
-        response["ok"] == true && response["data"]["operation"]["status"] == "accepted",
-        "launch was not accepted: {response}"
-    );
-    response["data"]["operation"]["id"]
-        .as_str()
-        .map(str::to_owned)
-        .context("accepted operation ID")
+pub async fn query(peer: &mut Peer, params: &QueryParams) -> Result<ApplicationPage> {
+    peer.call::<Query>(params).await?.map_err(no)
 }
-pub async fn raw_call(proxy: &Proxy<'_>, method: &str, params: &str) -> Result<Value> {
-    let response: String = timeout(DEADLINE, proxy.call("Call", &(method, params))).await??;
-    Ok(serde_json::from_str(&response)?)
+
+/// All applications, as they are now.
+pub async fn applications(peer: &mut Peer) -> Result<ApplicationPage> {
+    query(peer, &QueryParams::default()).await
 }
-pub async fn cancel(proxy: &Proxy<'_>, id: &str) -> Result<Value> {
-    let response: String = timeout(DEADLINE, proxy.call("Cancel", &(id,))).await??;
-    Ok(serde_json::from_str(&response)?)
+
+pub async fn refresh(peer: &mut Peer) -> Result<ApplicationPage> {
+    let page = peer.call::<Refresh>(&QueryParams::default()).await?;
+    page.map_err(no)
 }
-pub async fn events(proxy: &Proxy<'_>) -> Result<SignalStream<'static>> {
-    let events = proxy.receive_signal("Event").await?;
-    let _: String = proxy
-        .call("Subscribe", &(vec!["applications.operation"],))
-        .await?;
-    Ok(events)
+
+pub fn row<'a>(page: &'a ApplicationPage, id: &str) -> Result<&'a ApplicationSummary> {
+    let mut rows = page.applications.iter();
+    rows.find(|row| row.identity.id == id)
+        .context("no such application")
 }
-pub async fn operation(events: &mut SignalStream<'_>, id: &str, status: &str) -> Result<Value> {
-    timeout(DEADLINE, async {
-        while let Some(message) = events.next().await {
-            let (stream, body): (String, String) = message.body().deserialize()?;
-            let event: Value = serde_json::from_str(&body)?;
-            if event["data"]["operation"]["id"] == id
-                && event["data"]["operation"]["status"] == status
-            {
-                assert_eq!(stream, "applications.operation");
-                assert_eq!(event["stream"], stream);
-                assert_eq!(event["protocol"], "app-api");
-                assert_eq!(event["version"], 2);
-                assert_eq!(event["event"], status);
-                assert!(event["subscription_id"].is_string());
-                assert!(event.get("operation").is_none());
-                for private in ["unit", "provenance"] {
-                    assert!(event["data"]["operation"].get(private).is_none());
-                }
-                return Ok(event["data"]["operation"].clone());
-            }
-        }
-        anyhow::bail!("event stream closed")
+
+/// An operation that was accepted, and what comes of it.
+pub struct Begun {
+    pub id: String,
+    pub states: peer::Watching<Operation>,
+}
+
+pub async fn begin(peer: &mut Peer, params: &ExecuteParams) -> Result<Begun> {
+    let mut asked = peer.ask::<Execute>(params).await?;
+    let accepted = asked.answer().await?.map_err(no)?;
+    anyhow::ensure!(accepted.status == OperationStatus::Accepted, "{accepted:?}");
+    Ok(Begun {
+        id: accepted.id,
+        states: asked.then(),
     })
-    .await
-    .context("operation event timed out")?
 }
+
+impl Begun {
+    /// The first state with this status, for a status that comes before the end also the
+    /// only one that is waited for.
+    pub async fn until(&mut self, status: OperationStatus) -> Result<OperationResult> {
+        let state = self
+            .states
+            .until(|now| now.status == status || now.status.is_over());
+        let state = state.await?;
+        anyhow::ensure!(state.status == status, "{state:?}");
+        assert_eq!(state.id, self.id);
+        Ok(state)
+    }
+
+    /// The program was handed over, and its window is awaited.
+    pub async fn handed_over(&mut self) -> Result<OperationResult> {
+        self.states.until(|now| now.launch_backend.is_some()).await
+    }
+}
+
 pub fn running(pid: Pid) -> bool {
     fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_pid()))
         .is_ok_and(|stat| !stat.contains(") Z"))
 }
+/// Sooner than after the ten seconds that a launcher has: then it would end by itself.
 pub async fn stopped(pid: Pid) -> Result<()> {
-    timeout(DEADLINE, async {
+    timeout(Duration::from_secs(7), async {
         while running(pid) {
             sleep(Duration::from_millis(10)).await;
         }
@@ -628,4 +637,18 @@ fn executable(root: &Path, name: &str, shell: &Path, body: &str) -> Result<()> {
     fs::write(&path, format!("#!{}\n{body}", shell.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
     Ok(())
+}
+
+/// What `ask` gives as soon as it gives something.
+pub async fn within<T>(mut ask: impl AsyncFnMut() -> Result<Option<T>>) -> Result<T> {
+    timeout(DEADLINE, async {
+        loop {
+            if let Some(found) = ask().await? {
+                return Ok(found);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("it did not come")?
 }

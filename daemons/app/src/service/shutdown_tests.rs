@@ -3,6 +3,7 @@ use crate::{
     model::ResourceUsage,
     persistence::testing::{Fixture, LONG},
 };
+use app_api::params::ResourceHistoryParams;
 use tokio::sync::oneshot;
 
 #[tokio::test]
@@ -60,12 +61,6 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
             .is_err()
     );
     service.shutdown().await; // idempotent
-    let api = crate::api::ApiService::new(service);
-    assert_eq!(
-        api.dispatch_owned("applications.query", serde_json::json!({}), None)
-            .await["error"]["code"],
-        "daemon-unavailable"
-    );
     Ok(())
 }
 
@@ -82,9 +77,7 @@ async fn cancelled_history_caller_loses_nothing() -> anyhow::Result<()> {
         .record("app", t + 1000, 1.0, &ResourceUsage::default())
         .await?;
     for polls in 0..20 {
-        let mut asked = std::pin::pin!(
-            service.resource_history(serde_json::from_str(r#"{"target_id":"app"}"#)?)
-        );
+        let mut asked = std::pin::pin!(service.resource_history(ResourceHistoryParams::of("app")));
         for _ in 0..polls {
             if futures::poll!(asked.as_mut()).is_ready() {
                 break;

@@ -27,6 +27,6 @@ shelllist_daemon_core::declare_api! {
         Set { name: "lamp.set", params: Lamp, result: (), handler: set, example: lamp(), }
     }
     streams {
-        Changed { name: "lamp.changed", state: Lamp, example: lamp(), }
+        Changed { name: "lamp.changed", state: Lamp, handler: changed, example: lamp(), }
     }
 }

@@ -70,6 +70,7 @@ let
     # The update worker is a test-only dependency for real
     # publisher/reader checks; bar also links its session and status crates.
     members = [
+      "api/app"
       "api/bar"
       "daemons/bar"
       "daemons/update"
@@ -94,6 +95,7 @@ let
       ../update/tests
       ../update/scripts
       ../update/nix
+      ../../api/app
       ../../api/bar
     ];
     nativeBuildInputs = [

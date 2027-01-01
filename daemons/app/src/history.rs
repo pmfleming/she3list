@@ -7,6 +7,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use app_api::{params::HistoryCursor, refusals::NoHistory};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{FieldName, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use store::{ReadError, WriteError};
 
 use crate::{
@@ -18,6 +24,11 @@ use crate::{
 
 mod aggregate;
 mod cursor;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the fields of a stored point are one text in the store, and no message, until the state is moved (job 12)"
+)]
 mod payload;
 mod storage;
 pub mod summary;
@@ -63,19 +74,33 @@ pub struct HistoryPage {
     pub points: Vec<ResourceHistoryPoint>,
     pub summary: summary::HistorySummary,
     pub has_more: bool,
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<HistoryCursor>,
 }
 
+/// The history cannot be read or written now.
 #[derive(Debug)]
-pub(crate) struct InvalidHistoryQuery(String);
-impl std::fmt::Display for InvalidHistoryQuery {
+pub(crate) struct HistoryUnavailable(String);
+impl std::fmt::Display for HistoryUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        write!(f, "resource history unavailable: {}", self.0)
     }
 }
-impl std::error::Error for InvalidHistoryQuery {}
-fn invalid(message: impl ToString) -> anyhow::Error {
-    InvalidHistoryQuery(message.to_string()).into()
+impl std::error::Error for HistoryUnavailable {}
+
+fn cursor_over(sentence: &'static str) -> anyhow::Error {
+    say(NoHistory::CursorOver, sentence)
+}
+
+/// A time that the database has no number for.
+fn no_such_time(field: FieldName) -> anyhow::Error {
+    let rule = Rule::Range {
+        least: 0,
+        most: i64::MAX,
+    };
+    refuse(
+        Refused::<NoHistory>::Invalid { field, rule },
+        "history timestamp exceeds signed 64-bit milliseconds",
+    )
 }
 
 fn unavailable_for_reading(error: ReadError) -> anyhow::Error {
@@ -83,7 +108,7 @@ fn unavailable_for_reading(error: ReadError) -> anyhow::Error {
         ReadError::Unavailable(error) => persistence::reason(&error),
         other => other.to_string(),
     };
-    anyhow::anyhow!("resource history unavailable: {reason}")
+    HistoryUnavailable(reason).into()
 }
 
 #[derive(Default)]
@@ -264,7 +289,7 @@ impl History {
                     tracing::error!(%error, "a part of the resource history is lost");
                     self.sending = None;
                 }
-                anyhow::bail!("resource history unavailable: {error}");
+                return Err(HistoryUnavailable(error.to_string()).into());
             }
             self.sending = None;
         }
@@ -294,7 +319,7 @@ impl History {
         target_id: &str,
         since_ms: Option<u64>,
         until_ms: Option<u64>,
-        cursor: Option<&str>,
+        cursor: Option<&HistoryCursor>,
         limit: usize,
     ) -> anyhow::Result<HistoryPage> {
         self.available()?;
@@ -302,10 +327,22 @@ impl History {
             .zip(until_ms)
             .is_some_and(|(start, end)| start > end)
         {
-            return Err(invalid("history window start exceeds its end"));
+            let rule = Rule::Against {
+                other: field_name!("until_ms"),
+            };
+            let field = field_name!("since_ms");
+            return Err(refuse(
+                Refused::<NoHistory>::Invalid { field, rule },
+                "history window start exceeds its end",
+            ));
         }
-        for value in [since_ms, until_ms].into_iter().flatten() {
-            storage::timestamp(value).map_err(invalid)?;
+        for (value, field) in [
+            (since_ms, field_name!("since_ms")),
+            (until_ms, field_name!("until_ms")),
+        ] {
+            if value.is_some_and(|value| storage::timestamp(value).is_err()) {
+                return Err(no_such_time(field));
+            }
         }
         let now = now_milliseconds();
         self.flush_expired(now).await?;
@@ -326,8 +363,8 @@ impl History {
         until_ms: u64,
     ) -> anyhow::Result<Vec<EnergyTotal>> {
         self.available()?;
-        storage::timestamp(since_ms).map_err(invalid)?;
-        storage::timestamp(until_ms).map_err(invalid)?;
+        storage::timestamp(since_ms)?;
+        storage::timestamp(until_ms)?;
         self.flush_expired(until_ms).await?;
         let now = now_milliseconds();
         let mut totals = storage::energy_totals(&self.storage, since_ms, until_ms, now).await?;

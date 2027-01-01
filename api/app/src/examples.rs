@@ -1,5 +1,10 @@
 //! Made-up values with every optional part present and no two numbers alike.
-use crate::{model::*, projection::MetricAvailability, replies::Settings, software::*};
+use crate::{
+    model::*,
+    params::{ApplicationAction, HistoryCursor},
+    projection::MetricAvailability,
+    software::*,
+};
 
 fn compute() -> ComputeUsage {
     ComputeUsage {
@@ -276,7 +281,7 @@ pub fn history() -> ApplicationResourceHistory {
             },
         ],
         has_more: true,
-        next_cursor: Some("cursor".into()),
+        next_cursor: Some(cursor()),
     }
 }
 
@@ -299,20 +304,28 @@ pub fn energy() -> ApplicationEnergyOverview {
     }
 }
 
-pub fn operation(status: &str) -> OperationResult {
+pub fn cursor() -> HistoryCursor {
+    HistoryCursor {
+        target_id: "org.example.Alpha.desktop".into(),
+        after_ms: 721,
+        epoch: "epoch".into(),
+    }
+}
+
+pub fn operation(status: OperationStatus) -> OperationResult {
     OperationResult {
         revision: 3,
         close: Some(CloseObservation {
             targeted_window_ids: vec!["window-2".into(), "window-1".into()],
             dispatched_window_ids: vec!["window-1".into()],
             remaining_window_ids: vec![],
-            status: "pending".into(),
+            status: CloseStatus::Observing,
             dispatch_error: Some("refused".into()),
         }),
         id: "operation-9".into(),
-        action: "launch".into(),
+        action: ApplicationAction::Launch,
         target_id: "org.example.Alpha.desktop".into(),
-        status: status.into(),
+        status,
         message: "Launched Alpha".into(),
         launch_backend: Some("uwsm-app".into()),
         launch_scope: Some("app-graphical.slice".into()),

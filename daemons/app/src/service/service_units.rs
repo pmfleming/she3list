@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{sync::broadcast::error::RecvError, time};
+use tokio::time;
 
 // A service gains a new main process only through a start or restart job, so
 // job signals report every new claim; the full pass only repairs signals lost
@@ -78,7 +78,7 @@ pub(super) async fn track(service: Weak<ApplicationService>) {
 
 struct Events {
     resumes: tokio::sync::watch::Receiver<u64>,
-    states: tokio::sync::broadcast::Receiver<super::StateRevision>,
+    states: tokio::sync::watch::Receiver<super::StateRevision>,
 }
 
 /// The user-manager connection was lost; reconnect.
@@ -121,9 +121,9 @@ async fn follow(
             _ = events.resumes.changed(), if events.resumes.has_changed().is_ok() => {
                 next_full = time::Instant::now();
             }
-            state = events.states.recv() => {
+            state = events.states.changed() => {
                 // A catalog change can make a running service eligible.
-                if matches!(state, Err(RecvError::Closed)) {
+                if state.is_err() {
                     return None;
                 }
                 let current = service.upgrade()?.catalog.read().await.revision;

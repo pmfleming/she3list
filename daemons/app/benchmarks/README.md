@@ -1,7 +1,7 @@
 # Synthetic performance baseline
 
 ```sh
-cargo bench --features benchmarks --bench workloads --locked > target/workloads.json
+cargo bench -p app-daemon --features benchmarks --bench workloads --locked > target/workloads.txt
 # Optional: APP_DAEMON_BENCH_ITERS=1000 (default 500; accepted range 1..10000)
 ```
 
@@ -12,7 +12,8 @@ that allocator; compare runs with the same compiler, feature, profile, and host.
 Setup and warmup are outside measurements. The warm disk cache is fully populated
 before timing. No check enforces runtime performance thresholds.
 
-`baseline.json` records three release runs. Each latency phase has 500 iterations,
+The benchmark prints plain text. `baseline.json` holds the figures of three release runs from
+before that. Each latency phase has 500 iterations,
 followed by 500 allocation-count iterations; allocation counts were identical in
 all three runs. Approximate median-of-medians:
 

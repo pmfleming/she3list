@@ -1,5 +1,3 @@
-pub(crate) use app_api::json_revision;
-
 /// Stable within a build and independent of hash-map iteration order.
 pub(crate) fn unordered_revision<T: Ord + std::hash::Hash>(
     values: impl IntoIterator<Item = T>,

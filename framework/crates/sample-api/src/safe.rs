@@ -46,7 +46,7 @@ shelllist_daemon_core::declare_api! {
         /// The part is the drawer.
         Turns {
             name: "safe.turns", part: u8, part_example: 2, state: Door, refuses: NotOpened,
-            example: Door::Turning { percent: 50 },
+            handler: turns, example: Door::Turning { percent: 50 },
         }
     }
 }

@@ -82,7 +82,7 @@ pub trait Call {
 }
 
 /// A daemon as a type, for connections that know whom they lead to. Its `api` crate has
-/// one unit struct for each socket, such as `app_api::AppDaemon`.
+/// one unit struct for each socket, such as `clip_api::ClipDaemon`.
 pub trait Target: std::fmt::Debug + Copy + Send + Sync + 'static {
     const API: ApiIdentity;
     /// It listens at `<SOCKET>.sock` in `$XDG_RUNTIME_DIR`.
@@ -147,7 +147,7 @@ macro_rules! target_sockets {
         &[$(<$daemon as $crate::Target>::SOCKET),+]
     };
     ($other:tt) => {
-        compile_error!("`daemons` is a list with at least one daemon, such as `[crate::AppDaemon]`")
+        compile_error!("`daemons` is a list with at least one daemon, such as `[crate::ClipDaemon]`")
     };
 }
 
@@ -235,7 +235,9 @@ macro_rules! method_registry_entry {
 ///         }
 ///     }
 ///     streams {
-///         Brightness { name: "lamp.brightness", state: u8, example: 80, }
+///         Brightness {
+///             name: "lamp.brightness", state: u8, handler: brightness, example: 80,
+///         }
 ///     }
 /// }
 /// # fn main() {}
@@ -243,7 +245,8 @@ macro_rules! method_registry_entry {
 ///
 /// Of a method, `refuses`, `then` (the stream that goes on after the answer), `policy` and
 /// `result_example` can be left out, in this order; of a stream `part` with `part_example`,
-/// `refuses` and `policy`. What follows is about the form for lines of JSON.
+/// `refuses` and `policy`; its `handler` stands between these two. What follows is about the
+/// form for lines of JSON.
 ///
 /// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
 /// whose contract was published by hand before it had types: the entry as it is, without

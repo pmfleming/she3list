@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "what the update worker prints is JSON, until its daemon has left that (job 10)"
+)]
 mod tests;
 
 fn release_state(
@@ -362,14 +366,11 @@ pub(crate) fn compose(
         )
     });
     let inventory = &observations.applications;
-    let revision = crate::metrics::json_revision(crate::metrics::revision(
-        &serde_json::to_string(&(
-            &entries,
-            inventory.available,
-            &inventory.error,
-            inventory.total,
-        ))
-        .unwrap_or_default(),
+    let revision = crate::metrics::revision(&(
+        &entries,
+        inventory.available,
+        &inventory.error,
+        inventory.total,
     ));
     Snapshot {
         revision,

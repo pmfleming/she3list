@@ -18,12 +18,6 @@ fn acquisition_defers_projection_without_changing_public_defaults() {
     assert_eq!(default.metric_availability.0.len(), 48);
     assert!(default.metric_availability.0.values().all(|value| !value));
     assert_eq!(aggregate.usage.with_availability(), default);
-    let mut json = serde_json::to_value(&default).unwrap();
-    json.as_object_mut().unwrap().remove("metric_availability");
-    assert_eq!(
-        serde_json::from_value::<crate::model::ResourceUsage>(json).unwrap(),
-        default
-    );
     assert_eq!(
         ResourceSnapshot::default()
             .usage_for_target("missing", [])

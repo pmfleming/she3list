@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Serve the tables of an api with `serve_tables!`, and give `States` for a stream: a daemon
+  writes nothing between its `Handler`s and the listener. A stream of a declaration names its
+  `handler:` as a method does. `app` is the first daemon on the binary socket, and
+  `docs/move-to-the-socket.md` says how to move the next.
+
+- Refuse with types out of code that speaks `anyhow`: `refuse`, `say` and `refusal`. A change
+  that the database does not confirm is `Unknown::Unconfirmed`.
+
 - Serve an api on the binary socket with `frames::FrameListener`, and call it from a command
   line with `BlockingCaller`. A daemon has this door or the one for lines of JSON, at the
   same path. `tests/sample_daemon.rs` of `shelllist-daemon-tokio` is a whole daemon to copy.

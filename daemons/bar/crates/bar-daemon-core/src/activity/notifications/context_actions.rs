@@ -1,10 +1,22 @@
 //! Conservative local extraction. Targets never come back from the UI and never
 //! pass through a shell; sender-defined actions retain their original semantics.
 use anyhow::{Context, Result, ensure};
+use app_api::{
+    AppDaemon,
+    applications::Execute,
+    model::OperationStatus,
+    params::{ApplicationAction, ExecuteParams},
+};
 pub(super) use bar_api::notifications::active::ContextAction;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{sync::LazyLock, time::Duration};
+use shelllist_daemon_core::{BlockingCaller, api::Daemon as _, socket::Event};
+use std::{
+    ops::ControlFlow,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
 
 pub(super) enum Target {
     Code(String),
@@ -201,21 +213,163 @@ async fn focus(desktop: &str) -> Result<()> {
         "No trusted application identity"
     );
     let target = format!("{}.desktop", desktop.trim_end_matches(".desktop"));
-    // app-daemon validates installed identity and owns activation/launch outcome.
-    daemon_call(
-        "org.laufan.AppDaemon",
-        "/org/laufan/AppDaemon",
-        "org.laufan.AppDaemon2",
-        "applications.execute",
-        json!({"target_id": target, "action": "activate"}),
-    )
-    .await?;
-    Ok(())
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
+    let socket = Path::new(&runtime).join(format!("{}.sock", AppDaemon::SOCKET));
+    activate(socket, target).await
+}
+
+/// `app-daemon` checks that it is installed, and then focuses or launches it. This is done
+/// when that has begun. The connection stays until it is over, because what it began would be
+/// cancelled with it.
+async fn activate(socket: PathBuf, target: String) -> Result<()> {
+    let (begun, answer) = tokio::sync::oneshot::channel();
+    // Not a thread of the runtime: the end of this daemon does not wait for it.
+    std::thread::Builder::new()
+        .name("activate".into())
+        .spawn(move || follow(&socket, &target, begun))?;
+    answer.await.context("Notification action failed")?
+}
+
+fn follow(socket: &Path, target: &str, begun: tokio::sync::oneshot::Sender<Result<()>>) {
+    const PATIENCE: Duration = Duration::from_secs(4);
+    let mut app = match BlockingCaller::connect(AppDaemon, socket, PATIENCE) {
+        Ok(app) => app,
+        Err(error) => {
+            let _ = begun.send(Err(error.into()));
+            return;
+        }
+    };
+    let params = ExecuteParams::of(target, ApplicationAction::Activate);
+    let rest = match app.call_then::<Execute>(&params, PATIENCE) {
+        Ok((_, rest)) => rest,
+        Err(why) => {
+            let may_be = if why.nothing_happened() {
+                "Application was not opened"
+            } else {
+                "Notification action outcome unknown; do not automatically retry"
+            };
+            let _ = begun.send(Err(anyhow::Error::new(why).context(may_be)));
+            return;
+        }
+    };
+    let _ = begun.send(Ok(()));
+    let mut last = None;
+    let ended = rest.watch(|event| {
+        if let Event::State(now) = event {
+            last = Some(now.status);
+        }
+        ControlFlow::Continue(())
+    });
+    if last != Some(OperationStatus::Completed) {
+        tracing::warn!(
+            ?last,
+            ?ended,
+            "an application was not opened from its notification"
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, extract};
+    use super::{Target, activate, extract};
+    use app_api::{
+        AppDaemon,
+        applications::{Execute, Operation},
+        examples,
+        model::OperationStatus,
+        params::ApplicationAction,
+    };
+    use futures::StreamExt as _;
+    use shelllist_daemon_core::{
+        CannotConnect,
+        api::{Call as _, Daemon as _, Watch as _},
+        socket::{Body, Opening},
+    };
+    use shelllist_daemon_tokio::frames::{
+        Asker, Caller, Change, FrameLimits, FrameListener, FrameService, ServedMethod,
+        ServedStream, Watched,
+    };
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::Semaphore;
+
+    /// An app daemon that only opens, and is done when it is told to.
+    struct App {
+        finish: Arc<Semaphore>,
+        gone: Semaphore,
+    }
+
+    impl FrameService for App {
+        const OPENING: Opening = AppDaemon::OPENING;
+
+        fn method(&self, method: u16) -> Option<ServedMethod> {
+            let then = Some(Operation::NUMBER);
+            (method == Execute::NUMBER).then(|| ServedMethod::new(Execute::NAME, None, then))
+        }
+
+        fn stream(&self, _: u16) -> Option<ServedStream> {
+            let (name, part) = (Operation::NAME, Operation::MOST_PART);
+            Some(ServedStream { name, part })
+        }
+
+        async fn call(&self, asker: Asker, _: u16, parameters: Body) -> Body {
+            let asked = Execute::read_params(&parameters).unwrap();
+            assert_eq!(asked.target_id, "editor.desktop");
+            assert_eq!(asked.action, ApplicationAction::Activate);
+            asker.follow::<Execute>(&"one".into());
+            let accepted = examples::operation(OperationStatus::Accepted);
+            Execute::write_answer(&Ok(accepted)).unwrap()
+        }
+
+        async fn watch(&self, _: &Caller, _: u16, _: &Body) -> Result<Watched, Body> {
+            let state = |status| Operation::write_state(&examples::operation(status)).unwrap();
+            let finish = Arc::clone(&self.finish);
+            let last = futures::stream::once(async move {
+                finish.acquire().await.unwrap().forget();
+                Change::Event(Arc::new(state(OperationStatus::Completed)))
+            });
+            Ok(Watched::new(state(OperationStatus::Running), last.boxed()))
+        }
+
+        async fn gone(&self, _: &Caller) {
+            self.gone.add_permits(1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_application_is_opened_on_a_connection_that_stays_until_it_is_done() {
+        // Not in `TMPDIR`: the path of a socket may have 107 bytes only.
+        let runtime = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let missing = activate(
+            runtime.path().join("app-daemon.sock"),
+            "editor.desktop".into(),
+        );
+        let error = missing.await.unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&CannotConnect::NotRunning));
+
+        let listener = FrameListener::bind(runtime.path(), AppDaemon::SOCKET);
+        let listener = listener.await.unwrap();
+        let socket = listener.path().to_owned();
+        let app = Arc::new(App {
+            finish: Arc::new(Semaphore::new(0)),
+            gone: Semaphore::new(0),
+        });
+        let serving = listener.serve(
+            Arc::clone(&app),
+            FrameLimits::default(),
+            std::future::pending(),
+        );
+        let serving = tokio::spawn(serving);
+        activate(socket, "editor.desktop".into()).await.unwrap();
+        let soon = tokio::time::timeout(Duration::from_millis(300), app.gone.acquire());
+        assert!(soon.await.is_err(), "it would have been cancelled");
+        app.finish.add_permits(1);
+        let later = tokio::time::timeout(Duration::from_secs(20), app.gone.acquire());
+        later.await.unwrap().unwrap().forget();
+        serving.abort();
+    }
 
     #[test]
     fn extracts_only_unambiguous_targets_and_exact_meeting_hosts() {
