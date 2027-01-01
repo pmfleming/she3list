@@ -920,21 +920,20 @@ fn validate_outgoing_path(value: &str) -> Result<PathBuf> {
 
 /// What obexd does not want to send, or that it is not there.
 fn not_sent(error: zbus::Error, doing: &'static str) -> anyhow::Error {
-    let why = match &error {
-        zbus::Error::MethodError(name, ..) => match name.as_str() {
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-            | "org.freedesktop.DBus.Error.NameHasNoOwner" => Some(NotSent::ObexAway),
-            name if name.starts_with("org.freedesktop.DBus.Error.Spawn.") => {
-                Some(NotSent::ObexAway)
-            }
-            "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => {
-                Some(NotSent::Said(Trouble::Late))
-            }
-            name if name.starts_with("org.bluez.obex.Error.") => {
-                Some(NotSent::Said(Trouble::Rejected))
-            }
-            _ => None,
-        },
+    // The names that D-Bus itself has come as errors of their own.
+    let name = match &error {
+        zbus::Error::MethodError(name, ..) => name.to_string(),
+        zbus::Error::FDO(error) => error.name().to_string(),
+        _ => String::new(),
+    };
+    let why = match name.as_str() {
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => Some(NotSent::ObexAway),
+        name if name.starts_with("org.freedesktop.DBus.Error.Spawn.") => Some(NotSent::ObexAway),
+        "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => {
+            Some(NotSent::Said(Trouble::Late))
+        }
+        name if name.starts_with("org.bluez.obex.Error.") => Some(NotSent::Said(Trouble::Rejected)),
         _ => None,
     };
     match why {
