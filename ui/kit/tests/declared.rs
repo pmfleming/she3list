@@ -1,12 +1,42 @@
 //! What components say of themselves, and what assistive technology hears of it.
 
 use gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-    Window, div,
+    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render,
+    ScrollHandle, Styled as _, TestAppContext, Window, div, px,
 };
-use kit::declare::{Asleep, Component as _, Described, Kind};
+use kit::address::{Address, AddressData};
+use kit::button::{Button, ButtonData, Place};
+use kit::chart::{Chart, ChartData, Drawing, Fitted};
+use kit::chip::{Badge, Chip};
+use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::{Asleep, Component, Described, Kind, State, components};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::frame::Frame;
+use kit::head::{ListHead, PageBody, PageHead, Tile};
+use kit::lines::{
+    ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine, LogLine, Note, ReadLine,
+};
+use kit::list::{Item, List};
+use kit::page::{Gauge, Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, Stand, StandIn};
+use kit::picture::{Artwork, Cover};
+use kit::question::{Picture, Question};
+use kit::ring::Ring;
+use kit::row::{Chosen, Heading, Row, RowData, Work};
+use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
+use kit::seek::{Seek, SeekData, SeekMark};
+use kit::sheet::{Sheet, SheetCard};
+use kit::slider::{End, Pair, PairData, Slider, SliderData};
+use kit::status::{Status, StatusData, Tone};
+use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
+use kit::tabs::{Mark, TabData, Tabs};
+use kit::text_field::TextField;
+use kit::tiles::{Strip, TileData, Tiles};
+use kit::tip::Tip;
+use kit::toast::{Toast, ToastData};
+use kit::tokens::Hue;
+use kit::{Art, Sign};
 
 type Draw = fn(&Reporter, &mut App) -> Vec<AnyElement>;
 
@@ -112,4 +142,658 @@ fn an_empty_reason_is_none() {
     assert_eq!(Asleep::from(Some("".into())), Asleep::Untold);
     let why = Asleep::from(Some("Not now".into()));
     assert_eq!(why, Asleep::Because("Not now".into()));
+}
+
+#[gpui::test]
+fn a_button_is_told_with_its_reason(cx: &mut TestAppContext) {
+    let held = ButtonData {
+        on: Some(true),
+        busy: true,
+        danger: true,
+        ..ButtonData::new(3, Sign::Mic, "Listen")
+    };
+    let said = Button::describe(&held);
+    assert_eq!(said.states, [State::Busy, State::Danger]);
+    assert_eq!(said.part, Some(Part::Command(3)));
+    let told = told(cx, |reporter, _| {
+        let asleep = ButtonData {
+            asleep: Some("Not now".into()),
+            ..ButtonData::new(1, Sign::Play, "Play")
+        };
+        let held = ButtonData {
+            on: Some(false),
+            ..ButtonData::new(2, Sign::Mic, "Listen")
+        };
+        let all = [asleep, held].map(|it| Button::new(it, Place::Seat, reporter));
+        all.map(IntoElement::into_any_element).into()
+    });
+    assert_eq!(
+        told,
+        [
+            "Button label=Play description=Not now",
+            "Button label=Listen toggled=False"
+        ]
+    );
+}
+
+fn tabs(reporter: &Reporter) -> Tabs {
+    let tab = |id, name: &'static str| TabData {
+        id,
+        sign: Sign::Tag,
+        name: name.into(),
+        key: None,
+        mark: None,
+        asleep: None,
+    };
+    let second = TabData {
+        mark: Some(Mark::Unsaved),
+        ..tab(2, "Settings")
+    };
+    let third = TabData {
+        asleep: Some("Pick one first".into()),
+        mark: Some(Mark::Error),
+        ..tab(3, "About")
+    };
+    Tabs::new(vec![tab(1, "Main"), second, third], Some(1), reporter)
+}
+
+#[gpui::test]
+fn the_tabs_say_which_is_open_and_which_sleeps(cx: &mut TestAppContext) {
+    let said = Tabs::describe(&tabs(&Reporter::none()));
+    let second = said.at(Part::Tab(2)).unwrap();
+    let kind = Kind::Tab {
+        name: "Settings".into(),
+        open: false,
+        at: 2,
+        of: 3,
+    };
+    assert_eq!(
+        (&second.kind, &second.states[..]),
+        (&kind, &[State::Unsaved][..])
+    );
+    assert_eq!(said.at(Part::Tab(3)).unwrap().states, [State::Failed]);
+    let told = told(cx, |reporter, _| vec![tabs(reporter).into_any_element()]);
+    assert_eq!(
+        told,
+        [
+            "TabList",
+            "  Tab label=Main selected=true",
+            "  Tab label=Settings selected=false",
+            "  Tab label=About description=Pick one first selected=false",
+        ]
+    );
+}
+
+fn choice() -> ChoiceData {
+    let option = |id, name: &'static str, asleep| OptionData {
+        id,
+        icon: None,
+        name: name.into(),
+        asleep,
+    };
+    ChoiceData {
+        id: 7,
+        name: "Mode".into(),
+        options: vec![
+            option(1, "Quiet", false),
+            option(2, "Loud", false),
+            option(3, "Off", true),
+        ],
+        chosen: Some(1),
+        wanted: Some(2),
+        editing: true,
+        arrangement: Arrangement::Line,
+    }
+}
+
+fn tiles(reporter: &Reporter) -> Tiles {
+    let tile = |id, name: &'static str| TileData {
+        id,
+        name: name.into(),
+        strip: Strip {
+            cover: Cover::Sign(Sign::Play),
+            buttons: Vec::new(),
+        },
+        asleep: false,
+    };
+    Tiles {
+        id: 8,
+        name: "Buttons".into(),
+        tiles: vec![tile(1, "Tracks"), tile(2, "Seconds")],
+        chosen: Some(2),
+        editing: false,
+        reporter: reporter.clone(),
+    }
+}
+
+#[gpui::test]
+fn one_of_several_is_told_the_same_way_however_it_is_drawn(cx: &mut TestAppContext) {
+    let said = Choice::describe(&choice());
+    assert_eq!(said, Reel::describe(&choice()));
+    assert_eq!(said.states, [State::Editing]);
+    let option = |id| said.at(Part::Field(7, Spot::Option(id))).unwrap();
+    assert_eq!(option(2).states, [State::Wanted]);
+    assert_eq!(option(3).asleep, Asleep::Untold);
+    assert_eq!(Tiles::describe(&tiles(&Reporter::none())).parts.len(), 2);
+
+    let told = told(cx, |reporter, _| {
+        let reel = ChoiceData { id: 9, ..choice() };
+        vec![
+            Choice::new(choice(), reporter).into_any_element(),
+            Reel::new(reel, 3, &ScrollHandle::new(), reporter).into_any_element(),
+            tiles(reporter).into_any_element(),
+        ]
+    });
+    let options = [
+        "RadioGroup label=Mode",
+        "  RadioButton label=Quiet toggled=True",
+        "  RadioButton label=Loud toggled=False",
+        "  RadioButton label=Off toggled=False",
+    ];
+    assert_eq!(told[..4], options);
+    assert_eq!(told[4..8], options);
+    let tiles = [
+        "RadioGroup label=Buttons",
+        "  RadioButton label=Tracks toggled=False",
+        "  RadioButton label=Seconds toggled=True",
+    ];
+    assert_eq!(told[8..], tiles);
+}
+
+fn slider() -> SliderData {
+    SliderData {
+        id: 1,
+        name: "Loudness".into(),
+        at: 0.5,
+        several: vec![0.2, 0.5],
+        value: "50%".into(),
+        editing: true,
+    }
+}
+
+fn pair() -> PairData {
+    PairData {
+        id: 2,
+        name: "Charge".into(),
+        lower: 0.2,
+        upper: 0.8,
+        values: ["20%".into(), "80%".into()],
+        least: 0.3,
+        forbidden: 0.,
+        held: Some(End::Lower),
+        ticks: Vec::new(),
+    }
+}
+
+fn seek(mark: SeekMark) -> SeekData {
+    SeekData {
+        id: 3,
+        name: "Place".into(),
+        value: "1:20".into(),
+        length: Some("4:00".into()),
+        now: Some(0.3),
+        mark,
+        lit: true,
+        ticks: Vec::new(),
+    }
+}
+
+#[gpui::test]
+fn a_value_on_a_line_is_told_in_words(cx: &mut TestAppContext) {
+    let states = Slider::describe(&slider()).states;
+    assert_eq!(states, [State::Editing, State::Mixed]);
+    assert_eq!(Pair::describe(&pair()).states, [State::Editing]);
+    let states = |mark| Seek::describe(&seek(mark)).states;
+    assert_eq!(states(SeekMark::Here), []);
+    assert_eq!(states(SeekMark::Aim(0.5)), [State::Editing]);
+    assert_eq!(states(SeekMark::Asked(0.5)), [State::Busy]);
+    let told = told(cx, |reporter, _| {
+        vec![
+            Slider::new(slider(), reporter).into_any_element(),
+            Pair::new(pair(), reporter).into_any_element(),
+            Seek::new(seek(SeekMark::Here), reporter).into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "Slider label=Loudness value=50%",
+            "Slider label=Charge value=20% to 80%",
+            "Slider label=Place value=1:20",
+        ]
+    );
+}
+
+fn address() -> AddressData {
+    AddressData {
+        id: 5,
+        name: "Its net".into(),
+        parts: ["192", "0", "2", "700", "24"].map(Into::into),
+        network: 24,
+        held: Some(2),
+        wrong: Some(3),
+    }
+}
+
+#[gpui::test]
+fn a_number_and_an_address_name_their_parts(cx: &mut TestAppContext) {
+    let said = Address::describe(&address());
+    let states = |at| {
+        said.at(Part::Field(5, Spot::Part(at)))
+            .unwrap()
+            .states
+            .clone()
+    };
+    assert_eq!(states(2), [State::Editing]);
+    assert_eq!(states(3), [State::Invalid]);
+    let told = told(cx, |reporter, _| {
+        let stepper = StepperData {
+            id: 4,
+            name: "Sleeps in".into(),
+            value: "15".into(),
+            unit: " min".into(),
+            invalid: false,
+            editing: false,
+            fresh: false,
+        };
+        vec![
+            Stepper::new(stepper, reporter).into_any_element(),
+            Address::new(address(), reporter).into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "SpinButton label=Sleeps in value=15 min",
+            "  Button label=Less",
+            "  Button label=More",
+            "Group label=Its net value=192.0.2.700/24",
+            "  SpinButton label=Number 1 value=192",
+            "  SpinButton label=Number 2 value=0",
+            "  SpinButton label=Number 3 value=2",
+            "  SpinButton label=Number 4 value=700",
+            "  SpinButton label=Length value=24",
+        ]
+    );
+}
+
+fn field(trouble: Trouble, marker: Marker) -> FieldData {
+    FieldData {
+        id: 6,
+        sign: Sign::Tag,
+        name: "Its name".into(),
+        marker,
+        trouble,
+        shape: FieldShape::Box,
+    }
+}
+
+#[gpui::test]
+fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppContext) {
+    let said = FieldRow::describe(&field(Trouble::Failed, Marker::On));
+    assert_eq!(said.states, [State::Marked, State::Failed]);
+    assert_eq!(said.part, Some(Part::Field(6, Spot::Whole)));
+    let told = told(cx, |reporter, cx| {
+        let search = cx.new(|cx| TextField::new(cx).label("Search"));
+        let secret = cx.new(|cx| {
+            let mut field = TextField::new(cx).label("Word").secret();
+            field.set_text("abc", cx);
+            field
+        });
+        let head = ListHead {
+            search,
+            searching: true,
+            inside: vec![ButtonData::new(1, Sign::Near, "Look again")],
+            switch: None,
+            buttons: Vec::new(),
+            busy: false,
+            lit: false,
+            reporter: reporter.clone(),
+        };
+        let said = ListHead::describe(&head);
+        assert_eq!(said.at(Part::Search).unwrap().states, [State::Editing]);
+        let field = field(Trouble::None, Marker::None);
+        vec![
+            head.into_any_element(),
+            FieldRow::new(field, secret, reporter).into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "Search label=Search",
+            "  TextInput label=Search value=",
+            "  Button label=Look again",
+            "Group label=Its name",
+            "  PasswordInput label=Word value=•••",
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_secret_is_marked_as_one_also_when_it_is_shown(cx: &mut TestAppContext) {
+    let field = cx.new(|cx| TextField::new(cx).label("Word").secret());
+    field.update(cx, |field, cx| {
+        field.set_text("abc", cx);
+        field.reveal(true, cx);
+        field.set_editable(false, cx);
+        let said = TextField::describe(field);
+        assert!(matches!(said.kind, Kind::Text { secret: true, .. }));
+        assert_eq!(said.states, [State::Locked]);
+    });
+}
+
+fn row(reporter: &Reporter) -> Row {
+    let data = RowData {
+        tick: Some(true),
+        adds: Some(9),
+        work: Some(Work::Running),
+        quiet: true,
+        actions: vec![ButtonData::new(5, Sign::Play, "Play")],
+        ..RowData::new(2, Art::Disk, Hue::Sand, "Example disk")
+    };
+    Row::new(data, Chosen::Open, reporter)
+}
+
+#[gpui::test]
+fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
+    let said = Row::describe(&row(&Reporter::none()).marked(true));
+    assert_eq!(said.states, [State::Marked, State::Busy, State::Quiet]);
+    assert_eq!(said.part, Some(Part::Row(2)));
+    let ghost = Row::describe(&row(&Reporter::none()).ghost(true));
+    assert_eq!(ghost.part, None, "nothing answers on a shade of a row");
+    let told = told(cx, |reporter, _| {
+        let heading = Heading {
+            name: "Near by".into(),
+            count: Some("2".into()),
+            busy: true,
+        };
+        vec![heading.into_any_element(), row(reporter).into_any_element()]
+    });
+    assert_eq!(
+        told,
+        [
+            "Heading label=Near by",
+            "ListItem label=Example disk selected=true",
+            "  Button label=Add Example disk",
+            "    CheckBox label=Example disk toggled=True",
+            "  Button label=Play",
+        ]
+    );
+}
+
+#[test]
+fn a_list_counts_its_rows_and_not_its_headings() {
+    let plain = |id| Item::Row(RowData::new(id, Art::Disk, Hue::Sand, "Example disk"));
+    let items = vec![Item::Heading("Near by".into(), None), plain(1), plain(2)];
+    let list = List::new(items, &ScrollHandle::new(), &Reporter::none());
+    assert_eq!(List::describe(&list).kind, Kind::List { count: 2 });
+    let heading = Heading {
+        name: "Near by".into(),
+        count: None,
+        busy: true,
+    };
+    assert_eq!(Heading::describe(&heading).states, [State::Busy]);
+}
+
+#[gpui::test]
+fn what_comes_up_says_what_it_is_about(cx: &mut TestAppContext) {
+    let told = told(cx, |reporter, _| {
+        let status = StatusData {
+            text: "Saved".into(),
+            whole: Some("Saved for all of them".into()),
+            tone: Tone::Ok,
+            ..StatusData::default()
+        };
+        let toast = ToastData {
+            id: 1,
+            icon: Art::Disk.into(),
+            hue: Hue::Sand,
+            name: "Example disk".into(),
+            age: "now".into(),
+            text: "It is full".into(),
+            tone: Tone::Warn,
+            actions: Vec::new(),
+            left: None,
+            marked: true,
+        };
+        assert_eq!(Toast::describe(&toast).states, [State::Marked]);
+        let question = Question {
+            picture: Vec::new(),
+            text: "Drop it?".into(),
+            fields: Vec::new(),
+            cancel: None,
+            act: None,
+            lit: false,
+            reporter: reporter.clone(),
+        };
+        let frame = Frame::new(div(), div(), status.clone());
+        vec![
+            div().h(px(300.)).child(frame).into_any_element(),
+            Toast::new(toast, reporter).into_any_element(),
+            question.into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "Group",
+            "  Status label=Saved for all of them",
+            "Alert label=Example disk description=It is full",
+            "AlertDialog label=Drop it?",
+        ]
+    );
+    let plain = Status::describe(&StatusData {
+        text: "Saved".into(),
+        ..StatusData::default()
+    });
+    assert_eq!(plain.kind.name().unwrap(), "Saved");
+}
+
+#[gpui::test]
+fn a_picture_says_what_it_shows(cx: &mut TestAppContext) {
+    let told = told(cx, |reporter, _| {
+        let artwork = Artwork {
+            cover: Cover::Sign(Sign::Play),
+            hue: Hue::Sand,
+            faded: true,
+            name: "Example song".into(),
+        };
+        assert_eq!(Artwork::describe(&artwork).states, [State::Gone]);
+        let chart = ChartData {
+            id: 1,
+            name: "Warmth".into(),
+            value: "12 to 19 degrees".into(),
+            points: Vec::new(),
+            across: (0., 1.),
+            up: None,
+            least: 0.,
+            guides: Vec::new(),
+            below: Vec::new(),
+            colours: Vec::new(),
+            filled: false,
+            told: Vec::new(),
+            marker: None,
+        };
+        vec![
+            artwork.into_any_element(),
+            div()
+                .h(px(80.))
+                .child(Chart::new(chart, reporter))
+                .into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "Image label=Example song",
+            "Image label=Warmth value=12 to 19 degrees"
+        ]
+    );
+}
+
+/// The words of something that can only be read, after what they are about.
+fn words<C: Component>(data: &C::Data) -> String {
+    match C::describe(data).kind {
+        Kind::Words { name, text } => match name {
+            Some(name) => format!("{name}: {text}"),
+            None => text.to_string(),
+        },
+        kind => panic!("{} is {kind:?}", C::NAME),
+    }
+}
+
+#[test]
+fn what_can_only_be_read_gives_its_words() {
+    let read = ReadLine {
+        sign: Sign::Bt,
+        name: "Number".into(),
+        value: "12".into(),
+        name_width: px(100.),
+        locked: true,
+        end: None,
+    };
+    assert_eq!(words::<ReadLine>(&read), "Number: 12");
+    assert_eq!(ReadLine::describe(&read).states, [State::Locked]);
+    let log = LogLine {
+        sign: Sign::Bt,
+        tone: Tone::Error,
+        time: "10:20".into(),
+        text: "It stopped".into(),
+    };
+    assert_eq!(words::<LogLine>(&log), "10:20, It stopped");
+    assert_eq!(LogLine::describe(&log).states, [State::Failed]);
+    let known = |text: &'static str| Known {
+        sign: Sign::Bt,
+        text: text.into(),
+        keeps: false,
+    };
+    let known = KnownLine(vec![known("Radio"), known("Live")]);
+    assert_eq!(words::<KnownLine>(&known), "Radio, Live");
+    let clock = |note: &'static str| ClockLine {
+        time: "2:30".into(),
+        figures: Figures::Aimed,
+        note: note.into(),
+        buttons: Vec::new(),
+    };
+    assert_eq!(words::<ClockLine>(&clock("")), "2:30");
+    assert_eq!(words::<ClockLine>(&clock("of 4:00")), "2:30, of 4:00");
+    let key = |key: &'static str| KeyPart::Key(key.into());
+    let keys = KeysLine {
+        sign: Sign::Bt,
+        name: "In the bar".into(),
+        parts: vec![key("A"), KeyPart::Does(Sign::Play, true), key("B")],
+    };
+    assert_eq!(words::<KeysLine>(&keys), "In the bar: A, B");
+    let head = PageHead {
+        tile: Tile::Number("2".into()),
+        name: "Example disk".into(),
+        state: Some(("Full".into(), None)),
+        main: None,
+        enter: false,
+        seats: Vec::new(),
+        brief: false,
+        lit: false,
+        reporter: Reporter::none(),
+    };
+    assert_eq!(words::<PageHead>(&head), "Example disk: Full");
+    let card = SheetCard {
+        mark: None,
+        title: "Keys".into(),
+        content: Vec::new(),
+        text: Some("They light up".into()),
+    };
+    assert_eq!(words::<SheetCard>(&card), "Keys: They light up");
+    let sheet = Sheet {
+        title: "All keys".into(),
+        columns: Vec::new(),
+    };
+    assert_eq!(words::<Sheet>(&sheet), "All keys");
+    let tip = Tip {
+        text: "Drop it".into(),
+        key: None,
+    };
+    assert_eq!(words::<Tip>(&tip), "Drop it");
+    let nothing = Nothing {
+        pieces: Vec::new(),
+        text: Some("Nothing yet".into()),
+    };
+    assert_eq!(words::<Nothing>(&nothing), "Nothing yet");
+    let gauges = Gauges(vec![Gauge {
+        share: Some(0.5),
+        art: Art::Disk,
+        value: "50%".into(),
+        name: Some("Disk".into()),
+        hue: Hue::Sand,
+    }]);
+    let gauge = Kind::Words {
+        name: Some("Disk".into()),
+        text: "50%".into(),
+    };
+    assert_eq!(Gauges::describe(&gauges).parts, [Described::new(gauge)]);
+}
+
+fn kind<C: Component>(data: &C::Data) -> Kind {
+    C::describe(data).kind
+}
+
+#[test]
+fn what_says_nothing_itself_says_so() {
+    let none = Reporter::none();
+    let empty = || div().into_any_element();
+    let note = Note {
+        content: empty(),
+        editing: true,
+    };
+    assert_eq!(Note::describe(&note).states, [State::Editing]);
+    let shelf = Shelf {
+        buttons: Vec::new(),
+        lit: false,
+        reporter: none.clone(),
+    };
+    let picked = Picked {
+        things: Vec::new(),
+        buttons: Vec::new(),
+        lit: false,
+        reporter: none,
+    };
+    let scrolled = ScrollArea::new("area", &ScrollHandle::new(), div());
+    let fitted = Fitted::new((10., 10.), |_, _, _| div().into_any_element());
+    let holders = [
+        kind::<Card>(&Card::default()),
+        kind::<PageBody>(&PageBody::default()),
+        kind::<Note>(&note),
+        kind::<Shelf>(&shelf),
+        kind::<Picked>(&picked),
+        kind::<PagePicture>(&PagePicture(empty())),
+        kind::<ScrollArea>(&scrolled),
+        kind::<Fitted>(&fitted),
+    ];
+    assert!(holders.iter().all(|kind| *kind == Kind::Holder));
+    let ink = gpui::rgba(0);
+    let picture = Picture {
+        pieces: Vec::new(),
+        big: false,
+    };
+    let ornaments = [
+        kind::<Chip>(&Chip::new("D", ink)),
+        kind::<Badge>(&Badge("2".into())),
+        kind::<Ring>(&Ring::new(None, px(20.), px(2.), ink)),
+        kind::<Picture>(&picture),
+        kind::<Drawing>(&Drawing::new(Vec::new())),
+        kind::<StandIn>(&StandIn(Stand::Holes(1))),
+        kind::<PageBones>(&PageBones),
+    ];
+    assert!(ornaments.iter().all(|kind| *kind == Kind::Ornament));
+    let silent = holders.iter().chain(&ornaments);
+    assert!(silent.into_iter().all(|kind| kind.role().is_none()));
+}
+
+#[test]
+fn a_declared_component_knows_its_file() {
+    let all = components();
+    let of = |name| all.iter().find(|it| it.name == name).unwrap();
+    assert_eq!(of("switch").file(), "switch.rs");
+    assert_eq!(of("chart").file(), "chart/graph.rs");
+    assert_eq!(of("chart").type_name(), "Chart");
 }
