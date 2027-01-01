@@ -1,5 +1,8 @@
 use super::{Cleanup, Owners, ParentDirectory, Path, PathBuf, caches, state};
-use crate::model::{Config, DAY, Policy, Run, Snapshot, Trigger, now, plan};
+use crate::model::{
+    Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
+    attended_only, now, plan,
+};
 use crate::scan;
 use rustix::fs::AtFlags;
 use std::fs::{self, File};
@@ -22,7 +25,7 @@ fn config(home: &Path) -> Config {
         },
     }
 }
-fn idle(_: &str) -> bool {
+fn idle(_: Kind) -> bool {
     false
 }
 // Free space far above any target: never pressure.
@@ -32,7 +35,7 @@ fn plenty(_: &Path) -> anyhow::Result<u64> {
 fn until_deadline(deadline: Instant) -> bool {
     Instant::now() >= deadline
 }
-fn measured(config: &Config, at: u64, activity: &dyn Fn(&str) -> bool) -> Snapshot {
+fn measured(config: &Config, at: u64, activity: &dyn Fn(Kind) -> bool) -> Snapshot {
     let cancel = AtomicBool::new(false);
     let mut snapshot = scan::scan_with_activity(
         config,
@@ -46,16 +49,15 @@ fn measured(config: &Config, at: u64, activity: &dyn Fn(&str) -> bool) -> Snapsh
     plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
     snapshot
 }
-// One cleanup under the operation lock, as clean_locked runs it.
+// One cleanup.
 fn run(
     config: &Config,
     snapshot: &Snapshot,
     trigger: Trigger,
     at: u64,
-    activity: &dyn Fn(&str) -> bool,
+    activity: &dyn Fn(Kind) -> bool,
     expired: &dyn Fn(Instant) -> bool,
 ) -> Run {
-    let _operation = state::lock(config).unwrap();
     let cleanup = Cleanup {
         owners: Owners::All,
         config,
@@ -140,7 +142,7 @@ fn interrupt(config: &Config) -> Run {
     let snapshot = measured(config, at, &idle);
     run(config, &snapshot, Trigger::Shutdown, at, &idle, &expired)
 }
-fn manual(config: &Config, activity: &dyn Fn(&str) -> bool) -> Run {
+fn manual(config: &Config, activity: &dyn Fn(Kind) -> bool) -> Run {
     let snapshot = measured(config, now(), &idle);
     run(
         config,
@@ -309,14 +311,13 @@ impl Scratch {
             proc: &self.proc,
             ..Cleanup::live(&self.config)
         };
-        let _operation = state::lock(&self.config).unwrap();
         let cancel = AtomicBool::new(false);
         let policy = &self.config.policy;
         let run = cleanup.run(policy, snapshot, trigger, &cancel, 60, now());
         run.unwrap()
     }
-    fn sessions(snapshot: &Snapshot) -> Vec<&crate::model::Candidate> {
-        let kind = |c: &&crate::model::Candidate| c.kind == crate::model::AGENT_SCRATCH;
+    fn sessions(snapshot: &Snapshot) -> Vec<&Candidate> {
+        let kind = |c: &&Candidate| c.kind == Kind::AgentScratch;
         snapshot.candidates.iter().filter(kind).collect()
     }
 }

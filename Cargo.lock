@@ -7658,9 +7658,11 @@ dependencies = [
  "serde_json",
  "shelllist-daemon-core",
  "shelllist-daemon-tokio",
+ "storage-api",
  "tempfile",
  "tokio",
- "zbus 6.5.0",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

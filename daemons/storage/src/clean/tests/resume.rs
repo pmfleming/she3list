@@ -19,7 +19,7 @@ fn a_full_disk_does_not_stop_deletion_or_turn_it_into_a_failure() {
         );
         assert_eq!(run.removed, 4, "{:?}", run.details);
         assert_eq!(files(&modules), 0);
-        assert!(run.error.is_empty() && !run.cancelled);
+        assert!(run.error.is_none() && !run.cancelled);
         assert!(noted(&run, "Progress checkpoint not saved"));
         assert!(noted(&run, "History not saved"));
         assert!(!checkpoint.exists() && history(&config).is_empty());
@@ -55,9 +55,8 @@ fn a_full_disk_does_not_stop_deletion_or_turn_it_into_a_failure() {
     // A dead run's checkpoint that cannot be recorded yet survives the next
     // cleanup unchanged, and is recorded once space returns.
     let dead = Run {
-        id: "dead".into(),
         removed: 7,
-        ..Default::default()
+        ..Run::begun("dead".into(), Trigger::Manual, 0)
     };
     state::save(&checkpoint, &dead).unwrap();
     {
@@ -83,7 +82,7 @@ fn an_interrupted_removal_is_finished_first_despite_looking_freshly_written() {
     assert_eq!(files(&modules), 3);
     let pending = state::interrupted(&config).unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].kind, "node-modules");
+    assert_eq!(pending[0].kind, Kind::NodeModules);
     // Stopped again while finishing it: still pending, from its last unlink.
     let run = interrupt(&config);
     assert_eq!((run.removed, files(&modules)), (1, 2));
@@ -202,7 +201,6 @@ fn an_owner_scoped_cleanup_touches_only_the_named_owners_caches_and_markers() {
     let snapshot = measured(&config, at, &idle);
     assert!(snapshot.candidates.iter().all(|c| c.eligible));
     let only = |owners: &[PathBuf]| {
-        let _operation = state::lock(&config).unwrap();
         let cleanup = Cleanup {
             owners: Owners::Only(owners),
             activity: &idle,
@@ -246,11 +244,7 @@ fn an_interrupted_cargo_profile_is_finished_after_its_units_are_gone() {
     }
     assert!(state::interrupted(&config).unwrap().is_empty());
     // A lock set alone is never a fresh candidate.
-    let candidate = crate::model::Candidate {
-        path: profile.clone(),
-        kind: "cargo".into(),
-        ..Default::default()
-    };
+    let candidate = Candidate::of(&profile, "", Kind::Cargo);
     assert!(!caches::recognized(&config, &candidate));
     assert!(caches::resumable(&config, &candidate));
 }
@@ -280,7 +274,7 @@ fn each_trigger_has_its_own_time_cap_and_opt_in() {
     let at = now() + 31 * DAY;
     let snapshot = measured(&config, at, &idle);
     // Unattended runs while the machine is up need their own opt-in.
-    let (off, on) = (config.policy.attended_only(), config.policy.clone());
+    let (off, on) = (attended_only(&config.policy), config.policy.clone());
     let on = Policy {
         auto_enabled: true,
         shutdown_enabled: true,
@@ -307,11 +301,10 @@ fn each_trigger_has_its_own_time_cap_and_opt_in() {
             slice: crate::clean::SLICE,
         };
         let cancel = AtomicBool::new(false);
-        let _operation = state::lock(&config).unwrap();
         let started = Instant::now();
         let run = cleanup.run(&off, &snapshot, trigger, &cancel, u64::MAX, at);
         let run = run.unwrap();
-        assert_eq!(run.trigger, trigger.name());
+        assert_eq!(run.trigger, trigger);
         assert_eq!(
             deadline.get().is_none(),
             trigger.unattended(),

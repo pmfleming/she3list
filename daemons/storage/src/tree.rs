@@ -1,6 +1,6 @@
 use crate::{
-    caches::{owned, uid},
-    model::{AGENT_SCRATCH, links_allowed, manifests_refused, stamp, stamp_ns},
+    caches::{COMPLETED, owned, uid},
+    model::{Kind, links_allowed, manifests_refused, stamp, stamp_ns},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -55,7 +55,7 @@ pub(crate) struct Summary {
     // per-file identity rechecked before each unlink. Directory atimes are
     // ignored: inventory itself lists directories, which would refresh them.
     // The only file this daemon reads inside a candidate is a log batch's
-    // .storage-completed.json, so its atime is ignored too.
+    // .storage-completed, so its atime is ignored too.
     pub newest: u64,
     // The newest mtime/ctime in nanoseconds: the last write, never a read.
     pub written: u64,
@@ -80,9 +80,7 @@ impl Summary {
 // The atime that counts as a use: a regular file's, never a directory's (see
 // `newest`) nor a log batch's completion marker, which this daemon reads.
 fn read_at(path: &Path, meta: &Metadata) -> i64 {
-    let marker = path
-        .file_name()
-        .is_some_and(|n| n == ".storage-completed.json");
+    let marker = path.file_name().is_some_and(|n| n == COMPLETED);
     if meta.is_file() && !marker {
         meta.atime()
     } else {
@@ -128,8 +126,8 @@ pub(crate) struct Tree {
 // Names a candidate of this kind may not contain. Agent scratch is not under
 // a workspace: what a session left there, nested repositories and source
 // manifests included, is its own, and is unlinked without being followed.
-fn admissible(name: &str, kind: &str) -> bool {
-    kind == AGENT_SCRATCH
+fn admissible(name: &str, kind: Kind) -> bool {
+    kind == Kind::AgentScratch
         || (name != ".git"
             && !(manifests_refused(kind)
                 && matches!(
@@ -138,15 +136,15 @@ fn admissible(name: &str, kind: &str) -> bool {
                 )))
 }
 // Sockets and FIFOs an agent session left behind. Unlinking one never opens it.
-fn special_allowed(kind: &str, meta: &Metadata) -> bool {
+fn special_allowed(kind: Kind, meta: &Metadata) -> bool {
     use std::os::unix::fs::FileTypeExt;
     let file_type = meta.file_type();
-    kind == AGENT_SCRATCH && (file_type.is_socket() || file_type.is_fifo())
+    kind == Kind::AgentScratch && (file_type.is_socket() || file_type.is_fifo())
 }
 // For cleanup: the tree with every entry, hard links counted once.
 pub(crate) fn tree(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Tree> {
@@ -173,7 +171,7 @@ pub(crate) fn tree(
 // whether a file with other hard links is counted here.
 pub(crate) fn measure_visiting(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     (cancel, deadline): (&AtomicBool, Instant),
     first: &mut dyn FnMut(&Metadata) -> bool,
     visit: &mut dyn FnMut(&Path, &Metadata),
@@ -187,7 +185,7 @@ pub(crate) fn measure_visiting(
 // parent.
 fn traverse(
     path: &Path,
-    kind: &str,
+    kind: Kind,
     (cancel, deadline): (&AtomicBool, Instant),
     first: &mut dyn FnMut(&Metadata) -> bool,
     visit: &mut dyn FnMut(PathBuf, Metadata),
@@ -230,14 +228,14 @@ fn traverse(
 }
 // One traversal's checks and running totals. Every entry is observed in the
 // order it is met, which is what makes the fingerprint.
-struct Traversal<'k> {
-    kind: &'k str,
+struct Traversal {
+    kind: Kind,
     links: bool,
     device: u64,
     result: Summary,
     digest: Fingerprint,
 }
-impl Traversal<'_> {
+impl Traversal {
     // A directory once checked and counted, with its children in name order.
     fn directory(&mut self, directory: &Path) -> Result<(Metadata, Vec<fs::DirEntry>)> {
         let dm = fs::symlink_metadata(directory)?;
@@ -298,13 +296,13 @@ mod tests {
     use super::Fingerprint;
     #[test]
     fn inventory_and_cleanup_traversals_measure_a_tree_identically() {
-        use super::{HashSet, Metadata, MetadataExt, Summary, fs, measure_visiting, tree};
+        use super::{HashSet, Kind, Metadata, MetadataExt, Summary, fs, measure_visiting, tree};
         use std::{
             sync::atomic::AtomicBool,
             time::{Duration, Instant},
         };
         let measure = |root: &std::path::Path,
-                       kind: &str,
+                       kind: Kind,
                        cancel: &AtomicBool,
                        deadline: Instant,
                        first: &mut dyn FnMut(&Metadata) -> bool|
@@ -328,10 +326,10 @@ mod tests {
             AtomicBool::new(false),
             Instant::now() + Duration::from_secs(10),
         );
-        let full = tree(&root, "node-modules", &cancel, deadline).unwrap();
+        let full = tree(&root, Kind::NodeModules, &cancel, deadline).unwrap();
         let mut seen = HashSet::new();
         let mut first = |m: &fs::Metadata| seen.insert((m.dev(), m.ino()));
-        let streamed = measure(&root, "node-modules", &cancel, deadline, &mut first).unwrap();
+        let streamed = measure(&root, Kind::NodeModules, &cancel, deadline, &mut first).unwrap();
         let summary = |s: &super::Summary| (s.fingerprint, s.newest, s.written, s.bytes);
         assert_eq!(summary(&full.summary), summary(&streamed));
         assert_eq!((full.files.len(), full.dirs.len()), (5, 4));
@@ -344,7 +342,8 @@ mod tests {
             blocks(&full.files) + blocks(&full.dirs) - linked
         );
         // A hard link counted elsewhere first is not counted again here.
-        let elsewhere = measure(&root, "node-modules", &cancel, deadline, &mut |_| false).unwrap();
+        let elsewhere =
+            measure(&root, Kind::NodeModules, &cancel, deadline, &mut |_| false).unwrap();
         assert_eq!(elsewhere.fingerprint, streamed.fingerprint);
         assert_eq!(streamed.bytes - elsewhere.bytes, linked);
     }

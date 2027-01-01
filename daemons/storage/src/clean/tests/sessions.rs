@@ -31,7 +31,6 @@ fn with_decoys() -> Scratch {
 
 #[test]
 fn agent_sessions_are_listed_and_left_alone_by_every_run_that_names_none() {
-    use crate::model::ON_REQUEST;
     let scratch = with_decoys();
     let root = &scratch.root;
     let at = now() + 31 * DAY;
@@ -44,10 +43,10 @@ fn agent_sessions_are_listed_and_left_alone_by_every_run_that_names_none() {
         assert_eq!(session.project, session.path);
         assert!(session.bytes >= 9000 && session.newest > 0, "{session:?}");
         assert!(!session.eligible && !session.protected && !session.activity_blocked);
-        assert_eq!(session.reason, ON_REQUEST);
+        assert_eq!(session.reason, Reason::OnRequest);
     }
     let usage = snapshot.usage.iter().find(|u| &u.path == root).unwrap();
-    assert_eq!(usage.category, "agent scratch");
+    assert_eq!(usage.category, Category::AgentScratch);
     let listed: u64 = sessions.iter().map(|c| c.bytes).sum();
     assert!(usage.bytes >= listed + 9000, "{usage:?}");
     assert!(snapshot.candidates.iter().any(|c| c.eligible));
@@ -68,7 +67,6 @@ fn agent_sessions_are_listed_and_left_alone_by_every_run_that_names_none() {
 
 #[test]
 fn a_named_agent_session_is_removed_and_a_changed_one_is_refused() {
-    use crate::model::AGENT_SCRATCH;
     let scratch = with_decoys();
     let slug = scratch.root.join("-p");
     // Named, it goes, written just now or not; the other stays.
@@ -80,11 +78,7 @@ fn a_named_agent_session_is_removed_and_a_changed_one_is_refused() {
     assert!(slug.join("not-a-session/file").exists());
     assert!(caches::recognized(
         &scratch.config,
-        &crate::model::Candidate {
-            path: scratch.session(OTHER),
-            kind: AGENT_SCRATCH.into(),
-            ..Default::default()
-        }
+        &Candidate::of(scratch.session(OTHER), "", Kind::AgentScratch)
     ));
     // Changed since the scan: refused like any other candidate.
     fs::write(scratch.session(OTHER).join("tasks/new"), "new").unwrap();
@@ -95,7 +89,6 @@ fn a_named_agent_session_is_removed_and_a_changed_one_is_refused() {
 
 #[test]
 fn an_agent_session_in_use_is_marked_and_refused() {
-    use crate::model::SESSION_IN_USE;
     type Uses = fn(&Path, &Path);
     let uses: [(&str, Uses); 5] = [
         ("its id on a command line", |process, _| {
@@ -160,14 +153,21 @@ fn an_agent_session_in_use_is_marked_and_refused() {
             let session = sessions.iter().find(|c| c.path == scratch.session(id));
             let session = session.unwrap();
             assert!(!session.eligible, "{case}");
-            (session.activity_blocked, session.reason == SESSION_IN_USE)
+            (
+                session.activity_blocked,
+                session.reason == Reason::Held(Held::SessionInUse),
+            )
         };
         assert_eq!(in_use(SESSION), (true, true), "{case}");
         let everything = case.contains("cannot be read");
         assert_eq!(in_use(OTHER), (everything, everything), "{case}");
         let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
         assert_eq!((run.removed, run.skipped), (0, 1), "{case}");
-        assert!(noted(&run, SESSION_IN_USE), "{case}: {:?}", run.details);
+        assert!(
+            noted(&run, "In use by an agent session"),
+            "{case}: {:?}",
+            run.details
+        );
         assert!(
             scratch
                 .session(SESSION)
@@ -263,7 +263,6 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     let expired = |_| files(&session) < before;
     let named = [session.clone()];
     let stopped = {
-        let _operation = state::lock(&scratch.config).unwrap();
         let cleanup = Cleanup {
             owners: Owners::Only(&named),
             activity: &idle,
@@ -279,7 +278,7 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     };
     assert_eq!(stopped.partial, vec![session.clone()], "{stopped:?}");
     let marked = state::interrupted(&scratch.config).unwrap();
-    assert_eq!(marked[0].kind, crate::model::AGENT_SCRATCH);
+    assert_eq!(marked[0].kind, Kind::AgentScratch);
     assert!(caches::resumable(&scratch.config, &marked[0].candidate()));
     // Neither an unattended run nor a request for everything finishes it.
     for trigger in [Trigger::Shutdown, Trigger::Pressure, Trigger::Manual] {

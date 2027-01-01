@@ -1,20 +1,20 @@
-// Cleanup while the machine runs, started by a system timer every few
-// minutes. Most runs only read the policy and free space and exit.
+// Cleanup during the session, which the daemon looks for every few minutes. Most
+// looks only read the policy and free space.
 use crate::{
-    clean::{Cleanup, Outcome, Rescan, Terms},
-    model::{Config, GIB, Policy, Run, Snapshot, Trigger, now},
-    scan,
-    state::{self, Access},
+    clean::{self, Cleanup, Outcome, Rescan, Terms},
+    model::{Config, GIB, Policy, Report as _, Run, Snapshot, Trigger, seconds},
+    scan, state,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
+use storage_api::model::Doing;
 
 const HOUSEKEEPING: u64 = 12 * 3600;
 // How long pressure waits after a run that found nothing to select, or
 // failed; and after one that reclaimed under 1 GiB from what it tried (locks
 // held, caches changed, time out), long enough not to measure the disk at
-// every timer run while a build holds the locks.
+// every look while a build holds the locks.
 const BACKOFF: u64 = 3600;
 const RETRY: u64 = 15 * 60;
 // A pressure run reuses an inventory this recent instead of scanning first.
@@ -22,7 +22,7 @@ const RECENT: u64 = 30 * 60;
 const TENDING: &str = "tend.json";
 
 // When housekeeping last ran and until when pressure waits, so that each run
-// of the oneshot knows. Unreadable reads as never: at worst one run too many.
+// knows, also in the next session. Unreadable reads as never: at worst one run too many.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct Tending {
@@ -31,17 +31,33 @@ struct Tending {
 }
 // Whether `at` is still before `until`, a point at most `span` ahead. A time
 // further ahead was recorded before the clock went back and has expired.
-fn waiting(at: u64, until: u64, span: u64) -> bool {
+pub(crate) fn waiting(at: u64, until: u64, span: u64) -> bool {
     at < until && until - at <= span
 }
 
+// Whether a cleanup is due at `at`.
+pub(crate) fn due(config: &Config, at: u64) -> bool {
+    let tend = Tend {
+        cleanup: Cleanup::live(config),
+        at,
+        cancel: &AtomicBool::new(false),
+        progress: &|_| {},
+    };
+    tend.due().is_some()
+}
 // `at` is the time ages, intervals and last use are judged against: now,
-// except in tests. `cancel` stops the run as systemd's stop does.
-pub fn tend(config: &Config, at: u64, cancel: &AtomicBool) -> Result<Option<Run>> {
+// except in tests. `cancel` stops the run at its next step.
+pub(crate) fn tend(
+    config: &Config,
+    at: u64,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(Doing),
+) -> Result<Option<Run>> {
     Tend {
         cleanup: Cleanup::live(config),
         at,
         cancel,
+        progress,
     }
     .run()
 }
@@ -50,23 +66,14 @@ struct Tend<'a> {
     cleanup: Cleanup<'a>,
     at: u64,
     cancel: &'a AtomicBool,
+    // Told what the run does next, before it does it.
+    progress: &'a dyn Fn(Doing),
 }
 impl Tend<'_> {
     fn run(&self) -> Result<Option<Run>> {
-        let config = self.cleanup.config;
-        // Without the lock first: almost every run ends here.
-        if self.due(Access::Shared).is_none() {
-            return Ok(None);
-        }
-        // Yield to any inventory or cleanup already running.
-        let Some(_exclusive) = state::try_lock(config)? else {
+        let Some((trigger, policy, tending)) = self.due() else {
             return Ok(None);
         };
-        let Some((trigger, policy, tending)) = self.due(Access::Locked) else {
-            return Ok(None);
-        };
-        // Each phase below names itself for the panel.
-        let _announced = state::announce(config, state::Activity::Inventory);
         let result = match trigger {
             Trigger::Pressure => self.pressure(&policy, tending),
             _ => self.housekeeping(&policy, tending),
@@ -75,28 +82,19 @@ impl Tend<'_> {
         if let Err(error) = &result
             && !self.cancel.load(Ordering::Relaxed)
         {
-            let failed = Run {
-                started_at: self.at,
-                finished_at: now(),
-                trigger: trigger.name().into(),
-                error: format!("{error:#}"),
-                ..Default::default()
-            };
-            if let Err(error) = state::record(config, &failed) {
-                eprintln!("storage-daemon: tend failure not recorded: {error:#}");
-            }
+            clean::failed(self.cleanup.config, trigger, self.at, error);
         }
         result.map(Some)
     }
     // Which run is due, with the policy and timing it was judged by. Pressure
     // first; an unknown free space is never pressure.
-    fn due(&self, access: Access) -> Option<(Trigger, Policy, Tending)> {
+    fn due(&self) -> Option<(Trigger, Policy, Tending)> {
         let config = self.cleanup.config;
-        let policy = state::policy(config, access);
+        let policy = state::policy(config);
         if !Trigger::Pressure.permitted(&policy) {
             return None;
         }
-        let tending: Tending = state::read(&state::file(config, TENDING), access)
+        let tending: Tending = state::read(&state::file(config, TENDING))
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -118,8 +116,8 @@ impl Tend<'_> {
     // Clean towards the target. When the next pressure run may start: an
     // hour on when this one found nothing it could select or failed, a short
     // while on when it reclaimed under 1 GiB (skipped for locks or changes,
-    // or out of time), at the next timer run otherwise. A run stopped by
-    // shutdown leaves the timing as it was.
+    // or out of time), at the next look otherwise. A run that was
+    // stopped leaves the timing as it was.
     fn pressure(&self, policy: &Policy, tending: Tending) -> Result<Run> {
         let outcome = self.relieve(policy);
         if self.cancel.load(Ordering::Relaxed) {
@@ -144,8 +142,8 @@ impl Tend<'_> {
     // again afterwards only when something was removed since.
     fn relieve(&self, policy: &Policy) -> Result<Outcome> {
         let config = self.cleanup.config;
-        let recent = state::snapshot(config, Access::Locked)
-            .filter(|s| self.at.saturating_sub(s.scanned_at) <= RECENT);
+        let recent =
+            state::snapshot(config).filter(|s| self.at.saturating_sub(s.scanned_at) <= RECENT);
         let reused = recent.is_some();
         let mut notes = vec![];
         let snapshot = match recent {
@@ -154,7 +152,7 @@ impl Tend<'_> {
         };
         let rescan = |run: &mut Run| self.rescan(policy, run);
         let terms = Terms {
-            seconds: Trigger::Pressure.seconds(),
+            seconds: seconds(Trigger::Pressure),
             notes,
             rescan: reused.then_some(&rescan as Rescan),
         };
@@ -168,7 +166,7 @@ impl Tend<'_> {
     fn rescan(&self, policy: &Policy, run: &mut Run) -> Option<Snapshot> {
         let mut notes = vec![];
         let fresh = self.inventory(policy, &mut notes);
-        state::declare(self.cleanup.config, state::Activity::Cleanup);
+        (self.progress)(Doing::Cleanup);
         for note in notes {
             run.note(note);
         }
@@ -185,7 +183,7 @@ impl Tend<'_> {
     // What age and budgets select from a fresh inventory; measured again only
     // when something was removed. Recorded as done afterwards, failed or
     // not, so a failing attempt also waits for the next interval; a run
-    // stopped by shutdown is done at the next run instead.
+    // that was stopped is done at a later look instead.
     fn housekeeping(&self, policy: &Policy, tending: Tending) -> Result<Run> {
         let result = self.tidy(policy);
         if !self.cancel.load(Ordering::Relaxed) {
@@ -200,7 +198,7 @@ impl Tend<'_> {
         let mut notes = vec![];
         let snapshot = self.inventory(policy, &mut notes)?;
         let terms = Terms {
-            seconds: Trigger::Housekeeping.seconds(),
+            seconds: seconds(Trigger::Housekeeping),
             notes,
             rescan: None,
         };
@@ -217,19 +215,19 @@ impl Tend<'_> {
         trigger: Trigger,
         terms: Terms,
     ) -> Result<Outcome> {
-        state::declare(self.cleanup.config, state::Activity::Cleanup);
+        (self.progress)(Doing::Cleanup);
         (self.cleanup).attempt(policy, snapshot, trigger, self.cancel, self.at, terms)
     }
-    // A complete or budget-limited inventory, saved for the panel and
-    // shutdown. A stopped one is neither used nor saved. One that cannot be
+    // A complete or budget-limited inventory, saved for callers and for
+    // the end of the session. A stopped one is neither used nor saved. One that cannot be
     // saved (a full disk, when pressure matters most) is cleaned from as
     // measured, with its band membership, and `notes` says so.
     fn inventory(&self, policy: &Policy, notes: &mut Vec<String>) -> Result<Snapshot> {
         let config = self.cleanup.config;
         let activity = self.cleanup.activity;
         let proc = self.cleanup.proc;
-        state::declare(config, state::Activity::Inventory);
-        let previous = state::snapshot(config, Access::Locked);
+        (self.progress)(Doing::Inventory);
+        let previous = state::snapshot(config);
         // Judged by the run's own clock, never one read later: the cleanup
         // that follows must not be earlier than the scan it cleans from.
         let quick = (scan::Observation::Quick(previous.as_ref()), self.at);
@@ -252,10 +250,10 @@ impl Tend<'_> {
         let mut notes = vec![];
         let refreshed = self.inventory(policy, &mut notes);
         for note in notes {
-            eprintln!("storage-daemon: after cleanup: {note}");
+            tracing::error!("after cleanup: {note}");
         }
         if let Err(error) = refreshed {
-            eprintln!("storage-daemon: inventory after cleanup failed: {error:#}");
+            tracing::error!("inventory after cleanup failed: {error:#}");
         }
     }
     // Best effort: on a full disk this may fail, and the next run repeats
@@ -263,21 +261,21 @@ impl Tend<'_> {
     fn save(&self, tending: Tending) {
         let path = state::file(self.cleanup.config, TENDING);
         if let Err(error) = state::save(&path, &tending) {
-            eprintln!("storage-daemon: {TENDING} not saved: {error:#}");
+            tracing::error!("{TENDING} not saved: {error:#}");
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cleanup, TENDING, Tend, Tending};
+    use super::{Cleanup, Doing, TENDING, Tend, Tending};
     use crate::clean::{Owners, SHORT};
     use crate::{
-        model::{Config, DAY, GIB, NOTHING_LEFT, Policy, Run, now},
+        model::{Config, DAY, GIB, Kind, NOTHING_LEFT, Policy, Run, Trigger, now},
         state,
     };
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         fs,
         path::{Path, PathBuf},
         sync::atomic::AtomicBool,
@@ -316,7 +314,7 @@ mod tests {
         };
         state::save_policy(config, &armed).unwrap();
     }
-    fn idle(_: &str) -> bool {
+    fn idle(_: Kind) -> bool {
         false
     }
     fn past(deadline: Instant) -> bool {
@@ -336,7 +334,11 @@ mod tests {
     ) -> Option<Run> {
         tend_until(config, at, available, expired, &AtomicBool::new(false))
     }
-    // `cancel` is what systemd's stop sets.
+    thread_local! {
+        // What the runs of this test have said they do, in order.
+        static PROGRESS: RefCell<Vec<Doing>> = const { RefCell::new(Vec::new()) };
+    }
+    // `cancel` is what a person or the end of the daemon sets.
     fn tend_until(
         config: &Config,
         at: u64,
@@ -357,6 +359,7 @@ mod tests {
             cleanup,
             at,
             cancel,
+            progress: &|doing| PROGRESS.with_borrow_mut(|told| told.push(doing)),
         };
         tend.run().unwrap()
     }
@@ -373,17 +376,16 @@ mod tests {
             .unwrap_or_default()
     }
     fn history(config: &Config) -> Vec<Run> {
-        state::history(config, state::Access::Shared)
+        state::history(config)
     }
     fn present(modules: &Path) -> bool {
         modules.join("pkg/index.js").exists()
     }
 
     #[test]
-    fn tend_exits_without_the_lock_unless_due_and_yields_to_running_work() {
+    fn nothing_is_measured_or_removed_unless_a_cleanup_is_due() {
         let (_temp, config, modules) = fixture(1);
         let at = now() + 3 * DAY;
-        let lock = state::directory(&config).join("operation.lock");
         // Off: nothing saved, a configured opt-in, or a corrupt saved policy.
         assert!(tend_at(&config, at, &low).is_none());
         let mut configured = config.clone();
@@ -400,12 +402,9 @@ mod tests {
         };
         state::save(&state::file(&config, TENDING), &recent).unwrap();
         assert!(tend_at(&config, at, &plenty).is_none());
-        // None of these took the lock or touched anything.
-        assert!(!lock.exists());
-        // Space is low, but another operation holds the lock: yield.
-        let held = state::lock(&config).unwrap();
-        assert!(tend_at(&config, at, &low).is_none());
-        drop(held);
+        // None of these measured or touched anything.
+        assert!(PROGRESS.with_borrow(Vec::is_empty));
+        assert!(state::snapshot(&config).is_none());
         assert!(present(&modules[0]));
         assert!(history(&config).is_empty());
         assert_eq!(tending(&config), recent);
@@ -427,7 +426,7 @@ mod tests {
         let freed = || modules.iter().filter(|m| !present(m)).count() as u64;
         let available = |_: &Path| Ok(30 * GIB + 60 * GIB * freed());
         let run = tend_at(&config, at, &available).unwrap();
-        assert_eq!(run.trigger, "pressure");
+        assert_eq!(run.trigger, Trigger::Pressure);
         assert_eq!(freed(), 2, "{run:?}");
         assert_eq!((run.removed, run.skipped), (2, 0));
         assert!(run.details.is_empty(), "{run:?}");
@@ -454,7 +453,7 @@ mod tests {
         let recorded = history(&config);
         assert_eq!(recorded.len(), 3);
         assert_eq!(recorded[0].started_at, start + 3600);
-        assert!(recorded.iter().all(|r| r.trigger == "pressure"));
+        assert!(recorded.iter().all(|r| r.trigger == Trigger::Pressure));
     }
 
     #[test]
@@ -475,14 +474,14 @@ mod tests {
         assert!(run.details[0].ends_with("Artifact changed since scan"));
         assert!(!present(&modules[0]));
         assert_eq!(history(&config).len(), 1);
-        let measured = state::snapshot(&config, state::Access::Shared).unwrap();
+        let measured = state::snapshot(&config).unwrap();
         assert_ne!(measured.revision, saved.revision);
         // A skip is no reason to wait an hour.
         assert_eq!(tending(&config).backoff_until, at + 900);
     }
 
     #[test]
-    fn a_run_stopped_by_shutdown_neither_waits_nor_counts_as_housekeeping() {
+    fn a_run_that_was_stopped_neither_waits_nor_counts_as_housekeeping() {
         let (_temp, config, modules) = fixture(1);
         arm(&config);
         let at = now() + 31 * DAY;
@@ -516,7 +515,7 @@ mod tests {
         assert_eq!((run.removed, run.skipped), (1, 0), "{run:?}");
         assert!(run.details[0].starts_with("Inventory not saved"), "{run:?}");
         assert!(!present(&modules[0]));
-        assert!(state::snapshot(&config, state::Access::Shared).is_none());
+        assert!(state::snapshot(&config).is_none());
     }
 
     // A profile built just now with one unit, unused for a month by a clock
@@ -555,10 +554,10 @@ mod tests {
         // Its inventory judges units at the run's time, not a time read
         // later, so the cleanup is never earlier than the scan it made.
         let run = tend_at(&config, at, &plenty).unwrap();
-        assert_eq!(run.trigger, "housekeeping");
+        assert_eq!(run.trigger, Trigger::Housekeeping);
         assert_eq!((run.removed, run.skipped), (2, 0), "{run:?}");
         assert!(!unit.exists());
-        let saved = state::snapshot(&config, state::Access::Shared).unwrap();
+        let saved = state::snapshot(&config).unwrap();
         assert_eq!(saved.scanned_at, at);
     }
 
@@ -570,7 +569,7 @@ mod tests {
         state::FULL.with_borrow_mut(|full| *full = vec!["snapshot.json", "units.json"]);
         let run = tend_at(&config, at, &low).unwrap();
         state::FULL.with_borrow_mut(Vec::clear);
-        assert_eq!(run.trigger, "pressure");
+        assert_eq!(run.trigger, Trigger::Pressure);
         assert_eq!((run.removed, run.skipped), (2, 0), "{run:?}");
         assert!(run.details[0].starts_with("Inventory not saved"), "{run:?}");
         assert!(!unit.exists());
@@ -583,38 +582,40 @@ mod tests {
         arm(&config);
         // Past retention: age alone selects it.
         let at = now() + 31 * DAY;
-        // The removal's time check sees what the run announces meanwhile.
-        let announced = Cell::new(None);
-        let expired = |deadline| {
-            announced.set(state::activity(&config));
-            past(deadline)
-        };
-        let run = tend_with(&config, at, &plenty, &expired).unwrap();
-        assert_eq!((run.trigger.as_str(), run.removed), ("housekeeping", 1));
-        assert_eq!(announced.get(), Some(state::Activity::Cleanup));
-        assert_eq!(state::activity(&config), None);
+        let run = tend_at(&config, at, &plenty).unwrap();
+        assert_eq!((run.trigger, run.removed), (Trigger::Housekeeping, 1));
+        // It says what it does next, for whoever asks meanwhile.
+        let told = PROGRESS.take();
+        assert_eq!(told, [Doing::Inventory, Doing::Cleanup, Doing::Inventory]);
         assert!(!present(&modules[0]));
         assert_eq!(tending(&config).housekept_at, at);
         // Measured again after removing: the emptied cache is usage only.
-        let saved = state::snapshot(&config, state::Access::Shared).unwrap();
+        let saved = state::snapshot(&config).unwrap();
         assert!(saved.candidates.is_empty(), "{saved:?}");
         assert!(tend_at(&config, at + 11 * 3600, &plenty).is_none());
         let hour = |h: u64| at + h * 3600;
         for h in [13, 26] {
             let run = tend_at(&config, hour(h), &plenty).unwrap();
-            assert_eq!((run.trigger.as_str(), run.removed), ("housekeeping", 0));
+            assert_eq!((run.trigger, run.removed), (Trigger::Housekeeping, 0));
         }
         assert_eq!(history(&config).len(), 2);
         // An idle pressure row does not replace housekeeping's, and the next
         // idle housekeeping row replaces its own among the newest idle rows.
         assert_eq!(
             tend_at(&config, hour(27), &low).unwrap().trigger,
-            "pressure"
+            Trigger::Pressure
         );
         assert_eq!(history(&config).len(), 3);
         assert!(tend_at(&config, hour(39), &plenty).is_some());
         let triggers: Vec<_> = history(&config).into_iter().map(|r| r.trigger).collect();
-        assert_eq!(triggers, ["housekeeping", "pressure", "housekeeping"]);
+        assert_eq!(
+            triggers,
+            [
+                Trigger::Housekeeping,
+                Trigger::Pressure,
+                Trigger::Housekeeping
+            ]
+        );
         assert_eq!(history(&config)[0].started_at, hour(39));
     }
 

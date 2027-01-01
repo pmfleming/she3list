@@ -1,4 +1,6 @@
 use super::{AtomicBool, Config, Observation, Policy, QUICK, active, fs, scan};
+use crate::model::{Category, Kind};
+use storage_api::model::{About, RootsIn};
 // A quick scan whose observation walk may visit `entries` per root.
 fn scan_limited(config: &Config, entries: usize, probes: super::Probes) -> crate::model::Snapshot {
     let budget = super::Budget { entries, ..QUICK };
@@ -51,7 +53,7 @@ fn overlapping_roots_and_hard_links_are_counted_once_without_remembering_every_i
     assert_eq!(result.candidates.len(), 1);
     let data = fs::metadata(download.join("data")).unwrap().blocks() * 512;
     assert!(result.candidates[0].bytes >= data);
-    let row = |path: &std::path::Path, category: &str| {
+    let row = |path: &std::path::Path, category: Category| {
         let row = result
             .usage
             .iter()
@@ -59,12 +61,12 @@ fn overlapping_roots_and_hard_links_are_counted_once_without_remembering_every_i
         row.map_or(0, |u| u.bytes)
     };
     assert!(
-        row(&cache, "managed elsewhere") < data,
+        row(&cache, Category::ManagedElsewhere) < data,
         "{:?}",
         result.usage
     );
-    assert!(row(&projects, "projects") >= data);
-    assert_eq!(row(&projects, "managed elsewhere"), 0);
+    assert!(row(&projects, Category::Projects) >= data);
+    assert_eq!(row(&projects, Category::ManagedElsewhere), 0);
 }
 #[test]
 fn private_observations_and_their_budget_do_not_obscure_cleanup_inventory() {
@@ -132,15 +134,21 @@ fn du(roots: &[&std::path::Path]) -> u64 {
     total
 }
 fn remainder(snapshot: &crate::model::Snapshot) -> &crate::model::Usage {
-    let mut rows = snapshot.usage.iter().filter(|u| u.remainder);
+    let mut rows = snapshot
+        .usage
+        .iter()
+        .filter(|u| u.category == Category::NotMeasured);
     let row = rows.next().unwrap();
     assert!(rows.next().is_none(), "{:?}", snapshot.usage);
-    assert_eq!(row.category, crate::model::NOT_MEASURED);
+    assert_eq!(row.category, Category::NotMeasured);
     row
 }
 // Every row but the remainder: all of it is on the fixture's device.
 fn rows(snapshot: &crate::model::Snapshot) -> u64 {
-    let rows = snapshot.usage.iter().filter(|u| !u.remainder);
+    let rows = snapshot
+        .usage
+        .iter()
+        .filter(|u| u.category != Category::NotMeasured);
     rows.map(|u| u.bytes).sum()
 }
 // A workspace with a Cargo profile whose units are all cold a month from
@@ -211,10 +219,13 @@ fn what_no_inventory_measured_is_used_less_each_measured_byte_once() {
     let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
     let measured = du(&roots);
     let row = remainder(&snapshot);
-    assert_eq!(snapshot.filesystem_used - row.bytes, measured);
+    assert_eq!(snapshot.filesystem.used - row.bytes, measured);
     // The band's bytes are its profile's, the hard link and the session
     // count once, and the nested root adds nothing.
-    let band = snapshot.candidates.iter().find(|c| c.kind == "cargo-units");
+    let band = snapshot
+        .candidates
+        .iter()
+        .find(|c| c.kind == Kind::CargoUnits);
     assert!(band.unwrap().bytes >= 70_000, "{:?}", snapshot.candidates);
     assert_eq!(rows(&snapshot), measured, "{:?}", snapshot.usage);
     let inner = fixture.config.observation_roots[1].clone();
@@ -236,7 +247,7 @@ fn a_partial_observation_root_leaves_its_shortfall_not_measured() {
     let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
     let row = remainder(&limited);
     assert!(limited.usage.iter().any(|u| u.partial));
-    assert_eq!(limited.filesystem_used - row.bytes, rows(&limited));
+    assert_eq!(limited.filesystem.used - row.bytes, rows(&limited));
     assert!(rows(&limited) < du(&roots));
 }
 #[test]
@@ -318,7 +329,7 @@ fn a_thorough_observation_is_reused_by_quick_scans_for_under_a_day() {
     assert_eq!(observed(&quick), (at, true));
     assert_eq!(rows(&quick), du(&roots) - added);
     assert_eq!(
-        quick.filesystem_used - remainder(&quick).bytes,
+        quick.filesystem.used - remainder(&quick).bytes,
         rows(&quick)
     );
     // Carried forward by the quick scan, it is reused again until the day
@@ -364,7 +375,7 @@ fn a_scan_saves_its_advice_with_the_snapshot() {
     let advisories = &snapshot.advisories;
     assert_eq!(advisories.len(), 1, "{advisories:?}");
     assert_eq!(
-        (advisories[0].subject.as_str(), advisories[0].count),
-        ("dangling", 1)
+        (advisories[0].about, advisories[0].count),
+        (About::NixGcRoots(RootsIn::Dangling), 1)
     );
 }

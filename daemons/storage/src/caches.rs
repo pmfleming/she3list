@@ -1,8 +1,8 @@
 // What counts as a reclaimable cache, and whether it is safe to touch now:
 // recognized layouts, native locks, tracked source and running tools.
 use crate::{
-    model::{AGENT_SCRATCH, Candidate, Config, has_parent_dir, now},
-    units::{self, CARGO_INCREMENTAL, CARGO_UNITS},
+    model::{Candidate, Category, Config, Kind, has_parent_dir, now},
+    units,
 };
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, Mode, OFlags};
@@ -17,19 +17,16 @@ use std::{
 
 // Fixed cache layouts only. Never SDKs, browser profiles, installed tools or
 // vendor rollback generations. Each child directory ages independently.
-pub(crate) const SHARED_CACHES: [(&str, &str); 7] = [
-    (".npm/_cacache/content-v2/sha512", "node"),
-    (".npm/_npx", "node"),
-    (".gradle/caches", "gradle"),
-    (".cache/pip", "python"),
-    (".cache/bun", "node"),
-    (".cache/.bun/install/cache", "node"),
-    (".cache/ms-playwright", "playwright"),
+pub(crate) const SHARED_CACHES: [(&str, Kind); 7] = [
+    (".npm/_cacache/content-v2/sha512", Kind::Node),
+    (".npm/_npx", Kind::Node),
+    (".gradle/caches", Kind::Gradle),
+    (".cache/pip", Kind::Python),
+    (".cache/bun", Kind::Node),
+    (".cache/.bun/install/cache", Kind::Node),
+    (".cache/ms-playwright", Kind::Playwright),
 ];
 pub(crate) const RQLENS_HELPERS: &str = ".cache/rqlens/helpers";
-// Cached crate archives and extracted crates, guarded together by Cargo's two
-// package-cache locks.
-pub(crate) const CARGO_REGISTRY: &str = "cargo-registry";
 pub(crate) fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
@@ -240,26 +237,26 @@ pub(crate) fn quality_runs(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n == "quality-runs")
 }
 // Playwright keeps .links and its other bookkeeping beside the downloads.
-pub(crate) fn shared_cache_entry(family: &str, path: &Path) -> bool {
-    family != "playwright" || playwright(path)
+pub(crate) fn shared_cache_entry(family: Kind, path: &Path) -> bool {
+    family != Kind::Playwright || playwright(path)
 }
 // A Cargo profile, Cargo doc/criterion output or node_modules owned by this
 // user, found while discovering a workspace or helper tree.
-pub(crate) fn build_output(path: &Path, category: &str) -> Option<&'static str> {
+pub(crate) fn build_output(path: &Path, category: Category) -> Option<Kind> {
     if !owned(path) {
         return None;
     }
     if profile(path) {
-        return Some(if category == "shared" {
-            "cargo-shared"
+        return Some(if category == Category::Shared {
+            Kind::CargoShared
         } else {
-            "cargo"
+            Kind::Cargo
         });
     }
     if node_modules(path) {
-        Some("node-modules")
+        Some(Kind::NodeModules)
     } else {
-        auxiliary(path).then_some("cargo-aux")
+        auxiliary(path).then_some(Kind::CargoAux)
     }
 }
 // Whether a planned or interrupted candidate is still a cache layout this
@@ -279,25 +276,25 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
     if has_parent_dir(path) {
         return false;
     }
-    match candidate.kind.as_str() {
-        "logs" => config.in_workspace(path) && completed_logs(path),
-        "cargo" => config.in_workspace(path) && cargo(path),
-        "cargo-aux" => config.in_workspace(path) && auxiliary(path),
-        "node-modules" => config.in_workspace(path) && node_modules(path),
-        CARGO_UNITS | CARGO_INCREMENTAL => band(config, path, &candidate.kind),
+    match candidate.kind {
+        Kind::Logs => config.in_workspace(path) && completed_logs(path),
+        Kind::Cargo => config.in_workspace(path) && cargo(path),
+        Kind::CargoAux => config.in_workspace(path) && auxiliary(path),
+        Kind::NodeModules => config.in_workspace(path) && node_modules(path),
+        Kind::CargoUnits | Kind::CargoIncremental => band(config, path, candidate.kind),
         kind => recognize_at_home(config, kind, path, cargo),
     }
 }
 // The kinds that live under home rather than in a workspace.
-fn recognize_at_home(config: &Config, kind: &str, path: &Path, cargo: fn(&Path) -> bool) -> bool {
+fn recognize_at_home(config: &Config, kind: Kind, path: &Path, cargo: fn(&Path) -> bool) -> bool {
     let home = |suffix: &str| config.home.join(suffix);
     let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
     match kind {
-        "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
-        AGENT_SCRATCH => {
+        Kind::CargoShared => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
+        Kind::AgentScratch => {
             (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
         }
-        CARGO_REGISTRY => {
+        Kind::CargoRegistry => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
                     == Some(home(".cargo/registry/src").as_path())
@@ -313,7 +310,7 @@ fn recognize_at_home(config: &Config, kind: &str, path: &Path, cargo: fn(&Path) 
 // A band of cold units: the build/ or incremental/ directory of a profile
 // recognized where profiles may be, never by its lock set alone (a band is
 // never resumed), and build/ only in Cargo 1.100's layout.
-fn band(config: &Config, path: &Path, kind: &str) -> bool {
+fn band(config: &Config, path: &Path, kind: Kind) -> bool {
     let Some(profile) = units::profile_of(path, kind) else {
         return false;
     };
@@ -322,7 +319,7 @@ fn band(config: &Config, path: &Path, kind: &str) -> bool {
     located
         && owned_dir(path)
         && self::profile(profile)
-        && (kind != CARGO_UNITS || combined_profile(profile))
+        && (kind != Kind::CargoUnits || combined_profile(profile))
 }
 // An agent session's directory, `<root>/<project slug>/<session id>`: the
 // root, the slug and the session each this user's directory and never a
@@ -483,11 +480,11 @@ fn auxiliary_locks(path: &Path) -> Result<Vec<NativeLock>> {
 }
 // The native locks a cache's own tools take. Holding them all proves no build
 // or download uses it; cleanup keeps them for the whole removal.
-pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<NativeLock>> {
+pub(crate) fn native_locks(kind: Kind, path: &Path, home: &Path) -> Result<Vec<NativeLock>> {
     match kind {
-        "cargo" | "cargo-shared" => cargo_locks(path),
-        "cargo-aux" => auxiliary_locks(path),
-        CARGO_REGISTRY => [".package-cache", ".package-cache-mutate"]
+        Kind::Cargo | Kind::CargoShared => cargo_locks(path),
+        Kind::CargoAux => auxiliary_locks(path),
+        Kind::CargoRegistry => [".package-cache", ".package-cache-mutate"]
             .iter()
             .map(|name| lock_file(&home.join(".cargo").join(name), "Unsafe cache lock"))
             .collect(),
@@ -496,45 +493,45 @@ pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<N
 }
 // Only producer-declared completed log batches qualify. Arbitrary .log files,
 // review evidence and worktrees remain measurement-only.
+// The producer's word for it: this file, with the number of its format and the time in
+// seconds since 1970, each on a line of its own.
+pub(crate) const COMPLETED: &str = ".storage-completed";
+fn completion(bytes: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(bytes).ok()?.strip_prefix("1\n")?;
+    let time = text.strip_suffix('\n').unwrap_or(text);
+    let digits = time.bytes().all(|digit| digit.is_ascii_digit());
+    digits.then(|| time.parse().ok()).flatten()
+}
 pub(crate) fn completed_logs(path: &Path) -> bool {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Completion {
-        schema_version: u32,
-        completed_at: u64,
-    }
-    let completion =
-        shelllist_daemon_core::read_bytes_bounded(&path.join(".storage-completed.json"), 4096)
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<Completion>(&bytes).ok());
-    let Some(done) = completion else {
+    let marker = shelllist_daemon_core::read_bytes_bounded(&path.join(COMPLETED), 4096);
+    let marker = marker.ok().flatten();
+    let Some(completed_at) = marker.as_deref().and_then(completion) else {
         return false;
     };
+
     let batch_entry = |entry: std::io::Result<fs::DirEntry>| {
         entry.is_ok_and(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             entry.file_type().is_ok_and(|t| t.is_file())
-                && (name == ".storage-completed.json"
+                && (name == COMPLETED
                     || name == ".storage.lock"
                     || name.ends_with(".log")
                     || name.ends_with(".jsonl"))
         })
     };
-    done.schema_version == 1
-        && (1..=now()).contains(&done.completed_at)
+    (1..=now()).contains(&completed_at)
         && path.join(".storage.lock").is_file()
         && fs::read_dir(path).is_ok_and(|mut entries| entries.all(batch_entry))
 }
 
-pub(crate) fn active(family: &str) -> bool {
+pub(crate) fn active(family: Kind) -> bool {
     active_in(family, Path::new("/proc"))
 }
-pub(crate) fn active_in(family: &str, proc: &Path) -> bool {
+pub(crate) fn active_in(family: Kind, proc: &Path) -> bool {
     if !matches!(
         family,
-        "node" | "node-modules" | "gradle" | "python" | "playwright"
+        Kind::Node | Kind::NodeModules | Kind::Gradle | Kind::Python | Kind::Playwright
     ) {
         return false;
     }
@@ -558,7 +555,7 @@ pub(crate) fn active_in(family: &str, proc: &Path) -> bool {
     false
 }
 
-fn command_active(family: &str, command: &[u8]) -> bool {
+fn command_active(family: Kind, command: &[u8]) -> bool {
     let args: Vec<_> = command
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -569,12 +566,12 @@ fn command_active(family: &str, command: &[u8]) -> bool {
     };
     let script = args.get(1).map(|s| tool_name(s)).unwrap_or_default();
     match family {
-        "playwright" => {
+        Kind::Playwright => {
             node_tool(&executable, &script) || args[0].contains("/.cache/ms-playwright/")
         }
-        "node" | "node-modules" => node_tool(&executable, &script),
-        "gradle" => gradle_tool(&executable, &args),
-        "python" => python_tool(&executable, &script, &args),
+        Kind::Node | Kind::NodeModules => node_tool(&executable, &script),
+        Kind::Gradle => gradle_tool(&executable, &args),
+        Kind::Python => python_tool(&executable, &script, &args),
         _ => false,
     }
 }
@@ -620,7 +617,7 @@ fn python_tool(executable: &str, script: &str, args: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{active, active_in, command_active, fs, lock_file, unit_hash};
+    use super::{Kind, active, active_in, command_active, completion, fs, lock_file, unit_hash};
     #[test]
     fn a_held_lock_replaced_at_its_path_is_detected() {
         let temporary = tempfile::tempdir().unwrap();
@@ -633,6 +630,26 @@ mod tests {
         assert!(!lock.in_place());
         fs::remove_file(&path).unwrap();
         assert!(!lock.in_place());
+    }
+    #[test]
+    fn a_producer_says_when_its_logs_were_complete_on_two_plain_lines() {
+        for (text, time) in [
+            ("1\n1767139200\n", Some(1_767_139_200)),
+            ("1\n1767139200", Some(1_767_139_200)),
+            ("2\n1767139200\n", None),
+            ("1767139200\n", None),
+            ("1\n", None),
+            ("1\n+5\n", None),
+            ("1\n-5\n", None),
+            ("1\n5\n\n", None),
+            ("1\n5\nmore\n", None),
+            ("1\n99999999999999999999\n", None),
+            ("{\"schema_version\":1,\"completed_at\":5}", None),
+            ("", None),
+        ] {
+            assert_eq!(completion(text.as_bytes()), time, "{text:?}");
+        }
+        assert_eq!(completion(b"1\n\xff\n"), None);
     }
     #[test]
     fn only_sixteen_lowercase_hex_digits_name_a_cargo_unit() {
@@ -667,16 +684,16 @@ mod tests {
         );
         let path = format!("/proc/{}/cmdline", child.0.id());
         let ready = (0..100).any(|_| {
-            let seen = fs::read(&path).is_ok_and(|cmd| command_active("python", &cmd));
+            let seen = fs::read(&path).is_ok_and(|cmd| command_active(Kind::Python, &cmd));
             if !seen {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             seen
         });
         assert!(ready);
-        assert!(active("python"));
+        assert!(active(Kind::Python));
         assert!(active_in(
-            "python",
+            Kind::Python,
             std::path::Path::new("/nonexistent-storage-proc")
         ));
     }
@@ -698,28 +715,43 @@ mod tests {
             "bun-service",
             "",
         ] {
-            for family in ["node", "python", "gradle", "playwright", "cargo"] {
-                assert!(!command_active(family, cmd.as_bytes()), "{family}: {cmd:?}");
+            for family in [
+                Kind::Node,
+                Kind::Python,
+                Kind::Gradle,
+                Kind::Playwright,
+                Kind::Cargo,
+            ] {
+                assert!(
+                    !command_active(family, cmd.as_bytes()),
+                    "{family:?}: {cmd:?}"
+                );
             }
         }
         for (family, cmd) in [
-            ("node", "/usr/bin/node\0app.js"),
-            ("node", "/usr/bin/env\0npm"),
-            ("node-modules", "bun\0install"),
+            (Kind::Node, "/usr/bin/node\0app.js"),
+            (Kind::Node, "/usr/bin/env\0npm"),
+            (Kind::NodeModules, "bun\0install"),
             (
-                "playwright",
+                Kind::Playwright,
                 "/home/u/.cache/ms-playwright/chromium-1/chrome",
             ),
-            ("python", "pip3.13\0install"),
-            ("python", "python3\0-m\0pip\0install"),
-            ("python", "python3\0/nix/store/example/bin/.pip3-wrapped"),
-            ("gradle", "/nix/store/example/bin/.gradle-wrapped\0build"),
+            (Kind::Python, "pip3.13\0install"),
+            (Kind::Python, "python3\0-m\0pip\0install"),
             (
-                "gradle",
+                Kind::Python,
+                "python3\0/nix/store/example/bin/.pip3-wrapped",
+            ),
+            (
+                Kind::Gradle,
+                "/nix/store/example/bin/.gradle-wrapped\0build",
+            ),
+            (
+                Kind::Gradle,
                 "java\0-Xmx1G\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
             ),
-            ("gradle", "gradlew\0build"),
-            ("gradle", "studio.sh"),
+            (Kind::Gradle, "gradlew\0build"),
+            (Kind::Gradle, "studio.sh"),
         ] {
             assert!(command_active(family, cmd.as_bytes()), "{cmd:?}");
         }

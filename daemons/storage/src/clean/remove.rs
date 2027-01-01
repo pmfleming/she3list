@@ -2,8 +2,8 @@
 // and the unlinking of what was measured, relative to open directories.
 use super::Pass;
 use crate::{
-    caches::{self, CARGO_REGISTRY},
-    model::{AGENT_SCRATCH, Candidate, Interrupted, SESSION_IN_USE, on_request, used_since},
+    caches,
+    model::{Candidate, Interrupted, Kind, on_request, used_since},
     tree,
     units::{self, Unit},
 };
@@ -115,18 +115,18 @@ fn is_lock(path: &Path) -> bool {
 // leaving dead session directories behind. Every other cache, Cargo registry
 // data included, keeps all its lock files; log batches keep their marker. An
 // agent session keeps nothing: no tool shares it, and it goes as a whole.
-pub(crate) fn kept(kind: &str, root: &Path, path: &Path) -> bool {
-    if kind == AGENT_SCRATCH {
+pub(crate) fn kept(kind: Kind, root: &Path, path: &Path) -> bool {
+    if kind == Kind::AgentScratch {
         return false;
     }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    if lock_manifest(path) || name == ".storage-completed.json" {
+    if lock_manifest(path) || name == caches::COMPLETED {
         return true;
     }
-    if matches!(kind, "cargo" | "cargo-shared" | "cargo-aux") {
+    if matches!(kind, Kind::Cargo | Kind::CargoShared | Kind::CargoAux) {
         path.parent() == Some(root) && (caches::CARGO_LOCKS.contains(&name) || name == ".lock")
     } else {
         is_lock(path)
@@ -291,8 +291,17 @@ fn still_in_place<'l>(locks: impl IntoIterator<Item = &'l caches::NativeLock>) -
 // outputs can contain read-only Cargo.lock data files: preserve them without
 // opening writable. Agent scratch has no native lock: a session's processes,
 // checked last, are its only guard.
-fn hold_locks(kind: &str, tree: &tree::Tree) -> Result<Vec<File>> {
-    if kind.starts_with("cargo") || kind == AGENT_SCRATCH {
+fn hold_locks(kind: Kind, tree: &tree::Tree) -> Result<Vec<File>> {
+    let locked_by_cargo = matches!(
+        kind,
+        Kind::Cargo
+            | Kind::CargoShared
+            | Kind::CargoAux
+            | Kind::CargoRegistry
+            | Kind::CargoUnits
+            | Kind::CargoIncremental
+    );
+    if locked_by_cargo || kind == Kind::AgentScratch {
         return Ok(vec![]);
     }
     let files = tree.files.iter().map(|(file, _)| file.as_path());
@@ -322,10 +331,10 @@ impl Pass<'_> {
     // the rest of the band waits for the next cleanup. A lock replaced
     // meanwhile stops the band.
     pub(super) fn prune_units(&mut self, band: &Candidate) -> Result<Pruned> {
-        let profile = units::profile_of(&band.path, &band.kind).context("Not a band")?;
+        let profile = units::profile_of(&band.path, band.kind).context("Not a band")?;
         let listed = self.listed(band)?;
-        let mut locks = caches::native_locks("cargo", profile, &self.config.home)?;
-        ensure!(!(self.activity)("cargo"), "Active ecosystem tools");
+        let mut locks = caches::native_locks(Kind::Cargo, profile, &self.config.home)?;
+        ensure!(!(self.activity)(Kind::Cargo), "Active ecosystem tools");
         ensure!(
             !caches::contains_tracked(profile)?,
             "Artifact now contains tracked source"
@@ -375,7 +384,7 @@ impl Pass<'_> {
         }
         locks.clear();
         std::thread::sleep(PAUSE);
-        match caches::native_locks("cargo", profile, &self.config.home) {
+        match caches::native_locks(Kind::Cargo, profile, &self.config.home) {
             Ok(taken) => {
                 *locks = taken;
                 *held = Instant::now();
@@ -397,9 +406,9 @@ impl Pass<'_> {
         bound: u64,
         locks: &[caches::NativeLock],
     ) -> Result<bool> {
-        ensure!(unit.placed(&band.kind), "Not a unit");
+        ensure!(unit.placed(band.kind), "Not a unit");
         let path = band.path.join(&unit.path);
-        let tree = tree::tree(&path, "cargo", self.cancel, self.deadline)?;
+        let tree = tree::tree(&path, Kind::Cargo, self.cancel, self.deadline)?;
         ensure!(
             tree.summary.fingerprint == unit.fingerprint,
             "Unit changed since scan"
@@ -410,7 +419,7 @@ impl Pass<'_> {
         );
         let run = path.join("run");
         ensure!(
-            band.kind != units::CARGO_UNITS || !tree.dirs.iter().any(|(dir, _)| *dir == run),
+            band.kind != Kind::CargoUnits || !tree.dirs.iter().any(|(dir, _)| *dir == run),
             "Build-script run unit"
         );
         // The band stops once a lock is no longer the one taken.
@@ -427,13 +436,13 @@ impl Pass<'_> {
         let fingerprints = path.join("fingerprint");
         let first = |file: &Path| file.starts_with(&fingerprints);
         if !self
-            .unlink_tree("cargo", &path, &verified, &first)?
+            .unlink_tree(Kind::Cargo, &path, &verified, &first)?
             .complete
         {
             return Ok(false);
         }
         ensure!(remove_empty_root(&path, identity), "Unit not empty");
-        if band.kind == units::CARGO_UNITS
+        if band.kind == Kind::CargoUnits
             && let Some(package) = path.parent()
         {
             remove_empty_directory(package);
@@ -445,17 +454,20 @@ impl Pass<'_> {
         self.unlink(candidate, &verified)
     }
     fn verify(&self, candidate: &Candidate, expect: Expect) -> Result<Verified> {
-        let (path, kind) = (&candidate.path, candidate.kind.as_str());
+        let (path, kind) = (&candidate.path, candidate.kind);
         let root = directory(path)?.metadata()?;
         let identity = (root.dev(), root.ino());
         expect.root(identity)?;
         ensure!(
-            kind != "logs" || caches::completed_logs(path),
+            kind != Kind::Logs || caches::completed_logs(path),
             "Log completion changed"
         );
         // The registry's locks are held for all its crates at once, when they
         // are; an interrupted crate finished on its own takes them itself.
-        let batch = self.registry.as_deref().filter(|_| kind == CARGO_REGISTRY);
+        let batch = self
+            .registry
+            .as_deref()
+            .filter(|_| kind == Kind::CargoRegistry);
         let locks = match batch {
             Some(_) => vec![],
             None => caches::native_locks(kind, path, &self.config.home)?,
@@ -469,15 +481,15 @@ impl Pass<'_> {
         );
         // Agent scratch is outside every workspace: no checkout owns it.
         ensure!(
-            kind == AGENT_SCRATCH || !caches::contains_tracked(path)?,
+            kind == Kind::AgentScratch || !caches::contains_tracked(path)?,
             "Artifact now contains tracked source"
         );
         still_in_place(locks.iter().chain(batch.unwrap_or_default()))?;
         let held = hold_locks(kind, &tree)?;
         ensure!(!(self.activity)(kind), "Cache became active");
         ensure!(
-            kind != AGENT_SCRATCH || !caches::Processes::read(self.proc).using(path),
-            SESSION_IN_USE
+            kind != Kind::AgentScratch || !caches::Processes::read(self.proc).using(path),
+            "In use by an agent session"
         );
         Ok(Verified {
             tree,
@@ -499,7 +511,7 @@ impl Pass<'_> {
                 // An explicit request for a kind removed only on request is
                 // not held back by the warm window.
                 ensure!(
-                    on_request(&candidate.kind)
+                    on_request(candidate.kind)
                         || !used_since(candidate, self.policy, self.at, tree.summary.newest),
                     "Used since scan"
                 );
@@ -513,11 +525,12 @@ impl Pass<'_> {
         Ok(())
     }
     fn unlink(&mut self, candidate: &Candidate, verified: &Verified) -> Result<Removal> {
-        let (root, kind) = (candidate.path.as_path(), candidate.kind.as_str());
-        let cargo = matches!(kind, "cargo" | "cargo-shared");
+        let (root, kind) = (candidate.path.as_path(), candidate.kind);
+        let cargo = matches!(kind, Kind::Cargo | Kind::CargoShared);
         let first = |path: &Path| cargo && fingerprint(root, path);
         let mut removal = self.unlink_tree(kind, root, verified, &first)?;
-        if kind == AGENT_SCRATCH && removal.complete && remove_empty_root(root, verified.root) {
+        if kind == Kind::AgentScratch && removal.complete && remove_empty_root(root, verified.root)
+        {
             removal.changed = true;
         }
         Ok(removal)
@@ -527,7 +540,7 @@ impl Pass<'_> {
     // their directories.
     fn unlink_tree(
         &mut self,
-        kind: &str,
+        kind: Kind,
         root: &Path,
         verified: &Verified,
         first: &dyn Fn(&Path) -> bool,

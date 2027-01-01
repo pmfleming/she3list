@@ -31,35 +31,39 @@ fn one_parent_handle_serves_many_files_and_replacements_are_refused() {
 fn shared_caches_recheck_tools_at_deletion_and_shutdown_after_tools_exit() {
     use std::os::unix::fs::PermissionsExt;
     for (suffix, kind, writer) in [
-        (".npm/_cacache/content-v2/sha512/ab", "node", "npm"),
-        (".npm/_npx/job", "node", "node"),
+        (".npm/_cacache/content-v2/sha512/ab", Kind::Node, "npm"),
+        (".npm/_npx/job", Kind::Node, "node"),
         (
             ".gradle/caches/9.0",
-            "gradle",
+            Kind::Gradle,
             "java\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
         ),
-        (".cache/pip/http-v2", "python", "python3\0-m\0pip"),
-        (".cache/bun/pkg", "node", "bun"),
-        (".cache/.bun/install/cache/pkg", "node", "bun"),
-        (".cache/ms-playwright/chromium-123", "playwright", "node"),
-        ("Projects/web/node_modules", "node-modules", "node"),
+        (".cache/pip/http-v2", Kind::Python, "python3\0-m\0pip"),
+        (".cache/bun/pkg", Kind::Node, "bun"),
+        (".cache/.bun/install/cache/pkg", Kind::Node, "bun"),
+        (
+            ".cache/ms-playwright/chromium-123",
+            Kind::Playwright,
+            "node",
+        ),
+        ("Projects/web/node_modules", Kind::NodeModules, "node"),
     ] {
         let (_temp, config, cache, proc) = shared_cache(suffix);
-        if kind == "node-modules" {
+        if kind == Kind::NodeModules {
             for manifest in ["package.json", "package-lock.json"] {
                 fs::write(cache.parent().unwrap().join(manifest), "{}").unwrap();
             }
         }
         let original = config.home.join("source.js");
         fs::write(&original, "source").unwrap();
-        if matches!(kind, "node" | "node-modules" | "playwright") {
+        if matches!(kind, Kind::Node | Kind::NodeModules | Kind::Playwright) {
             std::os::unix::fs::symlink(&original, cache.join("external-link")).unwrap();
         }
         fs::write(cache.join("cache.lock"), "").unwrap();
         let manifest = cache.join("Cargo.lock");
         fs::write(&manifest, "immutable dependency manifest").unwrap();
         fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
-        let activity = |kind: &str| caches::active_in(kind, &proc);
+        let activity = |kind: Kind| caches::active_in(kind, &proc);
         let at = now() + 31 * DAY;
         let preview = measured(&config, at, &activity);
         assert_eq!(preview.candidates.len(), 1, "{suffix}");
@@ -105,7 +109,7 @@ fn native_shared_cache_locks_block_deletion_even_without_a_named_tool() {
     fs::write(&lock_path, "").unwrap();
     let lock = File::open(&lock_path).unwrap();
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    let activity = |kind: &str| caches::active_in(kind, &proc);
+    let activity = |kind: Kind| caches::active_in(kind, &proc);
     let at = now() + 31 * DAY;
     let preview = measured(&config, at, &activity);
     let blocked = run(

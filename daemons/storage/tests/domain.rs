@@ -6,7 +6,9 @@ use std::{
 };
 use storage_daemon::{
     clean,
-    model::{Config, DAY, GIB, Policy, Run, Snapshot, Trigger, now, plan},
+    model::{
+        Category, Config, DAY, GIB, Held, Kind, Policy, Reason, Run, Snapshot, Trigger, now, plan,
+    },
     scan, state,
 };
 use tempfile::TempDir;
@@ -125,7 +127,7 @@ fn custom_named_profiles_and_cargo_auxiliary_outputs_are_reclaimable() {
     }
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 3);
-    let auxiliary = s.candidates.iter().filter(|p| p.kind == "cargo-aux");
+    let auxiliary = s.candidates.iter().filter(|p| p.kind == Kind::CargoAux);
     assert_eq!(auxiliary.count(), 2);
     let run = execute(&c, &s);
     assert_eq!((run.removed, run.skipped), (3, 0));
@@ -180,10 +182,10 @@ fn dependency_and_browser_downloads_are_recognized_without_following_links() {
     }
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 2);
-    for kind in ["node-modules", "playwright"] {
+    for kind in [Kind::NodeModules, Kind::Playwright] {
         assert!(
             s.candidates.iter().any(|p| p.kind == kind && !p.protected),
-            "{kind}"
+            "{kind:?}"
         );
     }
     assert!(source.exists());
@@ -201,7 +203,7 @@ fn quality_run_evidence_is_measured_separately_and_preserved() {
     assert!(s.candidates.is_empty());
     let usage: Vec<_> = s.usage.iter().filter(|u| u.path == evidence).collect();
     assert_eq!(usage.len(), 1);
-    assert_eq!(usage[0].category, "quality-run evidence (preserved)");
+    assert_eq!(usage[0].category, Category::QualityRuns);
     assert!(usage[0].bytes >= fs::metadata(&report).unwrap().blocks() * 512);
     assert_eq!(execute(&c, &s).removed, 0);
     assert!(report.exists());
@@ -231,8 +233,7 @@ fn shutdown_rechecks_activity_without_expanding_a_manual_preview() {
     assert_eq!(execute(&c, &s).removed, 0);
     let mut structurally_protected = s.clone();
     structurally_protected.candidates[0].protected = true;
-    structurally_protected.candidates[0].reason =
-        "Tracked source or unavailable Git inventory".into();
+    structurally_protected.candidates[0].reason = Reason::Held(Held::TrackedSource);
     assert_eq!(shutdown(&structurally_protected).removed, 0);
     assert_eq!(shutdown(&s).removed, 1);
     assert!(!p.join("deps/artifact").exists());
@@ -287,7 +288,7 @@ fn empty_home_git_does_not_disable_cache_measurement_and_hardlinks_are_counted_o
     let s = preview(&c);
     assert!(!s.candidates[0].protected);
     assert!(s.candidates[0].eligible);
-    assert_eq!(s.candidates[0].kind, "cargo-shared");
+    assert_eq!(s.candidates[0].kind, Kind::CargoShared);
     let bytes = fs::metadata(p.join("deps/artifact")).unwrap().blocks() * 512;
     assert!(s.candidates[0].bytes < 2 * bytes + 12288);
     let run = execute(&c, &s);
@@ -301,7 +302,7 @@ fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
     let mut s = measure(&c);
     assert!(s.candidates.iter().all(|c| !c.eligible));
     c.policy.excluded_projects = vec![c.home.join("Projects/../elsewhere")];
-    assert!(c.policy.validate().is_err());
+    assert!(c.policy.check::<()>().is_err());
     c.policy.project_budget_gib = 1;
     for candidate in &mut s.candidates {
         candidate.bytes = GIB * 3 / 4;
@@ -326,7 +327,7 @@ fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
     assert!(s.candidates.iter().all(|c| !c.eligible));
 }
 #[test]
-fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
+fn cancellations_and_shutdown_opt_out_produce_no_deletions() {
     let (_temp, mut c) = fixture();
     let p = profile(&c.workspace_roots[0], "target");
     let s = preview(&c);
@@ -334,9 +335,6 @@ fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
     assert!(r.cancelled);
     assert_eq!(r.removed, 0);
     assert!(!r.timed_out, "an explicit cancellation is not a time limit");
-    let lock = state::lock(&c).unwrap();
-    assert!(clean_as(&c, &s, Trigger::Manual, false).is_err());
-    drop(lock);
     c.policy.shutdown_enabled = false;
     assert_eq!(
         clean_as(&c, &s, Trigger::Shutdown, false).unwrap().removed,
@@ -361,9 +359,9 @@ fn only_explicitly_completed_log_batches_are_eligible() {
     fs::write(logs.join("build.log"), "log data").unwrap();
     assert!(preview(&c).candidates.is_empty());
     fs::write(logs.join(".storage.lock"), "").unwrap();
-    let completion = logs.join(".storage-completed.json");
+    let completion = logs.join(".storage-completed");
     for (completed_at, recognized) in [(0, false), (now() + DAY, false), (now(), true)] {
-        let marker = format!("{{\"schema_version\":1,\"completed_at\":{completed_at}}}");
+        let marker = format!("1\n{completed_at}\n");
         fs::write(&completion, marker).unwrap();
         assert_eq!(
             !preview(&c).candidates.is_empty(),
@@ -372,7 +370,7 @@ fn only_explicitly_completed_log_batches_are_eligible() {
         );
     }
     let s = preview(&c);
-    assert_eq!(s.candidates[0].kind, "logs");
+    assert_eq!(s.candidates[0].kind, Kind::Logs);
     assert!(s.candidates[0].eligible);
     assert_eq!(execute(&c, &s).removed, 1);
     assert!(completion.exists());
@@ -382,6 +380,10 @@ fn only_explicitly_completed_log_batches_are_eligible() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Nix writes the configuration as JSON"
+)]
 fn configuration_follows_nixos_etc_symlink() {
     let (_fixture, config) = fixture();
     let real = config.home.join("static-storage-daemon.json");
@@ -423,13 +425,13 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     assert!(clean::shutdown(&c, 30, now()).is_err());
     let recorded = history(&c);
     assert_eq!(recorded.len(), 3);
-    assert_eq!(recorded[0].trigger, "shutdown");
-    assert!(!recorded[0].error.is_empty());
+    assert_eq!(recorded[0].trigger, Trigger::Shutdown);
+    assert!(recorded[0].error.is_some());
     assert!(p.join("deps/artifact").exists());
     state::save(&path, &aged).unwrap();
     let run = clean::shutdown(&c, 30, now() + 31 * DAY).unwrap().unwrap();
     assert_eq!(run.removed, 1);
-    assert!(!run.timed_out && run.error.is_empty());
+    assert!(!run.timed_out && run.error.is_none());
     assert!(!p.join("deps/artifact").exists());
 }
 
@@ -452,7 +454,7 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
         r#"{"project_budget_gib":32}"#,
     )
     .unwrap();
-    let policy = state::policy(&c, state::Access::Locked);
+    let policy = state::policy(&c);
     assert_eq!(policy.project_budget_gib, 32);
     assert!(!policy.shutdown_enabled);
     assert!(clean::shutdown(&c, 30, now()).unwrap().is_none());
@@ -582,9 +584,9 @@ fn cargo_1_100_profiles_are_cleaned_down_to_their_root_locks() {
     let lock_data = p.join("build/pkg/0123456789abcdef/out/Cargo.lock");
     fs::write(&lock_data, "lock data").unwrap();
     let s = preview(&c);
-    let mut kinds: Vec<_> = s.candidates.iter().map(|c| c.kind.as_str()).collect();
+    let mut kinds: Vec<_> = s.candidates.iter().map(|c| c.kind).collect();
     kinds.sort();
-    assert_eq!(kinds, ["cargo", "cargo-aux"]);
+    assert_eq!(kinds, [Kind::Cargo, Kind::CargoAux]);
     assert!(s.candidates.iter().all(|c| c.eligible), "{s:?}");
     let run = execute(&c, &s);
     // Five unit, session and binary files, and the generated doc page.

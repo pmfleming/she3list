@@ -1,183 +1,611 @@
-use serde_json::{Value, json};
+//! The daemon as it runs in a session: the real program, over its socket, with a made-up
+//! home folder.
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+#[expect(dead_code, reason = "this daemon has no stream")]
+mod peer;
+
+use anyhow::{Context as _, Result, ensure};
+use peer::PATIENCE;
+use rustix::process::{Pid, Signal, kill_process};
+use shelllist_daemon_core::{
+    api::Daemon as _,
+    field_name,
+    socket::{NotDone, Refused, Rule},
+};
 use std::{
-    process::{Command, Stdio},
-    time::Duration,
+    fs,
+    io::Write as _,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    time::{Duration, Instant},
+};
+use storage_api::{
+    StorageDaemon,
+    model::{
+        BegunBy, Candidate, Category, Doing, Kind, Policy, Reason, Run, State, Trigger, Usage, Work,
+    },
+    params::CleanParams,
+    refusals::{Busy, NotCleaned},
+    storage::{Cancel, Clean, History, Inventory, Scan, SetPolicy, State as GetState},
+};
+use storage_daemon::{
+    model::{Config, Snapshot, now},
+    state,
 };
 
-#[test]
-fn real_session_bus_contract() {
-    let temporary = tempfile::tempdir().unwrap();
-    let config = temporary.path().join("bus.conf");
-    std::fs::write(&config, format!(r#"<busconfig><type>session</type><listen>unix:tmpdir={}</listen><policy context="default"><allow user="*"/><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>"#, temporary.path().display())).unwrap();
-    let output = Command::new("dbus-run-session")
-        .arg(format!("--config-file={}", config.display()))
-        .arg("--")
-        .arg(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "transport_child", "--nocapture"])
-        .output()
-        .expect("dbus-run-session required");
+type Peer = peer::Peer<StorageDaemon>;
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_storage-daemon");
+const SESSION: &str = "0b5e7c1a-1111-4222-8333-944455556666";
+
+/// Ends with the test, also with one that fails.
+struct Process(Child);
+
+impl Process {
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.0), signal).unwrap();
+    }
+
+    async fn ended(&mut self) -> Result<ExitStatus> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(status);
+            }
+            ensure!(started.elapsed() < PATIENCE, "it does not end");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A home folder with two agent sessions, and a place for the socket. There is a project with
+/// a cache too, and Git looks at that only as long as it is not held.
+struct Home {
+    _root: tempfile::TempDir,
+    config: Config,
+}
+
+impl Home {
+    fn new() -> Result<Self> {
+        let root = tempfile::Builder::new().prefix("storage-").tempdir()?;
+        let home = root.path().canonicalize()?;
+        let uid = rustix::process::getuid().as_raw();
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![home.join("Projects")],
+            observation_roots: vec![],
+            policy: Policy::default(),
+            agent_scratch: Some(home.join(format!("t/claude-{uid}"))),
+            state_directory: None,
+        };
+        let made = Self {
+            _root: root,
+            config,
+        };
+        fs::create_dir(made.path("run"))?;
+        fs::set_permissions(made.path("run"), fs::Permissions::from_mode(0o700))?;
+        made.write("t", &made.agent_session().join("scratchpad/notes.md"), 9000)?;
+        for project in 0..20 {
+            let project = made.path("Projects").join(project.to_string());
+            made.write("ref: refs/heads/main\n", &project.join(".git/HEAD"), 1)?;
+            made.write("", &project.join("target/debug/.cargo-lock"), 0)?;
+            made.write("artifact", &project.join("target/debug/deps/artifact"), 1)?;
+        }
+        // Nothing is tracked. It says that it was asked, and waits while it is held.
+        let git = made.path("bin/git");
+        made.write(
+            &format!(
+                "#!/bin/sh\n: > '{}'\nwhile [ -e '{}' ]; do sleep 0.02; done\n",
+                made.path("asked").display(),
+                made.path("held").display()
+            ),
+            &git,
+            1,
+        )?;
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o700))?;
+        made.configure()?;
+        Ok(made)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.config.home.join(name)
+    }
+
+    fn agent_session(&self) -> PathBuf {
+        let root = self.config.agent_scratch.as_ref().unwrap();
+        root.join("-p").join(SESSION)
+    }
+
+    fn write(&self, text: &str, path: &Path, times: usize) -> Result<()> {
+        fs::create_dir_all(path.parent().unwrap())?;
+        Ok(fs::write(path, text.repeat(times))?)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Nix writes the configuration as JSON"
+    )]
+    fn configuration(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&self.config)?)
+    }
+
+    fn configure(&self) -> Result<()> {
+        Ok(fs::write(self.path("config.json"), self.configuration()?)?)
+    }
+
+    fn command(&self, word: Option<&str>) -> Command {
+        let mut command = Command::new(PROGRAM);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(self.path("bin")).chain(std::env::split_paths(&path));
+        command
+            .args(word)
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .env("HOME", &self.config.home)
+            .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env("STORAGE_DAEMON_CONFIG", self.path("config.json"))
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Runs to its end.
+    fn run(&self, word: &str) -> Result<Output> {
+        Ok(self.command(Some(word)).output()?)
+    }
+
+    /// Runs it as the unit does, without a word.
+    fn spawn(&self) -> Result<Process> {
+        let path = self.path("log");
+        let log = fs::File::options().create(true).append(true).open(path)?;
+        let mut command = self.command(None);
+        Ok(Process(command.stdout(Stdio::null()).stderr(log).spawn()?))
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.path("run")
+            .join(format!("{}.sock", StorageDaemon::SOCKET))
+    }
+
+    async fn peer(&self) -> Result<Peer> {
+        let started = Instant::now();
+        loop {
+            match Peer::open(StorageDaemon, &self.socket()).await {
+                Ok(peer) => return Ok(peer),
+                Err(error) => {
+                    let log = || fs::read_to_string(self.path("log")).unwrap_or_default();
+                    ensure!(started.elapsed() < PATIENCE, "{error:#}\n{}", log());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn start(&self) -> Result<(Process, Peer)> {
+        let daemon = self.spawn()?;
+        Ok((daemon, self.peer().await?))
+    }
+
+    /// From now on an inventory does not come to its end.
+    fn hold(&self) -> Result<()> {
+        let _ = fs::remove_file(self.path("asked"));
+        Ok(fs::write(self.path("held"), "")?)
+    }
+
+    async fn held(&self) -> Result<()> {
+        let started = Instant::now();
+        while !self.path("asked").exists() {
+            ensure!(
+                started.elapsed() < PATIENCE,
+                "nothing looks at the projects"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    }
+
+    fn release(&self) -> Result<()> {
+        Ok(fs::remove_file(self.path("held"))?)
+    }
+}
+
+async fn settled(peer: &mut Peer) -> Result<State> {
+    let started = Instant::now();
+    loop {
+        let state = state_of(peer).await?;
+        if state.work.is_none() {
+            return Ok(state);
+        }
+        ensure!(started.elapsed() < PATIENCE, "{:?} goes on", state.work);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn state_of(peer: &mut Peer) -> Result<State> {
+    Ok(peer.call::<GetState>(&()).await?.unwrap())
+}
+
+async fn end(mut daemon: Process) -> Result<()> {
+    daemon.signal(Signal::TERM);
+    let status = daemon.ended().await?;
+    ensure!(status.success(), "{status}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_method_does_what_it_says() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    // Nothing is known, nothing goes on, and nothing is switched on.
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, Policy::default());
+    assert!(state.live.is_some_and(|live| live.total > 0));
+    assert_eq!((state.work, state.error), (None, None));
+    assert_eq!((state.inventory, state.last_run), (None, None));
+    assert_eq!(peer.call::<Inventory>(&()).await?, Ok(None));
+    assert_eq!(peer.call::<History>(&()).await?, Ok(vec![]));
+    assert_eq!(peer.call::<Cancel>(&()).await?, Ok(false));
+    // What is measured is there to read, and a policy makes another plan of it.
+    assert_eq!(peer.call::<Scan>(&()).await?, Ok(()));
+    let first = settled(&mut peer).await?;
+    assert_eq!(first.error, None);
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    let inventory = inventory.context("no inventory")?;
+    assert!(inventory.complete, "{:?}", inventory.errors);
+    assert_eq!(first.inventory.as_ref(), Some(&inventory.revision));
+    assert_eq!(inventory.candidates.len(), 21);
+    let policy = Policy {
+        retention_days: 20,
+        ..Policy::default()
+    };
+    let saved = peer.call::<SetPolicy>(&policy).await?;
+    assert_eq!(saved, Ok(policy.clone()));
+    let planned = state_of(&mut peer).await?;
+    assert_eq!(planned.policy, policy);
+    assert!(planned.inventory.is_some() && planned.inventory != first.inventory);
+    // What is named goes, and only that.
+    let agents = home.agent_session();
+    let asked = CleanParams {
+        revision: planned.inventory.unwrap(),
+        owners: Some(vec![agents.clone()]),
+    };
+    assert_eq!(peer.call::<Clean>(&asked).await?, Ok(()));
+    let after = settled(&mut peer).await?;
+    assert!(!agents.exists());
+    let history = peer.call::<History>(&()).await?.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(after.last_run.as_ref(), Some(&history[0].id));
+    let run = (history[0].trigger, history[0].removed, history[0].skipped);
+    assert_eq!(run, (Trigger::Manual, 1, 0), "{:?}", history[0]);
+    let left = peer.call::<Inventory>(&()).await?.unwrap();
+    assert_eq!(left.context("no inventory")?.candidates.len(), 20);
+    end(daemon).await?;
+    // The next daemon knows all of it.
+    let (daemon, mut peer) = home.start().await?;
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, policy);
+    assert_eq!(state.inventory, after.inventory);
+    assert_eq!(peer.call::<History>(&()).await?, Ok(history));
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn what_breaks_a_rule_or_is_not_what_was_shown_is_refused() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    let changed = Err(Refused::Said(NotCleaned::PreviewChanged));
+    let any = CleanParams::all("made up");
+    assert_eq!(peer.call::<Clean>(&any).await?, changed);
+    peer.call::<Scan>(&()).await?.unwrap();
+    let revision = settled(&mut peer).await?.inventory.unwrap();
+    assert_eq!(peer.call::<Clean>(&any).await?, changed);
+    let owner = home.path("Projects/nobody");
+    for (owners, expected) in [
+        (
+            vec![],
+            Refused::Invalid {
+                field: field_name!("owners"),
+                rule: Rule::Empty,
+            },
+        ),
+        (
+            vec![owner.clone()],
+            Refused::Said(NotCleaned::UnknownOwner { owner }),
+        ),
+    ] {
+        let asked = CleanParams {
+            revision: revision.clone(),
+            owners: Some(owners),
+        };
+        assert_eq!(peer.call::<Clean>(&asked).await?, Err(expected));
+    }
+    let policy = Policy {
+        auto_enabled: true,
+        target_free_gib: 50,
+        ..Policy::default()
+    };
+    let refused = Refused::Invalid {
+        field: field_name!("target_free_gib"),
+        rule: Rule::Against {
+            other: field_name!("min_free_gib"),
+        },
+    };
+    assert_eq!(peer.call::<SetPolicy>(&policy).await?, Err(refused));
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, Policy::default());
+    assert_eq!((state.work, state.inventory), (None, Some(revision)));
+    assert!(peer.call::<History>(&()).await?.unwrap().is_empty());
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn work_goes_on_without_its_caller_until_somebody_cancels_it() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut first) = home.start().await?;
+    home.hold()?;
+    first.call::<Scan>(&()).await?.unwrap();
+    home.held().await?;
+    // Who began it has gone. It is nobody's own.
+    drop(first);
+    let mut peer = home.peer().await?;
+    let work = Work {
+        doing: Doing::Inventory,
+        begun_by: BegunBy::Person,
+    };
+    assert_eq!(state_of(&mut peer).await?.work, Some(work));
+    let running = Err(Refused::Said(Busy::Running));
+    assert_eq!(peer.call::<Scan>(&()).await?, running);
+    let policy = peer.call::<SetPolicy>(&Policy::default()).await?;
+    assert_eq!(policy, Err(Refused::Said(Busy::Running)));
+    assert_eq!(
+        peer.call::<Clean>(&CleanParams::all("any")).await?,
+        Err(Refused::Said(NotCleaned::Running))
+    );
+    // The command says the same, and ends nothing.
+    let second = home.run("scan")?;
+    let said = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(
+        !second.status.success() && said.contains("under way already"),
+        "{said}"
+    );
+    assert_eq!(peer.call::<Cancel>(&()).await?, Ok(true));
+    home.release()?;
+    let state = settled(&mut peer).await?;
+    assert_eq!(state.error, None);
+    // As much as was measured is kept, and it says that it is not everything.
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert!(inventory.is_some_and(|it| !it.complete));
+    assert_eq!(peer.call::<Cancel>(&()).await?, Ok(false));
+    assert_eq!(peer.call::<Scan>(&()).await?, Ok(()));
+    let complete = settled(&mut peer).await?.inventory;
+    assert_ne!(complete, state.inventory);
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert!(inventory.is_some_and(|it| it.complete));
+    end(daemon).await
+}
+
+/// As much as a file of the state may hold, which is the most that an answer can be.
+fn large() -> Snapshot {
+    const MOST: usize = 15 * 1024 * 1024;
+    let row = |number: usize| PathBuf::from(format!("/{number:0>4000}"));
+    let candidate = |number| Candidate {
+        reason: Reason::Warm,
+        ..Candidate::of(row(number), row(number), Kind::Node)
+    };
+    let usage = |number| Usage {
+        path: row(number),
+        category: Category::Shared,
+        bytes: u64::MAX,
+        partial: true,
+        unreadable: usize::MAX,
+        measured_at: u64::MAX,
+    };
+    let rows = MOST / 2 / 4000;
+    Snapshot {
+        revision: "large".into(),
+        complete: true,
+        usage: (0..rows).map(usage).collect(),
+        candidates: (0..rows / 2).map(candidate).collect(),
+        ..Snapshot::default()
+    }
+}
+
+#[tokio::test]
+async fn the_largest_answers_arrive_and_who_does_not_read_them_holds_nobody_up() -> Result<()> {
+    let home = Home::new()?;
+    let large = large();
+    state::save_snapshot(&home.config, &large)?;
+    let left = vec![PathBuf::from(format!("/{:0>4000}", 1)); 70];
+    let runs: Vec<Run> = (0..50)
+        .map(|number| Run {
+            details: vec!["x".repeat(200); 64],
+            partial: left.clone(),
+            ..Run::begun(number.to_string(), Trigger::Pressure, number)
+        })
+        .collect();
+    state::save(&state::file(&home.config, state::HISTORY), &runs)?;
+    let (daemon, mut peer) = home.start().await?;
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert!(inventory == Some(large.inventory()), "another inventory");
+    assert!(
+        peer.call::<History>(&()).await? == Ok(runs),
+        "another history"
+    );
+    let mut hanging = home.peer().await?;
+    hanging.hang();
+    for _ in 0..4 {
+        hanging.ask::<Inventory>(&()).await?;
+    }
+    let started = Instant::now();
+    for _ in 0..20 {
+        state_of(&mut peer).await?;
+    }
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert!(inventory == Some(large.inventory()), "another inventory");
+    // Nobody waits for the five seconds that the daemon gives a frame.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn a_daemon_that_goes_away_ends_its_work_and_answers_what_it_was_asked() -> Result<()> {
+    let home = Home::new()?;
+    let large = large();
+    state::save_snapshot(&home.config, &large)?;
+    let (mut daemon, mut peer) = home.start().await?;
+    home.hold()?;
+    peer.call::<Scan>(&()).await?.unwrap();
+    home.held().await?;
+    let mut asked = peer.ask::<Inventory>(&()).await?;
+    // What was asked first has been read when the second has an answer.
+    assert!(state_of(&mut peer).await?.work.is_some());
+    daemon.signal(Signal::TERM);
+    let inventory = asked.answer().await?.unwrap();
+    assert!(inventory == Some(large.inventory()), "another inventory");
+    // Nothing new is begun, whether it still says so or has gone.
+    if let Ok(answer) = peer.call::<Scan>(&()).await {
+        let stopping = Refused::NotDone(NotDone::Stopping);
+        let expected = [Err(stopping), Err(Refused::Said(Busy::Running))];
+        assert!(expected.contains(&answer), "{answer:?}");
+    }
+    home.release()?;
+    assert!(daemon.ended().await?.success());
+    assert!(!home.socket().exists());
+    // As much as was measured is kept, and it says that it is not everything.
+    let kept = state::snapshot(&home.config).context("no inventory")?;
+    assert!(!kept.complete && kept.revision != "large");
+    assert!(state::history(&home.config).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_end_of_the_session_cleans_when_it_is_switched_on_and_not_otherwise() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    peer.call::<Scan>(&()).await?.unwrap();
+    settled(&mut peer).await?;
+    end(daemon).await?;
+    assert!(state::history(&home.config).is_empty());
+    // Measured long ago, as far as anybody can tell. It is looked at again, and was used
+    // just now.
+    let mut snapshot = state::snapshot(&home.config).context("no inventory")?;
+    for candidate in &mut snapshot.candidates {
+        candidate.newest = 1;
+    }
+    state::save_snapshot(&home.config, &snapshot)?;
+    let (daemon, mut peer) = home.start().await?;
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    assert_eq!(peer.call::<SetPolicy>(&armed).await?, Ok(armed));
+    let selection = state_of(&mut peer).await?.at_shutdown;
+    assert_eq!(selection.map(|it| it.candidates), Some(20));
+    let begun = now();
+    end(daemon).await?;
+    let history = state::history(&home.config);
+    assert_eq!(history.len(), 1);
+    let run = &history[0];
+    assert_eq!(
+        (run.trigger, run.removed, run.skipped),
+        (Trigger::Shutdown, 0, 20)
+    );
+    assert!(run.started_at >= begun && run.error.is_none(), "{run:?}");
+    assert!(home.agent_session().exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_daemon_ends_without_touching_anything() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    let log = || fs::read_to_string(home.path("log"));
+    // The same session, and then another one of the same person.
+    assert!(!home.spawn()?.ended().await?.success());
+    let before = log()?;
+    fs::create_dir(home.path("other"))?;
+    fs::set_permissions(home.path("other"), fs::Permissions::from_mode(0o700))?;
+    let output = home
+        .command(None)
+        .env("XDG_RUNTIME_DIR", home.path("other"))
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success());
+    assert!(said.contains("Another storage daemon has"), "{said}");
+    assert_eq!(log()?, before);
+    assert_eq!(state_of(&mut peer).await?.work, None);
+    assert!(home.peer().await.is_ok());
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn a_signal_during_the_start_is_kept_until_the_daemon_can_end_as_usual() -> Result<()> {
+    let home = Home::new()?;
+    let config = home.path("config.json");
+    fs::remove_file(&config)?;
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    let fifo = rustix::fs::FileType::Fifo;
+    rustix::fs::mknodat(rustix::fs::CWD, &config, fifo, mode, 0)?;
+    let mut daemon = home.spawn()?;
+    // It opens when the daemon reads it, and the signals were registered before.
+    let opened = tokio::task::spawn_blocking(move || fs::File::options().write(true).open(config));
+    let mut written = tokio::time::timeout(PATIENCE, opened).await???;
+    daemon.signal(Signal::TERM);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(daemon.0.try_wait()?.is_none());
+    written.write_all(&home.configuration()?)?;
+    drop(written);
+    assert!(daemon.ended().await?.success());
+    let log = fs::read_to_string(home.path("log"))?;
+    assert!(log.contains("storage-daemon started"), "{log}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_command_asks_the_daemon_and_prints_words() -> Result<()> {
+    let home = Home::new()?;
+    // Without a daemon it says so, and measures nothing by itself.
+    let alone = home.run("scan")?;
+    assert!(!alone.status.success() && alone.stdout.is_empty());
+    assert!(!state::directory(&home.config).exists());
+    let daemon = home.spawn()?;
+    let mut peer = home.peer().await?;
+    let output = home.run("scan")?;
+    let printed = String::from_utf8(output.stdout)?;
     assert!(
         output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-}
-#[tokio::test]
-#[ignore = "invoked inside an isolated session bus by real_session_bus_contract"]
-async fn transport_child() {
-    let home = tempfile::tempdir().unwrap();
-    let projects = home.path().join("Projects");
-    std::fs::create_dir(&projects).unwrap();
-    let config = home.path().join("config.json");
-    std::fs::write(
-        &config,
-        serde_json::to_vec(
-            &json!({"home":home.path(),"workspace_roots":[projects],"agent_scratch":null}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    struct Server(std::process::Child);
-    impl Server {
-        // A graceful stop, as systemd stops the service; killed if it hangs.
-        fn stop(&mut self) -> Option<std::process::ExitStatus> {
-            if let Ok(Some(status)) = self.0.try_wait() {
-                return Some(status);
-            }
-            let pid = rustix::process::Pid::from_child(&self.0);
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-            for _ in 0..250 {
-                if let Ok(Some(status)) = self.0.try_wait() {
-                    return Some(status);
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-            None
-        }
+    for expected in [
+        " available of ",
+        "Where it is:",
+        "(projects)",
+        "(not measured)",
+        "A cleanup would take 0.0 KiB of 0 caches:",
+    ] {
+        assert!(printed.contains(expected), "{expected}: {printed}");
     }
-    impl Drop for Server {
-        fn drop(&mut self) {
-            self.stop();
-        }
+    assert!(!printed.contains('{'), "{printed}");
+    assert!(state_of(&mut peer).await?.inventory.is_some());
+    // What there is no longer, and never was. None of them begins a second daemon.
+    for word in ["tend", "inventory", "shutdown", "client", "purge"] {
+        let output = home.run(word)?;
+        assert!(!output.status.success(), "{word}");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(said.contains("Usage: storage-daemon"), "{said}");
     }
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
-            .env("STORAGE_DAEMON_CONFIG", &config)
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let connection = zbus::Connection::session().await.unwrap();
-    let proxy = zbus::Proxy::new(
-        &connection,
-        "org.laufan.StorageDaemon",
-        "/org/laufan/StorageDaemon",
-        "org.laufan.StorageDaemon1",
-    )
-    .await
-    .unwrap();
-    let mut initial = None;
-    for _ in 0..100 {
-        if let Ok(reply) = proxy
-            .call::<_, _, String>("Call", &("storage.getState", "{}"))
-            .await
-        {
-            initial = Some(reply);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let first: Value = serde_json::from_str(&initial.expect("service ready")).unwrap();
-    assert_eq!(first["protocol"], "storage-api");
-    assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(first["data"]["policy"]["shutdown_enabled"], false);
-    async fn call(proxy: &zbus::Proxy<'_>, method: &str, params: Value) -> Value {
-        let reply: String = proxy
-            .call("Call", &(method, params.to_string()))
-            .await
-            .unwrap();
-        serde_json::from_str(&reply).unwrap()
-    }
-    assert_eq!(
-        call(&proxy, "storage.clean", json!({"revision":"invented"})).await["ok"],
-        false
-    );
-    assert_eq!(
-        call(&proxy, "storage.setPolicy", json!({"project_budget_gib":0})).await["ok"],
-        false
-    );
-    assert_eq!(
-        call(&proxy, "storage.scan", json!({"path":"/"})).await["ok"],
-        false
-    );
-    assert_eq!(call(&proxy, "storage.scan", json!({})).await["ok"], true);
-    let mut result = Value::Null;
-    for _ in 0..100 {
-        result = call(&proxy, "storage.getState", json!({})).await;
-        if result["data"]["busy"] == "" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(result["data"]["snapshot"]["complete"], true);
-    assert!(result["data"]["snapshot"]["revision"].is_string());
-    assert!(result["data"]["history"].as_array().unwrap().is_empty());
-    // Exercise the same shared JSONL bridge used by the QML backend.
-    use std::io::{BufRead, Write};
-    let mut bridge = Server(
-        Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
-            .arg("client")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let output = bridge.0.stdout.take().unwrap();
-    let (send, receive) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        for line in std::io::BufReader::new(output).lines() {
-            if send.send(line.unwrap()).is_err() {
-                break;
-            }
-        }
-    });
-    writeln!(
-        bridge.0.stdin.as_mut().unwrap(),
-        "{}",
-        json!({"op":"call","id":"state","method":"storage.getState","params":{}})
-    )
-    .unwrap();
-    let mut delivered = false;
-    for _ in 0..8 {
-        let line = receive.recv_timeout(Duration::from_secs(5)).unwrap();
-        let message: Value = serde_json::from_str(&line).unwrap();
-        if message["id"] == "state" {
-            assert_eq!(message["response"]["ok"], true, "{message}");
-            delivered = true;
-            break;
-        }
-    }
-    assert!(delivered);
-    drop(bridge);
-    reader.join().unwrap();
-    // Admission, unknown members and unsupported streams answer with codes.
-    let code =
-        |reply: String| serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"].clone();
-    let oversized = " ".repeat(1024 * 1024 + 1);
-    let reply: String = proxy
-        .call("Call", &("storage.getState", oversized))
-        .await
-        .unwrap();
-    assert_eq!(code(reply), "request-too-large");
-    let reply: String = proxy.call("Call", &("storage.delete", "{}")).await.unwrap();
-    assert_eq!(code(reply), "unsupported-method");
-    let reply: String = proxy.call("Subscribe", &(vec!["storage"],)).await.unwrap();
-    assert_eq!(code(reply), "unsupported-stream");
-    let reply: String = proxy.call("Cancel", &("request",)).await.unwrap();
-    assert_eq!(code(reply), "request-not-found");
-    // The service stops cleanly when systemd asks it to.
-    assert!(server.stop().is_some_and(|status| status.success()));
+    assert!(home.run("help")?.status.success());
+    end(daemon).await
 }

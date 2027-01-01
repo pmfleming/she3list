@@ -1,8 +1,8 @@
 use crate::{
-    caches::{self, CARGO_REGISTRY},
+    caches,
     model::{
-        Candidate, Config, DISK_SPACE_LOW, GIB, Interrupted, NOTHING_LEFT, Policy, Run, Snapshot,
-        Trigger, now, now_ns, on_request, replan, revision, spare,
+        Candidate, Config, GIB, Interrupted, Kind, NOTHING_LEFT, Policy, Reason, Report as _, Run,
+        Snapshot, Trigger, now, now_ns, on_request, replan, revision, seconds, spare, valid,
     },
     scan, state,
     units::{self, Membership},
@@ -21,87 +21,57 @@ use remove::{Expect, SLICE, Stale};
 #[cfg(test)]
 use remove::{ParentDirectory, fingerprint};
 
-// The shutdown worker. Uses the last measured plan: revalidation is mandatory;
-// shutdown never walks the whole disk, waits on a scan, or widens the measured
-// candidates. An attempt that cannot run is recorded so the panel can show it.
-// `at` is the time ages and last use are judged against: now, except in tests.
-pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
+// The cleanup at the end of the session. It uses the last measured plan:
+// revalidation is mandatory, and it never walks the whole disk, waits on a scan, or
+// widens the measured candidates. An attempt that cannot run is recorded so that it
+// can be shown. `at` is the time ages and last use are judged against: now, except
+// in tests.
+pub fn shutdown(config: &Config, limit: u64, at: u64) -> Result<Option<Run>> {
     let attempt = || -> Result<Option<Run>> {
-        // Off (including an unreadable policy): nothing to do, nothing locked.
-        if !Trigger::Shutdown.permitted(&state::policy(config, state::Access::Shared)) {
-            return Ok(None);
-        }
-        let _exclusive = state::lock(config)?;
-        let _announced = state::announce(config, state::Activity::Cleanup);
-        let policy = state::policy(config, state::Access::Locked);
+        // Off, also when the policy cannot be read: nothing to do.
+        let policy = state::policy(config);
         if !Trigger::Shutdown.permitted(&policy) {
             return Ok(None);
         }
         // An unreadable inventory is set aside and means no inventory: this
         // attempt deletes nothing and is recorded as one that could not run.
-        let Some(snapshot) =
-            state::read::<Snapshot>(&state::file(config, state::SNAPSHOT), state::Access::Locked)?
-        else {
+        let saved = state::read::<Snapshot>(&state::file(config, state::SNAPSHOT))?;
+        let Some(snapshot) = saved else {
             return Ok(None);
         };
         let cancel = AtomicBool::new(false);
-        clean_locked(
-            config,
-            &policy,
-            &snapshot,
-            Trigger::Shutdown,
-            &cancel,
-            seconds,
-            at,
-        )
-        .map(Some)
+        let trigger = Trigger::Shutdown;
+        clean(config, &policy, &snapshot, trigger, &cancel, limit, at).map(Some)
     };
     let result = attempt();
-    // Best effort, and only while no other operation owns the history.
-    if let Err(error) = &result
-        && let Ok(Some(_exclusive)) = state::try_lock(config)
-    {
-        let at = now();
-        let _ = state::record(
-            config,
-            &Run {
-                started_at: at,
-                finished_at: at,
-                trigger: Trigger::Shutdown.name().into(),
-                error: format!("{error:#}"),
-                ..Default::default()
-            },
-        );
+    if let Err(error) = &result {
+        failed(config, Trigger::Shutdown, now(), error);
     }
     result
 }
+// The row of an attempt that could not run. Nothing was deleted.
+pub(crate) fn failed(config: &Config, trigger: Trigger, at: u64, error: &anyhow::Error) {
+    let run = Run {
+        finished_at: now(),
+        error: Some(format!("{error:#}")),
+        ..Run::begun(revision(), trigger, at)
+    };
+    if let Err(error) = state::record(config, &run) {
+        tracing::error!("failed cleanup not recorded: {error:#}");
+    }
+}
 
+// `limit` in seconds is capped by the trigger's own.
 pub fn clean(
     config: &Config,
     policy: &Policy,
     snapshot: &Snapshot,
     trigger: Trigger,
     cancel: &AtomicBool,
-    seconds: u64,
+    limit: u64,
     at: u64,
 ) -> Result<Run> {
-    let _exclusive = state::lock(config)?;
-    let _announced = state::announce(config, state::Activity::Cleanup);
-    clean_locked(config, policy, snapshot, trigger, cancel, seconds, at)
-}
-
-// The caller owns the operation lock through cleanup and its follow-up scan.
-// `seconds` is capped by the trigger's own limit.
-pub(crate) fn clean_locked(
-    config: &Config,
-    policy: &Policy,
-    snapshot: &Snapshot,
-    trigger: Trigger,
-    cancel: &AtomicBool,
-    seconds: u64,
-    at: u64,
-) -> Result<Run> {
-    Cleanup::live(config).run(policy, snapshot, trigger, cancel, seconds, at)
+    Cleanup::live(config).run(policy, snapshot, trigger, cancel, limit, at)
 }
 
 // Whose candidates a cleanup may touch: everyone's, or only the owners a
@@ -114,7 +84,7 @@ pub(crate) enum Owners<'a> {
 impl Owners<'_> {
     // Whether a candidate or interrupted marker is within this cleanup's
     // reach. Kinds removed only on request are reached only by naming them.
-    fn include(self, kind: &str, project: &Path) -> bool {
+    fn include(self, kind: Kind, project: &Path) -> bool {
         match self {
             Self::All => !on_request(kind),
             Self::Only(owners) => owners.iter().any(|owner| owner == project),
@@ -159,7 +129,7 @@ pub const SHORT: &str = "Free space still below the target";
 pub(crate) struct Cleanup<'a> {
     pub(crate) config: &'a Config,
     pub(crate) owners: Owners<'a>,
-    pub(crate) activity: &'a dyn Fn(&str) -> bool,
+    pub(crate) activity: &'a dyn Fn(Kind) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
     pub(crate) expired: &'a dyn Fn(Instant) -> bool,
     // Available bytes on the filesystem holding home.
@@ -195,11 +165,11 @@ impl<'a> Cleanup<'a> {
         snapshot: &Snapshot,
         trigger: Trigger,
         cancel: &AtomicBool,
-        seconds: u64,
+        limit: u64,
         at: u64,
     ) -> Result<Run> {
         let terms = Terms {
-            seconds,
+            seconds: limit,
             ..Terms::default()
         };
         let outcome = self.attempt(policy, snapshot, trigger, cancel, at, terms);
@@ -216,21 +186,16 @@ impl<'a> Cleanup<'a> {
         terms: Terms,
     ) -> Result<Outcome> {
         self.config.validate()?;
-        policy.validate()?;
-        let mut run = Run {
-            id: revision(),
-            started_at: at,
-            trigger: trigger.name().into(),
-            ..Default::default()
-        };
+        valid(policy)?;
+        let mut run = Run::begun(revision(), trigger, at);
         for note in terms.notes {
             run.note(note);
         }
         if !trigger.permitted(policy) {
             return Ok(Outcome::idle(run));
         }
-        let seconds = terms.seconds.min(trigger.seconds());
-        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let limit = terms.seconds.min(seconds(trigger));
+        let deadline = Instant::now() + Duration::from_secs(limit);
         // Pressure stops once space is back at the target, whatever else it
         // selected; a skipped candidate does not stop it.
         let target = trigger == Trigger::Pressure;
@@ -267,7 +232,7 @@ impl<'a> Cleanup<'a> {
         pass.membership = self.membership(snapshot, &checked);
         let reach = |c: &&Candidate| {
             !resuming.iter().any(|path| c.path.starts_with(path))
-                && self.owners.include(&c.kind, &c.project)
+                && self.owners.include(c.kind, &c.project)
         };
         let chosen: Vec<_> = (checked.candidates.iter())
             .filter(|c| self.chosen(c, snapshot, trigger))
@@ -287,7 +252,7 @@ impl<'a> Cleanup<'a> {
     // unattended one what it selected itself. No plan selects a kind removed
     // only on request: naming its owner in a manual request is the selection.
     fn chosen(&self, candidate: &Candidate, reviewed: &Snapshot, trigger: Trigger) -> bool {
-        if on_request(&candidate.kind) {
+        if on_request(candidate.kind) {
             return !trigger.unattended() && !candidate.protected;
         }
         let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
@@ -297,7 +262,7 @@ impl<'a> Cleanup<'a> {
     // when a band is selected: carried by an inventory just measured, saved
     // or not (a full disk), else the saved one.
     fn membership(&self, snapshot: &Snapshot, checked: &Snapshot) -> Option<Membership> {
-        let selected = |c: &Candidate| units::band(&c.kind) && c.eligible;
+        let selected = |c: &Candidate| units::band(c.kind) && c.eligible;
         let scan = snapshot.unit_scan.as_ref()?;
         if !checked.candidates.iter().any(selected) {
             return None;
@@ -318,15 +283,15 @@ fn fallback(checked: &Snapshot, pass: &Pass, trigger: Trigger) -> Vec<Candidate>
         return vec![];
     }
     let pruned: HashSet<&Path> = (checked.candidates.iter())
-        .filter(|c| c.eligible && units::band(&c.kind))
-        .filter_map(|c| units::profile_of(&c.path, &c.kind))
+        .filter(|c| c.eligible && units::band(c.kind))
+        .filter_map(|c| units::profile_of(&c.path, c.kind))
         .collect();
     let left = |c: &&Candidate| {
         !c.eligible && spare(c, pass.policy, pass.at) && !pruned.contains(c.path.as_path())
     };
     let selected = |c: &Candidate| Candidate {
         eligible: true,
-        reason: DISK_SPACE_LOW.into(),
+        reason: Reason::DiskSpaceLow,
         ..c.clone()
     };
     checked
@@ -355,7 +320,7 @@ impl Checkpoint {
         if let Err(error) = state::save(&self.path, run)
             && !std::mem::replace(&mut self.failed, true)
         {
-            eprintln!("storage-daemon: cleanup checkpoint not saved: {error:#}");
+            tracing::error!("cleanup checkpoint not saved: {error:#}");
             run.note(format!("Progress checkpoint not saved: {error:#}"));
         }
     }
@@ -366,11 +331,11 @@ impl Checkpoint {
                     && let Err(error) = state::remove_if_present(&self.path)
                 {
                     // Recovery recognizes the recorded id; no duplicate row.
-                    eprintln!("storage-daemon: cleanup checkpoint not removed: {error:#}");
+                    tracing::error!("cleanup checkpoint not removed: {error:#}");
                 }
             }
             Err(error) => {
-                eprintln!("storage-daemon: cleanup history not saved: {error:#}");
+                tracing::error!("cleanup history not saved: {error:#}");
                 run.note(format!("History not saved: {error:#}"));
                 // Leave the final result for recovery. If even that fails,
                 // drop the older progress rather than have recovery report
@@ -388,7 +353,7 @@ impl Checkpoint {
 struct Pass<'a> {
     config: &'a Config,
     policy: &'a Policy,
-    activity: &'a dyn Fn(&str) -> bool,
+    activity: &'a dyn Fn(Kind) -> bool,
     expired: &'a dyn Fn(Instant) -> bool,
     available: &'a dyn Fn(&Path) -> Result<u64>,
     proc: &'a Path,
@@ -553,7 +518,7 @@ impl<'a> Pass<'a> {
         let resuming: Vec<PathBuf> = markers.iter().map(|m| m.path.clone()).collect();
         let mut touched = false;
         for marker in markers {
-            if !owners.include(&marker.kind, &marker.project) {
+            if !owners.include(marker.kind, &marker.project) {
                 self.pending.push(marker);
                 continue;
             }
@@ -628,10 +593,10 @@ impl<'a> Pass<'a> {
             if self.reached() {
                 return;
             }
-            if candidate.kind != CARGO_REGISTRY {
+            if candidate.kind != Kind::CargoRegistry {
                 self.clean(candidate);
             } else if !std::mem::replace(&mut registry, true) {
-                let crates = candidates.iter().filter(|c| c.kind == CARGO_REGISTRY);
+                let crates = candidates.iter().filter(|c| c.kind == Kind::CargoRegistry);
                 self.clean_registry(crates);
             }
         }
@@ -641,7 +606,7 @@ impl<'a> Pass<'a> {
     // counted in one note rather than one each.
     fn clean_registry<'c>(&mut self, crates: impl Iterator<Item = &'c &'c Candidate>) {
         let home = &self.config.home;
-        let locks = match caches::native_locks(CARGO_REGISTRY, home, home) {
+        let locks = match caches::native_locks(Kind::CargoRegistry, home, home) {
             Ok(locks) => locks,
             Err(error) => {
                 let count = crates.count();
@@ -669,7 +634,7 @@ impl<'a> Pass<'a> {
                 .note(format!("Preserved unrecognized path {}", path.display()));
             return;
         }
-        if units::band(&candidate.kind) {
+        if units::band(candidate.kind) {
             self.prune(candidate);
         } else {
             self.clean_whole(candidate);

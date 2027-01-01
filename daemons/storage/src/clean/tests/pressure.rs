@@ -31,7 +31,6 @@ fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
     };
     let cancel = AtomicBool::new(false);
     let pressure = |trigger| {
-        let _operation = state::lock(&config).unwrap();
         let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 600, at);
         run.unwrap()
     };
@@ -51,7 +50,6 @@ fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
         available: &unknown,
         ..cleanup
     };
-    let _operation = state::lock(&config).unwrap();
     let run = cleanup.run(
         &config.policy,
         &snapshot,
@@ -89,7 +87,6 @@ fn a_pressure_run_goes_on_past_a_skipped_selection_to_other_cold_caches() {
         activity: &idle,
         ..Cleanup::live(&config)
     };
-    let _operation = state::lock(&config).unwrap();
     let cancel = AtomicBool::new(false);
     let run = cleanup.run(
         &config.policy,

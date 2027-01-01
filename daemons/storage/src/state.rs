@@ -1,5 +1,9 @@
+// What the daemon keeps: files of JSON that nobody but this daemon reads, until they are
+// in the store. The configuration is JSON too, because Nix writes it.
 use crate::{
-    model::{Config, Interrupted, Policy, Run, Snapshot, now, now_ms},
+    model::{
+        Config, Interrupted, Policy, Report as _, Run, Snapshot, attended_only, now, now_ms, valid,
+    },
     units::Membership,
 };
 use anyhow::{Context, Result, ensure};
@@ -7,7 +11,7 @@ use rustix::fs::{FlockOperation, Mode, OFlags};
 use shelllist_daemon_core::{AtomicFilePolicy, read_bytes_bounded, write_bytes_atomic};
 use std::{
     fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -16,13 +20,16 @@ pub const HISTORY: &str = "history.json";
 const POLICY: &str = "policy.json";
 const RUNNING: &str = "running.json";
 const RESUME: &str = "resume.json";
-// Which units each band of the saved snapshot holds; never in `getState`.
+// Which units each band of the saved snapshot holds; no method answers with it.
 const UNITS: &str = "units.json";
 
+// Not the `storage-daemon` beside it, which is from before the socket. That one
+// stays as it is, and nothing reads it: no deletion may rest on a switch that was
+// turned on for the older daemon.
 pub fn directory(config: &Config) -> PathBuf {
     match &config.state_directory {
         Some(path) => path.clone(),
-        None => config.home.join(".local/state/storage-daemon"),
+        None => config.home.join(".local/state/she3list-storage"),
     }
 }
 pub fn file(config: &Config, name: &str) -> PathBuf {
@@ -46,20 +53,32 @@ pub fn load_config(path: &Path) -> Result<Config> {
     config.validate()?;
     Ok(config)
 }
+// The one daemon that reads and writes the state, for as long as this is held. A
+// second one could plan from files that the first is replacing, or finish a
+// removal that is still going on.
+#[must_use = "another daemon may take the state once this is dropped"]
+#[derive(Debug)]
+pub struct Owner {
+    _lock: File,
+}
+pub fn own(config: &Config) -> Result<Owner> {
+    let path = directory(config);
+    private_directory(&path)?;
+    let file = File::from(rustix::fs::open(
+        path.join("operation.lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
+        .with_context(|| format!("Another storage daemon has {}", path.display()))?;
+    Ok(Owner { _lock: file })
+}
 pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     read_bytes_bounded(path, 16 * 1024 * 1024)?
         .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
         .transpose()
 }
-// Whether the reader holds the operation lock. Every state writer holds it,
-// so only then is an unreadable file the one on disk, safe to rename aside
-// rather than a file another writer has just replaced.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Access {
-    Locked,
-    Shared,
-}
-// A state file that could not be used. With the lock it has been renamed to
+// A state file that could not be used. It has been renamed to
 // `<name>.unreadable-<unix-ms>` and kept; the caller continues from defaults.
 #[derive(Debug)]
 pub struct Unreadable(String);
@@ -70,20 +89,19 @@ impl std::fmt::Display for Unreadable {
 }
 impl std::error::Error for Unreadable {}
 // Persisted state is this daemon's own cache of measurements and choices. One
-// bad file (corrupt, foreign, from a newer version) must not stop the daemon,
-// the timer or shutdown for good: it is set aside, logged, and treated as absent.
+// bad file (corrupt, foreign, from a newer version) must not stop the daemon or
+// its cleanups for good: it is set aside, logged, and treated as absent.
 pub fn read<T: serde::de::DeserializeOwned>(
     path: &Path,
-    access: Access,
 ) -> std::result::Result<Option<T>, Unreadable> {
-    load(path).map_err(|error| quarantine(path, &error, access))
+    load(path).map_err(|error| quarantine(path, &error))
 }
 // The persisted value, or None when it is absent or unreadable.
-fn read_or_none<T: serde::de::DeserializeOwned>(path: &Path, access: Access) -> Option<T> {
-    read(path, access).ok().flatten()
+fn read_or_none<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    read(path).ok().flatten()
 }
-pub fn snapshot(config: &Config, access: Access) -> Option<Snapshot> {
-    read_or_none(&file(config, SNAPSHOT), access)
+pub fn snapshot(config: &Config) -> Option<Snapshot> {
+    read_or_none(&file(config, SNAPSHOT))
 }
 // A snapshot, after the unit membership of the scan that measured it. The
 // membership goes first and names its scan: a snapshot that is not saved
@@ -100,39 +118,34 @@ pub fn save_snapshot(config: &Config, snapshot: &Snapshot) -> Result<()> {
             save(&path, membership)
         };
         if let Err(error) = saved {
-            eprintln!("storage-daemon: unit membership not saved: {error:#}");
+            tracing::error!("unit membership not saved: {error:#}");
             let _ = remove_if_present(&path);
         }
     }
     save(&file(config, SNAPSHOT), snapshot)
 }
-// The saved unit membership, when it belongs to the scan `revision` names.
-// Lock required; an unreadable one is set aside, and its bands wait for the
-// next scan.
+// The saved unit membership, when it belongs to the scan `revision` names. An
+// unreadable one is set aside, and its bands wait for the next scan.
 pub(crate) fn membership(config: &Config, revision: &str) -> Option<Membership> {
-    read_or_none::<Membership>(&file(config, UNITS), Access::Locked)
+    read_or_none::<Membership>(&file(config, UNITS))
         .filter(|membership| membership.revision == revision)
 }
-pub fn history(config: &Config, access: Access) -> Vec<Run> {
-    read_or_none(&file(config, HISTORY), access).unwrap_or_default()
+pub fn history(config: &Config) -> Vec<Run> {
+    read_or_none(&file(config, HISTORY)).unwrap_or_default()
 }
-fn quarantine(path: &Path, error: &anyhow::Error, access: Access) -> Unreadable {
+fn quarantine(path: &Path, error: &anyhow::Error) -> Unreadable {
     let shown = path.display();
-    let message = if access == Access::Locked {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".unreadable-{}", now_ms()));
-        let aside = path.with_file_name(name);
-        match fs::rename(path, &aside) {
-            Ok(()) => format!(
-                "{shown} unreadable ({error:#}); kept as {}, using defaults",
-                aside.display()
-            ),
-            Err(rename) => format!("{shown} unreadable ({error:#}); not set aside: {rename}"),
-        }
-    } else {
-        format!("{shown} unreadable ({error:#}); using defaults")
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".unreadable-{}", now_ms()));
+    let aside = path.with_file_name(name);
+    let message = match fs::rename(path, &aside) {
+        Ok(()) => format!(
+            "{shown} unreadable ({error:#}); kept as {}, using defaults",
+            aside.display()
+        ),
+        Err(rename) => format!("{shown} unreadable ({error:#}); not set aside: {rename}"),
     };
-    eprintln!("storage-daemon: {message}");
+    tracing::error!("{message}");
     Unreadable(message)
 }
 #[cfg(test)]
@@ -142,8 +155,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 fn private_directory(path: &Path) -> Result<()> {
-    fs::create_dir_all(path)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)?;
     ensure!(fs::canonicalize(path)? == path, "Symlinked state directory");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -155,9 +170,7 @@ pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     }) {
         return Err(std::io::Error::from_raw_os_error(28).into());
     }
-    let parent = path.parent().context("State file without a directory")?;
-    private_directory(parent)?;
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    private_directory(path.parent().context("State file without a directory")?)?;
     let data = serde_json::to_vec(value)?;
     ensure!(
         data.len() <= 16 * 1024 * 1024,
@@ -166,80 +179,18 @@ pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     write_bytes_atomic(path, &data, AtomicFilePolicy::PRIVATE)?;
     Ok(())
 }
-pub fn lock(config: &Config) -> Result<File> {
-    let path = directory(config);
-    private_directory(&path)?;
-    let file = File::from(rustix::fs::open(
-        path.join("operation.lock"),
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
-    Ok(file)
-}
-pub fn try_lock(config: &Config) -> Result<Option<File>> {
-    match lock(config) {
-        Ok(file) => Ok(Some(file)),
-        Err(error)
-            if error.downcast_ref::<rustix::io::Errno>()
-                == Some(&rustix::io::Errno::WOULDBLOCK) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-// What the holder of the operation lock is doing, for a session daemon that
-// finds the lock taken: `storage.getState` then says "external inventory" or
-// "external cleanup" instead of guessing. Only a report, never a decision:
-// it is written after the lock is taken and removed before it is released, so
-// a missing, stale or unreadable file only means the guess comes back.
-const ACTIVITY: &str = "activity.json";
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Activity {
-    Inventory,
-    Cleanup,
-}
-// Removes the announced activity when dropped; bind it after the lock guard
-// so that it goes first.
-pub struct Announcement<'a>(&'a Config);
-impl Drop for Announcement<'_> {
-    fn drop(&mut self) {
-        let _ = remove_if_present(&file(self.0, ACTIVITY));
-    }
-}
-// Call only while holding the operation lock.
-pub fn announce(config: &Config, activity: Activity) -> Announcement<'_> {
-    declare(config, activity);
-    Announcement(config)
-}
-// A change of phase under an announcement. Best effort: a full disk leaves
-// the previous activity, or none.
-pub fn declare(config: &Config, activity: Activity) {
-    if let Err(error) = save(&file(config, ACTIVITY), &activity) {
-        eprintln!("storage-daemon: {ACTIVITY} not saved: {error:#}");
-    }
-}
-// What another process holding the lock announced, read without the lock and
-// never set aside.
-pub fn activity(config: &Config) -> Option<Activity> {
-    load(&file(config, ACTIVITY)).ok().flatten()
-}
 pub(crate) fn checkpoint(config: &Config) -> PathBuf {
     file(config, RUNNING)
 }
-// Call only while holding the operation lock: an existing running checkpoint
-// may belong to the independent shutdown worker until that lock is available.
 // A checkpoint is only a report: it never selects anything for deletion. It is
 // either the last progress of a run that died (a lower bound), or the final
 // result of a run whose history write failed (finished_at is set). A run that
-// already reached history is never recorded again.
+// already reached history is never recorded again. Only between cleanups: the
+// checkpoint of one that is going on is its own.
 pub(crate) fn recover(config: &Config) -> Result<()> {
     let path = checkpoint(config);
-    if let Ok(Some(mut run)) = read::<Run>(&path, Access::Locked) {
-        let history = history(config, Access::Locked);
-        if run.id.is_empty() || !history.iter().any(|h| h.id == run.id) {
+    if let Ok(Some(mut run)) = read::<Run>(&path) {
+        if !history(config).iter().any(|h| h.id == run.id) {
             if run.finished_at == 0 {
                 run.cancelled = true;
                 run.finished_at = now();
@@ -258,10 +209,10 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
         _ => Ok(()),
     }
 }
-// Caches whose removal stopped mid-tree; see Interrupted. Lock required. An
-// unreadable list is set aside: nothing is resumed, so nothing is deleted.
+// Caches whose removal stopped mid-tree; see Interrupted. An unreadable list is
+// set aside: nothing is resumed, so nothing is deleted.
 pub(crate) fn interrupted(config: &Config) -> std::result::Result<Vec<Interrupted>, Unreadable> {
-    Ok(read(&file(config, RESUME), Access::Locked)?.unwrap_or_default())
+    Ok(read(&file(config, RESUME))?.unwrap_or_default())
 }
 pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Result<()> {
     let path = file(config, RESUME);
@@ -276,36 +227,35 @@ pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Resu
 // validation (corrupt, or values from a newer version) every opt-in is off,
 // whatever the configuration says. An unusable one is set aside. Unknown
 // fields are tolerated; values are not.
-pub fn policy(config: &Config, access: Access) -> Policy {
+pub fn policy(config: &Config) -> Policy {
     let path = file(config, POLICY);
-    let saved = read::<Policy>(&path, access).and_then(|saved| {
+    let saved = read::<Policy>(&path).and_then(|saved| {
         saved
-            .map(|policy| policy.validate().map(|()| policy))
+            .map(|policy| valid(&policy).map(|()| policy))
             .transpose()
-            .map_err(|error| quarantine(&path, &error, access))
+            .map_err(|error| quarantine(&path, &error))
     });
-    let fallback = config.policy.attended_only();
+    let fallback = attended_only(&config.policy);
     if let Ok(saved) = saved {
         return saved.unwrap_or(fallback);
     }
     // Persist the off state in its place (once the original is kept aside), so
     // the next read cannot fall through to a configured opt-in the user may
     // have revoked.
-    if access == Access::Locked
-        && fs::symlink_metadata(&path).is_err()
+    if fs::symlink_metadata(&path).is_err()
         && let Err(error) = save(&path, &fallback)
     {
-        eprintln!("storage-daemon: fallback policy not saved: {error:#}");
+        tracing::error!("fallback policy not saved: {error:#}");
     }
     fallback
 }
 pub fn save_policy(config: &Config, policy: &Policy) -> Result<()> {
     save(&file(config, POLICY), policy)
 }
-// Call only while holding the operation lock. Unreadable history is set aside
-// and restarted, so a cleanup that already deleted is still recorded.
+// Unreadable history is set aside and restarted, so a cleanup that already
+// deleted is still recorded.
 pub fn record(config: &Config, run: &Run) -> Result<()> {
-    let mut history = history(config, Access::Locked);
+    let mut history = history(config);
     // Unattended runs with nothing to clean keep one row per trigger among
     // the newest idle rows, with the latest time, rather than pushing real
     // cleanups out of the bounded history.
