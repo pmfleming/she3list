@@ -424,7 +424,7 @@ fn a_line_with_two_handles_is_one_value(cx: &mut TestAppContext) {
     assert_eq!(tracks, [Reports::Picture(1)]);
     let told = told(cx, move |reporter, _| {
         let all = [
-            lane(1, None, Shown::Handles(handles())),
+            lane(1, None, Shown::Handles(Box::new(handles()))),
             lane(2, same(), Shown::Empty(Sign::Linked)),
         ];
         let all = all.map(|it| Lane::new(it, reporter).into_any_element());

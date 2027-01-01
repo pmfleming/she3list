@@ -206,7 +206,8 @@ pub fn lane(
         Shown::Empty(Sign::Linked)
     } else {
         // Nobody knows them, which is not the same as never.
-        handles(voice, plugged, colours).map_or(Shown::Empty(Sign::Moon), Shown::Handles)
+        handles(voice, plugged, colours)
+            .map_or(Shown::Empty(Sign::Moon), |it| Shown::Handles(Box::new(it)))
     };
     LaneData {
         id,

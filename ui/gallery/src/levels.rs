@@ -312,7 +312,12 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let off = LaneData {
         asleep: Some(because!("Only the lid does it").into()),
-        ..lane(4, "Off", "30 min, 2 h", Shown::Handles(both.clone()))
+        ..lane(
+            4,
+            "Off",
+            "30 min, 2 h",
+            Shown::Handles(Box::new(both.clone())),
+        )
     };
     let same = LaneData {
         asleep: Some(because!("Same as on battery").into()),
@@ -320,9 +325,14 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         ..lane(5, "The same", "30 min, 2 h", Shown::Empty(Sign::Linked))
     };
     let all = [
-        lane(1, "On battery", "30 min, 2 h", Shown::Handles(both)),
-        lane(2, "Late", "11:30 h", Shown::Handles(near)),
-        lane(3, "Never", "Never", Shown::Handles(never)),
+        lane(
+            1,
+            "On battery",
+            "30 min, 2 h",
+            Shown::Handles(Box::new(both)),
+        ),
+        lane(2, "Late", "11:30 h", Shown::Handles(Box::new(near))),
+        lane(3, "Never", "Never", Shown::Handles(Box::new(never))),
         off,
         same,
     ];

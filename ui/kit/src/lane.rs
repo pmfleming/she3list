@@ -120,7 +120,7 @@ pub struct Handles {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     /// Its handles.
-    Handles(Handles),
+    Handles(Box<Handles>),
     /// Only its edge and this sign, for a line that has no values of its own: the same as
     /// another one's, or not known.
     Empty(Sign),
