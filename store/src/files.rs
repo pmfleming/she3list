@@ -960,8 +960,6 @@ fn write_lines(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// A record that is not there is an empty one, and what cannot be understood is
-/// left out. Any other error may pass, and nobody may take it for either.
 /// The value of a line that appears once. `None` as well if it is not what such a
 /// line has.
 pub(crate) fn read_line<T: FromStr>(path: &Path, name: &str) -> io::Result<Option<T>> {
@@ -970,6 +968,8 @@ pub(crate) fn read_line<T: FromStr>(path: &Path, name: &str) -> io::Result<Optio
     Ok(line.and_then(|(_, value)| value.parse().ok()))
 }
 
+/// A record that is not there is an empty one, and what cannot be understood is
+/// left out. Any other error may pass, and nobody may take it for either.
 pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
     let text = match fs::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
