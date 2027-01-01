@@ -6,6 +6,7 @@ use super::{
         Owner, SIDECARS, directory, exists_unfollowed, open_private, protect_sidecars,
         secure_directory, sidecar, sync_directory,
     },
+    panics,
     prepared::{Body, Prepared},
     replacement, upgrade,
 };
@@ -105,7 +106,7 @@ impl Database {
         match opened.unwrap_or_else(|panic| {
             Err(unreadable(&format!(
                 "the storage engine gave up on it ({})",
-                said(&*panic)
+                panics::said(&*panic)
             )))
         }) {
             Ok(db) => Ok(Self {
@@ -211,7 +212,7 @@ impl Database {
     ) -> BackendResult<T> {
         self.ensure_open()?;
         catch_unwind(AssertUnwindSafe(|| work(self))).unwrap_or_else(|panic| {
-            let said = said(&*panic);
+            let said = panics::said(&*panic);
             tracing::error!(%said, "The clipboard history is closed until the next start");
             Err(self.fence(&format!(
                 "The storage engine gave up; restart required: {said}"
@@ -1125,14 +1126,6 @@ impl Engine {
     }
 }
 
-/// What a panic said.
-fn said(panic: &(dyn std::any::Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("no reason given")
-}
 fn allowed_size(policy: &StorePolicy, size: usize) -> BackendResult<()> {
     if size as u64 > policy.max_entry_bytes.min(policy.max_total_bytes) {
         return Err(invalid_data(

@@ -248,3 +248,35 @@ fn a_reset_leaves_the_mark_of_an_unfinished_wipe() {
     }
     s.shutdown().unwrap();
 }
+
+/// The engine may quote what it was working on.
+#[test]
+fn what_a_panic_quotes_goes_neither_into_a_refusal_nor_into_the_log() {
+    const ALONE: &str = "CLIP_TEST_PANIC";
+    if std::env::var_os(ALONE).is_none() {
+        let test = thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let [said, logged] =
+            [output.stdout, output.stderr].map(|it| String::from_utf8(it).unwrap());
+        assert!(output.status.success(), "{said}{logged}");
+        assert!(logged.contains("clipboard-storage"), "{logged}");
+        assert!(logged.contains("tests.rs:"), "{logged}");
+        assert!(!logged.contains("made-up content"), "{logged}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = HistoryStore::open(&dir.path().join("history.db")).unwrap();
+    let quoted = "made-up content ".repeat(1000);
+    let refused = s.call(move |_| -> BackendResult<()> { panic!("cannot split {quoted:?}") });
+    for refused in [refused, s.revision().map(drop)] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(!refused.contains("made-up content"), "{refused}");
+        assert!(refused.contains("tests.rs:"), "{refused}");
+        assert!(refused.len() < 500, "{refused}");
+    }
+    assert!(s.shutdown().is_err());
+}

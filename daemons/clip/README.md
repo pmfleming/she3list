@@ -136,7 +136,7 @@ moves the damaged store aside. If the database is only busy, or the disk fails t
 write, the daemon ends with an error, and systemd starts it again.
 
 If the storage engine gives up on the history while the daemon runs, no request hangs: each
-is refused with what the engine said, `settings.get` has it, and with the next thing to
+is refused with the place in the engine where that happened, `settings.get` has it, and with the next thing to
 record the daemon ends with an error, so that systemd starts it again.
 
 What only shows later, in a part of the file that no start reads, is an error of the

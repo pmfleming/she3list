@@ -4,6 +4,7 @@ mod contents;
 mod database;
 mod engine;
 mod files;
+mod panics;
 mod prepared;
 mod replacement;
 mod schema;
@@ -200,6 +201,7 @@ impl Drop for Inner {
 }
 impl HistoryStore {
     pub fn open(path: &Path) -> BackendResult<Self> {
+        panics::keep_quiet();
         let path = path.to_owned();
         let (sender, receiver) = mpsc::sync_channel::<Job>(QUEUE_CAPACITY);
         let (ready, initialized) = mpsc::sync_channel(1);
