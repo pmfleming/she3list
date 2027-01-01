@@ -270,7 +270,7 @@ module_contract! {
 
 module_contract! {
     id = "kit.draft.esc",
-    promise = "Outside the log, Esc brings back the value the edit began with, closes the edit, stays where it is, and saves nothing.",
+    promise = "Outside the log, Esc in an open edit brings back what the field holds, closes the edit, stays where it is, and saves nothing.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect)
           (d : core.engine.Edit) (k : Std.Usize), Rest e → ¬ Asking e → e.edit = some d → e.field = some k →
@@ -279,6 +279,55 @@ module_contract! {
                 e'.edit = none ∧ e'.state = e.state ∧ e'.focus = e.focus ∧ e'.field = e.field ∧ (∀ id v, .Save id v ∉ es) ∧
                   ∀ f, e.view.fields.val[k.val]? = some f → Holds f.control (Began d) →
                     ∃ g, e'.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok (Began d)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.waited",
+    promise = "A draft that waited behind something comes back as it was typed, and Esc then gives what its field holds now. This leaves out the case where the field holds exactly the text that was typed.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          c.typed = true → core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c true = ok (true, e') →
+              (c.mixed = false → CanShow e k c.draft → Shows e' k c.draft) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ (v ≠ c.draft → Began d = v)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.untouched",
+    promise = "An edit that waited behind something, and in which nothing was typed, comes back showing what its field holds now, and Esc gives the same. So Enter cannot save an old value that nobody typed.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          c.typed = false → core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c true = ok (true, e') →
+              (Shows e k v ∨ c.mixed = false ∧ CanShow e k v → Shows e' k v) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ Began d = v
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.news",
+    promise = "When the field of an open edit comes to hold another value, in a new drawing of the panel or in one laid over it, the text stays as it is and Esc gives the new value. This leaves out the case where the new value is exactly the text that was typed.",
+    statement = r#"
+        (∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c false = ok (true, e') →
+              (c.mixed = false → CanShow e k c.draft → Shows e' k c.draft) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ (¬ (c.typed = true ∧ v = c.draft) → Began d = v)) ∧
+        (∀ (e e' : core.engine.Engine) (view : core.view.View) (bar : Bool) (d : core.engine.Edit) (k : Std.Usize)
+          (f n : core.field.Field) (v : core.field.Value), FieldsDiffer e → (view.fields.val.map (fun f => f.id)).Nodup →
+            e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f → f.zone ≠ .Question →
+              n ∈ view.fields.val → n.zone ≠ .Question → n.id = f.id → Brings e n v →
+                core.engine.act.Engine.follow e view bar = ok e' →
+                  (∀ text, Shows e k text → Shows e' k text) ∧
+                  ∃ d', e'.edit = some d' ∧ e'.field = some k ∧ (¬ (d.typed = true ∧ Shows e k v) → Began d' = v))
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
