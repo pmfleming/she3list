@@ -1,10 +1,11 @@
 //! The switch.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Sign, sign};
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
@@ -59,10 +60,25 @@ impl Switch {
     }
 }
 
+impl Component for Switch {
+    type Data = SwitchData;
+    const NAME: &'static str = "switch";
+    const SCENES: &'static [&'static str] = &["switches"];
+
+    fn describe(data: &SwitchData) -> Described {
+        let kind = Kind::Switch {
+            name: data.name.clone(),
+            position: data.position,
+        };
+        Described::new(kind).asleep(data.asleep).reports(data.part)
+    }
+}
+
 impl RenderOnce for Switch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui::{AnimationExt as _, SpringAnimation, SpringConfig};
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let data = self.data;
         let on = data.position == Position::On;
         let (ground, ring, knob, ink) = match data.position {
@@ -133,13 +149,6 @@ impl RenderOnce for Switch {
         let shape = div()
             .id(SharedString::from(format!("switch-{:?}", data.part)))
             .debug_selector(|| format!("switch-{:?}", data.part))
-            .role(Role::Switch)
-            .aria_label(data.name)
-            .aria_toggled(match data.position {
-                Position::Off => Toggled::False,
-                Position::On => Toggled::True,
-                Position::Mixed | Position::Unknown => Toggled::Mixed,
-            })
             .relative()
             .flex_none()
             .w(size::SWITCH_WIDTH)
@@ -177,6 +186,6 @@ impl RenderOnce for Switch {
         } else {
             shape
         };
-        self.reporter.attach(shape, data.part)
+        said.put_on(shape, Some(&self.reporter))
     }
 }
