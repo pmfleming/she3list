@@ -44,6 +44,13 @@ mod manifest;
 mod operation;
 #[expect(
     clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "its JSON schemas, as long as lines of JSON have these types"
+)]
+pub mod persistence;
+#[expect(
+    clippy::disallowed_types,
     clippy::disallowed_methods,
     reason = "lines of JSON, until the last daemon has left them"
 )]

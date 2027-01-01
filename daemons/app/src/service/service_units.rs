@@ -55,7 +55,7 @@ pub(super) async fn track(service: Weak<ApplicationService>) {
         return;
     };
     let mut events = Events {
-        resumes: initial.resume_events.clone(),
+        resumes: initial.resumes.subscribe(),
         states: initial.subscribe_state(),
     };
     drop(initial);

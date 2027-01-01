@@ -53,6 +53,8 @@ fn again(name: &str, text: &str) -> Result<Value, WireError> {
         "applications.execute" | "execute" => method!(Execute),
         "applications.operation.status" | "status" => method!(OperationStatus),
         "applications.settings.update" | "settings" => method!(UpdateSettings),
+        "applications.persistence" | "persistence" | "persistence-part" => method!(Persistence),
+        "applications.persistence.choose" => method!(ChoosePersistence),
         "subscribe" => Reply::Subscribed(read_body::<Subscribed>(API, text)?),
         "cancel-subscription" | "cancel-operation" => {
             Reply::Cancelled(read_body::<Cancelled>(API, text)?)
@@ -126,7 +128,7 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     }
     let event = r#"{"protocol":"app-api","version":2,"stream":"applications.changed","event":"moved","subscription_id":"s","data":7}"#;
     assert_eq!(Event::parse(event)?, None);
-    assert_eq!(ErrorCode::parse("outcome-unknown"), None);
+    assert_eq!(ErrorCode::parse("request-too-large"), None);
     let other = event.replace(r#""version":2"#, r#""version":3"#);
     assert!(matches!(
         Event::parse(&other),
@@ -176,6 +178,8 @@ fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
             Method::EnergyOverview => call::<methods::EnergyOverview>(params),
             Method::Execute => call::<methods::Execute>(params),
             Method::OperationStatus => call::<methods::OperationStatus>(params),
+            Method::Persistence => call::<methods::Persistence>(params),
+            Method::ChoosePersistence => call::<methods::ChoosePersistence>(params),
             Method::UpdateSettings => call::<methods::UpdateSettings>(params),
         }?;
     }

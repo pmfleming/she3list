@@ -1,104 +1,193 @@
-# Resource history: embedded Turso
+# Resource history
 
-## Cutover
+The history is in a file of its own, `$XDG_STATE_HOME/she3list/she3list.apphistory.db`
+(`~/.local/state/she3list/` without that variable), which the crate
+[`store`](../../../store/README.md) opens and checks. There are no copies of it. How it came there,
+with the measurements and the tests, is in [the move](move-to-the-project-store.md).
+Nothing is read from the files of earlier versions.
 
-The store is `$XDG_STATE_HOME/app-daemon/resource-history-turso-v1.db`, falling
-back to `~/.local/state/app-daemon/`. Turso is pinned to 0.8.4 with default
-features disabled and syscall I/O. There is no remote service.
+## Data
 
-This deliberately starts fresh. `resource-history-v1.json` is never read,
-imported, renamed, or deleted. Cursor version 3 rejects pre-cutover cursors.
-Resource/energy response schemas and their aggregation semantics are unchanged
-(apart from ordinary floating-point rounding differences in SQL aggregation).
-Timestamps must fit nonnegative signed 64-bit milliseconds.
+- `apphistory__resource_points`: primary key `(target_id, timestamp_ms)`, the start of the
+  interval, one point as compact JSON without the fields that have their default value,
+  and columns for the mean and the peak of the eight metrics that summaries are made of. A
+  metric that is not available is NULL. The maps of capabilities are made for the points
+  that are returned.
+- `apphistory__energy_points`: the same key, with energy, source and confidence as columns.
+- `apphistory__cursor_epochs`: one text for each application, which changes when stored points
+  change.
+- An index by time on both, for the age limits: 24 hours for resources, 7 days for energy.
 
-## Data and work
+In memory are the bucket that is not finished and a minute of energy for each application,
+and the finished ones of the last five or six minutes while nobody watches (see below). They are
+stored in one transaction, or in several of 512 rows after a long gap. A bucket that was stored half, by a restart or a
+correction of the clock, is read, merged and written as a whole.
 
-- `resource_points`: primary key `(target_id, timestamp_ms)`, interval start,
-  compact JSON payload for a **single** point, and typed value/peak columns for
-  the eight statistical metrics. Unavailable/nonfinite metrics become SQL NULL.
-  Capability projection maps are produced only for response points.
-- `energy_points`: the same composite key with numeric energy and source /
-  confidence labels; no JSON decoding for energy overviews.
-- `cursor_epochs`: persistent per-target rewrite identities.
-- Separate timestamp indexes support global resource (24h) and energy (7d)
-  retention. Deletion is strictly before the cutoff, retaining its boundary.
+Pages seek by application and time and decode only what they return. Summaries are made in
+SQL over the whole window, weighted by duration. Energy is added up in SQL, and unfinished
+minutes are added to it. A cursor names its point, and the epoch: retention does not end
+newer cursors, a change to stored points does.
 
-Only unfinished aggregates are kept in Rust memory, at most one resource and
-one energy aggregate per active target. A sampling pass commits its completed
-buckets in one transaction. Ordinary appends do not touch older buckets.
-Restarted partial buckets, same-endpoint samples and backfills merge only the
-relevant rows. Replacing an endpoint and rotating its cursor epoch are atomic.
+A pass also finishes the buckets of applications that have ended. The store deletes old rows by
+itself; a question never shows rows that are too old, also if they are still there. The
+file does not become smaller, the space is used again.
 
-Pages use a composite-index timestamp seek and `LIMIT limit+1`; only returned
-payloads are decoded. Summaries use duration-clipped SQL aggregates over the
-selected target/window, independent of page/cursor, without decoding payloads.
-Energy overviews use `SUM`/`GROUP BY` and merge any unfinished energy aggregates.
-Retained cursor anchors are checked in the DB. Retention does not invalidate
-newer anchors; rewrites/backfills do.
+### Columns for the points, later
 
-Startup opens/validates the schema and prunes expired rows, rather than loading
-every historical point. The 60-second maintenance job flushes expired idle
-aggregates and performs indexed retention. Queries also flush expired buckets
-and filter by current retention, even between deletes. No-op maintenance does
-not write retained rows. Database pages freed by retention are reusable; file
-size need not shrink. Turso's normal automatic WAL checkpointing is enabled;
-clean shutdown flushes partial aggregates and requests a truncating checkpoint.
+A point is stored as one JSON text, and nothing outside asks for that: on the socket it is
+made anew. The preferences have columns already. What is known for the points (1 January 2027,
+forty made-up applications, one point a minute):
 
-## Concurrency, durability, failures
+| | The values of a point | A day in the file |
+|---|---|---|
+| JSON, as it is | 999 bytes (measured) | 88 MB (simulated) |
+| A column for each field | about 280 bytes (estimate) | 45 to 50 MB (estimate) |
+| A typed blob | 200 to 420 bytes (estimate) | 45 to 55 MB (estimate) |
 
-All DB work runs on blocking workers. An owned service mutex guard travels
-with each worker: cancelling an async caller cannot release serialization while
-its transaction still runs. Query/sampling/maintenance/shutdown share this gate;
-there is no stale snapshot writer or separate in-memory historical cache.
+- **Columns are the better choice.** The names of the fields are stored once and a zero takes
+  about a byte. Summaries read the values themselves, so the sixteen columns `m0_value` to
+  `m7_peak`, which repeat what is in the text, go away. SQL cannot read a blob, and it needs a
+  format with versions of its own.
+- **Measure first** how fast the engine writes and reads a row of some 85 columns: a batch of
+  512 points, and a page of 1000. The tests in `src/history/measure_tests.rs` and
+  `persistence_tests.rs` are a beginning. A day held up must still fit into transactions of 4 s.
+- **Decide** what a new field costs: a migration that adds a column, or a history that begins
+  empty. The graphs are those of a day, and the energy is in a table of its own.
+- `payload.rs`, its test and the text in `tests/session/measure.rs` go with it.
 
-The database uses `synchronous=FULL`. Completed resource/energy rows and cursor
-metadata commit together. Only after success are the proposed unfinished
-aggregates installed. A known rollback leaves the previous pending aggregates
-intact, so flushing can be retried without double-counting. A failed sampling
-pass is reported and not accepted; unavailable storage can therefore produce
-measurement gaps. Pending aggregates are volatile: an unclean exit can lose
-unfinished resource/energy buckets; clean shutdown commits both.
+## How often
 
-Commit errors with uncertain outcomes or failed rollbacks fence the store until
-restart, avoiding additive-energy replay. Read/write failures are not converted
-into empty histories. History API storage failures return `daemon-unavailable`;
-invalid bounds/cursors return `validation-error`. Background failures are logged.
-Unknown schema/application IDs, database-open failures and preexisting empty
-files fail startup; no automatic reset or destructive repair is attempted.
-Corruption discovered during reads is reported, not silently dropped. Startup
-does not scan/decode every payload as an integrity check.
+All rates are constants in `src/rates.rs`. Reading the figures and keeping a point are two
+things.
 
-The state directory is user-owned/private (0700); DB, lock and WAL sidecars are
-0600 with symlink/hard-link checks. A lifetime advisory lock prevents two daemon
-instances from owning the same history. Do not remove the lock file while a
-process is using the store.
+| | Nobody watches | Somebody watches |
+|---|---|---|
+| The figures of every application are read | once a minute | every 2 s |
+| A point of the history is about | 1 minute | 15 s |
+| The energy of an application is kept for | each minute | each minute |
+| It is written to disk | when it is 5 to 6 minutes old, or before a question about the past is answered | when it is finished |
 
-## Recovery / backup
+A question (`applications.query`, `history` or `energyOverview`) and a launch also make the
+daemon read every 2 s, for 15 s, so that the live values are fresh. They do not change what
+is kept: the launcher asks too, and shows no usage.
 
-Stop the daemon before copying, replacing, or moving the store. Preserve the
-DB **and any WAL/SHM sidecars** together; never discard a WAL to fix a failure.
-Keep the original files for diagnosis. If historical data is expendable, move
-the stopped store and sidecars aside and start with a fresh path. Do not copy
-only the main DB while the daemon is running. Legacy JSON remains available
-separately but is not a supported restore source for this schema.
+Distances between points are therefore uneven, and every point says how long it is
+(`duration_ms`). The remainder of a minute in which somebody watched is kept finely, and a
+point never crosses a full minute. So when the rate changes there is no gap and no second
+point for the same time, and what a piece of a minute is never becomes coarser later.
+Summaries weigh by duration, sums are split by it, and a page counts points and not time.
+If the clock is put back by less than a reading is long, only the rest of that reading makes a
+point. If it is put back further, some times have two points.
+Energy goes to its minute at either rate, so the sum over the whole time is the same. Only that
+is tested: a question whose window cuts through a reading can differ at the two rates, by the
+energy of one reading at each end, which is a minute's at most.
 
-## Qualification
+### What it costs
 
-`cargo test --locked --all-features` covers persistence/reopen, retention
-boundaries, cursor lifecycle, split/partial bucket merging, SQL/reference
-summaries, index query plans, rollback/retry, ambiguous commits/fencing,
-private permissions, exclusive ownership, rejected corrupt/incompatible stores,
-WAL recovery after a process exit without destructors, cancellation-safe worker
-serialization, and actual daemon shutdown through the private-session integration
-suite. Validation: 52 library tests and 18 ordinary session tests pass;
-`cargo clippy --locked --all-targets --all-features -- -D warnings` is clean.
-Explicit opt-in tests remain excluded from the ordinary suite.
+**In the real process,** the release build with its own clocks and forty made-up applications
+of seven processes each, on a busy computer (`measure_recorded_…` in
+`tests/session/measure.rs`). The second column is the version before readings were joined,
+when almost each one became a point of its own.
 
-`cargo test --release --locked profile_turso_history -- --ignored --nocapture`
-uses only a temporary directory: seed 35,000 points, append ten points in one
-transaction, query a 100-point page, and report latency plus changed-row count.
-One local release run: seeding **6,946.657 ms**, ten-point append **6.279 ms**
-with **10 changed rows**, and the page plus full-window SQL summary **10.379 ms**.
-This is an isolated resource-only fixture, not a claim about measured live
-disk-write savings. No live history was opened or changed by the probe.
+| For each hour | Somebody watches, not joined | Somebody watches | Nobody watches |
+|---|---|---|---|
+| Measured for | 75 s | 20 minutes | 11 minutes |
+| Points of each application | 1872 | 240 | 60 |
+| Between two points | -229 to 39 ms | nothing | nothing |
+| Readings | 1680 | 1638 | 60 |
+| Written | 178 MB | 39 MB | 4 MB |
+| Processor time of the whole daemon | 109 s | 121 s | 10 s |
+
+The made-up applications ended after 15 of the 20 minutes. So in the 20 minutes
+the processor time is about 15 % too low (some 144 s by proportion), and what was written can
+be a little too low; the points are right. The measurement keeps them alive now.
+
+In the first 75 s it was 20 MB for each hour instead of 178 MB. More is written when the file
+is larger, so these are the figures of a new file. Reading is most of the processor time while
+somebody watches, and joining the points does not change that.
+
+**For whole hours and days** the same is simulated, with readings that follow each other
+without a gap (`measure_recording` in `src/history/measure_tests.rs`). The daemon's own code
+is not optimised there, so its processor time is too high. "Before" is one reading a minute,
+kept as four points.
+
+| For each hour | Before, nobody watches | Now, nobody watches | Now, somebody watches |
+|---|---|---|---|
+| Points of each application | 240 | 60 | 240 |
+| Written, first hour in an empty file | 46 MB | 9 MB | 84 MB |
+| Written, average of a day | 75 MB | 21 MB | not measured |
+| Processor time for storing, average of a day | 6 s | 3 s | 13 s, first hour |
+| Transactions | 60 | 14 | 240 |
+
+**A day in the file: 88 MB instead of 325 MB** (23 hours and forty applications, with the
+energy and the indexes), if nobody watches. The file does not grow with longer use, apart
+from energy, which is kept for a week.
+
+Before, a reading once a minute was split into four points that said the same. That made the
+file large; most of the writing came from the number of transactions, because each one
+changes a page or more for each application. So four or five minutes are stored together. Before, a
+question of the launcher also made the daemon store every 15 s, and now it writes nothing:
+in 40 s with a question every 10 s it was 1.3 MB, and is 368 bytes.
+
+**15 s stays the finer rate.** Reading every 2 s costs the same either way, and the live
+values come from there. Points of 5 s would need three times the transactions, for charts
+that show half an hour or more.
+
+### What a panel has to do to be counted as watching
+
+Subscribe to the stream `applications.resources.changed`, **only while the usage can be
+seen**. That is all.
+
+1. When the panel becomes visible, subscribe to that stream in a subscription of its own.
+   An older daemon refuses a whole subscription in which it does not know a stream.
+2. The daemon reads at once and then every 2 s. After each reading it sends `changed`, with
+   the number of the reading. Then the panel asks for what it shows: `applications.query`
+   for the live values. The history has something new every 15 s.
+3. When the panel is hidden, end the subscription: drop the `Subscription` of `ui/client`,
+   or send `cancel` with its id. Other subscriptions of the same connection stay.
+4. If the panel is killed, or its connection ends, the daemon does the same by itself.
+5. A panel that hangs, with its connection open, counts as watching for about six minutes
+   more: until 168 events have filled the buffer of the connection and the next one has waited
+   5 s, 351 s in the measurement. Then the daemon ends the connection. **Over D-Bus there is no
+   such end:** the bus takes the events for the panel, so it counts until its connection ends.
+
+A panel that stays connected and subscribed while hidden counts as watching: only the panel
+knows that nobody sees it. `applications.changed` is no sign of watching, because a launcher
+follows it all day. It also says nothing about new figures, only that programs, preferences
+or the set of running applications have changed.
+
+## What is certain
+
+What is stored survives a crash. What is in memory is lost if the daemon is killed: up to
+the last five or six minutes, or 15 s while somebody watches. An ordinary end stores it.
+
+A write either happened or it did not, or nobody knows. In the first two cases the daemon
+goes on or tries the same rows again. In the third it opens the database again and looks
+whether they are there. If they are not, it makes them anew from what is stored. Rows are
+whole values and not increases, so nothing counts twice, and nothing of a file that was
+replaced comes back.
+
+A batch that fails is sent again at each pass, and no new figures are recorded behind it. If
+it failed at least three times in ten minutes or more it is given up, with an error in the
+journal: up to 512 points are lost, and the history goes on. A full disk that is noticed
+sooner costs a gap only.
+
+Without the database measuring goes on and nothing is recorded. `applications.history` and
+`applications.energyOverview` answer `daemon-unavailable` with the reason and never an
+empty history. A wrong window or cursor is a `validation-error`.
+
+One question or pass runs at a time. A pass after hours of standing still can take
+several seconds, and questions about the past wait for it.
+
+## If the file is damaged
+
+The store deletes it and begins an empty one, at the start and while the daemon runs.
+Nobody is asked, and the preferences, which are in another file, are not affected. In a few
+cases the store would ask a person; there the daemon answers itself after ten minutes, or
+leaves the file alone if another version of the engine wrote it, see
+[the move](move-to-the-project-store.md#two-files).
+`applications.persistence` says in `parts` that it happened. The owner decided so on 31
+December 2026: "Stored, not in backups."
+
+Whoever wants a copy copies more than the `.db`: the last writes are in the file `-wal`
+beside it. Stop the daemon first.

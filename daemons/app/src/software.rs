@@ -10,9 +10,9 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
-pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
@@ -60,7 +60,7 @@ fn release_state(
         _ => ReleaseState::Different,
     }
 }
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Package {
     pub scope: String,
     pub name: String,
@@ -76,14 +76,14 @@ pub(crate) struct Package {
     #[serde(default)]
     pub channel: Option<String>,
 }
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Inventory {
     pub available: bool,
     pub total: usize,
     pub packages: Vec<Package>,
     pub error: Option<String>,
 }
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Observations {
     pub schema_version: u32,
     pub applications: Inventory,
@@ -162,93 +162,32 @@ pub(crate) async fn read_worker(path: &Path) -> Result<Observations> {
     .context("worker catalog timed out")?
 }
 
+/// The catalog of this run. It is put together at each start and answered from memory. No
+/// database remembers it, because a scan and `update-worker` find everything in it again.
 pub(crate) struct Cache {
-    /// The reason when the store could not be opened: the catalog is composed
-    /// in memory for this run and preference changes are refused.
-    store: Result<store::Store, String>,
-    pub observations: Observations,
+    pub observations: Arc<Observations>,
     pub attempted: Option<Instant>,
     pub worker: std::path::PathBuf,
-    /// The last snapshot read from or written to the exclusively owned store.
-    current: Option<Snapshot>,
+    current: Option<Arc<Snapshot>>,
 }
 
 impl Cache {
-    pub(crate) fn new(
-        store: store::Store,
-        observations: Observations,
-        worker: std::path::PathBuf,
-    ) -> Self {
+    pub(crate) fn new(worker: std::path::PathBuf) -> Self {
         Self {
-            store: Ok(store),
-            observations,
+            observations: Arc::default(),
             attempted: None,
             worker,
             current: None,
         }
     }
 
-    /// An in-memory catalog for a run whose store could not be opened.
-    pub(crate) fn degraded(reason: String, worker: std::path::PathBuf) -> Self {
-        Self {
-            store: Err(reason),
-            observations: Observations::default(),
-            attempted: None,
-            worker,
-            current: None,
-        }
-    }
-
-    /// The durable snapshot for the current composition. An unchanged
-    /// composition keeps its recorded observation time and needs no store I/O.
-    pub(crate) fn current(
-        &mut self,
-        catalog: &Catalog,
-        settings: &SettingsStore,
-    ) -> Result<Snapshot> {
-        let mut next = compose(catalog, settings, &self.observations);
-        let store = match &mut self.store {
-            Ok(store) => store,
-            Err(reason) => {
-                // Report the degradation through the catalog's existing error.
-                next.error = Some(match next.error {
-                    Some(error) => format!("{reason}; {error}"),
-                    None => reason.clone(),
-                });
-                return Ok(match &self.current {
-                    Some(current) if current.revision == next.revision => current.clone(),
-                    _ => self.current.insert(next).clone(),
-                });
-            }
-        };
-        if self.current.is_none() {
-            self.current = store.snapshot()?;
-        }
+    /// The catalog now. An unchanged composition keeps its observation time.
+    pub(crate) fn current(&mut self, catalog: &Catalog, settings: &SettingsStore) -> Arc<Snapshot> {
+        let next = compose(catalog, settings, &self.observations);
         match &self.current {
-            Some(current) if current.revision == next.revision => Ok(current.clone()),
-            _ => {
-                store.replace(&next, None, &self.observations)?;
-                self.current = Some(next.clone());
-                Ok(next)
-            }
+            Some(current) if current.revision == next.revision => Arc::clone(current),
+            _ => Arc::clone(self.current.insert(Arc::new(next))),
         }
-    }
-
-    /// Persist a settings change together with its composed snapshot. Without
-    /// a store the change is refused rather than acknowledged and then lost.
-    pub(crate) fn replace(
-        &mut self,
-        catalog: &Catalog,
-        settings: &SettingsStore,
-    ) -> Result<Snapshot> {
-        let store = self
-            .store
-            .as_mut()
-            .map_err(|reason| anyhow::anyhow!("{reason}; preferences cannot be saved"))?;
-        let snapshot = compose(catalog, settings, &self.observations);
-        store.replace(&snapshot, Some(settings), &self.observations)?;
-        self.current = Some(snapshot.clone());
-        Ok(snapshot)
     }
 }
 

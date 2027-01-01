@@ -21,6 +21,8 @@ use tokio::{
 use zbus::{Connection, Proxy, proxy::SignalStream};
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
+/// While other builds fill the disk, a new database can take ten seconds.
+const OPENING: Duration = Duration::from_secs(60);
 
 pub mod private_bus;
 
@@ -108,7 +110,10 @@ impl Session {
         let connection = zbus::connection::Builder::address(address.as_str())
             .build()
             .await?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_app-daemon"));
+        // Another build of the daemon can be measured with the same session.
+        let binary = std::env::var_os("APP_DAEMON_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_app-daemon").into());
+        let mut command = Command::new(binary);
         command
             .arg("daemon")
             .stdout(Stdio::null())
@@ -124,22 +129,23 @@ impl Session {
             _bus: bus,
             compositor,
         };
-        let dbus = zbus::fdo::DBusProxy::new(&session.connection).await?;
-        timeout(DEADLINE, async {
-            while !dbus.name_has_owner(BUS_NAME.try_into()?).await? {
-                sleep(Duration::from_millis(10)).await;
-            }
-            Result::<()>::Ok(())
-        })
-        .await??;
-        let response = call(&session.proxy().await?, "applications.refresh", json!({})).await?;
-        anyhow::ensure!(response["ok"] == true, "refresh failed: {response}");
+        session.until_started().await?;
         Ok(session)
     }
 
     pub async fn restart(&mut self) -> Result<()> {
         self.shutdown().await?;
         self.start_again().await
+    }
+
+    /// Kill the daemon without a warning.
+    pub fn crash(&self) -> Result<()> {
+        Ok(kill_process(self.daemon_pid()?, Signal::KILL)?)
+    }
+
+    /// One more daemon with the same files, the same bus and the same compositor.
+    pub fn another_daemon(&mut self) -> Result<Child> {
+        Ok(self.daemon_command.spawn()?)
     }
 
     pub async fn crash_restart(&mut self) -> Result<()> {
@@ -150,6 +156,12 @@ impl Session {
 
     async fn start_again(&mut self) -> Result<()> {
         self.daemon = self.daemon_command.spawn()?;
+        self.until_started().await
+    }
+
+    /// The daemon has its name and answers, and both its databases are open or will not be
+    /// soon.
+    async fn until_started(&self) -> Result<()> {
         let bus = zbus::fdo::DBusProxy::new(&self.connection).await?;
         timeout(DEADLINE, async {
             while !bus.name_has_owner(BUS_NAME.try_into()?).await? {
@@ -158,9 +170,23 @@ impl Session {
             Result::<()>::Ok(())
         })
         .await??;
-        let response = call(&self.proxy().await?, "applications.refresh", json!({})).await?;
+        let proxy = self.proxy().await?;
+        let response = call(&proxy, "applications.refresh", json!({})).await?;
         anyhow::ensure!(response["ok"] == true, "refresh failed: {response}");
-        Ok(())
+        // The daemon does not wait for a slow disk, but most tests need what is on it. An
+        // older build does not know the method.
+        timeout(OPENING, async {
+            loop {
+                let now = call(&proxy, "applications.persistence", json!({})).await?;
+                let now = &now["data"]["persistence"];
+                let parts = now["parts"].as_array().into_iter().flatten();
+                if !parts.chain([now]).any(|it| opening(&it["detail"])) {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
     }
 
     pub fn bridge(&self) -> Result<Child> {
@@ -205,12 +231,19 @@ impl Session {
         .await
         .context("fixture process did not start")
     }
-    pub async fn shutdown(&mut self) -> Result<()> {
-        let pid = Pid::from_raw(self.daemon.id().context("daemon exited early")? as i32)
-            .context("daemon pid")?;
-        kill_process(pid, Signal::TERM)?;
+    pub fn daemon_pid(&self) -> Result<Pid> {
+        let id = self.daemon.id().context("daemon exited early")?;
+        Pid::from_raw(id as i32).context("daemon pid")
+    }
+    /// Ask the daemon to end, and wait until it has.
+    pub async fn terminate(&mut self) -> Result<()> {
+        kill_process(self.daemon_pid()?, Signal::TERM)?;
         let status = timeout(DEADLINE, self.daemon.wait()).await??;
         anyhow::ensure!(status.success(), "daemon shutdown failed: {status}");
+        Ok(())
+    }
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.terminate().await?;
         self.validate_history_after_shutdown().await
     }
 
@@ -226,24 +259,39 @@ impl Session {
     }
 
     async fn validate_history_after_shutdown(&self) -> Result<()> {
-        let path = self.state_path("app-daemon/resource-history-turso-v1.db");
-        anyhow::ensure!(path.is_file(), "history database missing after shutdown");
-        let database = turso::Builder::new_local(path.to_str().context("history path")?)
-            .with_io(turso::IoBackend::Syscall)
-            .experimental_multiprocess_wal(true)
-            .build()
-            .await?;
-        let connection = database.connect()?;
-        let version = connection
-            .query("PRAGMA user_version", ())
-            .await?
-            .next()
-            .await?
-            .context("history schema missing")?
-            .get::<i64>(0)?;
-        anyhow::ensure!(version == 1, "unexpected history schema");
+        if std::env::var_os("APP_DAEMON_TEST_BINARY").is_some() {
+            return Ok(()); // An older build keeps its data elsewhere.
+        }
+        // The daemon has let go of its database, and it opens as what it should be.
+        let directory = self.state_path("she3list");
+        for file in ["she3list.app.db", "she3list.apphistory.db"] {
+            anyhow::ensure!(directory.join(file).is_file(), "no {file} after shutdown");
+        }
+        let config = store::StoreConfig::new(directory);
+        let store = store::Store::start(config, app_daemon::registrations());
+        for name in ["app", "apphistory"] {
+            let opened = store.namespace(name).ready_within(DEADLINE).await;
+            opened.map(drop).context("the database after shutdown")?;
+        }
+        // This one is replaced without a question, and that must not go unseen.
+        let files = store.health().files;
+        let history = files
+            .iter()
+            .find(|it| it.path.ends_with("she3list.apphistory.db"));
+        let replaced = history.and_then(|it| it.last_recovery.as_ref());
+        anyhow::ensure!(replaced.is_none(), "damaged: {replaced:?}");
+        anyhow::ensure!(store.shutdown(DEADLINE).await, "the store did not close");
         Ok(())
     }
+
+    /// Start the daemon again after [`Self::shutdown`].
+    pub async fn start_after_shutdown(&mut self) -> Result<()> {
+        self.start_again().await
+    }
+}
+
+fn opening(detail: &Value) -> bool {
+    detail == "the database is being opened" || detail == "the namespace is being prepared"
 }
 
 /// The folders that [`environment`] points to.

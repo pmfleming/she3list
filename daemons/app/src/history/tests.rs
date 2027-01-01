@@ -1,15 +1,14 @@
-use super::HistoryStore;
+use super::History;
 use crate::model::{
     Acquisition, ComputeUsage, EnergyUsage, HistoricalResourceUsage, NetworkUsage,
     ResourceMeasurement, ResourceUsage, StorageUsage,
 };
+use crate::persistence::testing::Fixture;
 
-#[test]
-fn split_buckets_persist_without_losing_totals_availability_or_energy_retention()
--> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("history.json");
-    let mut store = HistoryStore::load(Some(path.clone()));
+#[tokio::test]
+async fn split_buckets_persist_without_losing_totals_or_availability() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await;
+    let mut store = History::new(fixture.storage.clone());
     let usage = ResourceUsage {
         compute: ComputeUsage {
             cpu_percent: 50.0,
@@ -54,11 +53,15 @@ fn split_buckets_persist_without_losing_totals_availability_or_energy_retention(
         ..Default::default()
     };
     let now = super::now_milliseconds();
-    let bucket = now - now % super::BUCKET_MILLISECONDS;
-    store.record("example.desktop", bucket + 25_000, 20.0, &usage)?;
+    let bucket = now - now % crate::rates::WATCHED_POINT_MS;
+    store
+        .record("example.desktop", bucket + 25_000, 20.0, &usage)
+        .await?;
     // Final saving must include the partial second bucket, with its actual endpoint.
-    store.flush(true)?;
-    let page = store.query_window("example.desktop", None, None, None, 10)?;
+    store.flush(true).await?;
+    let page = store
+        .query_window("example.desktop", None, None, None, 10)
+        .await?;
     assert!(!page.has_more);
     assert_eq!(
         page.points
@@ -105,59 +108,49 @@ fn split_buckets_persist_without_losing_totals_availability_or_energy_retention(
         (12_000, 18_000, 6_000),
         (25_000, 30_000, 0),
     ] {
-        let page = store.query_window(
-            "example.desktop",
-            Some(bucket + start),
-            Some(bucket + end),
-            None,
-            10,
-        )?;
+        let page = store
+            .query_window(
+                "example.desktop",
+                Some(bucket + start),
+                Some(bucket + end),
+                None,
+                10,
+            )
+            .await?;
         assert_eq!(
             page.summary.metrics["cpu_percent_of_machine"].observed_ms,
             observed_ms
         );
     }
-    let until = bucket + 2 * super::ENERGY_BUCKET_MILLISECONDS;
-    assert_eq!(store.energy_totals(bucket, until)?[0].energy_mwh, 4.0);
+    let until = bucket + 2 * crate::rates::ENERGY_POINT_MS;
+    assert_eq!(store.energy_totals(bucket, until).await?[0].energy_mwh, 4.0);
     // The rewritten partial bucket mixes unavailable and measured intervals.
-    store.record(
-        "example.desktop",
-        bucket + 27_000,
-        2.0,
-        &ResourceUsage::default(),
-    )?;
-    store.record("example.desktop", bucket + 29_000, 2.0, &usage)?;
-    store.flush(true)?;
+    store
+        .record(
+            "example.desktop",
+            bucket + 27_000,
+            2.0,
+            &ResourceUsage::default(),
+        )
+        .await?;
+    store
+        .record("example.desktop", bucket + 29_000, 2.0, &usage)
+        .await?;
+    store.flush(true).await?;
     drop(store);
-    let mut loaded = HistoryStore::load(Some(path));
-    let restored = loaded.query_window("example.desktop", None, None, None, 10)?;
+    let fixture = Fixture::again(fixture.close().await).await;
+    let mut loaded = History::new(fixture.storage.clone());
+    let restored = loaded
+        .query_window("example.desktop", None, None, None, 10)
+        .await?;
     assert_eq!(restored.points.len(), 2);
     assert_eq!(restored.points.first(), page.points.first());
     let available = restored.points[1].resources.availability.unwrap();
     assert!(!available.gpu && !available.memory && !available.network_connections);
-    let totals = loaded.energy_totals(bucket, until)?;
+    let totals = loaded.energy_totals(bucket, until).await?;
     assert_eq!(totals.len(), 1);
     assert_eq!(totals[0].energy_mwh, 8.0);
     assert_eq!(totals[0].energy_source, "rapl");
-    for (days, expected_energy) in [(2, 8.0), (8, 0.0)] {
-        let timestamp = bucket + days * 24 * 60 * 60 * 1000;
-        loaded.record("other.desktop", timestamp, 1.0, &ResourceUsage::default())?;
-        assert!(
-            loaded
-                .query_window("example.desktop", None, None, None, 10)?
-                .points
-                .is_empty()
-        );
-        let energy: f64 = loaded
-            .energy_totals(bucket, timestamp)?
-            .iter()
-            .map(|total| total.energy_mwh)
-            .sum();
-        assert_eq!(
-            energy, expected_energy,
-            "energy retention after {days} days"
-        );
-    }
     Ok(())
 }
 

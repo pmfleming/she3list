@@ -13,9 +13,13 @@ use app_api::{
     software::Snapshot,
 };
 use serde_json::Value;
-use shelllist_daemon_core::CallError;
+use shelllist_daemon_core::{
+    CallError,
+    persistence::{Choose, Persistence},
+};
+use store::NotDone;
 
-use crate::service::ApplicationService;
+use crate::service::{ApplicationService, OutcomeUnknown};
 
 pub struct ApiService {
     applications: Arc<ApplicationService>,
@@ -132,11 +136,47 @@ impl Handler for ApiService {
             .map(|(settings, autostart)| Settings {
                 autostart,
                 target_id,
-                category: settings.category,
-                workspace_id: settings.workspace_id,
+                category: settings.category_name().unwrap_or_default().into(),
+                workspace_id: settings.workspace().map(|it| it.to_string()),
                 new_workspace: settings.new_workspace,
             })
-            .map_err(|error| (ErrorCode::ValidationError, error.to_string()))
+            .map_err(|error| {
+                let code = if error.is::<OutcomeUnknown>() {
+                    ErrorCode::OutcomeUnknown
+                } else {
+                    ErrorCode::ValidationError
+                };
+                (code, error.to_string())
+            })
+    }
+
+    async fn persistence(
+        &self,
+        _params: Value,
+        _owner: Option<String>,
+    ) -> Result<Persistence, ApiError> {
+        Ok(self.applications.persistence())
+    }
+
+    async fn choose_persistence(
+        &self,
+        params: Choose,
+        _owner: Option<String>,
+    ) -> Result<Persistence, ApiError> {
+        self.applications
+            .choose_persistence(params)
+            .await
+            .map_err(|error| {
+                let code = match error {
+                    NotDone::NotBroken | NotDone::Outdated | NotDone::AlreadyAsked => {
+                        ErrorCode::StaleState
+                    }
+                    NotDone::NoSnapshot | NotDone::NotOffered => ErrorCode::ValidationError,
+                    NotDone::StillBroken(_) => ErrorCode::OperationFailed,
+                    NotDone::Unavailable(_) => ErrorCode::DaemonUnavailable,
+                };
+                (code, error.to_string())
+            })
     }
 
     async fn operation_status(

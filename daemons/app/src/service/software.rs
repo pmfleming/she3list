@@ -20,7 +20,7 @@ impl ApplicationService {
             // An explicit request may wait for the worker; queries never do.
             self.refresh_software_observations(true).await;
         }
-        Ok(self.software_view().await?.0)
+        Ok(Arc::unwrap_or_clone(self.software_view().await?.0))
     }
 
     /// Run the update worker without holding catalog, settings or software
@@ -41,32 +41,34 @@ impl ApplicationService {
         let observed = software::read_worker(&worker).await;
         if let Some(cache) = self.software.lock().await.as_mut() {
             match observed {
-                Ok(observations) => cache.observations = observations,
-                Err(error) => cache.observations.mark_unavailable(format!("{error:#}")),
+                Ok(observations) => cache.observations = Arc::new(observations),
+                Err(error) => {
+                    Arc::make_mut(&mut cache.observations).mark_unavailable(format!("{error:#}"));
+                }
             }
             cache.attempted = Some(started);
         }
     }
 
-    /// Compose the catalog from the current observations. No worker run and,
-    /// unless the composition changed, no store access.
+    /// Compose the catalog from the current observations. No worker run and no database.
     pub(super) async fn software_view(
         &self,
-    ) -> anyhow::Result<(Snapshot, Arc<Catalog>, Arc<SettingsStore>)> {
-        let _settings_update = self.settings_updates.lock().await;
+    ) -> anyhow::Result<(Arc<Snapshot>, Arc<Catalog>, Arc<SettingsStore>)> {
+        // Preferences change in memory while this lock is held, so an older composition
+        // never replaces a newer one.
+        let mut held = Arc::clone(&self.software).lock_owned().await;
         let catalog = Arc::clone(&*self.catalog.read().await);
         let settings = Arc::clone(&*self.settings.read().await);
-        let mut held = Arc::clone(&self.software).lock_owned().await;
         if held.is_none() {
             // Only synthetic services omit persistent storage.
             let snapshot = software::compose(&catalog, &settings, &Default::default());
-            return Ok((snapshot, catalog, settings));
+            return Ok((Arc::new(snapshot), catalog, settings));
         }
-        let (snapshot, catalog, settings) = tokio::task::spawn_blocking(move || {
+        let (mut snapshot, catalog, settings) = tokio::task::spawn_blocking(move || {
             let cache = held
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("software cache missing"))?;
-            let snapshot = cache.current(&catalog, &settings)?;
+            let snapshot = cache.current(&catalog, &settings);
             Ok::<_, anyhow::Error>((snapshot, catalog, settings))
         })
         .await??;
@@ -76,31 +78,15 @@ impl ApplicationService {
         if previous != snapshot.revision {
             self.publish_state().await;
         }
+        if let Some(reason) = self.catalog_trouble() {
+            // The categories in it may not be those that the person chose.
+            let snapshot = Arc::make_mut(&mut snapshot);
+            snapshot.error = Some(match snapshot.error.take() {
+                Some(error) => format!("{reason}; {error}"),
+                None => reason,
+            });
+        }
         Ok((snapshot, catalog, settings))
-    }
-
-    pub(super) async fn persist_software_settings(
-        &self,
-        settings: Arc<SettingsStore>,
-        update: tokio::sync::OwnedMutexGuard<()>,
-    ) -> anyhow::Result<()> {
-        let mut held = Arc::clone(&self.software).lock_owned().await;
-        let catalog = Arc::clone(&*self.catalog.read().await);
-        let memory = Arc::clone(&self.settings);
-        let revision = Arc::clone(&self.software_revision);
-        tokio::task::spawn_blocking(move || {
-            let _update = update;
-            if let Some(cache) = held.as_mut() {
-                let snapshot = cache.replace(&catalog, &settings)?;
-                revision.store(snapshot.revision, Ordering::Release);
-            }
-            // Publish the acknowledged preference in the same non-cancellable
-            // task as its commit, before admitting the next category change.
-            *memory.blocking_write() = settings;
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
-        Ok(())
     }
 }
 
@@ -123,22 +109,26 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistence::testing::Fixture;
+
+    async fn stored_service(applications: &std::path::Path) -> (Arc<ApplicationService>, Fixture) {
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        let fixture = Fixture::preferences(directory).await;
+        let service = ApplicationService::build_with(fixture.databases());
+        let catalog = crate::catalog::Catalog::from_paths(vec![applications.into()]);
+        *service.catalog.write().await = Arc::new(catalog);
+        (service, fixture)
+    }
+
     #[tokio::test]
     async fn launcher_and_catalog_share_durable_category_and_version_records() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("editor.desktop"), "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nCategories=Development;\n").unwrap();
-        let service =
-            ApplicationService::with_fixture_catalog(crate::catalog::Catalog::from_paths(vec![
-                directory.path().into(),
-            ]))
-            .await;
+        let (service, _fixture) = stored_service(directory.path()).await;
         let observations = serde_json::from_value(serde_json::json!({"schema_version":1,"applications":{"available":true,"total":1,
             "packages":[{"scope":"system","name":"editor","version":"1.2","desktop_ids":["editor.desktop"]}]},"tools":[]})).unwrap();
-        let mut cache = software::Cache::new(
-            software::store::Store::open(&directory.path().join("db/catalog.db")).unwrap(),
-            observations,
-            "/nonexistent/worker".into(),
-        );
+        let mut cache = software::Cache::new("/nonexistent/worker".into());
+        cache.observations = Arc::new(observations);
         cache.attempted = Some(Instant::now());
         *service.software.lock().await = Some(cache);
         let query = || QueryParams {
@@ -207,15 +197,9 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\n",
         )
         .unwrap();
-        let service =
-            ApplicationService::with_fixture_catalog(crate::catalog::Catalog::from_paths(vec![
-                directory.path().into(),
-            ]))
-            .await;
+        let (service, _fixture) = stored_service(directory.path()).await;
         // Never attempted: the old query path would have run this worker inline.
         *service.software.lock().await = Some(software::Cache::new(
-            software::store::Store::open(&directory.path().join("db/catalog.db")).unwrap(),
-            Default::default(),
             directory.path().join("missing-worker"),
         ));
         let query = QueryParams {
