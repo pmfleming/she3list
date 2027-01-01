@@ -1,7 +1,9 @@
 //! Canonical statistics over a selected window, independent of response pagination.
 use crate::model::{HistoricalResourceUsage, ResourceAvailability, ResourceHistoryPoint};
 pub use crate::model::{HistorySummary, MetricSummary};
+use anyhow::Context;
 use std::{collections::BTreeMap, sync::LazyLock};
+use store::{Row, Statement, Value, sql};
 
 pub(super) fn availability(point: &ResourceHistoryPoint) -> ResourceAvailability {
     point
@@ -195,46 +197,35 @@ pub(super) fn sql_column_names() -> Vec<String> {
         .collect()
 }
 
-pub(super) fn sql_columns() -> String {
-    sql_column_names()
-        .into_iter()
-        .map(|name| format!("{name} REAL"))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-pub(super) fn sql_values(point: &ResourceHistoryPoint) -> Vec<turso::Value> {
+pub(super) fn sql_values(point: &ResourceHistoryPoint) -> Vec<Value> {
     let available = availability(point);
     let mut values = vec![
-        energy_confidence(&point.resources, &available, 1).map_or(turso::Value::Null, |value| {
-            turso::Value::Integer(i64::from(value))
-        }),
+        energy_confidence(&point.resources, &available, 1)
+            .map_or(Value::Null, |value| Value::Integer(i64::from(value))),
     ];
     for (_, read) in METRICS {
         let (valid, value, peak) = read(&point.resources, &available);
         if observable(valid, value, 1) {
-            values.push(turso::Value::Real(value));
-            values.push(turso::Value::Real(if peak.is_finite() && peak >= 0.0 {
+            values.push(Value::Real(value));
+            values.push(Value::Real(if peak.is_finite() && peak >= 0.0 {
                 peak.max(value)
             } else {
                 value
             }));
         } else {
-            values.extend([turso::Value::Null, turso::Value::Null]);
+            values.extend([Value::Null, Value::Null]);
         }
     }
     values
 }
 
-pub(super) async fn sql_summary(
-    connection: &turso::Connection,
+/// The statistics of a window, to be read by [`from_row`].
+pub(super) fn statement(
     target: &str,
     lower: u64,
     start: u64,
     end: u64,
-    epoch: &str,
-) -> anyhow::Result<HistorySummary> {
-    use anyhow::Context;
+) -> anyhow::Result<Statement> {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let aggregates = (0..METRICS.len())
             .map(|i| {
@@ -248,30 +239,31 @@ pub(super) async fn sql_summary(
         format!(
             "SELECT COUNT(*), COALESCE(MAX(timestamp_ms),0), MIN(CASE WHEN weight > 0 THEN energy_confidence END), {aggregates} \
                  FROM (SELECT *, MAX(0, MIN(timestamp_ms,?3) - MAX(start_ms,?2)) AS weight \
-                 FROM resource_points WHERE target_id=?1 AND timestamp_ms>=?4 AND (timestamp_ms<=?3 OR start_ms<?3))"
+                 FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms>=?4 AND (timestamp_ms<=?3 OR start_ms<?3))"
         )
     });
-    let row = connection
-        .query(
-            SQL.as_str(),
-            turso::params![
-                target,
-                super::storage::timestamp(start)?,
-                super::storage::timestamp(end)?,
-                super::storage::timestamp(lower)?
-            ],
-        )
-        .await?
-        .next()
-        .await?
-        .context("missing history summary")?;
-    let count: i64 = row.get(0)?;
-    let last: i64 = row.get(1)?;
-    let confidence: Option<i64> = row.get(2)?;
+    Ok(sql!(
+        SQL.as_str(),
+        target,
+        super::storage::timestamp(start)?,
+        super::storage::timestamp(end)?,
+        super::storage::timestamp(lower)?,
+    ))
+}
+
+pub(super) fn from_row(
+    row: &Row,
+    start: u64,
+    end: u64,
+    epoch: &str,
+) -> anyhow::Result<HistorySummary> {
+    let count = row.integer(0).context("missing history summary")?;
+    let last = row.integer(1).context("missing history summary")?;
+    let confidence = row.integer(2);
     let window_ms = end.saturating_sub(start).max(1);
     let mut metrics = BTreeMap::new();
     for (i, (name, _)) in METRICS.iter().enumerate() {
-        let stats = metric_summary(&row, 3 + i * 3, window_ms)?;
+        let stats = metric_summary(row, 3 + i * 3, window_ms)?;
         metrics.insert((*name).to_owned(), stats.with_total(name));
     }
     Ok(HistorySummary {
@@ -285,14 +277,10 @@ pub(super) async fn sql_summary(
 }
 
 /// One metric's (observed weight, weighted total, peak) columns from `column`.
-fn metric_summary(
-    row: &turso::Row,
-    column: usize,
-    window_ms: u64,
-) -> anyhow::Result<MetricSummary> {
-    let observed: i64 = row.get(column)?;
-    let total: Option<f64> = row.get(column + 1)?;
-    let peak: Option<f64> = row.get(column + 2)?;
+fn metric_summary(row: &Row, column: usize, window_ms: u64) -> anyhow::Result<MetricSummary> {
+    let observed = row.integer(column).context("missing observed time")?;
+    let total = row.real(column + 1);
+    let peak = row.real(column + 2);
     Ok(MetricSummary {
         available: observed > 0,
         mean: total

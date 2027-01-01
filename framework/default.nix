@@ -83,13 +83,17 @@ in
       pname = "daemon-framework-workspace-check";
       version = "0.1.0";
       cargoPackages = [
+        "sample-api"
         "shelllist-daemon-core"
         "shelllist-daemon-tokio"
         "shelllist-hyprland"
         "shelllist-search"
         "shelllist-local-build"
       ];
-      members = [ "framework/crates/shelllist-local-build" ];
+      members = [
+        "framework/crates/sample-api"
+        "framework/crates/shelllist-local-build"
+      ];
       files = ./crates;
       nativeCheckInputs = [
         pkgs.dbus

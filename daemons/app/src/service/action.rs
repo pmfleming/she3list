@@ -35,13 +35,13 @@ impl PreparedAction {
     pub(super) fn new(
         catalog: Arc<Catalog>,
         mut params: ExecuteParams,
-        preferred_workspace: Option<&str>,
+        preferred_workspace: Option<i64>,
     ) -> Self {
         if params.action.launches()
             && params.launch_target == LaunchTarget::Default
             && let Some(workspace) = preferred_workspace
         {
-            params.workspace_id = Some(workspace.into());
+            params.workspace_id = Some(workspace.to_string());
         }
         Self {
             catalog,

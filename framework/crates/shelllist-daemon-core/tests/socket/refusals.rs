@@ -92,6 +92,7 @@ fn the_name_of_a_field_comes_only_from_a_literal_or_the_socket() {
         let error = Body::write(bad, 100).unwrap().read::<FieldName>();
         assert_eq!(error, Err(CannotRead::Content), "{bad:?}");
     }
+    #[expect(clippy::disallowed_methods, reason = "to see that JSON gives none")]
     let error = serde_json::from_str::<FieldName>(r#""hunter2""#).unwrap_err();
     assert!(!error.to_string().contains("hunter2"), "{error}");
 }

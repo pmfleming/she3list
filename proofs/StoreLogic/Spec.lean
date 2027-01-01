@@ -118,6 +118,16 @@ theorem contract_store_queue_busy_is_reported :
     ∀ (resumable : Bool), queue.after_busy .Refuse resumable = .ok .Report :=
   sorry
 
+/-- store.queue.nobody_is_passed_twice: Over any run of turns, nobody who waits is passed over by more than one turn of each other: before a namespace gets a second turn, everyone who had work all the time has had one. -/
+theorem contract_store_queue_nobody_is_passed_twice :
+    ∀ (w : Nat → Aeneas.Std.Slice Bool) (turn : Nat → Std.Usize) (n a b j : Nat), a < b →
+          (∀ k, a ≤ k → k ≤ b →
+            (w k).val.length = n ∧ (w k).val[j]? = some true ∧
+              queue.next_turn (w k) (turn k) = .ok (some (turn (k + 1)))) →
+          turn (a + 1) = turn (b + 1) →
+            ∃ k, a ≤ k ∧ k ≤ b ∧ (turn (k + 1)).val = j :=
+  sorry
+
 /-- store.queue.refuse_never_drops: A namespace that chose to be told of failures never loses a queued write to make room. -/
 theorem contract_store_queue_refuse_never_drops :
     ∀ (l : queue.Limits) (jobs : Std.Usize) (bytes incoming : Std.U64),
@@ -140,35 +150,127 @@ theorem contract_store_queue_turns_go_round :
               (j + w.val.length - last.val - 1) % w.val.length :=
   sorry
 
+/-- store.recovery.a_choice_is_for_one_database: What a person has chosen for a database is over, and not carried out, once another one is there: one that somebody has put in its place, or the new one itself. -/
+theorem contract_store_recovery_a_choice_is_for_one_database :
+    ∀ (placing : Bool) (about : recovery.About),
+          recovery.is_over true placing about true = .ok false → placing = false ∧ about = .This :=
+  sorry
+
 /-- store.recovery.alarms_are_bounded: A process may raise only a fixed number of false alarms. -/
 theorem contract_store_recovery_alarms_are_bounded :
     ∀ (u l : Std.U32), recovery.suspect u l = .ok .AskForRecovery ↔ u.val < l.val :=
   sorry
 
+/-- store.recovery.asked_is_waited_for: Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage, and whatever was begun without him. Only a replacement that he himself has chosen is finished. -/
+theorem contract_store_recovery_asked_is_waited_for :
+    ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
+            (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          b = .No ∨ b = .Unasked →
+            recovery.choice_now none true b f = .ok w → recovery.open_action s m f c w d = .ok a →
+              recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent :=
+  sorry
+
+/-- store.recovery.asks_if_there_are_copies: A database starts empty without a question exactly if its owner has laid that down for a namespace without snapshots, whether the damaged one is kept or deleted. -/
+theorem contract_store_recovery_asks_if_there_are_copies :
+    ∀ (c : recovery.Copies),
+          recovery.on_damage c = .ok .StartEmpty ↔ c = .OnlyDamaged ∨ c = .Never :=
+  sorry
+
+/-- store.recovery.deleted_as_laid_down: As it is laid down, and as a person is told who is asked, a database that is replaced is deleted exactly if its namespace may keep nothing, or if he chooses to delete it. -/
+theorem contract_store_recovery_deleted_as_laid_down :
+    ∀ (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes c r = .ok true ↔ c = .Never ∨ r = some .DeleteAndStartEmpty :=
+  sorry
+
+/-- store.recovery.done_as_chosen: A snapshot is restored only if that was chosen, and an empty database takes the place of an earlier one only if that was chosen, or if nothing was and its owner has laid it down. -/
+theorem contract_store_recovery_done_as_chosen :
+    ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage),
+          (recovery.open_action s m f c w d = .ok .Restore → w = .Restore) ∧
+            (recovery.open_action s m f c w d = .ok .StartEmpty →
+              w = .Empty ∨ (w = .Nothing ∧ d = .StartEmpty)) :=
+  sorry
+
+/-- store.recovery.done_as_told: Whoever was told that the old database is deleted, or that it is kept, gets exactly that, whatever is laid down by the time it is done. -/
+theorem contract_store_recovery_done_as_told :
+    ∀ (told : Bool) (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes_now (some told) c r = .ok told ∧
+            recovery.deletes_now none c r = recovery.deletes c r :=
+  sorry
+
+/-- store.recovery.each_time_means_each_time: A namespace that asks each time never has a database replaced unless a person has chosen that, whether he was asked before or not, and whatever was begun without him. -/
+theorem contract_store_recovery_each_time_means_each_time :
+    ∀ (r : Option recovery.Request) (asked m : Bool) (b : recovery.Begun)
+            (s : recovery.Session) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          r = none ∨ r = some .TryAgain → b = .No ∨ b = .Unasked →
+            recovery.on_damage .AskEachTime = .ok d → recovery.choice_now r asked b f = .ok w →
+              recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+                a = .Create ∧ f = .Absent :=
+  sorry
+
 /-- store.recovery.first_opens_checked: The first process to open the file does so only after a complete check. -/
 theorem contract_store_recovery_first_opens_checked :
-    ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Exclusive m f c = .ok (.Open b) → f = .Present ∧ c = .Sound ∧ b = m :=
+    ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage),
+          recovery.open_action .Exclusive m f c w d = .ok (.Open b) →
+            f = .Present ∧ c = .Sound ∧ b = m :=
   sorry
 
 /-- store.recovery.nobody_joins: Once recovery was asked for, nobody joins the processes that still have the file open. -/
 theorem contract_store_recovery_nobody_joins :
-    ∀ (f : recovery.MainFile) (c : recovery.Check),
-          recovery.open_action .Shared true f c = .ok .StandBack :=
+    ∀ (f : recovery.MainFile) (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage),
+          recovery.open_action .Shared true f c w d = .ok .StandBack :=
   sorry
 
-/-- store.recovery.only_alone_replaces: The database file is moved or replaced only by a process that has proved that nobody else has it open. -/
-theorem contract_store_recovery_only_alone_replaces :
+/-- store.recovery.nothing_replaced_unasked: While nobody has chosen, a database that was there is not replaced, unless its owner has laid down that damage starts empty. -/
+theorem contract_store_recovery_nothing_replaced_unasked :
     ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
             (a : recovery.Action),
-          recovery.open_action s m f c = .ok a → recovery.replaces_file a = .ok true → s = .Exclusive :=
+          recovery.open_action s m f c .Nothing .Ask = .ok a → recovery.replaces_file a = .ok true →
+            a = .Create ∧ f = .Absent :=
   sorry
 
-/-- store.recovery.only_unreadable_is_replaced: A database that is there is replaced only after a check has found it unreadable. -/
+/-- store.recovery.only_alone_replaces: The database file is made, moved or replaced only by a process that has proved that nobody else has it open. -/
+theorem contract_store_recovery_only_alone_replaces :
+    ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+            s = .Exclusive :=
+  sorry
+
+/-- store.recovery.only_the_open_question: A request is carried out exactly if it answers the question that is open, no other one is being carried out, and it is one of the answers offered: a snapshot only if there is a good one, and to delete the database only where that is left to the person. -/
+theorem contract_store_recovery_only_the_open_question :
+    ∀ (o : Option Std.I64) (a : Std.I64) (snapshot busy : Bool) (c : recovery.Copies)
+            (r : recovery.Request),
+          recovery.consider o a snapshot c busy r = .ok .Accept ↔
+            o = some a ∧ busy = false ∧ (r = .RestoreSnapshot → snapshot = true) ∧
+              (r = .DeleteAndStartEmpty → c = .AskEachTime) :=
+  sorry
+
+/-- store.recovery.only_unreadable_is_replaced: A database that is there is replaced only after a check has found it unreadable, or if a check could not tell and a person has chosen to replace it. A sound or newer one never is, whatever was chosen. -/
 theorem contract_store_recovery_only_unreadable_is_replaced :
-    ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (a : recovery.Action),
-          recovery.open_action s m .Present c = .ok a → recovery.replaces_file a = .ok true →
-            c = .Unreadable :=
+    ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (w : recovery.Chosen)
+            (d : recovery.Damage) (a : recovery.Action),
+          recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok true →
+            c = .Unreadable ∨ (c = .Unclear ∧ w ≠ .Nothing) :=
+  sorry
+
+/-- store.recovery.trying_again_leaves_the_file: Whoever asks to try again never has a database replaced that is there, also if a replacement was written down before and has not touched it. -/
+theorem contract_store_recovery_trying_again_leaves_the_file :
+    ∀ (asked m : Bool) (b : recovery.Begun) (s : recovery.Session) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.choice_now (some .TryAgain) asked b .Present = .ok w →
+            recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok false :=
+  sorry
+
+/-- store.recovery.trying_again_replaces_nothing: To try again is a choice of its own, and it replaces nothing, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made. -/
+theorem contract_store_recovery_trying_again_replaces_nothing :
+    ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
+          ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+              (d : recovery.Damage) (a : recovery.Action),
+            recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+              a = .Create ∧ f = .Absent :=
   sorry
 
 /-- store.retention.excess_rows: A sweep deletes as many rows as exceed the limit, and none if none do. -/
@@ -183,7 +285,7 @@ theorem contract_store_retention_fresh_rows_stay :
           ∃ t, retention.oldest_kept now age = .ok t ∧ t.val ≤ now.val :=
   sorry
 
-/-- store.snapshot.empty_only_when_all_bad: The store starts empty only if every snapshot is known to be bad. -/
+/-- store.snapshot.empty_only_when_all_bad: The store says that there is nothing to restore only if every snapshot is known to be bad. -/
 theorem contract_store_snapshot_empty_only_when_all_bad :
     ∀ (s : Aeneas.Std.Slice snapshot.Snapshot),
           snapshot.choose s = .ok .NoneUsable ↔ ∀ y ∈ s.val, y.verdict = .Bad :=

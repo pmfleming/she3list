@@ -1,8 +1,20 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
+pub mod api;
 pub mod blocking_caller;
 mod call_shape;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 mod caller;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 mod contract;
 mod decimal;
 pub use blocking_caller::{BlockingCaller, CannotConnect, NoAnswer};
@@ -16,20 +28,64 @@ pub use contract::{
 };
 pub use decimal::fixed_decimal;
 mod endpoint;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 mod envelope;
 mod file;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 mod jsonl_wire;
+mod made_up;
+mod manifest;
 mod operation;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "its JSON schemas, as long as lines of JSON have these types"
+)]
+pub mod persistence;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 mod protocol;
 mod read_buffer;
 pub use read_buffer::ReadBuffer;
+#[cfg(any(test, feature = "rules"))]
+pub mod rules;
 pub mod socket;
 pub mod watch;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "lines of JSON, until the last daemon has left them"
+)]
 pub mod wire;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "its JSON schemas, as long as lines of JSON have these types"
+)]
 pub mod workspace_wire;
 pub use operation::{
     OperationAdmissionError, OperationLimits, OwnedOperation, OwnedOperations, RecentResults,
 };
+#[expect(
+    clippy::disallowed_methods,
+    reason = "files of state, until they are in the store"
+)]
 mod state;
 pub use file::{
     AtomicFilePolicy, StagedFile, parent_directory, read_bytes_bounded, sync_parent,

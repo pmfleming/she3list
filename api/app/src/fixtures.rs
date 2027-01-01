@@ -5,8 +5,10 @@
 //! show them.
 use serde_json::{Map, Value};
 
+use shelllist_daemon_core::persistence::{Persistence, PersistenceData};
+
 use crate::{
-    STREAMS, VERSION,
+    PERSISTENCE_HISTORY, STREAMS, VERSION,
     events::{Event, SubscribedData},
     examples,
     methods::{self, Method},
@@ -59,12 +61,23 @@ pub fn event_contract_fixture() -> Value {
             Event::subscribed(stream, id, data).into_value(),
         );
     }
-    for stream in [stream::APPLICATIONS, stream::WINDOWS, stream::CATALOG] {
+    for stream in [
+        stream::APPLICATIONS,
+        stream::WINDOWS,
+        stream::CATALOG,
+        stream::RESOURCES,
+    ] {
         fixture.insert(
             stream.into(),
             Event::changed(stream, id, u64::MAX - 42).into_value(),
         );
     }
+    let persistence = Persistence::example();
+    let data = PersistenceData { persistence };
+    fixture.insert(
+        stream::PERSISTENCE.into(),
+        Event::persistence(id, data).into_value(),
+    );
     sorted(fixture)
 }
 
@@ -188,6 +201,16 @@ pub fn reply_contract_fixture() -> Value {
             methods::OperationStatus::reply(operation("completed")),
         ),
         (
+            Method::Persistence.name(),
+            methods::Persistence::reply(Persistence::ready(None)),
+        ),
+        (
+            Method::ChoosePersistence.name(),
+            methods::ChoosePersistence::reply(Persistence::ready(
+                Persistence::example().last_recovery,
+            )),
+        ),
+        (
             "subscribe",
             Reply::Subscribed(Subscribed {
                 subscription: Subscription {
@@ -278,6 +301,14 @@ pub fn messages() -> Vec<(String, Value)> {
         (
             "full settings",
             methods::UpdateSettings::reply(examples::settings()),
+        ),
+        (
+            "full persistence",
+            methods::Persistence::reply(Persistence::example()),
+        ),
+        (
+            "full persistence-part",
+            methods::Persistence::reply(Persistence::example_with_part(PERSISTENCE_HISTORY)),
         ),
     ]
     .map(|(name, reply)| (name, replies::success(reply)));

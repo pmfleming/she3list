@@ -57,6 +57,8 @@ struct Shed {
     /// Why the button that digs looks asleep although it takes a press.
     dim: Option<Reason>,
     own: Draws,
+    /// What its picture is told of as, if that is not the name of its field.
+    called: Option<&'static str>,
     /// The page is one picture, and this lies on it.
     stage: Option<StageLook>,
     /// The button that adds is drawn in that picture by the panel itself.
@@ -93,6 +95,7 @@ impl Shed {
             enter: || EnterLook::Main(None),
             dim: None,
             own: curve,
+            called: None,
             stage: None,
             draws_button: false,
             takes: None,
@@ -244,6 +247,11 @@ impl Looks for Shed {
             page: self.stage.is_some(),
             ..FieldLook::default()
         }
+    }
+
+    fn told_as(&self, field: &Field) -> gpui::SharedString {
+        let other = self.called.filter(|_| field.id == GROWTH);
+        other.map_or_else(|| self.words.text(field.name).into(), Into::into)
     }
 
     fn own(
@@ -568,6 +576,22 @@ fn a_picture_that_says_nothing_is_found(cx: &mut TestAppContext) {
             assert_eq!(unsaid[0], says);
         }
     }
+}
+
+/// The panel says by which name, and it is missed if the picture has another one.
+#[gpui::test]
+fn a_picture_can_be_told_of_by_another_name_than_its_field(cx: &mut TestAppContext) {
+    let shed = |own| {
+        let mut shed = grows_not(own);
+        shed.called = Some("Growth here");
+        shed
+    };
+    let (_, all) = told(cx, shed(|asleep| called("Growth here", asleep)), Vec::new());
+    assert_eq!(description(&all, "Image", "Growth here"), "It is winter");
+    assert!(unsaid().is_empty());
+    told(cx, shed(curve), Vec::new());
+    let says = "\"Growth here\" is on the screen, and nothing there is told by that name";
+    assert_eq!(unsaid(), [says]);
 }
 
 #[gpui::test]

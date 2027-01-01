@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use shelllist_daemon_core::persistence::PersistenceData;
 use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, directed_emitter};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
 use app_api::{
@@ -195,19 +196,33 @@ impl AppDaemon {
     -> zbus::Result<()>;
 }
 
-fn selected_streams(streams: &[String]) -> Result<(bool, bool, bool, bool), &str> {
+/// What a subscription asked for.
+#[derive(Clone, Copy)]
+struct Selected {
+    applications: bool,
+    windows: bool,
+    operation: bool,
+    catalog: bool,
+    persistence: bool,
+    resources: bool,
+}
+
+fn selected_streams(streams: &[String]) -> Result<Selected, &str> {
     if let Some(stream) = streams
         .iter()
         .find(|stream| !app_api::STREAMS.contains(&stream.as_str()))
     {
         return Err(stream);
     }
-    Ok((
-        streams.iter().any(|value| value == stream::APPLICATIONS),
-        streams.iter().any(|value| value == stream::WINDOWS),
-        streams.iter().any(|value| value == stream::OPERATION),
-        streams.iter().any(|value| value == stream::CATALOG),
-    ))
+    let has = |name: &str| streams.iter().any(|value| value == name);
+    Ok(Selected {
+        applications: has(stream::APPLICATIONS),
+        windows: has(stream::WINDOWS),
+        operation: has(stream::OPERATION),
+        catalog: has(stream::CATALOG),
+        persistence: has(stream::PERSISTENCE),
+        resources: has(stream::RESOURCES),
+    })
 }
 
 async fn forward_events(
@@ -216,15 +231,23 @@ async fn forward_events(
     mut operations: broadcast::Receiver<crate::model::OperationResult>,
     emitter: EventEmitter<'static>,
     subscription_id: String,
-    selected: (bool, bool, bool, bool),
+    selected: Selected,
     owner: Option<String>,
 ) {
+    // The state as it is now counts as a change: whoever subscribes hears it at once.
+    let mut persistence = applications.subscribe_persistence();
+    persistence.mark_changed();
+    // Whoever holds this counts as watching. It goes with this task: when the subscription
+    // is cancelled, when the connection ends, and when the daemon does.
+    let mut readings = selected.resources.then(|| applications.watch_resources());
     let mut previous = applications.revisions().await;
     for (stream, enabled) in [
-        (stream::APPLICATIONS, selected.0),
-        (stream::WINDOWS, selected.1),
-        (stream::OPERATION, selected.2),
-        (stream::CATALOG, selected.3),
+        (stream::APPLICATIONS, selected.applications),
+        (stream::WINDOWS, selected.windows),
+        (stream::OPERATION, selected.operation),
+        (stream::CATALOG, selected.catalog),
+        (stream::PERSISTENCE, selected.persistence),
+        (stream::RESOURCES, selected.resources),
     ] {
         if enabled {
             emit(
@@ -251,7 +274,23 @@ async fn forward_events(
                 }
                 previous = current;
             }
-            operation = operations.recv(), if selected.2 => {
+            changed = persistence.changed(), if selected.persistence => {
+                if changed.is_err() {
+                    return;
+                }
+                let data = PersistenceData {
+                    persistence: persistence.borrow_and_update().clone(),
+                };
+                emit(&emitter, Event::persistence(&subscription_id, data)).await;
+            }
+            reading = next_reading(&mut readings) => {
+                emit(
+                    &emitter,
+                    Event::changed(stream::RESOURCES, &subscription_id, reading),
+                )
+                .await;
+            }
+            operation = operations.recv(), if selected.operation => {
                 match operation {
                     Ok(operation) => {
                         // Subscription visibility follows the same ownership gate as status.
@@ -268,6 +307,16 @@ async fn forward_events(
             }
         }
     }
+}
+
+/// The number of the next reading. Never, for a subscription that does not watch.
+async fn next_reading(readings: &mut Option<watch::Receiver<u64>>) -> u64 {
+    if let Some(readings) = readings
+        && readings.changed().await.is_ok()
+    {
+        return *readings.borrow_and_update();
+    }
+    std::future::pending().await
 }
 
 fn revisions(state: StateRevision) -> SubscribedData {
@@ -287,19 +336,19 @@ async fn emit(emitter: &EventEmitter<'_>, event: Event<'_>) {
 }
 
 fn revision_changes(
-    selected: (bool, bool, bool, bool),
+    selected: Selected,
     previous: StateRevision,
     current: StateRevision,
 ) -> impl Iterator<Item = (&'static str, u64)> {
     [
         (
-            selected.3
+            selected.catalog
                 && (current.catalog != previous.catalog || current.settings != previous.settings),
             stream::CATALOG,
             current.catalog ^ current.settings,
         ),
         (
-            selected.0
+            selected.applications
                 && (current.catalog != previous.catalog
                     || current.settings != previous.settings
                     || current.runtime != previous.runtime),
@@ -307,7 +356,7 @@ fn revision_changes(
             current.catalog ^ current.settings ^ current.runtime,
         ),
         (
-            selected.1 && current.windows != previous.windows,
+            selected.windows && current.windows != previous.windows,
             stream::WINDOWS,
             current.windows,
         ),

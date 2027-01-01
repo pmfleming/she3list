@@ -7,6 +7,7 @@ Shared Rust infrastructure for the seven daemons in `daemons/`: `app`, `bar`, `b
 | Crate | Responsibility |
 | --- | --- |
 | `shelllist-daemon-core` | Protocol envelopes, JSONL wire types, fixtures, staged/atomic files, bounded reads and owner-scoped operations |
+| `sample-api` | A made-up api on the binary socket, to copy for a new one; the framework tests its macros in it |
 | `shelllist-daemon-tokio` | D-Bus/JSONL transport, subscriptions, connection-scoped owner monitoring, task groups, bounded blocking lanes, resume detection and async file helpers |
 | `shelllist-hyprland` | Optional bounded Hyprland IPC, typed monitor-command encoding, work-area and compositor-preference interpretation |
 | `shelllist-search` | Prepared catalogs and deterministic Unicode, fuzzy and typo-tolerant result ranking; execution and caller lifetimes belong to the consuming daemon |
@@ -20,7 +21,7 @@ The framework and its consumers are one Cargo workspace; see [Building and testi
 
 ```sh
 nix develop
-cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio \
+cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio -p sample-api \
   -p shelllist-hyprland -p shelllist-search -p shelllist-local-build
 nix build .#checks.x86_64-linux.framework
 ```

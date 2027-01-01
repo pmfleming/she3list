@@ -13,7 +13,10 @@ use crate::{
     stream,
 };
 use serde_json::{Value, json};
-use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
+use shelllist_daemon_core::{
+    ExecutionMode, MethodPolicy, Sensitivity,
+    persistence::{self, Choose},
+};
 
 const READ: MethodPolicy = MethodPolicy::new(
     ExecutionMode::Read,
@@ -79,6 +82,17 @@ shelllist_daemon_core::declare_api! {
         reply: |operation_status| Reply::OperationStatus { operation_status }, response_key: "operation_status",
         policy: READ, stream: stream::OPERATION,
         example: OperationStatusParams { operation_id: "operation-example".into() },
+    }
+    Persistence {
+        name: "applications.persistence", params: Value, result: persistence::Persistence, handler: persistence,
+        reply: |persistence| Reply::Persistence { persistence }, response_key: "persistence",
+        policy: READ, stream: stream::PERSISTENCE, example: json!({}),
+    }
+    ChoosePersistence {
+        name: "applications.persistence.choose", params: Choose, result: persistence::Persistence, handler: choose_persistence,
+        reply: |persistence| Reply::Persistence { persistence }, response_key: "persistence",
+        policy: EFFECT, stream: stream::PERSISTENCE,
+        example: Choose { question: 1_767_139_200_000, choice: persistence::Choice::RestoreSnapshot },
     }
     UpdateSettings {
         name: "applications.settings.update", params: UpdateSettingsParams, result: Settings, handler: update_settings,

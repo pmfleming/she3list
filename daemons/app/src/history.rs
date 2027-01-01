@@ -1,34 +1,38 @@
-//! Turso-backed history. Only unfinished buckets live in memory; all database
-//! work runs on blocking workers, serialized by the service's owned mutex guard.
+//! The resource history in the daemon's database. Only unfinished buckets, and finished
+//! ones that wait for others to be stored with, live in memory. The service holds the history's lock for as long as anything is written, so
+//! writes, queries and the final save follow each other.
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::Context;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use futures::executor::block_on;
-use serde::{Deserialize, Serialize};
+use store::{ReadError, WriteError};
 
 use crate::{
     metrics::{available_label, merge_label, rounded},
     model::{ResourceHistoryPoint, ResourceUsage},
+    persistence::{self, Storage},
+    rates::{BACKGROUND_POINT_MS, BACKGROUND_WAIT_MS, ENERGY_POINT_MS, READINGS_MEET_MS, Rate},
 };
 
 mod aggregate;
-mod database;
+mod cursor;
+mod payload;
 mod storage;
 pub mod summary;
 use aggregate::PendingPoint;
-use database::Database;
 
-const CURSOR_VERSION: u8 = 3;
-const BUCKET_MILLISECONDS: u64 = 15_000;
 const RETENTION_MILLISECONDS: u64 = 24 * 60 * 60 * 1000;
-const ENERGY_BUCKET_MILLISECONDS: u64 = 60_000;
 const ENERGY_RETENTION_MILLISECONDS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// A batch that the database does not take is given up when it failed so often, over so
+/// long. A passing trouble, such as a full disk, ends before; without an end one bad batch
+/// would keep everything after it out of the history.
+const GIVE_UP_FAILURES: u32 = 3;
+const GIVE_UP_AFTER: Duration = Duration::from_secs(600);
+/// Buckets in one transaction. A point takes 1 to 4 KB, so this is 2 MB at most, which
+/// leaves most of the store's 4 s to a slow disk. An ordinary pass has a few hundred.
+const BATCH_BUCKETS: usize = 512;
 
 #[derive(Debug, Clone, Default)]
 struct EnergyHistoryPoint {
@@ -54,16 +58,6 @@ pub struct EnergyTotal {
     pub energy_confidence: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct HistoryCursor<'a> {
-    version: u8,
-    #[serde(borrow)]
-    target_id: Cow<'a, str>,
-    after_timestamp_ms: u64,
-    #[serde(borrow)]
-    epoch: Cow<'a, str>,
-}
-
 #[derive(Debug)]
 pub struct HistoryPage {
     pub points: Vec<ResourceHistoryPoint>,
@@ -84,207 +78,218 @@ fn invalid(message: impl ToString) -> anyhow::Error {
     InvalidHistoryQuery(message.to_string()).into()
 }
 
-#[derive(Clone, Default)]
-struct PendingBuckets {
-    resources: HashMap<String, PendingPoint>,
-    energy: HashMap<String, PendingEnergy>,
+fn unavailable_for_reading(error: ReadError) -> anyhow::Error {
+    let reason = match error {
+        ReadError::Unavailable(error) => persistence::reason(&error),
+        other => other.to_string(),
+    };
+    anyhow::anyhow!("resource history unavailable: {reason}")
 }
 
 #[derive(Default)]
-struct FinishedBuckets {
-    resources: Vec<(String, ResourceHistoryPoint)>,
-    energy: Vec<(String, EnergyHistoryPoint)>,
+struct PendingBuckets {
+    resources: HashMap<String, PendingPoint>,
+    energy: HashMap<String, PendingEnergy>,
+    /// The end of the last reading.
+    read_until: Option<u64>,
+    /// The last minute in which somebody watched, counted since 1970. What is left of it
+    /// is still kept finely, so within a minute the points only ever become finer.
+    watched: Option<u64>,
 }
 
-pub struct HistoryStore {
-    database: Database,
+/// A finished bucket of one application.
+#[derive(Debug, Clone)]
+enum Bucket {
+    Resources(String, Box<ResourceHistoryPoint>, Rate),
+    Energy(String, EnergyHistoryPoint),
+}
+
+impl Bucket {
+    fn begins(&self) -> u64 {
+        let (end, duration) = match self {
+            Self::Resources(_, point, _) => (point.timestamp_ms, point.duration_ms),
+            Self::Energy(_, point) => (point.timestamp_ms, ENERGY_POINT_MS),
+        };
+        end.saturating_sub(duration)
+    }
+}
+
+/// The service's resource history. Without its database sampling continues without
+/// recording, and every reader receives the reason instead of an empty history.
+pub struct History {
+    storage: Arc<Storage>,
     pending: PendingBuckets,
+    /// Finished and not stored yet, oldest first: for a while if nobody watches, and
+    /// longer if a write failed.
+    finished: VecDeque<Bucket>,
+    sending: Option<Sending>,
+    /// [`GIVE_UP_AFTER`], except in tests.
+    give_up_after: Duration,
 }
 
-/// The service's resource history. When its store cannot be opened the
-/// launcher still starts: sampling continues without recording, and every
-/// history reader receives the reason instead of an empty history.
-pub enum History {
-    Enabled(HistoryStore),
-    Disabled(String),
+/// The transaction that is on its way, kept until it is known to be stored.
+struct Sending {
+    buckets: Vec<Bucket>,
+    plan: storage::Plan,
+    /// What the plan was made from, see [`store::Ready::opening`].
+    opening: u64,
+    failures: u32,
+    first_failure: Option<Instant>,
 }
 
-impl From<HistoryStore> for History {
-    fn from(store: HistoryStore) -> Self {
-        Self::Enabled(store)
+impl Sending {
+    /// Whether this error is the end of the batch.
+    fn given_up(&mut self, error: &WriteError, after: Duration) -> bool {
+        if refused(error) {
+            return true;
+        }
+        if !matches!(error, WriteError::Failed(_) | WriteError::TimedOut) {
+            return false;
+        }
+        self.failures += 1;
+        let first = self.first_failure.get_or_insert_with(Instant::now);
+        self.failures >= GIVE_UP_FAILURES && first.elapsed() >= after
     }
 }
 
 impl History {
-    /// Open the store, or disable history for this run.
-    pub(crate) fn open(path: Option<&Path>) -> Self {
-        Self::open_with(|| {
-            HistoryStore::open(path.context("cannot resolve application history state directory")?)
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_at(path: &Path) -> Self {
-        Self::open(Some(path))
-    }
-
-    fn open_with(open: impl Fn() -> anyhow::Result<HistoryStore>) -> Self {
-        match crate::store_recovery::retry_busy(open) {
-            Ok(store) => Self::Enabled(store),
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "resource history disabled");
-                Self::Disabled(format!("resource history unavailable: {error:#}"))
-            }
-        }
-    }
-
-    pub fn record_batch<'a>(
-        &mut self,
-        timestamp_ms: u64,
-        duration_seconds: f64,
-        samples: impl IntoIterator<Item = (&'a str, &'a ResourceUsage)>,
-    ) -> anyhow::Result<()> {
-        match self {
-            Self::Enabled(store) => store.record_batch(timestamp_ms, duration_seconds, samples),
-            Self::Disabled(_) => Ok(()),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn record(
-        &mut self,
-        id: &str,
-        timestamp_ms: u64,
-        duration_seconds: f64,
-        usage: &ResourceUsage,
-    ) -> anyhow::Result<()> {
-        self.record_batch(timestamp_ms, duration_seconds, [(id, usage)])
-    }
-
-    pub fn flush(&mut self, final_save: bool) -> anyhow::Result<()> {
-        match self {
-            Self::Enabled(store) => store.flush(final_save),
-            Self::Disabled(_) => Ok(()),
-        }
-    }
-
-    pub fn query_window(
-        &mut self,
-        target_id: &str,
-        since_ms: Option<u64>,
-        until_ms: Option<u64>,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> anyhow::Result<HistoryPage> {
-        self.enabled()?
-            .query_window(target_id, since_ms, until_ms, cursor, limit)
-    }
-
-    pub fn energy_totals(
-        &mut self,
-        since_ms: u64,
-        until_ms: u64,
-    ) -> anyhow::Result<Vec<EnergyTotal>> {
-        self.enabled()?.energy_totals(since_ms, until_ms)
-    }
-
-    fn enabled(&mut self) -> anyhow::Result<&mut HistoryStore> {
-        match self {
-            Self::Enabled(store) => Ok(store),
-            Self::Disabled(reason) => Err(anyhow::anyhow!("{reason}")),
-        }
-    }
-}
-
-impl HistoryStore {
-    pub(crate) fn open(path: &Path) -> anyhow::Result<Self> {
-        let mut store = Self {
-            database: block_on(Database::open(path))?,
+    pub(crate) fn new(storage: Arc<Storage>) -> Self {
+        Self {
+            storage,
             pending: PendingBuckets::default(),
-        };
-        store.flush(false)?;
-        Ok(store)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn load(path: Option<std::path::PathBuf>) -> Self {
-        match path {
-            Some(path) => Self::open(&path).unwrap(),
-            None => Self {
-                database: block_on(Database::temporary()).unwrap(),
-                pending: PendingBuckets::default(),
-            },
+            finished: VecDeque::new(),
+            sending: None,
+            give_up_after: GIVE_UP_AFTER,
         }
     }
 
-    /// Commit all completed buckets from a sampling pass in one transaction.
-    /// A failed transaction leaves the previous pending aggregates intact.
-    pub fn record_batch<'a>(
+    /// Take in a sampling pass, and store the buckets it completes at once or, if nobody
+    /// watches, when they are [`BACKGROUND_WAIT_MS`] old. Without the database the pass is
+    /// not recorded: the history has a gap there.
+    ///
+    /// Nothing is lost or counted twice if this fails or is dropped half-way: what was
+    /// completed is stored first the next time.
+    pub(crate) async fn record_batch<'a>(
         &mut self,
         timestamp_ms: u64,
         duration_seconds: f64,
+        rate: Rate,
         samples: impl IntoIterator<Item = (&'a str, &'a ResourceUsage)>,
     ) -> anyhow::Result<()> {
-        self.database.store.healthy()?;
-        if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        if self.storage.ready().is_err() || !duration_seconds.is_finite() || duration_seconds <= 0.0
+        {
             return Ok(());
         }
         storage::timestamp(timestamp_ms)?;
-        let mut pending = self.pending.clone();
-        let mut finished = FinishedBuckets::default();
-        pending.flush_expired(timestamp_ms, &mut finished);
+        // While old buckets cannot be stored, no new ones pile up behind them.
+        self.save_if_due(timestamp_ms, rate).await?;
+        self.pending.flush_expired(timestamp_ms, &mut self.finished);
         let duration_ms = (duration_seconds * 1000.0).round().max(1.0) as u64;
+        let begins = self.pending.begins(timestamp_ms, duration_ms);
+        let pass = Pass {
+            end_ms: timestamp_ms,
+            duration_ms: timestamp_ms - begins,
+            rate,
+        };
         for (id, usage) in samples {
-            pending.record(id, timestamp_ms, duration_ms, usage, &mut finished);
+            self.pending.record(id, &pass, usage, &mut self.finished);
         }
-        self.commit(pending, finished, timestamp_ms)
+        self.pending.read_until = Some(timestamp_ms);
+        if rate == Rate::Watched {
+            self.pending.watched = Some(minute(timestamp_ms));
+        }
+        self.save_if_due(timestamp_ms, rate).await
+    }
+
+    async fn save_if_due(&mut self, now: u64, rate: Rate) -> anyhow::Result<()> {
+        let old = |bucket: &Bucket| now.abs_diff(bucket.begins()) >= BACKGROUND_WAIT_MS;
+        if rate == Rate::Watched || self.sending.is_some() || self.finished.iter().any(old) {
+            self.save().await?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
-    pub fn record(
+    pub async fn record(
         &mut self,
         id: &str,
         timestamp_ms: u64,
         duration_seconds: f64,
         usage: &ResourceUsage,
     ) -> anyhow::Result<()> {
-        self.record_batch(timestamp_ms, duration_seconds, [(id, usage)])
+        let samples = [(id, usage)];
+        self.record_batch(timestamp_ms, duration_seconds, Rate::Watched, samples)
+            .await
     }
 
-    fn commit(
-        &mut self,
-        pending: PendingBuckets,
-        finished: FinishedBuckets,
-        now: u64,
-    ) -> anyhow::Result<()> {
-        block_on(self.database.apply(finished, now, false))?;
-        self.pending = pending;
-        Ok(())
+    /// Store the finished buckets, a transaction for every [`BATCH_BUCKETS`].
+    ///
+    /// A plan says what the rows are, not what to add, so it can be sent twice. But it has
+    /// in it what was stored when it was made: for another database another one is made.
+    async fn save(&mut self) -> anyhow::Result<()> {
+        loop {
+            let ready = self.storage.ready();
+            let ready = ready.map_err(|error| unavailable_for_reading(error.into()))?;
+            let opening = ready.opening();
+            let Some(sending) = &mut self.sending else {
+                if self.finished.is_empty() {
+                    return Ok(());
+                }
+                let count = self.finished.len().min(BATCH_BUCKETS);
+                let batch = &self.finished.make_contiguous()[..count];
+                let plan = storage::plan(&self.storage, batch).await?;
+                self.sending = Some(Sending {
+                    buckets: self.finished.drain(..count).collect(),
+                    plan,
+                    opening,
+                    failures: 0,
+                    first_failure: None,
+                });
+                continue;
+            };
+            if sending.opening != opening {
+                if storage::is_stored(&self.storage, &sending.plan).await? {
+                    self.sending = None;
+                } else {
+                    sending.plan = storage::plan(&self.storage, &sending.buckets).await?;
+                    sending.opening = opening;
+                    // What failed in the other database says nothing about this one.
+                    (sending.failures, sending.first_failure) = (0, None);
+                }
+                continue;
+            }
+            let result = self.storage.write(&ready, sending.plan.statements.clone());
+            if let Err(error) = result.await {
+                if sending.given_up(&error, self.give_up_after) {
+                    tracing::error!(%error, "a part of the resource history is lost");
+                    self.sending = None;
+                }
+                anyhow::bail!("resource history unavailable: {error}");
+            }
+            self.sending = None;
+        }
     }
 
-    fn flush_expired(&mut self, timestamp_ms: u64) -> anyhow::Result<()> {
-        self.database.store.healthy()?;
-        let mut pending = self.pending.clone();
-        let mut finished = FinishedBuckets::default();
-        pending.flush_expired(timestamp_ms, &mut finished);
-        self.commit(pending, finished, now_milliseconds())
+    /// Finalize the buckets of idle applications, or all of them.
+    async fn flush_expired(&mut self, timestamp_ms: u64) -> anyhow::Result<()> {
+        self.pending.flush_expired(timestamp_ms, &mut self.finished);
+        self.save().await
     }
 
-    /// Periodic maintenance finalizes idle applications and prunes by indexed
-    /// timestamp ranges. Shutdown also commits partial resource/energy buckets.
-    pub fn flush(&mut self, final_save: bool) -> anyhow::Result<()> {
+    /// Store what is complete now. The final save also stores buckets that are not full.
+    pub async fn flush(&mut self, final_save: bool) -> anyhow::Result<()> {
+        if self.storage.ready().is_err() {
+            return Ok(());
+        }
         self.flush_expired(if final_save {
             u64::MAX
         } else {
             now_milliseconds()
-        })?;
-        if final_save {
-            block_on(self.database.store.checkpoint())?;
-        }
-        Ok(())
+        })
+        .await
     }
 
-    pub fn query_window(
+    pub async fn query_window(
         &mut self,
         target_id: &str,
         since_ms: Option<u64>,
@@ -292,6 +297,7 @@ impl HistoryStore {
         cursor: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<HistoryPage> {
+        self.available()?;
         if since_ms
             .zip(until_ms)
             .is_some_and(|(start, end)| start > end)
@@ -302,35 +308,31 @@ impl HistoryStore {
             storage::timestamp(value).map_err(invalid)?;
         }
         let now = now_milliseconds();
-        self.flush_expired(now)?;
-        block_on(self.database.query_window(
-            target_id,
-            since_ms,
-            until_ms,
+        self.flush_expired(now).await?;
+        let window = storage::Window {
+            id: target_id,
+            since: since_ms,
+            until: until_ms,
             cursor,
-            limit.clamp(1, 10_000),
+            limit: limit.clamp(1, 10_000),
             now,
-        ))
+        };
+        storage::query_window(&self.storage, window).await
     }
 
-    pub fn energy_totals(
+    pub async fn energy_totals(
         &mut self,
         since_ms: u64,
         until_ms: u64,
     ) -> anyhow::Result<Vec<EnergyTotal>> {
+        self.available()?;
         storage::timestamp(since_ms).map_err(invalid)?;
         storage::timestamp(until_ms).map_err(invalid)?;
-        self.flush_expired(until_ms)?;
-        let mut totals = block_on(self.database.energy_totals(
-            since_ms,
-            until_ms,
-            now_milliseconds(),
-        ))?;
+        self.flush_expired(until_ms).await?;
+        let now = now_milliseconds();
+        let mut totals = storage::energy_totals(&self.storage, since_ms, until_ms, now).await?;
         for (id, point) in &self.pending.energy {
-            if point
-                .timestamp_ms
-                .saturating_add(ENERGY_BUCKET_MILLISECONDS)
-                >= since_ms
+            if point.timestamp_ms.saturating_add(ENERGY_POINT_MS) >= since_ms
                 && point.timestamp_ms <= until_ms
             {
                 totals.entry(id.clone()).or_default().add(
@@ -353,62 +355,104 @@ impl HistoryStore {
             .collect())
     }
 
+    fn available(&self) -> anyhow::Result<()> {
+        self.storage
+            .ready()
+            .map(drop)
+            .map_err(|error| unavailable_for_reading(error.into()))
+    }
+
     #[cfg(test)]
-    fn insert_points(
+    async fn insert_points(
         &mut self,
         id: String,
         points: impl IntoIterator<Item = ResourceHistoryPoint>,
     ) -> anyhow::Result<()> {
-        block_on(self.database.apply(
-            FinishedBuckets {
-                resources: points.into_iter().map(|p| (id.clone(), p)).collect(),
-                ..Default::default()
-            },
-            now_milliseconds(),
-            false,
-        ))
+        self.finished.extend(
+            points
+                .into_iter()
+                .map(|point| Bucket::Resources(id.clone(), Box::new(point), Rate::Watched)),
+        );
+        self.save().await
+    }
+}
+
+/// Whether the store will never take this write, however often it is sent.
+fn refused(error: &WriteError) -> bool {
+    matches!(
+        error,
+        WriteError::TooLarge
+            | WriteError::TableFull { .. }
+            | WriteError::NotAllowed(_)
+            | WriteError::Constraint(_)
+    )
+}
+
+/// One reading of all applications.
+struct Pass {
+    end_ms: u64,
+    duration_ms: u64,
+    rate: Rate,
+}
+
+fn minute(time_ms: u64) -> u64 {
+    time_ms / BACKGROUND_POINT_MS
+}
+
+impl PendingPoint {
+    /// When it is complete.
+    fn full_ms(&self) -> u64 {
+        self.timestamp_ms.saturating_add(self.rate.point_ms())
     }
 
-    #[cfg(test)]
-    fn prune(&mut self, now: u64) -> anyhow::Result<()> {
-        block_on(self.database.apply(FinishedBuckets::default(), now, true))
+    fn into_bucket(self, id: String) -> Option<Bucket> {
+        let rate = self.rate;
+        let point = Box::new(self.finish()?);
+        Some(Bucket::Resources(id, point, rate))
     }
 }
 
 impl PendingBuckets {
-    fn flush_expired(&mut self, now: u64, finished: &mut FinishedBuckets) {
-        for (id, pending) in self
-            .resources
-            .extract_if(|_, p| p.timestamp_ms.saturating_add(BUCKET_MILLISECONDS) <= now)
-        {
-            if let Some(point) = pending.finish() {
-                finished.resources.push((id, point));
-            }
+    /// Where a reading begins: at the end of the last one, if that is what it means.
+    fn begins(&self, end_ms: u64, duration_ms: u64) -> u64 {
+        let begins = end_ms.saturating_sub(duration_ms);
+        self.read_until
+            .filter(|last| *last < end_ms && last.abs_diff(begins) <= READINGS_MEET_MS)
+            .unwrap_or(begins)
+    }
+
+    fn flush_expired(&mut self, now: u64, finished: &mut VecDeque<Bucket>) {
+        for (id, pending) in self.resources.extract_if(|_, p| p.full_ms() <= now) {
+            finished.extend(pending.into_bucket(id));
         }
         for (id, pending) in self
             .energy
-            .extract_if(|_, p| p.timestamp_ms.saturating_add(ENERGY_BUCKET_MILLISECONDS) <= now)
+            .extract_if(|_, p| p.timestamp_ms.saturating_add(ENERGY_POINT_MS) <= now)
         {
-            finished.energy.push((id, pending.finish()));
+            finished.push_back(Bucket::Energy(id, pending.finish()));
         }
     }
 
     fn record(
         &mut self,
         id: &str,
-        timestamp_ms: u64,
-        duration_ms: u64,
+        pass: &Pass,
         usage: &ResourceUsage,
-        finished: &mut FinishedBuckets,
+        finished: &mut VecDeque<Bucket>,
     ) {
-        let energy_start = timestamp_ms - timestamp_ms % ENERGY_BUCKET_MILLISECONDS;
+        let &Pass {
+            end_ms: timestamp_ms,
+            duration_ms,
+            rate,
+        } = pass;
+        let energy_start = timestamp_ms - timestamp_ms % ENERGY_POINT_MS;
         if self
             .energy
             .get(id)
             .is_some_and(|p| p.timestamp_ms != energy_start)
             && let Some(pending) = self.energy.remove(id)
         {
-            finished.energy.push((id.to_owned(), pending.finish()));
+            finished.push_back(Bucket::Energy(id.to_owned(), pending.finish()));
         }
         let energy = self.energy.entry(id.to_owned()).or_default();
         energy.timestamp_ms = energy_start;
@@ -418,38 +462,46 @@ impl PendingBuckets {
             &usage.energy.energy_confidence,
         );
         let sample_start = timestamp_ms.saturating_sub(duration_ms);
-        let mut start = sample_start.max(timestamp_ms.saturating_sub(RETENTION_MILLISECONDS));
+        // If the clock was put back a little, the first part of the reading has its point.
+        let told = self.read_until.filter(|last| *last < timestamp_ms);
+        let mut start = sample_start
+            .max(told.unwrap_or_default())
+            .max(timestamp_ms.saturating_sub(RETENTION_MILLISECONDS));
         while start < timestamp_ms {
-            let bucket_start = start - start % BUCKET_MILLISECONDS;
-            let end = timestamp_ms.min(bucket_start.saturating_add(BUCKET_MILLISECONDS));
+            let rate = if self.watched == Some(minute(start)) {
+                Rate::Watched
+            } else {
+                rate
+            };
+            let bucket_start = start - start % rate.point_ms();
+            let end = timestamp_ms.min(bucket_start.saturating_add(rate.point_ms()));
             // A discontinuous sample starts a new bucket.
             self.finish_resource(id, finished, |p| {
                 p.timestamp_ms != bucket_start || p.end_ms != start
             });
             let pending = self.resources.entry(id.to_owned()).or_default();
             pending.timestamp_ms = bucket_start;
+            pending.rate = rate;
             pending.add(usage, start - sample_start..end - sample_start, duration_ms);
             pending.end_ms = end;
             start = end;
         }
         // Commit this target's bucket when it ends exactly at the sample.
         // Other expired targets were drained once at the start of the batch.
-        self.finish_resource(id, finished, |p| {
-            p.timestamp_ms.saturating_add(BUCKET_MILLISECONDS) <= timestamp_ms
-        });
+        self.finish_resource(id, finished, |p| p.full_ms() <= timestamp_ms);
     }
 
     /// Move a target's pending resource bucket to `finished` when `done`.
     fn finish_resource(
         &mut self,
         id: &str,
-        finished: &mut FinishedBuckets,
+        finished: &mut VecDeque<Bucket>,
         done: impl FnOnce(&PendingPoint) -> bool,
     ) {
         if self.resources.get(id).is_some_and(done)
-            && let Some(point) = self.resources.remove(id).and_then(PendingPoint::finish)
+            && let Some(pending) = self.resources.remove(id)
         {
-            finished.resources.push((id.to_owned(), point));
+            finished.extend(pending.into_bucket(id.to_owned()));
         }
     }
 }
@@ -464,44 +516,12 @@ impl PendingEnergy {
     }
     fn finish(self) -> EnergyHistoryPoint {
         EnergyHistoryPoint {
-            timestamp_ms: self.timestamp_ms.saturating_add(ENERGY_BUCKET_MILLISECONDS),
+            timestamp_ms: self.timestamp_ms.saturating_add(ENERGY_POINT_MS),
             energy_mwh: rounded(self.energy_mwh, 4),
             energy_source: available_label(self.energy_source),
             energy_confidence: available_label(self.energy_confidence),
         }
     }
-}
-
-fn new_cursor_epoch() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-fn encode_cursor(target_id: &str, timestamp_ms: u64, epoch: &str) -> anyhow::Result<String> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&HistoryCursor {
-        version: CURSOR_VERSION,
-        target_id: target_id.into(),
-        after_timestamp_ms: timestamp_ms,
-        epoch: epoch.into(),
-    })?))
-}
-fn decode_cursor(value: &str, target_id: &str, epoch: &str) -> anyhow::Result<u64> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(value)
-        .context("history cursor is not valid base64url")?;
-    let cursor: HistoryCursor<'_> =
-        serde_json::from_slice(&bytes).context("history cursor is not valid JSON")?;
-    anyhow::ensure!(
-        cursor.version == CURSOR_VERSION,
-        "history cursor version is unsupported"
-    );
-    anyhow::ensure!(
-        cursor.target_id == target_id,
-        "history cursor belongs to another target"
-    );
-    anyhow::ensure!(
-        cursor.epoch == epoch,
-        "history changed or expired; restart pagination without a cursor"
-    );
-    Ok(cursor.after_timestamp_ms)
 }
 
 pub fn now_milliseconds() -> u64 {
@@ -514,7 +534,11 @@ pub fn now_milliseconds() -> u64 {
 }
 
 #[cfg(test)]
+mod measure_tests;
+#[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod rate_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]

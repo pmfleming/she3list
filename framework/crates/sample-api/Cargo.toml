@@ -1,0 +1,25 @@
+[package]
+name = "sample-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A made-up api on the socket: the example to copy, and the framework's test of its macros"
+repository.workspace = true
+
+# No `serde_json`: what the macros write has none either, or this does not compile.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+shelllist-daemon-core = { path = "../shelllist-daemon-core" }
+
+[build-dependencies]
+shelllist-daemon-core = { path = "../shelllist-daemon-core" }
+
+[dev-dependencies]
+shelllist-daemon-core = { path = "../shelllist-daemon-core", features = ["rules"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

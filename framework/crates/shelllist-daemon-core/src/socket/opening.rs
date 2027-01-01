@@ -165,6 +165,19 @@ impl fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 impl Opening {
+    /// Made for a constant, see [`on_socket!`](crate::on_socket): the name of the crate, and
+    /// the digits that [`build_script`](super::build_script) gives.
+    ///
+    /// # Panics
+    /// When one of them is none.
+    #[must_use]
+    pub const fn of(name: &str, fingerprint: &str) -> Self {
+        Self {
+            name: ApiName::new(name),
+            fingerprint: Fingerprint::from_hex(fingerprint),
+        }
+    }
+
     #[must_use]
     pub fn encode(&self) -> [u8; OPENING_BYTES] {
         let mut block = [0; OPENING_BYTES];

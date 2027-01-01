@@ -1,20 +1,22 @@
-use super::{ApplicationService, Arc, Duration, HistoryStore, Ordering, now_milliseconds, time};
-use crate::model::ResourceUsage;
+use super::{ApplicationService, Arc, Duration, History, Ordering, now_milliseconds, time};
+use crate::{
+    model::ResourceUsage,
+    persistence::testing::{Fixture, LONG},
+};
 use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers()
 -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("history.json");
-    let service = ApplicationService::build(false);
-    *service.history.lock().await = HistoryStore::load(Some(path.clone())).into();
+    let fixture = Fixture::new().await;
+    let service = ApplicationService::build_with(fixture.databases());
     let t = now_milliseconds() / 15_000 * 15_000 - 60_000;
     service
         .history
         .lock()
         .await
-        .record("app", t, 1.0, &ResourceUsage::default())?;
+        .record("app", t, 1.0, &ResourceUsage::default())
+        .await?;
     let mut old_writer = Arc::clone(&service.history).lock_owned().await;
     let (sample_done, release_sample) = oneshot::channel();
     let sampler_service = Arc::clone(&service);
@@ -25,6 +27,7 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
             .lock()
             .await
             .record("app", t + 15_000, 1.0, &ResourceUsage::default())
+            .await
             .unwrap();
     });
     service.background_tasks.lock().unwrap().push(sampler);
@@ -32,7 +35,7 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
     let shutdown = tokio::spawn(async move {
         stopping.shutdown().await;
     });
-    time::timeout(Duration::from_secs(2), async {
+    time::timeout(LONG, async {
         while !service.stopping.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
@@ -41,18 +44,14 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
     assert!(!shutdown.is_finished());
     sample_done.send(()).unwrap();
     // An older write finishes while shutdown is waiting for serialization.
-    old_writer.flush(false)?;
+    old_writer.flush(false).await?;
     drop(old_writer);
-    time::timeout(Duration::from_secs(2), shutdown).await??;
-    *service.history.lock().await = HistoryStore::load(None).into();
-    let mut loaded = HistoryStore::load(Some(path));
-    assert_eq!(
-        loaded
-            .query_window("app", None, None, None, 10)?
-            .points
-            .len(),
-        2
-    );
+    time::timeout(LONG, shutdown).await??;
+    // The database is closed, so another process can have it at once.
+    let fixture = Fixture::again(fixture.directory).await;
+    let mut loaded = History::new(Arc::clone(&fixture.storage));
+    let page = loaded.query_window("app", None, None, None, 10).await?;
+    assert_eq!(page.points.len(), 2);
     assert!(service.request_permit().await.is_err());
     assert!(
         service
@@ -70,57 +69,41 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
     Ok(())
 }
 
+/// A caller of the socket goes away in the middle of the write that its question needed.
 #[tokio::test]
-async fn cancelled_history_caller_does_not_release_the_running_worker() -> anyhow::Result<()> {
-    let service = ApplicationService::build(false);
-    let t = now_milliseconds() / 15_000 * 15_000 + 60_000;
+async fn cancelled_history_caller_loses_nothing() -> anyhow::Result<()> {
+    let fixture = Fixture::new().await;
+    let service = ApplicationService::build_with(fixture.databases());
+    let t = now_milliseconds() / 15_000 * 15_000 - 120_000;
     service
         .history
         .lock()
         .await
-        .record("app", t + 1000, 1.0, &ResourceUsage::default())?;
-    let mut history = Arc::clone(&service.history).lock_owned().await;
-    let (started, ready) = oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let caller = tokio::spawn(async move {
-        tokio::task::spawn_blocking(move || {
-            started.send(()).unwrap();
-            blocked.recv().unwrap();
-            history.flush(true)
-        })
-        .await
-        .unwrap()
-    });
-    ready.await?;
-    caller.abort();
-    assert!(caller.await.unwrap_err().is_cancelled());
-    assert!(service.history.try_lock().is_err());
-    let stopping = Arc::clone(&service);
-    let final_save = tokio::spawn(async move {
-        stopping.save_history_final().await;
-    });
-    tokio::task::yield_now().await;
-    assert!(!final_save.is_finished());
-    release.send(())?;
-    time::timeout(Duration::from_secs(5), final_save).await??;
-    assert_eq!(
-        service
-            .history
-            .lock()
-            .await
-            .query_window("app", None, None, None, 10)?
-            .points
-            .len(),
-        1
-    );
+        .record("app", t + 1000, 1.0, &ResourceUsage::default())
+        .await?;
+    for polls in 0..20 {
+        let mut asked = std::pin::pin!(
+            service.resource_history(serde_json::from_str(r#"{"target_id":"app"}"#)?)
+        );
+        for _ in 0..polls {
+            if futures::poll!(asked.as_mut()).is_ready() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+    let mut history = service.history.lock().await;
+    time::timeout(Duration::from_secs(60), history.flush(false)).await??;
+    let page = history.query_window("app", None, None, None, 10).await?;
+    assert_eq!(page.points.len(), 1);
+    assert_eq!(page.points[0].resources.sample_count, 1);
     Ok(())
 }
 
 #[tokio::test]
 async fn shutdown_rejects_prepared_actions_waiting_for_admission() {
     use futures::{pin_mut, poll};
-    let service = ApplicationService::build(false);
-    *service.history.lock().await = HistoryStore::load(None).into();
+    let service = ApplicationService::build();
     let request = service.request_permit().await.unwrap();
     let mut events = service.subscribe_operations();
     let registry = service.operations.lock().await;

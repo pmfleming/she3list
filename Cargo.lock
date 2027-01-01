@@ -346,6 +346,7 @@ dependencies = [
  "shelllist-daemon-core",
  "shelllist-daemon-tokio",
  "shelllist-hyprland",
+ "store",
  "tempfile",
  "tokio",
  "tracing",
@@ -6990,6 +6991,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sample-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "schemars"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7242,6 +7251,7 @@ name = "shelllist-daemon-core"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "proc-macro2",
  "proptest",
  "rustix 1.1.6",
  "schemars",

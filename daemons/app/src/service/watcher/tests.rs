@@ -96,7 +96,7 @@ async fn loss_refreshes_and_session_loss_reaches_normal_shutdown() {
         live: "new".into()
     })));
     assert_eq!(state.windows.connection, Connection::Closed);
-    let service = super::super::ApplicationService::build(false);
+    let service = super::super::ApplicationService::build();
     service.compositor_failed(state.windows.fatal.take().unwrap());
     // It remains observable even when it arrived before the daemon starts waiting.
     let error = service.compositor_failure().await;

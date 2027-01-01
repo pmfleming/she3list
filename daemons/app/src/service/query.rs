@@ -223,8 +223,7 @@ impl<'a> Candidate<'a> {
     fn category(&self) -> &str {
         self.entry.map_or("shell", |entry| {
             self.preferences
-                .filter(|value| value.category_set)
-                .map(|value| value.category.as_str())
+                .and_then(ApplicationSettings::category_name)
                 .unwrap_or_else(|| inferred_category(&entry.categories))
         })
     }
@@ -276,7 +275,8 @@ impl<'a> Candidate<'a> {
             default_workspace_id: self
                 .entry
                 .and(self.preferences)
-                .and_then(|value| value.workspace_id.clone()),
+                .and_then(ApplicationSettings::workspace)
+                .map(|workspace| workspace.to_string()),
             id: self.id.into_owned(),
         }
     }

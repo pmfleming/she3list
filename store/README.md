@@ -375,7 +375,7 @@ setting.
 ## Checking the proofs
 
 The pure core in `logic/` states what it promises in `#[contract]` attributes. They are
-proved in Lean, except for those that SPECS.md marks as not proved yet. With `tv` from `lenses/tv` and the proof repository:
+proved in Lean, in `proofs/StoreLogic` at the root of the repository. With `tv` from `lenses/tv`:
 
 ```text
 tv prove            check the proofs again and record the results

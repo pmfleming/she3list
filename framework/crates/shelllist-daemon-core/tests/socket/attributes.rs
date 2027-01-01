@@ -1,4 +1,4 @@
-//! Why four attributes of serde are forbidden on types that cross the socket. A rule
+//! Why these attributes of serde are forbidden on types that cross the socket. A rule
 //! over the sources of `api/` can point here.
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::{Body, CannotRead, CannotWrite};
@@ -45,6 +45,42 @@ fn skip_serializing_if_may_also_be_noticed() {
     };
     let read = Body::write(&sent, 100).unwrap().read::<Skipping>();
     assert_eq!(read, Ok(sent), "a test with a value there proves nothing");
+}
+
+/// The same mistake, made for every value and not only for some.
+#[test]
+fn a_field_that_only_one_side_has_moves_the_others() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct NotWritten {
+        #[serde(skip_serializing)]
+        limit: u8,
+        percent: u8,
+        watts: u16,
+    }
+    let sent = NotWritten {
+        limit: 9,
+        percent: 1,
+        watts: 300,
+    };
+    let read = Body::write(&sent, 100).unwrap().read::<NotWritten>();
+    let wrong = NotWritten {
+        limit: 1,
+        percent: 172,
+        watts: 2,
+    };
+    assert_eq!(read, Ok(wrong));
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct NotRead {
+        #[serde(skip_deserializing)]
+        limit: u8,
+        percent: u8,
+    }
+    let sent = NotRead {
+        limit: 9,
+        percent: 1,
+    };
+    let read = Body::write(&sent, 100).unwrap().read::<NotRead>();
+    assert_eq!(read, Err(CannotRead::TooLong));
 }
 
 #[test]
@@ -104,6 +140,12 @@ fn tag_with_content_cannot_be_read() {
     assert_eq!(written.read::<Beside>(), Err(CannotRead::Type));
 }
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "why it is closed"
+)]
 #[test]
 fn an_untyped_value_cannot_be_read() {
     let written = Body::write(&serde_json::json!("text"), 100).unwrap();
