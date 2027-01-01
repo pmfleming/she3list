@@ -3,7 +3,7 @@
 use audio_core::gate::Gate as Stands;
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Kind, Shape, ThingId};
-use audio_core::show::{End, Pin};
+use audio_core::show::{End, Pin, Why};
 use audio_core::wish::Wish;
 use frame::looks::{
     Block, CommandLook, Commands, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook,
@@ -220,7 +220,8 @@ impl Audio {
                 _ => None,
             };
             jack = if moves { Flow::Meant } else { flow };
-            let kept = model.pin(thing) != Pin::None;
+            let pin = model.pin(thing);
+            let kept = pin != Pin::None;
             (seat.sign, seat.value) = if here && thing.told.paused {
                 (Some(Sign::Pause), self.words.show("Paused"))
             } else if here && thing.told.muted == Some(true) {
@@ -240,7 +241,8 @@ impl Audio {
             seat.says = all([
                 (here && seat.value.is_empty()).then(|| Self::percent(level).to_string()),
                 (!here).then(|| match at {
-                    _ if kept => self.voice().goes(thing, true),
+                    _ if pin == Pin::Stays => self.words.say("Stays there"),
+                    _ if pin == Pin::Waits => self.voice().goes(thing, true),
                     Some(at) => self.words.fill("On {}", &[&self.voice().name(at)]),
                     None => self.words.say("No output"),
                 }),
@@ -554,7 +556,9 @@ impl Audio {
                 paused.then(|| self.words.say("Paused")),
                 (thing.told.call && thing.told.kind != Kind::Program)
                     .then(|| self.words.say("Call quality")),
-                unsure.then(|| self.words.say("Not confirmed")),
+                // Mostly that is why the field does not apply now, and then the reason says it.
+                (unsure && model.why(Wish::Level) != Some(Why::Unsure))
+                    .then(|| self.words.say("Not confirmed")),
             ]),
         }
     }

@@ -104,7 +104,14 @@ monitor, USB". It is the first of these that tells all of that name apart:
 1. what it is: "Output", "Microphone", "Program";
 2. how it is connected;
 3. what it plays, or its whole name;
-4. a number, in the order in which they came.
+4. a number, in the order in which they came: "No. 2".
+
+A thing can also be called as a part of the panel is: "Microphone" as the heading of the list,
+"Sound" as a tab, "Follows" as the first place that a program can go to. Then the same words
+stand after its name, by the same order, also if it is the only one of that name. That it is a
+microphone does not tell it from the heading over the microphones, so there how it is
+connected comes first: "Microphone, USB". The place that a program waits for can have the
+name of a device that is here; it is "Desk monitor, Not here".
 
 A thing that was told without a name is called by its whole name, or else by its key. What is
 said once, when something was done, came or went, has the name alone: "Sound on Desk
@@ -112,8 +119,18 @@ monitor · 55%".
 
 So everything that a screen reader is told of has a name of its own. The fields say whose
 they are: "Level of …", "Sound of …", "Where … plays", "What plays, beside …".
-Only a device that is called as a heading of the list is, "Microphone", shares its name with
-that heading.
+
+### What a screen reader is told of the pictures
+
+The waves are a slider with the level as its value. The programs beside a device, and the
+places that a program can go to, are a list of things, and each of them is told by itself:
+its name, what is written under it, and in words what only its line, its colour or its sign
+shows, such as "On Laptop speaker · Would move here" or "Stays there". A press on one by the
+screen reader is a press in its middle. The list itself says where the marker is, "At Plover
+buds, 3 of 4", and how many are not seen.
+
+In a row every sign has words: "Call quality", "Somebody listens", "Stays on Desk monitor".
+A level in another colour says "Asked for" or "Not confirmed" beside the number.
 
 ### An empty socket
 
@@ -440,7 +457,9 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
 | `audio.mic.again` | A press right after a microphone was shut does not open it. | |
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
-| `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. | P |
+| `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. What is called as a part of the panel is told from that part. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. | P |
+| `audio.told.marker` | While a program or a place to go to is being chosen, the picture tells where the marker is, and of how many. | |
+| `audio.told.seen` | What a line, a colour or a sign shows is also told in words. | |
 | `audio.list.empty` | An empty socket has a row only if the setting says so, or while it is in use. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |

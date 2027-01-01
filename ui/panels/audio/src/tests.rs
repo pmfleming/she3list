@@ -1332,6 +1332,94 @@ fn a_place_that_is_not_here_is_told_from_one_of_its_name() {
     }
 }
 
+// ---- What is told of the picture ----
+
+/// What is told of the thing with this name, beside it.
+fn described(desk: &mut Desk, name: &str) -> String {
+    let all = tree::named(&tree::tree(&mut desk.cx()));
+    let found = all.iter().find(|it| it.0 == name);
+    let (_, thing) = found.unwrap_or_else(|| panic!("no {name}: {all:?}"));
+    tree::said(thing, "description").to_owned()
+}
+
+/// `audio.told.marker`: where the marker is changes with every step, so it is heard.
+#[test]
+fn a_marker_that_moves_is_told() {
+    let mut desk = Desk::open();
+    let route = "Where Burrow plays";
+    desk.choose("Burrow").keys("right");
+    assert_eq!(described(&mut desk, route), "", "the marker is on none");
+    desk.keys("alt-e");
+    for (key, place) in [
+        ("home", "At Follows, 1 of 4"),
+        ("down", "At Laptop speaker, 2 of 4"),
+        ("down", "At Plover buds, 3 of 4"),
+        ("end", "At Desk monitor, 4 of 4"),
+    ] {
+        desk.keys(key);
+        assert_eq!(described(&mut desk, route), place);
+    }
+    desk.keys("escape");
+    assert_eq!(described(&mut desk, route), "");
+
+    // Also beside a device, and with more programs than are seen.
+    let mut desk = Desk::before(crowd());
+    desk.keys("right");
+    desk.press(PLAYS, (90., picture::COLUMN - 10.));
+    let all = desk.look(|it| {
+        let audio = it.panel();
+        let all = audio.model.beside().into_iter();
+        all.map(|id| audio.voice().name(id)).collect::<Vec<_>>()
+    });
+    let count = all.len();
+    assert!(count > flow::MOST);
+    for (key, at) in [("home", 1), ("down", 2), ("end", count), ("up", count - 1)] {
+        desk.keys(key);
+        let says = described(&mut desk, "What plays, beside Laptop speaker");
+        let marker = format!("At {}, {at} of {count}", all[at - 1]);
+        assert!(says.starts_with(&marker), "{says}, not {marker}");
+    }
+}
+
+/// `audio.told.seen`: what a line, a colour or a sign shows of a seat is told in words, and
+/// nothing is said twice.
+#[test]
+fn what_only_a_look_shows_is_told() {
+    let mut desk = Desk::open();
+    desk.change(|it| {
+        it.of("burrow").goal = Some(Goal {
+            key: letters("buds"),
+            name: letters(BUDS),
+        });
+        it.of("tidewater").muted = Some(true);
+        it.changed();
+    });
+    desk.choose(MONITOR).keys("right");
+    let beside = |name: &str, place: &str| format!("What plays, beside {name}: {place}");
+    for (name, says) in [
+        ("Burrow", "Plover buds · Stays there"),
+        ("Tidewater", "On Laptop speaker · Would move here"),
+    ] {
+        assert_eq!(described(&mut desk, &beside(MONITOR, name)), says);
+    }
+    desk.keys("escape").choose(SPEAKER).keys("right");
+    let muted = beside(SPEAKER, "Tidewater");
+    assert_eq!(described(&mut desk, &muted), "Muted");
+    desk.keys("escape").choose("Burrow").keys("right");
+    let there = format!("Where Burrow plays: {BUDS}");
+    assert_eq!(described(&mut desk, &there), "Stays there");
+    for (row, says) in [
+        (
+            "Burrow",
+            "Stays on Plover buds · Listens, hears nothing · 100%",
+        ),
+        ("Tidewater", "Muted"),
+        (SPEAKER, "In use · 85%"),
+    ] {
+        assert_eq!(described(&mut desk, row), says);
+    }
+}
+
 // ---- Programs ----
 
 #[test]
