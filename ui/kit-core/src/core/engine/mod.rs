@@ -343,7 +343,7 @@ module_contract! {
               Turn AnyDrawing NoAct now e i es e' →
                 (∀ id v, .Save id v ∈ es →
                   id = f.id ∧ Shows e k v ∧ HoldsNow e k v ∧ f.mixed = false ∧ d.mixed = none) ∧
-                (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val → ¬ Shows e k (Began d) →
+                (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val → ¬ Shows e k d.before →
                   e'.edit = none ∧ e'.field = some k ∧ (∀ id v, .Save id v ∉ es) ∧
                     (CanShow e k (Began d) → Shows e' k (Began d)))
     "#,

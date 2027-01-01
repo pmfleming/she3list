@@ -88,7 +88,7 @@ abbrev Sentence := core.say.Source × core.say.Say × core.say.Tone
 /-- What the bar could say outside a question, the most important first: why something was refused, a
 wrong value, a failed save, a save on its way, news, what the pointer is on, the marked field. -/
 def Sentences (e : core.engine.Engine) : List (Result (Option Sentence)) :=
-  [core.engine.speak.Engine.refusal e, core.engine.speak.Engine.says_wrong e,
+  [core.engine.speak.Engine.refusal e, core.engine.speak.Engine.says_invalid e,
    core.engine.speak.Engine.says_failed e, core.engine.speak.Engine.says_saving e,
    core.engine.speak.Engine.news e, core.engine.speak.Engine.says_pointed e,
    core.engine.speak.Engine.says_field e]
@@ -127,6 +127,17 @@ def Brings (e : core.engine.Engine) (n : core.field.Field) (v : core.field.Value
     core.engine.focus.Engine.in_settings e = ok settings ∧
     core.engine.draw.Engine.kept e owner n.id settings = ok saved ∧
     (saved = some v ∨ (saved = none ∧ core.field.Control.value n.control = ok v))
+
+/-- This saves the open edit: Enter, Tab, Shift Tab, or the panel by itself. -/
+def SavesEdit : core.input.Input → Prop
+  | .Key press => press.alt = false ∧ (press.key = .Enter ∧ press.shift = false ∨ press.key = .Tab ∧ press.ctrl = false)
+  | .Act .Save => True
+  | _ => False
+
+/-- Tab was pressed in the field `f`, which does something and does not say that Tab keeps its value. -/
+def TabDrops (f : core.field.Field) : core.input.Input → Prop
+  | .Key press => press.key = .Tab ∧ f.acts = true ∧ f.tab_keeps = false
+  | _ => False
 
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=
@@ -178,8 +189,8 @@ far away, and what the panel does to values. -/
 def OnPurpose (e : core.engine.Engine) : core.input.Input → Prop
   | .Key press => press.key = .Escape
   | .DragEnd => ∃ g, e.gesture = some g ∧ g.away = true
-  | .Act (.Put _ _) | .Act (.Set _ _) | .Act (.Remember _ _ _) | .Act (.Wrong _ _) | .Act (.Failed _ _)
-  | .Act .Forget | .Act (.Context _) | .Act (.Hold _ _) | .Act .Reset => True
+  | .Act (.Put _ _) | .Act (.Set _ _) | .Act (.Remember _ _ _) | .Act (.Invalid _ _) | .Act (.Failed _ _)
+  | .Act .Forget | .Act (.Context _) | .Act (.EditPart _ _) | .Act .Reset => True
   | _ => False
 
 /-- The sentence says that the field called `label` was left unchanged. -/
