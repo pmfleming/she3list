@@ -8,6 +8,7 @@ use gpui::{
     AnyElement, App, Bounds, IntoElement as _, ParentElement as _, PathBuilder, Pixels,
     Styled as _, canvas, div, point, px,
 };
+use kit::because;
 use kit::head::Tile;
 use kit::page::Gauge;
 use kit::reason::Reason;
@@ -182,7 +183,7 @@ impl Host for Vents {
                 told: false,
                 look: Look {
                     asleep: true,
-                    why: None,
+                    why: Some(w.why(because!("The fans are read all the time"))),
                     goto: None,
                 },
                 own_keys: log,

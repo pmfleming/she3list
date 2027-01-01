@@ -2959,6 +2959,7 @@ dependencies = [
  "anyhow",
  "async-net",
  "env_logger",
+ "frame",
  "futures",
  "gpui",
  "gpui_platform",

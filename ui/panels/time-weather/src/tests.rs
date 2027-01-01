@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frame::PanelView;
+use frame::unsaid::nothing_unsaid;
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -296,8 +297,9 @@ impl Desk {
         self.asked.borrow_mut().drain(..).collect()
     }
 
-    /// The record, the engine and the screen say the same.
+    /// The record, the engine and the screen say the same, and what sleeps says why.
     fn check(&mut self, step: &str) {
+        nothing_unsaid(&format!("after {step}"));
         let wrong = self.look(|it| {
             let (engine, panel) = (it.engine(), it.panel());
             let model = &panel.model;

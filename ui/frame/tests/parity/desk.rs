@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use frame::unsaid::nothing_unsaid;
 use frame::{FrameEvent, PanelView, text};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, EntityInputHandler as _, Focusable as _, Keystroke, Modifiers,
@@ -138,6 +139,7 @@ impl Desk {
         for step in steps.split_whitespace() {
             self.step(step);
             self.compare(step);
+            nothing_unsaid(step);
         }
     }
 

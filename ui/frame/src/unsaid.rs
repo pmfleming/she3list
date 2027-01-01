@@ -90,3 +90,92 @@ pub fn nothing_unsaid(place: &str) {
         unsaid.join("\n")
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use kit::because;
+    use kit::reason::Reason;
+    use kit_core::core::engine::Engine;
+    use kit_core::core::ids::{Label, StateId};
+    use kit_core::core::input::{Act, Effect};
+    use kit_core::core::view::View;
+    use kit_core::desk::Host;
+    use kit_core::desk::words::Texts;
+
+    use super::{because, nothing_unsaid, unsaid};
+    use crate::looks::Looks;
+    use crate::words::{Instead, Words};
+
+    /// A panel that has only words.
+    struct Panel(Words);
+
+    impl Texts for Panel {
+        fn text(&self, label: Label) -> String {
+            self.0.text(label)
+        }
+        fn title(&self) -> String {
+            String::new()
+        }
+    }
+
+    impl Host for Panel {
+        fn draw(&mut self, _: StateId) -> View {
+            unreachable!("nothing is drawn here")
+        }
+        fn hear(&mut self, _: &Engine, _: &Effect) -> Vec<Act> {
+            Vec::new()
+        }
+    }
+
+    impl Looks for Panel {
+        fn reason(&self, why: Label) -> Option<Reason> {
+            self.0.reason(why)
+        }
+    }
+
+    /// What is drawn for this reason, and what is kept of it.
+    fn kept(why: impl FnOnce(&mut Words) -> Option<Label>) -> (String, Vec<String>) {
+        let mut words = Words::new(Instead::new());
+        let why = why(&mut words);
+        let drawn = because(&Panel(words), why, "Play");
+        (drawn.to_string(), unsaid())
+    }
+
+    #[test]
+    fn a_proper_reason_is_drawn_and_nothing_is_kept() {
+        let (drawn, kept) = kept(|words| Some(words.why_of(because!("{} plays"), &["Moss"])));
+        assert_eq!((&drawn[..], kept.len()), ("Moss plays", 0));
+        nothing_unsaid("here");
+    }
+
+    #[test]
+    fn what_has_no_reason_is_found() {
+        let (drawn, kept) = kept(|_| None);
+        assert_eq!(drawn, "Play is not available");
+        assert_eq!(kept, ["\"Play\" sleeps without a reason"]);
+    }
+
+    #[test]
+    fn a_reason_that_nobody_counted_is_found() {
+        let (drawn, kept) = kept(|words| Some(words.label("Not now")));
+        assert_eq!(drawn, "Not now");
+        assert!(kept[0].contains("not made with `Words::why`"), "{kept:?}");
+    }
+
+    /// Two short sentences can be a long one together.
+    #[test]
+    fn a_reason_of_two_sentences_is_counted_whole() {
+        let (_, kept) = kept(|words| {
+            let inner = words.because(because!("{} cannot be started from here"), &["Moss"]);
+            Some(words.keep_reason(inner.within(because!("Wait a while: {}"))))
+        });
+        assert!(kept[0].contains("has 9 words"), "{kept:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "the state \"off\": what sleeps says why")]
+    fn what_is_kept_fails_a_test() {
+        because(&Panel(Words::new(Instead::new())), None, "Play");
+        nothing_unsaid("the state \"off\"");
+    }
+}

@@ -1,5 +1,6 @@
 //! What a screen reader is told of every state of every panel.
 
+use frame::unsaid::nothing_unsaid;
 use gpui::{AnyView, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
 
 struct Root(AnyView);
@@ -37,6 +38,21 @@ fn told(cx: &mut TestAppContext, scenes: &str) -> Vec<(String, serde_json::Value
     }
     assert!(!all.is_empty(), "no scene begins with {scenes:?}");
     all
+}
+
+/// The reason is that of the panel, and not one that the frame puts in its place.
+#[gpui::test]
+fn what_sleeps_in_a_scene_says_why(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        kit::init(cx).expect("the font");
+        cx.set_reduce_motion(true);
+    });
+    for scene in gallery::scenes() {
+        let build = scene.build.clone();
+        cx.open_window(scene.size, |window, cx| Root(build(window, cx)));
+        cx.run_until_parked();
+        nothing_unsaid(&format!("the scene {}", scene.name));
+    }
 }
 
 /// The sheet of the sample shows pictures of buttons. They do nothing.
