@@ -192,7 +192,7 @@ the first start. With the move the new namespace starts empty. Then
 * the rows of `artifacts` are gone: images already in the picture folder are not cleaned up
   any more.
 
-Settings are in `settings.json`, not in the database, and stay.
+The limits are in the database and have to be taken over; whether to record is a file, and stays.
 
 ## What must work without the store
 
@@ -234,8 +234,8 @@ In `tests/turso_storage.rs` unless another place is named.
 | An uncertain write closes the store | `history_store::database::tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |
 | A failed write loses one copy, not the recording | `capture::worker::tests::definite_storage_failure_drops_one_capture_and_keeps_capturing`, `history::capture::tests::rolled_back_insert_is_a_definite_drop_and_the_next_capture_is_stored` |
 | An uncertain one stops the recording | `capture::worker::tests::uncertain_storage_failure_latches_and_requires_restart` |
-| Broken settings: recording stays paused | `settings::tests::corrupt_settings_degrade_to_paused_store_limits_and_save_repairs_them` |
-| Limits cannot be applied: recording stays paused | `settings::tests::retention_is_applied_directly_and_failure_stays_paused` |
+| Broken settings: recording stays paused | `settings::tests::a_file_that_cannot_be_read_pauses_until_a_choice_is_saved` |
+| Limits cannot be applied: nothing changes, recording goes on | `settings::tests::retention_is_applied_directly_and_failure_changes_nothing` |
 | Callers hear of an outage and of its end once | `daemon::subscription::tests::history_state_emits_initial_changes_outages_and_recovery_once` |
 | Killed during a large write, file system full, damaged file | all of `tests/turso_faults.rs` |
 | Export and import | `history_store::archive::tests` |

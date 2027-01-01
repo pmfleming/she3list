@@ -184,8 +184,8 @@ async fn start_ask_stop() {
                 max_entries: Some(7),
                 ..SettingsUpdate::default()
             };
-            let saved = || std::fs::read(config.settings.as_ref().unwrap()).ok();
-            let settings = saved();
+            let saved = || std::fs::read(config.recording.as_ref().unwrap()).ok();
+            let recording = saved();
             for refused in [
                 refusal::<SetPaused>(&mut stream, &paused).await,
                 refusal::<UpdateSettings>(&mut stream, &limits).await,
@@ -193,7 +193,7 @@ async fn start_ask_stop() {
                 assert!(refused.contains("history is damaged"), "{refused}");
             }
             // A call that is refused has saved nothing.
-            assert_eq!(saved(), settings);
+            assert_eq!(saved(), recording);
             let challenge = ask::<WipePrepare>(&mut stream, &json!({})).await;
             let wipe = WipeParams {
                 challenge_id: challenge.id,

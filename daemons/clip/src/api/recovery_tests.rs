@@ -165,7 +165,7 @@ async fn recording_goes_on_after_a_wipe_that_leaves_something_or_does_not_happen
         let api = ApiService::with_settings(
             backend.clone(),
             crate::settings::SettingsManager::with_store(
-                folder("state/settings.json"),
+                folder("state/recording"),
                 Arc::new(Switch(true.into(), store.clone())),
                 store.clone(),
             ),

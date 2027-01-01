@@ -61,17 +61,18 @@ physical-device power-loss or real-login test.
 - Default retention: 1,000 regular entries, 100 favorites, 16 MiB per entry,
   256 MiB total payload. Hard per-entry ceiling: 64 MiB, including capture and
   settings. Byte pressure can evict favorites after regular entries.
-- Fresh/missing preferences default to **paused**. The settings file decides about the limits;
-  those stored in the history hold only while there is no readable file. An unreadable or
-  invalid file fails closed without disabling the API: capture stays paused, retention adopts
-  the limits the store last enforced (nothing is pruned), `settings.get` reports
-  `load_error`, and the next pause/resume or settings update rewrites the file. The same
-  holds if the file is missing beside a history that has entries or limits of its own. Only
-  if the history has lost its limits too, the default ones hold: nothing is removed at the
-  start, but the next recorded entry removes all above them, and `load_error` says how many
-  that is.
-  Explicitly resume capture through Shelllist. Existing valid pause/private intent
-  is respected; no native Ringboard settings are adopted.
+- **The limits are stored in the history** and nowhere else, with the choice whether the list
+  leaves out the picture that came of an entry. A history that has lost them, or has some that
+  no history can have, gets the default ones. Nothing is removed at the start then, but the
+  next recorded entry removes the oldest above them; `excess` in `settings.get` says how many
+  that is, so that higher limits can be set before. After `reset-store` the new history
+  has the default limits too.
+- **Whether to record** is one word, `on`, `paused` or `private`, in
+  `$XDG_STATE_HOME/clip-daemon/recording`. It is a file and not part of the database because it
+  is the person's choice and not the history's: it must be known also when the history cannot be
+  read, and hold on after a wipe, `reset-store` or a restored history. Without the file, or
+  with something else in it, recording is **paused** until somebody switches it on; `load_error`
+  in `settings.get` says so if the file is there but of no use.
 - Pause/private acknowledgement fences in-flight submissions. Resume skips the
   existing selection, so private-interval content is not replayed. Explicit copy,
   publication and edits remain independent of automatic capture.
@@ -121,7 +122,7 @@ or 2), nothing is deleted, replaced, moved or added, and
 **the daemon runs without a history**: publishing and settings work, nothing is recorded, and
 everything about the history is refused as `history-unavailable` with the reason, also a wipe.
 To switch recording on or to change the limits is refused with it too, and saves nothing.
-`settings.get` has it in `retention.error`, subscribers get `unavailable`, and the log says it
+`settings.get` has it in `error` in the place of the limits, subscribers get `unavailable`, and the log says it
 once. This stays so until the person has decided and the daemon starts again; `reset-store`
 moves the damaged store aside. If the database is only busy, or the disk fails to read or
 write, the daemon ends with an error, and systemd starts it again.

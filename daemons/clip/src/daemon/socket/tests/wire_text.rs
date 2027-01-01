@@ -1150,10 +1150,10 @@ async fn record_gaps() -> Vec<(String, String)> {
 async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     let state = directory.join("state/clip-daemon");
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("settings.json"), "not json").unwrap();
+    std::fs::write(state.join("recording"), "perhaps").unwrap();
     let store = HistoryStore::open(&directory.join("store/history.db")).unwrap();
     let settings = SettingsManager::with_store(
-        Some(state.join("settings.json")),
+        Some(state.join("recording")),
         Arc::new(Dropping),
         store.clone(),
     );

@@ -34,7 +34,7 @@ impl Daemon {
         let backend = Arc::new(HistoryBackend::open(&config).unwrap());
         let capture = Arc::new(Controller::new(backend.clone()));
         let store = backend.store().unwrap();
-        let settings = SettingsManager::with_store(folder("settings.json"), capture.clone(), store);
+        let settings = SettingsManager::with_store(folder("recording"), capture.clone(), store);
         let api = ApiService::with_settings(backend.clone(), settings);
         api.initialize().await;
         Self {

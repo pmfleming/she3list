@@ -143,10 +143,10 @@ impl ApiService {
     /// Inject capture ownership without opening Wayland in API/unit-test constructors.
     pub fn with_capture(
         backend: actions::Backend,
-        settings: Option<std::path::PathBuf>,
+        recording: Option<std::path::PathBuf>,
         capture: Arc<dyn crate::capture::CaptureControl>,
     ) -> Self {
-        Self::with_settings(backend, SettingsManager::with_capture(settings, capture))
+        Self::with_settings(backend, SettingsManager::with_capture(recording, capture))
     }
 
     pub(crate) async fn initialize(&self) {

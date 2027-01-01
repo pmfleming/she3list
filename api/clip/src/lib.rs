@@ -113,9 +113,6 @@
 //! `test_support/clip-api-v1.json` is the frozen description of the contract. It is
 //! changed by hand and on purpose, never to make a test pass.
 //!
-//! [`replies::ClipboardSettings`] is also stored: the daemon keeps it as `settings.json`,
-//! so it must go on reading what an older version of itself wrote.
-//!
 //! # The order of the keys
 //!
 //! On the wire the keys of every object are sorted, because a [`serde_json::Value`]

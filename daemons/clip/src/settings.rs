@@ -14,7 +14,6 @@ use clip_api::{
     replies::{Capture, HistorySettings, UpdatedSettings},
 };
 pub use clip_api::{params::SettingsUpdate, replies::CaptureState};
-use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::AtomicFilePolicy;
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 
@@ -54,7 +53,9 @@ fn apply_update(update: SettingsUpdate, value: &StorePolicy) -> BackendResult<St
     })
 }
 
-/// What the person chose, apart from what the recording really does.
+/// What the person chose, apart from what the recording really does. It is stored as one word
+/// in a file, and not with the history: it has to be known too when the history cannot be read,
+/// and to outlive one that was wiped, moved aside or restored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Recording {
     On,
@@ -66,6 +67,15 @@ enum Recording {
 }
 
 impl Recording {
+    const ALL: [Self; 3] = [Self::On, Self::Paused, Self::Private];
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Paused => "paused",
+            Self::Private => "private",
+        }
+    }
     const fn paused(self) -> bool {
         !matches!(self, Self::On)
     }
@@ -460,29 +470,23 @@ fn validated_update<T: Copy + PartialOrd>(
     Ok(update.unwrap_or(current))
 }
 
-/// The choice as the file has it.
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    capture_paused: bool,
-    private_mode: bool,
-}
-
 fn load_recording(path: Option<&Path>) -> Result<Recording, String> {
     let Some(path) = path else {
         return Ok(Recording::default());
     };
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let stored = match fs::read(path) {
+        Ok(stored) => stored,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Recording::default()),
-        Err(_) => return Err("Clipboard settings could not be read".into()),
+        Err(error) => {
+            return Err(format!(
+                "The file that says whether to record could not be read: {error}"
+            ));
+        }
     };
-    let stored: Stored = serde_json::from_slice(&bytes)
-        .map_err(|_| "Clipboard settings file is invalid".to_owned())?;
-    Ok(match (stored.capture_paused, stored.private_mode) {
-        (false, false) => Recording::On,
-        (true, false) => Recording::Paused,
-        (true, true) => Recording::Private,
-        (false, true) => return Err("Clipboard settings file is invalid".into()),
+    let is = |choice: &Recording| stored.trim_ascii() == choice.word().as_bytes();
+    let known = Recording::ALL.into_iter().find(is);
+    known.ok_or_else(|| {
+        "The file that says whether to record has none of the words on, paused and private".into()
     })
 }
 
@@ -490,14 +494,9 @@ fn persist(path: Option<&Path>, recording: Recording) -> BackendResult<()> {
     let Some(path) = path else {
         return Ok(());
     };
-    let stored = Stored {
-        capture_paused: recording.paused(),
-        private_mode: recording.private(),
-    };
-    let bytes = serde_json::to_vec_pretty(&stored)
-        .map_err(|_| failed("Clipboard settings could not be encoded"))?;
-    shelllist_daemon_core::write_bytes_atomic(path, &bytes, AtomicFilePolicy::PRIVATE)
-        .map_err(|error| failed(format!("Clipboard settings could not be written: {error}")))
+    let line = format!("{}\n", recording.word());
+    shelllist_daemon_core::write_bytes_atomic(path, line.as_bytes(), AtomicFilePolicy::PRIVATE)
+        .map_err(|error| failed(format!("Whether to record could not be saved: {error}")))
 }
 
 #[cfg(test)]
@@ -747,7 +746,7 @@ mod tests {
     async fn start(folder: &std::path::Path) -> (super::HistoryStore, SettingsManager) {
         let store = super::HistoryStore::open(&folder.join("history.db")).unwrap();
         let capture = Arc::new(Opens(store.clone(), true.into()));
-        let file = folder.join("settings.json");
+        let file = folder.join("recording");
         let manager = SettingsManager::with_store(Some(file), capture, store.clone());
         manager.initialize().await.unwrap();
         manager.reconcile_capture().await.unwrap();
@@ -784,7 +783,7 @@ mod tests {
             copy(&store, n).unwrap();
         }
         store.shutdown().unwrap();
-        fs::remove_file(directory.path().join("settings.json")).unwrap();
+        fs::remove_file(directory.path().join("recording")).unwrap();
 
         let (store, manager) = start(directory.path()).await;
         assert!(manager.capture_state().unwrap().desired_paused);
@@ -866,19 +865,15 @@ mod tests {
     #[test]
     fn nobody_has_chosen_to_record_if_nothing_says_so() {
         let directory = tempdir().unwrap();
-        let path = directory.path().join("settings.json");
+        let path = directory.path().join("recording");
         assert_eq!(load_recording(None), Ok(Recording::Paused));
         assert_eq!(load_recording(Some(&path)), Ok(Recording::Paused));
         for chosen in [Recording::On, Recording::Paused, Recording::Private] {
             super::persist(Some(&path), chosen).unwrap();
             assert_eq!(load_recording(Some(&path)), Ok(chosen));
         }
-        for broken in [
-            "",
-            "{broken",
-            "{}",
-            r#"{"capture_paused":false,"private_mode":true}"#,
-        ] {
+        assert_eq!(fs::read(&path).unwrap(), b"private\n");
+        for broken in ["", "ON", "on on", "offline"] {
             fs::write(&path, broken).unwrap();
             load_recording(Some(&path)).unwrap_err();
         }
@@ -897,8 +892,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_that_cannot_be_read_pauses_until_a_choice_is_saved() {
         let directory = tempdir().unwrap();
-        let path = directory.path().join("settings.json");
-        fs::write(&path, b"{broken").unwrap();
+        let path = directory.path().join("recording");
+        fs::write(&path, b"perhaps").unwrap();
         let (store, manager) = start(directory.path()).await;
         assert!(manager.load_error().is_some());
         assert_eq!(manager.capture_state().unwrap().paused, Some(true));

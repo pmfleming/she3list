@@ -307,7 +307,7 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
     let recovery = capture.recovery_required();
     let settings =
-        crate::settings::SettingsManager::with_store(config.settings, capture.clone(), store);
+        crate::settings::SettingsManager::with_store(config.recording, capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
     // An uncertain capture commit latches capture for this process. Shut down
@@ -339,7 +339,7 @@ async fn run_without_history(
     let backend = Arc::new(HistoryBackend::without_history(&config, &damage));
     let reason = backend.store().err().unwrap_or(damage);
     tracing::error!(%reason, "clip-daemon starts without a history");
-    let settings = crate::settings::SettingsManager::without_history(config.settings, reason);
+    let settings = crate::settings::SettingsManager::without_history(config.recording, reason);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let result = serve(api, config.runtime_dir, stop, std::future::pending()).await;
     result.and(backend.shutdown().await.map_err(Into::into))
@@ -353,7 +353,7 @@ pub async fn run_with_capture(
     let result = serve(
         Arc::new(ApiService::with_capture(
             backend,
-            config.settings,
+            config.recording,
             capture.clone(),
         )),
         config.runtime_dir,
