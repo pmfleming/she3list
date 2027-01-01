@@ -1,57 +1,51 @@
 //! What the methods take.
-//!
-//! Fields are declared in the order in which a refusal counts them, and some types keep
-//! an odd name: `serde` puts both into the text of a refusal, which the frozen messages
-//! hold on to.
 use std::{fmt, path::PathBuf};
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::socket::Secret;
 
-const fn is_false(value: &bool) -> bool {
-    !*value
-}
+use crate::Hidden;
 
-const fn is_zero(value: &usize) -> bool {
-    *value == 0
-}
-
-const fn default_query_limit() -> usize {
-    100
-}
-
-/// Clipboard content in a message must not reach a log by way of `{:?}`.
-struct Hidden<'a>(&'a str);
-impl fmt::Debug for Hidden<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "<{} bytes>", self.0.len())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionParams {
     pub session_id: String,
 }
 
-/// A page of the history. Either by `offset`, or with `cursor_mode`, where the reply
-/// has the cursor of the next page and refuses it once the history has changed.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// Where a page begins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Page {
+    /// The first page. The answer has the cursor of the next one.
+    #[default]
+    First,
+    /// The page after that, in the same history. Once that has changed there is none.
+    After(Cursor),
+    /// Whatever stands there now, also when the history has changed since the page before.
+    At(usize),
+}
+
+/// The place after a page. It comes from the daemon and is given back as it is. It is good
+/// for two minutes, for the same question on the same connection, and only while the history
+/// stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub revision: u64,
+    pub offset: usize,
+    /// In seconds since the daemon was started.
+    pub expires: u64,
+    /// The question that it is for. Every start of the daemon counts them differently.
+    pub question: u64,
+}
+
+/// A page of the history.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryParams {
     /// At most [`crate::MAX_QUERY_BYTES`]. Finds a literal part of the text, in any case.
-    #[serde(default)]
     pub query: String,
-    /// Comes back in the reply, to tell a late page from the one that is wanted.
-    #[serde(default)]
+    /// Comes back in the answer, to tell a late page from the one that is wanted.
     pub generation: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub offset: usize,
+    pub page: Page,
     /// At most [`crate::MAX_QUERY_LIMIT`].
-    #[serde(default = "default_query_limit")]
     pub limit: usize,
-    #[serde(default)]
-    pub cursor_mode: bool,
-    pub cursor: Option<String>,
 }
 
 impl Default for QueryParams {
@@ -59,10 +53,8 @@ impl Default for QueryParams {
         Self {
             query: String::new(),
             generation: 0,
-            offset: 0,
-            limit: default_query_limit(),
-            cursor_mode: false,
-            cursor: None,
+            page: Page::First,
+            limit: 100,
         }
     }
 }
@@ -73,35 +65,27 @@ impl fmt::Debug for QueryParams {
             .debug_struct("QueryParams")
             .field("query", &Hidden(&self.query))
             .field("generation", &self.generation)
-            .field("offset", &self.offset)
+            .field("page", &self.page)
             .field("limit", &self.limit)
-            .field("cursor_mode", &self.cursor_mode)
-            .field("cursor", &self.cursor.is_some())
             .finish()
     }
 }
 
-/// A page of what a search has found by now; see [`crate::replies::Search`]. Ask again
-/// with the same text for what it has found since. Another text, or closing the
-/// connection, ends it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// A page of what a search has found by now; see [`crate::model::Search`]. Ask again with the
+/// same text for what it has found since. Another text, or closing the connection, ends it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchParams {
     /// Like that of [`QueryParams`]. Without a text this is the whole history.
-    #[serde(default)]
     pub query: String,
-    /// Comes back in the reply, to tell a late page from the one that is wanted.
-    #[serde(default)]
+    /// Comes back in the answer, to tell a late page from the one that is wanted.
     pub generation: u64,
-    #[serde(default, skip_serializing_if = "is_zero")]
     pub offset: usize,
     /// At most [`crate::MAX_QUERY_LIMIT`].
-    #[serde(default = "default_query_limit")]
     pub limit: usize,
-    /// That of the page before. If the history has changed since, the request is refused as
-    /// `stale-cursor`, and the search has to be read from its first page again.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot_revision: Option<String>,
+    /// That of the page before. If the history has changed since, the answer is
+    /// [`CursorOver`](crate::refusals::NoPage::CursorOver), and the search has to be read from
+    /// its first page again.
+    pub revision: Option<u64>,
 }
 
 impl Default for SearchParams {
@@ -110,8 +94,8 @@ impl Default for SearchParams {
             query: String::new(),
             generation: 0,
             offset: 0,
-            limit: default_query_limit(),
-            snapshot_revision: None,
+            limit: 100,
+            revision: None,
         }
     }
 }
@@ -124,80 +108,119 @@ impl fmt::Debug for SearchParams {
             .field("generation", &self.generation)
             .field("offset", &self.offset)
             .field("limit", &self.limit)
-            .field("snapshot_revision", &self.snapshot_revision)
+            .field("revision", &self.revision)
             .finish()
     }
 }
 
-/// `edge` is the longer side of a thumbnail in pixels, 32 to 1024. Others ignore it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// With a `revision` the entry must still be as it was then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryParams {
     pub entry_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThumbnailParams {
+    pub entry_id: String,
+    pub revision: Option<u64>,
+    /// The longer side in pixels, from 32 to 1024. What is beyond these is taken for the
+    /// nearer one, and nothing for 512.
     pub edge: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What can be done with an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryAction {
+    Copy,
+    Paste,
+    ImageAsFile,
+    /// Opens the picture in an editor. Goes on after the answer.
+    Annotate,
+    Delete,
+    Favorite,
+    Unfavorite,
+    /// Removes generated files. The entry must exist, but is not touched.
+    Cleanup,
+    OpenUrl,
+    OpenFile,
+    RevealFile,
+}
+
+impl EntryAction {
+    pub const ALL: [Self; 11] = [
+        Self::Copy,
+        Self::Paste,
+        Self::ImageAsFile,
+        Self::Annotate,
+        Self::Delete,
+        Self::Favorite,
+        Self::Unfavorite,
+        Self::Cleanup,
+        Self::OpenUrl,
+        Self::OpenFile,
+        Self::RevealFile,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionParams {
     pub entry_id: String,
     pub revision: u64,
-    /// One of [`crate::action`].
-    pub action: String,
-    /// Needed to paste.
+    pub action: EntryAction,
+    /// Needed for `Paste` and `ImageAsFile`.
     pub session_id: Option<String>,
-    /// Which file of the entry to open. The first one without it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Which file of the entry to open or reveal. The first one without it.
     pub file_index: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+impl ActionParams {
+    pub fn of(entry_id: impl Into<String>, revision: u64, action: EntryAction) -> Self {
+        Self {
+            entry_id: entry_id.into(),
+            revision,
+            action,
+            session_id: None,
+            file_index: None,
+        }
+    }
+}
+
+/// An entry as it was seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryTarget {
-    #[serde(rename = "entry_id")]
     pub opaque_id: String,
-    #[serde(rename = "revision")]
     pub expected_revision: u64,
 }
 
 /// All of them or none. At most [`crate::MAX_DELETE_ENTRIES`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteEntriesParams {
     pub entries: Vec<EntryTarget>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EditCommitParams {
     pub edit_id: String,
-    pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Secret<String>,
+    /// To paste it too, when the window is hidden.
     pub paste_session_id: Option<String>,
 }
 
-impl fmt::Debug for EditCommitParams {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EditCommitParams")
-            .field("edit_id", &self.edit_id)
-            .field("value", &Hidden(&self.value))
-            .field("paste_session_id", &self.paste_session_id)
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditCancelParams {
     pub edit_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PauseParams {
     pub paused: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// Whether a pause is shown as private. Nothing else depends on it.
     pub private_mode: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// At most 16384 pixels on a side and 32 megapixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotRegion {
     pub x: i32,
     pub y: i32,
@@ -205,44 +228,38 @@ pub struct ScreenshotRegion {
     pub height: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScreenshotMode {
     Region,
     Screen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteractiveScreenshot {
     pub mode: ScreenshotMode,
-    #[serde(default)]
     pub annotate: bool,
 }
 
-/// The whole text is in the message, up to the size of an entry; see the crate
-/// documentation about large messages.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PublishTextParams {
-    pub text: String,
+/// Any content, whole, up to the size of an entry; see the crate documentation about large
+/// messages.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PublishParams {
+    /// Such as `image/png`. At most 255 characters.
+    pub mime: String,
+    pub bytes: Secret<Vec<u8>>,
 }
 
-impl fmt::Debug for PublishTextParams {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PublishTextParams")
-            .field("text", &Hidden(&self.text))
-            .finish()
-    }
+/// The same for a text.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PublishTextParams {
+    pub text: Secret<String>,
 }
 
 /// A password: 1 to 256 bytes, never kept in the history. `expiry_seconds` is 0 for no
 /// end, or 10 to 300.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, Deserialize)]
 pub struct SensitiveTextParams {
-    pub text: String,
+    pub text: Secret<String>,
     pub expiry_seconds: u16,
 }
 
@@ -256,54 +273,39 @@ impl fmt::Debug for SensitiveTextParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileSelectionOperation {
     Copy,
     Cut,
 }
 
-impl FileSelectionOperation {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Copy => "copy",
-            Self::Cut => "cut",
-        }
-    }
-}
-
 /// At most [`crate::MAX_FILES`] absolute paths. The files themselves are not sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSelection {
     pub operation: FileSelectionOperation,
     pub paths: Vec<PathBuf>,
 }
 
-/// What is left out stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What is `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsUpdate {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// From 1 to 100000.
     pub max_entries: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// From 1 to 10000.
     pub max_favorites: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// From 64 KiB to 64 MiB.
     pub max_entry_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub collapse_self_echoes: Option<bool>,
 }
 
 /// `response` is the word in the challenge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WipeParams {
     pub challenge_id: String,
     pub response: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Status {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationParams {
     pub operation_id: String,
 }
-
-/// A refusal names the type `Status`, as it always did.
-pub type OperationStatusParams = Status;
