@@ -61,15 +61,26 @@ one file, its last recovery for example, and a test can break one and leave the 
 * **For the history the daemon answers itself, after ten minutes.** In three cases the store
   asks a person even about such a file, because nothing shows that it is damaged, or because
   the disk is: the engine fails on it every time, the new file is damaged at once as well, or
-  another version of the engine wrote it. In the first two the person would be asked about
-  graphs that are worthless a day later. So the daemon takes it that "if that is damaged the
-  graphs begin empty" covers these: it chooses the empty start, the old file is deleted, and
-  the journal has a warning that says why. It answers only if the same question was open for
-  ten minutes. The store goes on trying in that time, and looks once more before it deletes
-  the file, so an error that passes costs a gap and not the history. **After that a file is
-  given up that may be sound.** On a broken disk this happens every ten minutes at most, and
-  the history is away in between. A file of another engine is
-  [left alone](#waiting-for-the-owner). The daemon never answers for the preferences.
+  another version of the engine wrote it. The person would be asked about graphs that are
+  worthless a day later. So the daemon chooses the empty start: the old file is deleted with
+  the files beside it, and the journal has a warning that says why. For the third case the
+  owner [decided it](#decided-by-the-owner-1-january-2027); for the first two the daemon takes
+  it that "if that is damaged the graphs begin empty" covers them. It answers only if the same
+  question was open for ten minutes. The store looks once more before it deletes the file, so
+  an error that passes costs a gap and not the history. **After that a file is given up that
+  may be sound.** On a broken disk this happens every ten minutes at most, and the history is
+  away in between. The daemon never answers for the preferences.
+* **A file of another engine waits the ten minutes too.** It does not become readable by
+  waiting, but the store says "another engine" after a single failed look, and also if the
+  engine only panicked, which a sound file can cause. The daemon cannot tell these apart. The
+  second look, ten minutes later, does. And whoever goes back to the earlier version in
+  that time still has the history.
+* **What may pass never gives the file up,** because the store asks no question then, however
+  long it takes: another process has the file, the disk is full or something else is in the way
+  of the copy that the store makes before a new engine touches a file, or the file cannot be
+  opened for another reason. A file that this engine can read is opened and kept, whichever
+  version wrote it. A file of a newer version of the *store* is not given up either: it is
+  away, with the reason in `parts`, until that version is back.
 * **No transaction is about both.** If the daemon is killed between a write to one and a
   write to the other, one has it and the other has not. Nothing is wrong then: no row of
   one refers to the other, and what the history loses is what it always loses, the
@@ -208,7 +219,9 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
 | A question about the history is answered by the daemon, one about the preferences never | `…::the_daemon_answers_a_question_about_the_history_itself`, `…::the_daemon_never_answers_for_the_preferences` |
 | An error that passes | `…::a_history_that_passing_errors_kept_away_is_not_given_up` |
-| A history that another version of the engine wrote | `…::a_history_of_another_engine_is_away_and_stays` |
+| A history that another version of the engine wrote | `…::a_history_of_another_engine_begins_empty_and_the_preferences_stay` |
+| The same when the file can be read at the last look, when it cannot be copied, and when another process has it | `…::a_history_of_another_engine_that_can_be_read_after_all_is_kept`, `…::a_history_of_another_engine_that_cannot_be_copied_is_not_given_up`, `…::a_history_of_another_engine_that_is_in_use_is_not_given_up` |
+| Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
@@ -236,16 +249,12 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | Stopping saves last | `service::shutdown_tests` |
 | The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
 
-## Waiting for the owner
+## Decided by the owner (1 January 2027)
 
-**A history that another version of the engine wrote, and this one cannot read.** It can
-happen after an update. Perhaps nothing is wrong with the file, and going back to the
-earlier version brings it back. Until it is decided the daemon does nothing: the file stays,
-no usage is stored, and `parts` on the socket gives the reason with `retrying: false`. The
-preferences and everything else work. The other possibility is to give the file up as after
-ten minutes of errors: that costs the graphs of a day and the energy of a week. Until then,
-whoever wants graphs again stops the daemon, deletes `she3list.apphistory.db` with the files beside it
-whose names begin the same, and starts it.
+- **A history that another version of the engine wrote, and this one cannot read, is given
+  up** and begins empty, like a damaged one. It can happen after an update. It costs the
+  graphs of a day and the energy of a week. The preferences are not meant: in the same case the
+  person is asked about them.
 
 ## Decided by the owner (31 December 2026)
 

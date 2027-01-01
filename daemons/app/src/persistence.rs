@@ -21,7 +21,8 @@ use tokio::sync::watch;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a question about the usage stays open before the daemon answers it: most of
 /// what keeps the engine from a sound file passes in that time. It is also the least time
-/// between two empty databases.
+/// between two empty databases. A file of another engine waits as long, because the store
+/// says so after one look, and also if the engine only panicked.
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
 /// What the person chose. A released migration is never edited: add another. The first one
@@ -92,11 +93,9 @@ enum Answers {
     Daemon,
 }
 
-/// Whether the daemon may answer. Another engine wrote the file: perhaps nothing is wrong
-/// with it, and going back to that version brings it back.
-fn given_up(broken: &Broken) -> bool {
-    broken.problem != store::Problem::OtherEngine
-}
+/// How the store ends the reason if another engine wrote the file. It is no help once that
+/// file is deleted.
+const GOING_BACK: &str = "; going back to that version may help";
 
 /// Access to one of them.
 pub(crate) struct Storage {
@@ -237,8 +236,7 @@ impl Storage {
                 _ => reason(&error),
             },
             retrying: match (&broken, error.why) {
-                (Some(broken), _) if !person => given_up(broken),
-                (Some(broken), _) => broken.problem == store::Problem::Unclear,
+                (Some(broken), _) => !person || broken.problem == store::Problem::Unclear,
                 (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
             },
             question: broken.as_ref().filter(|_| person).map(ask),
@@ -263,9 +261,13 @@ impl Storage {
         let health = self.store.as_ref()?.health();
         let record = health.files.into_iter().find_map(|it| it.last_recovery)?;
         let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let mut reason = record.reason;
+        if record.deleted && reason.ends_with(GOING_BACK) {
+            reason.truncate(reason.len() - GOING_BACK.len());
+        }
         Some(Recovery {
             at_ms: record.at_ms,
-            reason: record.reason,
+            reason,
             restored_from_ms: record.restored_from_ms,
             last_write_ms: record.last_write_ms,
             kept: if record.deleted {
@@ -292,12 +294,14 @@ impl Storage {
 
     /// Answer for the person, for data that is worthless after a few days: the file is
     /// deleted and the database begins empty. The store does the same by itself for damage,
-    /// but asks if the engine fails on a file that may be sound, and if the new file is
-    /// damaged as well. Never returns while there is a store.
+    /// but asks if the engine fails on a file that may be sound, if another engine wrote the
+    /// file and this one cannot read it, and if the new file is damaged as well. Never returns
+    /// while there is a store.
     ///
-    /// Only a question that was open for [`EMPTY_AFTER`] is answered. The store goes on
-    /// trying meanwhile, and looks once more before it deletes anything: a file that can be
-    /// read again is kept. A file of another engine is never given up.
+    /// Only a question that was open for [`EMPTY_AFTER`] is answered, and the store looks once
+    /// more before it deletes anything: a file that can be read again is kept. It asks nothing
+    /// while another process has the file, the disk is full or the file cannot be opened for
+    /// another reason, so none of these gives a file up.
     pub(crate) async fn begin_empty_unasked(self: Arc<Self>) {
         let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
             return;
@@ -307,7 +311,7 @@ impl Storage {
         }
         loop {
             changes.borrow_and_update();
-            let Some(broken) = namespace.broken().filter(given_up) else {
+            let Some(broken) = namespace.broken() else {
                 if changes.changed().await.is_err() {
                     return;
                 }

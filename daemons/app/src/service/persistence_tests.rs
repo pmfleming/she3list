@@ -13,7 +13,7 @@ use crate::{
     software::Cache,
 };
 use serde_json::{Value, json};
-use shelllist_daemon_core::persistence::{Choice, Choose, Persistence, Problem, State};
+use shelllist_daemon_core::persistence::{Choice, Choose, Part, Persistence, Problem, State};
 use std::{future::Future, path::Path, time::Duration};
 use store::{Waiting, Why};
 use tempfile::TempDir;
@@ -884,32 +884,201 @@ async fn a_history_that_passing_errors_kept_away_is_not_given_up() {
     daemon.stop().await;
 }
 
-/// Going back to the engine that wrote the file may bring it back, so it is not deleted.
+/// Another version of the engine opened this file last, as the store reads it.
+fn another_engine(directory: &Path, file: &str) {
+    let engine = directory.join(format!("{file}.engine"));
+    std::fs::write(engine, "version=0.7.0\n").unwrap();
+}
+
+/// Longer than the daemon leaves a question about the usage open.
+async fn longer_than_a_question() {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+}
+
+impl Daemon {
+    /// What is said about the history, as soon as its file could not be opened.
+    async fn until_history_is_away(&self, because: &str) -> Part {
+        let mut told = self.service.subscribe_persistence();
+        let away = |now: &Persistence| {
+            assert!(now.question.is_none(), "{now:?}");
+            let part = now.parts.first();
+            now.state == State::Ready && part.is_some_and(|it| it.detail.contains(because))
+        };
+        let now = within(told.wait_for(away)).await.unwrap().clone();
+        assert_eq!(now.parts[0].state, State::Without);
+        now.parts[0].clone()
+    }
+}
+
+/// The owner gives such a file up as a damaged one: it is deleted with the files beside it,
+/// the graphs begin empty, usage is recorded again, and the shell hears why.
 #[tokio::test]
-async fn a_history_of_another_engine_is_away_and_stays() {
+async fn a_history_of_another_engine_begins_empty_and_the_preferences_stay() {
     let directory = used(true).await;
     let main = directory.path().join("she3list.apphistory.db");
     break_history(directory.path());
-    let engine = directory.path().join("she3list.apphistory.engine");
-    std::fs::write(engine, "version=0.7.0\n").unwrap();
-    let before = std::fs::read(&main).unwrap();
-    let daemon = Daemon::start_apart(directory, Faults::default(), &Faults::default()).await;
+    another_engine(directory.path(), "she3list.apphistory");
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
     let mut told = daemon.service.subscribe_persistence();
-    let away = |now: &Persistence| {
-        now.state == State::Ready && now.parts.first().is_some_and(|it| !it.retrying)
+    // Until it is answered the file is there, for whoever goes back to the other version.
+    let part = daemon.until_history_is_away("that Turso 0.7.0 wrote").await;
+    assert!(part.retrying && part.detail.contains("going back to that version"));
+    assert!(std::fs::read(&main).unwrap().starts_with(b"not a database"));
+    daemon.set_category("text").await.unwrap();
+
+    let begun = |now: &Persistence| {
+        assert!(now.question.is_none(), "{now:?}");
+        assert_eq!((now.state, &now.last_recovery), (State::Ready, &None));
+        now.parts.first().is_some_and(|it| it.state == State::Ready)
     };
-    let now = within(told.wait_for(away)).await.unwrap().clone();
-    assert!(now.question.is_none());
-    assert!(
-        now.parts[0].detail.contains("going back to that version"),
-        "{now:?}"
+    let now = within(told.wait_for(begun)).await.unwrap().clone();
+    assert_eq!(
+        (now.parts.len(), now.parts[0].name.as_str()),
+        (1, "history")
     );
-    // Longer than any other question stays open here.
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(daemon.service.persistence().parts, now.parts);
-    daemon.runs_without_a_history().await;
-    assert_eq!(std::fs::read(&main).unwrap(), before);
+    let recovery = now.parts[0].last_recovery.clone().unwrap();
+    assert_eq!((recovery.restored_from_ms, recovery.kept.len()), (None, 0));
+    let reason = &recovery.reason;
+    assert!(reason.contains("that Turso 0.7.0 wrote"), "{reason}");
+    assert!(!reason.contains("going back"), "there is no file: {reason}");
+
+    let directory = daemon.directory.path();
+    for left in [
+        "unreadable",
+        "apphistory-",
+        "apphistory.partial",
+        "apphistory.asked",
+    ] {
+        assert_eq!(files(directory, left), [""; 0], "{left}");
+    }
+    assert!(!std::fs::read(&main).unwrap().starts_with(b"not a database"));
+    assert_eq!(daemon.points().await, Ok(0));
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(daemon.category().await, "text");
+    // It is a file of this version now, and nothing is given up at the next start.
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.until_category("text").await;
     daemon.stop().await;
+}
+
+/// The same cause in the other file is the person's matter, as before.
+#[tokio::test]
+async fn preferences_of_another_engine_wait_for_the_person() {
+    let directory = used(true).await;
+    break_file(directory.path(), Problem::OtherEngine);
+    another_engine(directory.path(), "she3list.app");
+    let before = std::fs::read(database(directory.path())).unwrap();
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let broken = daemon.until(State::Broken).await;
+    let question = broken.question.clone().unwrap();
+    assert_eq!(question.problem, Problem::OtherEngine);
+    assert!(!question.deletes && !broken.retrying);
+    assert!(question.detail.contains("going back to that version"));
+    assert_eq!(
+        question.choices,
+        [
+            Choice::RestoreSnapshot,
+            Choice::StartEmpty,
+            Choice::TryAgain
+        ]
+    );
+    longer_than_a_question().await;
+    let now = daemon.service.persistence();
+    assert_eq!(
+        (now.state, now.question.as_ref()),
+        (State::Broken, Some(&question))
+    );
+    let after = std::fs::read(database(daemon.directory.path())).unwrap();
+    assert!(before == after, "nobody chose anything");
+    daemon.runs_without_preferences().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let recovery = daemon.until(State::Ready).await.last_recovery.unwrap();
+    assert!(recovery.reason.contains("going back"), "the file is kept");
+    assert!(std::fs::read(&recovery.kept[0]).unwrap() == before);
+    daemon.until_category("media").await;
+    daemon.stop().await;
+}
+
+/// The engine could not read the file and can when it looks for the last time. Nothing but
+/// the contents shows the difference, so only the daemon's wait keeps the usage.
+#[tokio::test]
+async fn a_history_of_another_engine_that_can_be_read_after_all_is_kept() {
+    use std::os::unix::fs::FileExt;
+    let directory = used(true).await;
+    let main = directory.path().join("she3list.apphistory.db");
+    another_engine(directory.path(), "she3list.apphistory");
+    let sound = std::fs::read(&main).unwrap();
+    let written = std::fs::metadata(&main).unwrap().modified().unwrap();
+    let put = |data: &[u8]| {
+        let file = std::fs::OpenOptions::new().write(true).open(&main).unwrap();
+        file.write_all_at(data, 0).unwrap();
+        file.set_modified(written).unwrap();
+    };
+    put(&vec![0xa5; sound.len()]);
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    daemon.until_history_is_away("that Turso 0.7.0 wrote").await;
+    put(&sound);
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+/// Something is in the way of the copy that the store makes before it lets a new engine
+/// near the file, as on a full disk. That says nothing about the file, so it is not given
+/// up, however long it takes.
+#[tokio::test]
+async fn a_history_of_another_engine_that_cannot_be_copied_is_not_given_up() {
+    let directory = used(true).await;
+    another_engine(directory.path(), "she3list.apphistory");
+    let in_the_way = directory
+        .path()
+        .join("snapshots/she3list.apphistory.partial.db");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let part = daemon
+        .until_history_is_away("no snapshot before the change")
+        .await;
+    assert!(part.retrying, "{part:?}");
+    longer_than_a_question().await;
+    daemon.runs_without_a_history().await;
+    std::fs::remove_dir(&in_the_way).unwrap();
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+/// A second daemon has the file open. That is no reason to give it up either, whatever
+/// version is written down beside it.
+#[tokio::test]
+async fn a_history_of_another_engine_that_is_in_use_is_not_given_up() {
+    let first = Daemon::start_on(used(true).await, Faults::default()).await;
+    first.until(State::Ready).await;
+    another_engine(first.directory.path(), "she3list.apphistory");
+    let second = Daemon::start_on(Arc::clone(&first.directory), Faults::default()).await;
+    let owner = std::process::id().to_string();
+    let told = within(async {
+        let mut changes = second.service.subscribe_persistence();
+        let owned =
+            |now: &Persistence| (now.parts.first()).is_some_and(|it| it.detail.contains(&owner));
+        changes.wait_for(owned).await.unwrap().clone()
+    })
+    .await;
+    assert!(told.parts[0].retrying, "{told:?}");
+    longer_than_a_question().await;
+    second.runs_without_a_history().await;
+    assert_eq!(first.points().await, Ok(1));
+    first.stop().await;
+    second.until(State::Ready).await;
+    assert_eq!(second.points().await, Ok(1));
+    assert_eq!(second.service.persistence(), Persistence::ready(None));
+    second.stop().await;
 }
 
 /// A change writes its own field. What the database has in the others stays, also if
