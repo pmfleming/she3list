@@ -97,7 +97,10 @@ The store's own part of all of these is built
 | Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
 | Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
 | Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs hold with the new types: all 49 were checked again. | 1 Jan 2027 |
-| A draft that waits while the value of its field changes is kept, and Escape gives the new value. The cost is known: Enter then saves the older text over the newer value, and the text is in sight before that. Built, for a draft behind the log, the settings or a question. | 1 Jan 2027 |
+| A draft that waits while the value of its field changes is kept, and Escape gives the new value. The cost is known: Enter then saves the older text over the newer value, and the text is in sight before that. Built, for a draft behind the log, the settings or a question; the contract is `kit.draft.waited`. | 1 Jan 2027 |
+| When a new value comes under an edit that is open and that nothing covers, the text stays and Escape gives the new value there too. Built; the contract is `kit.draft.news`. | 1 Jan 2027 |
+| An edit in which nothing was typed, and which waited behind something, comes back holding what its field holds now. Enter can then not save an old value that nobody typed. Built; the contract is `kit.draft.untouched`. | 1 Jan 2027 |
+| When the field comes to hold exactly the text that was typed, Escape gives the older value until the next news. This is accepted: the engine cannot tell such news from a panel that draws the draft. | 1 Jan 2027 |
 
 ## Every panel
 

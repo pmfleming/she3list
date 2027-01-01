@@ -900,11 +900,13 @@ impl TimeWeather {
         }
         self.rows = shown;
         acts.push(Act::Homes(self.homes()));
+        // First the values: what an open picture is drawn with must be no news to the
+        // engine, or Escape would give it.
+        acts.extend(self.truth());
         acts.push(Act::Follow(Box::new(self.see(self.state)), true));
         if self.state == NOTHING && changed {
             acts.push(Act::Again);
         }
-        acts.extend(self.truth());
         acts
     }
 

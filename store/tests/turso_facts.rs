@@ -165,6 +165,94 @@ fn a_statement_can_be_given_a_time_limit() {
     assert_eq!(cell(&connection, "SELECT count(*) FROM a__log"), "1");
 }
 
+/// The engine opens the log once, cuts it to nothing in its place and never makes
+/// another one, so a log that is not the same file was deleted or replaced by
+/// somebody else. The same holds for the index that several processes share.
+/// `Layout::beside_open` relies on it.
+#[test]
+fn the_log_stays_the_same_file() {
+    use std::os::unix::fs::MetadataExt as _;
+    for multiprocess in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.db");
+        let (database, connection) = filled(&path, 2000, multiprocess);
+        connection.wal_auto_actions_disable();
+        let which = || {
+            let names = ["-wal", "-tshm"].map(|end| format!("{}{end}", path.display()));
+            names.map(|name| {
+                let meta = std::fs::metadata(name).ok()?;
+                Some((meta.ino(), meta.created().unwrap()))
+            })
+        };
+        let first = which();
+        assert_eq!(
+            first.map(|there| there.is_some()),
+            [true, multiprocess],
+            "what there is"
+        );
+        let other = database.connect().unwrap();
+        other.wal_auto_actions_disable();
+        for round in 0..20 {
+            let sql = format!("INSERT INTO a__t VALUES({},'more',1)", 10_000 + round);
+            connection.execute(sql).unwrap();
+            let mode = ["PASSIVE", "FULL", "RESTART", "TRUNCATE"][round % 4];
+            let writer = if round % 3 == 0 { &other } else { &connection };
+            rows(writer, &format!("PRAGMA wal_checkpoint({mode})")).unwrap();
+            assert_eq!(which(), first, "{mode}");
+            if round == 10 {
+                let copy = root.path().join("copy.db");
+                rows(&other, &format!("VACUUM INTO '{}'", copy.display())).unwrap();
+                if multiprocess {
+                    assert!(
+                        join(
+                            &path,
+                            "INSERT INTO a__t VALUES(1,'x',1) ON CONFLICT DO NOTHING"
+                        )
+                        .wait()
+                        .unwrap()
+                        .success()
+                    );
+                }
+            }
+        }
+        drop((other, connection, database));
+        assert_eq!(which(), first, "closed");
+        drop(open(&path, OpenFlags::default(), multiprocess).unwrap());
+        assert_eq!(which(), first, "opened again");
+    }
+}
+
+/// What was committed into a log that somebody has deleted is not in the files any
+/// more, and no check misses it. But the engine still has that log open, and as long
+/// as it does, a checkpoint saves all of it. `turns::leave_no_log` relies on that.
+#[test]
+fn a_deleted_log_can_be_saved_while_it_is_open() {
+    for multiprocess in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.db");
+        let (_database, connection) = filled(&path, 100, multiprocess);
+        connection.wal_auto_actions_disable();
+        rows(&connection, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        connection
+            .execute("DELETE FROM a__t WHERE id < 50")
+            .unwrap();
+        std::fs::remove_file(log(&path)).unwrap();
+        connection
+            .execute("DELETE FROM a__t WHERE id < 90")
+            .unwrap();
+        let left = |name: &str| {
+            let copy = root.path().join(name);
+            std::fs::copy(&path, &copy).unwrap();
+            let copy = open(&copy, OpenFlags::default(), false).unwrap();
+            let copy = copy.connect().unwrap();
+            assert_eq!(cell(&copy, "PRAGMA integrity_check"), "ok");
+            cell(&copy, "SELECT count(*) FROM a__t")
+        };
+        assert_eq!(left("killed.db"), "100", "without a word");
+        assert_eq!(cell(&connection, "PRAGMA wal_checkpoint(TRUNCATE)"), "0");
+        assert_eq!(left("saved.db"), "10");
+    }
+}
 // Canaries. Each passes while the engine has a fault that this crate works
 // around, and fails when the fault is gone. Then delete the canary and the
 // code it names.

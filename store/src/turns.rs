@@ -126,55 +126,67 @@ pub(crate) fn reading(
 }
 
 /// Empty the log if it has grown and there is a pause in the reading. The longer
-/// it is, the longer this waits for one.
-fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<(), EngineError> {
+/// it is, the longer this waits for one. Whether it was emptied.
+fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<bool, EngineError> {
     let patience = match emptying(files::length(&layout.log())) {
-        Emptying::Leave => return Ok(()),
+        Emptying::Leave => return Ok(false),
         Emptying::IfQuiet => Duration::from_millis(20),
         Emptying::Wait | Emptying::CloseEverywhere => limit,
     };
-    match Lock::exclusive_within(&layout.readers(), patience, || false)? {
-        Some(_alone) => engine::empty_log(connection),
-        None => Ok(()),
+    empty(connection, layout, patience)
+}
+
+fn empty(connection: &Connection, layout: &Layout, limit: Duration) -> Result<bool, EngineError> {
+    match Lock::exclusive_within(&layout.readers(), limit, || false)? {
+        Some(_alone) => engine::empty_log(connection).map(|()| true),
+        None => Ok(false),
     }
 }
 
 /// Leave no log behind when the store ends, if nobody is reading: whoever then
 /// puts a backup in the place of the database has no log of the old one beside
-/// it. Only for a file that no other process has open.
-pub(crate) fn leave_no_log(connection: &Connection, layout: &Layout) -> Result<(), EngineError> {
-    if layout.only.is_none() || files::length(&layout.log()) == 0 {
-        return Ok(());
+/// it. Only for a file that no other process has open. Whether everything is in the
+/// database now.
+///
+/// `gone`: the log has lost its name. What is only there is lost when the engine
+/// closes it, but until then this saves it.
+pub(crate) fn leave_no_log(
+    connection: &Connection,
+    layout: &Layout,
+    gone: bool,
+) -> Result<bool, EngineError> {
+    if layout.only.is_none() {
+        return Ok(false);
     }
-    match Lock::exclusive_within(&layout.readers(), Duration::from_millis(100), || false)? {
-        Some(_alone) => engine::empty_log(connection),
-        None => Ok(()),
+    if !gone && files::length(&layout.log()) == 0 {
+        return Ok(true);
     }
+    empty(connection, layout, Duration::from_millis(100))
 }
 
 /// Move the log into the database if it has grown. If somebody is reading, it
-/// may just grow on until the next write.
+/// may just grow on until the next write. Whether it was emptied.
 pub(crate) fn tidy(
     connection: &Connection,
     layout: &Layout,
     limit: Duration,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     if emptying(files::length(&layout.log())) == Emptying::Leave {
-        return Ok(());
+        return Ok(false);
     }
     if layout.only.is_some() {
         return shorten(connection, layout, limit);
     }
     let (turn, unfinished) = match WriteTurn::take(layout, limit) {
-        Err(EngineError::Busy) => return Ok(()),
+        Err(EngineError::Busy) => return Ok(false),
         taken => taken?,
     };
     if unfinished {
         // The next writer cleans up, and that empties the log as well.
-        return Ok(());
+        return Ok(false);
     }
     // This looks again: somebody else may have done it in the meantime.
-    shorten(connection, layout, limit)?;
+    let emptied = shorten(connection, layout, limit)?;
     turn.finish();
-    Ok(())
+    Ok(emptied)
 }

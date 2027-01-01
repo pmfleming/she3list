@@ -125,6 +125,8 @@ pub struct Carried {
     pub fresh: bool,
     /// Several things with different values, not touched.
     pub mixed: bool,
+    /// Something was typed, see `Edit::typed`.
+    pub typed: bool,
     /// The chosen part of a text.
     pub chosen: Option<Selection>,
 }

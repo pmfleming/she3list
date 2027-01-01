@@ -311,7 +311,7 @@ impl Engine {
     }
 
     /// What the field with this name holds since it was last saved.
-    fn kept(&self, owner: Owner, id: FieldId, settings: bool) -> Option<Value> {
+    pub(super) fn kept(&self, owner: Owner, id: FieldId, settings: bool) -> Option<Value> {
         if settings && is(self.panel.only, id) {
             return Some(super::edit::kind_value(self.memory.only));
         }

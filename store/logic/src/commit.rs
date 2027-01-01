@@ -22,8 +22,8 @@ pub enum Settled {
 /// database afterwards; `RolledBack` only when no `COMMIT` was ever sent and
 /// `ROLLBACK` succeeded; otherwise `Uncertain`.
 ///
-/// `in_place`: after the closing statement, the name of the database still led to
-/// the file that it was sent to.
+/// `in_place`: after the closing statement, the names of the database and of its log
+/// still led to the files that it was sent to.
 #[contract(
     id = "store.commit.committed",
     promise = "A transaction is reported as stored if and only if its COMMIT succeeded and the file it was sent to was still the database afterwards.",

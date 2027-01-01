@@ -469,6 +469,18 @@ fn arrows_move_by_quarters_and_by_hours() {
     assert_eq!(desk.moved(), Some(24 * 60 - 1));
 }
 
+/// The engine hears of a moved time before the panel draws over what is open. Else it
+/// would take the panel's own drawing for news, and what was typed for what was there.
+#[test]
+fn a_moved_time_is_a_change_to_the_engine() {
+    let mut desk = Desk::open();
+    desk.keys("enter enter");
+    for keys in ["1 5 0 0", "up"] {
+        desk.keys(keys);
+        assert!(desk.look(|it| it.engine().is_changed()), "after {keys}");
+    }
+}
+
 #[test]
 fn a_time_that_there_is_not_is_no_time() {
     let mut desk = Desk::open();

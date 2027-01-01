@@ -342,6 +342,9 @@ impl Engine {
         }
         if g.own && !self.acts_at(g.field) && !self.is_changed() {
             self.edit = None;
+        } else if g.own && !self.acts_at(g.field) && !self.is_typed() {
+            // Only news have changed what the field holds.
+            self.drop_edit();
         } else if !is(self.zone_at(g.field), Zone::Question) {
             self.save();
         }

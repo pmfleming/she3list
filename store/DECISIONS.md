@@ -283,18 +283,43 @@ it checks the file, or while it replaces it. This is what the store does about i
   be uncertain, although it is known that nothing was stored.
 - **The store also looks every `poll`**, 5 s by default, for a database that nobody writes to.
   Until it has looked, whoever reads gets the rows of the old file.
+- **The log belongs to the file.** All of these looks compare the log as well, and in the shared file
+  the index of it (`-tshm`). A commit is only in the log until that is emptied. If somebody deletes or
+  replaces it, the engine notices nothing: it goes on writing into the log without a name, and so
+  do all readers of the process. A kill or an orderly end then loses everything since the log was emptied
+  last, and the next opening finds an older database that every check calls sound. In the shared file it
+  is worse: a process that joins makes another log or another index, and what the two confirm
+  overwrites each other. So nobody joins either, if the log or the index is not the one that the
+  first process wrote into `she3list.engine`.
+- **The engine is never taken for somebody else.** It opens the log once, cuts it to nothing in
+  its place and never makes another one while the database is open. Its number and the time when it was
+  made stay the same over all four kinds of checkpoints, copies, a second process, and closing and
+  opening again (`the_log_stays_the_same_file`). The length and the times of the last write and change do
+  not, so they are not compared.
+- **What is in a deleted log is saved.** As long as the engine has it open, a checkpoint still puts all
+  of it into the database. The store does that before it closes a file of its own, after an orderly
+  `shutdown` as well, so nothing that was confirmed is lost. It does not if the database was written over
+  since the log was emptied last: then it is no longer known what it would be put over. It does not in
+  the shared file either, because others empty the log there too, so this cannot be told.
+- **A log that is missing is a loss, and a person hears it.** An orderly end writes `emptied` into
+  `.engine`, with how the database looked then. If the log that is named there is missing at the next
+  start and nobody has written that, changes are lost. The database is checked, and if it is sound the store
+  asks (`Unclear`, and `detail` says that changes are missing), also where damage starts empty by itself.
+  `last_write_ms` says since when they are missing. To try again opens the database without them; a
+  snapshot may be newer. If another log with something in it lies beside the same database, neither is
+  touched, and the store asks as it does about the log of another database.
 - **Who joins others on the shared file** has not checked it himself. He compares it with the
   file that the first of them wrote into `she3list.engine`. If it is another one, he does not
   open it and asks for a check, for which everybody closes.
 
 What is left:
 
-- **The log deleted while the database is in use.** The store compares the database and not the log
-  beside it. If somebody deletes the log and leaves the database, the engine goes on writing into the
-  deleted one. The state stays `Ready`, and everything since the log was emptied last is lost when the
-  store ends, also what is confirmed after the deletion. In a trial that was all 102 rows, in both
-  layouts. The README says to remove the log before a backup is put there, so what is confirmed
-  between these two steps is lost as well. Stop the service first.
+- **The log deleted, and the process killed before it has looked.** That is at the next change, and
+  otherwise up to `poll` later. Then nobody can save what was only in the log. The next start asks.
+- **The log deleted after a kill, when nothing was missing.** Another program may have emptied the log and
+  deleted it: `sqlite3` does when it closes a database. The store cannot know that, so it asks once.
+- **Written into the log, or the log cut short,** without a new file. No look sees it, as with the
+  database itself.
 - **A migration** is not compared with the file at its `COMMIT`. It confirms nothing to anybody, and
   the first change after it is compared.
 - **Written over while it is in use.** If something is copied into the same file, without a new
@@ -310,7 +335,8 @@ What is left:
   copied into the same file while the old log is there, the log is read into it. A backup that is
   moved there, or copied after the old file was deleted, is noticed.
 - **The first opening after an update.** `.engine` of an earlier version does not name the two
-  files, so a log that is left over is not noticed until the database was opened once.
+  files, so a log that is left over is not noticed until the database was opened once. And it has
+  not written `emptied`: if somebody deletes the empty log before the first start, the store asks once.
 
 The small files beside a database (`.engine`, `.asked`, `.recovering`, `last-recovery`, `recover`,
 `.moving`, and `last-attempt` of the snapshots) are lines of `name=value`, written under another
@@ -724,8 +750,13 @@ log is emptied.
 - When the file stays busy, a `submit` in a drop-oldest namespace is queued again;
   everything else is reported.
 - `synchronous=FULL`: a confirmed write is meant to survive a power cut.
-- The file is compared before and after each `COMMIT` ("A file that somebody puts there"). One look
-  takes 2.2 µs, so both take less than 5 µs of a commit. On a RAM disk, where nothing waits for a
+- The file is compared before and after each `COMMIT` ("A file that somebody puts there"). To look at one
+  file takes about 2 µs. Both looks are at the database and its log, so they take less than 9 µs of a commit,
+  and less than 14 µs in the shared file with its index. Comparing the log as well made no difference
+  that can be seen: 2,756 changes a second before and 2,810 after in a file for one namespace, 2,305
+  and 2,216 in the shared file (RAM disk, busy machine, medians of 36 rounds of 1,000 changes each, in
+  turns; half of the rounds lie between 2,400 and 3,100, and between 1,950 and 2,600). What the
+  database alone costs was measured before that. On a RAM disk, where nothing waits for a
   disk, a small change takes about 250 µs: 4,177 changes a second without the looks and 4,082 with
   them in a file for one namespace, 3,265 and 3,298 in the shared file (medians of 44 rounds of 1,000
   changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half

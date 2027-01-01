@@ -3686,6 +3686,12 @@ theorem core.engine.edit.Engine.is_changed.sp (self : core.engine.Engine) :
   unfold core.engine.edit.Engine.is_changed
   reads
 
+theorem core.engine.edit.Engine.is_typed.sp (self : core.engine.Engine) :
+    T False (core.engine.edit.Engine.is_typed self)
+      (fun r => r = true → self.edit ≠ none) := by
+  unfold core.engine.edit.Engine.is_typed
+  reads
+
 theorem core.engine.settings.Engine.has_settings_button.sp (self : core.engine.Engine) :
     T False (core.engine.settings.Engine.has_settings_button self)
       (fun _ => True) := by
@@ -5356,6 +5362,11 @@ theorem Always.unmark {q single shape pg rows fields question shut selected focu
   rcases hd with rfl | rfl
   · exact { h with fieldIn := (by intro k hk; cases hk), editOk := fun h => absurd he h, seenOk := by intro _ _ k hk; cases hk }
   · exact h
+/-- An edit that is changed is still in the same field. -/
+theorem Always.edited {q single shape pg rows fields question shut selected focus field edit busy free todo after} {d : Option core.engine.Edit}
+    (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after) (hd : edit = none → d = none) :
+    d ≠ none → ∃ k f, field = some k ∧ fields[k.val]? = some f ∧ isSwitch f.control = false :=
+  fun h1 => h.editOk (fun h2 => h1 (hd h2))
 /-- The marker may go into the search if there is one that can be used. -/
 theorem Always.marked {q single shape pg rows fields question shut selected focus field edit busy free todo after} {f : core.engine.Focus} {x : Prop}
     (h : Always q single shape pg rows fields question shut selected focus field edit busy free todo after)
@@ -5501,6 +5512,8 @@ macro "inv_part" : tactic => `(tactic| first
   | exact fun h => absurd rfl h
   | exact Always.fieldIn (Always.fields (by assumption) (by keeps))
   | exact Always.editOk (Always.fields (by assumption) (by keeps))
+  | exact Always.edited (by assumption) (by assumption)
+  | exact Always.edited (Always.fields (by assumption) (by keeps)) (by assumption)
   | exact Always.waitsOk (Always.fields (by assumption) (by keeps))
   | exact Always.seenOk (Always.fields (by assumption) (by keeps))
   | exact fun _ => by assumption
@@ -5670,22 +5683,51 @@ theorem core.memory.Memory.press.sp (m : core.memory.Memory) (o : core.memory.Ow
 
 /-! ### The edit -/
 
+/-- Only the mark changes, and an edit that is not open is not opened. -/
+theorem core.engine.edit.Engine.mark_typed.sp (self : core.engine.Engine) (typed : Bool) :
+    T False (core.engine.edit.Engine.mark_typed self typed) (fun r => ∃ D, r = { self with edit := D } ∧ (self.edit = none → D = none)) := by
+  unfold core.engine.edit.Engine.mark_typed
+  split
+  · rename_i h
+    exact T.ok ⟨_, rfl, id⟩
+  · rename_i h
+    exact T.ok ⟨_, rfl, fun h1 => by rw [h] at h1; cases h1⟩
+
 theorem core.engine.edit.Engine.put.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
-    T True (core.engine.edit.Engine.put self place value) (fun r => ∃ F O,
-      r = { self with view := { self.view with fields := F }, out := O } ∧
+    T True (core.engine.edit.Engine.put self place value) (fun r => ∃ F O D,
+      r = { self with view := { self.view with fields := F }, out := O, edit := D } ∧ (self.edit = none → D = none) ∧
       EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
   unfold core.engine.edit.Engine.put
+  refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro b _ _
+  refine T.bind (Q := fun r => ∃ D, r = { self with edit := D } ∧ (self.edit = none → D = none)) ?_ ?_
+  · split
+    · exact T.of (core.engine.edit.Engine.mark_typed.sp _ _)
+    · exact T.ok ⟨_, rfl, id⟩
+  rintro _ - ⟨D, rfl, hD⟩
   eng
   all_goals shape
-  all_goals refine ⟨by keeps, ?_⟩
+  all_goals refine ⟨hD, by keeps, ?_⟩
   all_goals calm
 
-theorem core.engine.edit.Engine.give_back.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+/-- With no edit open. -/
+theorem core.engine.edit.Engine.give_back.sp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) (he : self.edit = none) :
     T True (core.engine.edit.Engine.give_back self place value) (fun r => ∃ F O,
       r = { self with view := { self.view with fields := F }, out := O } ∧
       EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
+  have hput : ∀ p v, T True (core.engine.edit.Engine.put self p v) (fun r => ∃ F O,
+      r = { self with view := { self.view with fields := F }, out := O } ∧
+      EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
+    intro p v
+    refine T.mono (core.engine.edit.Engine.put.sp self p v) ?_
+    rintro _ - ⟨F, O, D, rfl, hD, h1, h2⟩
+    obtain rfl := hD he
+    refine ⟨F, O, ?_, h1, h2⟩
+    cases self; dsimp only at he; subst he; rfl
   unfold core.engine.edit.Engine.give_back
-  eng
+  repeat' first
+    | (refine T.bind (hput _ _) ?_; rintro _ - ⟨F, O, rfl, h1, h2⟩)
+    | eng_one
   all_goals shape
   all_goals refine ⟨by keeps, ?_⟩
   all_goals calm
@@ -5696,6 +5738,7 @@ theorem core.engine.edit.Engine.drop_edit.sp (self : core.engine.Engine) :
       EachR KeepsField self.view.fields.val F.val ∧ Calm True True (some 0) (May NoCommand NoSave) self r) := by
   unfold core.engine.edit.Engine.drop_edit
   eng
+  all_goals try (first | rfl | exact trivial)
   all_goals shape
   all_goals refine ⟨by keeps, ?_⟩
   all_goals calm
@@ -6373,6 +6416,8 @@ theorem core.engine.edit.Engine.enter.sp (q : Gh) (self : core.engine.Engine) (p
     all_goals exact ⟨by inv, by first | exact CalmOf.refl _ _ _ _ _ | calm, by first | exact hs | exact fun h1 h2 => (hs h1 h2).keep (by keeps)⟩
   rintro s1 - ⟨hi, hc, hse⟩
   have hlen : place.val < s1.view.fields.val.length := (hc.frame.fields trivial).1 ▸ hb
+  refine T.bind (Q := fun _ => True) (T.mono (T.of (core.engine.edit.Engine.is_typed.sp _)) (fun _ _ _ => trivial)) ?_
+  intro ty _ _
   refine T.bind (core.engine.edit.Engine.clear_word.sp _) ?_
   rintro _ - ⟨w, j, O, rfl, hO⟩
   sq_simp
@@ -6399,10 +6444,14 @@ theorem core.engine.edit.Engine.enter.sp (q : Gh) (self : core.engine.Engine) (p
       · eng
         all_goals trivial
       intro mixed _ _
+      refine T.bind (Q := fun _ => True) ?_ ?_
+      · eng
+        all_goals trivial
+      intro ty1 _ _
       refine T.bind (push_sp _ _) ?_
       intro v _ hv
       refine T.ok ?_
-      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some { before, mixed }, out := v, just_left := j } := by
+      have hc2 : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with view := { s1.view with fields := alloc.vec.Vec.mk (s1.view.fields.slice.set_opt place (some { f with fresh := true })) }, word := w, focus := .Field, field := some place, edit := some { before, mixed, typed := ty1 }, out := v, just_left := j } := by
         clear hc
         calm
       refine ⟨?_, hc.trans hc2 (by simp [Within]), (fun h => by cases h), fun _ => ⟨rfl, rfl, hb⟩⟩
@@ -7637,12 +7686,10 @@ theorem enter_goes (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h :
   | true => exact fun hn => absurd (h4 rfl).1 hn
 theorem put_weak (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) :
     T True (core.engine.edit.Engine.put self place v) (fun r => Inv q r ∧
-      Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) := by
+      Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ (self.edit = none → r.edit = none)) := by
   refine T.mono (core.engine.edit.Engine.put.sp self place v) ?_
-  intro r _ h1
-  flat
-  all_goals subst_vars
-  all_goals exact ⟨by inv, by calm, rfl, rfl, rfl⟩
+  rintro _ - ⟨F, O, D, rfl, hD, h1, h2⟩
+  exact ⟨by inv, h2, rfl, rfl, hD⟩
 
 theorem core.engine.edit.Engine.flip.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) (ht : Tidy self) (hs : Seeable q self place) :
     T True (core.engine.edit.Engine.flip self place) (Goes q none (May NoCommand (MaySave self.view.fields.val)) self) := by
@@ -7711,12 +7758,12 @@ theorem core.engine.command.Engine.retry.sp (q : Gh) (self : core.engine.Engine)
   · exact T.ok (Goes.still h (CalmOf.refl _ _ (some 0) _ _) ht)
   refine T.bind (T.of (core.engine.command.Engine.wanted_at.sp _ _)) ?_
   intro o1 _ _
-  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit) ?_ ?_
+  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ (self.edit = none → r.edit = none)) ?_ ?_
   · split
-    · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, rfl⟩
+    · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, id⟩
     · exact put_weak q self _ _ h
   rintro s1 - ⟨h1, h2, h3, h4, h5⟩
-  have ht1 : Tidy s1 := by unfold Tidy; rw [h3, h4, h5]; exact ht
+  have ht1 : Tidy s1 := by unfold Tidy; rw [h3, h4]; exact fun hn => ⟨(ht hn).1, h5 (ht hn).2⟩
   exact T.mono (commit_goes q s1 _ h1 ht1) (fun r _ h => Goes.afterSave h2 h)
 
 theorem core.engine.command.Engine.take_theirs.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (h : Inv q self) :
@@ -7742,7 +7789,7 @@ theorem core.engine.command.Engine.drop_failed.sp (q : Gh) (self : core.engine.E
     · exact T.ok ⟨h1, h2, by unfold Tidy; rw [h3, h4, h5]; exact ht⟩
     · refine T.mono (put_weak q s1 _ _ h1) ?_
       rintro s2 - ⟨h6, h7, h8, h9, h10⟩
-      exact ⟨h6, h2.trans h7 (by simp [Within]), by unfold Tidy; rw [h8, h9, h10, h3, h4, h5]; exact ht⟩
+      exact ⟨h6, h2.trans h7 (by simp [Within]), by unfold Tidy; rw [h8, h9, h3, h4]; exact fun hn => ⟨(ht hn).1, h10 (h5.trans (ht hn).2)⟩⟩
   clear h1 h2 h3 h4 h5
   rintro s2 - ⟨h1, h2, h3⟩
   eng
@@ -8547,26 +8594,34 @@ theorem core.engine.edit.Engine.has_room.sp (self : core.engine.Engine) (c : cor
   refine T.bind (core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq.sp _ _) ?_
   intro b1 _ _
   split
-  · refine T.mono (core.engine.focus.Engine.field_seen.sp _ _) ?_
-    intro r hr _ h1
-    exact ⟨seen_eq (h1 ▸ hr), hq⟩
+  · refine T.bind (core.engine.focus.Engine.field_seen.sp _ _) ?_
+    intro r hr _
+    split
+    · rename_i h1
+      refine T.mono (core.engine.focus.Engine.is_ready.sp _ _) ?_
+      intro _ _ _ _
+      exact ⟨seen_eq (h1 ▸ hr), hq⟩
+    · exact T.ok (by simp)
   · exact T.ok (by simp)
 
-/-- What an edit that has waited takes for the old value: not the draft itself, unless that was so before. -/
+/-- What an edit that comes back takes for the old value: not what was typed, unless that was so before. -/
 theorem core.engine.edit.Engine.before_now.sp (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
-    T False (core.engine.edit.Engine.before_now self c place) (fun r => r ≠ c.draft ∨ r = c.before) := by
+    T False (core.engine.edit.Engine.before_now self c place) (fun r => c.typed = true → r ≠ c.draft ∨ r = c.before) := by
   unfold core.engine.edit.Engine.before_now
-  have old : T False (ok c.before) (fun r => r ≠ c.draft ∨ r = c.before) := T.ok (Or.inr rfl)
-  have fin : ∀ now : core.field.Value, T False (do
+  have old : T False (ok c.before) (fun r => c.typed = true → r ≠ c.draft ∨ r = c.before) := T.ok (fun _ => Or.inr rfl)
+  have fin : ∀ now : core.field.Value, T False (if c.typed = true then do
       let b ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
-      if b = true then ok c.before else ok now) (fun r => r ≠ c.draft ∨ r = c.before) := by
+      if b = true then ok c.before else ok now
+      else ok now) (fun r => c.typed = true → r ≠ c.draft ∨ r = c.before) := by
     intro now
-    refine T.bind (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _) ?_
-    intro b _ hb
     split
-    · exact old
-    · rename_i h
-      exact T.ok (Or.inl (fun he => h (hb.2 he)))
+    · refine T.bind (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _) ?_
+      intro b _ hb
+      split
+      · exact old
+      · rename_i h
+        exact T.ok (fun _ => Or.inl (fun he => h (hb.2 he)))
+    · exact T.ok (fun h => by contradiction)
   sq_simp
   split
   · split
@@ -8580,29 +8635,101 @@ theorem core.engine.edit.Engine.before_now.sp (self : core.engine.Engine) (c : c
       · exact old
       · exact T.bind (core.field.Field.last_good.sp _) (fun now _ _ => fin now)
 
+/-- Nothing but the fields, the open edit and what was told changes; the marker stays, and nothing is opened. -/
+def Weak (q : Gh) (self r : core.engine.Engine) : Prop :=
+  Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ (self.edit = none → r.edit = none)
+theorem Weak.refl {q : Gh} {self : core.engine.Engine} (h : Inv q self) : Weak q self self := ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, id⟩
+theorem Weak.trans {q : Gh} {a b c : core.engine.Engine} (h1 : Weak q a b) (h2 : Weak q b c) : Weak q a c :=
+  ⟨h2.1, h1.2.1.trans h2.2.1 (by simp [Within]), h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1, fun h => h2.2.2.2.2 (h1.2.2.2.2 h)⟩
+theorem Weak.fields {q : Gh} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field}
+    (hF : EachR KeepsField self.view.fields.val F.val) : Weak q self { self with view := { self.view with fields := F } } :=
+  ⟨h.fields hF, ⟨FrameOf.newFields hF, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩, rfl, rfl, id⟩
+theorem set_same_field {C : alloc.vec.Vec core.field.Field} {i : Std.Usize} {o : Option core.field.Field} (h : C.val[i.val]? = o) :
+    EachR KeepsField C.val (alloc.vec.Vec.mk (C.slice.set_opt i o)).val := by
+  cases o with
+  | none => rw [slice_set_none]; exact EachR.refl KeepsField.refl _
+  | some c => exact set_keeps KeepsField.refl h (KeepsField.refl _)
+theorem put_weakly (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) :
+    T True (core.engine.edit.Engine.put self place v) (Weak q self) := put_weak q self place v h
+
+theorem core.engine.edit.Engine.show_draft.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) (h : Inv q self) :
+    T True (core.engine.edit.Engine.show_draft self c place) (Weak q self) := by
+  unfold core.engine.edit.Engine.show_draft
+  refine T.bind (T.of (core.engine.edit.Engine.holds.sp _ _ _)) ?_
+  intro b _ _
+  refine T.bind (Q := Weak q self) ?_ ?_
+  · split
+    · exact T.ok (Weak.refl h)
+    · try sq_simp
+      exact put_weakly q self _ _ h
+  rintro s1 - h1
+  sq_simp
+  split
+  · rename_i hf
+    exact T.ok (by first | exact h1 | exact h1.trans (Weak.fields h1.1 (set_same_field hf)))
+  · rename_i f hf
+    exact T.ok (h1.trans (Weak.fields h1.1 (set_keeps KeepsField.refl hf (by keeps_one))))
+
+theorem core.engine.edit.Engine.show_news.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) (h : Inv q self) :
+    T True (core.engine.edit.Engine.show_news self place v) (Weak q self) := by
+  unfold core.engine.edit.Engine.show_news
+  refine T.bind (T.of (core.engine.edit.Engine.holds.sp _ _ _)) ?_
+  intro b _ _
+  split
+  · exact T.ok (Weak.refl h)
+  · try sq_simp
+    exact put_weakly q self _ _ h
+
 theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) (h : Inv q self) (ht : Tidy self) :
     T True (core.engine.edit.Engine.resume self c waited) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2) := by
   unfold core.engine.edit.Engine.resume
-  have k0 : Inv q self ∧ Calm True True (some 0) (May NoCommand NoSave) self self ∧ Tidy self := ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
   refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
   intro o _ _
   split
-  · exact T.ok k0
+  · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
   rename_i place _ _
-  refine T.bind (Q := fun _ => True) ?_ ?_
-  · split
-    · exact T.mono (T.of (core.engine.edit.Engine.before_now.sp _ _ _)) (fun _ _ _ => trivial)
-    · exact T.mono (T.of (core.field.Value.Insts.CoreCloneClone.clone.sp _)) (fun _ _ _ => trivial)
+  refine T.bind (T.of (core.engine.edit.Engine.before_now.sp _ _ _)) ?_
   intro bf _ _
   refine T.bind (T.of (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
   intro b1 _ hse
   split
   swap
-  · exact T.ok k0
+  · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
   rename_i hb1
-  refine T.bind (core.engine.edit.Engine.enter_again.sp q self place h ht (fun _ _ => (hse hb1).1)) ?_
+  have hs0 := (hse hb1).1
+  clear hse
+  -- the panel may be told that an old text is over
+  have told : ∀ m : Result core.engine.Engine, (m = ok self ∨ m = core.engine.Engine.tell self (.DraftLost c.field)) →
+      T True m (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r ∧ Seeable q r place) := by
+    rintro m (rfl | rfl)
+    · exact T.ok ⟨h, CalmOf.refl _ _ _ _ _, ht, fun _ _ => hs0⟩
+    · refine T.mono (tell_calm q self _ h (fun h => h) trivial) ?_
+      rintro _ - ⟨O, rfl, h1, h2⟩
+      exact ⟨h1, h2, ht, fun _ _ => hs0⟩
+  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r ∧ Seeable q r place) ?_ ?_
+  · split
+    · exact told _ (Or.inl rfl)
+    split
+    · exact told _ (Or.inl rfl)
+    refine T.bind (Q := fun _ => True) ?_ ?_
+    · eng
+      all_goals trivial
+    intro b _ _
+    split
+    · split
+      · exact told _ (Or.inr rfl)
+      refine T.bind (T.of (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _)) ?_
+      intro b _ _
+      split
+      · exact told _ (Or.inr rfl)
+      · exact told _ (Or.inl rfl)
+    · exact told _ (Or.inl rfl)
+  clear told hs0
+  rintro s0 - ⟨a1, a2, a3, a4⟩
+  refine T.bind (core.engine.edit.Engine.enter_again.sp q s0 place a1 a3 a4) ?_
   rintro ⟨b2, s1⟩ - ⟨h1, h2, h3, h4⟩
   dsimp only at h1 h2 h3 h4
+  replace h2 := a2.trans h2 (r := some 0) (by simp [Within])
   simp only [uncurry_any]
   split
   swap
@@ -8615,65 +8742,63 @@ theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (
   intro bv _ _
   generalize ho2 : (some ({ e with before := bv } : core.engine.Edit)) = o2
   have h8 : Inv q { s1 with edit := o2 } := { h1 with editOk := fun _ => h1.editOk (by rw [he]; simp) }
-  clear ho2
-  refine T.bind (T.of (core.engine.edit.Engine.value_at.sp _ _)) ?_
-  intro o3 _ _
-  refine T.bind (Q := fun _ => True) ?_ ?_
-  · eng
-    all_goals trivial
-  intro df _ _
-  refine T.bind (Q := fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = .Field) ?_ ?_
-  · have k1 : Inv q { s1 with edit := o2 } ∧ Calm True True (some 0) (May NoCommand NoSave) self { s1 with edit := o2 } ∧ ({ s1 with edit := o2 } : core.engine.Engine).focus = .Field := ⟨h8, h2, h5⟩
+  have h9 : Calm True True (some 0) (May NoCommand NoSave) self { s1 with edit := o2 } := h2
+  have h10 : ({ s1 with edit := o2 } : core.engine.Engine).focus = .Field := h5
+  clear ho2 a1 a2 a3 a4 h1 h2 h3 h4 h5 h6 h7 h ht
+  generalize ({ s1 with edit := o2 } : core.engine.Engine) = s2 at *
+  have later : ∀ {r}, Weak q s2 r → Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = .Field :=
+    fun h => ⟨h.1, h9.trans h.2.1 (by simp [Within]), h.2.2.1.trans h10⟩
+  refine T.bind (Q := Weak q s2) ?_ ?_
+  · split
+    · exact T.ok (Weak.refl h8)
     split
-    · split
-      · exact T.ok k1
-      · refine T.bind (T.of (core.field.Value.Insts.CoreCloneClone.clone.sp _)) ?_
-        intro v _ _
-        refine T.mono (put_weak q _ place v h8) ?_
-        rintro r - ⟨a1, a2, a3, a4, a5⟩
-        exact ⟨a1, h2.trans a2 (by simp [Within]), a3.trans h5⟩
-    · exact T.ok k1
-  clear h1 h2 h3 h4 h5 h6 h7 h8 k0
-  rintro s2 - ⟨h1, h2, h3⟩
-  have low : ∀ (F : alloc.vec.Vec core.field.Field), EachR KeepsField s2.view.fields.val F.val →
-      Inv q { s2 with view := { s2.view with fields := F } } ∧
-      Calm True True (some 0) (May NoCommand NoSave) self { s2 with view := { s2.view with fields := F } } ∧
-      Tidy { s2 with view := { s2.view with fields := F } } := by
+    · exact core.engine.edit.Engine.show_draft.sp q _ _ _ h8
+    split
+    · exact core.engine.edit.Engine.show_news.sp q _ _ _ h8
+    · exact core.engine.edit.Engine.show_draft.sp q _ _ _ h8
+  rintro s3 - b1
+  refine T.bind (T.of (core.engine.edit.Engine.mark_typed.sp _ _)) ?_
+  rintro _ - ⟨D, rfl, hD⟩
+  refine T.bind (T.of (core.engine.edit.Engine.holds.sp _ _ _)) ?_
+  intro same _ _
+  have b2 : Weak q s2 { s3 with edit := D } :=
+    b1.trans ⟨{ b1.1 with editOk := b1.1.edited hD }, CalmOf.refl _ _ _ _ _, rfl, rfl, hD⟩
+  clear b1
+  generalize ({ s3 with edit := D } : core.engine.Engine) = s4 at *
+  have low : ∀ (F : alloc.vec.Vec core.field.Field), EachR KeepsField s4.view.fields.val F.val →
+      Inv q { s4 with view := { s4.view with fields := F } } ∧
+      Calm True True (some 0) (May NoCommand NoSave) self { s4 with view := { s4.view with fields := F } } ∧
+      Tidy { s4 with view := { s4.view with fields := F } } := by
     intro F hF
-    exact ⟨h1.fields hF, ⟨h2.frame.trans (FrameOf.newFields hF), h2.out, h2.todo⟩, fun hn => absurd h3 hn⟩
+    obtain ⟨c1, c2, c3⟩ := later (b2.trans (Weak.fields b2.1 hF))
+    exact ⟨c1, c2, fun hn => absurd c3 hn⟩
+  clear later b2 h8 h9 h10
   sq_simp
   split
-  · refine T.ok (low _ ?_)
-    simpa using EachR.refl KeepsField.refl _
+  · rename_i hf
+    exact T.ok (low s4.view.fields (EachR.refl KeepsField.refl _))
   rename_i f hf
   refine T.bind (Q := fun g => KeepsField f g) ?_ ?_
   · split
-    · exact T.ok (KeepsField.refl _)
     · exact T.ok (by keeps_one)
-  intro f1 _ hf1
-  refine T.bind (Q := fun g => KeepsField f g) ?_ ?_
-  · split
-    · refine T.bind (Q := fun _ => True) ?_ ?_
-      · split
-        · exact T.ok trivial
-        · exact T.mono (T.of (core.field.copied.sp _)) (fun _ _ _ => trivial)
-      intro o5 _ _
-      exact T.ok (hf1.trans _ _ _ (by keeps_one))
-    · exact T.ok hf1
-  intro g _ hg
+    · exact T.ok (KeepsField.refl _)
+  intro f1 _ hg
   refine T.bind (T.of (core.field.Control.hold.sp _ _)) ?_
   intro c1 _ hc
-  have k : ∀ d, KeepsControl c1 d → KeepsField f { g with control := d, fresh := c.fresh } := by
-    intro d hd
+  have k : ∀ d fr, KeepsControl c1 d → KeepsField f { f1 with control := d, fresh := fr } := by
+    intro d fr hd
     refine KeepsField.trans _ _ _ hg ?_
     exact ⟨rfl, rfl, rfl, rfl, rfl, hc.trans hd, id⟩
   split
-  all_goals (try exact T.ok (low _ (set_keeps KeepsField.refl hf (k _ (keeps_control_refl _)))))
+  swap
+  · exact T.ok (low _ (set_keeps KeepsField.refl hf (k _ f1.fresh (keeps_control_refl _))))
   split
-  · exact T.ok (low _ (set_keeps KeepsField.refl hf (k _ (keeps_control_refl _))))
+  all_goals (try exact T.ok (low _ (set_keeps KeepsField.refl hf (k _ _ (keeps_control_refl _)))))
+  split
+  · exact T.ok (low _ (set_keeps KeepsField.refl hf (k _ _ (keeps_control_refl _))))
   · refine T.bind (T.of (core.text.Selection.within.sp _ _)) ?_
     intro ch _ _
-    refine T.ok (low _ (set_keeps KeepsField.refl hf (k _ ?_)))
+    refine T.ok (low _ (set_keeps KeepsField.refl hf (k _ _ ?_)))
     simp [KeepsControl]
 
 theorem core.engine.edit.Engine.resume_or_tell.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) (h : Inv q self) (ht : Tidy self) :
@@ -9244,18 +9369,24 @@ theorem core.engine.focus.Engine.step.sp (self : core.engine.Engine) (fwd : Bool
 
 /-- Nothing but the fields and what was told changes; the marker stays. -/
 def Stays (q : Gh) (self r : core.engine.Engine) : Prop :=
-  Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ r.edit = self.edit
+  Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ r.focus = self.focus ∧ r.field = self.field ∧ (self.edit = none → r.edit = none)
 theorem Stays.refl {q : Gh} {self : core.engine.Engine} (h : Inv q self) : Stays q self self :=
-  ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, rfl⟩
+  ⟨h, CalmOf.refl _ _ _ _ _, rfl, rfl, id⟩
 theorem Stays.goes {q : Gh} {self r : core.engine.Engine} (h : Stays q self r) (ht : Tidy self) : Goes q (some 0) (May NoCommand NoSave) self r :=
-  ⟨h.1, Or.inl h.2.1, by obtain ⟨-, -, h1, h2, h3⟩ := h; intro hn; rw [h1] at hn; rw [h2, h3]; exact ht hn⟩
+  ⟨h.1, Or.inl h.2.1, by obtain ⟨-, -, h1, h2, h3⟩ := h; intro hn; rw [h1] at hn; rw [h2]; exact ⟨(ht hn).1, h3 (ht hn).2⟩⟩
 theorem Stays.fields {q : Gh} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field}
     (hF : EachR KeepsField self.view.fields.val F.val) : Stays q self { self with view := { self.view with fields := F } } :=
-  ⟨h.fields hF, by calm, rfl, rfl, rfl⟩
+  ⟨h.fields hF, by calm, rfl, rfl, id⟩
 theorem Stays.told {q : Gh} {self : core.engine.Engine} (h : Inv q self) {F : alloc.vec.Vec core.field.Field} {O : alloc.vec.Vec core.input.Effect} {i v}
     (hF : EachR KeepsField self.view.fields.val F.val) (hO : O.val = self.out.val ++ [.Changed i v]) :
     Stays q self { self with view := { self.view with fields := F }, out := O } :=
-  ⟨h.fields hF, by calm, rfl, rfl, rfl⟩
+  ⟨h.fields hF, by calm, rfl, rfl, id⟩
+/-- And the edit counts as typed. -/
+theorem Stays.marked {q : Gh} {self r r' : core.engine.Engine} (h : Stays q self r) {D : Option core.engine.Edit} (h1 : r' = { r with edit := D })
+    (hD : r.edit = none → D = none) : Stays q self r' := by
+  subst h1
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  exact ⟨{ h1 with editOk := h1.edited hD }, h2, h3, h4, fun h => hD (h5 h)⟩
 theorem set_got_field {C : alloc.vec.Vec core.field.Field} {i : Std.Usize} :
     EachR KeepsField C.val (alloc.vec.Vec.mk (C.slice.set_opt i C.val[i.val]?)).val := by
   cases h : C.val[i.val]? with
@@ -9308,7 +9439,10 @@ theorem core.engine.edit.Engine.edit_key.sp (q : Gh) (self : core.engine.Engine)
     intro v _ _
     refine T.bind (push_sp _ _) ?_
     intro O _ hO
-    exact T.ok (Stays.told h (set_keeps KeepsField.refl hf (kf _)) hO)
+    have h0 := Stays.told h (set_keeps KeepsField.refl hf (kf false)) hO
+    refine T.bind (T.of (core.engine.edit.Engine.mark_typed.sp _ _)) ?_
+    rintro _ - ⟨D, hr, hD⟩
+    exact T.ok (h0.marked hr hD)
   · exact T.ok (Stays.fields h (set_keeps KeepsField.refl hf (kf _)))
   · exact T.ok (Stays.fields h (set_keeps KeepsField.refl hf (kf _)))
 
@@ -9334,15 +9468,18 @@ theorem core.engine.edit.Engine.typed.sp (q : Gh) (self : core.engine.Engine) (n
   split
   all_goals (try exact T.ok (Stays.fields h set_got_field))
   all_goals (try (rw [← hf]; exact T.ok (Stays.fields h set_got_field)))
-  rename_i hc
+  rename_i w0 s0 b0 hc
   refine T.bind (T.of (core.text.Selection.within.sp _ _)) ?_
   intro ch _ _
   refine T.bind (T.of (core.field.Control.value.sp _)) ?_
   intro v _ _
   refine T.bind (push_sp _ _) ?_
   intro O _ hO
-  refine T.ok (Stays.told h (set_keeps KeepsField.refl hf ⟨rfl, rfl, rfl, rfl, rfl, ?_, id⟩) hO)
-  dsimp only; rw [hc]; simp [KeepsControl]
+  have kf : KeepsField f { f with control := .Words new ch b0, fresh := false } :=
+    ⟨rfl, rfl, rfl, rfl, rfl, by dsimp only; rw [hc]; simp [KeepsControl], id⟩
+  refine T.mono (T.of (core.engine.edit.Engine.mark_typed.sp _ _)) ?_
+  rintro _ - ⟨D, hr, hD⟩
+  exact (Stays.told h (set_keeps KeepsField.refl hf kf) hO).marked hr hD
 
 theorem core.engine.edit.Engine.caret_moved.sp (q : Gh) (self : core.engine.Engine) (p : core.text.Selection) (h : Inv q self) :
     T True (core.engine.edit.Engine.caret_moved self p) (Stays q self) := by
@@ -9352,7 +9489,7 @@ theorem core.engine.edit.Engine.caret_moved.sp (q : Gh) (self : core.engine.Engi
   split
   · refine T.bind (T.of (core.text.Selection.within.sp _ _)) ?_
     intro ch _ _
-    exact T.ok ⟨by inv, by calm, rfl, rfl, rfl⟩
+    exact T.ok ⟨by inv, by calm, rfl, rfl, id⟩
   dsimp only
   split
   · exact T.ok (Stays.refl h)
@@ -10227,22 +10364,21 @@ theorem core.engine.hand.Engine.drag_end.sp (q : Gh) (self : core.engine.Engine)
     split
     · exact T.ok k0.edits
     · exact k1
-  split
-  · refine T.mono (core.engine.edit.Engine.drop_edit.sp _) ?_
+  have k3 : T True (core.engine.edit.Engine.drop_edit { self with gesture := o1, spent_until := i }) (Edits q self) := by
+    refine T.mono (core.engine.edit.Engine.drop_edit.sp _) ?_
     rintro r - ⟨F, O, G, rfl, h1, h2⟩
     have h3 := k0.1
     exact (k0.trans ⟨h3.fields h1 |> fun h => by inv, h2, fun hn => ⟨(ht hn).1, rfl⟩⟩).edits
-  split
-  · refine T.bind (T.of (core.engine.focus.Engine.acts_at.sp _ _)) ?_
-    intro b _ _
-    split
-    · exact k2 _
-    · refine T.bind (T.of (core.engine.edit.Engine.is_changed.sp _)) ?_
-      intro b _ _
-      split
-      · exact k2 _
-      · exact T.ok (Quiet.edits ⟨by inv, CalmOf.refl _ _ _ _ _, fun hn => ⟨(ht hn).1, rfl⟩⟩)
-  · exact k2 _
+  repeat' first
+    | exact T.ok k0.edits
+    | exact k3
+    | exact k1
+    | exact k2 _
+    | (refine T.bind (T.of (core.engine.focus.Engine.acts_at.sp _ _)) ?_; intro b _ _)
+    | (refine T.bind (T.of (core.engine.edit.Engine.is_changed.sp _)) ?_; intro b _ _)
+    | (refine T.bind (T.of (core.engine.edit.Engine.is_typed.sp _)) ?_; intro b _ _)
+    | exact T.ok (Quiet.edits ⟨by inv, CalmOf.refl _ _ _ _ _, fun hn => ⟨(ht hn).1, rfl⟩⟩)
+    | split
 
 /-! ## Eng15a -/
 
@@ -11907,22 +12043,60 @@ theorem core.engine.act.Engine.follow_row.sp (q : Gh) (self : core.engine.Engine
     simp only [vec_mk_val, slice_set_some, vec_slice_val]
     exact SameRows.set hx hid.symm
 
+/-- The open edit learns what its field holds now: nothing is opened, and no field becomes another. -/
+theorem core.engine.edit.Engine.learn.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value) (mixed : Bool) (h : Inv q self) :
+    T False (core.engine.edit.Engine.learn self place now mixed) (fun r => ∃ F D, r = { self with view := { self.view with fields := F }, edit := D } ∧
+      Inv q r ∧ EachR KeepsField self.view.fields.val F.val ∧ (self.edit = none → D = none)) := by
+  have k0 : ∃ F D, self = { self with view := { self.view with fields := F }, edit := D } ∧
+      Inv q self ∧ EachR KeepsField self.view.fields.val F.val ∧ (self.edit = none → D = none) := ⟨_, _, rfl, h, EachR.refl KeepsField.refl _, id⟩
+  have k1 : ∀ (F : alloc.vec.Vec core.field.Field) (e d : core.engine.Edit), self.edit = some e → EachR KeepsField self.view.fields.val F.val →
+      ∃ F' D', ({ self with view := { self.view with fields := F }, edit := some d } : core.engine.Engine) = { self with view := { self.view with fields := F' }, edit := D' } ∧
+      Inv q { self with view := { self.view with fields := F }, edit := some d } ∧ EachR KeepsField self.view.fields.val F'.val ∧ (self.edit = none → D' = none) := by
+    intro F e d he hF
+    have hd : self.edit = none → some d = none := fun h1 => by rw [he] at h1; cases h1
+    exact ⟨_, _, rfl, { h.fields hF with editOk := (h.fields hF).edited hd }, hF, hd⟩
+  have k2 : ∀ (e d : core.engine.Edit), self.edit = some e →
+      ∃ F' D', ({ self with edit := some d } : core.engine.Engine) = { self with view := { self.view with fields := F' }, edit := D' } ∧
+      Inv q { self with edit := some d } ∧ EachR KeepsField self.view.fields.val F'.val ∧ (self.edit = none → D' = none) := by
+    intro e d he
+    exact k1 self.view.fields e d he (EachR.refl KeepsField.refl _)
+  unfold core.engine.edit.Engine.learn
+  refine T.bind (Q := fun _ => True) ?_ ?_
+  · eng
+    all_goals trivial
+  intro b _ _
+  eng
+  all_goals first
+    | exact ⟨_, _, rfl, h, EachR.refl KeepsField.refl _, id⟩
+    | exact k2 _ _ (by assumption)
+    | exact k1 _ _ _ (by assumption) set_got_field
+    | exact k1 _ _ _ (by assumption) (by keeps)
+
+theorem core.engine.act.Engine.follow_edit.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) (h : Inv q self) :
+    T False (core.engine.act.Engine.follow_edit self place new) (fun r => ∃ F D, r = { self with view := { self.view with fields := F }, edit := D } ∧
+      Inv q r ∧ EachR KeepsField self.view.fields.val F.val ∧ (self.edit = none → D = none)) := by
+  unfold core.engine.act.Engine.follow_edit
+  eng
+  all_goals exact ⟨_, _, rfl, by assumption, by assumption, by assumption⟩
+
 theorem core.engine.act.Engine.follow_field.sp (q : Gh) (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field)
     (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
-    T True (core.engine.act.Engine.follow_field self place new) (fun r => ∃ F O, r.1 = { self with view := { self.view with fields := F }, out := O } ∧
-      Inv q r.1 ∧ More self.out.val O.val) := by
+    T True (core.engine.act.Engine.follow_field self place new) (fun r => ∃ F O D, r.1 = { self with view := { self.view with fields := F }, out := O, edit := D } ∧
+      Inv q r.1 ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) := by
   unfold core.engine.act.Engine.follow_field
   refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
   intro marked _ hm
+  split
+  · refine T.bind (T.of (core.engine.act.Engine.follow_edit.sp q _ _ _ h)) ?_
+    rintro _ - ⟨F, D, rfl, h1, -, h2⟩
+    exact T.ok ⟨_, _, _, rfl, h1, More.refl _, h2⟩
   refine T.bind (T.of (core.engine.focus.Engine.owner.sp _)) ?_
   intro o _ _
   refine T.bind (T.of (core.memory.Memory.value.sp _ _ _)) ?_
   intro o1 _ _
   dsimp only
   split
-  · exact T.ok ⟨_, _, rfl, h, More.refl _⟩
-  split
-  · exact T.ok ⟨_, _, rfl, h, More.refl _⟩
+  · exact T.ok ⟨_, _, _, rfl, h, More.refl _, id⟩
   replace hm : self.field ≠ some place := by intro h; simp_all
   refine T.bind (T.of (core.field.Control.value.sp _)) ?_
   intro v _ _
@@ -11933,14 +12107,14 @@ theorem core.engine.act.Engine.follow_field.sp (q : Gh) (self : core.engine.Engi
       T True (if refused then do
           let self1 ← core.engine.Engine.tell { self with view := { self.view with fields := F } } (core.input.Effect.DraftLost w.id)
           ok (self1, w)
-        else ok ({ self with view := { self.view with fields := F } }, w)) (fun r => ∃ F O, r.1 = { self with view := { self.view with fields := F }, out := O } ∧
-      Inv q r.1 ∧ More self.out.val O.val) := by
+        else ok ({ self with view := { self.view with fields := F } }, w)) (fun r => ∃ F O D, r.1 = { self with view := { self.view with fields := F }, out := O, edit := D } ∧
+      Inv q r.1 ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) := by
     intro F w hi
     split
     · refine T.bind (core.engine.Engine.tell.sp _ _) ?_
       rintro _ - ⟨O, rfl, h3⟩
-      exact T.ok ⟨_, _, rfl, by inv, _, h3, by simp [Asks, May]⟩
-    · exact T.ok ⟨_, _, rfl, hi, More.refl _⟩
+      exact T.ok ⟨_, _, _, rfl, by inv, ⟨_, h3, by simp [Asks, May]⟩, id⟩
+    · exact T.ok ⟨_, _, _, rfl, hi, More.refl _, id⟩
   cases hf : self.view.fields.val[place.val]? with
   | none =>
     simp only [bind_ok']
@@ -12021,25 +12195,26 @@ theorem core.engine.act.Engine.follow_rows.sp (q : Gh) (self : core.engine.Engin
 
 theorem core.engine.act.Engine.follow_fields.sp (q : Gh) (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
     (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
-    T True (core.engine.act.Engine.follow_fields self new) (fun r => ∃ R O, r = { self with view := { self.view with fields := R }, out := O } ∧
-      Inv q r ∧ More self.out.val O.val) := by
+    T True (core.engine.act.Engine.follow_fields self new) (fun r => ∃ R O D, r = { self with view := { self.view with fields := R }, out := O, edit := D } ∧
+      Inv q r ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) := by
   unfold core.engine.act.Engine.follow_fields core.engine.act.Engine.follow_fields_loop
-  refine T.loop (fun x => Usize.max - x.2.2.val) (fun x => ∃ R O, x.1 = { self with view := { self.view with fields := R }, out := O } ∧
-      Inv q x.1 ∧ More self.out.val O.val) _ ⟨_, _, rfl, h, More.refl _⟩ ?_
-  rintro ⟨s1, n1, i⟩ ⟨R, O, hR, hi, hO⟩
+  refine T.loop (fun x => Usize.max - x.2.2.val) (fun x => ∃ R O D, x.1 = { self with view := { self.view with fields := R }, out := O, edit := D } ∧
+      Inv q x.1 ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) _ ⟨_, _, _, rfl, h, More.refl _, id⟩ ?_
+  rintro ⟨s1, n1, i⟩ ⟨R, O, D, hR, hi, hO, hD⟩
   dsimp only at hR hi
   subst hR
+  have ht1 : Tidy { self with view := { self.view with fields := R }, out := O, edit := D } := fun hn => ⟨(ht hn).1, hD (ht hn).2⟩
   dsimp only
   unfold core.engine.act.Engine.follow_fields_loop.body
   dsimp only
   split
   swap
-  · exact T.ok ⟨_, _, rfl, hi, hO⟩
+  · exact T.ok ⟨_, _, _, rfl, hi, hO, hD⟩
   have hlt : i.val < Usize.max := by have := vec_len_le n1; scalar_tac
   sq_simp
-  refine T.bind (Q := fun r : core.engine.Engine × alloc.vec.Vec core.field.Field => ∃ R O, r.1 = { self with view := { self.view with fields := R }, out := O } ∧ Inv q r.1 ∧ More self.out.val O.val) ?_ ?_
+  refine T.bind (Q := fun r : core.engine.Engine × alloc.vec.Vec core.field.Field => ∃ R O D, r.1 = { self with view := { self.view with fields := R }, out := O, edit := D } ∧ Inv q r.1 ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) ?_ ?_
   · split
-    · exact T.ok ⟨_, _, rfl, hi, hO⟩
+    · exact T.ok ⟨_, _, _, rfl, hi, hO, hD⟩
     · refine T.bind (Q := fun _ => True) ?_ ?_
       · eng
         all_goals trivial
@@ -12048,16 +12223,16 @@ theorem core.engine.act.Engine.follow_fields.sp (q : Gh) (self : core.engine.Eng
       · refine T.bind (T.of (core.view.View.field_place.sp _ _ _)) ?_
         intro o1 _ _
         split
-        · exact T.ok ⟨_, _, rfl, hi, hO⟩
-        · refine T.bind (core.engine.act.Engine.follow_field.sp q _ _ _ hi ht hns) ?_
-          rintro ⟨r1, r2⟩ - ⟨R', O', h1, h2, h3⟩
-          dsimp only at h1 h2; subst h1
-          exact T.ok ⟨_, _, rfl, h2, hO.trans h3⟩
-      · exact T.ok ⟨_, _, rfl, hi, hO⟩
-  rintro ⟨r1, r2⟩ - ⟨R', O', h1, h2, h3⟩
+        · exact T.ok ⟨_, _, _, rfl, hi, hO, hD⟩
+        · refine T.bind (core.engine.act.Engine.follow_field.sp q _ _ _ hi ht1 hns) ?_
+          rintro ⟨r1, r2⟩ - ⟨R', O', D', h1, h2, h3, h4⟩
+          dsimp only at h1 h2 h4; subst h1
+          exact T.ok ⟨_, _, _, rfl, h2, hO.trans h3, fun h => h4 (hD h)⟩
+      · exact T.ok ⟨_, _, _, rfl, hi, hO, hD⟩
+  rintro ⟨r1, r2⟩ - ⟨R', O', D', h1, h2, h3, h4⟩
   dsimp only at h1 h2; subst h1
   sq_simp
-  refine T.ok ⟨⟨_, _, rfl, h2, h3⟩, ?_⟩
+  refine T.ok ⟨⟨_, _, _, rfl, h2, h3, h4⟩, ?_⟩
   dsimp only
   have := usize_add_one i
   omega
@@ -12083,18 +12258,18 @@ theorem core.engine.act.Engine.follow_commands.sp (self : core.engine.Engine) (n
 
 theorem core.engine.act.Engine.follow.sp (q : Gh) (self : core.engine.Engine) (new : core.view.View) (bar : Bool)
     (h : Inv q self) (ht : Tidy self) (hns : ¬ q.sight) :
-    T True (core.engine.act.Engine.follow self new bar) (fun r => ∃ R F C b O, r = { self with view := { self.view with rows := R, fields := F, commands := C, bar := b }, out := O } ∧
-      Inv q r ∧ More self.out.val O.val) := by
+    T True (core.engine.act.Engine.follow self new bar) (fun r => ∃ R F C b O D, r = { self with view := { self.view with rows := R, fields := F, commands := C, bar := b }, out := O, edit := D } ∧
+      Inv q r ∧ More self.out.val O.val ∧ (self.edit = none → D = none)) := by
   unfold core.engine.act.Engine.follow
   refine T.bind (core.engine.act.Engine.follow_rows.sp q self _ h) ?_
   rintro _ - ⟨R, rfl, h1⟩
   refine T.bind (core.engine.act.Engine.follow_fields.sp q _ _ h1 ht hns) ?_
-  rintro _ - ⟨F, O, rfl, h2, h3⟩
+  rintro _ - ⟨F, O, D, rfl, h2, h3, h4⟩
   refine T.bind (T.of (core.engine.act.Engine.follow_commands.sp _ _ _)) ?_
   rintro _ - ⟨C, rfl⟩
   split
-  · exact T.ok ⟨_, _, _, _, _, rfl, by inv, h3⟩
-  · exact T.ok ⟨_, _, _, _, _, rfl, by inv, h3⟩
+  · exact T.ok ⟨_, _, _, _, _, _, rfl, by inv, h3, h4⟩
+  · exact T.ok ⟨_, _, _, _, _, _, rfl, by inv, h3, h4⟩
 
 theorem core.engine.act.Engine.new_rows.sp (q : Gh) (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) (h : Inv q self) (hns : ¬ q.sight) :
     T True (core.engine.act.Engine.new_rows self rows) (fun r => Inv q r ∧
@@ -12212,10 +12387,25 @@ theorem core.engine.act.Engine.act.sp (q : Gh) (self : core.engine.Engine) (a : 
     · exact T.ok h1.acted
     refine T.bind (T.of (core.engine.focus.Engine.owner_of.sp _ _)) ?_
     intro ow _ _
+    refine T.bind (Q := fun _ => True) (by eng; all_goals trivial) ?_
+    intro v2 _ _
     refine T.bind (core.memory.Memory.keep.sp _ _ _ _) ?_
     rintro _ - ⟨vs, rfl⟩
     obtain ⟨h2, h3, h4⟩ := h1
-    exact T.ok (Quiet.acted ⟨by inv, h3, h4⟩)
+    have h1 := h2
+    clear h2
+    refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+    intro b _ _
+    split
+    swap
+    · exact T.ok (Quiet.acted ⟨by inv, h3, h4⟩)
+    refine T.bind (T.of (core.engine.edit.Engine.mark_typed.sp _ _)) ?_
+    rintro _ - ⟨D, rfl, hD⟩
+    refine T.mono (T.of (core.engine.edit.Engine.learn.sp q _ _ _ _ { h1 with editOk := h1.edited hD })) ?_
+    rintro _ - ⟨F, D', rfl, h5, h6, hD'⟩
+    have hc : Calm True True (some 0) (May NoCommand NoSave) s1 { s1 with memory := { s1.memory with values := vs }, view := { s1.view with fields := F }, edit := D' } :=
+      ⟨FrameOf.newFields h6, ⟨[], by simp, by simp⟩, ⟨[], [], rfl, rfl, by simp [Within, cost], nu_nil, nu_nil⟩⟩
+    exact Quiet.acted ⟨h5, h3.trans hc (by simp [Within]), fun hn => ⟨(h4 hn).1, hD' (hD (h4 hn).2)⟩⟩
   · refine T.bind (core.memory.Memory.keep.sp _ _ _ _) ?_
     rintro _ - ⟨vs, rfl⟩
     exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
@@ -12305,8 +12495,8 @@ theorem core.engine.act.Engine.act.sp (q : Gh) (self : core.engine.Engine) (a : 
     rintro r - ⟨h1, h2, h3, h4, h5, h6, h7⟩
     exact ⟨h1, Or.inl (h2.any.mono id id (fun _ h => h) (fun _ h => h.any)), Or.inl (by intro hn; rw [h3] at hn; rw [h4, h5]; exact ht hn), by rw [h6], h7⟩
   · refine T.mono (core.engine.act.Engine.follow.sp q self _ _ h ht hns) ?_
-    rintro r - ⟨R, F, C, b, O, rfl, h1, xs, h3, h4⟩
-    exact ⟨h1, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨xs, h3, fun x hx => ⟨(h4 x hx).1, May.mono (fun _ h => h) (fun _ _ _ => trivial) x (h4 x hx).2⟩⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl ht, rfl, rfl⟩
+    rintro r - ⟨R, F, C, b, O, D, rfl, h1, ⟨xs, h3, h4⟩, hD⟩
+    exact ⟨h1, Or.inl ⟨⟨rfl, fun _ => rfl, fun _ x hx => Or.inl hx, fun h => h.elim, fun h => h.elim, fun h => h.elim⟩, ⟨xs, h3, fun x hx => ⟨(h4 x hx).1, May.mono (fun _ h => h) (fun _ _ _ => trivial) x (h4 x hx).2⟩⟩, ⟨[], [], rfl, rfl, trivial, nu_nil, nu_nil⟩⟩, Or.inl (fun hn => ⟨(ht hn).1, hD (ht hn).2⟩), rfl, rfl⟩
   · exact T.ok (Quiet.acted ⟨by inv, CalmOf.refl _ _ _ _ _, ht⟩)
   · refine T.bind (Q := fun _ => True) ?_ ?_
     · eng
@@ -12677,7 +12867,7 @@ theorem core.engine.Engine.go_on.sp {q : Gh} {k : Prop} {C : core.input.Effect �
     have ht : Tidy x := h2.resolve_right (by rintro ⟨-, t, ts, he, -⟩; rw [h6] at he; cases he)
     have k0 : Tidy r := by
       obtain ⟨-, -, a1, a2, a3⟩ := h10
-      intro hn; rw [a1] at hn; rw [a2, a3]; exact ht hn
+      intro hn; rw [a1] at hn; rw [a2]; exact ⟨(ht hn).1, a3 (ht hn).2⟩
     have hc := h10.2.1
     refine T.ok ⟨⟨h10.1, Or.inl k0, h3.trans (hc.frame.mono (fun _ => trivial) (fun h => h.elim)), ?_⟩,
       hJ.last _ _ (by inv) h5' h9 h7 h10 h10', Or.inl ?_⟩
@@ -14152,6 +14342,14 @@ theorem core.engine.edit.Engine.drop_edit.back (self : core.engine.Engine) (d : 
   · unfold core.engine.edit.Engine.give_back
     have hput : T True (core.engine.edit.Engine.put { self with field := some k, edit := none, gesture := o2 } k d.before) Q := by
       unfold core.engine.edit.Engine.put
+      refine T.bind (T.of (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+      intro same _ _
+      refine T.bind (Q := fun r => r = { self with field := some k, edit := none, gesture := o2 }) ?_ ?_
+      · split
+        · unfold core.engine.edit.Engine.mark_typed
+          exact T.ok rfl
+        · exact T.ok rfl
+      rintro _ - rfl
       sq_simp
       split
       · rename_i hf
@@ -14484,6 +14682,10 @@ theorem FieldK.put {ed} {out : List core.input.Effect} {f g : core.field.Field} 
   · refine Or.inl fun v hf _ => Or.inr (Or.inr (Or.inr ⟨w, ?_, ho⟩))
     rintro rfl; exact hv hf
 
+/-- An open edit is still open, and Escape gives the same. -/
+def SameOld (a b : Option core.engine.Edit) : Prop := ∀ d, a = some d → ∃ d', b = some d' ∧ d'.before = d.before
+theorem SameOld.refl (a : Option core.engine.Edit) : SameOld a a := fun d h => ⟨d, h, rfl⟩
+
 structure Upd (a b : Hv) : Prop where
   out : ∀ x ∈ a.out, x ∈ b.out
   question : b.question = a.question
@@ -14494,7 +14696,7 @@ structure Upd (a b : Hv) : Prop where
   todo : ∀ t ∈ a.todo, t ∈ b.todo
   after : ∀ t ∈ a.after, t ∈ b.after
   fields : EachR (FieldK a.edit b.out) a.fields b.fields
-  edit : (b.edit = a.edit ∧ b.field = a.field) ∨ a.edit = none ∨ a.question ≠ none ∨
+  edit : (SameOld a.edit b.edit ∧ b.field = a.field) ∨ a.edit = none ∨ a.question ≠ none ∨
     ∀ id label v, Hopen id label v a → Ev id v b.out
   word : (b.jl = a.jl ∧ b.word = a.word ∧ b.later = a.later) ∨ a.jl = none ∨
     (∃ l, a.jl = some l ∧ core.input.Effect.DraftLost l.field ∈ b.out) ∨ ∀ id label, Hword id label a → Hword id label b
@@ -14519,7 +14721,8 @@ theorem Upd.kp {a b : Hv} (h : Upd a b) : Kp a b := by
         rcases g2 with g2 | ⟨g2, g3, g4, g5, g6, g7⟩
         · left; rw [← h5]; exact g2 v h8 (Or.inr ⟨d, h2, h9⟩)
         · right; left
-          exact ⟨h.question.trans hq, d, k, g, e1.trans h2, e2.trans h3, g1, g2.trans h5, trivial, g6 h7, g7.trans h8, h9⟩
+          obtain ⟨d', e3, e4⟩ := e1 d h2
+          exact ⟨h.question.trans hq, d', k, g, e3, e2.trans h3, g1, g2.trans h5, trivial, g6 h7, g7.trans h8, by rw [e4]; exact h9⟩
       · rw [e1] at h2; cases h2
       · exact absurd hq e1
       · exact Or.inl (e1 id label v ⟨hq, d, k, f, h2, h3, h4, h5, h6, h7, h8, h9⟩)
@@ -14647,6 +14850,8 @@ macro "k_part" : tactic => `(tactic| first
   | exact fun _ h => h
   | exact Or.inl rfl
   | exact Or.inl ⟨rfl, rfl⟩
+  | exact Or.inl ⟨SameOld.refl _, rfl⟩
+  | exact Or.inl ⟨by assumption, rfl⟩
   | exact Or.inl ⟨rfl, rfl, rfl⟩
   | exact each_refl _
   | (refine each_set (by assumption) ?_
@@ -14782,33 +14987,79 @@ theorem core.engine.settings.Engine.focus_first_stop.kp (self : core.engine.Engi
 
 /-- Only the values and the marks of the fields, and what is told, have changed. -/
 def Quiet' (a b : core.engine.Engine) : Prop :=
-  b.edit = a.edit ∧ b.field = a.field ∧ b.view.question = a.view.question ∧ b.just_left = a.just_left ∧ b.word = a.word ∧ b.later = a.later
+  SameOld a.edit b.edit ∧ b.field = a.field ∧ b.view.question = a.view.question ∧ b.just_left = a.just_left ∧ b.word = a.word ∧ b.later = a.later
+
+/-- The edit with the mark that says whether anything was typed. -/
+def marked (o : Option core.engine.Edit) (typed : Bool) : Option core.engine.Edit := o.map (fun d => { d with typed := typed })
+theorem marked_old (o : Option core.engine.Edit) (typed : Bool) : SameOld o (marked o typed) := by
+  rintro d rfl; exact ⟨_, rfl, rfl⟩
+theorem mark_typed_is (self : core.engine.Engine) (typed : Bool) :
+    core.engine.edit.Engine.mark_typed self typed = ok { self with edit := marked self.edit typed } := by
+  unfold core.engine.edit.Engine.mark_typed marked
+  cases h : self.edit with
+  | none => simp only [Option.map_none]; cases self; dsimp only at h; subst h; rfl
+  | some d => rfl
+theorem core.engine.edit.Engine.mark_typed.kp (self : core.engine.Engine) (typed : Bool) :
+    K (core.engine.edit.Engine.mark_typed self typed) (fun r => r = { self with edit := marked self.edit typed }) := by
+  rw [mark_typed_is]; exact K.ok rfl
 
 theorem core.engine.edit.Engine.put.kp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
     K (core.engine.edit.Engine.put self place value) (fun r => Kp (hv self) (hv r) ∧ Quiet' self r) := by
   unfold core.engine.edit.Engine.put
+  refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro b _ _
+  refine K.bind (Q := fun r => ∃ D, r = { self with edit := D } ∧ SameOld self.edit D) ?_ ?_
+  · split
+    · exact K.mono (core.engine.edit.Engine.mark_typed.kp _ _) (fun _ _ h => ⟨_, h, marked_old _ _⟩)
+    · exact K.ok ⟨_, rfl, SameOld.refl _⟩
+  rintro _ - ⟨D, rfl, hD⟩
   kw
-  all_goals refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  all_goals k_end
+  all_goals refine ⟨?_, hD, rfl, rfl, rfl, rfl, rfl⟩
+  all_goals refine Upd.kp ?_
+  all_goals k_upd
 theorem put_shape (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+    K (core.engine.edit.Engine.put self place value) (fun r => ∃ D, (D = self.edit ∨ self.field = some place ∧ D = marked self.edit true) ∧
+      ((self.view.fields.val[place.val]? = none ∧ r = { self with edit := D }) ∨
+      ∃ f c w F O, self.view.fields.val[place.val]? = some f ∧ core.field.Control.put f.control value = ok c ∧
+        core.field.Control.value c = ok w ∧ r = { self with view := { self.view with fields := F }, out := O, edit := D } ∧
+        F.val = self.view.fields.val.set place.val { f with control := c, mixed := false } ∧
+        O.val = self.out.val ++ [.Changed f.id w])) := by
+  unfold core.engine.edit.Engine.put
+  refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro b _ hb
+  refine K.bind (Q := fun r => ∃ D, r = { self with edit := D } ∧ (D = self.edit ∨ self.field = some place ∧ D = marked self.edit true)) ?_ ?_
+  · split
+    · rename_i h
+      exact K.mono (core.engine.edit.Engine.mark_typed.kp _ _) (fun _ _ h1 => ⟨_, h1, Or.inr ⟨hb.1 h, rfl⟩⟩)
+    · exact K.ok ⟨_, rfl, Or.inl rfl⟩
+  rintro _ - ⟨D, rfl, hD⟩
+  kw
+  · exact ⟨D, hD, Or.inl ⟨by assumption, rfl⟩⟩
+  · refine ⟨D, hD, Or.inr ⟨_, _, _, _, _, by assumption, by assumption, by assumption, rfl, ?_, by assumption⟩⟩
+    simp
+/-- With no edit open. -/
+theorem put_shut (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) (he : self.edit = none) :
     K (core.engine.edit.Engine.put self place value) (fun r => (self.view.fields.val[place.val]? = none ∧ r = self) ∨
       ∃ f c w F O, self.view.fields.val[place.val]? = some f ∧ core.field.Control.put f.control value = ok c ∧
         core.field.Control.value c = ok w ∧ r = { self with view := { self.view with fields := F }, out := O } ∧
         F.val = self.view.fields.val.set place.val { f with control := c, mixed := false } ∧
         O.val = self.out.val ++ [.Changed f.id w]) := by
-  unfold core.engine.edit.Engine.put
-  kw
-  · exact Or.inl ⟨by assumption, rfl⟩
-  · right
-    refine ⟨_, _, _, _, _, by assumption, by assumption, by assumption, rfl, ?_, by assumption⟩
-    simp
+  refine K.mono (put_shape _ _ _) ?_
+  rintro r - ⟨D, hD, h⟩
+  have h1 : D = none := by rcases hD with rfl | ⟨-, rfl⟩ <;> rw [he] <;> rfl
+  subst h1
+  have h2 : ({ self with edit := none } : core.engine.Engine) = self := by cases self; dsimp only at he; subst he; rfl
+  rcases h with ⟨h3, rfl⟩ | ⟨f, c, w, F, O, h3, h4, h5, rfl, h6, h7⟩
+  · exact Or.inl ⟨h3, h2⟩
+  · refine Or.inr ⟨f, c, w, F, O, h3, h4, h5, ?_, h6, h7⟩
+    cases self; dsimp only at he; subst he; rfl
 theorem core.engine.edit.Engine.holds.kp (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
     K (core.engine.edit.Engine.holds self place value) (fun r => r = false → ∀ f, self.view.fields.val[place.val]? = some f →
       core.field.Control.value f.control ≠ ok value) := by
   unfold core.engine.edit.Engine.holds
   kw
   all_goals (intro _; simp_all)
-theorem give_back_shape (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
+theorem give_back_shape (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) (he : self.edit = none) :
     K (core.engine.edit.Engine.give_back self place value) (fun r => (self.view.fields.val[place.val]? = none ∧ r = self) ∨
       ∃ f g F O xs, self.view.fields.val[place.val]? = some f ∧ r = { self with view := { self.view with fields := F }, out := O } ∧
         F.val = self.view.fields.val.set place.val g ∧ g.id = f.id ∧ g.name = f.name ∧ g.zone = f.zone ∧
@@ -14824,7 +15075,7 @@ theorem give_back_shape (self : core.engine.Engine) (place : Std.Usize) (value :
   k_call
   on_goal 2 => eqs
   intro changed _ hc
-  refine K.bind (put_shape _ _ _) ?_
+  refine K.bind (put_shut _ _ _ he) ?_
   rintro r - (⟨h1, -⟩ | ⟨f', c, w, F, O, h1, h2, h3, rfl, h4, h5⟩)
   · rw [hf] at h1; cases h1
   rw [hf] at h1; cases h1
@@ -14892,7 +15143,7 @@ theorem core.engine.edit.Engine.drop_edit.kp (self : core.engine.Engine) :
         rintro id label v ⟨-, d, k, f, h1, h2, -⟩; dsimp only at h2; rw [hk] at h2; cases h2
     · rintro id label v ⟨-, d, k, f, h1, h2, -⟩; dsimp only at h2; rw [hk] at h2; cases h2
   rename_i k hk
-  refine K.bind (give_back_shape _ _ _) ?_
+  refine K.bind (give_back_shape _ _ _ rfl) ?_
   rintro r - (⟨h1, rfl⟩ | ⟨f, g, F, O, xs, h1, rfl, h2, h3, h4, h5, h6, h7⟩)
   · dsimp only at h1
     k_simp
@@ -14971,6 +15222,8 @@ theorem core.engine.edit.Engine.leave.kp (self : core.engine.Engine) :
     · k_end
     · rintro id label v ⟨h, -⟩; exact absurd h hq
   k_call
+  intro ch0 _ _
+  refine K.bind (Q := fun _ => True) (by intro _ _; trivial) ?_
   intro ch _ _
   k_call
   rintro s1 - ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
@@ -15220,6 +15473,8 @@ theorem enter_again_or (self : core.engine.Engine) (place : Std.Usize) :
     · rename_i h
       exact K.ok ⟨Kq.refl _, Nj.refl _, EachR.refl KeepsField.refl _, Or.inl (by simpa [core.option.Option.is_some] using h)⟩
   rintro s1 - ⟨h1, n1, e1, hs⟩
+  refine K.bind (Q := fun _ => True) (by intro _ _; trivial) ?_
+  intro ty _ _
   refine K.bind (core.engine.edit.Engine.clear_word.kp _) ?_
   rintro s2 - ⟨h2, a1, a2, a3, a4⟩
   dsimp only at a1 a2 a3 a4
@@ -15229,7 +15484,7 @@ theorem enter_again_or (self : core.engine.Engine) (place : Std.Usize) :
     k_upd
     rcases hs with hs | ⟨rfl, hs⟩
     · exact Or.inr (Or.inl hs)
-    · exact Or.inl ⟨rfl, hs.symm⟩
+    · exact Or.inl ⟨SameOld.refl _, hs.symm⟩
   have n3 : Nj self s2 := n1.trans ⟨by rw [a3], a4⟩
   have e3 : EachR KeepsField self.view.fields.val s2.view.fields.val := by rw [a3]; exact e1
   have hs3 : s2.edit = none ∨ (s2.edit = self.edit ∧ self.field = some place ∧ s2.view = self.view) := by
@@ -15273,6 +15528,8 @@ theorem enter_again_or (self : core.engine.Engine) (place : Std.Usize) :
   intro before _ hbe
   refine K.bind (Q := fun mx => True) (by intro _ _; trivial) ?_
   intro mx _ _
+  refine K.bind (Q := fun mx => True) (by intro _ _; trivial) ?_
+  intro ty1 _ _
   refine K.bind (T.toK (push_sp _ _)) ?_
   intro O _ hO
   have hlt := lt_got hf
@@ -15698,6 +15955,7 @@ theorem core.engine.edit.Engine.flip.kp (self : core.engine.Engine) (place : Std
 theorem core.engine.edit.Engine.edit_key.kp (self : core.engine.Engine) (place : Std.Usize) (key : core.field.FieldKey) (shift : Bool) :
     K (core.engine.edit.Engine.edit_key self place key shift) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2) := by
   unfold core.engine.edit.Engine.edit_key
+  simp only [mark_typed_is]
   k_simp
   split
   · refine K.ok ⟨?_, by k_nj⟩
@@ -15710,16 +15968,25 @@ theorem core.engine.edit.Engine.edit_key.kp (self : core.engine.Engine) (place :
   all_goals first
     | (k_end; done)
     | (k_field; done)
+    | (k_base
+       · k_end
+       · k_upd
+         exact Or.inl ⟨marked_old _ _, rfl⟩)
     | skip
 
 theorem core.engine.edit.Engine.typed.kp (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32) (at' : core.text.Selection) :
     K (core.engine.edit.Engine.typed self new at') (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
   unfold core.engine.edit.Engine.typed
+  simp only [mark_typed_is]
   kw
   all_goals refine ⟨?_, by k_nj⟩
   all_goals first
     | (k_end; done)
     | (k_field; done)
+    | (k_base
+       · k_end
+       · k_upd
+         exact Or.inl ⟨marked_old _ _, rfl⟩)
     | skip
 
 theorem core.engine.edit.Engine.caret_moved.kp (self : core.engine.Engine) (at' : core.text.Selection) :
@@ -15787,6 +16054,74 @@ theorem ne_value (a b : core.field.Value) :
     T False (core.cmp.PartialEq.ne.trait_default core.field.Value.Insts.CoreCmpPartialEqValue a b) (fun r => r = true ↔ a ≠ b) :=
   core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs)
 
+theorem holds_is (e : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) {g : core.field.Field} (h : e.view.fields.val[place.val]? = some g) :
+    K (core.engine.edit.Engine.holds e place v) (fun r => r = true ↔ core.field.Control.value g.control = ok v) := by
+  unfold core.engine.edit.Engine.holds
+  k_simp
+  rw [h]
+  dsimp only
+  intro r hr
+  obtain ⟨w, hw⟩ := value_ok g.control
+  rw [hw] at hr ⊢
+  simp only [bind_ok'] at hr
+  have h1 := T.toK (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _) r hr
+  rw [h1, Result.ok.injEq]
+
+/-- What `put` makes of a field. -/
+theorem put_at (s : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) {g : core.field.Field} (h : s.view.fields.val[place.val]? = some g) :
+    K (core.engine.edit.Engine.put s place v) (fun r => Kp (hv s) (hv r) ∧ Quiet' s r ∧ ∃ c w, r.view.fields.val[place.val]? = some { g with control := c, mixed := false } ∧
+      core.field.Control.put g.control v = ok c ∧ core.field.Control.value c = ok w ∧ .Changed g.id w ∈ r.out.val) := by
+  intro r hr
+  obtain ⟨h4, h5⟩ := core.engine.edit.Engine.put.kp _ _ _ r hr
+  refine ⟨h4, h5, ?_⟩
+  obtain ⟨D, hD, ⟨h6, -⟩ | ⟨f0, c0, w0, F, O, h6, h7, h8, rfl, h9, h10⟩⟩ := put_shape _ _ _ r hr
+  · rw [h] at h6; cases h6
+  · rw [h] at h6; cases h6
+    refine ⟨c0, w0, ?_, h7, h8, ?_⟩
+    · dsimp only; rw [h9]; exact List.getElem?_set_self (lt_got h)
+    · dsimp only; rw [h10]; simp
+
+theorem show_draft_kp (s : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) {g : core.field.Field} (h : s.view.fields.val[place.val]? = some g) :
+    K (core.engine.edit.Engine.show_draft s c place) (fun r => Kp (hv s) (hv r) ∧ Quiet' s r ∧ ∃ g' w, r.view.fields.val[place.val]? = some g' ∧ g'.id = g.id ∧
+      core.field.Control.value g'.control = ok w ∧ g'.mixed = false ∧ (w = c.draft ∨ (w ≠ c.draft ∧ .Changed g.id w ∈ r.out.val))) := by
+  unfold core.engine.edit.Engine.show_draft
+  refine K.bind (holds_is s place _ h) ?_
+  intro b _ hb
+  refine K.bind (Q := fun r => Kp (hv s) (hv r) ∧ Quiet' s r ∧ ∃ g' w, r.view.fields.val[place.val]? = some g' ∧ g'.id = g.id ∧
+      core.field.Control.value g'.control = ok w ∧ (w = c.draft ∨ (w ≠ c.draft ∧ .Changed g.id w ∈ r.out.val))) ?_ ?_
+  · split
+    · rename_i hb1
+      exact K.ok ⟨Kq.refl _, ⟨SameOld.refl _, rfl, rfl, rfl, rfl, rfl⟩, g, c.draft, h, rfl, hb.1 hb1, Or.inl rfl⟩
+    · k_simp
+      refine K.mono (put_at s place _ h) ?_
+      rintro r - ⟨h1, h2, c0, w, h3, -, h4, h5⟩
+      refine ⟨h1, h2, _, w, h3, rfl, h4, ?_⟩
+      by_cases hw : w = c.draft
+      · exact Or.inl hw
+      · exact Or.inr ⟨hw, h5⟩
+  rintro r - ⟨h1, h2, g', w, h3, h4, h5, h6⟩
+  k_simp
+  rw [h3]
+  dsimp only
+  refine K.ok ⟨h1.then (Upd.kp ?_), h2, { g' with mixed := false }, w, ?_, h4, h5, rfl, h6⟩
+  · k_upd
+  · simp only [vec_mk_val, slice_set_some, vec_slice_val]
+    exact List.getElem?_set_self (lt_got h3)
+
+theorem show_news_kp (s : core.engine.Engine) (v : core.field.Value) (place : Std.Usize) {g : core.field.Field} (h : s.view.fields.val[place.val]? = some g) :
+    K (core.engine.edit.Engine.show_news s place v) (fun r => Kp (hv s) (hv r) ∧ Quiet' s r ∧ ∃ g' w, r.view.fields.val[place.val]? = some g' ∧ g'.id = g.id ∧
+      core.field.Control.value g'.control = ok w) := by
+  unfold core.engine.edit.Engine.show_news
+  refine K.bind (holds_is s place _ h) ?_
+  intro b _ hb
+  split
+  · rename_i hb1
+    exact K.ok ⟨Kq.refl _, ⟨SameOld.refl _, rfl, rfl, rfl, rfl, rfl⟩, g, v, h, rfl, hb.1 hb1⟩
+  · k_simp
+    refine K.mono (put_at s place _ h) ?_
+    rintro r - ⟨h1, h2, c0, w, h3, -, h4, h5⟩
+    exact ⟨h1, h2, _, w, h3, rfl, h4⟩
+
 theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
     K (core.engine.edit.Engine.resume self c waited) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
       (r.1 = true → r.2.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv r.2))) := by
@@ -15798,11 +16133,8 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   split
   · exact K.ok k0
   rename_i place
-  -- the value that Escape will bring back is never the draft
-  refine K.bind (Q := fun bf => bf ≠ c.draft ∨ bf = c.before) ?_ ?_
-  · split
-    · exact T.toK (core.engine.edit.Engine.before_now.sp _ _ _)
-    · exact K.mono (T.toK (core.field.Value.Insts.CoreCloneClone.clone.sp _)) (fun _ _ h => Or.inr h)
+  -- the value that Escape will bring back is not what was typed
+  refine K.bind (T.toK (core.engine.edit.Engine.before_now.sp _ _ _)) ?_
   intro bf _ hbf
   refine K.bind (T.toK (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
   rintro b - hse
@@ -15811,9 +16143,46 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   · exact K.ok k0
   rename_i hb1
   obtain ⟨⟨f', hf', hsee⟩, hq⟩ := hse hb1
+  -- the panel hears that an old text is over
+  refine K.bind (Q := fun r => ∃ O, r = { self with out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+    (c.typed = false → c.mixed = false → c.draft ≠ c.before → (waited = true ∨ bf = c.draft) → .DraftLost c.field ∈ O.val)) ?_ ?_
+  · have told : K (core.engine.Engine.tell self (.DraftLost c.field)) (fun r => ∃ O, r = { self with out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+        (c.typed = false → c.mixed = false → c.draft ≠ c.before → (waited = true ∨ bf = c.draft) → .DraftLost c.field ∈ O.val)) := by
+      refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+      rintro _ - ⟨O, rfl, hO⟩
+      exact ⟨O, rfl, fun x hx => by rw [hO]; simp [hx], fun _ _ _ _ => by rw [hO]; simp⟩
+    have still : ¬ (c.typed = false ∧ c.mixed = false ∧ c.draft ≠ c.before ∧ (waited = true ∨ bf = c.draft)) →
+        K (ok self) (fun r => ∃ O, r = { self with out := O } ∧ (∀ x ∈ self.out.val, x ∈ O.val) ∧
+        (c.typed = false → c.mixed = false → c.draft ≠ c.before → (waited = true ∨ bf = c.draft) → .DraftLost c.field ∈ O.val)) :=
+      fun h => K.ok ⟨_, rfl, fun _ h => h, fun h1 h2 h3 h4 => absurd ⟨h1, h2, h3, h4⟩ h⟩
+    split
+    · rename_i h; exact still (fun h1 => by rw [h] at h1; cases h1.1)
+    split
+    · rename_i h; exact still (fun h1 => by rw [h] at h1; cases h1.2.1)
+    refine K.bind (T.toK (ne_value _ _)) ?_
+    intro b1 _ hb2
+    split
+    swap
+    · rename_i h; exact still (fun h1 => h (hb2.2 h1.2.2.1))
+    split
+    · exact told
+    rename_i hw
+    refine K.bind (T.toK (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _)) ?_
+    intro b2 _ hb3
+    split
+    · exact told
+    · rename_i h; exact still (fun h1 => h1.2.2.2.elim hw (fun h2 => h (hb3.2 h2)))
+  rintro _ - ⟨O, rfl, hO, hlost⟩
+  have h0 : Kp (hv self) (hv { self with out := O }) := by
+    refine Upd.kp ?_
+    k_upd
   refine K.bind (core.engine.edit.Engine.enter_again.kp _ _) ?_
   rintro ⟨b2, s1⟩ - ⟨h1, n1, h2⟩
   dsimp only at h1 n1 h2
+  have hlost1 := fun a1 a2 a3 a4 => h1.1 _ (hlost a1 a2 a3 a4)
+  replace h1 := h0.then h1
+  replace n1 : Nj self s1 := Nj.trans ⟨rfl, id⟩ n1
+  clear h0 hlost
   simp only [uncurry_any]
   split
   swap
@@ -15835,97 +16204,111 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   k_simp
   have h3 := h1.then (before_kp (o := some { e with before := bf }) hg hz hp he (hgo e he))
   have n3 : Nj self { s1 with edit := some { e with before := bf } } := n1.trans ⟨rfl, id⟩
-  clear h1 n1 h2 hgo he hfg hf hf' hsee hb1 hse ho k0
+  have hlost2 : c.typed = false → c.mixed = false → c.draft ≠ c.before → (waited = true ∨ bf = c.draft) →
+      .DraftLost c.field ∈ ({ s1 with edit := some { e with before := bf } } : core.engine.Engine).out.val := hlost1
+  clear h1 n1 h2 hgo he hfg hf hf' hsee hb1 hse ho k0 hlost1
   generalize hs2 : ({ s1 with edit := some { e with before := bf } } : core.engine.Engine) = s2 at *
-  have e2 : s2.edit = some { e with before := bf } := by rw [← hs2]
+  have e2 : ∃ d, s2.edit = some d ∧ d.before = bf := by rw [← hs2]; exact ⟨_, rfl, rfl⟩
   have p2 : s2.field = some place := by rw [← hs2]; exact hp
   have g2 : s2.view.fields.val[place.val]? = some g := by rw [← hs2]; exact hg
   have q2 : s2.view.question = none := by rw [← hs2]; exact q1
   clear hs2
-  -- the draft goes back into the field
-  refine K.bind (value_at_is s2 place g2) ?_
-  rintro _ - ⟨w, rfl, hw⟩
-  dsimp only
-  refine K.bind (Q := fun b => b = false → w = c.draft) ?_ ?_
-  · refine K.mono (T.toK (ne_value w c.draft)) ?_
-    intro b _ h hb
-    by_contra hn
-    rw [h.2 hn] at hb; cases hb
-  intro differs _ hd
+  -- the text goes back into the field, or the news
   refine K.bind (Q := fun s3 => Kp (hv s2) (hv s3) ∧ Quiet' s2 s3 ∧ ∃ g' w', s3.view.fields.val[place.val]? = some g' ∧ g'.id = g.id ∧
-    core.field.Control.value g'.control = ok w' ∧ (c.mixed = false → w' = c.draft ∨ (w' ≠ c.draft ∧ .Changed g.id w' ∈ s3.out.val))) ?_ ?_
+    core.field.Control.value g'.control = ok w' ∧ (c.mixed = false → c.draft ≠ c.before → .DraftLost c.field ∈ s3.out.val ∨
+      (bf ≠ c.draft ∧ g'.mixed = false ∧ (w' = c.draft ∨ (w' ≠ c.draft ∧ .Changed g.id w' ∈ s3.out.val))))) ?_ ?_
   · split
-    · split
-      · rename_i hm
-        exact K.ok ⟨Kq.refl _, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, g, w, g2, rfl, hw, fun h => by rw [hm] at h; cases h⟩
-      · intro r hr
-        obtain ⟨h4, h5⟩ := core.engine.edit.Engine.put.kp _ _ _ r hr
-        refine ⟨h4, h5, ?_⟩
-        rcases put_shape _ _ _ r hr with ⟨h6, -⟩ | ⟨f0, c0, w0, F, O, h6, h7, h8, rfl, h9, h10⟩
-        · rw [g2] at h6; cases h6
-        · rw [g2] at h6; cases h6
-          refine ⟨{ g with control := c0, mixed := false }, w0, ?_, rfl, h8, fun _ => ?_⟩
-          · dsimp only; rw [h9]; exact List.getElem?_set_self (lt_got g2)
-          · by_cases h : w0 = c.draft
-            · exact Or.inl h
-            · refine Or.inr ⟨h, ?_⟩
-              dsimp only; rw [h10]; simp
-    · rename_i h
-      exact K.ok ⟨Kq.refl _, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, g, w, g2, rfl, hw, fun _ => Or.inl (hd (by simpa using h))⟩
+    · rename_i hm
+      obtain ⟨w, hw⟩ := value_ok g.control
+      exact K.ok ⟨Kq.refl _, ⟨SameOld.refl _, rfl, rfl, rfl, rfl, rfl⟩, g, w, g2, rfl, hw, fun h => by rw [hm] at h; cases h⟩
+    rename_i hm
+    have hm : c.mixed = false := by simpa using hm
+    split
+    · rename_i ht
+      refine K.mono (show_draft_kp s2 c place g2) ?_
+      rintro r - ⟨a1, a2, g', w, a3, a4, a5, a6, a7⟩
+      exact ⟨a1, a2, g', w, a3, a4, a5, fun _ hne => Or.inr ⟨(hbf ht).elim id (fun h1 h2 => hne (h2.symm.trans h1)), a6, a7⟩⟩
+    rename_i ht
+    have ht : c.typed = false := by simpa using ht
+    split
+    · rename_i hw
+      refine K.mono (show_news_kp s2 bf place g2) ?_
+      rintro r - ⟨a1, a2, g', w, a3, a4, a5⟩
+      exact ⟨a1, a2, g', w, a3, a4, a5, fun _ hne => Or.inl (a1.1 _ (hlost2 ht hm hne (Or.inl hw)))⟩
+    · refine K.mono (show_draft_kp s2 c place g2) ?_
+      rintro r - ⟨a1, a2, g', w, a3, a4, a5, a6, a7⟩
+      refine ⟨a1, a2, g', w, a3, a4, a5, fun _ hne => ?_⟩
+      by_cases hb : bf = c.draft
+      · exact Or.inl (a1.1 _ (hlost2 ht hm hne (Or.inr hb)))
+      · exact Or.inr ⟨hb, a6, a7⟩
   rintro s3 - ⟨h4, ⟨e3, p3, q3, j3, -⟩, g', w', g3, i3, w3, hh⟩
   have h5 := h3.then h4
   have n5 : Nj self s3 := n3.trans ⟨q3, fun h => j3.trans h⟩
-  rw [e2] at e3; rw [p2] at p3; rw [q2] at q3
-  clear h3 h4 n3 e2 p2 g2 q2 hd hw j3
+  obtain ⟨d2, e2, e2'⟩ := e2
+  obtain ⟨d3, e3, e3'⟩ := e3 d2 e2
+  rw [e2'] at e3'
+  rw [p2] at p3; rw [q2] at q3
+  clear h3 h4 n3 e2 p2 g2 q2 j3 hlost2
+  refine K.bind (core.engine.edit.Engine.mark_typed.kp _ _) ?_
+  rintro _ - rfl
+  obtain ⟨d4, e4, e4'⟩ := marked_old s3.edit c.typed d3 e3
+  replace h5 : Kp (hv self) (hv { s3 with edit := marked s3.edit c.typed }) := by
+    refine h5.then (Upd.kp ?_)
+    k_upd
+    exact Or.inl ⟨marked_old _ _, rfl⟩
+  replace n5 : Nj self { s3 with edit := marked s3.edit c.typed } := n5.trans ⟨rfl, id⟩
+  generalize hs4 : ({ s3 with edit := marked s3.edit c.typed } : core.engine.Engine) = s4 at *
+  replace e4 : s4.edit = some d4 := by rw [← hs4]; exact e4
+  replace p3 : s4.field = some place := by rw [← hs4]; exact p3
+  replace g3 : s4.view.fields.val[place.val]? = some g' := by rw [← hs4]; exact g3
+  replace q3 : s4.view.question = none := by rw [← hs4]; exact q3
+  have ho4 : s4.out = s3.out := by rw [← hs4]
+  rw [← ho4] at hh
+  clear hs4 e3 ho4
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro same _ _
+  try k_simp
   rw [g3]
   dsimp only
-  have low : ∀ (x : core.field.Field) (F : alloc.vec.Vec core.field.Field), F = alloc.vec.Vec.mk (s3.view.fields.slice.set_opt place (some x)) → x.id = g'.id → x.name = g'.name → x.zone = g'.zone → (g'.good ≠ none → x.good ≠ none) →
-      (g'.mixed = false → x.mixed = false) → (c.mixed = false → x.mixed = false) → core.field.Control.value x.control = ok w' →
-      Kp (hv self) (hv { s3 with view := { s3.view with fields := F } }) ∧ Nj self { s3 with view := { s3.view with fields := F } } ∧
-      (true = true → s3.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv { s3 with view := { s3.view with fields := F } })) := by
-    intro x F hF x1 x2 x3 x4 x5 x6 x7
-    refine ⟨?_, n5.trans ⟨rfl, id⟩, fun _ => ⟨by rw [e3]; simp, ?_⟩⟩
+  have low : ∀ (x : core.field.Field) (F : alloc.vec.Vec core.field.Field), F = alloc.vec.Vec.mk (s4.view.fields.slice.set_opt place (some x)) → x.id = g'.id → x.name = g'.name → x.zone = g'.zone → (g'.good ≠ none → x.good ≠ none) →
+      x.mixed = g'.mixed → core.field.Control.value x.control = ok w' →
+      Kp (hv self) (hv { s4 with view := { s4.view with fields := F } }) ∧ Nj self { s4 with view := { s4.view with fields := F } } ∧
+      (true = true → s4.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv { s4 with view := { s4.view with fields := F } })) := by
+    intro x F hF x1 x2 x3 x4 x5 x7
+    refine ⟨?_, n5.trans ⟨rfl, id⟩, fun _ => ⟨by rw [e4]; simp, ?_⟩⟩
     · refine h5.then (Upd.kp ?_)
       k_upd
       rw [hF]
-      exact each_set g3 (Or.inr ⟨x1, x2, x3, x4, x5, x7.trans w3.symm⟩)
+      exact each_set g3 (Or.inr ⟨x1, x2, x3, x4, fun h => x5.trans h, x7.trans w3.symm⟩)
     · rintro id label v ⟨rfl, rfl, hne, hm⟩
-      rcases hh hm with h | ⟨h, h'⟩
+      rcases hh hm hne with h | ⟨h0, hm', h | ⟨h, h'⟩⟩
+      · exact Or.inl (Ev.lost h)
       · right; left
-        refine ⟨q3, _, place, x, e3, p3, ?_, x1.trans (i3.trans hgi), trivial, x6 hm, by rw [x7, h], fun he => hbf.elim (fun hb => hb he.symm) (fun hb => hne (he.trans hb))⟩
+        refine ⟨q3, _, place, x, e4, p3, ?_, x1.trans (i3.trans hgi), trivial, x5.trans hm', by rw [x7, h], fun he => h0 (e3'.symm.trans (e4'.symm.trans he.symm))⟩
         dsimp only; rw [hF]
         simp only [vec_mk_val, slice_set_some, vec_slice_val]
         exact List.getElem?_set_self (lt_got g3)
       · left
         exact Or.inr (Or.inr (Or.inr ⟨w', h, by rw [← hgi]; exact h'⟩))
-  refine K.bind (Q := fun f1 => ∃ m, f1 = { g' with mixed := m } ∧ (g'.mixed = false → m = false) ∧ (c.mixed = false → m = false)) ?_ ?_
+  refine K.bind (Q := fun f1 => ∃ o, f1 = { g' with good := o } ∧ (g'.good ≠ none → o ≠ none)) ?_ ?_
   · split
-    · rename_i hm
-      exact K.ok ⟨g'.mixed, rfl, id, fun h => by rw [hm] at h; cases h⟩
-    · exact K.ok ⟨false, rfl, fun _ => rfl, fun _ => rfl⟩
-  rintro _ - ⟨m, rfl, m1, m2⟩
-  refine K.bind (Q := fun f2 => ∃ o, f2 = { g' with mixed := m, good := o } ∧ (g'.good ≠ none → o ≠ none)) ?_ ?_
-  · split
-    · rename_i hcg
-      refine K.bind (Q := fun o => o ≠ none) ?_ ?_
-      · split
-        · exact K.ok (by simp)
-        · exact K.mono copied_some (fun _ _ ho => ho (is_some_ne hcg))
-      intro o _ ho
-      exact K.ok ⟨o, rfl, fun _ => ho⟩
-    · exact K.ok ⟨g'.good, rfl, id⟩
+    · exact K.ok ⟨_, rfl, fun _ => by simp⟩
+    · exact K.ok ⟨_, rfl, id⟩
   rintro _ - ⟨o, rfl, o1⟩
   refine K.bind (hold_value _ _) ?_
   intro c1 _ hc
   dsimp only at hc ⊢
   have hc := hc.trans w3
   split
-  all_goals (try exact K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 hc))
+  swap
+  · exact K.ok (low _ _ rfl rfl rfl rfl o1 rfl hc)
   split
-  · exact K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 hc)
+  all_goals (try exact K.ok (low _ _ rfl rfl rfl rfl o1 rfl hc))
+  split
+  · exact K.ok (low _ _ rfl rfl rfl rfl o1 rfl hc)
   · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
     intro ch _ _
-    refine K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 ?_)
+    refine K.ok (low _ _ rfl rfl rfl rfl o1 rfl ?_)
     simpa only [core.field.Control.value] using hc
 
 theorem core.engine.edit.Engine.resume_or_tell.kp (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
@@ -16217,6 +16600,8 @@ theorem enter_close (self : core.engine.Engine) (place : Std.Usize) (he : self.e
     · rename_i h; rw [he] at h; cases h
     · exact K.ok rfl
   rintro _ - rfl
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ty _ _
   refine K.bind (core.engine.edit.Engine.clear_word.kp _) ?_
   rintro s2 - ⟨h2, a1, a2, a3, a4⟩
   try dsimp only at a1 a2 a3 a4
@@ -17627,7 +18012,8 @@ theorem Upd.kss {a b : Hv} (h : Upd a b) : Kss a b := by
       rcases g2 with g2 | ⟨g2, g3, g4, g5, g6, g7⟩
       · left; rw [← h5]; exact g2 v h8 (Or.inr ⟨d, h2, h9⟩)
       · right; left
-        exact ⟨h.question.trans hq, d, k, g, e1.trans h2, e2.trans h3, g1, g2.trans h5, g3.trans h6, g6 h7, g7.trans h8, h9⟩
+        obtain ⟨d', e3, e4⟩ := e1 d h2
+        exact ⟨h.question.trans hq, d', k, g, e3, e2.trans h3, g1, g2.trans h5, g3.trans h6, g6 h7, g7.trans h8, by rw [e4]; exact h9⟩
     · rw [e1] at h2; cases h2
     · exact absurd hq e1
     · exact Or.inl (e1 id label v ⟨hq, d, k, f, h2, h3, h4, h5, trivial, h7, h8, h9⟩)
@@ -17733,13 +18119,13 @@ theorem core.engine.settings.Engine.give_up_waiting.kss (self : core.engine.Engi
 theorem put_log (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
     K (core.engine.edit.Engine.put self place value) (fun r => r.memory.log = self.memory.log) := by
   refine K.mono (put_shape self place value) ?_
-  rintro r - (⟨-, rfl⟩ | ⟨f, c, w, F, O, -, -, -, rfl, -⟩) <;> rfl
+  rintro r - ⟨D, -, ⟨-, rfl⟩ | ⟨f, c, w, F, O, -, -, -, rfl, -⟩⟩ <;> rfl
 theorem leave_log (self : core.engine.Engine) :
     K (core.engine.edit.Engine.leave self) (fun r => r.memory.log = self.memory.log) := by
-  have give : ∀ (s : core.engine.Engine) (p : Std.Usize) (v : core.field.Value),
+  have give : ∀ (s : core.engine.Engine) (p : Std.Usize) (v : core.field.Value), s.edit = none →
       K (core.engine.edit.Engine.give_back s p v) (fun r => r.memory.log = s.memory.log) := by
-    intro s p v
-    refine K.mono (give_back_shape s p v) ?_
+    intro s p v he
+    refine K.mono (give_back_shape s p v he) ?_
     rintro r - (⟨-, rfl⟩ | ⟨f, g, F, O, xs, -, rfl, -⟩) <;> rfl
   have drop : K (core.engine.edit.Engine.drop_edit self) (fun r => r.memory.log = self.memory.log) := by
     unfold core.engine.edit.Engine.drop_edit
@@ -17750,7 +18136,7 @@ theorem leave_log (self : core.engine.Engine) :
     intro g _ _
     split
     · exact K.ok rfl
-    refine K.bind (give _ _ _) ?_
+    refine K.bind (give _ _ _ rfl) ?_
     intro s _ hs
     dsimp only at hs
     try k_simp
@@ -17770,6 +18156,8 @@ theorem leave_log (self : core.engine.Engine) :
   intro b _ _
   split
   · exact K.ok rfl
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ch0 _ _
   refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
   intro ch _ _
   refine K.bind drop ?_
@@ -18632,12 +19020,16 @@ theorem press_value (self : core.engine.Engine) (place : Std.Usize) (value : cor
     obtain ⟨h2, h3⟩ := core.engine.edit.Engine.put.kp _ _ _ s2 hs2
     refine ⟨⟨h2, by k_nj⟩, ?_⟩
     rintro id label v ⟨hq, d, f0, e1, e2, e3, e4, -, -, e5, e6⟩
-    rcases put_shape _ _ _ s2 hs2 with ⟨h4, -⟩ | ⟨f1, c, w, F, O, h4, -, h5, rfl, h6, h7⟩
+    obtain ⟨D, hD, ⟨h4, -⟩ | ⟨f1, c, w, F, O, h4, -, h5, rfl, h6, h7⟩⟩ := put_shape _ _ _ s2 hs2
     · rw [e3] at h4; cases h4
     · rw [e3] at h4; cases h4
       by_cases hw : w = v
       · subst hw
-        refine Or.inr ⟨{ f0 with control := c, mixed := false }, d, hq, e2, ?_, e1, rfl, by rw [e6]; exact h5, e4⟩
+        obtain ⟨d', e7, e8⟩ : ∃ d', D = some d' ∧ d'.before = d.before := by
+          rcases hD with rfl | ⟨-, rfl⟩
+          · exact ⟨d, e1, rfl⟩
+          · exact marked_old _ _ d e1
+        refine Or.inr ⟨{ f0 with control := c, mixed := false }, d', hq, e2, ?_, e7, rfl, by rw [e8, e6]; exact h5, e4⟩
         dsimp only; rw [h6]; exact List.getElem?_set_self (lt_got e3)
       · refine Or.inl (Or.inr (Or.inr (Or.inr ⟨w, hw, ?_⟩)))
         dsimp only; rw [h7, e4]; simp
@@ -19475,20 +19867,183 @@ theorem shows_refused_is (self : core.engine.Engine) (place : Std.Usize) (value 
     cases h1 : f.good with
     | none => exact absurd h1 hg
     | some g => rw [h1] at h; exact absurd rfl h
+/-! ### News for an open edit -/
+
+/-- A field that keeps all but the value that was last good. -/
+def SameBut (f g : core.field.Field) : Prop :=
+  g.id = f.id ∧ g.name = f.name ∧ g.zone = f.zone ∧ (f.good ≠ none → g.good ≠ none) ∧ g.mixed = f.mixed ∧ g.control = f.control
+theorem SameBut.refl (f : core.field.Field) : SameBut f f := ⟨rfl, rfl, rfl, id, rfl, rfl⟩
+
+theorem holds_kp (e : core.engine.Engine) (place : Std.Usize) (v : core.field.Value) :
+    K (core.engine.edit.Engine.holds e place v) (fun r => r = true → ∃ f, e.view.fields.val[place.val]? = some f ∧ core.field.Control.value f.control = ok v) := by
+  cases h : e.view.fields.val[place.val]? with
+  | some g => exact K.mono (holds_is e place v h) (fun r _ hr h1 => ⟨g, rfl, hr.1 h1⟩)
+  | none =>
+    unfold core.engine.edit.Engine.holds
+    k_simp
+    rw [h]
+    exact K.ok (by simp)
+
+/-- What an open edit learns: nothing, if what was typed is what comes, and else the value that Escape gives. -/
+theorem learn_shape (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value) (mixed : Bool) :
+    K (core.engine.edit.Engine.learn self place now mixed) (fun r =>
+      (r = self ∧ ∀ e, self.edit = some e → e.typed = true ∧ mixed = false ∧ ∃ f, self.view.fields.val[place.val]? = some f ∧ core.field.Control.value f.control = ok now) ∨
+      ∃ e F m, self.edit = some e ∧ r = { self with view := { self.view with fields := F }, edit := some { e with before := now, mixed := m } } ∧
+        (m = none ∨ m = some now) ∧ EachR SameBut self.view.fields.val F.val) := by
+  have yes : ∀ (e : core.engine.Edit), self.edit = some e → K (do
+      let o ← if mixed then do
+          let v ← core.field.Value.Insts.CoreCloneClone.clone now
+          ok (some v)
+        else ok none
+      let v ← core.field.Value.Insts.CoreCloneClone.clone now
+      let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut self.view.fields)
+      let (o1, get_mut_back) ← core.slice.Slice.get_mut (core.slice.index.SliceIndexUsizeSlice core.field.Field) s place
+      match o1 with
+      | none =>
+        let s1 := get_mut_back none
+        let v1 := deref_mut_back s1
+        ok { self with view := { self.view with fields := v1 }, edit := (some { e with before := v, mixed := o }) }
+      | some f =>
+        let b2 := core.option.Option.is_some f.good
+        if b2 then
+          let s1 := get_mut_back (some { f with good := (some now) })
+          let v1 := deref_mut_back s1
+          ok { self with view := { self.view with fields := v1 }, edit := (some { e with before := v, mixed := o }) }
+        else
+          let s1 := get_mut_back o1
+          let v1 := deref_mut_back s1
+          ok { self with view := { self.view with fields := v1 }, edit := (some { e with before := v, mixed := o }) })
+      (fun r => (r = self ∧ ∀ e, self.edit = some e → e.typed = true ∧ mixed = false ∧ ∃ f, self.view.fields.val[place.val]? = some f ∧ core.field.Control.value f.control = ok now) ∨
+      ∃ e F m, self.edit = some e ∧ r = { self with view := { self.view with fields := F }, edit := some { e with before := now, mixed := m } } ∧
+        (m = none ∨ m = some now) ∧ EachR SameBut self.view.fields.val F.val) := by
+    intro e he
+    refine K.bind (Q := fun o => o = none ∨ o = some now) ?_ ?_
+    · split
+      · rw [value_clone, bind_ok']; exact K.ok (Or.inr rfl)
+      · exact K.ok (Or.inl rfl)
+    intro m _ hm
+    rw [value_clone]
+    k_simp
+    split
+    · rename_i hf
+      exact K.ok (Or.inr ⟨e, _, m, he, rfl, hm, EachR.refl SameBut.refl _⟩)
+    rename_i f hf
+    split
+    · rename_i hg
+      refine K.ok (Or.inr ⟨e, _, m, he, rfl, hm, ?_⟩)
+      simp only [vec_mk_val, slice_set_some, vec_slice_val]
+      exact EachR.set SameBut.refl hf ⟨rfl, rfl, rfl, fun _ => by simp, rfl, rfl⟩
+    · refine K.ok (Or.inr ⟨e, _, m, he, rfl, hm, ?_⟩)
+      rw [hf]
+      simp only [vec_mk_val, slice_set_some, vec_slice_val]
+      exact EachR.set SameBut.refl hf (SameBut.refl _)
+  have no : self.edit = none → K (ok self) (fun r => (r = self ∧ ∀ e, self.edit = some e → e.typed = true ∧ mixed = false ∧ ∃ f, self.view.fields.val[place.val]? = some f ∧ core.field.Control.value f.control = ok now) ∨
+      ∃ e F m, self.edit = some e ∧ r = { self with view := { self.view with fields := F }, edit := some { e with before := now, mixed := m } } ∧
+        (m = none ∨ m = some now) ∧ EachR SameBut self.view.fields.val F.val) :=
+    fun h => K.ok (Or.inl ⟨rfl, fun e he => by rw [h] at he; cases he⟩)
+  unfold core.engine.edit.Engine.learn
+  refine K.bind (Q := fun b => ∀ e, self.edit = some e → e.typed = b) ?_ ?_
+  · unfold core.engine.edit.Engine.is_typed
+    split
+    · rename_i h; exact K.ok (fun e he => by rw [h] at he; cases he)
+    · rename_i h; exact K.ok (fun e he => by rw [h] at he; cases he; rfl)
+  intro b _ hb
+  split
+  · rename_i hb1; subst hb1
+    split
+    · rename_i hm
+      split
+      · rename_i h; exact no h
+      · rename_i e he
+        have := yes e he
+        rw [if_pos hm] at this
+        exact this
+    · rename_i hm
+      refine K.bind (holds_kp _ _ _) ?_
+      intro b1 _ hb1
+      split
+      · rename_i h
+        exact K.ok (Or.inl ⟨rfl, fun e he => ⟨hb e he, by simpa using hm, hb1 h⟩⟩)
+      split
+      · rename_i h; exact no h
+      · rename_i e he
+        have := yes e he
+        rw [if_neg hm] at this
+        exact this
+  · split
+    · rename_i h; exact no h
+    · rename_i e he
+      exact yes e he
+
+/-- This value is in an open edit, changed or not. -/
+def Opened (id : core.ids.FieldId) (v : core.field.Value) (a : Hv) : Prop :=
+  ∃ d k f, a.edit = some d ∧ a.field = some k ∧ a.fields[k.val]? = some f ∧ f.id = id ∧ core.field.Control.value f.control = ok v
+theorem Hopen.opened {id label v a} (h : Hopen id label v a) : Opened id v a := by
+  obtain ⟨-, d, k, f, h1, h2, h3, h4, -, -, h5, -⟩ := h
+  exact ⟨d, k, f, h1, h2, h3, h4, h5⟩
+/-- No draft is lost but that of an open edit, and that one still shows. -/
+def Followed (a b : core.engine.Engine) : Prop :=
+  Kq (fun id _ v => Opened id v (hv a)) (hv a) (hv b) ∧ Nj a b ∧ (∀ id v, Opened id v (hv a) ↔ Opened id v (hv b)) ∧ b.todo = a.todo ∧ b.after = a.after
+theorem Followed.refl (a : core.engine.Engine) : Followed a a := ⟨Kq.refl _, Nj.refl _, fun _ _ => Iff.rfl, rfl, rfl⟩
+theorem Followed.trans {a b c : core.engine.Engine} (h1 : Followed a b) (h2 : Followed b c) : Followed a c :=
+  ⟨h1.1.trans (h2.1.mono (fun id _ v h => (h1.2.2.1 id v).2 h)), h1.2.1.trans h2.2.1, fun id v => (h1.2.2.1 id v).trans (h2.2.2.1 id v),
+    h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.trans h1.2.2.2.2⟩
+theorem Followed.of {a b : core.engine.Engine} (h : Kp (hv a) (hv b)) (hn : Nj a b) (he : b.edit = a.edit) (hf : b.field = a.field)
+    (hv' : ∀ k, a.field = some k → b.view.fields.val[k.val]? = a.view.fields.val[k.val]?) (ht : b.todo = a.todo) (ha : b.after = a.after) : Followed a b := by
+  refine ⟨h.any, hn, fun id v => ?_, ht, ha⟩
+  constructor
+  · rintro ⟨d, k, f, h1, h2, h3, h4⟩
+    exact ⟨d, k, f, he.trans h1, hf.trans h2, (hv' k h2).trans h3, h4⟩
+  · rintro ⟨d, k, f, h1, h2, h3, h4⟩
+    have h2' : a.field = some k := hf.symm.trans h2
+    exact ⟨d, k, f, he.symm.trans h1, h2', (hv' k h2').symm.trans h3, h4⟩
+theorem SameBut.fieldK {ed out} {f g : core.field.Field} (h : SameBut f g) : FieldK ed out f g := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  exact Or.inr ⟨h1, h2, h3, h4, fun h => h5.trans h, by rw [h6]⟩
+
+theorem learn_followed (self : core.engine.Engine) (place : Std.Usize) (now : core.field.Value) (mixed : Bool) :
+    K (core.engine.edit.Engine.learn self place now mixed) (Followed self) := by
+  refine K.mono (learn_shape _ _ _ _) ?_
+  rintro r - (⟨rfl, -⟩ | ⟨e, F, m, he, rfl, -, hF⟩)
+  · exact Followed.refl _
+  refine ⟨Kq.mono (kq_close ?_) (fun _ _ _ h => h.opened), ⟨rfl, id⟩, fun id v => ?_, rfl, rfl⟩
+  · k_upd
+    exact ⟨hF.1, fun k x y h1 h2 => (hF.2 k x y h1 h2).fieldK⟩
+  · constructor
+    · rintro ⟨d, k, f, h1, h2, h3, h4, h5⟩
+      obtain ⟨g, h6, h7⟩ := hF.forth h3
+      exact ⟨_, k, g, rfl, h2, h6, h7.1.trans h4, by rw [h7.2.2.2.2.2]; exact h5⟩
+    · rintro ⟨d, k, g, h1, h2, h3, h4, h5⟩
+      obtain ⟨f, h6, h7⟩ := hF.back h3
+      exact ⟨e, k, f, he, h2, h6, h7.1.symm.trans h4, by rw [← h7.2.2.2.2.2]; exact h5⟩
+
+theorem core.engine.act.Engine.follow_edit.kp (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) :
+    K (core.engine.act.Engine.follow_edit self place new) (Followed self) := by
+  unfold core.engine.act.Engine.follow_edit
+  s_go
+  s_go
+  s_go
+  split
+  · s_go
+    exact learn_followed _ _ _ _
+  · exact learn_followed _ _ _ _
+
 theorem core.engine.act.Engine.follow_field.kp (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field)
     (hp : ∃ f, self.view.fields.val[place.val]? = some f ∧ f.id = new.id) (hz : new.zone ≠ .Question) :
-    K (core.engine.act.Engine.follow_field self place new) (fun r => Kp (hv self) (hv r.1) ∧ Nj self r.1) := by
+    K (core.engine.act.Engine.follow_field self place new) (fun r => Followed self r.1) := by
   obtain ⟨f, hf, hid⟩ := hp
   unfold core.engine.act.Engine.follow_field
   refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
   intro marked _ hm
-  s_go
-  s_go
   split
-  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  · refine K.bind (core.engine.act.Engine.follow_edit.kp _ _ _) ?_
+    intro s1 _ h
+    exact K.ok h
   rename_i hnm
+  s_go
+  s_go
   split
-  · exact K.ok ⟨Kq.refl _, Nj.refl _⟩
+  · exact K.ok (Followed.refl _)
   obtain ⟨w, hw⟩ := value_ok new.control
   rw [hw]
   simp only [bind_ok']
@@ -19503,15 +20058,21 @@ theorem core.engine.act.Engine.follow_field.kp (self : core.engine.Engine) (plac
   intro c _ hc
   try k_simp
   have hk : self.field ≠ some place := fun h => hnm (hm.2 h)
+  have stay : ∀ (g : core.field.Field) (k : Std.Usize), self.field = some k →
+      (alloc.vec.Vec.mk (self.view.fields.slice.set_opt place (some g))).val[k.val]? = self.view.fields.val[k.val]? := by
+    intro g k h
+    simp only [vec_mk_val, slice_set_some, vec_slice_val]
+    refine List.getElem?_set_ne (fun h1 => hk ?_)
+    rw [h]; congr 1; exact (UScalar.eq_of_val_eq h1).symm
   split
   · refine K.bind (core.engine.Engine.tell.kp _ _) ?_
     rintro _ - ⟨O, rfl, hO⟩
-    refine K.ok ⟨?_, rfl, id⟩
+    refine K.ok (Followed.of ?_ ⟨rfl, id⟩ rfl rfl (stay _) rfl rfl)
     refine other_field hk hf (by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl) (fun x hx => by dsimp only at hO; rw [hO]; simp [hx]) ?_
     intro v _ _
     exact Or.inl (Ev.lost (by dsimp only at hO; rw [hO]; simp))
   · rename_i hnr
-    refine K.ok ⟨?_, rfl, id⟩
+    refine K.ok (Followed.of ?_ ⟨rfl, id⟩ rfl rfl (stay _) rfl rfl)
     refine other_field (O := self.out) hk hf (by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl) (fun x hx => hx) ?_
     intro v hv' hg
     have h1 := hr (by simpa using hnr) hg
@@ -19549,16 +20110,16 @@ theorem follow_rows_is (self : core.engine.Engine) (new : alloc.vec.Vec core.fin
     exact K.ok h
   · exact K.ok ⟨_, rfl⟩
 theorem core.engine.act.Engine.follow_fields.kp (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field) :
-    K (core.engine.act.Engine.follow_fields self new) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    K (core.engine.act.Engine.follow_fields self new) (Followed self) := by
   unfold core.engine.act.Engine.follow_fields core.engine.act.Engine.follow_fields_loop
-  refine K.loops (fun x => Kp (hv self) (hv x.1) ∧ Nj self x.1) ⟨Kq.refl _, Nj.refl _⟩ ?_
+  refine K.loops (fun x => Followed self x.1) (Followed.refl _) ?_
   rintro ⟨s, n, i⟩ h
   dsimp only at h ⊢
   unfold core.engine.act.Engine.follow_fields_loop.body
   dsimp only
   split
   · k_simp
-    refine K.bind (Q := fun p => Kp (hv self) (hv p.1) ∧ Nj self p.1) ?_ ?_
+    refine K.bind (Q := fun p => Followed self p.1) ?_ ?_
     · split
       · exact K.ok h
       · rename_i x hx
@@ -19577,39 +20138,37 @@ theorem core.engine.act.Engine.follow_fields.kp (self : core.engine.Engine) (new
           · rename_i p
             obtain ⟨y, h1, h2, -⟩ := ho _ rfl
             refine K.bind (core.engine.act.Engine.follow_field.kp _ _ _ ⟨y, h1, h2⟩ (hb.1 hbt)) ?_
-            rintro ⟨s2, m⟩ - ⟨h3, n3⟩
+            rintro ⟨s2, m⟩ - h3
             simp only [uncurry_any]
-            exact K.ok ⟨h.1.then h3, h.2.trans n3⟩
+            exact K.ok (h.trans h3)
         · exact K.ok h
     rintro ⟨s2, m⟩ - h
     simp only [uncurry_any]
     exact K.ok h
   · exact K.ok h
 theorem core.engine.act.Engine.follow.kp (self : core.engine.Engine) (new : core.view.View) (bar : Bool) :
-    K (core.engine.act.Engine.follow self new bar) (fun r => Kp (hv self) (hv r) ∧ Nj self r) := by
+    K (core.engine.act.Engine.follow self new bar) (Followed self) := by
   unfold core.engine.act.Engine.follow
   refine K.bind (follow_rows_is _ _) ?_
   rintro _ - ⟨R, rfl⟩
+  have h1 : Followed self { self with view := { self.view with rows := R } } :=
+    Followed.of (Upd.kp (by k_upd)) ⟨rfl, id⟩ rfl rfl (fun _ _ => rfl) rfl rfl
   refine K.bind (core.engine.act.Engine.follow_fields.kp _ _) ?_
-  rintro s2 - ⟨h2, n2⟩
-  have h2' : Kp (hv self) (hv s2) := Kq.then (Upd.kp (by k_upd)) h2
-  have n2' : Nj self s2 := Nj.trans ⟨rfl, id⟩ n2
+  rintro s2 - h2
   refine K.bind (T.toK (core.engine.act.Engine.follow_commands.sp _ _ _)) ?_
   rintro _ - ⟨C, rfl⟩
   split
-  · refine K.ok ⟨h2'.then (Upd.kp ?_), n2'.trans ⟨rfl, id⟩⟩
-    k_upd
-  · refine K.ok ⟨h2'.then (Upd.kp ?_), n2'.trans ⟨rfl, id⟩⟩
-    k_upd
+  · exact K.ok ((h1.trans h2).trans (Followed.of (Upd.kp (by k_upd)) ⟨rfl, id⟩ rfl rfl (fun _ _ => rfl) rfl rfl))
+  · exact K.ok ((h1.trans h2).trans (Followed.of (Upd.kp (by k_upd)) ⟨rfl, id⟩ rfl rfl (fun _ _ => rfl) rfl rfl))
 
 /-- What is so in every state stays so. -/
 def Kn (a b : Hv) : Prop := (∀ x ∈ a.out, x ∈ b.out) ∧ ∀ {G H : Prop}, Sound G H a → Sound G H b
 theorem Kq.kn {P} {a b : Hv} (h : Kq P a b) : Kn a b := ⟨h.1, fun ha => (h.2 ha).1⟩
 theorem Ks.kn {a b : Hv} (h : Ks a b) : Kn a b := ⟨h.1, fun ha => (h.2 ha).1⟩
 
-/-- These acts change values on purpose. -/
+/-- These acts change values on purpose, or bring what a field holds now. -/
 def Purposeful : core.input.Act → Prop
-  | .Put _ _ | .Set _ _ | .Remember _ _ _ | .Wrong _ _ | .Failed _ _ | .Forget | .Context _ | .Hold _ _ | .Reset => True
+  | .Put _ _ | .Set _ _ | .Remember _ _ _ | .Wrong _ _ | .Failed _ _ | .Forget | .Context _ | .Hold _ _ | .Reset | .Follow _ _ => True
   | _ => False
 theorem core.engine.act.Engine.act.ks (self : core.engine.Engine) (a : core.input.Act) :
     K (core.engine.act.Engine.act self a) (fun r => Kn (hv self) (hv r) ∧ Nj self r ∧ (¬ Purposeful a → Ks (hv self) (hv r))) := by
@@ -19627,9 +20186,38 @@ theorem core.engine.act.Engine.act.ks (self : core.engine.Engine) (a : core.inpu
   · refine lift ?_
     kw
     all_goals k_both
-  · refine lift ?_
-    kw
-    all_goals k_both
+  · rename_i fid value
+    have k0 : ∀ r, Kp (hv self) (hv r) ∧ Nj self r → Kn (hv self) (hv r) ∧ Nj self r ∧ (¬ Purposeful (.Set fid value) → Ks (hv self) (hv r)) :=
+      fun r h => ⟨h.1.kn, h.2, fun h => absurd trivial h⟩
+    s_go
+    split
+    · exact K.ok (k0 _ ⟨Kq.refl _, Nj.refl _⟩)
+    refine K.bind (core.engine.edit.Engine.put.kp _ _ _) ?_
+    rintro s1 - ⟨h1, h2⟩
+    have n1 : Nj self s1 := Nj.quiet h2 (Nj.refl _)
+    s_go
+    s_go
+    split
+    · exact K.ok (k0 _ ⟨h1, n1⟩)
+    split
+    · exact K.ok (k0 _ ⟨h1, n1⟩)
+    s_go
+    s_go
+    refine K.bind (T.toK (core.memory.Memory.keep.sp _ _ _ _)) ?_
+    rintro _ - ⟨vs, rfl⟩
+    s_go
+    split
+    · refine K.bind (core.engine.edit.Engine.mark_typed.kp _ _) ?_
+      rintro _ - rfl
+      refine K.mono (learn_followed _ _ _ _) ?_
+      rintro r - h
+      have h3 : Kp (hv self) (hv { s1 with memory := { s1.memory with values := vs }, edit := marked s1.edit false }) := by
+        refine h1.then (Upd.kp ?_)
+        k_upd
+        exact Or.inl ⟨marked_old _ _, rfl⟩
+      refine ⟨⟨fun x hx => h.1.1 x (h3.1 x hx), fun ha => (h.1.2 (h3.2 ha).1).1⟩, n1.trans (Nj.trans ⟨rfl, id⟩ h.2.1), fun h => absurd trivial h⟩
+    · refine K.ok (k0 _ ⟨h1.then (Upd.kp ?_), n1.trans ⟨rfl, id⟩⟩)
+      k_upd
   · refine lift ?_
     kw
     all_goals k_both
@@ -19718,7 +20306,7 @@ theorem core.engine.act.Engine.act.ks (self : core.engine.Engine) (a : core.inpu
   · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
   · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
   · exact lift (core.engine.act.Engine.new_rows.kp _ _)
-  · exact lift (core.engine.act.Engine.follow.kp _ _ _)
+  · exact K.mono (core.engine.act.Engine.follow.kp _ _ _) (fun _ _ h => ⟨h.1.kn, h.2.1, fun h => absurd trivial h⟩)
   · refine lift (K.ok ⟨Upd.kp ?_, rfl, id⟩); k_upd
   · refine lift ?_
     repeat' first
@@ -19843,6 +20431,79 @@ theorem core.engine.Engine.go_on.kp (self : core.engine.Engine) :
   · exact K.ok (h.then h1)
   · exact K.ok (h.then h1)
 
+theorem choose_all_open (self : core.engine.Engine) :
+    K (core.engine.edit.Engine.choose_all self) (fun r => ∃ F, r = { self with view := { self.view with fields := F } } ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv r)) := by
+  unfold core.engine.edit.Engine.choose_all
+  have k0 : ∃ F, self = { self with view := { self.view with fields := F } } ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv self) := ⟨_, rfl, fun _ _ h => h⟩
+  dsimp only
+  split
+  · exact K.ok k0
+  s_go
+  split
+  · exact K.ok k0
+  split
+  · exact K.ok k0
+  rename_i k hk
+  k_simp
+  split
+  · exact K.ok k0
+  rename_i f hf
+  have put : ∀ g : core.field.Field, g.id = f.id → core.field.Control.value g.control = core.field.Control.value f.control →
+      K (ok { self with view := { self.view with fields := alloc.vec.Vec.mk (self.view.fields.slice.set_opt k (some g)) } })
+        (fun r => ∃ F, r = { self with view := { self.view with fields := F } } ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv r)) := by
+    intro g g1 g2
+    refine K.ok ⟨_, rfl, ?_⟩
+    rintro id v ⟨d, k', f', e1, e2, e3, e4, e5⟩
+    dsimp only at e2 e3
+    rw [hk] at e2; cases e2; rw [hf] at e3; cases e3
+    refine ⟨d, k, g, e1, hk, ?_, g1.trans e4, g2.trans e5⟩
+    dsimp only
+    simp only [vec_mk_val, slice_set_some, vec_slice_val]
+    exact List.getElem?_set_self (lt_got hf)
+  split
+  · split
+    all_goals (try (rw [hf]; exact put f rfl rfl))
+    split
+    · first | (rw [hf]; exact put f rfl rfl) | exact put _ rfl rfl
+    s_go
+    refine put _ rfl ?_
+    rename_i h _ _ _
+    dsimp only
+    simp only [*, core.field.Control.value]
+  · first | (rw [hf]; exact put f rfl rfl) | exact put _ rfl rfl
+
+/-- With nothing to do, only the text of an open edit is marked as chosen. -/
+theorem go_on_idle (self : core.engine.Engine) (h1 : TodoOk self.todo) (h2 : TodoOk self.after) (h3 : todos self.todo = []) (h4 : todos self.after = []) :
+    K (core.engine.Engine.go_on self) (fun r => todos r.todo = [] ∧ Kp (hv self) (hv r) ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv r)) := by
+  unfold core.engine.Engine.go_on core.engine.Engine.go_on_loop
+  refine K.loops (fun x => TodoOk x.todo ∧ TodoOk x.after ∧ todos x.after = [] ∧ todos x.todo = [] ∧ Kp (hv self) (hv x) ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv x))
+    ⟨h1, h2, h4, h3, Kq.refl _, fun _ _ h => h⟩ ?_
+  rintro s ⟨a1, a2, a3, a4, a5, a6⟩
+  unfold core.engine.Engine.go_on_loop.body
+  refine K.bind (Q := fun p => TodoOk p.2.todo ∧ TodoOk p.2.after ∧ todos p.2.after = [] ∧ todos p.2.todo = [] ∧ Kp (hv self) (hv p.2) ∧ ∀ id v, Opened id v (hv self) → Opened id v (hv p.2)) ?_ ?_
+  · unfold core.engine.Engine.go_one_step
+    refine K.bind (T.toK (core.engine.stack.Todo.pop.sp _ a1)) ?_
+    rintro ⟨o, t⟩ - ⟨b1, b2, b3⟩
+    dsimp only at b1 b2 b3
+    rw [a4] at b2 b3
+    cases b2
+    simp only [uncurry_any]
+    refine K.bind (T.toK (core.engine.stack.Todo.is_empty.sp _ a2)) ?_
+    intro b _ hb
+    rw [if_pos (hb.2 a3)]
+    have h5 : Kp (hv s) (hv { s with todo := t }) := by
+      refine Kp.of_eq ?_
+      dsimp only [hv]; rw [b3, a4]; rfl
+    refine K.bind (choose_all_open _) ?_
+    rintro _ h6 ⟨F, rfl, h7⟩
+    have h8 := (core.engine.edit.Engine.choose_all.kp _ _ h6).1
+    exact K.ok ⟨b1, a2, a3, b3, (a5.then h5).then h8, fun id v h => h7 id v (a6 id v h)⟩
+  · rintro ⟨b, s1⟩ - ⟨c1, c2, c3, c4, c5, c6⟩
+    simp only [uncurry_any]
+    split
+    · exact K.ok ⟨c1, c2, c3, c4, c5, c6⟩
+    · exact K.ok ⟨c4, c5, c6⟩
+
 /-! ## Lost27 -/
 
 theorem pop_kp {self : core.engine.Engine} {t : core.engine.stack.Todo} {x : core.engine.Then} (h : todos self.todo = x :: todos t)
@@ -19886,6 +20547,16 @@ theorem act_step (s : core.engine.Engine) (a : core.input.Act) :
   refine K.bind (core.engine.Engine.go_on.kp _) (fun _ _ h2 => K.ok ⟨?_, fun h => (h3 h).then h2⟩)
   exact ⟨fun x h => h2.1 x (h1.1 x h), fun ha => (h2.2 (h1.2 ha)).1⟩
 
+theorem follow_step (s : core.engine.Engine) (n : core.view.View) (bar : Bool) (h1 : TodoOk s.todo) (h2 : TodoOk s.after) (h3 : todos s.todo = []) (h4 : todos s.after = []) :
+    K (do let s2 ← core.engine.act.Engine.act s (.Follow n bar); let s3 ← core.engine.Engine.go_on s2; Result.ok (s3, core.input.Handled.Used))
+      (fun p => todos p.1.todo = [] ∧ Kq (fun id _ v => Opened id v (hv p.1)) (hv s) (hv p.1)) := by
+  unfold core.engine.act.Engine.act
+  refine K.bind (core.engine.act.Engine.follow.kp _ _ _) ?_
+  rintro s2 - ⟨a1, -, a2, a3, a4⟩
+  refine K.bind (go_on_idle s2 (by rw [a3]; exact h1) (by rw [a4]; exact h2) (by rw [a3]; exact h3) (by rw [a4]; exact h4)) ?_
+  rintro s3 - ⟨b1, b2, b3⟩
+  exact K.ok ⟨b1, (a1.mono (fun id _ v h => b3 id v ((a2 id v).1 h))).then b2⟩
+
 theorem waits_kp {self : core.engine.Engine} (h : waitsFor (todos self.todo) ≠ .Nothing) :
     K (core.engine.stack.Todo.pop self.todo) (fun p => Kp (hv self) (hv { self with todo := p.2 })) := by
   refine K.mono (todos_pop_k _) ?_
@@ -19905,7 +20576,9 @@ theorem waits_kp {self : core.engine.Engine} (h : waitsFor (todos self.todo) ≠
 /-- One step loses no draft. -/
 def Keeps (self : core.engine.Engine) (i : core.input.Input) (x : core.engine.Engine) : Prop :=
   (waitsFor (todos self.todo) = .Nothing → Kn (hv { self with just_left := none }) (hv x) ∧
-      ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none }) (hv x))) ∧
+      ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none }) (hv x)) ∧
+      (∀ n b, i = .Act (.Follow n b) → todos self.todo = [] → todos self.after = [] → todos x.todo = [] ∧
+        Kq (fun id _ v => Opened id v (hv x)) (hv { self with just_left := none }) (hv x))) ∧
   (waitsFor (todos self.todo) ≠ .Nothing → Sound True True (hv self) → Sound True True (hv x) ∧
       ((∀ a, i ≠ .Act a) → ∀ id label v, Acc id label v (hv self) → Acc id label v (hv x)))
 theorem core.engine.Engine.handle.keeps (self : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (hr : Ready Gh.no self) :
@@ -19932,8 +20605,10 @@ theorem core.engine.Engine.handle.keeps (self : core.engine.Engine) (now : Std.U
     dsimp only
     rw [bind_ok', ite_eq_left rfl]
     have start : ∀ {n : Std.U64} {x}, (Kn (hv { self with just_left := none, now := n }) (hv x) ∧
-        ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none, now := n }) (hv x))) → Keeps self i x :=
-      fun h => ⟨fun _ => h, fun h1 => absurd hw h1⟩
+        ((∀ a, i = .Act a → ¬ Purposeful a) → Ks (hv { self with just_left := none, now := n }) (hv x))) →
+        (∀ n b, i = .Act (.Follow n b) → todos self.todo = [] → todos self.after = [] → todos x.todo = [] ∧
+          Kq (fun id _ v => Opened id v (hv x)) (hv { self with just_left := none }) (hv x)) → Keeps self i x :=
+      fun h h' => ⟨fun _ => ⟨h.1, h.2, h'⟩, fun h1 => absurd hw h1⟩
     refine K.bind (Q := fun p => p.1 = none) ?_ ?_
     · split <;> (rw [bind_ok']; exact K.ok rfl)
     rintro ⟨o, n⟩ - h
@@ -19944,16 +20619,24 @@ theorem core.engine.Engine.handle.keeps (self : core.engine.Engine) (now : Std.U
     refine last ?_ (fun _ => rfl)
     split
     all_goals first
-      | exact K.mono (user_step _ _) (fun _ _ h => start ⟨h.kn, fun _ => h⟩)
-      | exact K.mono (act_step _ _) (fun _ _ h => start ⟨h.1, fun h1 => h.2 (h1 _ rfl)⟩)
+      | exact K.mono (user_step _ _) (fun _ _ h => start ⟨h.kn, fun _ => h⟩ (fun _ _ h => by cases h))
       | skip
+    swap
+    · rename_i a
+      refine K.mono (act_step _ _) ?_
+      rintro p hp h
+      refine start ⟨h.1, fun h1 => h.2 (h1 _ rfl)⟩ ?_
+      intro n' b hi h3 h4
+      have hi := core.input.Input.Act.inj hi
+      subst hi
+      exact follow_step { self with just_left := none, now := n } n' b hr.inv.todoOk hr.inv.afterOk h3 h4 p hp
     refine K.bind (todos_push_k _ _) ?_
     intro t _ ht
     refine K.bind (core.engine.Engine.go_on.kp _) (fun _ _ h => K.ok ?_)
     have h1 : Kp (hv { self with just_left := none, now := n }) (hv { self with just_left := none, now := n, todo := t }) := by
       refine Upd.kp ?_
       k_upd
-    exact start ⟨(h1.then h).kn, fun _ => (h1.then h).ks⟩
+    exact start ⟨(h1.then h).kn, fun _ => (h1.then h).ks⟩ (fun _ _ h => by cases h)
   | Drawing s =>
     dsimp only
     have wait : ∀ {x}, (Sound True True (hv self) → Sound True True (hv x) ∧
@@ -20024,10 +20707,24 @@ theorem handle_step {self e1 : core.engine.Engine} {now i o} (hr : Ready Gh.no s
   refine ⟨Hands.ready hr h1, ⟨hx.behind, hx.hand⟩, h1.1, fun id label v hq => ?_⟩
   have h6 : Acc id label v (hv x) := by
     rcases hq with ⟨hw, h7, h8⟩ | ⟨hw, h7, h8⟩
-    · exact (((h4 hw).2 h8).2 (G := True) (H := True) ⟨hs.behind, hs.hand⟩).2 id label v h7
+    · exact (((h4 hw).2.1 h8).2 (G := True) (H := True) ⟨hs.behind, hs.hand⟩).2 id label v h7
     · exact (h5 hw hs).2 h8 id label v h7
   rw [h2]
   exact h6.imp_right Or.inr
+/-- News from the panel are done at once, and a draft they meet is open still if it is not told of in another way. -/
+theorem follow_done {self e1 : core.engine.Engine} {now n b o} (hr : Ready Gh.no self) (hs : Sound True True (hv self))
+    (ht : todos self.todo = []) (ha : todos self.after = [])
+    (h : core.engine.Engine.handle self now (.Act (.Follow n b)) = ok (o, e1)) : o.awaits = .Nothing ∧
+      ∀ id label v, SAcc id label v (hv { self with just_left := none }) → Opened id v (hv e1) ∨ Ev id v o.effects.val ∨ Acc id label v (hv e1) := by
+  have h1 := step_hands hr (Fair.no _) h
+  obtain ⟨x, h2, h3, h4, -⟩ := core.engine.Engine.handle.keeps self now _ hr _ h
+  dsimp only at h2 h3; subst h3
+  obtain ⟨-, -, h5⟩ := h4 (by rw [ht]; rfl)
+  obtain ⟨h6, h7⟩ := h5 n b rfl ht ha
+  refine ⟨h1.1.trans (by dsimp only; rw [h6]; rfl), fun id label v hq => ?_⟩
+  rcases (h7.2 (G := True) (H := True) ⟨hs.behind, hs.hand⟩).2 id label v hq.l with h8 | h8
+  · exact Or.inl h8
+  · rw [h2]; exact Or.inr (h8.imp_right Or.inr)
 theorem Reach.sound {e} (h : Reach e) : Sound True True (hv e) := by
   obtain ⟨p, h⟩ := h
   have key : Ready Gh.no e ∧ Sound True True (hv e) := by
@@ -20085,7 +20782,7 @@ theorem contract_kit_draft_not_lost :
           (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
             Draft e id label v → Turn AnyDrawing NoAct now e i es e' → Accounted id label v es e' := by
   intro e e' now i es id label v hr hp hd ht
-  obtain ⟨h1, h2, h3, -, -⟩ := hr.ready
+  obtain ⟨h1, h2, h3, h3', -⟩ := hr.ready
   have hs := hr.1.sound
   have ha : SAcc id label v (hv { e with just_left := none }) := by
     cases hd with
@@ -20101,10 +20798,23 @@ theorem contract_kit_draft_not_lost :
       · exact Or.inr (Or.inr ⟨rfl, h4⟩)
     | refused k f v h4 h5 h6 h7 h8 =>
       exact Or.inr (Or.inr (Or.inl ⟨f, List.mem_of_getElem? h4, rfl, trivial, h6, h7, h8⟩))
-  have hp' : ∀ a, i = .Act a → ¬ Purposeful a := by
-    rintro a rfl h
-    cases a <;> first | exact h | exact hp trivial
-  obtain ⟨h4, h5, h6, h7⟩ := Turn.kept ht h1 hs (Or.inl ⟨h2, ha, hp'⟩)
+  have hk : (Opened id v (hv e') ∨ Ev id v es ∨ Acc id label v (hv e')) ∧ Ready Gh.no e' ∧ waitsFor (todos e'.todo) = .Nothing := by
+    by_cases hi : ∃ n b, i = .Act (.Follow n b)
+    · obtain ⟨n, b, rfl⟩ := hi
+      have done := fun {o e1} => follow_done (now := now) (n := n) (b := b) (o := o) (e1 := e1) h1 hs h3 h3'
+      cases ht with
+      | last _ _ _ o h4 h5 =>
+        obtain ⟨h6, -, h7, -⟩ := handle_step h1 hs h4
+        exact ⟨(done h4).2 id label v ha, h6, h7.symm.trans h5⟩
+      | drawn _ _ _ _ _ _ _ _ _ h4 h5 _ => rw [(done h4).1] at h5; cases h5
+      | answered _ _ _ _ _ _ h4 h5 _ => rw [(done h4).1] at h5; cases h5
+      | acted _ _ _ _ _ _ _ h4 _ _ _ => exact h4.elim
+    · have hp' : ∀ a, i = .Act a → ¬ Purposeful a := by
+        rintro a rfl h
+        cases a <;> first | exact h | exact hp trivial | exact hi ⟨_, _, rfl⟩
+      obtain ⟨h4, h5, h6, h7⟩ := Turn.kept ht h1 hs (Or.inl ⟨h2, ha, hp'⟩)
+      exact ⟨Or.inr h7, h4, h5⟩
+  obtain ⟨h7, h4, h5⟩ := hk
   have h8 := waits_nothing h4.rest h5
   have ev : Ev id v es → Accounted id label v es e' := by
     rintro (h | h | h | h)
@@ -20112,7 +20822,8 @@ theorem contract_kit_draft_not_lost :
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))
-  rcases h7 with h7 | h7 | ⟨-, d, k, f, h9, h10, h11, h12, h13, -, h14, -⟩ | ⟨f, h9, h10, -, h11, -, h12⟩ | ⟨c, h9, h10⟩ | ⟨t, h9, -⟩ | ⟨h9, h10⟩
+  rcases h7 with ⟨d, k, f, h9, h10, h11, h12, h14⟩ | h7 | h7 | ⟨-, d, k, f, h9, h10, h11, h12, h13, -, h14, -⟩ | ⟨f, h9, h10, -, h11, -, h12⟩ | ⟨c, h9, h10⟩ | ⟨t, h9, -⟩ | ⟨h9, h10⟩
+  · exact Or.inl ⟨by dsimp only at h9; rw [h9]; simp, k, f, h10, h11, h12, h14⟩
   · exact ev h7
   · dsimp only at h7; rw [h4.out] at h7
     rcases h7 with ⟨_, h7⟩ | h7 | h7 | ⟨_, _, h7⟩ <;> cases h7
@@ -20621,6 +21332,11 @@ theorem core.engine.edit.Engine.clear_word.two {P : Two} {e' e : core.engine.Eng
   cases h
   unfold core.engine.edit.Engine.clear_word
   v_go
+theorem core.engine.edit.Engine.mark_typed.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (typed : Bool) :
+    V (Same.r P) (core.engine.edit.Engine.mark_typed e' typed) (core.engine.edit.Engine.mark_typed e typed) := by
+  cases h
+  unfold core.engine.edit.Engine.mark_typed
+  v_go
 theorem core.engine.edit.Engine.put.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (value : core.field.Value) :
     V (Same.r P) (core.engine.edit.Engine.put e' place value) (core.engine.edit.Engine.put e place value) := by
   cases h
@@ -20767,6 +21483,16 @@ theorem core.engine.edit.Engine.before_now.two {P : Two} {e' e : core.engine.Eng
     V (fun a b => a = b) (core.engine.edit.Engine.before_now e' c place) (core.engine.edit.Engine.before_now e c place) := by
   cases h
   unfold core.engine.edit.Engine.before_now
+  v_go
+theorem core.engine.edit.Engine.show_draft.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) (place : Std.Usize) :
+    V (Same.r P) (core.engine.edit.Engine.show_draft e' c place) (core.engine.edit.Engine.show_draft e c place) := by
+  cases h
+  unfold core.engine.edit.Engine.show_draft
+  v_go
+theorem core.engine.edit.Engine.show_news.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (place : Std.Usize) (value : core.field.Value) :
+    V (Same.r P) (core.engine.edit.Engine.show_news e' place value) (core.engine.edit.Engine.show_news e place value) := by
+  cases h
+  unfold core.engine.edit.Engine.show_news
   v_go
 theorem core.engine.edit.Engine.resume.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) (waited : Bool) :
     V (Same.r P) (core.engine.edit.Engine.resume e' c waited) (core.engine.edit.Engine.resume e c waited) := by
@@ -22527,5 +23253,768 @@ theorem contract_kit_time_cut :
   intro draw e e1 e2 e3 a b es1 es2 es3 hr _ hab h1 h2 h3
   obtain ⟨h4, -, h5, h6, -⟩ := hr.ready
   exact turn_cut hab h1 e ⟨h4, h4, Or.inl ⟨rfl, rfl, h5, h6⟩⟩ _ _ _ _ h2 h3
+
+/-! ## News1 -/
+
+/-! ### What an edit that comes back holds -/
+
+/-- No field but the one with the marker has become another. -/
+def Apart (a r : core.engine.Engine) : Prop :=
+  ∀ j : Nat, (∀ k, a.field = some k → k.val ≠ j) → r.view.fields.val[j]? = a.view.fields.val[j]?
+
+theorem drop_edit_apart (self : core.engine.Engine) : K (core.engine.edit.Engine.drop_edit self) (Apart self) := by
+  have k0 : Apart self self := fun _ _ => rfl
+  unfold core.engine.edit.Engine.drop_edit
+  k_simp
+  split
+  · exact K.ok (fun _ _ => rfl)
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro g _ _
+  split
+  · exact K.ok (fun _ _ => rfl)
+  rename_i k hk
+  refine K.bind (give_back_shape _ _ _ rfl) ?_
+  intro s _ hs
+  have hs : Apart self s := by
+    rcases hs with ⟨-, rfl⟩ | ⟨f, g, F, O, xs, -, rfl, hF, -⟩
+    · exact fun _ _ => rfl
+    · intro j hj
+      dsimp only; rw [hF]
+      exact List.getElem?_set_ne (hj k hk)
+  try k_simp
+  split
+  · exact K.ok hs
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  rintro ⟨c, b⟩ - -
+  simp only [uncurry_any]
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro _ _ _
+  refine K.ok (fun j hj => ?_)
+  dsimp only
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  rw [List.getElem?_set_ne (hj k hk)]
+  exact hs j hj
+
+theorem leave_apart (self : core.engine.Engine) : K (core.engine.edit.Engine.leave self) (Apart self) := by
+  unfold core.engine.edit.Engine.leave
+  dsimp only
+  split
+  · exact K.ok (fun _ _ => rfl)
+  s_go
+  split
+  · exact K.ok (fun _ _ => rfl)
+  s_go
+  s_go
+  refine K.bind (drop_edit_apart _) ?_
+  intro s _ hs
+  split
+  · s_go
+    s_go
+    split
+    · exact K.ok hs
+    split
+    · exact K.ok hs
+    refine K.bind (Q := fun r => r.view = s.view) ?_ ?_
+    · unfold core.engine.draw.Engine.say core.engine.draw.Engine.say_for core.engine.draw.Engine.unread core.engine.Engine.tell
+      k_simp
+      refine K.bind (Q := fun r => r.view = s.view) ?_ ?_
+      · split
+        · exact K.ok rfl
+        · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+          intro _ _ _
+          exact K.ok rfl
+      intro s1 _ h1
+      kt
+      all_goals exact h1
+    intro s1 _ h1
+    split
+    · refine K.ok (fun j hj => ?_); rw [h1]; exact hs j hj
+    · refine K.ok (fun j hj => ?_); dsimp only; rw [h1]; exact hs j hj
+  · exact K.ok hs
+
+/-- What opening a field leaves as it is, and what Escape would show for several values. -/
+def Entered (a : core.engine.Engine) (k : Std.Usize) (r : core.engine.Engine) : Prop :=
+  r.field = some k ∧ ∀ d, r.edit = some d → ∃ f g, a.view.fields.val[k.val]? = some f ∧ r.view.fields.val[k.val]? = some g ∧
+    g.control = f.control ∧ g.mixed = f.mixed ∧
+    (d.mixed = none ∨ (f.mixed = true ∧ ∃ w, core.field.Control.value f.control = ok w ∧ d.mixed = some w))
+
+theorem enter_entered (self : core.engine.Engine) (k : Std.Usize) :
+    K (core.engine.edit.Engine.enter self k) (fun r => r.1 = true → Entered self k r.2) := by
+  unfold core.engine.edit.Engine.enter
+  s_go
+  split
+  swap
+  · exact K.ok (by simp)
+  try dsimp only
+  refine K.bind (Q := fun s1 => s1.view.fields.val[k.val]? = self.view.fields.val[k.val]?) ?_ ?_
+  · split
+    · refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+      intro b2 _ hb
+      split
+      · exact K.ok rfl
+      · rename_i h
+        refine K.mono (leave_apart _) ?_
+        intro r _ hr
+        refine hr k.val (fun j hj h1 => h (hb.2 ?_))
+        rw [hj]; congr 1; exact UScalar.eq_of_val_eq h1
+    · exact K.ok rfl
+  intro s1 _ hs1
+  s_go
+  refine K.bind (core.engine.edit.Engine.clear_word.kp _) ?_
+  rintro s2 - ⟨-, a1, a2, a3, -⟩
+  dsimp only at a1 a2 a3
+  have hs2 : s2.view.fields.val[k.val]? = self.view.fields.val[k.val]? := by rw [a3]; exact hs1
+  k_simp
+  split
+  · exact K.ok (by simp)
+  rename_i f hf
+  rw [hf] at hs2
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b2 _ _
+  split
+  · refine K.ok (fun _ => ⟨a2, fun d hd => by cases hd⟩)
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro before _ _
+  refine K.bind (Q := fun m => m = none ∨ (f.mixed = true ∧ ∃ w, core.field.Control.value f.control = ok w ∧ m = some w)) ?_ ?_
+  · split
+    · rename_i hm
+      obtain ⟨w, hw⟩ := value_ok f.control
+      rw [hw, bind_ok']
+      exact K.ok (Or.inr ⟨hm, w, rfl, rfl⟩)
+    · exact K.ok (Or.inl rfl)
+  intro mixed _ hm
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro ty _ _
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro v _ _
+  refine K.ok (fun _ => ⟨a2, fun d hd => ?_⟩)
+  cases hd
+  refine ⟨f, { f with fresh := true }, hs2.symm, ?_, rfl, rfl, hm⟩
+  dsimp only
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  exact List.getElem?_set_self (lt_got hf)
+
+theorem enter_again_entered (self : core.engine.Engine) (k : Std.Usize) :
+    K (core.engine.edit.Engine.enter_again self k) (fun r => r.1 = true → Entered self k r.2) := by
+  unfold core.engine.edit.Engine.enter_again
+  s_go
+  refine K.bind (Q := fun s1 => s1.view = self.view) ?_ ?_
+  · repeat' first
+      | exact K.ok rfl
+      | (refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+         rintro _ - ⟨O, rfl, -⟩
+         exact rfl)
+      | split
+      | s_go
+  intro s1 _ h1
+  refine K.mono (enter_entered s1 k) ?_
+  intro r _ h h2
+  obtain ⟨h3, h4⟩ := h h2
+  exact ⟨h3, fun d hd => by rw [← h1]; exact h4 d hd⟩
+
+/-- The value an edit begins with when it comes back: what the field holds, unless that is the text itself. -/
+theorem before_now_is (e : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value) (h : HoldsNow e k v) :
+    K (core.engine.edit.Engine.before_now e c k) (fun r => ¬ (c.typed = true ∧ v = c.draft) → r = v) := by
+  obtain ⟨f, hf, -, h⟩ := h
+  have low : K (do
+      if c.typed then
+        let b ← core.field.Value.Insts.CoreCmpPartialEqValue.eq v c.draft
+        if b then core.field.Value.Insts.CoreCloneClone.clone c.before else ok v
+      else ok v) (fun r => ¬ (c.typed = true ∧ v = c.draft) → r = v) := by
+    split
+    · rename_i ht
+      refine K.bind (T.toK (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _)) ?_
+      intro b _ hb
+      split
+      · rename_i h1
+        rw [value_clone]
+        exact K.ok (fun h2 => absurd ⟨ht, hb.1 h1⟩ h2)
+      · exact K.ok (fun _ => rfl)
+    · exact K.ok (fun _ => rfl)
+  unfold core.engine.edit.Engine.before_now
+  rcases h with ⟨d, h1, h2, h3⟩ | ⟨h1, h2⟩
+  · rw [h1]
+    dsimp only
+    refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+    intro b _ hb
+    rw [if_pos (hb.2 h2), value_clone, bind_ok', h3]
+    exact low
+  · have far : K (do
+        let s := alloc.vec.Vec.deref e.view.fields
+        let o ← core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice core.field.Field) s k
+        match o with
+        | none => core.field.Value.Insts.CoreCloneClone.clone c.before
+        | some f =>
+          let now ← core.field.Field.last_good f
+          if c.typed then
+            let b ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
+            if b then core.field.Value.Insts.CoreCloneClone.clone c.before else ok now
+          else ok now) (fun r => ¬ (c.typed = true ∧ v = c.draft) → r = v) := by
+      simp only [vec_deref, slice_get, vec_slice_val, bind_ok']
+      rw [hf]
+      dsimp only
+      rw [h2, bind_ok']
+      exact low
+    split
+    · exact far
+    · rename_i d hd
+      refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+      intro b _ hb
+      split
+      · rename_i h3
+        rcases h1 with h1 | h1
+        · rw [h1] at hd; cases hd
+        · exact absurd (hb.1 h3) h1
+      · exact far
+
+/-- What `put` makes of the open edit and its field. -/
+theorem put_open (s : core.engine.Engine) (k : Std.Usize) (v : core.field.Value) {d : core.engine.Edit} {g : core.field.Field}
+    (hd : s.edit = some d) (hg : s.view.fields.val[k.val]? = some g) :
+    K (core.engine.edit.Engine.put s k v) (fun r => r.field = s.field ∧ (∃ d', r.edit = some d' ∧ d'.before = d.before ∧ d'.mixed = d.mixed) ∧
+      ∃ g' w, r.view.fields.val[k.val]? = some g' ∧ core.field.Control.value g'.control = ok w ∧ (Holds g.control v → w = v)) := by
+  refine K.mono (put_shape s k v) ?_
+  rintro r - ⟨D, hD, h⟩
+  have hD : ∃ d', D = some d' ∧ d'.before = d.before ∧ d'.mixed = d.mixed := by
+    rcases hD with rfl | ⟨-, rfl⟩
+    · exact ⟨d, hd, rfl, rfl⟩
+    · rw [hd]; exact ⟨_, rfl, rfl, rfl⟩
+  rcases h with ⟨h, -⟩ | ⟨f, c, w, F, O, h1, h2, h3, rfl, h4, -⟩
+  · rw [hg] at h; cases h
+  rw [hg] at h1; cases h1
+  refine ⟨rfl, hD, { g with control := c, mixed := false }, w, ?_, h3, ?_⟩
+  · dsimp only; rw [h4]; exact List.getElem?_set_self (lt_got hg)
+  · rintro ⟨c', h5, h6⟩
+    have : c = c' := ok_inj (h2.symm.trans h5)
+    rw [this] at h3; exact ok_inj (h3.symm.trans h6)
+
+/-- The same edit, and the field shows `w`. -/
+def Showing (d : core.engine.Edit) (k : Std.Usize) (w : core.field.Value) (r : core.engine.Engine) : Prop :=
+  r.field = some k ∧ (∃ d', r.edit = some d' ∧ d'.before = d.before ∧ d'.mixed = d.mixed) ∧
+    ∃ g, r.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok w
+
+theorem show_draft_shows (s : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) {d : core.engine.Edit} {g : core.field.Field}
+    (hp : s.field = some k) (hd : s.edit = some d) (hg : s.view.fields.val[k.val]? = some g) :
+    K (core.engine.edit.Engine.show_draft s c k) (fun r => ∃ w, Showing d k w r ∧ (Holds g.control c.draft → w = c.draft)) := by
+  unfold core.engine.edit.Engine.show_draft
+  refine K.bind (holds_is s k _ hg) ?_
+  intro b _ hb
+  refine K.bind (Q := fun r => ∃ w, Showing d k w r ∧ (Holds g.control c.draft → w = c.draft)) ?_ ?_
+  · split
+    · rename_i h
+      exact K.ok ⟨c.draft, ⟨hp, ⟨d, hd, rfl, rfl⟩, g, hg, hb.1 h⟩, fun _ => rfl⟩
+    · k_simp
+      refine K.mono (put_open s k _ hd hg) ?_
+      rintro r - ⟨h1, h2, g', w, h3, h4, h5⟩
+      exact ⟨w, ⟨h1.trans hp, h2, g', h3, h4⟩, h5⟩
+  rintro r - ⟨w, ⟨h1, h2, g', h3, h4⟩, h5⟩
+  k_simp
+  rw [h3]
+  refine K.ok ⟨w, ⟨h1, h2, { g' with mixed := false }, ?_, h4⟩, h5⟩
+  simp only [vec_mk_val, slice_set_some, vec_slice_val]
+  exact List.getElem?_set_self (lt_got h3)
+
+theorem show_news_shows (s : core.engine.Engine) (k : Std.Usize) (v : core.field.Value) {d : core.engine.Edit} {g : core.field.Field}
+    (hp : s.field = some k) (hd : s.edit = some d) (hg : s.view.fields.val[k.val]? = some g) :
+    K (core.engine.edit.Engine.show_news s k v) (fun r => ∃ w, Showing d k w r ∧ (core.field.Control.value g.control = ok v ∨ Holds g.control v → w = v)) := by
+  unfold core.engine.edit.Engine.show_news
+  refine K.bind (holds_is s k _ hg) ?_
+  intro b _ hb
+  split
+  · rename_i h
+    exact K.ok ⟨v, ⟨hp, ⟨d, hd, rfl, rfl⟩, g, hg, hb.1 h⟩, fun _ => rfl⟩
+  · rename_i h
+    k_simp
+    refine K.mono (put_open s k _ hd hg) ?_
+    rintro r - ⟨h1, h2, g', w, h3, h4, h5⟩
+    exact ⟨w, ⟨h1.trans hp, h2, g', h3, h4⟩, fun h6 => h6.elim (fun h7 => absurd (hb.2 h7) h) h5⟩
+
+/-- All of it: what Escape gives, and what the field shows. -/
+theorem resume_fate (e : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) (k : Std.Usize) (v : core.field.Value)
+    (hk : core.view.View.any_field e.view c.field = ok (some k)) (hv' : HoldsNow e k v) :
+    K (core.engine.edit.Engine.resume e c waited) (fun r => r.1 = true →
+      ∃ d f g w, r.2.edit = some d ∧ r.2.field = some k ∧ (¬ (c.typed = true ∧ v = c.draft) → Began d = v) ∧
+        e.view.fields.val[k.val]? = some f ∧ r.2.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok w ∧
+        (c.mixed = true → core.field.Control.value f.control = ok w) ∧
+        (c.mixed = false → (c.typed = true ∨ waited = false) → Holds f.control c.draft → w = c.draft) ∧
+        (c.mixed = false → c.typed = false → waited = true → core.field.Control.value f.control = ok v ∨ Holds f.control v → w = v)) := by
+  unfold core.engine.edit.Engine.resume
+  rw [hk]
+  simp only [bind_ok']
+  refine K.bind (before_now_is e c k v hv') ?_
+  intro bf _ hbf
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro b _ _
+  split
+  swap
+  · exact K.ok (by simp)
+  refine K.bind (Q := fun r => ∃ O, r = { e with out := O }) ?_ ?_
+  · repeat' first
+      | exact K.ok ⟨_, rfl⟩
+      | (refine K.mono (core.engine.Engine.tell.kp _ _) ?_
+         rintro _ - ⟨O, rfl, -⟩
+         exact ⟨_, rfl⟩)
+      | split
+      | s_go
+  rintro _ - ⟨O, rfl⟩
+  refine K.bind (enter_again_entered _ _) ?_
+  rintro ⟨b2, s1⟩ - h1
+  simp only [uncurry_any]
+  split
+  swap
+  · exact K.ok (by simp)
+  rename_i hb2
+  obtain ⟨p1, h1⟩ := h1 hb2
+  split
+  · exact K.ok (by simp)
+  rename_i d1 hd1
+  obtain ⟨f, g1, hf, hg1, hc1, -, hm1⟩ := h1 d1 hd1
+  dsimp only at hf
+  -- several values, one of them shown
+  have hm1 : d1.mixed = none ∨ d1.mixed = some v := by
+    rcases hm1 with h | ⟨h, w, h2, h3⟩
+    · exact Or.inl h
+    · obtain ⟨f', h4, h5, -⟩ := hv'
+      rw [hf] at h4; cases h4
+      have := ok_inj (h2.symm.trans (h5 h))
+      exact Or.inr (by rw [h3, this])
+  rw [value_clone, bind_ok']
+  refine K.bind (Q := fun r => ∃ w, Showing { d1 with before := bf } k w r ∧
+        (c.mixed = true → core.field.Control.value f.control = ok w) ∧
+        (c.mixed = false → (c.typed = true ∨ waited = false) → Holds f.control c.draft → w = c.draft) ∧
+        (c.mixed = false → c.typed = false → waited = true → core.field.Control.value f.control = ok bf ∨ Holds f.control bf → w = bf)) ?_ ?_
+  · split
+    · rename_i hm
+      obtain ⟨w, hw⟩ := value_ok f.control
+      exact K.ok ⟨w, ⟨p1, ⟨_, rfl, rfl, rfl⟩, g1, hg1, by rw [hc1]; exact hw⟩, fun _ => hw, fun h => absurd (hm.symm.trans h) (by simp), fun h => absurd (hm.symm.trans h) (by simp)⟩
+    rename_i hm
+    split
+    · rename_i ht
+      refine K.mono (show_draft_shows _ c k (d := { d1 with before := bf }) p1 rfl hg1) ?_
+      rintro r - ⟨w, h2, h3⟩
+      rw [hc1] at h3
+      exact ⟨w, h2, fun h => absurd h hm, fun _ _ => h3, fun _ h => absurd (ht.symm.trans h) (by simp)⟩
+    rename_i ht
+    split
+    · rename_i hw
+      refine K.mono (show_news_shows _ k bf (d := { d1 with before := bf }) p1 rfl hg1) ?_
+      rintro r - ⟨w, h2, h3⟩
+      rw [hc1] at h3
+      exact ⟨w, h2, fun h => absurd h hm, fun _ h => h.elim (fun h => absurd h ht) (fun h => absurd (hw.symm.trans h) (by simp)), fun _ _ _ => h3⟩
+    · rename_i hw
+      refine K.mono (show_draft_shows _ c k (d := { d1 with before := bf }) p1 rfl hg1) ?_
+      rintro r - ⟨w, h2, h3⟩
+      rw [hc1] at h3
+      exact ⟨w, h2, fun h => absurd h hm, fun _ _ => h3, fun _ _ h => absurd h hw⟩
+  rintro s3 - ⟨w, ⟨p3, ⟨d3, hd3, hb3, hm3⟩, g3, hg3, hw3⟩, c1, c2, c3⟩
+  dsimp only at hb3 hm3
+  rw [mark_typed_is, bind_ok']
+  have hd4 : marked s3.edit c.typed = some { d3 with typed := c.typed } := by rw [hd3]; rfl
+  have hbeg : ¬ (c.typed = true ∧ v = c.draft) → Began { d3 with typed := c.typed } = v := by
+    intro h
+    have hbf := hbf h
+    unfold Began
+    dsimp only
+    rw [hm3, hb3, hbf]
+    rcases hm1 with h2 | h2 <;> rw [h2] <;> rfl
+  have c3 : c.mixed = false → c.typed = false → waited = true → core.field.Control.value f.control = ok v ∨ Holds f.control v → w = v := by
+    intro h1 h2 h3
+    have hbf := hbf (fun h => absurd (h2.symm.trans h.1) (by simp))
+    rw [← hbf]; exact c3 h1 h2 h3
+  refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+  intro same _ _
+  try k_simp
+  rw [hg3]
+  dsimp only
+  have low : ∀ (x : core.field.Field), core.field.Control.value x.control = ok w →
+      K (ok (true, { s3 with view := { s3.view with fields := alloc.vec.Vec.mk (s3.view.fields.slice.set_opt k (some x)) }, edit := marked s3.edit c.typed })) (fun r => r.1 = true →
+      ∃ d f g w, r.2.edit = some d ∧ r.2.field = some k ∧ (¬ (c.typed = true ∧ v = c.draft) → Began d = v) ∧
+        e.view.fields.val[k.val]? = some f ∧ r.2.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok w ∧
+        (c.mixed = true → core.field.Control.value f.control = ok w) ∧
+        (c.mixed = false → (c.typed = true ∨ waited = false) → Holds f.control c.draft → w = c.draft) ∧
+        (c.mixed = false → c.typed = false → waited = true → core.field.Control.value f.control = ok v ∨ Holds f.control v → w = v)) := by
+    intro x hx
+    refine K.ok (fun _ => ⟨_, f, x, w, hd4, p3, hbeg, hf, ?_, hx, c1, c2, c3⟩)
+    dsimp only
+    simp only [vec_mk_val, slice_set_some, vec_slice_val]
+    exact List.getElem?_set_self (lt_got hg3)
+  refine K.bind (Q := fun f1 => ∃ o, f1 = { g3 with good := o }) ?_ ?_
+  · split
+    · exact K.ok ⟨_, rfl⟩
+    · exact K.ok ⟨_, rfl⟩
+  rintro _ - ⟨o, rfl⟩
+  refine K.bind (hold_value _ _) ?_
+  intro c4 _ hc
+  dsimp only at hc ⊢
+  have hc := hc.trans hw3
+  split
+  swap
+  · exact low _ hc
+  split
+  all_goals (try exact low _ hc)
+  split
+  · exact low _ hc
+  · refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro ch _ _
+    refine low _ ?_
+    simpa only [core.field.Control.value] using hc
+
+theorem contract_kit_draft_waited :
+    ∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          c.typed = true → core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c true = ok (true, e') →
+              (c.mixed = false → CanShow e k c.draft → Shows e' k c.draft) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ (v ≠ c.draft → Began d = v) := by
+  intro e e' c k v ht hk hv' h
+  obtain ⟨d, f, g, w, h1, h2, h3, h4, h5, h6, -, h7, -⟩ := resume_fate e c true k v hk hv' _ h rfl
+  refine ⟨?_, d, h1, h2, fun hne => h3 (fun h => hne h.2)⟩
+  rintro hm ⟨f', h8, h9⟩
+  rw [h4] at h8; cases h8
+  exact ⟨g, h5, by rw [h6, h7 hm (Or.inl ht) h9]⟩
+
+theorem contract_kit_draft_untouched :
+    ∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          c.typed = false → core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c true = ok (true, e') →
+              (Shows e k v ∨ c.mixed = false ∧ CanShow e k v → Shows e' k v) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ Began d = v := by
+  intro e e' c k v ht hk hv' h
+  obtain ⟨d, f, g, w, h1, h2, h3, h4, h5, h6, h7, -, h8⟩ := resume_fate e c true k v hk hv' _ h rfl
+  refine ⟨?_, d, h1, h2, h3 (fun h => absurd (ht.symm.trans h.1) (by simp))⟩
+  have shown : w = v → Shows e' k v := fun h => ⟨g, h5, by rw [h6, h]⟩
+  rintro (⟨f', h9, h10⟩ | ⟨hm, f', h9, h10⟩)
+  · rw [h4] at h9; cases h9
+    cases hm : c.mixed with
+    | true => exact shown (ok_inj ((h7 hm).symm.trans h10))
+    | false => exact shown (h8 hm ht rfl (Or.inl h10))
+  · rw [h4] at h9; cases h9
+    exact shown (h8 hm ht rfl (Or.inr h10))
+
+/-! ## News2 -/
+
+/-! ### A panel laid over an open one brings news for the open edit -/
+
+/-- If no field is found, there is none of that name there. -/
+theorem field_place_finds (s : core.view.View) (id : core.ids.FieldId) :
+    K (core.view.View.field_place s id false) (fun r =>
+      (∀ k, r = some k → ∃ x, s.fields.val[k.val]? = some x ∧ x.id = id) ∧
+      (r = none → ∀ (j : Nat) x, s.fields.val[j]? = some x → x.id = id → x.zone = .Question)) := by
+  have h0 : K (core.view.View.field_place s id false) (fun r => r = none → ∀ (j : Nat) x, s.fields.val[j]? = some x → x.id = id → x.zone = .Question) := by
+    unfold core.view.View.field_place core.view.View.field_place_loop
+    refine K.loops (fun i : Std.Usize => ∀ (j : Nat) x, j < i.val → s.fields.val[j]? = some x → x.id = id → x.zone = .Question) (fun j x h => absurd h (by simp)) ?_
+    intro i hi
+    unfold core.view.View.field_place_loop.body
+    dsimp only
+    split
+    · rename_i hlt
+      have hs := step_val hlt
+      have hl : i.val < s.fields.val.length := (lt_vlen _ _).1 hlt
+      simp only [vec_deref, slice_get, vec_slice_val, bind_ok', lift_eq]
+      have hf : s.fields.val[i.val]? = some s.fields.val[i.val] := by simp [hl]
+      rw [hf]
+      dsimp only
+      have next : ∀ x, s.fields.val[i.val]? = some x → (x.id = id → x.zone = .Question) →
+          ∀ (j : Nat) y, j < (core.num.Usize.saturating_add i 1#usize).val → s.fields.val[j]? = some y → y.id = id → y.zone = .Question := by
+        intro x hx hq j y hj hy hid
+        rw [hs] at hj
+        rcases Nat.lt_succ_iff_lt_or_eq.1 hj with h | rfl
+        · exact hi j y h hy hid
+        · rw [hx] at hy; cases hy; exact hq hid
+      refine K.bind (T.toK (core.ids.FieldId.Insts.CoreCmpPartialEqFieldId.eq.sp _ _)) ?_
+      intro b _ hb
+      split
+      · refine K.bind (T.toK (core.field.Zone.Insts.CoreCmpPartialEqZone.eq.sp _ _)) ?_
+        intro b1 _ hb1
+        split
+        · exact K.ok (by simp)
+        · rename_i hn
+          exact K.ok (next _ hf (fun _ => hb1.1 (by simpa using hn)))
+      · rename_i hn
+        exact K.ok (next _ hf (fun h => absurd (hb.2 h) hn))
+    · rename_i hge
+      refine K.ok (fun _ j x hx => hi j x ?_ hx)
+      have : ¬ i.val < s.fields.val.length := fun h => hge ((lt_vlen _ _).2 h)
+      have := lt_got hx
+      omega
+  intro r hr
+  refine ⟨fun k hk => ?_, h0 r hr⟩
+  obtain ⟨x, h1, h2, -⟩ := T.toK (core.view.View.field_place.sp s id false) r hr k hk
+  exact ⟨x, h1, h2⟩
+
+theorem same_place {α β : Type} {l : List α} {f : α → β} (h : (l.map f).Nodup) {i j : Nat} {x y : α} (hx : l[i]? = some x) (hy : l[j]? = some y)
+    (hf : f x = f y) : i = j := by
+  have h1 : (l.map f)[i]? = some (f x) := by simp [hx]
+  have h2 : (l.map f)[j]? = some (f x) := by simp [hy, hf]
+  have hi : i < (l.map f).length := lt_got h1
+  have hj : j < (l.map f).length := lt_got h2
+  rw [List.getElem?_eq_getElem hi] at h1
+  rw [List.getElem?_eq_getElem hj] at h2
+  exact (List.Nodup.getElem_inj_iff h).1 ((Option.some.inj h1).trans (Option.some.inj h2).symm)
+
+/-- A field without the marker: the edit stays as it is, and the names stay too. -/
+theorem follow_field_other (s : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) (hm : s.field ≠ some place) :
+    K (core.engine.act.Engine.follow_field s place new) (fun r => ∃ F O, r.1 = { s with view := { s.view with fields := F }, out := O } ∧
+      (F.val = s.view.fields.val ∨ ∃ g, g.id = new.id ∧ F.val = s.view.fields.val.set place.val g)) := by
+  unfold core.engine.act.Engine.follow_field
+  refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro marked _ hmk
+  split
+  · rename_i h; exact absurd (hmk.1 h) hm
+  s_go
+  s_go
+  split
+  · exact K.ok ⟨_, _, rfl, Or.inl rfl⟩
+  s_go
+  s_go
+  k_simp
+  cases hf : s.view.fields.val[place.val]? with
+  | none =>
+    dsimp only
+    k_simp
+    split
+    · refine K.bind (core.engine.Engine.tell.kp _ _) ?_
+      rintro _ - ⟨O, rfl, -⟩
+      exact K.ok ⟨_, _, rfl, Or.inl rfl⟩
+    · exact K.ok ⟨_, _, rfl, Or.inl rfl⟩
+  | some f =>
+    dsimp only
+    k_simp
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro held _ _
+    refine K.bind (Q := fun _ => True) (fun _ _ => trivial) ?_
+    intro c _ _
+    try k_simp
+    split
+    · refine K.bind (core.engine.Engine.tell.kp _ _) ?_
+      rintro _ - ⟨O, rfl, -⟩
+      refine K.ok ⟨_, _, rfl, Or.inr ⟨_, ?_, by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl⟩⟩
+      rfl
+    · refine K.ok ⟨_, _, rfl, Or.inr ⟨_, ?_, by simp only [vec_mk_val, slice_set_some, vec_slice_val]; rfl⟩⟩
+      rfl
+
+/-- The parts that say what was saved for a field. -/
+def SameHome (a b : core.engine.Engine) : Prop :=
+  b.panel = a.panel ∧ b.state = a.state ∧ b.memory = a.memory ∧ b.selected = a.selected ∧ b.view.context = a.view.context
+theorem SameHome.brings {a b : core.engine.Engine} (h : SameHome a b) {n v} (h1 : Brings a n v) : Brings b n v := by
+  obtain ⟨e1, e2, e3, e4, e5⟩ := h
+  have h2 : core.engine.focus.Engine.in_settings b = core.engine.focus.Engine.in_settings a := by
+    unfold core.engine.focus.Engine.in_settings core.engine.focus.Engine.facts
+    rw [e1, e2]
+  have h3 : core.engine.focus.Engine.owner b = core.engine.focus.Engine.owner a := by
+    unfold core.engine.focus.Engine.owner
+    rw [h2, e4, e5]
+  have h4 : ∀ o i s, core.engine.draw.Engine.kept b o i s = core.engine.draw.Engine.kept a o i s := by
+    intro o i s
+    unfold core.engine.draw.Engine.kept
+    rw [e1, e3]
+  obtain ⟨o, st, sv, h5, h6, h7, h8⟩ := h1
+  exact ⟨o, st, sv, h3.trans h5, h2.trans h6, (h4 _ _ _).trans h7, h8⟩
+
+/-- How far the news have come: the edit `d` of the field `f` at `k` is open, and once `told` it has the value `v`. -/
+structure Coming (e : core.engine.Engine) (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field) (v : core.field.Value) (told : Prop)
+    (s : core.engine.Engine) : Prop where
+  home : SameHome e s
+  ids : s.view.fields.val.map (fun f => f.id) = e.view.fields.val.map (fun f => f.id)
+  field : s.field = some k
+  open' : ∃ d', s.edit = some d' ∧ d'.typed = d.typed ∧ (told → ¬ (d.typed = true ∧ core.field.Control.value f.control = ok v) → Began d' = v)
+  shown : ∃ g, s.view.fields.val[k.val]? = some g ∧ g.id = f.id ∧ g.zone = f.zone ∧ g.control = f.control
+
+/-- The field with the marker hears the news. -/
+theorem follow_field_own {e s : core.engine.Engine} {d k f v} {told : Prop} {n : core.field.Field} (h : Coming e d k f v told s) (hn : Brings e n v) :
+    K (core.engine.act.Engine.follow_field s k n) (fun r => Coming e d k f v True r.1) := by
+  have hb := h.home.brings hn
+  obtain ⟨h1, h2, h3, ⟨d', h4, h5, h6⟩, ⟨g, h7, h8, h9, h10⟩⟩ := h
+  unfold core.engine.act.Engine.follow_field
+  refine K.bind (T.toK (core.plain.is.sp _ _ _ _ (by eqs))) ?_
+  intro marked _ hm
+  rw [if_pos (hm.2 h3)]
+  have learnt : ∀ mixed, K (core.engine.edit.Engine.learn s k v mixed) (Coming e d k f v True) := by
+    intro mixed
+    refine K.mono (learn_shape s k v mixed) ?_
+    rintro r - (⟨rfl, hl⟩ | ⟨e1, F, m, he, rfl, hm1, hF⟩)
+    · obtain ⟨a1, -, f', a2, a3⟩ := hl d' h4
+      rw [h7] at a2; cases a2
+      refine ⟨h1, h2, h3, ⟨d', h4, h5, fun _ hno => absurd ⟨h5.symm.trans a1, by rw [← h10]; exact a3⟩ hno⟩, ⟨_, h7, h8, h9, h10⟩⟩
+    · rw [h4] at he; cases he
+      obtain ⟨g', b1, b2⟩ := hF.forth h7
+      refine ⟨h1, ?_, h3, ⟨_, rfl, h5, fun _ _ => ?_⟩, ⟨g', b1, b2.1.trans h8, b2.2.2.1.trans h9, b2.2.2.2.2.2.trans h10⟩⟩
+      · rw [← h2]
+        refine List.ext_getElem? (fun j => ?_)
+        simp only [List.getElem?_map]
+        cases hj : s.view.fields.val[j]? with
+        | none =>
+          have : F.val[j]? = none := by
+            rw [List.getElem?_eq_none_iff] at hj ⊢; rw [← hF.1]; exact hj
+          rw [this]
+        | some x =>
+          obtain ⟨y, c1, c2⟩ := hF.forth hj
+          rw [c1]; simp only [Option.map_some, c2.1]
+      · unfold Began; dsimp only
+        rcases hm1 with rfl | rfl <;> rfl
+  refine K.bind (Q := Coming e d k f v True) ?_ (fun _ _ h => K.ok h)
+  unfold core.engine.act.Engine.follow_edit
+  obtain ⟨o, st, sv, c1, c2, c3, c4⟩ := hb
+  rw [c1, bind_ok', c2, bind_ok', c3, bind_ok']
+  rcases c4 with rfl | ⟨rfl, c4⟩
+  · exact learnt _
+  · dsimp only
+    rw [c4, bind_ok']
+    exact learnt _
+
+/-- Another field hears the news. -/
+theorem follow_field_apart {e s : core.engine.Engine} {d k f v} {told : Prop} {n : core.field.Field} {place : Std.Usize} {x : core.field.Field}
+    (h : Coming e d k f v told s) (hp : place ≠ k) (hx : s.view.fields.val[place.val]? = some x) (hid : x.id = n.id) :
+    K (core.engine.act.Engine.follow_field s place n) (fun r => Coming e d k f v told r.1) := by
+  obtain ⟨h1, h2, h3, h4, ⟨g, h7, h8, h9, h10⟩⟩ := h
+  refine K.mono (follow_field_other s place n (by rw [h3]; intro h; cases h; exact hp rfl)) ?_
+  rintro r - ⟨F, O, h5, h6⟩
+  rw [h5]
+  rcases h6 with h6 | ⟨g', h6, h11⟩
+  · exact ⟨h1, by dsimp only; rw [h6]; exact h2, h3, h4, ⟨g, by dsimp only; rw [h6]; exact h7, h8, h9, h10⟩⟩
+  · refine ⟨h1, ?_, h3, h4, ⟨g, ?_, h8, h9, h10⟩⟩
+    · dsimp only; rw [h11, ← h2]
+      refine List.ext_getElem? (fun j => ?_)
+      simp only [List.getElem?_map, List.getElem?_set]
+      split
+      · rename_i hj; subst hj
+        rw [if_pos (lt_got hx), hx]
+        simp only [Option.map_some, h6, hid]
+      · rfl
+    · dsimp only; rw [h11, List.getElem?_set_ne]
+      · exact h7
+      · intro hj; exact hp (UScalar.eq_of_val_eq hj)
+
+theorem follow_fields_news {e s0 : core.engine.Engine} {d k f v} {new : alloc.vec.Vec core.field.Field} {n : core.field.Field} {p : Nat}
+    (hd : FieldsDiffer e) (hnew : (new.val.map (fun f => f.id)).Nodup) (h0 : Coming e d k f v False s0) (hz : f.zone ≠ .Question)
+    (hp : new.val[p]? = some n) (hnz : n.zone ≠ .Question) (hid : n.id = f.id) (hb : Brings e n v) :
+    K (core.engine.act.Engine.follow_fields s0 new) (Coming e d k f v True) := by
+  unfold core.engine.act.Engine.follow_fields core.engine.act.Engine.follow_fields_loop
+  refine K.loops (fun x => Coming e d k f v (p < x.2.2.val) x.1 ∧ x.2.1.val.length = new.val.length ∧ ∀ j, x.2.2.val ≤ j → x.2.1.val[j]? = new.val[j]?)
+    ⟨⟨h0.home, h0.ids, h0.field, by obtain ⟨d', a1, a2, a3⟩ := h0.open'; exact ⟨d', a1, a2, fun h => absurd h (by simp)⟩, h0.shown⟩, rfl, fun _ _ => rfl⟩ ?_
+  rintro ⟨s, l, i⟩ ⟨hc, hlen, hl⟩
+  dsimp only at hc hlen hl ⊢
+  unfold core.engine.act.Engine.follow_fields_loop.body
+  dsimp only
+  split
+  swap
+  · rename_i hge
+    have h1 : ¬ i.val < l.val.length := fun h => hge ((lt_vlen _ _).2 h)
+    have h2 := lt_got hp
+    exact K.ok ⟨hc.home, hc.ids, hc.field, by obtain ⟨d', a1, a2, a3⟩ := hc.open'; exact ⟨d', a1, a2, fun _ => a3 (by omega)⟩, hc.shown⟩
+  rename_i hlt
+  have hs := step_val hlt
+  have hil : i.val < l.val.length := (lt_vlen _ _).1 hlt
+  have hx : l.val[i.val]? = some l.val[i.val] := by simp [hil]
+  generalize l.val[i.val] = x at hx
+  have hxn : new.val[i.val]? = some x := by rw [← hl i.val (le_refl _)]; exact hx
+  k_simp
+  rw [hx]
+  dsimp only
+  refine K.bind (Q := fun r => Coming e d k f v (p < (core.num.Usize.saturating_add i 1#usize).val) r.1 ∧ r.2.val.length = new.val.length ∧
+      ∀ j, (core.num.Usize.saturating_add i 1#usize).val ≤ j → r.2.val[j]? = new.val[j]?) ?_ ?_
+  swap
+  · rintro ⟨s2, l2⟩ - h
+    simp only [uncurry_any]
+    exact K.ok h
+  rw [hs]
+  have rest : ∀ y : core.field.Field, (alloc.vec.Vec.mk (l.slice.set_opt i (some y))).val.length = new.val.length ∧
+      ∀ j, i.val + 1 ≤ j → (alloc.vec.Vec.mk (l.slice.set_opt i (some y))).val[j]? = new.val[j]? := by
+    intro y
+    simp only [vec_mk_val, slice_set_some, vec_slice_val, List.length_set]
+    refine ⟨hlen, fun j hj => ?_⟩
+    rw [List.getElem?_set_ne (by omega)]
+    exact hl j (by omega)
+  -- a step that does not bring the news
+  have skip : i.val ≠ p → ∀ {s2}, Coming e d k f v (p < i.val) s2 → Coming e d k f v (p < i.val + 1) s2 := by
+    intro hne s2 h
+    exact ⟨h.home, h.ids, h.field, by obtain ⟨d', a1, a2, a3⟩ := h.open'; exact ⟨d', a1, a2, fun h => a3 (by omega)⟩, h.shown⟩
+  have same : x.id = f.id → i.val = p := fun h => same_place hnew hxn hp (h.trans hid.symm)
+  have hxz : x.zone = .Question → i.val ≠ p := by
+    rintro h rfl; rw [hxn] at hp; cases hp; exact hnz h
+  refine K.bind (Q := fun b => b = true ↔ x.zone ≠ .Question) ?_ ?_
+  · k_call
+    on_goal 2 => eqs
+    intro b _ hb
+    exact hb
+  intro b _ hbz
+  split
+  swap
+  · rename_i hn
+    have : x.zone = .Question := Classical.byContradiction (fun h => hn (hbz.2 h))
+    exact K.ok ⟨skip (hxz this) hc, rest x⟩
+  refine K.bind (field_place_finds _ _) ?_
+  rintro o - ho
+  obtain ⟨g, g1, g2, g3, g4⟩ := hc.shown
+  have hsd : (s.view.fields.val.map (fun f => f.id)).Nodup := by rw [hc.ids]; exact hd
+  split
+  · refine K.ok ⟨skip ?_ hc, rest x⟩
+    rintro rfl
+    rw [hxn] at hp; cases hp
+    exact hz (g3.symm.trans (ho.2 rfl k.val g g1 (g2.trans hid.symm)))
+  rename_i place
+  obtain ⟨y, y1, y2⟩ := ho.1 place rfl
+  by_cases hpk : place = k
+  · subst hpk
+    have hip : i.val = p := by
+      refine same ?_
+      rw [g1] at y1; cases y1
+      exact y2.symm.trans g2
+    subst hip
+    rw [hxn] at hp; cases hp
+    refine K.bind (follow_field_own hc hb) ?_
+    rintro ⟨s2, m⟩ - h
+    simp only [uncurry_any]
+    refine K.ok ⟨⟨h.home, h.ids, h.field, ?_, h.shown⟩, rest m⟩
+    obtain ⟨d', a1, a2, a3⟩ := h.open'
+    exact ⟨d', a1, a2, fun _ => a3 trivial⟩
+  · have hip : i.val ≠ p := by
+      rintro rfl
+      rw [hxn] at hp; cases hp
+      exact hpk (UScalar.eq_of_val_eq (same_place hsd y1 g1 (y2.trans (hid.trans g2.symm))))
+    refine K.bind (follow_field_apart hc hpk y1 y2) ?_
+    rintro ⟨s2, m⟩ - h
+    simp only [uncurry_any]
+    exact K.ok ⟨skip hip h, rest m⟩
+
+theorem contract_kit_draft_news :
+    (∀ (e e' : core.engine.Engine) (c : core.memory.Carried) (k : Std.Usize) (v : core.field.Value),
+          core.view.View.any_field e.view c.field = ok (some k) → HoldsNow e k v →
+            core.engine.edit.Engine.resume e c false = ok (true, e') →
+              (c.mixed = false → CanShow e k c.draft → Shows e' k c.draft) ∧
+              ∃ d, e'.edit = some d ∧ e'.field = some k ∧ (¬ (c.typed = true ∧ v = c.draft) → Began d = v)) ∧
+        (∀ (e e' : core.engine.Engine) (view : core.view.View) (bar : Bool) (d : core.engine.Edit) (k : Std.Usize)
+          (f n : core.field.Field) (v : core.field.Value), FieldsDiffer e → (view.fields.val.map (fun f => f.id)).Nodup →
+            e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f → f.zone ≠ .Question →
+              n ∈ view.fields.val → n.zone ≠ .Question → n.id = f.id → Brings e n v →
+                core.engine.act.Engine.follow e view bar = ok e' →
+                  (∀ text, Shows e k text → Shows e' k text) ∧
+                  ∃ d', e'.edit = some d' ∧ e'.field = some k ∧ (¬ (d.typed = true ∧ Shows e k v) → Began d' = v)) := by
+  refine ⟨?_, ?_⟩
+  · intro e e' c k v hk hv' h
+    obtain ⟨d, f, g, w, h1, h2, h3, h4, h5, h6, -, h7, -⟩ := resume_fate e c false k v hk hv' _ h rfl
+    refine ⟨?_, d, h1, h2, h3⟩
+    rintro hm ⟨f', h8, h9⟩
+    rw [h4] at h8; cases h8
+    exact ⟨g, h5, by rw [h6, h7 hm (Or.inr rfl) h9]⟩
+  · intro e e' view bar d k f n v hdi hnew hed hfi hf hz hn hnz hid hb h
+    obtain ⟨p, hp⟩ := List.getElem?_of_mem hn
+    have key : Coming e d k f v True e' := by
+      refine (?_ : K (core.engine.act.Engine.follow e view bar) (Coming e d k f v True)) e' h
+      unfold core.engine.act.Engine.follow
+      refine K.bind (follow_rows_is _ _) ?_
+      rintro _ - ⟨R, rfl⟩
+      have h0 : Coming e d k f v False { e with view := { e.view with rows := R } } :=
+        ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, hfi, ⟨d, hed, rfl, fun h => h.elim⟩, ⟨f, hf, rfl, rfl, rfl⟩⟩
+      refine K.bind (follow_fields_news hdi hnew h0 hz hp hnz hid hb) ?_
+      rintro s2 - ⟨⟨a1, a2, a3, a4, a5⟩, a6, a7, a8, a9⟩
+      refine K.bind (T.toK (core.engine.act.Engine.follow_commands.sp _ _ _)) ?_
+      rintro _ - ⟨C, rfl⟩
+      split
+      · exact K.ok ⟨⟨a1, a2, a3, a4, a5⟩, a6, a7, a8, a9⟩
+      · exact K.ok ⟨⟨a1, a2, a3, a4, a5⟩, a6, a7, a8, a9⟩
+    obtain ⟨-, -, h1, ⟨d', h2, -, h3⟩, ⟨g, h4, -, -, h5⟩⟩ := key
+    refine ⟨?_, d', h2, h1, fun hno => h3 trivial (fun hh => hno ⟨hh.1, f, hf, hh.2⟩)⟩
+    rintro text ⟨f', h6, h7⟩
+    rw [hf] at h6; cases h6
+    exact ⟨g, h4, by rw [h5]; exact h7⟩
 
 end kit_core

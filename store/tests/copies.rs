@@ -1790,3 +1790,55 @@ async fn a_replacement_just_before_the_end_is_asked_about() {
     assert!(found.detail.contains("log"), "{found:?}");
     assert!(std::fs::read(main_file(root.path())).unwrap() == theirs);
 }
+
+/// Somebody deletes the log and copies a backup over the database while that is in
+/// use. It is the same file, so only its looks say that it is not the database any
+/// more. What the engine still has of the old log is not put over the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_is_not_saved_into_a_backup() {
+    let copies = Copies::Snapshots;
+    let theirs = a_backup(copies).await;
+    for ends in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut slow = config(root.path());
+        slow.poll = Duration::from_secs(600);
+        let mut store = Store::start(slow, alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", SECRET).await.unwrap();
+        let main = main_file(root.path());
+        std::fs::remove_file(format!("{}-wal", main.display())).unwrap();
+        put(Some(Fault::ByCopyingOver), &theirs, &main);
+        if ends {
+            assert!(store.shutdown(SOON).await);
+            store = start(root.path(), alpha(copies));
+        } else {
+            assert!(add(&handle, "alpha", "refused").await.is_err());
+        }
+        broken(&store, "alpha").await;
+        assert!(std::fs::read(&main).unwrap() == theirs, "ends: {ends}");
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        let rows = bodies(&handle, "alpha").await;
+        let sound = rows.iter().filter(|row| row.starts_with(THEIRS)).count();
+        assert_eq!((rows.len(), sound), (300, 300), "ends: {ends}");
+    }
+}
+
+/// Where damage starts empty without a question, a missing log is asked about all the
+/// same: the database is there and sound, and only older than it should be.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_empty_because_its_log_is_missing() {
+    for copies in NO_SNAPSHOTS {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        killed(root.path(), copies).await;
+        let main = main_file(root.path());
+        std::fs::remove_file(format!("{}-wal", main.display())).unwrap();
+        let before = std::fs::read(&main).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert!(found.detail.contains("missing"), "{}", found.detail);
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{copies:?}");
+    }
+}
