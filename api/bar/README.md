@@ -44,8 +44,9 @@ do not have it. `LATER_STREAMS` in `tests/messages.rs` names the streams that ar
 a test in `protocol.rs` of the daemon the methods. In this order:
 
 **10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
-`shelllist-daemon-core`, because `app-daemon` sends them too. Move them here and let
-`app-daemon` depend on this crate, or leave them and re-export; look at which is less.
+`shelllist-daemon-core`, because `app-daemon` sends them too. That is
+the last JSON that it sends to another daemon. Move them here and let `app-daemon` depend on
+this crate.
 `WorkspaceState.lifecycle` (`workspace::View`) is made by the code that has the lock.
 
 **13. Updates.** `updates.changed` and `updates.refresh` belong to `bar-daemon`. The other

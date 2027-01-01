@@ -122,44 +122,77 @@ here never go into the same `cargo build` that is installed, nor `cargo test`.
 
 ## Talking to a daemon
 
-`client::Client` is one connection to one daemon, for any crate in `api/`. It knows the
-daemon as a type, so a method of another daemon does not compile (see below). `client-gpui`
-has what a panel needs on top of it: a `Daemon`, which the shell starts and keeps, and a
-`Line`, which the panel's `Source` holds.
+The daemons move one by one from lines of JSON to the binary socket, where nothing is JSON.
+There are two clients until the last has moved, with the same words: `client-gpui` has for a
+panel a connection, which the shell starts and keeps, and a line, which the panel's `Source`
+holds. Each knows its daemon as a type, so a method of another daemon does not compile.
+
+| The daemon speaks | Connection | Line | Under them |
+|---|---|---|---|
+| frames: `app` | `FrameDaemon` | `FrameLine` | `client::FrameClient` |
+| lines of JSON: all others | `Daemon` | `Line` | `client::Client` |
+
+### Frames
 
 ```rust
 // In the shell, once for each daemon. The daemons take few connections: share it.
-let apps = Daemon::start(Options::session(AppDaemon)?, cx);
+let apps = FrameDaemon::start(AppDaemon, frame_socket(AppDaemon)?, Limits::default(), cx);
+
+// Where the panel's view is made. `tell` is the panel's own function for news.
+let line: FrameLine<AppDaemon, News> = FrameLine::new(&apps, tell, cx);
+
+// In the source. None of these waits.
+line.watch::<Changed>(&(), |line, update| …);
+line.ask::<Query>(&params, Duration::from_secs(5), |answer| Some(News::…));
+line.ask_then::<Execute>(&params, patience, |answer| …, |line, update| …);
+```
+
+`ui/client-gpui/tests/frames.rs` is a whole panel with such a source, to copy from.
+
+- **The whole state comes by itself**, as an `Event` after each `Began` and each `Missed`. There
+  is nothing to read at `Began`.
+- **A refusal is a type** of the method, without sentences. The panel writes the words.
+- **A daemon of another build** is `Away(Why::Mismatch(_))`, and is not tried again until its
+  socket is another one. That is a fault of the installation, so a panel says it in one
+  sentence. `Away(Why::NotRunning)` is a daemon that is not there, and is tried again.
+- **`ask_then`** is for work that goes on after its answer: what follows comes to the second
+  function, and its end too.
+- **`another()`** is a second line to the same daemon, with an end of its own. What only a
+  visible panel needs is watched with one, and the panel drops it when it is hidden: with
+  `applications.resources.changed` that is what makes the daemon read less often.
+- **A watch or a request that is dropped ends** in the daemon as well. Only work that changes
+  something goes on, and nobody hears of it.
+
+### Lines of JSON
+
+`client::Client` is one connection to one daemon, for any crate in `api/`.
+
+```rust
+// In the shell, once for each daemon. The daemons take few connections: share it.
+let clipboard = Daemon::start(Options::session(ClipDaemon)?, cx);
 
 // Where the panel's view is made. `tell` is the panel's own function for news.
 let view = cx.weak_entity();
 let tell = move |news, cx: &mut App| {
     let _ = view.update(cx, |view, cx| panel::tell(view, &news, cx));
 };
-let line: Line<AppDaemon, News> = Line::new(&apps, tell, cx);
+let line: Line<ClipDaemon, News> = Line::new(&clipboard, tell, cx);
 
 // In the source. Neither waits.
-line.follow(&[stream::APPLICATIONS], Event::parse, |line, update| …);
-line.ask::<methods::Refresh>(&params, Duration::from_secs(5), |result| Some(News::…));
+line.follow(&[stream::HISTORY], Event::parse, |line, update| …);
+line.ask::<methods::HistoryRevision>(&params, Duration::from_secs(5), |result| Some(News::…));
 ```
 
 `ui/client-gpui/tests/source.rs` is a whole panel with such a source, to copy from.
 Reading, JSON and types are worked on in the background; only `news` and the panel run on
 GPUI's thread. A flood of events leaves time for everything else there.
 
-**A daemon that speaks frames** has a `client::FrameClient` instead, with the types of a
-declaration for the binary socket. What differs is at the head of `ui/client/src/lib.rs`: the
-whole state comes by itself after `Began` and `Missed`, and a daemon of another build is
-`Away(Why::Mismatch(_))` and is not tried again until its socket is another one. That is a
-fault of the installation, so a panel says it in one sentence. No daemon speaks frames yet, and
-`client-gpui` does not know this client.
-
 **Only the daemon's own methods** go down a line. `declare_api!` writes down for each method
 who answers it (`CallTo`), and `ask` and `Client::call` take no other:
 
 ```rust
 line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
-// error[E0277]: `AppDaemon` does not answer the method `clip_api::methods::HistoryRevision`
+// error[E0277]: `BarDaemon` does not answer the method `clip_api::methods::HistoryRevision`
 ```
 
 Bar's five daemons share one protocol and are five types: `bar_api::BarDaemon`,
@@ -178,30 +211,33 @@ daemon while the program runs (`Update::Refused`).
 
 Ask for the state at `Began` and not before, or a change in between is lost.
 
+### Both
+
 **A request** has a deadline and ends once. It is never sent twice.
 
 | `Error` | What it means |
 |---|---|
 | `NotSent` | It was certainly not done: no daemon, too many requests, too large, the time was up before its turn, or the daemon turned it away unread. |
 | `Unknown` | It may have been done: the time was up, or the connection went after it was sent. Read the state before anything is repeated. |
-| `Refused` | The daemon says no, with a code that the `api` crate knows. |
+| `Refused` | The daemon says no: with a type of the method, and on lines of JSON with a code that the `api` crate knows. |
 | `Unreadable` | It was answered, but the answer does not fit the type. |
 
 Without a daemon a request fails at once. Dropping a request takes it back if it is not
-sent yet; otherwise the daemon goes on with it and the answer is ignored. When a
-connection ends, a daemon also ends the operations that were started on it, and nobody can
-ask for their status afterwards.
+sent yet; otherwise nobody hears the answer, and with lines of JSON the daemon goes on with
+it. When a connection ends, a daemon also ends the operations that were started on it, and
+nobody can ask for their status afterwards.
 
 **When the daemon is away** the client tries again after 0.1 seconds, then 0.2, up to
 every 10, and starts from the first pause only after a connection that held for 10
 seconds. `Line::hurry` tries soon; call it when the panel opens. A restart therefore shows
-as `Away` for a moment. A daemon of another version is `Away` too: the client keeps the
-connection without using it, and notices by its end that another daemon has come.
+as `Away` for a moment. A daemon of another version is `Away` too. With lines of
+JSON the client keeps the connection without using it, and notices by its end that another
+daemon has come; with frames it looks for another socket.
 
 **Limits** are in `client::Limits`: 8 requests with the daemon (more are turned away
-there), 64 waiting, 1 MiB for a request, 32 MiB for a line. The client always goes on
-reading, whatever the panels do, because a daemon ends a connection that is not read for 5
-seconds.
+there), 64 waiting, 1 MiB for a request, 32 MiB for a line of JSON. In frames each
+method has limits of its own. The client always goes on reading, whatever the panels do,
+because a daemon ends a connection that is not read for 5 seconds.
 
 **To test a panel against a real daemon**, build the daemon in a call of its own and tell
 the test where it is. `ui/client/tests/real_daemon.rs` makes a session for it: a temporary
@@ -209,14 +245,15 @@ folder, a private bus and a played Hyprland. Never point a test at the sockets i
 `$XDG_RUNTIME_DIR`.
 
 ```sh
-nix develop -c cargo build --locked -p app-daemon
-SHE3LIST_APP_DAEMON=$PWD/target/debug/app-daemon \
+nix develop -c cargo build --locked --profile store -p app-daemon
+SHE3LIST_APP_DAEMON=$PWD/target/store/app-daemon \
     ./dev cargo test --locked -p client --test real_daemon -- --nocapture
 nix build .#checks.x86_64-linux.ui-client-real-daemon    # the same in the build sandbox
 ```
 
-A test without a daemon plays one on a thread, with the functions the daemons make their
-lines with: `ui/client/tests/fake.rs` and `ui/client-gpui/tests/source.rs`. For the next
+A test without a daemon plays one on a thread: `ui/client/tests/frames.rs` and
+`ui/client-gpui/tests/frames.rs` with frames, `ui/client/tests/fake.rs` and
+`ui/client-gpui/tests/source.rs` with lines of JSON. For the next
 daemon, add its `api` crate to `[dev-dependencies]` there and to `common` in
 `ui/default.nix`.
 

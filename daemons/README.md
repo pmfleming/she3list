@@ -83,6 +83,11 @@ tested. A host compiles its own settings in through `lib.update.mkPackage`.
 .#bt` uses the newer BlueZ and PipeWire set that bt is packaged with, and `nix
 develop .#clip` adds the desktop programs for clip's live acceptance runs.
 
+## Moving a daemon to the binary socket
+
+`app` was moved first. [The steps and the traps](../framework/docs/move-to-the-socket.md) are
+with the framework.
+
 ## Moving a daemon onto the store
 
 [`store/`](../store/README.md) keeps the data of a daemon: one database file for each,
@@ -138,7 +143,7 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   request, never where the socket is read, and stop waiting when the daemon ends.
   `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.
 * **The question changes** when the damaged file does. Send the new one with the event; an
-  old answer gets `stale-state`.
+  old answer gets `NotChosen::Outdated`.
 * **The first snapshot** is taken soon after the first start, at no certain moment. A test
   takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.

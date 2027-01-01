@@ -44,15 +44,14 @@ cgroup; established singleton and D-Bus owner windows; existing-window exclusion
 ambiguous/unrelated windows; rejected moves and acknowledged-but-unobserved moves.
 Operation-status reads retain the same structured placement result as events.
 
-The additive `placement` object has `workspace_id`, `status` and optional `reason`.
-`pending` accompanies checked launch handoff; `placed` requires observed compositor
-state; `unavailable` means no safe candidate/baseline; `failed` means dispatch or
-verification failed. A completed launch with failed/unavailable placement is a
-partial success: do not retry the launch. A subsequent focus failure can still
-fail the operation while preserving the successful launch and placement receipt.
-No placement object is supplied for ordinary existing-window focus, launch-only
-shortcuts, or launches with no workspace request. Older consumers can ignore the
-new object, but should upgrade to surface partial-success warnings.
+The `placement` of an operation is a `WorkspacePlacement` with a `workspace_id`, a
+`PlacementStatus` and an optional `reason`. `Pending` accompanies checked launch handoff;
+`Placed` requires observed compositor state; `Unavailable` means no safe
+candidate/baseline; `Failed` means dispatch or verification failed. A completed launch
+with failed/unavailable placement is a partial success: do not retry the launch. A
+subsequent focus failure can still fail the operation while preserving the successful launch and placement receipt.
+No placement is supplied for ordinary existing-window focus, launch-only
+shortcuts, or launches with no workspace request.
 
 ## Stage 3 consumer contract and acceptance
 
@@ -60,11 +59,11 @@ Shelllist uses the structured status only to present daemon-owned placement
 warnings. Completed partial successes stay inline when visible or notify after
 handoff, including outcomes recovered through an owned status read. Duplicate or
 foreign events cannot notify twice or replay a launch. The shared keyboard model
-and settings acknowledgement are unchanged. The app-api fixture includes a
-serialized partial-success example and the four placement statuses; daemon
-serialization tests and Shelllist's fixture comparison keep both sides aligned.
+and settings acknowledgement are unchanged. In `app-api`, the test
+`a_launch_can_succeed_while_its_placement_is_unavailable` holds the partial success, and the
+types hold the four statuses for both sides.
 
-Validation completed:
+Validation completed when this was built, with the shell and the fixtures of that time:
 
 - Rust all-feature suite: 47 unit tests and 12 private-session tests passed.
 - Rust Clippy (all targets/features, warnings denied) passed.
