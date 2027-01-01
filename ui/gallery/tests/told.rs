@@ -61,13 +61,26 @@ fn everything_in_a_panel_has_a_name(cx: &mut TestAppContext) {
     }
 }
 
+/// What a screen reader is told of the thing with this role and name in a scene, beside
+/// both.
+fn description(cx: &mut TestAppContext, scene: &str, role: &str, name: &str) -> String {
+    let told = told(cx, scene);
+    let same = |it: &&(String, serde_json::Value)| it.1["role"] == role && it.1["label"] == name;
+    let found = told.iter().find(same);
+    let (_, thing) = found.unwrap_or_else(|| panic!("{scene} has no {role} {name:?}"));
+    thing["description"].as_str().unwrap_or_default().to_owned()
+}
+
 /// The reason of the engine reaches the switch.
 #[gpui::test]
 fn a_switch_that_sleeps_says_why(cx: &mut TestAppContext) {
-    let told = told(cx, "state-editing");
-    let mut switches = told.iter().filter(|(_, it)| it["role"] == "Switch");
-    let found = switches.find(|(_, it)| it["label"] == "First choice");
-    let (_, switch) = found.expect("the switch that sleeps");
-    let why = switch["description"].as_str().unwrap_or_default();
-    assert!(why.ends_with("is not joined"), "{switch}");
+    let why = description(cx, "state-editing", "Switch", "First choice");
+    assert_eq!(why, "Moss is not joined");
+}
+
+/// While the service is busy the engine has the sentence, not the panel.
+#[gpui::test]
+fn looking_again_says_why_it_has_to_wait(cx: &mut TestAppContext) {
+    let why = description(cx, "state-refreshing", "Button", "Look around");
+    assert_eq!(why, "Still looking");
 }

@@ -122,6 +122,14 @@ impl<P: Looks> PanelView<P> {
         reason
     }
 
+    /// Why nothing can be looked for now: what the engine answers to a press.
+    fn why_not_look(&self, name: Label) -> Reason {
+        match self.engine.view().bar.look.why {
+            None => self.engine_says(&Say::StillLooking),
+            why => self.because(why, name),
+        }
+    }
+
     /// A sentence of the engine as a reason.
     fn engine_says(&self, say: &Say) -> Reason {
         let words = reason::words(&words::sentence(&Nameless, say));
@@ -178,7 +186,7 @@ impl<P: Looks> PanelView<P> {
             let data = self.button(command);
             match command.role {
                 Role::Look => head.inside.push(ButtonData {
-                    asleep: self.asleep(look.asleep, self.engine.view().bar.look.why, command.name),
+                    asleep: look.asleep.then(|| self.why_not_look(command.name)),
                     busy: look.turning,
                     tone: if look.old {
                         KitTone::Warn
