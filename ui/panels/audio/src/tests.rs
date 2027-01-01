@@ -981,6 +981,84 @@ fn escape_gives_the_level_back() {
     assert_eq!(desk.levels(), [80, 85]);
 }
 
+/// The engine hears of a moved level before the panel draws over what is open. Else it would
+/// take the panel's own drawing for news, and what the hand has done for what was there.
+#[test]
+fn a_moved_level_is_a_change_to_the_engine() {
+    let changed = |desk: &Desk| desk.look(|it| it.engine().is_changed());
+    for keys in ["down", "4", "end"] {
+        let mut desk = Desk::open();
+        desk.keys("right alt-t");
+        assert!(!changed(&desk));
+        desk.keys(keys);
+        assert!(changed(&desk), "after {keys}");
+        desk.wait(300);
+        assert!(changed(&desk), "after {keys} and its answer");
+    }
+    // By the pointer, which holds it.
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let (from, to) = (desk.wave(85), desk.wave(50));
+    desk.pull(LEVEL, from, to, false).wait(300);
+    assert!(changed(&desk));
+    // The marker on a program, and on a place to send it to.
+    let mut desk = Desk::open();
+    desk.choose("Burrow").keys("alt-e down");
+    assert_eq!(desk.open_field(), Some(ROUTE));
+    assert!(changed(&desk));
+}
+
+/// What Escape gives: the level from before, or the one that somebody else has set since. The
+/// engine's field and the panel say the same of it, before and after.
+#[test]
+fn escape_gives_what_the_engine_gives() {
+    let held = |desk: &Desk| {
+        desk.look(|it| {
+            let before = it.engine().edit().expect("open").before.clone();
+            let Value::Own(text) = before else {
+                panic!("{before:?}")
+            };
+            string(&text)
+        })
+    };
+    let shows = |desk: &Desk| {
+        desk.look(|it| {
+            let mut all = it.engine().view().fields.iter();
+            let level = all.find(|it| it.id == LEVEL).unwrap().control.value();
+            let Value::Own(text) = level else {
+                panic!("{level:?}")
+            };
+            string(&text)
+        })
+    };
+    for (keys, moved) in [("down", "80%"), ("4", "4%"), ("end", "100%")] {
+        let mut desk = Desk::open();
+        desk.keys("right alt-t").keys(keys).wait(300);
+        assert_eq!((held(&desk), shows(&desk)), ("85%".into(), moved.into()));
+        // Somebody else sets it: what the hand has done stays, and Escape gives the news.
+        desk.change(|it| it.of("speaker").level = Some(70));
+        assert_eq!((held(&desk), shows(&desk)), ("70%".into(), moved.into()));
+        desk.keys("escape").wait(300);
+        assert_eq!(
+            (desk.level(SPEAKER), shows(&desk)),
+            (Some(70), "70%".into())
+        );
+    }
+    // One that was only taken follows, and is no change.
+    let mut desk = Desk::open();
+    desk.keys("right alt-t");
+    desk.change(|it| it.of("speaker").level = Some(70));
+    assert_eq!((held(&desk), shows(&desk)), ("70%".into(), "70%".into()));
+    assert!(!desk.look(|it| it.engine().is_changed()));
+    // It waits behind the settings, and comes back as it is then.
+    desk.keys("alt-enter");
+    assert_eq!(desk.look(|it| it.engine().state()), PREFS);
+    desk.change(|it| it.of("speaker").level = Some(60));
+    desk.keys("escape");
+    assert_eq!((held(&desk), shows(&desk)), ("60%".into(), "60%".into()));
+    assert_eq!(desk.asked(), []);
+}
+
 #[test]
 fn a_leap_upwards_waits_for_enter_or_for_the_hand_to_let_go() {
     let quiet = || {

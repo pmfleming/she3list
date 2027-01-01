@@ -745,7 +745,7 @@ impl Audio {
         let send_off = self.why_for_long(Wish::Send);
         let mute_off = self.why_for_long(Wish::Mute);
         let heard = self.stands(HEARD);
-        let values = [LEVEL, PLAYS, ROUTE].map(|it| self.value(it));
+        let values = [LEVEL, PLAYS, ROUTE].map(|it| self.rests_at(it));
         let kept = self.model.level(id).map(|it| it.to_string());
         let (help_level, help_plays, help_route) =
             (self.help_level, self.help_plays, self.help_route);
@@ -799,19 +799,45 @@ impl Audio {
         all
     }
 
-    /// What a picture shows, in words.
+    /// What a picture shows, in words: what the hand has done, also if it still waits.
     fn value(&self, id: FieldId) -> String {
+        let model = &self.model;
+        let waits = |of| model.hand.filter(|it| it.id == of)?.typed;
+        let level = |of| waits(of).or_else(|| model.level(of));
+        self.value_of(id, level, model.look, model.aim)
+    }
+
+    /// What a picture is drawn with, and what Escape gives: not what the hand has done. The
+    /// engine would take that for news of the field, see "News for an open edit" in
+    /// `ENGINE.md`. It is told of it as what was typed, see `truth`.
+    fn rests_at(&self, id: FieldId) -> String {
+        let model = &self.model;
+        let hand = model.hand;
+        let level = |of| match hand.filter(|it| it.id == of) {
+            Some(hand) => Some(hand.was),
+            None => model.level(of),
+        };
+        self.value_of(id, level, None, None)
+    }
+
+    fn value_of(
+        &self,
+        id: FieldId,
+        level: impl Fn(ThingId) -> Option<u32>,
+        look: Option<ThingId>,
+        aim: Option<Goes>,
+    ) -> String {
         let voice = self.voice();
         let Some(thing) = self.model.this() else {
             return String::new();
         };
         match id {
-            LEVEL => match self.model.level(thing.id) {
+            LEVEL => match level(thing.id) {
                 Some(level) => format!("{level}%"),
                 None => self.words.say("Not known"),
             },
-            PLAYS => self.model.look.map(|it| voice.name(it)).unwrap_or_default(),
-            _ => match self.model.aim.unwrap_or(self.model.goes(thing)) {
+            PLAYS => look.map(|it| voice.name(it)).unwrap_or_default(),
+            _ => match aim.unwrap_or(self.model.goes(thing)) {
                 Goes::Follows => self.words.say("Follows"),
                 Goes::To(id) => voice.name(id),
                 Goes::Away => {
@@ -1086,7 +1112,7 @@ impl Audio {
     }
 
     /// The values that the record decides. The engine leaves the marked field as the
-    /// hand has set it.
+    /// hand has set it. They come after the drawing, which has what Escape gives.
     fn truth(&self) -> Vec<Act> {
         let put = |id| {
             let on = self.stands(id)?;
