@@ -111,10 +111,11 @@ impl Buttons {
     }
 
     /// It was pressed, and the press was kept or not. Whoever presses it again means what it
-    /// does now.
+    /// does now. While it slept it only said why, and may have been meant for what it did before.
     pub fn pressed(&mut self, id: CommandId, engine: &Engine) {
-        if let Some(at) = self.of(id, engine) {
-            self.0[at].knows();
+        let button = self.of(id, engine).and_then(|at| self.0.get_mut(at));
+        if let Some(button) = button.filter(|it| it.does != Does::Nothing) {
+            button.knows();
         }
     }
 

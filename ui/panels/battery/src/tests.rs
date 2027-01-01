@@ -461,7 +461,7 @@ impl Desk {
                         let says = says.split(':').next().unwrap_or_default();
                         format!("{says}, {}", name(YES))
                     }
-                    Meant::Row(_) if state == PREFS => String::new(),
+                    Meant::Row(_) if state == PREFS => "the settings".into(),
                     Meant::Row(Some(row)) if row_of(row) == Row::Battery => {
                         let charges = name(GO).starts_with("Charge");
                         format!("{pack:?} {charges}")
@@ -2337,6 +2337,15 @@ fn a_press_that_was_meant_for_another_act_of_the_button_asks_nothing() {
     let mut desk = gone();
     desk.click("row-5").click("button-3");
     assert_eq!(desk.asked(), [Want::Rest(Rest::Suspend)]);
+
+    // It slept for a moment in between, and was pressed while it did.
+    let mut desk = Desk::open();
+    desk.keys("right").wait(2_100);
+    desk.change(|it| it.battery().packs.clear())
+        .click("button-3");
+    assert_eq!(desk.asked(), []);
+    desk.change(|it| it.told.battery = None).click("button-3");
+    assert_eq!(desk.asked(), []);
 }
 
 /// The button has other words, but a press asks for the same.
