@@ -509,7 +509,10 @@ impl Writer {
         });
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
+        // If the file has been replaced, its last writes are in the log only,
+        // and the next start asks about that.
         if matches!(leave, Leave::Stop)
+            && !live.opened.replaced(&shared.layout)
             && let Err(error) = turns::leave_no_log(&connection, &shared.layout)
         {
             tracing::warn!(%error, "the log stays beside the database");

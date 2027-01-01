@@ -1768,3 +1768,25 @@ async fn a_question_outlives_the_file_it_is_about() {
         choose(&store, "alpha", Request::StartEmpty).await;
     }
 }
+
+/// The file is replaced while it is in use, and the store ends before it has
+/// noticed. What was written last is in the log, and is not thrown away: the next
+/// start asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_just_before_the_end_is_asked_about() {
+    let copies = Copies::Snapshots;
+    let theirs = a_backup(copies).await;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    config.poll = Duration::from_secs(60);
+    let store = Store::start(config, alpha(copies));
+    let handle = ready(&store, "alpha").await;
+    put(None, &theirs, &main_file(root.path()));
+    add(&handle, "alpha", SECRET).await.unwrap();
+    assert!(store.shutdown(SOON).await);
+    assert_eq!(holding(root.path(), SECRET).len(), 1);
+    let store = start(root.path(), alpha(copies));
+    let found = broken(&store, "alpha").await;
+    assert!(found.detail.contains("log"), "{found:?}");
+    assert!(std::fs::read(main_file(root.path())).unwrap() == theirs);
+}
