@@ -91,6 +91,7 @@ fn a_secret_crosses_the_socket_as_its_content() {
     assert_eq!(read.key.unwrap().reveal_secret(), SECRET.as_bytes());
 }
 
+#[expect(clippy::disallowed_methods, reason = "to see that JSON gets no secret")]
 #[test]
 fn another_format_neither_writes_nor_reads_it() {
     let error = serde_json::to_string(&connect()).unwrap_err();
@@ -100,6 +101,7 @@ fn another_format_neither_writes_nor_reads_it() {
     assert_hidden(&format!("{error} {error:?}"));
 }
 
+#[expect(clippy::disallowed_methods, reason = "to see that JSON gets no secret")]
 #[test]
 fn the_door_is_closed_again_after_every_use() {
     struct Breaks;

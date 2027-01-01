@@ -352,6 +352,7 @@ fn a_request_does_not_show_its_parameters() {
 }
 
 /// What the tests that the declaration writes say of types that do not belong there.
+#[expect(clippy::disallowed_types, reason = "to see that it is found")]
 mod faulty {
     use super::*;
     use api::of_the_macro::{

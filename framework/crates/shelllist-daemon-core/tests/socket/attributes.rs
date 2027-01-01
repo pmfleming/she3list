@@ -140,6 +140,12 @@ fn tag_with_content_cannot_be_read() {
     assert_eq!(written.read::<Beside>(), Err(CannotRead::Type));
 }
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "why it is closed"
+)]
 #[test]
 fn an_untyped_value_cannot_be_read() {
     let written = Body::write(&serde_json::json!("text"), 100).unwrap();

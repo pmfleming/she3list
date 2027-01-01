@@ -785,6 +785,7 @@ mod tests {
         fault::<NotRead>("otherwise than it is read");
     }
 
+    #[expect(clippy::disallowed_types, reason = "to see that it is found")]
     #[test]
     fn what_cannot_be_read_is_found() {
         #[derive(Serialize, Deserialize)]
