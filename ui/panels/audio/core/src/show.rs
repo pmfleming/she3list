@@ -109,6 +109,13 @@ pub enum Word {
     LevelDropped(u32, Why),
     /// Nobody knows whether this level holds.
     LevelUnsure(Text, u32),
+    /// Something else has set a level while the pointer held it. The pointer holds nothing now.
+    LevelElsewhere {
+        /// Of what.
+        name: Text,
+        /// So much it is now.
+        level: u32,
+    },
     /// A microphone is open; so many listen.
     Opened(Text, usize),
     /// So many microphones were shut; this was one of them.

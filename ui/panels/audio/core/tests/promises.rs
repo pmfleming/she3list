@@ -363,6 +363,118 @@ fn a_level_that_others_made_much_quieter_waits() {
     assert_eq!(state(&m), (80, None, false));
 }
 
+/// `audio.level.hold`: a level that somebody else sets ends the hold of the pointer. What it
+/// held is gone, and nothing is asked for until it takes hold again.
+#[test]
+fn a_hold_ends_when_somebody_else_sets_the_level() {
+    let to = |level| with(room(), "Box", |it| it.level = Some(level));
+    let ends = |m: &mut Model, level: u32| {
+        let turn = tell(m, 10, to(i64::from(level)));
+        let name = text("Box");
+        assert_eq!(turn.says, [Word::LevelElsewhere { name, level }]);
+        assert_eq!((turn.asks, m.hand, m.waits.len()), (vec![], None, 0));
+        assert_eq!(m.level(id_of(m, "Box")), Some(level));
+        // The pointer is still down. It moves, near and far, and lets go.
+        for touch in [on(20), on(50), on(100), None, on(0)] {
+            assert_eq!(m.drag(at(11), touch), Turn::nothing());
+        }
+        assert_eq!(m.lets_go(at(12)), Turn::nothing());
+        // Taken again, it is pulled from what is heard.
+        m.take(at(13));
+        assert_eq!(m.grab(at(14), on(level)), Turn::nothing());
+        let next = if level > 50 { level - 10 } else { level + 10 };
+        assert_eq!(level_of(&m.drag(at(15), on(next))), next);
+    };
+    let held = |level| {
+        let mut m = panel_of(to(80));
+        m.take(at(0));
+        (m.grab(at(1), on(level)), m)
+    };
+    // It holds the bright wave and has not moved.
+    for level in [20, 79, 81, 100] {
+        ends(&mut held(80).1, level);
+    }
+    // It has pulled, and that was done.
+    for level in [20, 80] {
+        let (_, mut m) = held(80);
+        let turn = m.drag(at(2), on(60));
+        done(&mut m, 3, &turn);
+        assert_eq!(tell(&mut m, 4, to(60)), Turn::nothing());
+        ends(&mut m, level);
+    }
+    // What it asked for is on its way, and so is what it wants after that.
+    let (turn, mut m) = held(60);
+    m.drag(at(2), on(50));
+    ends(&mut m, 20);
+    // The answer comes to nobody, and nothing more is sent.
+    let (first, mut m) = (turn, held(60).1);
+    m.drag(at(2), on(50));
+    tell(&mut m, 3, to(20));
+    assert_eq!(done(&mut m, 4, &first), Turn::nothing());
+    // What waits for the pointer to let go, or for a second click, is gone too.
+    let quiet = || {
+        let mut m = panel_of(to(20));
+        m.take(at(0));
+        m.grab(at(1), on(90));
+        assert!(m.is_leap());
+        m
+    };
+    ends(&mut quiet(), 30);
+    let mut m = quiet();
+    m.lets_go(at(2));
+    m.grab(at(3), on(90));
+    ends(&mut m, 30);
+}
+
+/// `audio.level.hold`: what the hold itself has asked for does not end it, however late it is
+/// told, nor does anything else that is told.
+#[test]
+fn a_hold_goes_on_when_what_it_asked_for_is_told() {
+    let to = |level| with(room(), "Box", |it| it.level = Some(level));
+    let holds = |m: &mut Model, level| {
+        assert_eq!(tell(m, 9, to(level)), Turn::nothing());
+        assert!(m.is_pulled(), "{level}% ended it");
+    };
+    let mut m = panel_of(to(80));
+    m.take(at(0));
+    m.grab(at(1), on(80));
+    // The same once more, and something about another thing.
+    holds(&mut m, 80);
+    let other = with(to(80), "Radio", |it| it.level = Some(30));
+    assert_eq!(tell(&mut m, 2, other), Turn::nothing());
+    assert!(m.is_pulled());
+    // Slowly down, and each level is told only after the next one was asked for.
+    let mut turn = m.drag(at(3), on(75));
+    for level in [70, 65, 60] {
+        assert_eq!(m.drag(at(4), on(level)), Turn::nothing());
+        turn = done(&mut m, 5, &turn);
+        assert_eq!(level_of(&turn), level);
+        holds(&mut m, i64::from(level) + 5);
+    }
+    // A daemon that gets there by and by.
+    holds(&mut m, 62);
+    done(&mut m, 6, &turn);
+    holds(&mut m, 60);
+    assert_eq!(m.waits, vec![]);
+    // From there on the levels before are somebody else's.
+    tell(&mut m, 7, to(70));
+    assert_eq!(m.hand, None);
+
+    // What was asked for before the pointer took hold is not somebody else's either.
+    let mut m = panel_of(to(80));
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    m.grab(at(1), on(75));
+    done(&mut m, 2, &turn);
+    holds(&mut m, 75);
+
+    // Above 100% the last wave is the bright one, and it is held as it is.
+    let mut m = panel_of(to(130));
+    m.take(at(0));
+    m.grab(at(1), on(100));
+    holds(&mut m, 130);
+}
+
 /// `audio.level.click`: a click that is a jump waits for a second one or for Enter; a pull sets
 /// it when it lets go.
 #[test]

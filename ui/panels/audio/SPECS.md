@@ -284,8 +284,17 @@ wave is a first one again. Escape, or a press on anything else, forgets it. It i
 click, once the pointer has gone 3% or further from where it went down, or away from the waves.
 How long the button is down does not count.
 
-What the hand has set stays in it when something else changes the level. But if that made it so
-much quieter that the level in the hand is now more than 30% above it, that one becomes a jump
+**Something else sets the level while the pointer holds it.** The hold ends. The wave goes to
+what is heard, and the line says "Laptop speaker set to 20% elsewhere · take hold again to
+change it". The pointer is still down, but it holds nothing: moving it and letting go ask for
+nothing. It does not matter whether it had moved before, or whether the other level is quieter or
+louder. Something else means: a level that the hold has not asked for. What it has asked for is
+told later, and does not end it. Until the last request is answered, neither does a level between
+those that it has asked for: the daemon may be on its way there. A request that is on its way
+when the hold ends may still be done; it is then told like any other change.
+
+What the keys have set stays in the hand when something else changes the level. But if that made it
+so much quieter that the level in the hand is now more than 30% above it, that one becomes a jump
 that waits: the bright wave goes to what is heard, a dashed one stays where the hand was, and
 the line says "Much louder · Enter sets 80%". Escape then leaves what the other one has set.
 
@@ -431,9 +440,10 @@ louder. While an answer is on its way nothing more
 is sent for that thing; the last level is sent when it comes. So the daemon never has more
 than one level of one thing to do, however fast the hand is.
 
-What the daemon tells while a level is in the hand does not move the hand. If it is not an
+What the daemon tells while the keys have a level in the hand does not move it. If it is not an
 answer to the hand, somebody else has set it: then Escape brings back that one. A level that
-was taken and not moved yet follows: the volume keys have it until the hand does something.
+was taken and not moved yet follows: the volume keys have it until the hand does something. What
+the pointer holds it loses then: see "The level" in section 1.
 
 ## 4. What the panel promises
 
@@ -454,10 +464,11 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level in the hand that somebody else has made so much quieter waits and is marked like any other jump, unless the pointer holds it. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level that the keys have set and somebody else has made so much quieter waits and is marked like any other jump. | P |
 | `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter, sets it. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
-| `audio.level.hand` | What the daemon tells does not move a level that the hand has moved; at most it makes it one that waits. One that was only taken follows. | P |
+| `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
+| `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
@@ -567,7 +578,7 @@ Eight questions were asked here. The owner answered them on 31 December 2026.
    send `Want::Level` with the level and the mute in one request, or with today's daemon
    `audio.adjust {delta_percent}` with 5, -5, 1 or -1, which it does already.
 
-Four more were found in a review. The owner answered them on 1 January 2027.
+Five more were found in a review. The owner answered them on 1 January 2027.
 
 9. **Shall an open microphone in an empty socket have a row, also with the setting off?** "Yes".
    Built: one that is open, or may be, has a row. One that is only empty and shut stays hidden.
@@ -580,6 +591,9 @@ Four more were found in a review. The owner answered them on 1 January 2027.
    and `audio.level.click`.
 12. **From where is the first sound after a mute counted?** "From the level that it keeps". It was
    built so. Muted at 50%, it can sound again at 80% at once, and 100% waits.
+13. **The pointer holds the bright wave, and something else sets another level. Does the hold go
+   on?** "It ends, and the panel says why". Built: see "The level" in section 1, and
+   `audio.level.hold`.
 
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
@@ -587,12 +601,11 @@ in the kit.
 
 ### Waiting for the owner
 
-This was found in a review. It is as it was built, and nothing was changed: the owner is to
-say what is wanted.
+It is as it was built, and nothing was changed: the owner is to say what is wanted.
 
-**The pointer holds the bright wave while the daemon sets a quieter level.** The speaker is
-at 80%, and the pointer has taken hold of that wave and not moved. Something else sets
-20%. The wave stays where the hand is. If the pointer lets go now, nothing is asked for;
-but the smallest pull is counted from the 20%, so it waits as a jump, and letting go sets
-about 80% again. Shall the hold end when somebody else changes the level, or shall it go on
-as now?
+**Something else mutes a speaker while the pointer holds its level.** The hold goes on, unlike when
+something else sets the level. The waves turn grey, and nothing is said of it at that moment. If the
+pointer has not pulled, letting go asks for nothing, and the speaker stays muted. But the next pull
+ends the mute, because moving a level does; and if the pointer had pulled before, already letting
+go ends it. The same is so with the keys, and Enter. Shall a mute end the hold as another level
+does?

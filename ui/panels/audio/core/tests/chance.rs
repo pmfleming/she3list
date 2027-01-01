@@ -1029,7 +1029,7 @@ proptest! {
                 is_known_shut(&m, &turn)?;
             }
             let mut then = before.clone();
-            then.pass(now);
+            let passes = then.pass(now);
             // What the hand has let go is meant, also if it is only asked for later, and so is
             // anything quieter by then.
             if let Some(hand) = then.hand.filter(|it| !m.is_held(it.id)) {
@@ -1081,6 +1081,20 @@ proptest! {
             {
                 prop_assert_eq!(m.hand.map(|it| it.level), Some(level));
                 prop_assert_eq!(&turn.asks, &vec![]);
+            }
+            // audio.level.hold
+            let over = |it: &Word| matches!(it, Word::LevelElsewhere { .. });
+            let over = turn.says.iter().any(over);
+            prop_assert!(!over || then.is_pulled() && m.hand.is_none());
+            if let (true, Some(hand)) = (then.is_pulled(), then.hand) {
+                prop_assert!(!over || m.wait(hand.id).is_none());
+                let same = m.told_level(hand.id) == then.told_level(hand.id);
+                let asked = then.wait(hand.id).is_some();
+                prop_assert!(!m.is_pulled() || same || asked, "somebody else has set it");
+                prop_assert!(!over || !same || asked, "nobody has set it");
+            }
+            if let (Event::Drag(_), None) = (event, then.hand) {
+                prop_assert_eq!(&turn, &passes, "it holds nothing");
             }
             // audio.level.click
             if let (Event::LetGo, Some(hand)) = (event, then.hand)

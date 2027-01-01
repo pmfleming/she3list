@@ -1147,12 +1147,48 @@ fn a_press_on_a_wave_sets_that_level() {
 #[test]
 fn what_the_daemon_tells_does_not_move_the_level_in_the_hand() {
     let mut desk = Desk::open();
-    desk.keys("right");
-    let (from, to) = (desk.wave(85), desk.wave(50));
-    desk.pull(LEVEL, from, to, false).wait(200);
-    desk.change(|it| it.of("speaker").level = Some(20));
-    assert_eq!(desk.level(SPEAKER), Some(50));
-    desk.lets_go(LEVEL, to);
+    desk.keys("alt-t down").wait(200);
+    desk.change(|it| it.of("speaker").level = Some(60));
+    assert_eq!(desk.level(SPEAKER), Some(80));
+}
+
+/// `audio.level.hold`: the pointer is down on the bright wave, or has pulled it, and something
+/// else sets the level.
+#[test]
+fn the_pointer_holds_nothing_when_somebody_else_sets_the_level() {
+    let says = "Laptop speaker set to 20% elsewhere · take hold again to change it";
+    for (pulls, asked) in [(85, None), (50, Some(50))] {
+        let mut desk = Desk::open();
+        desk.keys("right");
+        let (from, to, other) = (desk.wave(85), desk.wave(pulls), desk.wave(40));
+        desk.pull(LEVEL, from, to, false).wait(200);
+        assert_eq!(desk.open_field(), Some(LEVEL));
+        assert_eq!(desk.levels().last().copied(), asked);
+        desk.change(|it| it.of("speaker").level = Some(20));
+        assert_eq!((desk.level(SPEAKER), desk.open_field()), (Some(20), None));
+        assert_eq!(desk.says(), says);
+        // A screen reader is told the same.
+        let all = tree::named(&tree::tree(&mut desk.cx()));
+        let mut line = all
+            .iter()
+            .filter(|it| tree::said(&it.1, "role") == "Status");
+        assert!(line.any(|it| it.0.contains(says)), "{all:?}");
+        // The button is still down.
+        let track = desk.bounds(&format!("track-{}", LEVEL.0)).unwrap().origin;
+        let at = |(x, y): (f32, f32)| (f32::from(track.x) + x, f32::from(track.y) + y);
+        for place in [other, from, desk.wave(20), other] {
+            desk.drags(at(place)).wait(200);
+        }
+        desk.drops(at(other)).wait(200);
+        assert_eq!((desk.levels(), desk.asked()), (vec![], vec![]));
+        assert_eq!((desk.level(SPEAKER), desk.open_field()), (Some(20), None));
+        assert_eq!(desk.says(), says);
+        // Taken again it is pulled.
+        let bright = desk.wave(20);
+        desk.pull(LEVEL, bright, other, false).wait(200);
+        desk.lets_go(LEVEL, other).wait(200);
+        assert_eq!(desk.level(SPEAKER), Some(40));
+    }
 }
 
 #[test]

@@ -243,6 +243,9 @@ impl Model {
         };
         turn.asks.push(ask);
         self.put_wait(id, Some(wait));
+        if self.is_pulled() && self.is_held(id) {
+            self.note_own(level);
+        }
         self.forget_unsure_level(id);
     }
 
@@ -397,6 +400,10 @@ impl Model {
         while i < done.len() {
             if let Some(wait) = done.get(i) {
                 self.put_wait(wait.id, None);
+                // What was told and asked for before this cannot come any more.
+                if self.is_held(wait.id) {
+                    self.own_levels = vec![wait.level];
+                }
                 if wait.tells {
                     self.say_level(wait.id, wait.muted == Some(false), turn);
                 }
@@ -534,12 +541,17 @@ impl Model {
 
     /// Something was told while a level is in the hand that it has moved. If somebody else has
     /// made it so much quieter that the level in the hand would be a jump, that waits from now
-    /// on, and what is heard is what was told. While the pointer holds it, nothing changes.
-    pub(crate) fn look_at_hand(&mut self) {
+    /// on, and what is heard is what was told. What the pointer holds it loses, whatever the
+    /// other level is.
+    pub(crate) fn look_at_hand(&mut self, turn: &mut Turn) {
         let Some(hand) = self.hand else {
             return;
         };
-        if !hand.moved || hand.beside.is_some() {
+        if hand.beside.is_some() {
+            self.look_at_hold(hand.id, turn);
+            return;
+        }
+        if !hand.moved {
             return;
         }
         // What is on its way still counts as heard. What was lowered after the answer is what
@@ -565,6 +577,72 @@ impl Model {
                 typed,
                 ..hand
             });
+        }
+    }
+
+    /// What may be told from now on, while the pointer holds the level of this.
+    fn begin_hold(&mut self, id: ThingId) {
+        self.own_levels = Vec::new();
+        if let Some(told) = self.told_level(id) {
+            self.note_own(told);
+        }
+        let sent = match self.wait(id) {
+            Some(wait) => Some(wait.sent),
+            None => None,
+        };
+        if let Some(sent) = sent {
+            self.note_own(sent);
+        }
+    }
+
+    /// This level may be told, and comes from nobody else.
+    fn note_own(&mut self, level: u32) {
+        let mut i = 0;
+        while i < self.own_levels.len() {
+            if self.own_levels.get(i) == Some(&level) {
+                return;
+            }
+            i = i.saturating_add(1);
+        }
+        self.own_levels.push(level);
+    }
+
+    /// The hold of the pointer ends if somebody else has set the level. The pointer then does
+    /// nothing until it takes hold again: what it pulled is not there any more.
+    fn look_at_hold(&mut self, id: ThingId, turn: &mut Turn) {
+        let Some(level) = self.told_level(id) else {
+            return;
+        };
+        if self.is_own(id, level) {
+            return;
+        }
+        self.hand = None;
+        // What is on its way may still be done, and is then told like anything else. Nothing
+        // is sent after it.
+        self.put_wait(id, None);
+        self.own_levels = Vec::new();
+        let name = self.name(id);
+        turn.say(Word::LevelElsewhere { name, level });
+    }
+
+    /// Can this level come from what the pointer has asked for? Until the answer a level
+    /// between two of those is on the way from one to the other.
+    fn is_own(&self, id: ThingId, level: u32) -> bool {
+        let (mut least, mut most) = (level, level);
+        let mut i = 0;
+        while i < self.own_levels.len() {
+            if let Some(own) = self.own_levels.get(i) {
+                if *own == level {
+                    return true;
+                }
+                least = if *own < least { *own } else { least };
+                most = if *own > most { *own } else { most };
+            }
+            i = i.saturating_add(1);
+        }
+        match self.wait(id) {
+            Some(wait) => !wait.said && least < level && level < most,
+            None => false,
         }
     }
 
@@ -696,8 +774,6 @@ impl Model {
         let hand = Hand {
             beside: None,
             press: None,
-            // What was told while the pointer held it still counts for one not moved.
-            level: if hand.moved { hand.level } else { hand.was },
             ..hand
         };
         self.hand = Some(hand);
@@ -715,6 +791,7 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return turn;
         }
+        self.begin_hold(hand.id);
         // The second click on what waits for one. It sets that when it lets go.
         if let (true, Some(typed)) = (clicked, hand.typed) {
             let gap = (touch.level as i64).saturating_sub(typed as i64);

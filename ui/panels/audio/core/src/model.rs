@@ -278,6 +278,9 @@ pub struct Model {
     pub chosen: Option<ThingId>,
     /// The level that is in the hand.
     pub hand: Option<Hand>,
+    /// While the pointer holds a level: those that may be told and come from nobody else. It
+    /// is the one that was there, and what was asked for since.
+    pub own_levels: Vec<u32>,
     /// The levels that were asked for.
     pub waits: Vec<Wait>,
     /// Where the chosen program would go. It is only looked at.
@@ -414,6 +417,7 @@ impl Model {
             microphone: None,
             chosen: None,
             hand: None,
+            own_levels: Vec::new(),
             waits: Vec::new(),
             aim: None,
             look: None,

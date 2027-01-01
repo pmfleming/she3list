@@ -586,6 +586,11 @@ impl Voice<'_> {
             Word::LevelUnsure(of, level) => {
                 bad(self.fill("{} {}% was not confirmed", &[&name(of), &level.to_string()]))
             }
+            Word::LevelElsewhere { name: of, level } => {
+                let sentence = "{} set to {}% elsewhere · take hold again to change it";
+                let text = self.fill(sentence, &[&name(of), &level.to_string()]);
+                (text, Tone::Why)
+            }
             Word::Opened(of, 0) => good(with("{} open", of)),
             Word::Opened(of, _) => {
                 let ears = self.model.microphone.map(|it| self.model.listening_to(it));
