@@ -1,30 +1,108 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
 pub(crate) mod store;
 
-const CATEGORY_WORKSPACES: &[(&str, &str)] = &[
-    ("shell", "1"),
-    ("browser", "2"),
-    ("code", "3"),
-    ("media", "4"),
-    ("text", "5"),
-];
-const CATEGORY_HINTS: &[(&str, &[&str])] = &[
-    ("browser", &["WebBrowser", "Network"]),
-    ("code", &["Development"]),
-    ("media", &["AudioVideo", "Audio", "Video", "Graphics"]),
-    ("text", &["Office", "TextEditor", "WordProcessor", "Viewer"]),
+/// The launcher's categories. The workspace follows from the category. They are also in the
+/// migration of the table of preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    Shell,
+    Browser,
+    Code,
+    Media,
+    Text,
+}
+
+impl Category {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Shell,
+        Self::Browser,
+        Self::Code,
+        Self::Media,
+        Self::Text,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Browser => "browser",
+            Self::Code => "code",
+            Self::Media => "media",
+            Self::Text => "text",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+
+    pub fn workspace(self) -> i64 {
+        match self {
+            Self::Shell => 1,
+            Self::Browser => 2,
+            Self::Code => 3,
+            Self::Media => 4,
+            Self::Text => 5,
+        }
+    }
+}
+
+const CATEGORY_HINTS: &[(Category, &[&str])] = &[
+    (Category::Browser, &["WebBrowser", "Network"]),
+    (Category::Code, &["Development"]),
+    (
+        Category::Media,
+        &["AudioVideo", "Audio", "Video", "Graphics"],
+    ),
+    (
+        Category::Text,
+        &["Office", "TextEditor", "WordProcessor", "Viewer"],
+    ),
 ];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ApplicationSettings {
-    pub category: String,
-    pub workspace_id: Option<String>,
+    /// `None`: never chosen, so the entry decides. `Some(None)`: the person wants none.
+    pub category: Option<Option<Category>>,
     pub new_workspace: bool,
-    pub category_set: bool,
+}
+
+impl ApplicationSettings {
+    /// The name of the category that the person chose, empty for none.
+    pub fn category_name(&self) -> Option<&'static str> {
+        self.category.map(|it| it.map_or("", Category::name))
+    }
+
+    pub fn workspace(&self) -> Option<i64> {
+        self.category.flatten().map(Category::workspace)
+    }
+}
+
+/// What a person changes: `None` leaves a field as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Change {
+    pub category: Option<Option<Category>>,
+    pub new_workspace: Option<bool>,
+}
+
+impl Change {
+    pub fn new(
+        category: Option<Option<String>>,
+        new_workspace: Option<bool>,
+    ) -> anyhow::Result<Self> {
+        let parsed = |name: String| {
+            let found = Category::from_name(&name);
+            anyhow::ensure!(
+                found.is_some() || name.is_empty(),
+                "application category is invalid"
+            );
+            Ok(found)
+        };
+        Ok(Self {
+            category: category.map(|it| it.map_or(Ok(None), parsed)).transpose()?,
+            new_workspace,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -42,8 +120,7 @@ impl SettingsStore {
     }
     pub(crate) fn category_for<'a>(&'a self, id: &str, categories: &[String]) -> &'a str {
         self.for_application(id)
-            .filter(|s| s.category_set)
-            .map(|s| s.category.as_str())
+            .and_then(ApplicationSettings::category_name)
             .unwrap_or_else(|| inferred_category(categories))
     }
     pub fn for_application(&self, target_id: &str) -> Option<&ApplicationSettings> {
@@ -56,37 +133,18 @@ impl SettingsStore {
         target_id: String,
         category: String,
     ) -> anyhow::Result<(Self, ApplicationSettings)> {
-        self.prepare_patch(target_id, Some(Some(category)), None)
+        let change = Change::new(Some(Some(category)), None)?;
+        Ok(self.changed(target_id, change))
     }
 
-    pub fn prepare_patch(
-        &self,
-        target_id: String,
-        category: Option<Option<String>>,
-        new_workspace: Option<bool>,
-    ) -> anyhow::Result<(Self, ApplicationSettings)> {
-        let mut settings = self
-            .applications
-            .get(&target_id)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(category) = category {
-            settings.category_set = true;
-            settings.category = category.unwrap_or_default();
-            anyhow::ensure!(
-                settings.category.is_empty()
-                    || workspace_for_category(&settings.category).is_some(),
-                "application category is invalid"
-            );
-            settings.workspace_id = workspace_for_category(&settings.category).map(str::to_owned);
-        }
-        if let Some(value) = new_workspace {
-            settings.new_workspace = value;
-        }
+    pub fn changed(&self, target_id: String, change: Change) -> (Self, ApplicationSettings) {
         let mut next = self.clone();
-        next.applications.insert(target_id, settings.clone());
+        let settings = next.applications.entry(target_id).or_default();
+        settings.category = change.category.or(settings.category);
+        settings.new_workspace = change.new_workspace.unwrap_or(settings.new_workspace);
+        let settings = settings.clone();
         next.revision = crate::metrics::revision(&next.applications);
-        Ok((next, settings))
+        (next, settings)
     }
 }
 
@@ -94,12 +152,6 @@ impl Default for SettingsStore {
     fn default() -> Self {
         Self::from_entries(BTreeMap::new())
     }
-}
-
-pub fn workspace_for_category(category: &str) -> Option<&'static str> {
-    CATEGORY_WORKSPACES
-        .iter()
-        .find_map(|(candidate, workspace)| (*candidate == category).then_some(*workspace))
 }
 
 pub fn inferred_category(categories: &[String]) -> &'static str {
@@ -112,7 +164,8 @@ pub fn inferred_category(categories: &[String]) -> &'static str {
                     .any(|category| category.eq_ignore_ascii_case(hint))
             })
         })
-        .map_or("shell", |(category, _)| category)
+        .map_or(Category::Shell, |(category, _)| *category)
+        .name()
 }
 
 #[cfg(test)]
@@ -127,14 +180,14 @@ mod tests {
         let clear: crate::service::UpdateSettingsParams =
             serde_json::from_str(r#"{"target_id":"a","category":null}"#).unwrap();
         assert_eq!(clear.category, Some(None));
-        let (store, settings) = SettingsStore::default()
-            .prepare_patch("a".into(), update.category, update.new_workspace)
-            .unwrap();
-        assert!(!settings.category_set);
-        assert!(
-            store
-                .prepare_patch("a".into(), Some(Some("invalid".into())), None)
-                .is_err()
-        );
+        let store = SettingsStore::default();
+        let change = Change::new(update.category, update.new_workspace).unwrap();
+        let (store, settings) = store.changed("a".into(), change);
+        assert_eq!(settings.category_name(), None);
+        let change = Change::new(clear.category, None).unwrap();
+        let (_, settings) = store.changed("a".into(), change);
+        assert_eq!(settings.category_name(), Some(""));
+        assert_eq!((settings.workspace(), settings.new_workspace), (None, true));
+        assert!(Change::new(Some(Some("invalid".into())), None).is_err());
     }
 }

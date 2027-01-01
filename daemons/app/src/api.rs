@@ -136,8 +136,8 @@ impl Handler for ApiService {
             .map(|(settings, autostart)| Settings {
                 autostart,
                 target_id,
-                category: settings.category,
-                workspace_id: settings.workspace_id,
+                category: settings.category_name().unwrap_or_default().into(),
+                workspace_id: settings.workspace().map(|it| it.to_string()),
                 new_workspace: settings.new_workspace,
             })
             .map_err(|error| {

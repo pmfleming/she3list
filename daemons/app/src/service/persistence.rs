@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     persistence::{Databases, comes_soon, reason},
-    settings::store as preferences,
+    settings::{Change, store as preferences},
 };
 use app_api::PERSISTENCE_HISTORY;
 use shelllist_daemon_core::persistence::Choose;
@@ -156,12 +156,8 @@ impl ApplicationService {
         let mut update = Arc::clone(&self.settings_updates).lock_owned().await;
         // A change of one field is made to what is stored, so that has to be known.
         let ready = self.load_stored(&mut update).await.map_err(not_saved)?;
-        let (next, settings) =
-            self.settings
-                .read()
-                .await
-                .prepare_patch(target_id.clone(), category, new_workspace)?;
-        let stored = settings.clone();
+        let change = Change::new(category, new_workspace)?;
+        let (next, settings) = (self.settings.read().await).changed(target_id.clone(), change);
         let storage = Arc::clone(&self.databases.preferences);
         let software = Arc::clone(&self.software);
         let memory = Arc::clone(&self.settings);
@@ -171,7 +167,7 @@ impl ApplicationService {
         // disk that memory does not know.
         tokio::spawn(async move {
             let _update = update;
-            preferences::put_preference(&storage, &ready, &target_id, &stored)
+            preferences::put_change(&storage, &ready, &target_id, change)
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),

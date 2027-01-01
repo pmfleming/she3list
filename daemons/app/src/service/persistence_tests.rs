@@ -486,7 +486,7 @@ async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
         let daemon = Daemon::start().await;
         daemon.set_category("media").await.unwrap();
         daemon.service.settle_persistence().await;
-        let behind = "UPDATE app__preferences SET payload=replace(payload,'media','browser')";
+        let behind = "UPDATE app__preferences SET category='browser'";
         let behind = vec![store::sql!(behind)];
         let storage = &daemon.service.databases.preferences;
         let ready = storage.ready().unwrap();
@@ -909,5 +909,24 @@ async fn a_history_of_another_engine_is_away_and_stays() {
     assert_eq!(daemon.service.persistence().parts, now.parts);
     daemon.runs_without_a_history().await;
     assert_eq!(std::fs::read(&main).unwrap(), before);
+    daemon.stop().await;
+}
+
+/// A change writes its own field. What the database has in the others stays, also if
+/// memory never heard of it.
+#[tokio::test]
+async fn a_change_leaves_the_other_field_as_it_is_stored() {
+    let daemon = Daemon::start().await;
+    daemon.set_category("media").await.unwrap();
+    let storage = &daemon.service.databases.preferences;
+    let behind = "UPDATE app__preferences SET category='browser'";
+    let ready = storage.ready().unwrap();
+    let behind = vec![store::sql!(behind)];
+    storage.write(&ready, behind).await.unwrap();
+    let change = json!({"target_id": EDITOR, "new_workspace": true});
+    let reply = daemon.call("applications.settings.update", change).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until_category("browser").await;
     daemon.stop().await;
 }

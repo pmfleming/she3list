@@ -25,7 +25,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
 /// What the person chose. A released migration is never edited: add another. The first one
-/// was rewritten once, when the list of programs went out of it, because it had never been
+/// was rewritten, when the list of programs went out of it and when the fields became columns,
+/// because it had never been
 /// on `main` and had never run outside of tests. Once it is on `main` nobody may do that again.
 fn preferences() -> Registration {
     Registration::new("app", "she3list.app", Overflow::Refuse)

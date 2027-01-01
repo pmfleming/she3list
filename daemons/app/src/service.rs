@@ -586,7 +586,7 @@ impl ApplicationService {
         drop(settings);
         let preferred_workspace = preferences
             .as_ref()
-            .and_then(|value| value.workspace_id.as_deref());
+            .and_then(ApplicationSettings::workspace);
         action::PreparedAction::new(catalog, params, preferred_workspace)
             .capture(preferences.as_ref())
             .await

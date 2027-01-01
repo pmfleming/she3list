@@ -37,7 +37,7 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 
 | Table | Rows | Limit |
 |---|---|---|
-| `app__preferences` | one per application the person changed | 100,000, more are refused |
+| `app__preferences` | one per application the person changed, with a column for the category and one for "new workspace" | 100,000, more are refused |
 | `apphistory__resource_points` | one per running application and minute, or 15 s [while somebody watches](history-storage.md#how-often) | 24 hours |
 | `apphistory__cursor_epochs` | one per application with points | 24 hours after its last point |
 | `apphistory__energy_points` | one per running application and minute | 7 days |
@@ -94,6 +94,10 @@ one file, its last recovery for example, and a test can break one and leave the 
   until its end is known. If the caller goes away, the next call sends the same rows again.
   If the database may be another one, or the outcome is unknown, it looks first: what is
   stored is not added again, and what belongs to a database that is gone does not come back.
+* **A preference has columns and no JSON.** No category is `NULL` if the person never chose
+  one, and `''` if the person wants none. The workspace is not stored, it follows from the
+  category. A change writes its own field only, and the database refuses a category that it
+  does not know.
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
   nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.
@@ -227,7 +231,8 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
 | History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |
 | Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |
-| Preferences: a restart, a failed write, a row that cannot be read | `settings::store::tests` |
+| Preferences: a restart, a failed write, a category that is none of ours | `settings::store::tests` |
+| A change of one field leaves the other as it is stored | `…::a_change_leaves_the_other_field_as_it_is_stored` |
 | Stopping saves last | `service::shutdown_tests` |
 | The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
 
