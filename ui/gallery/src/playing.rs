@@ -1,6 +1,7 @@
 //! Scenes of the parts that show what plays.
 
 use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
@@ -197,9 +198,14 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
         name: "Buttons".into(),
         asleep: None,
         tiles: vec![
-            tile(0, "Chosen", tracks.clone(), false),
-            tile(1, "Not chosen", seconds, false),
-            tile(2, "Asleep", tracks, true),
+            tile(0, "Chosen", tracks.clone(), None),
+            tile(1, "Not chosen", seconds, None),
+            tile(
+                2,
+                "Asleep",
+                tracks,
+                Some(because!("It has no tracks").into()),
+            ),
         ],
         chosen: Some(0),
         editing: true,

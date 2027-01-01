@@ -89,6 +89,13 @@ impl<P: Looks> PanelView<P> {
         self.asleep(field.off, field.why, field.name)
     }
 
+    /// Why nothing can be typed into the search now.
+    pub(crate) fn why_no_search(&self) -> Option<Reason> {
+        let search = self.engine.view().search.as_ref();
+        let asleep = search.filter(|it| it.asleep);
+        asleep.map(|it| because(&self.panel, it.why, "Search"))
+    }
+
     /// Why nothing can be looked for now: what the engine answers to a press.
     fn why_not_look(&self, command: &Command) -> Option<Reason> {
         let look = self.engine.view().bar.look;
@@ -134,6 +141,7 @@ impl<P: Looks> PanelView<P> {
         let mut head = ListHead {
             search: self.search.clone(),
             searching: self.engine.focus() == Focus::Search,
+            asleep: self.why_no_search(),
             inside: Vec::new(),
             switch: None,
             buttons: Vec::new(),
@@ -586,7 +594,7 @@ impl<P: Looks> PanelView<P> {
                             id: option.id.0,
                             name: self.words(option.name),
                             strip: self.panel.strip(field.id, option.id)?,
-                            asleep: option.asleep,
+                            asleep: self.asleep(option.asleep, option.why, option.name),
                         })
                     });
                     let tiles = Tiles {
@@ -604,7 +612,7 @@ impl<P: Looks> PanelView<P> {
                     id: option.id.0,
                     icon: self.panel.option(field.id, option.id),
                     name: self.words(option.name),
-                    asleep: option.asleep,
+                    asleep: self.asleep(option.asleep, option.why, option.name),
                 });
                 let wanted = match &field.failed {
                     Some(failed) => failed.wanted.as_ref(),

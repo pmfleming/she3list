@@ -273,15 +273,7 @@ impl Kit {
                 write!(text, " States: {}.", listed(&it.states)).unwrap();
             }
             if it.sleeps {
-                let asleep = outline.types.iter().flat_map(|it| &it.fields);
-                let told = asleep
-                    .filter(|it| it.name == "asleep")
-                    .all(|it| it.of != "bool");
-                text += if told {
-                    " It can sleep, and says why."
-                } else {
-                    " It can sleep, but is not told why."
-                };
+                text += " It can sleep, and says why.";
             }
             text += "\n";
         }

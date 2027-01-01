@@ -301,7 +301,7 @@ fn choice(id: Id, arrangement: Arrangement) -> ChoiceData {
         id,
         icon: Some(Art::Disk.into()),
         name: format!("Option {id}").into(),
-        asleep: id == 3,
+        asleep: (id == 3).then(|| because!("Not now").into()),
     };
     ChoiceData {
         id,

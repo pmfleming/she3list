@@ -284,6 +284,7 @@ impl Render for Demo {
         let head = ListHead {
             search: self.search.clone(),
             searching: self.search.focus_handle(cx).is_focused(window),
+            asleep: None,
             inside: vec![ButtonData::new(31, Sign::Scan, "Look again").key("F5")],
             switch: Some(SwitchData {
                 part: Part::Command(30),

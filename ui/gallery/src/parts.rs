@@ -153,7 +153,7 @@ fn options(names: &[&'static str], icons: &[Sign]) -> Vec<OptionData> {
         id: at as u32,
         icon: icons.get(at).map(|sign| (*sign).into()),
         name: (*name).into(),
-        asleep: false,
+        asleep: None,
     };
     names.iter().enumerate().map(entry).collect()
 }
@@ -181,7 +181,7 @@ pub fn choices(_: &mut Window, cx: &mut App) -> AnyElement {
         )
     };
     let mut asleep = options(&["Calm", "Even", "Loud"], &[]);
-    asleep[2].asleep = true;
+    asleep[2].asleep = Some(because!("It is too late for that").into());
     let art = [
         Art::Buds,
         Art::Headphones,

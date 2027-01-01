@@ -98,3 +98,10 @@ fn a_button_that_only_looks_asleep_says_why(cx: &mut TestAppContext) {
     let why = description(cx, "state-time-noforecast", "Button", "Move the time");
     assert_eq!(why, "No hours known to move along");
 }
+
+/// The line that is searched with sleeps together with the radio.
+#[gpui::test]
+fn a_search_that_sleeps_says_why(cx: &mut TestAppContext) {
+    let why = description(cx, "state-off", "Search", "Search");
+    assert_eq!(why, "The radio is off");
+}

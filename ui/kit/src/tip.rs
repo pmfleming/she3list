@@ -1,11 +1,12 @@
 //! The tooltip: what a sign means, its key, or why it sleeps.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, px,
+    AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::declare::{Component, Described, Kind};
+use crate::reason::Reason;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, text};
 
@@ -48,6 +49,18 @@ impl Render for Tip {
                 .children(self.key.clone()),
         )
     }
+}
+
+/// What sleeps says why when the pointer rests on it.
+pub(crate) fn says_why(shape: Stateful<Div>, why: Option<&Reason>) -> Stateful<Div> {
+    let Some(why) = why else {
+        return shape;
+    };
+    let tip = Tip {
+        text: why.text().clone(),
+        key: None,
+    };
+    shape.tooltip(tip.build())
 }
 
 impl Tip {

@@ -7,12 +7,13 @@ use gpui::{
 };
 
 use crate::choice::ring;
-use crate::declare::{Asleep, Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
+use crate::tip::says_why;
 use crate::tokens::{radius, space, text};
 
 /// A piece as the bar shows it: its picture and the buttons beside it.
@@ -33,8 +34,8 @@ pub struct TileData {
     pub name: SharedString,
     /// Its picture.
     pub strip: Strip,
-    /// It cannot be chosen now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be chosen now. It still reports presses.
+    pub asleep: Option<Reason>,
 }
 
 /// One of several, each drawn as it would look.
@@ -68,10 +69,7 @@ impl Component for Tiles {
                 chosen: data.chosen == Some(tile.id),
             };
             Described::new(kind)
-                .asleep(match &data.asleep {
-                    Some(why) => Some(why.clone()).into(),
-                    None => Asleep::from(tile.asleep),
-                })
+                .asleep(data.asleep.as_ref().or(tile.asleep.as_ref()).cloned())
                 .reports(Part::Field(data.id, Spot::Option(tile.id)))
         });
         let kind = Kind::Choice {
@@ -116,6 +114,7 @@ impl RenderOnce for Tiles {
                     colours.ink_soft,
                 ))
                 .children(buttons);
+            let asleep = tile.asleep;
             let shape = div()
                 .id(("tile", field * 100 + tile.id))
                 .debug_selector(|| format!("option-{field}-{}", tile.id))
@@ -131,7 +130,7 @@ impl RenderOnce for Tiles {
                 .rounded(radius::CORNER)
                 .bg(ground)
                 .hover(|style| style.bg(over))
-                .opacity(if tile.asleep || off { 0.45 } else { 1. })
+                .opacity(if asleep.is_some() || off { 0.45 } else { 1. })
                 .text(text::TEXT)
                 .text_color(ink)
                 .child(bar)
@@ -141,7 +140,7 @@ impl RenderOnce for Tiles {
                     radius::CORNER,
                     colours.accent_over,
                 ));
-            said.put_on(shape, Some(&self.reporter))
+            said.put_on(says_why(shape, asleep.as_ref()), Some(&self.reporter))
         });
         let group = div()
             .id(("tiles", field))

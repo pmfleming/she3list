@@ -6,13 +6,13 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Asleep, Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::scroll::ScrollArea;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
-use crate::tip::Tip;
+use crate::tip::{Tip, says_why};
 use crate::tokens::{TextSpec, radius, size, space, text};
 
 /// How high one line of a long list is, and how much room is around the lines.
@@ -29,8 +29,8 @@ pub struct OptionData {
     pub icon: Option<Icon>,
     /// Its name.
     pub name: SharedString,
-    /// It cannot be chosen now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be chosen now. It still reports presses.
+    pub asleep: Option<Reason>,
 }
 
 /// How the options stand.
@@ -80,20 +80,13 @@ impl ChoiceData {
         match Some(option.id) {
             id if id == self.wanted => Pick::Wanted,
             id if id == self.chosen => Pick::Chosen,
-            _ if option.asleep => Pick::Asleep,
+            _ if option.asleep.is_some() => Pick::Asleep,
             _ => Pick::No,
         }
     }
 
-    /// Why an option cannot be chosen now. None of them can while the field does not apply.
-    fn why_not(&self, option: &OptionData) -> Asleep {
-        match &self.asleep {
-            Some(why) => Some(why.clone()).into(),
-            None => option.asleep.into(),
-        }
-    }
-
-    /// What a choice says of itself, however its options are laid out.
+    /// What a choice says of itself, however its options are laid out. While the field does
+    /// not apply, a press on an option is answered with the reason of the field.
     fn describe(&self) -> Described {
         let options = self.options.iter().map(|option| {
             let pick = self.pick(option);
@@ -102,7 +95,7 @@ impl ChoiceData {
                 chosen: pick == Pick::Chosen,
             };
             Described::new(kind)
-                .asleep(self.why_not(option))
+                .asleep(self.asleep.as_ref().or(option.asleep.as_ref()).cloned())
                 .is(State::Wanted, pick == Pick::Wanted)
                 .reports(Part::Field(self.id, Spot::Option(option.id)))
         });
@@ -221,7 +214,10 @@ impl RenderOnce for Choice {
             }));
             let shape = if pictures {
                 let tip = Tip {
-                    text: it.name.clone(),
+                    text: match &it.asleep {
+                        Some(why) => why.text().clone(),
+                        None => it.name.clone(),
+                    },
                     key: None,
                 };
                 shape.tooltip(tip.build())
@@ -231,7 +227,7 @@ impl RenderOnce for Choice {
                     weight: 500.,
                     ..text::STATUS
                 };
-                shape
+                says_why(shape, it.asleep.as_ref())
                     .text(spec)
                     .text_color(ink)
                     .whitespace_nowrap()
@@ -354,7 +350,7 @@ impl RenderOnce for Reel {
                 Pick::Wanted => shape.border_2().border_color(colours.error),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };
-            said.put_on(shape, Some(&reporter))
+            said.put_on(says_why(shape, it.asleep.as_ref()), Some(&reporter))
         });
         let content = div()
             .flex()

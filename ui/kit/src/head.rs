@@ -9,13 +9,14 @@ use gpui::{
 use crate::button::{Button, ButtonData, Place};
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Icon, Sign, sign};
+use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::seam::{Part, Reporter};
 use crate::status::Tone;
 use crate::switch::{Switch, SwitchData};
 use crate::text_field::TextField;
 use crate::theme::{TextStyled as _, measure, mix, palette};
-use crate::tip::Tip;
+use crate::tip::{Tip, says_why};
 use crate::tokens::{self, Hue, TextSpec, radius, size, space, text};
 
 /// The line over the list: search, the switch of the panel, the settings.
@@ -25,6 +26,8 @@ pub struct ListHead {
     pub search: Entity<TextField>,
     /// Whether typing goes there now.
     pub searching: bool,
+    /// Why nothing can be searched for now. The box still reports presses.
+    pub asleep: Option<Reason>,
     /// Buttons inside the search box, such as looking again.
     pub inside: Vec<ButtonData>,
     /// The switch for all of the panel.
@@ -49,6 +52,7 @@ impl Component for ListHead {
             name: "Search".into(),
         };
         let search = Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Editing, data.searching)
             .reports(Part::Search);
         Described::new(Kind::Holder)
@@ -64,6 +68,7 @@ impl RenderOnce for ListHead {
         let Self {
             search,
             searching,
+            asleep,
             inside,
             switch,
             buttons,
@@ -97,6 +102,7 @@ impl RenderOnce for ListHead {
             .child(sign(Sign::Search, size::SIGN, colours.ink_strong))
             .child(div().flex_1().min_w_0().child(search))
             .children(inside.into_iter().map(button(Place::Search)));
+        let shape = says_why(shape, asleep.as_ref());
         let search = match said.at(Part::Search) {
             Some(said) => said.put_on(shape, Some(&reporter)),
             None => shape,

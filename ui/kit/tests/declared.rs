@@ -10,7 +10,7 @@ use kit::button::{Button, ButtonData, Place};
 use kit::chart::{Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
-use kit::declare::{Asleep, Component, Described, Kind, State, components};
+use kit::declare::{Component, Described, Kind, State, components};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
@@ -242,9 +242,9 @@ fn choice() -> ChoiceData {
         name: "Mode".into(),
         asleep: None,
         options: vec![
-            option(1, "Quiet", false),
-            option(2, "Loud", false),
-            option(3, "Off", true),
+            option(1, "Quiet", None),
+            option(2, "Loud", None),
+            option(3, "Off", Some(because!("Nothing plays").into())),
         ],
         chosen: Some(1),
         wanted: Some(2),
@@ -261,7 +261,7 @@ fn tiles(reporter: &Reporter) -> Tiles {
             cover: Cover::Sign(Sign::Play),
             buttons: Vec::new(),
         },
-        asleep: false,
+        asleep: None,
     };
     Tiles {
         id: 8,
@@ -281,7 +281,7 @@ fn one_of_several_is_told_the_same_way_however_it_is_drawn(cx: &mut TestAppConte
     assert_eq!(said.states, [State::Editing]);
     let option = |id| said.at(Part::Field(7, Spot::Option(id))).unwrap();
     assert_eq!(option(2).states, [State::Wanted]);
-    assert_eq!(option(3).asleep, Asleep::Untold);
+    assert_eq!(option(3).asleep, Some(because!("Nothing plays").into()));
     assert_eq!(Tiles::describe(&tiles(&Reporter::none())).parts.len(), 2);
 
     let told = told(cx, |reporter, _| {
@@ -296,7 +296,7 @@ fn one_of_several_is_told_the_same_way_however_it_is_drawn(cx: &mut TestAppConte
         "RadioGroup label=Mode",
         "  RadioButton label=Quiet toggled=True",
         "  RadioButton label=Loud toggled=False",
-        "  RadioButton label=Off toggled=False",
+        "  RadioButton label=Off description=Nothing plays toggled=False",
     ];
     assert_eq!(told[..4], options);
     assert_eq!(told[4..8], options);
@@ -455,7 +455,7 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
         ..field(Trouble::None, Marker::None)
     };
     let said = FieldRow::describe(&asleep).asleep;
-    assert_eq!(said, Asleep::Because(because!("Nobody is there").into()));
+    assert_eq!(said, Some(because!("Nobody is there").into()));
     let told = told(cx, |reporter, cx| {
         let search = cx.new(|cx| TextField::new(cx).label("Search"));
         let secret = cx.new(|cx| {
@@ -466,6 +466,7 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
         let head = ListHead {
             search,
             searching: true,
+            asleep: None,
             inside: vec![ButtonData::new(1, Sign::Near, "Look again")],
             switch: None,
             buttons: Vec::new(),
@@ -502,7 +503,7 @@ fn a_secret_is_marked_as_one_also_when_it_is_shown(cx: &mut TestAppContext) {
         field.set_asleep(Some(because!("Not now").into()), cx);
         let said = TextField::describe(field);
         assert!(matches!(said.kind, Kind::Text { secret: true, .. }));
-        assert_eq!(said.asleep, Asleep::Because(because!("Not now").into()));
+        assert_eq!(said.asleep, Some(because!("Not now").into()));
     });
 }
 
@@ -692,7 +693,7 @@ fn what_is_in_a_field_that_does_not_apply_says_why() {
     ];
     for said in all {
         for it in [&said].into_iter().chain(&said.parts) {
-            assert_eq!(it.asleep, Asleep::from(why()), "{it:?}");
+            assert_eq!(it.asleep, why(), "{it:?}");
         }
     }
 }

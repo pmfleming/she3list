@@ -463,6 +463,9 @@ impl Gear {
         let why = self.why_not(state);
         let settings = state == PREFS;
         let bare = why.is_some() || (settings && self.why_not(self.home()).is_some());
+        // Without the radio there is nothing to search, in the settings neither.
+        let shut = self.why_not(self.home()).filter(|_| self.off || self.down);
+        let shut = shut.map(|why| self.words.why(why));
         let mut view = View {
             shape: if state == SHEET {
                 Shape::Wide
@@ -471,7 +474,8 @@ impl Gear {
             },
             has_page: state != SHEET,
             search: (state != SHEET).then(|| SearchBox {
-                asleep: self.off || self.down,
+                asleep: shut.is_some(),
+                why: shut,
                 text: if state == NOTHING {
                     letters(&self.words.say("anvil"))
                 } else {

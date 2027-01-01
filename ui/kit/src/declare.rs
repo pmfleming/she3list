@@ -39,8 +39,9 @@ pub trait Component {
 pub struct Described {
     /// What kind of thing it is, with what that kind needs.
     pub kind: Kind,
-    /// Whether it can be used now.
-    pub asleep: Asleep,
+    /// Why it cannot be used now, if it cannot. It still reports presses: the engine
+    /// answers them with the reason.
+    pub asleep: Option<Reason>,
     /// What else is true of it now.
     pub states: Vec<State>,
     /// What a press on it reports. `None` if it does not answer.
@@ -237,35 +238,6 @@ pub enum State {
     Locked,
 }
 
-/// Whether something can be used now. What sleeps still reports presses: the engine
-/// answers them with the reason.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Asleep {
-    /// It can be used.
-    #[default]
-    No,
-    /// It cannot, and this is why.
-    Because(Reason),
-    /// It cannot, and nobody told the kit why.
-    Untold,
-}
-
-impl From<Option<Reason>> for Asleep {
-    fn from(asleep: Option<Reason>) -> Self {
-        match asleep {
-            None => Self::No,
-            Some(why) => Self::Because(why),
-        }
-    }
-}
-
-/// For data that only holds that it sleeps.
-impl From<bool> for Asleep {
-    fn from(asleep: bool) -> Self {
-        if asleep { Self::Untold } else { Self::No }
-    }
-}
-
 impl Kind {
     /// What assistive technology is told that it is. `None` for what it is not told of.
     pub fn role(&self) -> Option<Role> {
@@ -327,7 +299,7 @@ impl Described {
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
-            asleep: Asleep::No,
+            asleep: None,
             states: Vec::new(),
             part: None,
             parts: Vec::new(),
@@ -336,8 +308,8 @@ impl Described {
 
     /// Why it cannot be used now, if it cannot.
     #[must_use]
-    pub fn asleep(mut self, asleep: impl Into<Asleep>) -> Self {
-        self.asleep = asleep.into();
+    pub fn asleep(mut self, asleep: Option<Reason>) -> Self {
+        self.asleep = asleep;
         self
     }
 
@@ -416,10 +388,7 @@ impl Described {
             Kind::Message { text, .. } => Some(text),
             _ => None,
         };
-        let why = match &self.asleep {
-            Asleep::Because(why) => Some(why.text()),
-            Asleep::No | Asleep::Untold => None,
-        };
+        let why = self.asleep.as_ref().map(Reason::text);
         let element = match (text, why) {
             (Some(text), Some(why)) => element.aria_description(format!("{text} · {why}")),
             (Some(only), None) | (None, Some(only)) => element.aria_description(only.clone()),

@@ -421,6 +421,7 @@ impl TimeWeather {
             has_page: true,
             search: Some(SearchBox {
                 asleep: false,
+                why: None,
                 text: Vec::new(),
             }),
             rows,

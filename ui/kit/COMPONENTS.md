@@ -349,8 +349,8 @@ The key that presses the button it stands in, such as `Alt D`. A `↵` is drawn:
 
 One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceData`.
 
-- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, but is not told why.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, and says why.
 - In [choice.rs](src/choice.rs), and called "choice".
 
 | Call | What it does |
@@ -377,7 +377,7 @@ One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceDa
 | `id` | `Id` | Reported as `Spot::Option`. |
 | `icon` | `Option<Icon>` | Its picture or sign. |
 | `name` | `SharedString` | Its name. |
-| `asleep` | `bool` | It cannot be chosen now. It still reports presses. |
+| `asleep` | `Option<Reason>` | Why it cannot be chosen now. It still reports presses. |
 
 **`Arrangement`** How the options stand.
 
@@ -391,8 +391,8 @@ One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceDa
 
 One of many: a long list in a window of a few lines. Draws a `ChoiceData`.
 
-- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, but is not told why.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, and says why.
 - In [choice.rs](src/choice.rs), and called "reel".
 
 | Call | What it does |
@@ -482,13 +482,14 @@ The shell of a panel: a list with its status line, beside it a page with its tab
 The line over the list: search, the switch of the panel, the settings.
 
 - It is a `Kind::Holder`. States: `Busy`.
-- A part of it is a `Kind::Search`, and reports `Part::Search`. States: `Editing`.
+- A part of it is a `Kind::Search`, and reports `Part::Search`. States: `Editing`. It can sleep, and says why.
 - In [head.rs](src/head.rs), and called "list head".
 
 | Field | Type | What it says |
 |---|---|---|
 | `search` | [`Entity<TextField>`](#textfield) | The text of the search. Give it `text::SEARCH` as its style. |
 | `searching` | `bool` | Whether typing goes there now. |
+| `asleep` | `Option<Reason>` | Why nothing can be searched for now. The box still reports presses. |
 | `inside` | [`Vec<ButtonData>`](#button) | Buttons inside the search box, such as looking again. |
 | `switch` | [`Option<SwitchData>`](#switch) | The switch for all of the panel. |
 | `buttons` | [`Vec<ButtonData>`](#button) | Buttons at the right end, such as the settings. |
@@ -1228,8 +1229,8 @@ A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))
 
 One of several, each drawn as it would look.
 
-- It is a `Kind::Choice`. States: `Editing`. It can sleep, but is not told why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. It can sleep, but is not told why.
+- It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. It can sleep, and says why.
 - In [tiles.rs](src/tiles.rs), and called "tiles".
 
 | Field | Type | What it says |
@@ -1249,7 +1250,7 @@ One of several, each drawn as it would look.
 | `id` | `Id` | Reported as `Spot::Option`. |
 | `name` | `SharedString` | Its name. |
 | `strip` | `Strip` | Its picture. |
-| `asleep` | `bool` | It cannot be chosen now. It still reports presses. |
+| `asleep` | `Option<Reason>` | Why it cannot be chosen now. It still reports presses. |
 
 **`Strip`** A piece as the bar shows it: its picture and the buttons beside it.
 

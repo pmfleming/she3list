@@ -266,7 +266,7 @@ struct Words {
     types: BTreeMap<String, String>,
     /// A word that is not used, and what is said instead.
     instead: BTreeMap<String, String>,
-    /// Fields that have another type: `OptionData::asleep`.
+    /// Fields that have another type: `Strip::buttons`.
     other: BTreeMap<String, String>,
 }
 
@@ -379,7 +379,7 @@ fn fields_keep_to_the_words() {
     // The tables are found.
     assert_eq!(words.types["asleep"], "Reason");
     assert_eq!(words.instead["letter"], "`key`");
-    assert_eq!(words.other["OptionData::asleep"], "bool");
+    assert_eq!(words.other["Strip::buttons"], "Vec<(Sign, bool)>");
     nothing(other_words(&kit(), &words));
 }
 

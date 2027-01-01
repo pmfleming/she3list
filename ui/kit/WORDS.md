@@ -90,8 +90,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Field | Type | Why |
 |---|---|---|
-| `OptionData::asleep` | `bool` | The engine knows of an option only that it sleeps. |
-| `TileData::asleep` | `bool` | The same. |
 | `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. Not decided. |
 | `Strip::buttons` | `Vec<(Sign, bool)>` | A picture of buttons. Nobody can press them. |
 | `StatusData::enter` | `Option<(SharedString, bool)>` | It also says what Enter does. Not decided. |

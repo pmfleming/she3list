@@ -28,7 +28,6 @@ use kit_core::desk::{Host, begin, drive};
 
 use crate::looks::Looks;
 use crate::text;
-use crate::unsaid::because;
 
 /// What the frame tells the window it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,9 +590,7 @@ impl<P: Looks> PanelView<P> {
         };
         let (words, chosen) = self.engine.search();
         let words = string(words);
-        let search = self.engine.view().search.as_ref();
-        let asleep = search.is_some_and(|it| it.asleep);
-        let asleep = asleep.then(|| because(&self.panel, None, "Search"));
+        let asleep = self.why_no_search();
         fill(&self.search, &words, chosen, cx);
         self.search
             .update(cx, |search, cx| search.set_asleep(asleep, cx));
