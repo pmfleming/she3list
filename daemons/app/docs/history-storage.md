@@ -192,5 +192,9 @@ history begins empty too, see [the move](move-to-the-project-store.md#two-files)
 31 December 2026, "Stored, not in backups", and for the file of another engine on 1 January
 2027.
 
+If only the log beside it is missing, the file `-wal`, the database is sound and is kept. The
+daemon goes on at once without the changes that were only in the log, and says so in the
+journal and in `parts`.
+
 Whoever wants a copy copies more than the `.db`: the last writes are in the file `-wal`
 beside it. Stop the daemon first.

@@ -5,9 +5,11 @@
 //! The daemon runs with or without it. Whoever wants to read or write asks for it each
 //! time and says what happens when it is not there. What is wrong with it, and a
 //! person's answer, go over the socket as `shelllist_daemon_core::persistence`.
-#[cfg(test)]
-use std::sync::Mutex;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use shelllist_daemon_core::persistence::{
     Choice, Choose, Part, Persistence, Problem, Question, Recovery, State,
@@ -24,6 +26,12 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// between two empty databases. A file of another engine waits as long, because the store
 /// says so after one look, and also if the engine only panicked.
 const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
+/// How long an answer that could not be carried out waits before the next one.
+const ANSWER_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// What is said of the usage once it goes on without a log that was missing.
+const LAST_CHANGES_LOST: &str = "the last changes are lost: their log, the file with the ending \
+                                 `-wal`, was deleted or replaced before they were in the \
+                                 database; everything older is there";
 
 /// What the person chose. A released migration is never edited: add another. The first one
 /// was rewritten, when the list of programs went out of it and when the fields became columns,
@@ -40,7 +48,8 @@ fn preferences() -> Registration {
 }
 
 /// The usage of the last days. It is on disk so that it outlasts a restart, and in no
-/// copy: a damaged file is deleted and begins empty, without a question.
+/// copy: a damaged file is deleted and begins empty, without a question. One whose log alone
+/// is missing is kept.
 fn history() -> Registration {
     let aging = |table, order_by, days| TableLimit::KeepNewest {
         table,
@@ -89,7 +98,7 @@ impl Databases {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answers {
     Person,
-    /// Nobody is bothered, see [`Storage::begin_empty_unasked`].
+    /// Nobody is bothered, see [`Storage::answer_unasked`].
     Daemon,
 }
 
@@ -97,11 +106,20 @@ enum Answers {
 /// file is deleted.
 const GOING_BACK: &str = "; going back to that version may help";
 
+/// The last changes of a database, until another one takes its place.
+#[derive(Debug, Clone, Copy)]
+struct Loss {
+    /// [`Recovery::at_ms`] of the last one before it, if there was any.
+    replaced_ms: Option<i64>,
+}
+
 /// Access to one of them.
 pub(crate) struct Storage {
     answers: Answers,
     store: Option<Store>,
     namespace: Option<Namespace>,
+    /// What the daemon has lost by going on without a log that was missing.
+    loss: Mutex<Option<Loss>>,
     /// How long each write took, for the measurements.
     #[cfg(test)]
     times: Mutex<Vec<Duration>>,
@@ -123,6 +141,7 @@ impl Storage {
             answers,
             namespace,
             store,
+            loss: Mutex::default(),
             #[cfg(test)]
             times: Mutex::default(),
             #[cfg(test)]
@@ -155,9 +174,8 @@ impl Storage {
             loop {
                 changes.borrow_and_update();
                 let error = self.ready().err();
-                if !error.is_some_and(|error| comes_soon(&error))
-                    || changes.changed().await.is_err()
-                {
+                let soon = error.is_some_and(|error| comes_soon(&error) || self.misses_its_log());
+                if !soon || changes.changed().await.is_err() {
                     return;
                 }
             }
@@ -219,7 +237,10 @@ impl Storage {
     pub(crate) fn state(&self) -> Persistence {
         let last_recovery = self.last_recovery();
         let Err(error) = self.ready() else {
-            return Persistence::ready(last_recovery);
+            return Persistence {
+                detail: self.lost(last_recovery.as_ref()).into(),
+                ..Persistence::ready(last_recovery)
+            };
         };
         let broken = self.namespace.as_ref().and_then(Namespace::broken);
         let broken = broken.filter(|_| error.why == Why::Waiting(Waiting::Choice));
@@ -254,13 +275,34 @@ impl Storage {
     /// The same as a part of what the daemon keeps, unless there is nothing to say.
     pub(crate) fn part(&self, name: &str) -> Option<Part> {
         let now = self.state();
-        (now.state != State::Ready || now.last_recovery.is_some()).then(|| Part {
+        let quiet = now == Persistence::ready(None);
+        (!quiet).then(|| Part {
             name: name.into(),
             state: now.state,
             detail: now.detail,
             retrying: now.retrying,
             last_recovery: now.last_recovery,
         })
+    }
+
+    /// What to say of a database that is in use.
+    fn lost(&self, last_recovery: Option<&Recovery>) -> &'static str {
+        let replaced_ms = last_recovery.map(|it| it.at_ms);
+        let loss = *self.loss.lock().unwrap_or_else(PoisonError::into_inner);
+        let here = loss.is_some_and(|loss| loss.replaced_ms == replaced_ms);
+        if here { LAST_CHANGES_LOST } else { "" }
+    }
+
+    fn set_loss(&self, loss: Option<Loss>) -> Option<Loss> {
+        let mut held = self.loss.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut held, loss)
+    }
+
+    /// It waits for an answer that the daemon gives at once.
+    fn misses_its_log(&self) -> bool {
+        let broken = self.namespace.as_ref().and_then(Namespace::broken);
+        self.answers == Answers::Daemon
+            && broken.is_some_and(|broken| broken.problem == store::Problem::MissingLog)
     }
 
     fn last_recovery(&self) -> Option<Recovery> {
@@ -298,17 +340,20 @@ impl Storage {
         namespace.recover(answer.question, request).await
     }
 
-    /// Answer for the person, for data that is worthless after a few days: the file is
-    /// deleted and the database begins empty. The store does the same by itself for damage,
-    /// but asks if the engine fails on a file that may be sound, if another engine wrote the
-    /// file and this one cannot read it, and if the new file is damaged as well. Never returns
-    /// while there is a store.
+    /// Answer for the person, for data that is worthless after a few days. Never returns while
+    /// there is a store.
     ///
-    /// Only a question that was open for [`EMPTY_AFTER`] is answered, and the store looks once
-    /// more before it deletes anything: a file that can be read again is kept. It asks nothing
-    /// while another process has the file, the disk is full or the file cannot be opened for
-    /// another reason, so none of these gives a file up.
-    pub(crate) async fn begin_empty_unasked(self: Arc<Self>) {
+    /// If only the log is missing, the database is sound and stays: it goes on at once without
+    /// the last changes.
+    ///
+    /// Otherwise the file is deleted and the database begins empty. The store does the same by
+    /// itself for damage, but asks if the engine fails on a file that may be sound, if another
+    /// engine wrote the file and this one cannot read it, and if the new file is damaged as
+    /// well. Only a question that was open for [`EMPTY_AFTER`] is answered so, and the store
+    /// looks once more before it deletes anything: a file that can be read again is kept. It
+    /// asks nothing while another process has the file, the disk is full or the file cannot be
+    /// opened for another reason, so none of these gives a file up.
+    pub(crate) async fn answer_unasked(self: Arc<Self>) {
         let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
             return;
         };
@@ -323,10 +368,23 @@ impl Storage {
                 }
                 continue;
             };
-            tokio::time::sleep(EMPTY_AFTER).await;
-            let open = namespace.broken();
-            if open.is_none_or(|open| open.found_ms != broken.found_ms) {
+            if broken.problem == store::Problem::MissingLog {
+                self.go_on_without_the_log(namespace, &broken).await;
                 continue;
+            }
+            let another = async {
+                while changes.changed().await.is_ok() {
+                    let open = namespace.broken();
+                    if open.is_none_or(|open| open.found_ms != broken.found_ms) {
+                        return true;
+                    }
+                }
+                false
+            };
+            match tokio::time::timeout(EMPTY_AFTER, another).await {
+                Ok(true) => continue,
+                Ok(false) => return,
+                Err(_) => {}
             }
             let why = &broken.detail;
             tracing::warn!(%why, "a database is given up without a question and begins empty");
@@ -334,6 +392,25 @@ impl Storage {
             if let Err(error) = begun.await {
                 tracing::warn!(%error, "the database did not begin empty");
             }
+        }
+    }
+
+    /// It is written down before the store does it, because whoever tells the shell hears of
+    /// the open database as soon as anybody.
+    async fn go_on_without_the_log(&self, namespace: &Namespace, broken: &Broken) {
+        let why = &broken.detail;
+        let last_write_ms = broken.last_write_ms;
+        tracing::warn!(%why, last_write_ms, "a database goes on without its last changes");
+        let replaced_ms = self.last_recovery().map(|it| it.at_ms);
+        let before = self.set_loss(Some(Loss { replaced_ms }));
+        let gone_on = namespace.recover(broken.found_ms, Request::TryAgain);
+        if let Err(error) = gone_on.await {
+            tracing::warn!(%error, "the database did not go on without its last changes");
+            // Here it may have been opened without them all the same, and be ready later.
+            if !matches!(error, NotDone::Unavailable(_)) {
+                self.set_loss(before);
+            }
+            tokio::time::sleep(ANSWER_AGAIN).await;
         }
     }
 

@@ -179,6 +179,9 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.
 * **The last writes are in the file `-wal`.** A copy of the `.db` alone is not a backup.
+* **A missing `-wal` is not damage.** The store asks with a problem of its own, `MissingLog`, and
+  the database is sound. Where the daemon answers for the person, the answer to this one is
+  `TryAgain`, and never an empty start.
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with

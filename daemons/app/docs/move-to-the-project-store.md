@@ -58,7 +58,14 @@ one file, its last recovery for example, and a test can break one and leave the 
   the start or while the daemon runs, the store deletes it with its log and begins an empty
   one at once. What is measured meanwhile waits in memory for that moment, or is not
   recorded if it takes longer. `parts` on the socket says afterwards that this happened.
-* **For the history the daemon answers itself, after ten minutes.** In three cases the store
+* **If only the log of the history is missing, the daemon goes on without it at once.** After a
+  kill the last changes can be in the file `-wal` alone, and somebody may delete that before the
+  next start. The store then checks the database, finds it sound and asks (`MissingLog`). The
+  daemon answers `TryAgain`: the older usage is there, and only the last changes are lost. The
+  journal has a warning, and `parts` says it in `detail`, with the state `Ready`, until the
+  daemon ends or the history is replaced. This problem never makes the history begin empty.
+  For the preferences the person is asked.
+* **For the history the daemon answers itself, after ten minutes.** In three other cases the store
   asks a person even about such a file, because nothing shows that it is damaged, or because
   the disk is: the engine fails on it every time, the new file is damaged at once as well, or
   another version of the engine wrote it. The person would be asked about graphs that are
@@ -176,7 +183,8 @@ says it in the same words.
   exist, a choice that was not offered, a database that is still broken, and one that cannot
   be used for another reason. In every case the stream has the question as it is now.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
-  `history` while the history cannot be used, and also later if it once began empty. It has
+  `history` while the history cannot be used, and also later if it once began empty or has lost
+  its last changes with its log. It has
   a state, a detail and a last recovery of its own, and never a question. It is
   empty when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
@@ -212,7 +220,8 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
-| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` |
+| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` for the preferences, `a_history_without_its_log_is_kept_and_nobody_is_asked` for the history |
+| The log of the history missing, also when the engine fails on the file first | `…::a_history_without_its_log_goes_on_without_the_last_changes`, `…::a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |

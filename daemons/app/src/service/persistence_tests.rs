@@ -67,7 +67,7 @@ impl Daemon {
         ));
         let history = Arc::clone(&service.databases.history);
         let unasked = tokio::spawn(super::until_shutdown(
-            history.begin_empty_unasked(),
+            history.answer_unasked(),
             service.stop.subscribe(),
         ));
         let mut tasks = service.background_tasks.lock().unwrap();
@@ -110,7 +110,12 @@ impl Daemon {
     }
 
     async fn record(&self) {
-        let now = now_milliseconds() / 15_000 * 15_000;
+        self.record_ago(0).await;
+    }
+
+    /// A point of so many minutes ago.
+    async fn record_ago(&self, minutes: u64) {
+        let now = now_milliseconds() / 15_000 * 15_000 - minutes * 60_000;
         let mut history = self.service.history.lock().await;
         let usage = ResourceUsage::default();
         let samples = [(EDITOR, &usage)];
@@ -806,7 +811,7 @@ async fn the_daemon_never_answers_for_the_preferences() {
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let question = daemon.until(State::Broken).await.question.unwrap();
     let storage = Arc::clone(&daemon.service.databases.preferences);
-    within(storage.begin_empty_unasked()).await;
+    within(storage.answer_unasked()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let now = daemon.service.persistence();
     assert_eq!(now.state, State::Broken);
@@ -1098,5 +1103,75 @@ async fn a_change_leaves_the_other_field_as_it_is_stored() {
     daemon.service.update_settings(change).await.unwrap();
     let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
     daemon.until_category("browser").await;
+    daemon.stop().await;
+}
+
+/// A directory as a killed daemon leaves it, whose log was deleted before the next start: a
+/// point of the history is in its database, and another one was only in the log.
+async fn without_its_log() -> Arc<TempDir> {
+    let daemon = Daemon::start().await;
+    daemon.record_ago(10).await;
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until(State::Ready).await;
+    daemon.record_ago(5).await;
+    assert_eq!(daemon.points().await, Ok(2), "and it is stored now");
+    let directory = daemon.directory.path().to_owned();
+    let killed = ["db", "engine"].map(|end| {
+        let file = directory.join(format!("she3list.apphistory.{end}"));
+        (std::fs::read(&file).unwrap(), file)
+    });
+    let log = directory.join("she3list.apphistory.db-wal");
+    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    let directory = daemon.stop().await;
+    for (contents, file) in killed {
+        // The same files, as they were before the end put the log into them.
+        std::fs::write(file, contents).unwrap();
+    }
+    std::fs::remove_file(log).unwrap();
+    directory
+}
+
+impl Daemon {
+    /// The history goes on without its last changes, and says so. It was never replaced.
+    async fn until_history_went_on(&self) {
+        let mut told = self.service.subscribe_persistence();
+        let went_on = |now: &Persistence| {
+            assert!(now.question.is_none(), "{now:?}");
+            let part = now.parts.first();
+            assert!(part.is_none_or(|it| it.last_recovery.is_none()), "{now:?}");
+            part.is_some_and(|it| it.state == State::Ready && it.detail.contains("are lost"))
+        };
+        within(told.wait_for(went_on)).await.unwrap();
+    }
+}
+
+/// Only the last changes of the usage are gone with the log. The daemon goes on without them
+/// at once, and does not begin empty.
+#[tokio::test]
+async fn a_history_without_its_log_goes_on_without_the_last_changes() {
+    let daemon = Daemon::start_on(without_its_log().await, Faults::default()).await;
+    // Whoever asks in this moment waits for it and is not refused.
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.until_history_went_on().await;
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(2));
+    // It was said, and there is nothing to ask about at the next start.
+    let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(2));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+/// The engine fails on the file first, so that nobody knows that only the log is missing. When
+/// that has passed, the answer is the one for the log, and the wait for the other one is over.
+#[tokio::test]
+async fn a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first() {
+    let history = Faults::default();
+    (0..3).for_each(|_| history.once(Fault::CheckPanics));
+    let directory = without_its_log().await;
+    let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+    daemon.until_history_went_on().await;
+    assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
 }

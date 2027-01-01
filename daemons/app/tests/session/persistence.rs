@@ -1,11 +1,15 @@
 //! The daemon's database as somebody on the socket meets it: the real process, killed,
 //! started again, and with a file that is broken.
-use super::support::{DEADLINE, Peer, Session, no, peer::Watching, query, row, within};
+use super::support::{
+    DEADLINE, Peer, Session, no, peer::Watching, query, refresh, row, tool, within,
+};
 use anyhow::{Context, Result, ensure};
 use app_api::{
     applications::{
-        CatalogChanged, ChoosePersistence, History, Persistence, PersistenceChanged, UpdateSettings,
+        CatalogChanged, ChoosePersistence, History, Persistence, PersistenceChanged,
+        ResourcesChanged, UpdateSettings,
     },
+    model::ResourceHistoryPoint,
     params::{QueryParams, ResourceHistoryParams, UpdateSettingsParams},
     refusals::NotChanged,
 };
@@ -146,6 +150,90 @@ async fn a_log_that_is_missing_after_a_kill_is_asked_about() -> Result<()> {
     let answered = shell.call::<ChoosePersistence>(&answer).await?;
     assert_eq!(answered.map_err(no)?.state, State::Ready);
     set_category(&mut shell, "text").await?;
+    session.shutdown().await
+}
+
+/// What the daemon says on its standard error from its next start on goes into this file.
+fn journal(session: &mut Session) -> Result<std::path::PathBuf> {
+    let path = session.root.path().join("journal");
+    session.write_errors_to(fs::File::create(&path)?);
+    Ok(path)
+}
+
+/// A program that runs as the application [`OK`], until this is dropped.
+async fn run_ok(session: &Session, peer: &mut Peer) -> Result<tokio::process::Child> {
+    let app = tokio::process::Command::new(tool("sleep")?)
+        .arg("120")
+        .kill_on_drop(true)
+        .spawn()?;
+    let pid = app.id().context("it runs")?;
+    session.compositor.set(&format!(
+        r#"[{{"address":"0x123","class":"ok","pid":{pid},"workspace":{{"id":1,"name":"1"}}}}]"#
+    ));
+    refresh(peer).await?;
+    Ok(app)
+}
+
+async fn points(peer: &mut Peer) -> Result<Vec<ResourceHistoryPoint>> {
+    let page = peer.call::<History>(&ResourceHistoryParams::of(OK)).await?;
+    Ok(page.map_err(no)?.points)
+}
+
+/// The same for the usage, which is worth no question: only the last changes are lost. The
+/// daemon goes on without them at once and says so, in the journal and on the socket, and the
+/// older usage is there. It never begins empty because of that.
+#[tokio::test]
+async fn a_history_without_its_log_is_kept_and_nobody_is_asked() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    let mut peer = session.peer().await?;
+    let mut app = run_ok(&session, &mut peer).await?;
+    let measured = async |peer: &mut Peer, more_than: usize| {
+        let mut readings = peer.watch::<ResourcesChanged>(&()).await?;
+        within(async || {
+            readings.state().await?;
+            let now = points(peer).await?;
+            Ok(Some(now).filter(|now| now.len() > more_than))
+        })
+        .await
+    };
+    measured(&mut peer, 0).await?;
+    session.compositor.set("[]");
+    app.kill().await?;
+    drop(peer);
+    session.shutdown().await?;
+
+    // Nothing of it runs now, so this is what the database itself has.
+    session.start_after_shutdown().await?;
+    let mut peer = session.peer().await?;
+    let old = points(&mut peer).await?;
+    ensure!(!old.is_empty());
+    let mut app = run_ok(&session, &mut peer).await?;
+    measured(&mut peer, old.len()).await?;
+    drop(peer);
+    session.kill().await?;
+    session.compositor.set("[]");
+    app.kill().await?;
+    let log = session.state_path("she3list/she3list.apphistory.db-wal");
+    ensure!(fs::metadata(&log)?.len() > 0, "nothing would be missing");
+    fs::remove_file(log)?;
+    let journal = journal(&mut session)?;
+    session.start_after_shutdown().await?;
+
+    let mut peer = session.peer().await?;
+    let goes_on = |now: &persistence::Persistence| {
+        assert_eq!(now.question, None);
+        assert_ne!(now.state, State::Broken);
+        let part = now.parts.first();
+        part.is_some_and(|it| it.state == State::Ready)
+    };
+    let now = states(&mut peer).await?.until(goes_on).await?;
+    let part = &now.parts[0];
+    assert_eq!(part.name, app_api::PERSISTENCE_HISTORY);
+    assert_eq!(part.last_recovery, None, "nothing was replaced");
+    ensure!(part.detail.contains("last changes are lost"), "{part:?}");
+    let said = fs::read_to_string(journal)?;
+    ensure!(said.contains("goes on without its last changes"), "{said}");
+    assert_eq!(points(&mut peer).await?, old);
     session.shutdown().await
 }
 
