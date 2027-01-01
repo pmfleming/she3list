@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::scroll::ScrollArea;
@@ -97,7 +97,10 @@ impl ChoiceData {
             Described::new(kind)
                 .asleep(self.asleep.as_ref().or(option.asleep.as_ref()).cloned())
                 .is(State::Wanted, pick == Pick::Wanted)
-                .reports(Part::Field(self.id, Spot::Option(option.id)))
+                .reports(Reports::Press(Part::Field(
+                    self.id,
+                    Spot::Option(option.id),
+                )))
         });
         let kind = Kind::Choice {
             name: self.name.clone(),
@@ -168,7 +171,7 @@ impl Component for Choice {
 impl RenderOnce for Choice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let field = data.id;
         let pictures = data.arrangement == Arrangement::Pictures;
@@ -318,7 +321,7 @@ impl Component for Reel {
 impl RenderOnce for Reel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self {
             data,
             lines,

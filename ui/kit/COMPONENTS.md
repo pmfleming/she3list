@@ -96,6 +96,7 @@ that it is. They are in [declare.rs](src/declare.rs).
 | `Key` | A key that stands by itself, and what it does. | `{ name: SharedString }` | `Note` |
 | `Panel` | The whole panel. |  | `Group` |
 | `Words` | Words to read, which nothing can be done with. Assistive technology is not told of them yet. | `{ name: Option<SharedString>, text: SharedString }` | It is not told. |
+| `Track` | The place on a thing where the hand takes hold of its value. |  | It is not told. |
 | `Holder` | It gives other things their place and says nothing itself. |  | It is not told. |
 | `Ornament` | It is only to be seen. What it means is said by what it stands on. |  | It is not told. |
 
@@ -127,7 +128,7 @@ What can be true of a thing beside what its kind holds.
 A network address with the length of its prefix, and its bits under it. Draws an `AddressData`.
 
 - It is a `Kind::Address`. States: `Editing`, `Invalid`. It can sleep, and says why.
-- A part of it is a `Kind::Number`, and reports `Part::Field(id, Spot::Part(at as u32))`. States: `Editing`, `Invalid`. It can sleep, and says why.
+- A part of it is a `Kind::Number`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Part(at as u32)))`. States: `Editing`, `Invalid`. It can sleep, and says why.
 - The hand can drag on its line: it reports `Event::Grab`.
 - In [address.rs](src/address.rs), and called "address".
 
@@ -151,7 +152,7 @@ A network address with the length of its prefix, and its bits under it. Draws an
 
 Does something when it is pressed. Draws a `ButtonData`.
 
-- It is a `Kind::Button`, and reports `Part::Command(id)`. States: `Busy`, `Danger`. It can sleep, and says why.
+- It is a `Kind::Button`, and reports the `Part` in its `Reports::Press(Part::Command(id))`. States: `Busy`, `Danger`. It can sleep, and says why.
 - In [button.rs](src/button.rs), and called "button".
 
 | Call | What it does |
@@ -201,7 +202,7 @@ Does something when it is pressed. Draws a `ButtonData`.
 One kind of value over time, or over anything else that goes on to the right. Draws a `ChartData` over the whole width and height of its place.
 
 - It is a `Kind::Picture`.
-- The hand can drag on its picture and point at a place in it: it reports `Event::Grab` and `Event::Over`.
+- The hand can drag on its line: it reports `Event::Grab`.
 - In [chart/graph.rs](src/chart/graph.rs), and called "chart".
 
 | Call | What it does |
@@ -351,7 +352,7 @@ The key that presses the button it stands in, such as `Alt D`. A `↵` is drawn:
 One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceData`.
 
 - It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Option(id) ))`. States: `Wanted`. It can sleep, and says why.
 - In [choice.rs](src/choice.rs), and called "choice".
 
 | Call | What it does |
@@ -393,7 +394,7 @@ One of a few: words side by side, words in lines, or pictures. Draws a `ChoiceDa
 One of many: a long list in a window of a few lines. Draws a `ChoiceData`.
 
 - It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. States: `Wanted`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Option(id) ))`. States: `Wanted`. It can sleep, and says why.
 - In [choice.rs](src/choice.rs), and called "reel".
 
 | Call | What it does |
@@ -413,7 +414,7 @@ A card that holds the fields that belong together.
 
 A line of a page: a sign, a name, and what can be set. Draws a `FieldData` around a value.
 
-- It is a `Kind::Field`, and reports `Part::Field(id, Spot::Whole)`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`. It can sleep, and says why.
+- It is a `Kind::Field`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Whole))`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`. It can sleep, and says why.
 - In [field_row.rs](src/field_row.rs), and called "field row".
 
 | Call | What it does |
@@ -483,7 +484,7 @@ The shell of a panel: a list with its status line, beside it a page with its tab
 The line over the list: search, the switch of the panel, the settings.
 
 - It is a `Kind::Holder`. States: `Busy`.
-- A part of it is a `Kind::Search`, and reports `Part::Search`. States: `Editing`. It can sleep, and says why.
+- A part of it is a `Kind::Search`, and reports the `Part` in its `Reports::Press(Part::Search)`. States: `Editing`. It can sleep, and says why.
 - In [head.rs](src/head.rs), and called "list head".
 
 | Field | Type | What it says |
@@ -560,6 +561,7 @@ A time in large figures, a few words beside it, and buttons at the end.
 A name, and keys with the signs of what they do.
 
 - It is a `Kind::Words`.
+- A part of it is a `Kind::Words`. It can sleep, and says why.
 - In [lines.rs](src/lines.rs), and called "keys line".
 
 | Field | Type | What it says |
@@ -573,7 +575,7 @@ A name, and keys with the signs of what they do.
 | Value | Holds | What it says |
 |---|---|---|
 | `Key` | `SharedString` | A key. |
-| `Does` | `Sign, bool` | What it does, and whether it can now. |
+| `Does` | `Sign, Option<Reason>` | What it does, and why it cannot now. |
 
 ## KnownLine
 
@@ -860,8 +862,8 @@ The heading over a group of rows.
 
 A thing in the list. Draws a `RowData`. The fill of the chosen row is drawn by the list, which lets it glide from row to row.
 
-- It is a `Kind::Row`, and reports `Part::Row(id)`. States: `Marked`, `Busy`, `Live`, `Quiet`, `Blocked`, `Gone`.
-- A part of it is a `Kind::Tick`, and reports `Part::Tick(id)`.
+- It is a `Kind::Row`, and reports the `Part` in its `reports(Part::Row(id))`. States: `Marked`, `Busy`, `Live`, `Quiet`, `Blocked`, `Gone`.
+- A part of it is a `Kind::Tick`, and reports the `Part` in its `reports(Part::Tick(id))`.
 - In [row.rs](src/row.rs), and called "row".
 
 | Call | What it does |
@@ -951,7 +953,7 @@ Scrolls its content up and down. The owner keeps the `ScrollHandle`, so the plac
 A piece from its start to its end, and where it is in it. Draws a `SeekData`.
 
 - It is a `Kind::Slider`. States: `Editing`, `Busy`. It can sleep, and says why.
-- The hand can drag on its picture and point at a place in it: it reports `Event::Grab` and `Event::Over`.
+- The hand can drag on its line: it reports `Event::Grab`.
 - In [seek.rs](src/seek.rs), and called "seek".
 
 | Call | What it does |
@@ -1115,7 +1117,7 @@ What just happened, what Enter does, and which keys help. Draws a `StatusData`.
 A number between a minus and a plus. Draws a `StepperData`.
 
 - It is a `Kind::Number`. States: `Editing`, `Invalid`. It can sleep, and says why.
-- A part of it is a `Kind::Button`, and reports `Part::Field(id, spot)` with `Spot::Less`, `Spot::More`. It can sleep, and says why.
+- A part of it is a `Kind::Button`, and reports the `Part` in its `Reports::Press(Part::Field(id, spot))`. It can sleep, and says why.
 - In [stepper.rs](src/stepper.rs), and called "stepper".
 
 | Call | What it does |
@@ -1139,7 +1141,7 @@ A number between a minus and a plus. Draws a `StepperData`.
 
 Turns one thing on or off. Draws a `SwitchData`.
 
-- It is a `Kind::Switch`, and reports the `Part` in its `part`. It can sleep, and says why.
+- It is a `Kind::Switch`, and reports the `Part` in its `Reports::Press(part)`. It can sleep, and says why.
 - In [switch.rs](src/switch.rs), and called "switch".
 
 | Call | What it does |
@@ -1172,7 +1174,7 @@ Turns one thing on or off. Draws a `SwitchData`.
 The line of tabs under a page.
 
 - It is a `Kind::Tabs`.
-- A part of it is a `Kind::Tab`, and reports `Part::Tab(id)`. States: `Failed`, `Unsaved`. It can sleep, and says why.
+- A part of it is a `Kind::Tab`, and reports the `Part` in its `Reports::Press(Part::Tab(id))`. States: `Failed`, `Unsaved`. It can sleep, and says why.
 - In [tabs.rs](src/tabs.rs), and called "tabs".
 
 | Call | What it does |
@@ -1239,7 +1241,7 @@ A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))
 One of several, each drawn as it would look.
 
 - It is a `Kind::Choice`. States: `Editing`. It can sleep, and says why.
-- A part of it is a `Kind::Option`, and reports `Part::Field(id, Spot::Option(id))`. It can sleep, and says why.
+- A part of it is a `Kind::Option`, and reports the `Part` in its `Reports::Press(Part::Field(id, Spot::Option(id)))`. It can sleep, and says why.
 - In [tiles.rs](src/tiles.rs), and called "tiles".
 
 | Field | Type | What it says |
@@ -1288,7 +1290,7 @@ A tooltip: what a sign means, its key, or why it sleeps.
 
 A card that comes up by itself: who, when, what, and at most two buttons. Draws a `ToastData`.
 
-- It is a `Kind::Message`, and reports `Part::Row(id)`. States: `Marked`.
+- It is a `Kind::Message`, and reports the `Part` in its `Reports::Press(Part::Row(id))`. States: `Marked`.
 - In [toast.rs](src/toast.rs), and called "toast".
 
 | Call | What it does |

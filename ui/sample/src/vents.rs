@@ -5,10 +5,11 @@ use frame::looks::{Block, CommandLook, FieldLook, HeadLook, Line, ListLook, Page
 use frame::parts::*;
 use frame::words::{Instead, Words};
 use gpui::{
-    AnyElement, App, Bounds, IntoElement as _, ParentElement as _, PathBuilder, Pixels,
-    Styled as _, canvas, div, point, px,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    PathBuilder, Pixels, Styled as _, canvas, div, point, px,
 };
 use kit::because;
+use kit::declare::{Described, Kind};
 use kit::head::Tile;
 use kit::page::Gauge;
 use kit::reason::Reason;
@@ -21,10 +22,10 @@ use kit_core::core::engine::Engine;
 use kit_core::core::field::{Control, Field, Layout, Value, Zone};
 use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, StateId};
 use kit_core::core::input::{Act, Effect, Key};
-use kit_core::core::say::Tone as Says;
+use kit_core::core::say::{Tone as Says, spoken};
 use kit_core::core::view::{Bar, Goto, Homes, Look, Panel, Place, Shape, StateFacts, View};
 use kit_core::desk::Host;
-use kit_core::desk::words::{Texts, letters, string};
+use kit_core::desk::words::{self, Texts, letters, string};
 
 use crate::ids::*;
 
@@ -375,18 +376,29 @@ impl Looks for Vents {
     fn own(
         &self,
         engine: &Engine,
-        _: &Field,
-        _: Option<Reason>,
+        field: &Field,
+        asleep: Option<Reason>,
         reporter: &Reporter,
         cx: &App,
     ) -> AnyElement {
-        curve(&self.words, engine, reporter, cx)
+        let kind = Kind::Picture {
+            name: self.words.text(field.name).into(),
+            value: Some(words::value(self, &spoken(field)).into()),
+        };
+        let said = Described::new(kind).asleep(asleep).with_picture(CURVE.0);
+        curve(&self.words, engine, &said, reporter, cx)
     }
 }
 
 /// The curve in its picture. A drawing for this sample only: the kit has no charts
 /// yet.
-fn curve(words: &Words, engine: &Engine, reporter: &Reporter, cx: &App) -> AnyElement {
+fn curve(
+    words: &Words,
+    engine: &Engine,
+    said: &Described,
+    reporter: &Reporter,
+    cx: &App,
+) -> AnyElement {
     let Some((curve, held)) = drawn(engine) else {
         return gpui::Empty.into_any_element();
     };
@@ -460,13 +472,14 @@ fn curve(words: &Words, engine: &Engine, reporter: &Reporter, cx: &App) -> AnyEl
         },
     )
     .size_full();
-    div()
+    let shape = div()
+        .id("curve")
         .relative()
         .size_full()
         .child(picture)
         .children(labels)
-        .child(reporter.track(CURVE.0, true))
-        .into_any_element()
+        .child(said.track(reporter));
+    said.put_on(shape, None).into_any_element()
 }
 
 /// The speed that the curve has at `heat`.

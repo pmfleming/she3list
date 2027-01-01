@@ -165,7 +165,7 @@ impl Component for List {
 impl RenderOnce for List {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let tops = tops(&self.items);
         let total = tops[self.items.len()];
         let seen = match self.handle.bounds().size.height {

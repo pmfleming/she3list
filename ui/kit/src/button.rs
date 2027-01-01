@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::chip::Chip;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::row::tone_colour;
@@ -167,14 +167,14 @@ impl Component for Button {
             .asleep(data.asleep.clone())
             .is(State::Busy, data.busy)
             .is(State::Danger, data.danger)
-            .reports(Part::Command(data.id))
+            .reports(Reports::Press(Part::Command(data.id)))
     }
 }
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self {
             data,
             place,

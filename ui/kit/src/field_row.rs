@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::ring;
@@ -131,14 +131,14 @@ impl Component for FieldRow {
             .is(State::Failed, data.trouble == Trouble::Failed)
             .is(State::Saving, data.trouble == Trouble::Saving)
             .is(State::Waiting, data.trouble == Trouble::Waiting)
-            .reports(Part::Field(data.id, Spot::Whole))
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
     }
 }
 
 impl RenderOnce for FieldRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let FieldData {
             id,
             sign: name_sign,
@@ -370,15 +370,18 @@ impl Component for Card {
 
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full()
-            .px(space::PAGE)
-            .py(space::SMALL)
-            .rounded(radius::CORNER)
-            .bg(palette(cx).tile)
-            .children(self.0)
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .px(space::PAGE)
+                .py(space::SMALL)
+                .rounded(radius::CORNER)
+                .bg(palette(cx).tile)
+                .children(self.0),
+        )
     }
 }

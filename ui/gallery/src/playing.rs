@@ -170,11 +170,11 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
         parts: vec![
             key("Super"),
             key("Home"),
-            KeyPart::Does(Sign::Back30, true),
+            KeyPart::Does(Sign::Back30, None),
             key("End"),
-            KeyPart::Does(Sign::Pause, true),
+            KeyPart::Does(Sign::Pause, None),
             key("Insert"),
-            KeyPart::Does(Sign::On30, false),
+            KeyPart::Does(Sign::On30, Some(because!("It is at its end").into())),
         ],
     };
     let cover = rings(300, 300);

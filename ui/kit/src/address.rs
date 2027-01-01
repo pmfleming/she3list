@@ -5,7 +5,7 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
@@ -77,7 +77,7 @@ impl Component for Address {
                 .asleep(data.asleep.clone())
                 .is(State::Editing, data.held == Some(at))
                 .is(State::Invalid, data.wrong == Some(at))
-                .reports(Part::Field(data.id, Spot::Part(at as u32)))
+                .reports(Reports::Press(Part::Field(data.id, Spot::Part(at as u32))))
         });
         let kind = Kind::Address {
             name: data.name.clone(),
@@ -88,13 +88,14 @@ impl Component for Address {
             .is(State::Editing, data.held.is_some())
             .is(State::Invalid, data.wrong.is_some())
             .with(parts)
+            .with_line(data.id)
     }
 }
 
 impl RenderOnce for Address {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
         let whole = data.whole();
@@ -197,7 +198,7 @@ impl RenderOnce for Address {
                             .right_0()
                             .top(px(-3.))
                             .h(px(12.))
-                            .child(reporter.track(id, false)),
+                            .child(said.track(&reporter)),
                     ),
             );
         said.put_on(shape, None)

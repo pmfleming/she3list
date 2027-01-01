@@ -136,7 +136,7 @@ impl Component for Frame {
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let corner = radius::CORNER - px(1.);
         let mut status = Some(self.status);
         let mut page = self.page;

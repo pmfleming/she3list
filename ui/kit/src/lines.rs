@@ -9,6 +9,7 @@ use crate::chip::Chip;
 use crate::choice::ring;
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
@@ -47,42 +48,45 @@ impl Component for ReadLine {
 
 impl RenderOnce for ReadLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .min_h(size::FIELD)
-            .gap(space::GAP)
-            .text(text::TEXT)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_center()
-                    .w(size::SEAT_MARK)
-                    .child(sign(self.sign, size::SIGN, colours.ink_soft)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(self.name_width)
-                    .truncate()
-                    .child(self.name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(colours.ink_strong)
-                    .child(self.value),
-            )
-            .children(
-                self.locked
-                    .then(|| sign(Sign::Lock, size::SIGN_SMALL, colours.ink_soft)),
-            )
-            .children(self.end)
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .min_h(size::FIELD)
+                .gap(space::GAP)
+                .text(text::TEXT)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(size::SEAT_MARK)
+                        .child(sign(self.sign, size::SIGN, colours.ink_soft)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(self.name_width)
+                        .truncate()
+                        .child(self.name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(colours.ink_strong)
+                        .child(self.value),
+                )
+                .children(
+                    self.locked
+                        .then(|| sign(Sign::Lock, size::SIGN_SMALL, colours.ink_soft)),
+                )
+                .children(self.end),
+        )
     }
 }
 
@@ -115,32 +119,35 @@ impl Component for LogLine {
 
 impl RenderOnce for LogLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let ink = match self.tone {
             Tone::Error => colours.error,
             tone => tone_colour(tone, colours),
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(size::SEAT_HEIGHT)
-            .gap(space::GAP)
-            .text(text::TEXT)
-            .child(div().flex().flex_none().w(size::SEAT_MARK).child(sign(
-                self.sign,
-                size::SIGN,
-                ink,
-            )))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(44.))
-                    .text_color(colours.ink_soft)
-                    .child(self.time),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(self.text))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .h(size::SEAT_HEIGHT)
+                .gap(space::GAP)
+                .text(text::TEXT)
+                .child(div().flex().flex_none().w(size::SEAT_MARK).child(sign(
+                    self.sign,
+                    size::SIGN,
+                    ink,
+                )))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(44.))
+                        .text_color(colours.ink_soft)
+                        .child(self.time),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(self.text)),
+        )
     }
 }
 
@@ -166,22 +173,25 @@ impl Component for Note {
 
 impl RenderOnce for Note {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .mt(px(3.))
-            .mb(px(6.))
-            .min_h(px(62.))
-            .px(px(17.))
-            .py(px(11.))
-            .rounded(radius::CORNER)
-            .bg(colours.control)
-            .text(text::STATUS)
-            .line_height(px(18.))
-            .child(self.content)
-            .children(ring(self.editing, radius::CORNER, colours.accent_over))
+        said.put_plain(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .mt(px(3.))
+                .mb(px(6.))
+                .min_h(px(62.))
+                .px(px(17.))
+                .py(px(11.))
+                .rounded(radius::CORNER)
+                .bg(colours.control)
+                .text(text::STATUS)
+                .line_height(px(18.))
+                .child(self.content)
+                .children(ring(self.editing, radius::CORNER, colours.accent_over)),
+        )
     }
 }
 
@@ -216,6 +226,7 @@ impl Component for KnownLine {
 
 impl RenderOnce for KnownLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let parts = self.0.into_iter().map(|known| {
             let part = div()
@@ -230,16 +241,18 @@ impl RenderOnce for KnownLine {
                 part.flex_initial().min_w(px(64.))
             }
         });
-        div()
-            .flex()
-            .flex_none()
-            .w_full()
-            .mt(px(10.))
-            .h(px(24.))
-            .gap(px(22.))
-            .text(text::NAMES)
-            .text_color(colours.ink)
-            .children(parts)
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .w_full()
+                .mt(px(10.))
+                .h(px(24.))
+                .gap(px(22.))
+                .text(text::NAMES)
+                .text_color(colours.ink)
+                .children(parts),
+        )
     }
 }
 
@@ -292,6 +305,7 @@ impl Component for ClockLine {
 
 impl RenderOnce for ClockLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let ink = match self.figures {
             Figures::Lit => colours.ink,
@@ -304,43 +318,45 @@ impl RenderOnce for ClockLine {
             Figures::Unknown => text::FIGURES_NONE,
             _ => text::FIGURES,
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .mt(px(7.))
-            .mb(px(10.))
-            .h(text::FIGURES.line)
-            .gap(space::GAP)
-            .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| format!("figures-{}", self.time))
-                    .text(spec)
-                    .text_color(ink)
-                    .whitespace_nowrap()
-                    .child(self.time),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_end()
-                    .text(text::TEXT)
-                    .text_color(colours.ink_soft)
-                    .child(self.note),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .mr(px(-4.))
-                    .gap(space::ITEM)
-                    .children(self.buttons),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .mt(px(7.))
+                .mb(px(10.))
+                .h(text::FIGURES.line)
+                .gap(space::GAP)
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| format!("figures-{}", self.time))
+                        .text(spec)
+                        .text_color(ink)
+                        .whitespace_nowrap()
+                        .child(self.time),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_end()
+                        .text(text::TEXT)
+                        .text_color(colours.ink_soft)
+                        .child(self.note),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .mr(px(-4.))
+                        .gap(space::ITEM)
+                        .children(self.buttons),
+                ),
+        )
     }
 }
 
@@ -349,8 +365,8 @@ impl RenderOnce for ClockLine {
 pub enum KeyPart {
     /// A key.
     Key(SharedString),
-    /// What it does, and whether it can now.
-    Does(Sign, bool),
+    /// What it does, and why it cannot now.
+    Does(Sign, Option<Reason>),
 }
 
 /// A name, and keys with the signs of what they do.
@@ -370,53 +386,69 @@ impl Component for KeysLine {
     const SCENES: &'static [&'static str] = &["clocks"];
 
     fn describe(data: &Self) -> Described {
-        let keys = data.parts.iter().filter_map(|part| match part {
-            KeyPart::Key(key) => Some(key.as_ref()),
-            KeyPart::Does(..) => None,
-        });
+        let mut keys: Vec<&str> = Vec::new();
+        // What a key does has no name here, only a sign. It is called after the key.
+        let mut asleep = Vec::new();
+        for part in &data.parts {
+            match part {
+                KeyPart::Key(key) => keys.push(key),
+                KeyPart::Does(_, None) => {}
+                KeyPart::Does(_, Some(why)) => {
+                    let kind = Kind::Words {
+                        name: keys.last().map(|key| (*key).to_owned().into()),
+                        text: SharedString::default(),
+                    };
+                    asleep.push(Described::new(kind).asleep(Some(why.clone())));
+                }
+            }
+        }
         Described::new(Kind::Words {
             name: Some(data.name.clone()),
-            text: keys.collect::<Vec<_>>().join(", ").into(),
+            text: keys.join(", ").into(),
         })
+        .with(asleep)
     }
 }
 
 impl RenderOnce for KeysLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let parts = self.parts.into_iter().map(|part| match part {
             KeyPart::Key(key) => Chip::new(key, colours.ink_soft).into_any_element(),
-            KeyPart::Does(name, can) => div()
+            KeyPart::Does(name, asleep) => div()
                 .mr(px(9.))
-                .opacity(if can { 1. } else { 0.3 })
+                .opacity(if asleep.is_none() { 1. } else { 0.3 })
                 .child(sign(name, px(18.), colours.ink))
                 .into_any_element(),
         });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .min_h(size::FIELD)
-            .gap(space::GAP)
-            .text(text::TEXT)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_center()
-                    .w(size::SEAT_MARK)
-                    .child(sign(self.sign, size::SIGN, colours.ink_soft)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(self.name))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .mr(space::GAP)
-                    .gap(space::SMALL)
-                    .children(parts),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .min_h(size::FIELD)
+                .gap(space::GAP)
+                .text(text::TEXT)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(size::SEAT_MARK)
+                        .child(sign(self.sign, size::SIGN, colours.ink_soft)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(self.name))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .mr(space::GAP)
+                        .gap(space::SMALL)
+                        .children(parts),
+                ),
+        )
     }
 }

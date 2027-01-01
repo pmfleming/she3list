@@ -2,19 +2,23 @@
 //!
 //! Every component implements [`Component`]. Its `describe` turns the plain data that it
 //! draws into a [`Described`]: what kind of thing it is, its name, how it stands, why it
-//! sleeps, what it reports, and the parts of it that answer to the hand. It is a pure
-//! function, so it can be asked without a window.
+//! sleeps, what it reports, and the parts of it that are told of or answer to the hand. It is
+//! a pure function, so it can be asked without a window.
 //!
 //! All that is known of a component from outside is read from there. Role, name and state
-//! for assistive technology and the reports of a press come from [`Described::put_on`], the
-//! only place in the kit that sets them. `COMPONENTS.md` is written from the
-//! declarations, and the tests go through [`components`].
+//! for assistive technology and all that it reports come from [`Described::put_on`], the
+//! only place in the kit that attaches them. What it puts on, the tests read from
+//! [`crate::drawn`].
 
-use gpui::{Div, Role, SharedString, Stateful, StatefulInteractiveElement as _, Toggled};
+use gpui::{
+    Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Toggled, div,
+};
 
 use crate::buffer::DOT;
+use crate::drawn;
 use crate::reason::Reason;
-use crate::seam::{Part, Reporter};
+use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::switch::Position;
 
@@ -30,6 +34,18 @@ pub trait Component {
     /// What it says of itself: its parts first, and itself last. All of it is made here,
     /// so that a reader, and the documents, find it in one place.
     fn describe(data: &Self::Data) -> Described;
+    /// The same with the name of the component, to be drawn with. Whoever draws this data
+    /// calls this, also a function of a panel that is no component.
+    fn said(data: &Self::Data) -> Described {
+        let mut said = Self::describe(data);
+        said.belongs_to(type_name(std::any::type_name::<Self>()));
+        said
+    }
+}
+
+/// The name of a type without its path.
+fn type_name(path: &'static str) -> &'static str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// What a component, or a part of one, says of itself.
@@ -38,6 +54,8 @@ pub trait Component {
 /// it: it describes itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Described {
+    /// See [`Described::component`].
+    component: &'static str,
     /// What kind of thing it is, with what that kind needs.
     pub kind: Kind,
     /// Why it cannot be used now, if it cannot. It still reports presses: the engine
@@ -45,10 +63,25 @@ pub struct Described {
     pub asleep: Option<Reason>,
     /// What else is true of it now.
     pub states: Vec<State>,
-    /// What a press on it reports. `None` if it does not answer.
-    pub part: Option<Part>,
-    /// The parts that answer by themselves, in their order.
+    /// What it reports.
+    pub reports: Reports,
+    /// What it draws that is told of or answers by itself, in its order.
     pub parts: Vec<Described>,
+}
+
+/// What a thing reports to the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reports {
+    /// Nothing. The hand goes through to what is under it.
+    #[default]
+    Nothing,
+    /// A press, and the pointer on it, as this part.
+    Press(Part),
+    /// The hand that drags on the line of this field.
+    Line(Id),
+    /// The same on a picture, and the pointer over it. What is where, the picture's owner
+    /// knows.
+    Picture(Id),
 }
 
 /// The kinds of things the design has. Each holds what has to be known of it, so that a
@@ -199,6 +232,8 @@ pub enum Kind {
         /// The words.
         text: SharedString,
     },
+    /// The place on a thing where the hand takes hold of its value.
+    Track,
     /// It gives other things their place and says nothing itself.
     Holder,
     /// It is only to be seen. What it means is said by what it stands on.
@@ -292,7 +327,7 @@ impl Kind {
             Self::Status { .. } => Role::Status,
             Self::Key { .. } => Role::Note,
             Self::Panel => Role::Group,
-            Self::Words { .. } | Self::Holder | Self::Ornament => return None,
+            Self::Words { .. } | Self::Track | Self::Holder | Self::Ornament => return None,
         })
     }
 
@@ -318,19 +353,25 @@ impl Kind {
             | Self::Message { name, .. } => Some(name),
             Self::Question { text } | Self::Status { text, .. } => Some(text),
             Self::Words { name, .. } => name.as_ref(),
-            Self::Tabs | Self::List { .. } | Self::Panel | Self::Holder | Self::Ornament => None,
+            Self::Tabs
+            | Self::List { .. }
+            | Self::Panel
+            | Self::Track
+            | Self::Holder
+            | Self::Ornament => None,
         }
     }
 }
 
 impl Described {
-    /// Something of this kind that can be used and does not answer to a press.
+    /// Something of this kind that can be used and reports nothing.
     pub fn new(kind: Kind) -> Self {
         Self {
+            component: "",
             kind,
             asleep: None,
             states: Vec::new(),
-            part: None,
+            reports: Reports::Nothing,
             parts: Vec::new(),
         }
     }
@@ -351,11 +392,23 @@ impl Described {
         self
     }
 
-    /// What a press on it reports.
+    /// What it reports.
     #[must_use]
-    pub fn reports(mut self, part: Part) -> Self {
-        self.part = Some(part);
+    pub fn reports(mut self, reports: Reports) -> Self {
+        self.reports = reports;
         self
+    }
+
+    /// The hand takes hold of it on its line.
+    #[must_use]
+    pub fn with_line(self, id: Id) -> Self {
+        self.with([Self::new(Kind::Track).reports(Reports::Line(id))])
+    }
+
+    /// The hand takes hold of it on its picture.
+    #[must_use]
+    pub fn with_picture(self, id: Id) -> Self {
+        self.with([Self::new(Kind::Track).reports(Reports::Picture(id))])
     }
 
     /// Its parts.
@@ -365,19 +418,62 @@ impl Described {
         self
     }
 
-    /// The one of its parts that reports this.
-    pub fn at(&self, part: Part) -> Option<&Self> {
-        self.parts.iter().find(|it| it.part == Some(part))
+    /// The component that said it, or that it is a part of. Empty for what was described
+    /// without one.
+    pub fn component(&self) -> &'static str {
+        self.component
+    }
+
+    fn belongs_to(&mut self, component: &'static str) {
+        self.component = component;
+        for part in &mut self.parts {
+            part.belongs_to(component);
+        }
+    }
+
+    /// The one of its parts that is so. A component that draws a part which it did not
+    /// describe stops a debug build. Else that part says nothing and does not answer.
+    pub fn part(&self, is_it: impl Fn(&Self) -> bool) -> Self {
+        let found = self.parts.iter().find(|it| is_it(it));
+        debug_assert!(found.is_some(), "{self:?} has no such part");
+        found.cloned().unwrap_or_else(|| Self::new(Kind::Ornament))
+    }
+
+    /// The one of its parts that reports a press as this.
+    pub fn at(&self, part: Part) -> Self {
+        self.part(|it| it.reports == Reports::Press(part))
+    }
+
+    /// What lies over its line or its picture, where the hand takes hold of it. It fills
+    /// what it stands in.
+    pub fn track(&self, reporter: &Reporter) -> impl IntoElement + use<> {
+        let track = self.part(|it| it.kind == Kind::Track);
+        track.put_on(div().id("track").absolute().inset_0(), Some(reporter))
+    }
+
+    /// For a thing that is not told of and reports nothing. It changes nothing about
+    /// `element`; the tests learn that it was drawn.
+    pub fn put_plain<E>(&self, element: E) -> E {
+        debug_assert!(
+            self.kind.role().is_none() && self.reports == Reports::Nothing,
+            "{self:?} goes on an element with `put_on`"
+        );
+        drawn::keep(self, None, true);
+        element
     }
 
     /// Makes `element` what this says: its role, its name and its state for assistive
-    /// technology, and its reports to `reporter`. Components that answer to nothing have
-    /// no reporter.
-    pub fn put_on(&self, element: Stateful<Div>, reporter: Option<&Reporter>) -> Stateful<Div> {
+    /// technology, and all that it reports to `reporter`. Components that report nothing
+    /// have no reporter.
+    pub fn put_on(&self, mut element: Stateful<Div>, reporter: Option<&Reporter>) -> Stateful<Div> {
         debug_assert!(
-            self.part.is_none() || reporter.is_some(),
+            self.reports == Reports::Nothing || reporter.is_some(),
             "{self:?} has nobody to report to"
         );
+        if drawn::is_watched() {
+            let id = element.interactivity().element_id.clone();
+            drawn::keep(self, id.as_ref(), true);
+        }
         let toggled = |on| if on { Toggled::True } else { Toggled::False };
         let element = match self.kind.role() {
             Some(role) => element.role(role),
@@ -423,9 +519,14 @@ impl Described {
             (Some(only), None) | (None, Some(only)) => element.aria_description(only.clone()),
             (None, None) => element,
         };
-        match (self.part, reporter) {
-            (Some(part), Some(reporter)) => reporter.attach(element, part),
-            _ => element,
+        let Some(reporter) = reporter else {
+            return element;
+        };
+        match self.reports {
+            Reports::Nothing => element,
+            Reports::Press(part) => reporter.attach(element, part),
+            Reports::Line(id) => element.child(reporter.track(id, false)),
+            Reports::Picture(id) => element.child(reporter.track(id, true)),
         }
     }
 }
@@ -452,7 +553,7 @@ impl Declared {
 
     /// The name of the type.
     pub fn type_name(&self) -> &'static str {
-        self.path.rsplit("::").next().unwrap_or(self.path)
+        type_name(self.path)
     }
 
     /// The file it is in, from `ui/kit/src`.
@@ -529,6 +630,7 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ("chart/mod.rs", "the names of the charts"),
     ("chart/scale.rs", "values as places"),
     ("declare.rs", "what a component says of itself"),
+    ("drawn.rs", "what was drawn, for tests"),
     ("icons.rs", "the signs and the pictures of the design"),
     ("lib.rs", "the names of the kit"),
     ("reason.rs", "why something sleeps"),

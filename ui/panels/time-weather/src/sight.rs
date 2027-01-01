@@ -103,7 +103,19 @@ impl RenderOnce for Sight {
             View::Sign(art) => vec![art_at(*art, (WIDTH / 2., HEIGHT / 2.), 184.)],
         };
         *self.memory.hits.borrow_mut() = hits;
-        let hand = self.field.map(|(id, reporter)| reporter.track(id, true));
+        let said = Described::new(Kind::Picture {
+            name: self.says,
+            value: None,
+        })
+        .asleep(self.asleep);
+        let (said, hand) = match self.field {
+            Some((id, reporter)) => {
+                let said = said.with_picture(id);
+                let hand = said.track(&reporter);
+                (said, Some(hand))
+            }
+            None => (said, None),
+        };
         let shrunk = self.memory.shrunk;
         let picture = Fitted::new((WIDTH, HEIGHT), move |by, _, _| {
             shrunk.set(Some(by));
@@ -117,11 +129,6 @@ impl RenderOnce for Sight {
                 .children(hand)
                 .into_any_element()
         });
-        let said = Described::new(Kind::Picture {
-            name: self.says,
-            value: None,
-        })
-        .asleep(self.asleep);
         said.put_on(div().id("sight").size_full().child(picture), None)
     }
 }

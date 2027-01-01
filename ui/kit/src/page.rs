@@ -54,48 +54,51 @@ impl Component for Gauges {
 
 impl RenderOnce for Gauges {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         // Those with a name are smaller, so that both words fit.
         let named = self.0.iter().any(|it| it.name.is_some());
         let (side, glyph) = if named { (84., 62.) } else { (96., 48.) };
         let stroke = if named { 6. } else { 8. };
-        div()
-            .flex()
-            .flex_none()
-            .justify_around()
-            .px(px(if named { 0. } else { 28. }))
-            .h(px(if named { 132. } else { 146. }))
-            .pt(px(if named { 2. } else { 8. }))
-            .children(self.0.into_iter().map(|it| {
-                let ink = match it.share {
-                    Some(_) => colours.ink,
-                    None => colours.ink_faint,
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        Ring::new(it.share, px(side), px(stroke), it.hue.rgba())
-                            .middle(art(it.art, px(glyph))),
-                    )
-                    .child(
-                        div()
-                            .mt(px(if named { 0. } else { 8. }))
-                            .text(TextSpec {
-                                size: px(if named { 18. } else { 20. }),
-                                ..text::QUESTION
-                            })
-                            .text_color(ink)
-                            .child(it.value),
-                    )
-                    .children(it.name.map(|name| {
-                        div()
-                            .text(text::STATUS)
-                            .text_color(colours.ink_soft)
-                            .child(name)
-                    }))
-            }))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .justify_around()
+                .px(px(if named { 0. } else { 28. }))
+                .h(px(if named { 132. } else { 146. }))
+                .pt(px(if named { 2. } else { 8. }))
+                .children(self.0.into_iter().map(|it| {
+                    let ink = match it.share {
+                        Some(_) => colours.ink,
+                        None => colours.ink_faint,
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            Ring::new(it.share, px(side), px(stroke), it.hue.rgba())
+                                .middle(art(it.art, px(glyph))),
+                        )
+                        .child(
+                            div()
+                                .mt(px(if named { 0. } else { 8. }))
+                                .text(TextSpec {
+                                    size: px(if named { 18. } else { 20. }),
+                                    ..text::QUESTION
+                                })
+                                .text_color(ink)
+                                .child(it.value),
+                        )
+                        .children(it.name.map(|name| {
+                            div()
+                                .text(text::STATUS)
+                                .text_color(colours.ink_soft)
+                                .child(name)
+                        }))
+                })),
+        )
     }
 }
 
@@ -125,6 +128,7 @@ impl Component for Picked {
 
 impl RenderOnce for Picked {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let (reporter, lit) = (self.reporter, self.lit);
         let big = self.things.len() == 1 && self.buttons.is_empty();
         let things = self.things.into_iter().map(|piece| Picture {
@@ -140,18 +144,20 @@ impl RenderOnce for Picked {
             .gap(px(18.))
             .children(things);
         if self.buttons.is_empty() {
-            return line.justify_center();
+            return said.put_plain(line.justify_center());
         }
-        line.child(div().flex_1()).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::TIGHT)
-                .mr(px(-2.))
-                .children(
-                    (self.buttons.into_iter())
-                        .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
-                ),
+        said.put_plain(
+            line.child(div().flex_1()).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::TIGHT)
+                    .mr(px(-2.))
+                    .children(
+                        (self.buttons.into_iter())
+                            .map(|data| Button::new(data, Place::Pick, &reporter).lit(lit)),
+                    ),
+            ),
         )
     }
 }
@@ -179,16 +185,19 @@ impl Component for Shelf {
 
 impl RenderOnce for Shelf {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let (reporter, lit) = (self.reporter, self.lit);
-        div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .gap(space::TIGHT)
-            .children(
-                (self.buttons.into_iter())
-                    .map(|data| Button::new(data, Place::Shelf, &reporter).lit(lit)),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .gap(space::TIGHT)
+                .children(
+                    (self.buttons.into_iter())
+                        .map(|data| Button::new(data, Place::Shelf, &reporter).lit(lit)),
+                ),
+        )
     }
 }
 
@@ -216,18 +225,21 @@ impl Component for Nothing {
 
 impl RenderOnce for Nothing {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(20.))
-            .child(Picture {
-                pieces: self.pieces,
-                big: true,
-            })
-            .children(self.text.map(|words| div().text(text::ROW).child(words)))
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(20.))
+                .child(Picture {
+                    pieces: self.pieces,
+                    big: true,
+                })
+                .children(self.text.map(|words| div().text(text::ROW).child(words))),
+        )
     }
 }
 
@@ -247,14 +259,17 @@ impl Component for PagePicture {
 
 impl RenderOnce for PagePicture {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .pt(px(4.))
-            .px(px(16.))
-            .pb(space::GAP)
-            .child(self.0)
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .pt(px(4.))
+                .px(px(16.))
+                .pb(space::GAP)
+                .child(self.0),
+        )
     }
 }
 
@@ -283,6 +298,7 @@ impl Component for StandIn {
 
 impl RenderOnce for StandIn {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         const WIDTHS: [f32; 7] = [0.52, 0.64, 0.44, 0.58, 0.70, 0.48, 0.60];
         let colours = palette(cx);
         let count = match self.0 {
@@ -316,15 +332,17 @@ impl RenderOnce for StandIn {
                 ),
             }
         });
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .px(space::ROW_GAP)
-            .gap(size::ROW_GAP)
-            .children(rows)
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .px(space::ROW_GAP)
+                .gap(size::ROW_GAP)
+                .children(rows),
+        )
     }
 }
 
@@ -344,6 +362,7 @@ impl Component for PageBones {
 
 impl RenderOnce for PageBones {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let bone = |width: f32, height: f32| {
             div()
@@ -371,56 +390,58 @@ impl RenderOnce for PageBones {
         };
         let card = || Card::default().children((0..4).map(line));
         let seats = (0..5).map(|_| bone(56., 44.));
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .px(space::PAGE)
-                    .pt(space::ROW_GAP)
-                    .gap(space::ROW_GAP)
-                    .child(bone(72., 72.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .child(bone(150., 16.).mt(space::ROW_GAP))
-                            .child(bone(70., 10.).mt(px(12.))),
-                    )
-                    .child(bone(160., 48.)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .h(size::SEATS)
-                    .mt(px(-14.))
-                    .px(space::PAGE)
-                    .gap(space::TIGHT)
-                    .children(seats),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .pt(space::HAIR)
-                    .px(space::PAGE)
-                    .gap(space::GAP)
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(140.))
-                            .rounded(radius::CORNER)
-                            .bg(mix(colours.control, 0.5, colours.view)),
-                    )
-                    .child(card())
-                    .child(card()),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .px(space::PAGE)
+                        .pt(space::ROW_GAP)
+                        .gap(space::ROW_GAP)
+                        .child(bone(72., 72.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .child(bone(150., 16.).mt(space::ROW_GAP))
+                                .child(bone(70., 10.).mt(px(12.))),
+                        )
+                        .child(bone(160., 48.)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_end()
+                        .h(size::SEATS)
+                        .mt(px(-14.))
+                        .px(space::PAGE)
+                        .gap(space::TIGHT)
+                        .children(seats),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .pt(space::HAIR)
+                        .px(space::PAGE)
+                        .gap(space::GAP)
+                        .child(
+                            div()
+                                .flex_none()
+                                .h(px(140.))
+                                .rounded(radius::CORNER)
+                                .bg(mix(colours.control, 0.5, colours.view)),
+                        )
+                        .child(card())
+                        .child(card()),
+                ),
+        )
     }
 }
 

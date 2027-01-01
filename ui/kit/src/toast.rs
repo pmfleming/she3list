@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::Icon;
 use crate::ring::Ring;
 use crate::row::tone_colour;
@@ -74,14 +74,14 @@ impl Component for Toast {
         };
         Described::new(kind)
             .is(State::Marked, data.marked)
-            .reports(Part::Row(data.id))
+            .reports(Reports::Press(Part::Row(data.id)))
     }
 }
 
 impl RenderOnce for Toast {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let ground = if data.marked {
             colours.chosen

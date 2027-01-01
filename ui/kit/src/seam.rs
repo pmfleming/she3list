@@ -165,8 +165,9 @@ impl Reporter {
             })
     }
 
-    /// Something laid over a line or a picture that lets the hand take hold of it.
-    pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
+    /// Something laid over a line or a picture that lets the hand take hold of it. It is
+    /// attached where [`Reporter::attach`] is.
+    pub(crate) fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
         let (reporter, over) = (self.clone(), self.clone());
         let hold = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),

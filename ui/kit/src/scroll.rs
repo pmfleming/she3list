@@ -67,43 +67,46 @@ impl Component for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colour = palette(cx).outline.opacity(0.75);
         let handle = self.handle.clone();
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(
-                div()
-                    .id(self.id)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .child(self.content),
-            )
-            .child(
-                // Read while painting, when this frame's sizes are known.
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        let seen = handle.bounds().size.height;
-                        let content = seen + handle.max_offset().y;
-                        if let Some((top, length)) = mark(seen, content, -handle.offset().y) {
-                            let at = bounds.origin + point(px(0.), top);
-                            let rail = Bounds::new(at, size(tokens::size::RAIL, length));
-                            window.paint_quad(
-                                fill(rail, colour).corner_radii(tokens::size::RAIL / 2.),
-                            );
-                        }
-                    },
+        said.put_plain(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    div()
+                        .id(self.id)
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .child(self.content),
                 )
-                .absolute()
-                .right(px(2.))
-                .top_0()
-                .h_full()
-                .w(tokens::size::RAIL),
-            )
+                .child(
+                    // Read while painting, when this frame's sizes are known.
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            let seen = handle.bounds().size.height;
+                            let content = seen + handle.max_offset().y;
+                            if let Some((top, length)) = mark(seen, content, -handle.offset().y) {
+                                let at = bounds.origin + point(px(0.), top);
+                                let rail = Bounds::new(at, size(tokens::size::RAIL, length));
+                                window.paint_quad(
+                                    fill(rail, colour).corner_radii(tokens::size::RAIL / 2.),
+                                );
+                            }
+                        },
+                    )
+                    .absolute()
+                    .right(px(2.))
+                    .top_0()
+                    .h_full()
+                    .w(tokens::size::RAIL),
+                ),
+        )
     }
 }
 

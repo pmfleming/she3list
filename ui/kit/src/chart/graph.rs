@@ -300,13 +300,14 @@ impl Component for Chart {
             name: data.name.clone(),
             value: Some(data.value.clone()),
         })
+        .with_picture(data.id)
     }
 }
 
 impl RenderOnce for Chart {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
         let picture = canvas(
@@ -324,7 +325,7 @@ impl RenderOnce for Chart {
             .size_full()
             .min_h(px(1.))
             .child(picture.absolute().size_full())
-            .child(reporter.track(id, true));
+            .child(said.track(&reporter));
         said.put_on(chart, None)
     }
 }

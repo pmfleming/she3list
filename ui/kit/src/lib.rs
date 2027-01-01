@@ -19,6 +19,7 @@ pub mod chart;
 pub mod chip;
 pub mod choice;
 pub mod declare;
+pub mod drawn;
 pub mod field_row;
 pub mod frame;
 pub mod head;

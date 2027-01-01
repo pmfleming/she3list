@@ -51,6 +51,7 @@ impl Component for Chip {
 
 impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let (ground, ink) = if self.lit && self.ink == colours.on_accent {
             // On a button that is all accent.
@@ -64,22 +65,24 @@ impl RenderOnce for Chip {
             Some(before) => (before.trim_end().to_owned().into(), true),
             None => (self.key.clone(), false),
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .gap(px(1.))
-            .h(size::CHIP)
-            .min_w(size::CHIP)
-            .px(px(if before.is_empty() { 4. } else { 5. }))
-            .rounded_full()
-            .bg(ground)
-            .text(text::CHIP)
-            .text_color(ink)
-            .whitespace_nowrap()
-            .children((!before.is_empty()).then_some(before))
-            .children(enter.then(|| sign(Sign::Enter, px(11.), ink)))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(px(1.))
+                .h(size::CHIP)
+                .min_w(size::CHIP)
+                .px(px(if before.is_empty() { 4. } else { 5. }))
+                .rounded_full()
+                .bg(ground)
+                .text(text::CHIP)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .children((!before.is_empty()).then_some(before))
+                .children(enter.then(|| sign(Sign::Enter, px(11.), ink))),
+        )
     }
 }
 
@@ -99,18 +102,21 @@ impl Component for Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
-        div()
-            .flex()
-            .flex_none()
-            .justify_center()
-            .h(size::BADGE)
-            .min_w(size::BADGE)
-            .px(px(6.))
-            .rounded_full()
-            .bg(colours.accent)
-            .text(text::BADGE)
-            .text_color(colours.on_accent)
-            .child(self.0)
+        said.put_plain(
+            div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .h(size::BADGE)
+                .min_w(size::BADGE)
+                .px(px(6.))
+                .rounded_full()
+                .bg(colours.accent)
+                .text(text::BADGE)
+                .text_color(colours.on_accent)
+                .child(self.0),
+        )
     }
 }

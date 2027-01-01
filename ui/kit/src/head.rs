@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::row::tone_colour;
@@ -54,7 +54,7 @@ impl Component for ListHead {
         let search = Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.searching)
-            .reports(Part::Search);
+            .reports(Reports::Press(Part::Search));
         Described::new(Kind::Holder)
             .is(State::Busy, data.busy)
             .with([search])
@@ -64,7 +64,7 @@ impl Component for ListHead {
 impl RenderOnce for ListHead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let Self {
             search,
             searching,
@@ -103,22 +103,21 @@ impl RenderOnce for ListHead {
             .child(div().flex_1().min_w_0().child(search))
             .children(inside.into_iter().map(button(Place::Search)));
         let shape = says_why(shape, asleep.as_ref());
-        let search = match said.at(Part::Search) {
-            Some(said) => said.put_on(shape, Some(&reporter)),
-            None => shape,
-        };
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(size::LIST_HEAD)
-            .px(space::ROW_GAP)
-            .gap(px(11.))
-            .child(search)
-            .children(switch.map(|data| Switch::new(data, &reporter)))
-            .children(buttons.into_iter().map(button(Place::Head)))
-            .children(busy.then(|| crate::page::busy(colours.accent)))
+        let search = said.at(Part::Search).put_on(shape, Some(&reporter));
+        said.put_plain(
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(size::LIST_HEAD)
+                .px(space::ROW_GAP)
+                .gap(px(11.))
+                .child(search)
+                .children(switch.map(|data| Switch::new(data, &reporter)))
+                .children(buttons.into_iter().map(button(Place::Head)))
+                .children(busy.then(|| crate::page::busy(colours.accent))),
+        )
     }
 }
 
@@ -209,6 +208,7 @@ impl Component for PageHead {
 
 impl RenderOnce for PageHead {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let reporter = self.reporter;
         let lit = self.lit;
@@ -276,69 +276,73 @@ impl RenderOnce for PageHead {
                     }))
                     .child(div().min_w_0().truncate().child(state))
             }));
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .pb(if self.seats.is_empty() {
-                space::GAP
-            } else {
-                px(0.)
-            })
-            .child(
-                div()
-                    .flex()
-                    .px(space::PAGE)
-                    .pt(space::ROW_GAP)
-                    .gap(space::ROW_GAP)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(size::HEAD_TILE)
-                            .rounded(radius::CORNER)
-                            .map(|tile| match self.tile {
-                                Tile::Icon(icon, hue) => tile
-                                    .bg(mix(hue.rgba(), tokens::mix::HUE_HEAD, ground))
-                                    .child(match icon {
-                                        Icon::Sign(_) => icon.draw(px(28.), colours.ink),
-                                        Icon::Art(_) => icon.draw(size::HEAD_ART, colours.ink),
-                                    }),
-                                Tile::Number(number) => tile
-                                    .bg(colours.chosen)
-                                    .text(TextSpec {
-                                        size: px(30.),
-                                        line: px(36.),
-                                        ..text::NAME
-                                    })
-                                    .text_color(colours.on_chosen)
-                                    .child(number),
-                            }),
-                    )
-                    .child(words)
-                    .children((self.main).map(|main| {
-                        Button::new(main, Place::Main, &reporter)
-                            .lit(lit)
-                            .enter(self.enter)
-                            .width(main_width)
-                    })),
-            )
-            .children((!self.seats.is_empty()).then(|| {
-                let seats = self.seats.into_iter();
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .h(size::SEATS)
-                    // They stand beside the lower end of the tile.
-                    .mt(px(-18.))
-                    .px(space::PAGE)
-                    .gap(space::TIGHT)
-                    .children(seats.map(|seat| Button::new(seat, Place::Seat, &reporter).lit(lit)))
-            }))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .pb(if self.seats.is_empty() {
+                    space::GAP
+                } else {
+                    px(0.)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .px(space::PAGE)
+                        .pt(space::ROW_GAP)
+                        .gap(space::ROW_GAP)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(size::HEAD_TILE)
+                                .rounded(radius::CORNER)
+                                .map(|tile| match self.tile {
+                                    Tile::Icon(icon, hue) => tile
+                                        .bg(mix(hue.rgba(), tokens::mix::HUE_HEAD, ground))
+                                        .child(match icon {
+                                            Icon::Sign(_) => icon.draw(px(28.), colours.ink),
+                                            Icon::Art(_) => icon.draw(size::HEAD_ART, colours.ink),
+                                        }),
+                                    Tile::Number(number) => tile
+                                        .bg(colours.chosen)
+                                        .text(TextSpec {
+                                            size: px(30.),
+                                            line: px(36.),
+                                            ..text::NAME
+                                        })
+                                        .text_color(colours.on_chosen)
+                                        .child(number),
+                                }),
+                        )
+                        .child(words)
+                        .children((self.main).map(|main| {
+                            Button::new(main, Place::Main, &reporter)
+                                .lit(lit)
+                                .enter(self.enter)
+                                .width(main_width)
+                        })),
+                )
+                .children((!self.seats.is_empty()).then(|| {
+                    let seats = self.seats.into_iter();
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_end()
+                        .h(size::SEATS)
+                        // They stand beside the lower end of the tile.
+                        .mt(px(-18.))
+                        .px(space::PAGE)
+                        .gap(space::TIGHT)
+                        .children(
+                            seats.map(|seat| Button::new(seat, Place::Seat, &reporter).lit(lit)),
+                        )
+                })),
+        )
     }
 }
 
@@ -365,14 +369,17 @@ impl Component for PageBody {
 
 impl RenderOnce for PageBody {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .pt(space::HAIR)
-            .px(space::PAGE)
-            .pb(space::GAP)
-            .gap(space::GAP)
-            .children(self.0)
+        let said = Self::said(&self);
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .pt(space::HAIR)
+                .px(space::PAGE)
+                .pb(space::GAP)
+                .gap(space::GAP)
+                .children(self.0),
+        )
     }
 }

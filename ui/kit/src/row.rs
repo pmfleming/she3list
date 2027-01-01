@@ -9,7 +9,7 @@ use gpui::{
 use crate::button::{Button, ButtonData, Place};
 use crate::chart::{Mark, Pen, paint};
 use crate::chip::Badge;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
@@ -208,36 +208,44 @@ impl Component for Row {
     fn describe(row: &Self) -> Described {
         let data = &row.data;
         let name = || data.name.clone();
+        // Nothing answers on a shade of a row.
+        let reports = |part| match row.ghost {
+            true => Reports::Nothing,
+            false => Reports::Press(part),
+        };
         let tick = data.tick.map(|picked| {
             let name = name();
-            Described::new(Kind::Tick { name, picked }).reports(Part::Tick(data.id))
+            Described::new(Kind::Tick { name, picked }).reports(reports(Part::Tick(data.id)))
         });
-        let adds = data.adds.as_ref().map(Button::describe);
+        let adds = data.adds.as_ref().map(|adds| {
+            let said = Button::describe(adds);
+            match row.ghost {
+                true => said.reports(Reports::Nothing),
+                false => said,
+            }
+        });
         let kind = Kind::Row {
             name: name(),
             chosen: row.chosen != Chosen::No,
         };
         let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
-        let said = Described::new(kind)
+        Described::new(kind)
             .is(State::Marked, row.marked)
             .is(State::Busy, busy)
             .is(State::Live, data.live)
             .is(State::Quiet, data.quiet)
             .is(State::Blocked, data.blocked)
             .is(State::Gone, data.gone)
+            .reports(reports(Part::Row(data.id)))
             .with(tick)
-            .with(adds);
-        if row.ghost {
-            return said;
-        }
-        said.reports(Part::Row(data.id))
+            .with(adds)
     }
 }
 
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let Self {
             data,
             chosen,
@@ -326,38 +334,33 @@ impl RenderOnce for Row {
                     .border_color(if filled { colours.chosen } else { ground })
                     .bg(tone_colour(tone, colours))
             }))
-            .children(
-                data.tick
-                    .zip(said.at(Part::Tick(id)))
-                    .map(|(picked, said)| {
-                        let shape = div()
-                            .id(("tick", id))
-                            .debug_selector(|| format!("tick-{id}"))
-                            .absolute()
-                            .left(px(-7.))
-                            .top(px(-7.))
-                            .size(size::TICK)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .border_2()
-                            // A picked one is cut out of what it lies on.
-                            .border_color(match picked {
-                                true if filled => colours.chosen,
-                                true => ground,
-                                false => colours.ink_faint,
-                            })
-                            .bg(if picked { colours.accent } else { ground })
-                            .children(
-                                picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)),
-                            );
-                        said.put_on(shape, Some(&reporter))
-                    }),
-            );
-        let adds = data.adds.and_then(|adds| said.at(Part::Command(adds.id)));
-        let tile = match adds {
-            Some(said) => {
+            .children(data.tick.map(|picked| {
+                let said = said.part(|it| matches!(it.kind, Kind::Tick { .. }));
+                let shape = div()
+                    .id(("tick", id))
+                    .debug_selector(|| format!("tick-{id}"))
+                    .absolute()
+                    .left(px(-7.))
+                    .top(px(-7.))
+                    .size(size::TICK)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    // A picked one is cut out of what it lies on.
+                    .border_color(match picked {
+                        true if filled => colours.chosen,
+                        true => ground,
+                        false => colours.ink_faint,
+                    })
+                    .bg(if picked { colours.accent } else { ground })
+                    .children(picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)));
+                said.put_on(shape, Some(&reporter))
+            }));
+        let tile = match data.adds {
+            Some(_) => {
+                let said = said.part(|it| matches!(it.kind, Kind::Button { .. }));
                 let tile = tile
                     .id(("adds", id))
                     .debug_selector(|| format!("adds-{id}"))
@@ -430,7 +433,12 @@ impl RenderOnce for Row {
                 Some(sign(name, size::SIGN_SMALL, ink(tone)).into_any_element())
             }
         };
-        let buttons = if filled { data.buttons } else { Vec::new() };
+        // They answer, so a shade has none.
+        let buttons = if filled && !ghost {
+            data.buttons
+        } else {
+            Vec::new()
+        };
         let buttons: Vec<_> = (buttons.into_iter())
             .map(|data| Button::new(data, Place::Row, &reporter).lit(lit))
             .collect();
@@ -712,7 +720,7 @@ impl Component for Heading {
 impl RenderOnce for Heading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let line = div()
             .id(self.name.clone())
             .flex()

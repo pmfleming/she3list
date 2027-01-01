@@ -10,7 +10,7 @@ use kit::button::{Button, ButtonData, Place};
 use kit::chart::{Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
-use kit::declare::{Component, Described, Kind, State, Typed, components};
+use kit::declare::{Component, Described, Kind, Reports, State, Typed, components};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
@@ -113,7 +113,7 @@ fn a_switch_says_how_it_stands_and_what_it_reports() {
         position: Position::Mixed,
     };
     let part = Part::Field(7, Spot::Whole);
-    assert_eq!(said, Described::new(kind).reports(part));
+    assert_eq!(said, Described::new(kind).reports(Reports::Press(part)));
 }
 
 #[gpui::test]
@@ -163,7 +163,7 @@ fn a_button_is_told_with_its_reason(cx: &mut TestAppContext) {
     };
     let said = Button::describe(&held);
     assert_eq!(said.states, [State::Busy, State::Danger]);
-    assert_eq!(said.part, Some(Part::Command(3)));
+    assert_eq!(said.reports, Reports::Press(Part::Command(3)));
     let told = told(cx, |reporter, _| {
         let asleep = ButtonData {
             asleep: Some(because!("Not now").into()),
@@ -209,7 +209,7 @@ fn tabs(reporter: &Reporter) -> Tabs {
 #[gpui::test]
 fn the_tabs_say_which_is_open_and_which_sleeps(cx: &mut TestAppContext) {
     let said = Tabs::describe(&tabs(&Reporter::none()));
-    let second = said.at(Part::Tab(2)).unwrap();
+    let second = said.at(Part::Tab(2));
     let kind = Kind::Tab {
         name: "Settings".into(),
         open: false,
@@ -220,7 +220,7 @@ fn the_tabs_say_which_is_open_and_which_sleeps(cx: &mut TestAppContext) {
         (&second.kind, &second.states[..]),
         (&kind, &[State::Unsaved][..])
     );
-    assert_eq!(said.at(Part::Tab(3)).unwrap().states, [State::Failed]);
+    assert_eq!(said.at(Part::Tab(3)).states, [State::Failed]);
     let told = told(cx, |reporter, _| vec![tabs(reporter).into_any_element()]);
     assert_eq!(
         told,
@@ -282,7 +282,7 @@ fn one_of_several_is_told_the_same_way_however_it_is_drawn(cx: &mut TestAppConte
     let said = Choice::describe(&choice());
     assert_eq!(said, Reel::describe(&choice()));
     assert_eq!(said.states, [State::Editing]);
-    let option = |id| said.at(Part::Field(7, Spot::Option(id))).unwrap();
+    let option = |id| said.at(Part::Field(7, Spot::Option(id)));
     assert_eq!(option(2).states, [State::Wanted]);
     assert_eq!(option(3).asleep, Some(because!("Nothing plays").into()));
     assert_eq!(Tiles::describe(&tiles(&Reporter::none())).parts.len(), 2);
@@ -406,12 +406,7 @@ fn address() -> AddressData {
 #[gpui::test]
 fn a_number_and_an_address_name_their_parts(cx: &mut TestAppContext) {
     let said = Address::describe(&address());
-    let states = |at| {
-        said.at(Part::Field(5, Spot::Part(at)))
-            .unwrap()
-            .states
-            .clone()
-    };
+    let states = |at| said.at(Part::Field(5, Spot::Part(at))).states;
     assert_eq!(states(2), [State::Editing]);
     assert_eq!(states(3), [State::Invalid]);
     let told = told(cx, |reporter, _| {
@@ -452,7 +447,7 @@ fn field(trouble: Trouble, marker: Marker) -> FieldData {
 fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppContext) {
     let said = FieldRow::describe(&field(Trouble::Failed, Marker::On));
     assert_eq!(said.states, [State::Marked, State::Failed]);
-    assert_eq!(said.part, Some(Part::Field(6, Spot::Whole)));
+    assert_eq!(said.reports, Reports::Press(Part::Field(6, Spot::Whole)));
     let asleep = FieldData {
         asleep: Some(because!("Nobody is there").into()),
         ..field(Trouble::None, Marker::None)
@@ -478,7 +473,7 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
             reporter: reporter.clone(),
         };
         let said = ListHead::describe(&head);
-        assert_eq!(said.at(Part::Search).unwrap().states, [State::Editing]);
+        assert_eq!(said.at(Part::Search).states, [State::Editing]);
         let field = field(Trouble::None, Marker::None);
         vec![
             head.into_any_element(),
@@ -534,9 +529,11 @@ fn row(reporter: &Reporter) -> Row {
 fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
     let said = Row::describe(&row(&Reporter::none()).marked(true));
     assert_eq!(said.states, [State::Marked, State::Busy, State::Quiet]);
-    assert_eq!(said.part, Some(Part::Row(2)));
+    assert_eq!(said.reports, Reports::Press(Part::Row(2)));
     let ghost = Row::describe(&row(&Reporter::none()).ghost(true));
-    assert_eq!(ghost.part, None, "nothing answers on a shade of a row");
+    let reports = [&ghost].into_iter().chain(&ghost.parts);
+    let reports: Vec<_> = reports.map(|it| it.reports).collect();
+    assert_eq!(reports, [Reports::Nothing; 3], "nothing answers on a shade");
     let told = told(cx, |reporter, _| {
         let heading = Heading {
             name: "Near by".into(),
@@ -703,7 +700,8 @@ fn what_is_in_a_field_that_does_not_apply_says_why() {
         }),
     ];
     for said in all {
-        for it in [&said].into_iter().chain(&said.parts) {
+        let parts = said.parts.iter().filter(|it| it.kind != Kind::Track);
+        for it in [&said].into_iter().chain(parts) {
             assert_eq!(it.asleep, why(), "{it:?}");
         }
     }
@@ -772,12 +770,16 @@ fn what_can_only_be_read_gives_its_words() {
     assert_eq!(words::<ClockLine>(&clock("")), "2:30");
     assert_eq!(words::<ClockLine>(&clock("of 4:00")), "2:30, of 4:00");
     let key = |key: &'static str| KeyPart::Key(key.into());
+    let why = Some(because!("Nothing plays").into());
     let keys = KeysLine {
         sign: Sign::Bt,
         name: "In the bar".into(),
-        parts: vec![key("A"), KeyPart::Does(Sign::Play, true), key("B")],
+        parts: vec![key("A"), KeyPart::Does(Sign::Play, why), key("B")],
     };
     assert_eq!(words::<KeysLine>(&keys), "In the bar: A, B");
+    let parts = KeysLine::describe(&keys).parts;
+    let asleep = parts.iter().filter_map(|it| it.asleep.as_ref());
+    assert_eq!(asleep.count(), 1, "what a key cannot do says why");
     let head = PageHead {
         tile: Tile::Number("2".into()),
         name: "Example disk".into(),

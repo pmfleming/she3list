@@ -53,6 +53,7 @@ impl Component for Ring {
 
 impl RenderOnce for Ring {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let track = palette(cx).control;
         let Self {
             share,
@@ -77,15 +78,17 @@ impl RenderOnce for Ring {
                 }
             },
         );
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(size)
-            .child(ring.absolute().inset_0())
-            .children(middle)
+        said.put_plain(
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(size)
+                .child(ring.absolute().inset_0())
+                .children(middle),
+        )
     }
 }
 

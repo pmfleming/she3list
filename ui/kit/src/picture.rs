@@ -180,7 +180,7 @@ impl Component for Artwork {
 impl RenderOnce for Artwork {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let place = f32::from(size::ARTWORK_WIDTH) / f32::from(size::ARTWORK);
         let shown = match self.cover {
             Cover::Picture(picture) => {

@@ -34,19 +34,22 @@ impl Component for Tip {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let said = Self::said(self);
         let colours = palette(cx);
-        div().p(px(4.)).child(
-            div()
-                .flex()
-                .gap(px(9.))
-                .px(px(12.))
-                .py(px(6.))
-                .rounded(radius::CORNER)
-                .bg(colours.tip)
-                .text(text::TIP)
-                .text_color(colours.on_tip)
-                .child(self.text.clone())
-                .children(self.key.clone()),
+        said.put_plain(
+            div().p(px(4.)).child(
+                div()
+                    .flex()
+                    .gap(px(9.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .rounded(radius::CORNER)
+                    .bg(colours.tip)
+                    .text(text::TIP)
+                    .text_color(colours.on_tip)
+                    .child(self.text.clone())
+                    .children(self.key.clone()),
+            ),
         )
     }
 }

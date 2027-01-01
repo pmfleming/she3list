@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::choice::ring;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
 use crate::reason::Reason;
@@ -78,7 +78,7 @@ impl Component for Tiles {
             };
             Described::new(kind)
                 .asleep(data.asleep.as_ref().or(tile.asleep.as_ref()).cloned())
-                .reports(Part::Field(data.id, Spot::Option(tile.id)))
+                .reports(Reports::Press(Part::Field(data.id, Spot::Option(tile.id))))
         });
         let kind = Kind::Choice {
             name: data.name.clone(),
@@ -93,7 +93,7 @@ impl Component for Tiles {
 impl RenderOnce for Tiles {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let field = self.id;
         let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
             let on = self.chosen == Some(tile.id);

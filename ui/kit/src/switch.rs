@@ -5,7 +5,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Described, Kind, Reports};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
@@ -73,7 +73,7 @@ impl Component for Switch {
         };
         Described::new(kind)
             .asleep(data.asleep.clone())
-            .reports(data.part)
+            .reports(Reports::Press(data.part))
     }
 }
 
@@ -81,7 +81,7 @@ impl RenderOnce for Switch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui::{AnimationExt as _, SpringAnimation, SpringConfig};
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let data = self.data;
         let on = data.position == Position::On;
         let asleep = data.asleep.is_some();

@@ -86,13 +86,14 @@ impl Component for Slider {
             .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .is(State::Mixed, !data.several.is_empty())
+            .with_line(data.id)
     }
 }
 
 impl RenderOnce for Slider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let data = self.data;
         let mixed = !data.several.is_empty();
         let line = div()
@@ -139,7 +140,7 @@ impl RenderOnce for Slider {
             .flex_1()
             .items_center()
             .px(px(10.))
-            .child(line.child(hold.child(self.reporter.track(data.id, false))))
+            .child(line.child(hold.child(said.track(&self.reporter))))
             .child(
                 div()
                     .debug_selector(|| format!("shows-{}-{}", data.id, data.value))
@@ -219,13 +220,14 @@ impl Component for Pair {
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.held.is_some())
+            .with_line(data.id)
     }
 }
 
 impl RenderOnce for Pair {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let PairData {
             id,
             name: _,
@@ -334,7 +336,7 @@ impl RenderOnce for Pair {
                     .right_0()
                     .top(px(-8.))
                     .bottom(px(-8.))
-                    .child(self.reporter.track(id, false)),
+                    .child(said.track(&self.reporter)),
             );
         let shape = div()
             .id(("pair", id))

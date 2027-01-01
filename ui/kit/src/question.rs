@@ -61,6 +61,7 @@ impl Component for Picture {
 
 impl RenderOnce for Picture {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let alone = self.pieces.len() == 1 && self.big;
         let (side, inner) = if alone { (112., 64.) } else { (72., 44.) };
@@ -137,12 +138,14 @@ impl RenderOnce for Picture {
                 .child(words)
                 .into_any_element(),
         });
-        div()
-            .flex()
-            .items_center()
-            .gap(px(if counts { 18. } else { 10. }))
-            .min_h(px(if counts { 76. } else { 72. }))
-            .children(pieces.collect::<Vec<_>>())
+        said.put_plain(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(if counts { 18. } else { 10. }))
+                .min_h(px(if counts { 76. } else { 72. }))
+                .children(pieces.collect::<Vec<_>>()),
+        )
     }
 }
 
@@ -203,7 +206,7 @@ impl Component for Question {
 impl RenderOnce for Question {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let Self {
             picture,
             text: words,

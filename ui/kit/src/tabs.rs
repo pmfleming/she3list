@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::chip::Chip;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
@@ -89,7 +89,7 @@ impl Component for Tabs {
                 .asleep(tab.asleep.clone())
                 .is(State::Failed, tab.mark == Some(Mark::Error))
                 .is(State::Unsaved, tab.mark == Some(Mark::Unsaved))
-                .reports(Part::Tab(tab.id))
+                .reports(Reports::Press(Part::Tab(tab.id)))
         });
         Described::new(Kind::Tabs).with(tabs)
     }
@@ -98,7 +98,7 @@ impl Component for Tabs {
 impl RenderOnce for Tabs {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self);
+        let said = Self::said(&self);
         let Self {
             tabs,
             chosen,

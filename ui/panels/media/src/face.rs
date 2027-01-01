@@ -5,6 +5,7 @@ use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
 };
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use kit::because;
 use kit::head::Tile;
 use kit::lines::{Figures as Large, KeyPart, Known};
 use kit::page::Stand as Places;
@@ -27,7 +28,7 @@ use kit_core::core::say;
 use kit_core::desk::words::string;
 use media_core::model::Player;
 use media_core::seam::{Kind, PlayerId};
-use media_core::show::{Figures, Keys, Main, Mark, OnBar, Stand};
+use media_core::show::{Figures, Keys, Main, Mark, OnBar, Stand, Why};
 use media_core::time::USUAL;
 
 use crate::ids::*;
@@ -82,6 +83,28 @@ impl Media {
         };
         let middle = if keys.pauses { Sign::Pause } else { Sign::Play };
         [(back, keys.back), (middle, keys.middle), (on, keys.on)]
+    }
+
+    /// Why each of the three keys does nothing, if it does nothing: what its player does not
+    /// allow, or that there is none.
+    fn why_no_keys(&self, keys: Option<Keys>) -> [Option<Reason>; 3] {
+        let on_bar = keys.zip(self.model.bar);
+        let Some((keys, id)) = on_bar else {
+            let why = match self.model.is_down() {
+                true => self.voice().why(Why::Down),
+                false => self.words.because(because!("No player has the bar"), []),
+            };
+            return [(); 3].map(|()| Some(why.clone()));
+        };
+        let whys = match keys.seconds {
+            true => [Why::NoSeek(id), Why::NoSeek(id)],
+            false => [Why::NoPrevious(id), Why::NoNext(id)],
+        };
+        let middle = match keys.pauses {
+            true => Why::NoPause(id),
+            false => Why::NoPlay(id),
+        };
+        [whys[0], middle, whys[1]].map(|why| Some(self.voice().why(why)))
     }
 
     fn row_look(&self, player: &Player) -> RowData {
@@ -192,11 +215,14 @@ impl Media {
             middle: false,
             on: false,
         };
-        let keys = Self::buttons(self.model.keys().unwrap_or(none));
+        let keys = self.model.keys();
+        let whys = self.why_no_keys(keys);
+        let keys = Self::buttons(keys.unwrap_or(none));
         let mut parts = vec![KeyPart::Key("Super".into())];
-        for (key, (sign, works)) in ["Home", "End", "Insert"].into_iter().zip(keys) {
+        let names = ["Home", "End", "Insert"].into_iter();
+        for ((key, (sign, works)), why) in names.zip(keys).zip(whys) {
             parts.push(KeyPart::Key(key.into()));
-            parts.push(KeyPart::Does(sign, works));
+            parts.push(KeyPart::Does(sign, why.filter(|_| !works)));
         }
         vec![
             card([FOLLOWS, SHORT_BAR]),

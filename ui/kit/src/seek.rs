@@ -125,13 +125,14 @@ impl Component for Seek {
             .asleep(data.asleep.clone())
             .is(State::Editing, aims)
             .is(State::Busy, asked)
+            .with_picture(data.id)
     }
 }
 
 impl RenderOnce for Seek {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = *palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let SeekData {
             id,
             name: _,
@@ -237,7 +238,7 @@ impl RenderOnce for Seek {
                     .text_color(colours.ink)
                     .child(length)
             }))
-            .child(self.reporter.track(id, true));
+            .child(said.track(&self.reporter));
         said.put_on(shape, None)
     }
 }

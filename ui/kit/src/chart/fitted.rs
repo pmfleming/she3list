@@ -110,6 +110,7 @@ impl Component for Fitted {
 
 impl RenderOnce for Fitted {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let Self { natural, draw } = self;
         // How much room there is, is known only once everything has its place.
         let place = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
@@ -124,7 +125,9 @@ impl RenderOnce for Fitted {
             child.prepaint_as_root(bounds.origin + point(px(left), px(top)), given, window, cx);
             child
         };
-        canvas(place, |_, mut child, window, cx| child.paint(window, cx)).size_full()
+        said.put_plain(
+            canvas(place, |_, mut child, window, cx| child.paint(window, cx)).size_full(),
+        )
     }
 }
 

@@ -5,7 +5,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
@@ -63,7 +63,7 @@ impl Component for Stepper {
             };
             Described::new(kind)
                 .asleep(data.asleep.clone())
-                .reports(Part::Field(data.id, spot))
+                .reports(Reports::Press(Part::Field(data.id, spot)))
         };
         let kind = Kind::Number {
             name: data.name.clone(),
@@ -80,7 +80,7 @@ impl Component for Stepper {
 impl RenderOnce for Stepper {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
         let step = |spot, icon, name: &'static str| {
@@ -94,10 +94,8 @@ impl RenderOnce for Stepper {
                 .h_full()
                 .hover(|style| style.bg(colours.control_over))
                 .child(sign(icon, size::SIGN, colours.ink_soft));
-            match said.at(Part::Field(id, spot)) {
-                Some(said) => said.put_on(shape, Some(&reporter)),
-                None => shape,
-            }
+            let said = said.at(Part::Field(id, spot));
+            said.put_on(shape, Some(&reporter))
         };
         let ring = match () {
             () if data.invalid && data.editing => Some(colours.error),

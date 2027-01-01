@@ -150,7 +150,7 @@ impl Component for Status {
 impl RenderOnce for Status {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let said = Self::describe(&self.data);
+        let said = Self::said(&self.data);
         let data = self.data;
         let opaque = Rgba {
             a: 1.,
