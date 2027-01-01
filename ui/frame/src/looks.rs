@@ -417,8 +417,8 @@ pub trait Looks: Host + Texts + 'static {
 
     /// A field of the panel's own kind, [`FieldLook::height`] high. It comes with what it
     /// says of itself: the name of the field, the reason if the field does not apply now, and
-    /// its value. Nothing around it says them. A picture that can be dragged on has
-    /// [`Said::track`](kit::declare::Said::track) laid over it.
+    /// its value. Nothing around it says them. How one is made stands in
+    /// `ui/kit/WRITING.md`, under "A panel's own picture".
     fn own(
         &self,
         _: &Engine,

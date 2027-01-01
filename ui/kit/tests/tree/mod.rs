@@ -1,5 +1,8 @@
 //! What GPUI tells assistive technology, and that it is what was put on the elements.
 //!
+//! It is compared as JSON because GPUI gives a test what it tells in no other form:
+//! `Window::debug_a11y_tree_json` is a string.
+//!
 //! Other crates take this file in with `#[path]`.
 
 #![allow(dead_code, reason = "not every test asks for everything")]
