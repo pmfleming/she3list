@@ -32,6 +32,8 @@ const STRONG: Letters = Letters::new(12., 650.);
 /// From the ground to the line the words under it stand on, in a chart that is told its
 /// margins.
 const UNDER: f32 = 24.;
+/// In such a chart a word of more letters than these keeps so far from the left end.
+const LONG: (usize, f32) = (5, 30.);
 
 /// How the values are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -85,16 +87,17 @@ pub struct ChartData {
     pub least: f64,
     /// Thin lines at these heights, with a word at the left.
     pub guides: Vec<(f64, SharedString)>,
-    /// Words under these places.
-    pub below: Vec<(f64, SharedString)>,
+    /// Places along the foot, each with its word, which may be empty. In a chart that is told
+    /// its margins each has a short line too.
+    pub ticks: Vec<(f64, SharedString)>,
     /// The colour from this value on, the highest first. The last one is also that of
     /// everything lower.
     pub colours: Vec<(f64, Rgba)>,
     /// The ground under the line is filled, else only the line is drawn.
     pub filled: bool,
-    /// Numbers at these places of the line. One that would touch another is left out:
-    /// the first ones matter most.
-    pub told: Vec<(f64, SharedString)>,
+    /// The values at these places of the line, in words. One that would touch another is
+    /// left out: the first ones matter most.
+    pub values: Vec<(f64, SharedString)>,
     /// A place on the line that is marked.
     pub mark: Option<f64>,
     /// How the values are joined.
@@ -105,8 +108,6 @@ pub struct ChartData {
     pub bars: Option<Bars>,
     /// Where the values end, for a chart that shows what comes.
     pub present: Option<Present>,
-    /// Short lines at the foot, at these places.
-    pub ticks: Vec<f64>,
     /// What somebody looks at.
     pub looked: Option<Looked>,
 }
@@ -122,16 +123,15 @@ impl Default for ChartData {
             up: None,
             least: 0.,
             guides: Vec::new(),
-            below: Vec::new(),
+            ticks: Vec::new(),
             colours: Vec::new(),
             filled: false,
-            told: Vec::new(),
+            values: Vec::new(),
             mark: None,
             joined: Joined::Smooth,
             margins: None,
             bars: None,
             present: None,
-            ticks: Vec::new(),
             looked: None,
         }
     }
@@ -186,7 +186,7 @@ impl ChartData {
             left: if self.guides.is_empty() { EDGE } else { LEFT },
             top: EDGE,
             right: EDGE,
-            foot: if self.below.is_empty() { EDGE } else { FOOT },
+            foot: if self.ticks.is_empty() { EDGE } else { FOOT },
             ahead: 0.,
         };
         let room = self.margins.unwrap_or(usual);
@@ -200,7 +200,7 @@ impl ChartData {
         let values = self.up.or_else(|| extent(known)).unwrap_or((0., 1.));
         let values = at_least(values, self.least);
         // The highest one carries its number.
-        let head = if self.told.is_empty() { 0. } else { 24. };
+        let head = if self.values.is_empty() { 0. } else { 24. };
         let along = Scale::new(self.across, (ground.left, ground.right));
         let ahead = self.present.as_ref().and_then(|it| it.ahead.as_ref());
         // Its end has a dot, which stays clear of the margin.
@@ -288,7 +288,7 @@ impl ChartData {
         }
         if let Joined::Straight(ink) = self.joined {
             marks.extend(self.straight(&plan, ink, colours));
-            marks.extend(self.words_below(&plan, size, colours, wide));
+            marks.extend(self.at_the_foot(&plan, size, colours, wide));
             marks.extend(self.present(&plan, ink, colours, wide));
             marks.extend(self.looked(&plan, colours));
             return marks;
@@ -317,7 +317,7 @@ impl ChartData {
             let line = vec![(from, ground.bottom - 1.), (to, ground.bottom - 1.)];
             Mark::Line(line, Pen::dots(2., 7., colours.ink_faint))
         }));
-        marks.extend(self.words_below(&plan, size, colours, wide));
+        marks.extend(self.at_the_foot(&plan, size, colours, wide));
         if let Some((x, y)) = self.mark.and_then(|x| Some((x, self.at(x)?))) {
             let spot = (along.at(x), up.at(y));
             marks.push(Mark::Disc(spot, 7., colours.card));
@@ -338,7 +338,7 @@ impl ChartData {
     }
 
     /// The short lines and the words at the foot.
-    fn words_below(
+    fn at_the_foot(
         &self,
         plan: &Plan,
         size: (f32, f32),
@@ -347,22 +347,29 @@ impl ChartData {
     ) -> Vec<Mark> {
         let ground = plan.ground;
         let on = |x: &f32| *x >= ground.left - 0.5 && *x <= ground.right + 0.5;
-        let ticks = self.ticks.iter().map(|at| plan.along.at(*at)).filter(on);
-        let ticks = ticks.map(|x| {
+        // A chart that is told its margins has room for the lines.
+        let lines = self.ticks.iter().filter(|_| self.margins.is_some());
+        let lines = lines.map(|(at, _)| plan.along.at(*at)).filter(on);
+        let lines = lines.map(|x| {
             let line = vec![(x, ground.bottom), (x, ground.bottom + 5.)];
             Mark::Line(line, Pen::new(1., colours.outline))
         });
-        let mut marks: Vec<_> = ticks.collect();
+        let mut marks: Vec<_> = lines.collect();
         let y = match self.margins {
             Some(_) => ground.bottom + UNDER,
             None => size.1 - 6.,
         };
-        for (at, name) in &self.below {
+        for (at, name) in &self.ticks {
             let half = wide(name, SMALL) / 2.;
             let x = plan.along.at(*at);
-            if !on(&x) {
+            if !on(&x) || name.is_empty() {
                 continue;
             }
+            let x = match self.margins {
+                Some(_) if name.chars().count() > LONG.0 => x.max(ground.left + LONG.1),
+                Some(_) => x.max(ground.left),
+                None => x,
+            };
             marks.push(Mark::Words {
                 at: (x.min(size.0 - half).max(half), y),
                 from: From::Middle,
@@ -499,7 +506,7 @@ impl ChartData {
             });
         }
         let mut numbers = Vec::new();
-        for (at, text) in &self.told {
+        for (at, text) in &self.values {
             let Some(value) = self.at(*at) else {
                 continue;
             };
@@ -640,7 +647,7 @@ mod tests {
             id: 1,
             name: "Something".into(),
             value: "What it says".into(),
-            told: (points.iter())
+            values: (points.iter())
                 .filter_map(|(x, y)| Some((*x, format!("{:.0}", (*y)?).into())))
                 .collect(),
             points,
@@ -648,7 +655,7 @@ mod tests {
             up: None,
             least: 5.,
             guides: vec![(0., "0".into())],
-            below: vec![(0., "first".into()), (last, "last".into())],
+            ticks: vec![(0., "first".into()), (last, "last".into())],
             colours: vec![(10., DARK.warn), (0., DARK.accent)],
             filled: true,
             mark: Some(last / 2.),
@@ -708,6 +715,39 @@ mod tests {
                 .any(|it| matches!(it, Mark::Fill(..) | Mark::Disc(..)))
         );
         assert!(data.numbers((300., 100.), &half).is_empty());
+    }
+
+    /// A tick has a short line only where there is room for it, and a word only if it is
+    /// given one. A long word keeps off the left end.
+    #[test]
+    fn a_tick_has_a_line_and_perhaps_a_word() {
+        let of = |margins| {
+            let data = ChartData {
+                across: (0., 10.),
+                ticks: vec![(0.5, "Yesterday".into()), (5., SharedString::default())],
+                margins,
+                ..ChartData::default()
+            };
+            let (size, colours) = ((220., 100.), &DARK);
+            let plan = data.plan(size);
+            let marks = data.at_the_foot(&plan, size, colours, &half);
+            let lines = marks.iter().filter(|it| matches!(it, Mark::Line(..)));
+            let words = marks.iter().filter_map(|it| match it {
+                Mark::Words { at, .. } => Some(at.0 - plan.ground.left),
+                _ => None,
+            });
+            (lines.count(), words.collect::<Vec<_>>())
+        };
+        let (lines, words) = of(None);
+        assert_eq!((lines, words.len()), (0, 1));
+        let margins = Margins {
+            left: 40.,
+            top: 10.,
+            right: 40.,
+            foot: 30.,
+            ahead: 0.,
+        };
+        assert_eq!(of(Some(margins)), (2, vec![LONG.1]));
     }
 
     #[test]

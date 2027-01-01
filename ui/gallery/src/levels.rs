@@ -77,8 +77,9 @@ fn history(id: u32, cx: &App) -> ChartData {
             names: ("+60 W".into(), "−60".into()),
             share: 0.62,
         }),
-        ticks: vec![-5.5, -4.5, -3.5, -1.5],
-        below: vec![(-5.5, "09:00".into())],
+        ticks: [(-5.5, "09:00"), (-4.5, ""), (-3.5, ""), (-1.5, "")]
+            .map(|(at, name)| (at, name.into()))
+            .to_vec(),
         present: Some(Present {
             name: "Now".into(),
             last: (0., 38.),

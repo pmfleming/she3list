@@ -18,6 +18,9 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `text` | `SharedString` | A sentence, or a few words that are no name. |
 | `note` | `SharedString` | A few quiet words beside the name or the value. |
 | `share` | `f32` | How much of a whole, from 0 to 1: of a line, of a time, of what is full. Its comment says of what. |
+| `values` | `Vec<(f64, SharedString)>` | Several of its values in words, each at its place along the line. |
+| `ticks` | `Vec<(f32, SharedString)>` | Places along a line, each with its word. |
+| `guides` | `Vec<(f64, SharedString)>` | Lines across a chart at these heights, each with its word at the left. |
 | `time` | `SharedString` | A time of day, or a length of time, as it is read. |
 | `sign` | `Sign` | One of the design's line signs. It takes the colour of the text. |
 | `icon` | `Icon` | What stands for the thing: a sign or a coloured picture. |
@@ -58,7 +61,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `position` | How a switch stands. It can also be mixed or unknown. |
 | `Trouble::Saving`, `State::Saving` | What is under way with a field is that it is being saved. It is no more than that, and `busy` would not say it. |
 | `Tone::Busy` | The tone of words about something that is at work. |
-| `tick` | Whether a row is picked, while several rows are being picked. |
+| `tick` | Whether a row is picked, while several rows are being picked. It has nothing to do with `ticks`. |
 | `chosen` | Which one of a set it is. |
 | `inside`, `seats` | Buttons too, but the word names a place: inside the search box, and the line under the name of a page. |
 | `shares`, `lower`, `upper`, `least`, `forbidden` | Shares too, each of the line, but the word says which: those of several things, the two ends of a pair, and how far what they may not take reaches. |
@@ -79,6 +82,8 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `blocked` | `locked` |
 | `wrong` | `invalid` |
 | `quiet`, `dead` | `away` |
+| `below` | `ticks` |
+| `told` | `values` |
 | `faded` | `gone` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
@@ -92,6 +97,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 |---|---|
 | `Hand::Moved::held` | The left button is down. Nobody asks what the hand has. |
 | `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
+| `Drawn::told` | Assistive technology was told of a thing that was drawn. |
 
 ## Words that are not used for a share
 
@@ -138,7 +144,7 @@ and the reason.
 | `Mile::vain` | It will be passed, and nothing happens there. |
 | `Way::broken` | What comes has a measure of its own on the chart. |
 | `Kind::Tab::open` | It is the one that is seen. |
-| `Drawn::seen`, `Drawn::told`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
+| `Drawn::seen`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
 | `KeyPress::shift`, `KeyPress::ctrl`, `KeyPress::alt`, `KeyPress::meta` | It is held down beside the key. |
 
 ## Not decided
@@ -148,7 +154,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |
 | `mark` has four meanings | What a tab tells in `TabData`, the mark on the line in `SeekData`, a number before the title in `SheetCard`, and signs in `RowData::marks`. |
 | `parts` has two meanings | The numbers of an address in `AddressData`, and keys with their signs in `KeysLine`. |
 | The light in the colour of a tone | `lamp` in `RowData`, the second half of `state` in `PageHead`. |
@@ -166,6 +171,9 @@ until the owner has decided. A new component takes the word that is in the list 
 | `AddressData::editing` | `Option<usize>` | Which of its numbers has the keys. |
 | `AddressData::invalid` | `Option<usize>` | Which of its numbers is empty or too high. |
 | `PairData::editing` | `Option<End>` | Which of the two marks has the keys. |
+| `PairData::values` | `[SharedString; 2]` | There are two, and the marks have their places. |
+| `ChartData::ticks` | `Vec<(f64, SharedString)>` | They are places of its own measure, as its points are. |
+| `SeekData::ticks` | `Vec<f32>` | They have no words. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |
 | `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |
 | `KeyPress::key` | `Key` | A key that was pressed, and not one that is drawn. |

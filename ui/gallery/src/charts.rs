@@ -43,12 +43,12 @@ fn chart(id: u32, cx: &App) -> ChartData {
         up: Some((0., 100.)),
         least: 1.,
         guides: vec![(0., "0".into()), (50., "50".into()), (100., "100 %".into())],
-        below: (0..=4)
+        ticks: (0..=4)
             .map(|it| (f64::from(it * 6), format!("{:02}:00", it * 6).into()))
             .collect(),
         colours: vec![(20., colours.selection), (0., Hue::Clay.rgba())],
         filled: true,
-        told: Vec::new(),
+        values: Vec::new(),
         mark: Some(17.5),
         ..ChartData::default()
     }
@@ -59,7 +59,7 @@ pub fn charts(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let number = |at: u32| (f64::from(at), format!("{:.0}", course(at)).into());
     let whole = ChartData {
-        told: vec![number(12), number(1), number(13)],
+        values: vec![number(12), number(1), number(13)],
         ..chart(1, cx)
     };
     let gaps = ChartData {
@@ -72,7 +72,7 @@ pub fn charts(_: &mut Window, cx: &mut App) -> AnyElement {
         up: None,
         least: 40.,
         guides: Vec::new(),
-        told: vec![number(12), number(1)],
+        values: vec![number(12), number(1)],
         ..chart(3, cx)
     };
     let nothing = ChartData {
