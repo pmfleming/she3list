@@ -38,8 +38,11 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 
 `asleep` is the only word for what cannot be used now, and it always holds the reason. A
 reason has at most 8 words; a name that is filled in counts as one, and there is no lower
-limit. `because!` makes it, and counts while the program is compiled. What only the running program
-puts together is counted there, and the tests find it.
+limit. A hyphen joins no words: "far-off" is two. `because!` makes it, and counts its sentence while
+the program is compiled. What only the running program puts together, which is a reason inside
+another one and a sentence in other words, is counted when it is made, and found by
+`frame::unsaid::nothing_unsaid` in a test that has the thing that sleeps. A sentence that is filled
+in as a name counts as one word, and nothing finds it: use `Reason::within`.
 
 ## Words that look alike and are not one idea
 
