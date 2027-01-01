@@ -32,6 +32,29 @@ A pass also finishes the buckets of applications that have ended. The store dele
 itself; a question never shows rows that are too old, also if they are still there. The
 file does not become smaller, the space is used again.
 
+### Columns for the points, later
+
+A point is stored as one JSON text, and nothing outside asks for that: on the socket it is
+made anew. The preferences have columns already. What is known for the points (1 January 2027,
+forty made-up applications, one point a minute):
+
+| | The values of a point | A day in the file |
+|---|---|---|
+| JSON, as it is | 999 bytes (measured) | 88 MB (simulated) |
+| A column for each field | about 280 bytes (estimate) | 45 to 50 MB (estimate) |
+| A typed blob | 200 to 420 bytes (estimate) | 45 to 55 MB (estimate) |
+
+- **Columns are the better choice.** The names of the fields are stored once and a zero takes
+  about a byte. Summaries read the values themselves, so the sixteen columns `m0_value` to
+  `m7_peak`, which repeat what is in the text, go away. SQL cannot read a blob, and it needs a
+  format with versions of its own.
+- **Measure first** how fast the engine writes and reads a row of some 85 columns: a batch of
+  512 points, and a page of 1000. The tests in `src/history/measure_tests.rs` and
+  `persistence_tests.rs` are a beginning. A day held up must still fit into transactions of 4 s.
+- **Decide** what a new field costs: a migration that adds a column, or a history that begins
+  empty. The graphs are those of a day, and the energy is in a table of its own.
+- `payload.rs`, its test and the text in `tests/session/measure.rs` go with it.
+
 ## How often
 
 All rates are constants in `src/rates.rs`. Reading the figures and keeping a point are two
