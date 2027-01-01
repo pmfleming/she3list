@@ -479,7 +479,9 @@ impl LogStore {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, sidecar};
+    use super::{
+        LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, integer, sidecar,
+    };
     use nm_api::params::{LogLevel, LogsParams};
     use nm_api::replies::LogPage;
     use std::os::unix::fs::PermissionsExt;
@@ -539,9 +541,10 @@ pub(crate) mod tests {
     }
 
     /// The unoptimised engine needs minutes for all rows. The ids go as far with fewer, and a
-    /// reading goes by the ids. The package is tested optimised, with every row.
+    /// reading goes by the ids. These are enough to tell a look at every row from one at the
+    /// key. The package is tested optimised, with every row.
     const ROWS: i64 = if cfg!(debug_assertions) {
-        MAX_ROWS / 100
+        MAX_ROWS / 20
     } else {
         MAX_ROWS
     };
@@ -589,7 +592,17 @@ pub(crate) mod tests {
             );
         }
 
-        // The best of a few, because a busy machine can hold up any one of them.
+        // The best of a few, because a busy machine can hold up any one of them. And no fixed
+        // time, which would say something about one machine and one build only: a look for what
+        // is new is compared with one look at every row, which cannot do without them.
+        let mut every = Duration::MAX;
+        for _ in 0..10 {
+            let start = Instant::now();
+            integer(&store.connection, "SELECT SUM(id) FROM logs")
+                .await
+                .unwrap();
+            every = every.min(start.elapsed());
+        }
         let mut again = Duration::MAX;
         for _ in 0..10 {
             let start = Instant::now();
@@ -597,12 +610,8 @@ pub(crate) mod tests {
             again = again.min(start.elapsed());
             assert_eq!((page.newest, steps), (MAX_ROWS, 1));
         }
-        // About 0.15 ms; a look at every row for the first and the last id takes 12 ms. The
-        // unoptimised engine and its few rows say nothing about either.
-        println!("a look for what is new: {again:?}");
-        if !cfg!(debug_assertions) {
-            assert!(again < Duration::from_millis(3), "{again:?}");
-        }
+        println!("a look for what is new: {again:?}, at every row: {every:?}");
+        assert!(again < every, "{again:?}, and {every:?} for every row");
 
         store
             .append(&[record(2, 3, "a rare one"), record(3, 3, "filler")], 3)

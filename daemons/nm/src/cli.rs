@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{
-    ArgAction, Args, Parser, Subcommand,
+    ArgAction, Args, CommandFactory, Parser, Subcommand,
     builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
 };
 use nm_api::params::LogLevel;
@@ -57,6 +57,40 @@ pub struct Cli {
     pub direct: bool,
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// Reads the arguments of this process, or ends it with a refusal.
+    #[must_use]
+    pub fn of_this_process() -> Self {
+        Self::try_parse().unwrap_or_else(|error| unsaid(error).exit())
+    }
+}
+
+/// The refusal names the option and the kind of fault, and nothing that was given: a password in
+/// the wrong place would get into the log of whoever called. It is made anew, because the error
+/// of a type, which quotes what it could not read, cannot be taken out of the old one.
+fn unsaid(error: clap::Error) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if error.context().next().is_none() {
+        return error; // The help or the version.
+    }
+    let mut quiet = clap::Error::new(error.kind()).with_cmd(&Cli::command());
+    for (kind, value) in error.context() {
+        let value = match (error.kind(), kind, value) {
+            (ErrorKind::UnknownArgument, ContextKind::InvalidArg, _)
+            | (ErrorKind::InvalidSubcommand, ContextKind::InvalidSubcommand, _)
+            // "To pass '…' as a value, use '-- …'".
+            | (_, ContextKind::Suggested, _) => continue,
+            // An empty one says that there was none.
+            (_, ContextKind::InvalidValue, ContextValue::String(value)) if !value.is_empty() => {
+                ContextValue::String("…".to_owned())
+            }
+            _ => value.clone(),
+        };
+        quiet.insert(kind, value);
+    }
+    quiet
 }
 
 #[derive(Subcommand)]

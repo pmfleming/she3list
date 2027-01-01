@@ -40,7 +40,7 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
     let interface =
         NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
     let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
-    let system = runtime.network_manager_connection();
+    let system = CloseOnDrop(runtime.network_manager_connection());
     let served = async {
         let connection = zbus::connection::Builder::session()
             .name(BUS_NAME)
@@ -48,15 +48,27 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
             .build()
             .await
             .context("start nm-daemon D-Bus service")?;
-        let agent = crate::daemon_secret::export_secret_agent(system.inner(), &runtime);
+        let agent = crate::daemon_secret::export_secret_agent(system.0.inner(), &runtime);
         serve(connection, &runtime, agent, stop).await
     }
     .await;
     let result = served.and(release(runtime, lanes).await);
     // Work that is late may hold the connection for long. NetworkManager would keep the agent
     // on it, and refuse that of the next daemon.
-    let _ = system.inner().clone().close().await;
+    let _ = system.0.inner().clone().close().await;
     result
+}
+
+/// The connection to the system bus, which ends with the run also when that panics or is
+/// dropped. NetworkManager would keep the agent on it, and its tasks would go on.
+struct CloseOnDrop(crate::sync_dbus::Connection);
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        let connection = self.0.inner().clone();
+        if !connection.is_closed() {
+            self.0.runtime().spawn(connection.close());
+        }
+    }
 }
 
 /// Serves until `stop`, the end of the socket listener or that of a bus, and closes the

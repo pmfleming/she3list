@@ -69,7 +69,7 @@ fn refuse(method: &str, params: &Value, place: &str, field: &str) {
             silent(&refusal, &format!("{method} {place} {value}"));
             let named = field.is_empty()
                 || refusal.contains(&format!("`{field}`"))
-                || refusal.starts_with("unknown field `a`, ");
+                || refusal.starts_with("unknown field, ");
             assert!(named, "{method} {place} {value}: {refusal}");
         }
     }
@@ -149,6 +149,105 @@ fn no_refusal_repeats_a_secret() {
         let place = format!("/settings/advanced/enterprise/{field}");
         refuse("wifi.profile.operation", &update, &place, field);
     }
+}
+
+/// A name and its value can be swapped, so the name of a field that there is not is not said.
+#[test]
+fn no_refusal_repeats_the_name_of_an_unknown_field() {
+    let update = json!({"operation": "update", "path": PATH,
+        "settings": {"advanced": {"enterprise": {}}}});
+    let target = json!({"target": {"ssid": "a"}});
+    for (method, params, place, said) in [
+        ("wifi.qr.parse", json!({}), "", "expected `payload`"),
+        ("wifi.qr.render", json!({}), "", "expected `payload`"),
+        (
+            "wifi.qr.connect",
+            json!({}),
+            "",
+            "expected one of `payload`, `remember`, `ifname`",
+        ),
+        (
+            "hotspot.start",
+            json!({}),
+            "",
+            "expected one of `ssid`, `passphrase`, ",
+        ),
+        (
+            "wifi.secret.provide",
+            json!({}),
+            "",
+            "expected one of `request_id`, ",
+        ),
+        (
+            "wifi.connectTarget",
+            json!({}),
+            "",
+            "expected one of `remember`, ",
+        ),
+        (
+            "wifi.connectTarget",
+            target,
+            "/target",
+            "expected one of `ssid`, ",
+        ),
+        (
+            "wifi.profile.operation",
+            json!({"operation": "details"}),
+            "",
+            "expected `path`",
+        ),
+        (
+            "wifi.profile.operation",
+            update.clone(),
+            "",
+            "expected `path` or `settings`",
+        ),
+        (
+            "wifi.profile.operation",
+            update.clone(),
+            "/settings",
+            "expected one of ",
+        ),
+        (
+            "wifi.profile.operation",
+            update.clone(),
+            "/settings/advanced",
+            "expected one of ",
+        ),
+        (
+            "wifi.profile.operation",
+            update,
+            "/settings/advanced/enterprise",
+            "expected one of ",
+        ),
+    ] {
+        let mut params = params;
+        params.pointer_mut(place).expect(place)["sesame"] = json!("password");
+        let refusals = refusals(method, &params);
+        assert_eq!(refusals.len(), 2, "{method} {place}");
+        for refusal in refusals {
+            silent(&refusal, &format!("{method} {place}"));
+            let said = format!("unknown field, {said}");
+            assert!(refusal.contains(&said), "{method} {place}: {refusal}");
+            let inner = place.rsplit_once("/").map_or("", |(_, name)| name);
+            let named = inner != "enterprise" || refusal.starts_with("`enterprise`: ");
+            assert!(named, "{method} {place}: {refusal}");
+        }
+    }
+}
+
+/// The same for a type of somebody else's, which refuses what it does not know.
+#[test]
+fn nor_does_what_is_read_quietly() {
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Login {
+        #[serde(rename = "password")]
+        _password: String,
+    }
+    let error = nm_api::read_quietly::<Login>(r#"{"sesame":"password"}"#, &[]).unwrap_err();
+    let expected = "unknown field, expected `password` at line 1 column 9";
+    assert_eq!(error.to_string(), expected);
 }
 
 /// These are no secrets, but they tell who somebody is and which machine it is, and a refusal

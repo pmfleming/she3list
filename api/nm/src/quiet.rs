@@ -8,6 +8,8 @@
 //! what was expected. The same is said when something else stands in the place of the whole
 //! object, and for a list, because a value in the wrong place of a list may be the secret.
 //! An open field holds no secret, or has a type of its own that is quiet.
+//! The name of a field that the type does not have is never said, because it may be a secret
+//! that changed places with the name.
 use std::{any::type_name, fmt};
 
 use serde::{
@@ -47,7 +49,8 @@ pub(crate) use quiet;
 
 /// Reads JSON as a type that is none of this crate and has a secret among its fields, such as
 /// the request that a command reads from its standard input. An error quotes nothing of what
-/// was sent, except in the fields of `open`: those hold no secret, or have a type of this crate.
+/// was sent, also not the name of an unknown field, except in the fields of `open`: those hold
+/// no secret, or have a type of this crate.
 ///
 /// # Errors
 ///
@@ -127,12 +130,65 @@ impl<E: de::Error> de::Error for Unsaid<E> {
             expected.join("`, `")
         ))
     }
-    // These name fields, and quote no value.
+    /// A name that is none of the type may be the secret.
+    fn unknown_field(_: &str, expected: Names) -> Self {
+        Self::clean(unknown_field(expected))
+    }
+    // These name fields of the type, and quote no value.
     fn invalid_length(length: usize, expected: &dyn de::Expected) -> Self {
         Self(E::invalid_length(length, expected))
     }
-    fn unknown_field(name: &str, expected: Names) -> Self {
-        Self(E::unknown_field(name, expected))
+    fn missing_field(name: &'static str) -> Self {
+        Self(E::missing_field(name))
+    }
+    fn duplicate_field(name: &'static str) -> Self {
+        Self(E::duplicate_field(name))
+    }
+}
+
+/// As `serde` says it, without the name that was sent.
+fn unknown_field(expected: Names) -> String {
+    let names = expected.join("`, `");
+    match expected {
+        [] => "unknown field, there are no fields".to_owned(),
+        [name] => format!("unknown field, expected `{name}`"),
+        [one, other] => format!("unknown field, expected `{one}` or `{other}`"),
+        _ => format!("unknown field, expected one of `{names}`"),
+    }
+}
+
+/// An error that says all but the name of an unknown field.
+#[derive(Debug)]
+pub(crate) struct Nameless<E>(E);
+impl<E> Nameless<E> {
+    pub(crate) fn into_inner(self) -> E {
+        self.0
+    }
+}
+impl<E: fmt::Display> fmt::Display for Nameless<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<E: std::error::Error> std::error::Error for Nameless<E> {}
+impl<E: de::Error> de::Error for Nameless<E> {
+    fn custom<T: fmt::Display>(text: T) -> Self {
+        Self(E::custom(text))
+    }
+    fn invalid_type(sent: Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        Self(E::invalid_type(sent, expected))
+    }
+    fn invalid_value(sent: Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        Self(E::invalid_value(sent, expected))
+    }
+    fn invalid_length(length: usize, expected: &dyn de::Expected) -> Self {
+        Self(E::invalid_length(length, expected))
+    }
+    fn unknown_variant(word: &str, expected: Names) -> Self {
+        Self(E::unknown_variant(word, expected))
+    }
+    fn unknown_field(_: &str, expected: Names) -> Self {
+        Self(E::custom(Clean(unknown_field(expected))))
     }
     fn missing_field(name: &'static str) -> Self {
         Self(E::missing_field(name))
@@ -168,14 +224,16 @@ impl<T> Quiet<T> {
     }
 }
 
-/// For an enum with a tag. Only what stands in the place of the object is closed: the fields
-/// of its variants are read as ever, and one with a secret has a type of its own.
+/// For an enum with a tag. Only what stands in the place of the object is closed, and the name
+/// of an unknown field: the fields of its variants are read as ever, and one with a secret has
+/// a type of its own.
 pub(crate) struct Outside<D>(pub(crate) D);
 impl<'de, D: Deserializer<'de>> Deserializer<'de> for Outside<D> {
-    type Error = D::Error;
-    fn deserialize_any<V: Visitor<'de>>(self, it: V) -> Result<V::Value, D::Error> {
+    type Error = Nameless<D::Error>;
+    fn deserialize_any<V: Visitor<'de>>(self, it: V) -> Result<V::Value, Self::Error> {
         let rule = Rule::Outside;
-        self.0.deserialize_any(Quiet { it, rule })
+        let read = self.0.deserialize_any(Quiet { it, rule });
+        read.map_err(Nameless)
     }
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
@@ -330,7 +388,13 @@ impl<A> Items<A> {
     /// The keys of a map are the caller's own words, so only a field of the type is named.
     /// Broken JSON, and an error that names a field already, stay as they are.
     fn in_field<E: de::Error>(&self, error: E) -> Unsaid<E> {
-        const CLEAN: [&str; 4] = ["invalid type: ", "invalid value", "unknown variant, ", "`"];
+        const CLEAN: [&str; 5] = [
+            "invalid type: ",
+            "invalid value",
+            "unknown variant, ",
+            "unknown field, ",
+            "`",
+        ];
         let text = error.to_string();
         match self.field {
             Some(field) if CLEAN.iter().any(|start| text.starts_with(start)) => {
