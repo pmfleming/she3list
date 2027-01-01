@@ -1022,6 +1022,8 @@ async fn a_history_of_another_engine_that_can_be_read_after_all_is_kept() {
     put(&vec![0xa5; sound.len()]);
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     daemon.until_history_is_away("that Turso 0.7.0 wrote").await;
+    // Time enough to delete it for a daemon that does not wait.
+    tokio::time::sleep(Duration::from_millis(700)).await;
     put(&sound);
     daemon.until(State::Ready).await;
     assert_eq!(daemon.points().await, Ok(1));
