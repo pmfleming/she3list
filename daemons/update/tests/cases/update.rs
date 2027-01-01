@@ -1,6 +1,11 @@
 use crate::common::Fixture;
 use serde_json::{Value, json};
+use shelllist_daemon_core::socket::Refused;
 use std::fs;
+use update_api::{
+    params::Action,
+    refusals::{NotStarted, WhyNot},
+};
 use update_worker::{
     deployed,
     job::{Job, now},
@@ -65,6 +70,16 @@ fn plan(f: &Fixture) -> String {
     assert_eq!(set.items.len(), 1, "{set:?}");
     assert_eq!(set.items[0].behind_days, Some(40));
     set.id
+}
+
+/// What a person is answered who asks for it.
+async fn begin(f: &Fixture, action: Action) -> Result<(), Refused<NotStarted>> {
+    let begun = update_worker::actions::begin(&f.config, &f.runner, &action).await;
+    begun.map_err(shelllist_daemon_tokio::frames::refusal)
+}
+
+fn why_not(f: &Fixture) -> Option<WhyNot> {
+    update::refusal(&f.config).err().map(|it| it.why)
 }
 
 fn attempt(f: &Fixture) -> Value {
@@ -220,29 +235,24 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     assert!(f.system_job(Job::Update(id)).await.is_err());
     assert_eq!(attempt(&f)["outcome"], "partial");
     assert_eq!(f.profile("active"), f.root().join("candidate"));
-    assert!(update::refusal(&f.config).unwrap_err().contains("recovery"));
+    assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     fs::remove_file(f.root().join("fail-restore")).unwrap();
     assert!(update::recovery_pending(&f.config));
-    assert!(update::refusal(&f.config).unwrap_err().contains("recover"));
+    assert_eq!(why_not(&f), Some(WhyNot::NeedsRecovery));
     f.effect("systemctl", "systemctl");
-    let recover = br#"{"action":"recover"}"#;
     // Admission: refused while a rebuild or update holds the deployment lock.
     let held = update_worker::fs::lock(&f.config.deployment_lock, false)
         .unwrap()
         .unwrap();
-    let error = update_worker::actions::request(&f.config, &f.runner, recover)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("already running"), "{error:#}");
+    let refused = begin(&f, Action::Recover).await.unwrap_err();
+    assert_eq!(refused, Refused::Said(NotStarted::Running));
     // The unit itself also refuses rather than waiting or skipping silently.
     let error = f.system_job(Job::Recover).await.unwrap_err();
     assert!(error.to_string().contains("deployment lock"), "{error:#}");
     assert!(transaction::Transaction::path(&f.config).exists());
     drop(held);
     // Otherwise the request starts only the fixed recovery unit.
-    update_worker::actions::request(&f.config, &f.runner, recover)
-        .await
-        .unwrap();
+    begin(&f, Action::Recover).await.unwrap();
     assert_eq!(
         f.calls().last().unwrap(),
         &[
@@ -252,31 +262,15 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
             "nixos-update-recover.service"
         ]
     );
-    for invalid in [
-        &br#"{"action":"recover","plan":"0123456789abcdef"}"#[..],
-        br#"{"action":"recover","tool":"codex"}"#,
-        br#"{"action":"recover","unit":"sshd.service"}"#,
-    ] {
-        assert!(
-            update_worker::actions::request(&f.config, &f.runner, invalid)
-                .await
-                .is_err()
-        );
-    }
     // The unit's job restores the original system under both locks.
     f.system_job(Job::Recover).await.unwrap();
     assert_eq!(f.profile("active"), f.root().join("original"));
     assert_eq!(f.profile("profile"), f.root().join("original"));
     assert!(!update::recovery_pending(&f.config));
-    assert!(
-        update::refusal(&f.config).is_ok(),
-        "Update is offered again"
-    );
+    assert_eq!(why_not(&f), None, "Update is offered again");
     let calls = f.calls().len();
-    let error = update_worker::actions::request(&f.config, &f.runner, recover)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("No interrupted deployment"));
+    let refused = begin(&f, Action::Recover).await.unwrap_err();
+    assert_eq!(refused, Refused::Said(NotStarted::NothingToRecover));
     assert_eq!(
         f.calls().len(),
         calls,
@@ -285,4 +279,52 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     assert_eq!(Job::parse(&["recover".into()]).unwrap(), Job::Recover);
     assert!(Job::parse(&["recover".into(), "now".into()]).is_err());
     assert_eq!(Job::Recover.operation(), "recover");
+}
+
+/// Only the units that are written down here are started, with nothing of the caller in them.
+#[tokio::test]
+async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() {
+    let f = approved().await;
+    f.effect("systemctl", "systemctl");
+    let plan = plan(&f);
+    let apply = format!("nixos-update-apply@{plan}.service");
+    for (action, unit) in [
+        (Action::CheckSystem, "nixos-update-check-all.service"),
+        (Action::CheckAiTools, "nixos-ai-tools-check.service"),
+        (
+            Action::CheckApplications,
+            "nixos-update-application-releases.service",
+        ),
+        (Action::CheckPackages, "nixos-package-availability.service"),
+        (Action::Update { plan: plan.clone() }, &apply),
+    ] {
+        begin(&f, action).await.unwrap();
+        let started = ["--no-block", "--job-mode=fail", "start", unit];
+        assert_eq!(f.calls().last().unwrap(), &started);
+    }
+    let calls = f.calls().len();
+    let update = |plan: &str| Action::Update { plan: plan.into() };
+    for plan in ["", "0123456789ABCDEF", "../../etc/passwd", "a b"] {
+        let refused = begin(&f, update(plan)).await.unwrap_err();
+        assert!(matches!(refused, Refused::Invalid { .. }), "{plan}");
+    }
+    let refused = begin(&f, update("0123456789abcdef")).await.unwrap_err();
+    assert_eq!(refused, Refused::Said(NotStarted::Changed));
+    let held = update_worker::fs::lock(&f.config.deployment_lock, false)
+        .unwrap()
+        .unwrap();
+    for action in [update(&plan), Action::Reboot] {
+        let refused = begin(&f, action).await.unwrap_err();
+        assert_eq!(refused, Refused::Said(NotStarted::Running));
+    }
+    drop(held);
+    fs::write(f.config.flake_directory.join("flake.lock"), b"{}").unwrap();
+    let refused = begin(&f, update(&plan)).await.unwrap_err();
+    let why = NotStarted::Blocked(WhyNot::LockChanged);
+    assert_eq!(refused, Refused::Said(why));
+    f.point_at_candidate(&f.config.active_system);
+    let refused = begin(&f, Action::Reboot).await.unwrap_err();
+    let why = NotStarted::Blocked(WhyNot::OtherNextBoot);
+    assert_eq!(refused, Refused::Said(why));
+    assert_eq!(f.calls().len(), calls, "nothing was started");
 }

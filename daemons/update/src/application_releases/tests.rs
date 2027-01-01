@@ -1,6 +1,5 @@
 use super::{
-    FILE, FRESH_SECONDS, MAX_BYTES, MAX_REQUESTS, RETRY_SECONDS, Source, check_with_metadata, load,
-    report,
+    FRESH_SECONDS, MAX_REQUESTS, RETRY_SECONDS, Source, check_with_metadata, load, report,
 };
 use crate::{
     config::Config, fs, job::now, test_config::config, test_metadata::Metadata as Fake,
@@ -9,6 +8,33 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::{collections::BTreeMap, time::Duration};
+use update_api::{
+    observations::CheckedRelease,
+    software::{Applications, Installed, Release},
+};
+
+/// What is installed, when the system says so.
+fn known(config: &Config) -> Vec<Installed> {
+    match report(config) {
+        Applications::Known(inventory) => inventory.packages,
+        Applications::Unknown { why } => panic!("{why}"),
+    }
+}
+fn named(config: &Config, name: &str) -> Installed {
+    let mut packages = known(config).into_iter();
+    packages.find(|it| it.package.name == name).unwrap()
+}
+fn releases(config: &Config) -> Vec<Option<Release>> {
+    known(config).into_iter().map(|it| it.release).collect()
+}
+/// What the last checks left behind.
+fn kept(config: &Config) -> Vec<CheckedRelease> {
+    let database = config
+        .state_directory
+        .join(shelllist_update_store::FILE_NAME);
+    let releases = shelllist_update_store::public::releases(&database);
+    releases.unwrap().unwrap_or_default()
+}
 
 fn github(repo: &str) -> Source {
     Source::Github {
@@ -169,15 +195,15 @@ async fn system_versions_flow_from_generation_through_release_cache() {
     };
     let at = now();
     assert_eq!(check_with_metadata(&config, &client, at).await.unwrap(), 0);
-    let view = report(&config);
-    let packages = view["packages"].as_array().unwrap();
-    let kernel = packages.iter().find(|p| p["name"] == "linux").unwrap();
-    assert_eq!(kernel["version"], "6.18.9");
-    assert_eq!(kernel["release"]["version"], "6.19.2");
-    assert_eq!(kernel["release"]["source"], Source::KernelStable.url());
-    let compositor = packages.iter().find(|p| p["name"] == "hyprland").unwrap();
-    assert_eq!(compositor["version"], "0.53.0");
-    assert_eq!(compositor["release"]["version"], "0.54.0");
+    let kernel = named(&config, "linux");
+    let release = kernel.release.unwrap();
+    assert_eq!(kernel.package.version.as_deref(), Some("6.18.9"));
+    assert_eq!(release.version.as_deref(), Some("6.19.2"));
+    assert_eq!(release.source, Source::KernelStable.url());
+    let compositor = named(&config, "hyprland");
+    let release = compositor.release.unwrap();
+    assert_eq!(compositor.package.version.as_deref(), Some("0.53.0"));
+    assert_eq!(release.version.as_deref(), Some("0.54.0"));
     assert_eq!(client.requests.lock().unwrap().len(), 2);
     assert_eq!(
         check_with_metadata(&config, &Fake::default(), at + FRESH_SECONDS)
@@ -185,16 +211,10 @@ async fn system_versions_flow_from_generation_through_release_cache() {
             .unwrap(),
         1
     );
-    let failed = report(&config);
-    let kernel = failed["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == "linux")
-        .unwrap();
-    assert_eq!(kernel["release"]["version"], "6.19.2");
-    assert_eq!(kernel["release"]["stale"], true);
-    assert_eq!(kernel["release"]["checked_at"], at);
+    let failed = named(&config, "linux").release.unwrap();
+    assert_eq!(failed.version.as_deref(), Some("6.19.2"));
+    assert!(failed.stale);
+    assert_eq!(failed.checked_at, Some(at));
 }
 #[test]
 fn catalogues_select_numeric_stable_versions_only() {
@@ -337,14 +357,16 @@ async fn catalogue_sources_populate_status_and_replace_obsolete_github_identity(
         0
     );
     assert_eq!(client.requests.lock().unwrap().len(), 2);
-    assert_eq!(load(&config.state_directory).unwrap().entries.len(), 2);
-    let view = report(&config);
-    for index in [0, 1] {
-        assert_eq!(view["packages"][index]["release"]["version"], "1.17.0");
-        assert!(view["packages"][index]["release"]["error"].is_null());
+    assert_eq!(load(&config.state_directory).unwrap().len(), 2);
+    let found = releases(&config);
+    for release in &found[..2] {
+        let release = release.as_ref().unwrap();
+        assert_eq!(release.version.as_deref(), Some("1.17.0"));
+        assert_eq!(release.error, None);
     }
-    assert_eq!(view["packages"][2]["release"]["version"], "50.0");
-    assert!(view["packages"][3]["release"].is_null());
+    let gnome = found[2].as_ref().unwrap();
+    assert_eq!(gnome.version.as_deref(), Some("50.0"));
+    assert!(found[3].is_none());
 }
 
 #[tokio::test]
@@ -367,19 +389,16 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
         0
     );
     assert_eq!(client.requests.lock().unwrap().len(), 1);
-    let bytes = std::fs::read(config.state_directory.join(FILE)).unwrap();
-    let view = report(&config);
-    assert_eq!(view["packages"][0]["release"]["version"], "2.0");
-    assert_eq!(view["packages"][1]["release"]["version"], "2.0");
-    assert_eq!(view["packages"][0]["version"], "1.0");
-    assert!(view["packages"][0].get("release_source").is_none());
-    assert!(view.get("latest_version").is_none());
-    assert_eq!(view["packages"][0]["release"]["stale"], false);
-    assert!(view["packages"][2]["release"].is_null());
-    assert_eq!(
-        std::fs::read(config.state_directory.join(FILE)).unwrap(),
-        bytes
-    );
+    let before = kept(&config);
+    let found = known(&config);
+    for installed in &found[..2] {
+        let release = installed.release.as_ref().unwrap();
+        assert_eq!(release.version.as_deref(), Some("2.0"));
+        assert!(!release.stale);
+    }
+    assert_eq!(found[0].package.version.as_deref(), Some("1.0"));
+    assert!(found[2].release.is_none());
+    assert_eq!(kept(&config), before, "a report changes nothing");
     let offline = Fake::default();
     assert_eq!(
         check_with_metadata(&config, &offline, expires)
@@ -387,11 +406,11 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
             .unwrap(),
         1
     );
-    let view = report(&config);
-    assert_eq!(view["packages"][0]["release"]["version"], "2.0");
-    assert_eq!(view["packages"][0]["release"]["checked_at"], at);
-    assert_eq!(view["packages"][0]["release"]["stale"], true);
-    assert!(view["packages"][0]["release"]["error"].is_string());
+    let old = releases(&config).remove(0).unwrap();
+    assert_eq!(old.version.as_deref(), Some("2.0"));
+    assert_eq!(old.checked_at, Some(at));
+    assert!(old.stale);
+    assert!(old.error.is_some());
     check_with_metadata(&config, &offline, expires + 1)
         .await
         .unwrap();
@@ -400,14 +419,13 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
         check_with_metadata(&config, &client, retry).await.unwrap(),
         0
     );
-    let recovered = report(&config);
-    assert!(recovered["packages"][0]["release"]["error"].is_null());
+    let recovered = releases(&config).remove(0).unwrap();
+    assert_eq!(recovered.error, None);
     // A future observation after a clock correction is not called fresh.
-    assert_eq!(recovered["packages"][0]["release"]["stale"], true);
+    assert!(recovered.stale);
     inventory(&config, &[Some(github("different/app"))]);
-    let view = report(&config);
-    assert!(view["packages"][0]["release"]["version"].is_null());
-    assert!(view["packages"][0]["release"]["checked_at"].is_null());
+    let other = releases(&config).remove(0).unwrap();
+    assert_eq!((other.version, other.checked_at), (None, None));
 }
 #[tokio::test]
 async fn request_budget_is_fair_and_lock_collision_does_not_fetch() {
@@ -453,7 +471,7 @@ async fn cancellation_leaves_last_atomic_observation_and_releases_lock() {
         ..Default::default()
     };
     check_with_metadata(&config, &client, now()).await.unwrap();
-    let before = std::fs::read(config.state_directory.join(FILE)).unwrap();
+    let before = kept(&config);
     assert!(
         tokio::time::timeout(
             Duration::from_millis(10),
@@ -462,10 +480,7 @@ async fn cancellation_leaves_last_atomic_observation_and_releases_lock() {
         .await
         .is_err()
     );
-    assert_eq!(
-        std::fs::read(config.state_directory.join(FILE)).unwrap(),
-        before
-    );
+    assert_eq!(kept(&config), before);
     assert!(
         fs::lock(
             &config.state_directory.join("application-releases.lock"),
@@ -476,29 +491,63 @@ async fn cancellation_leaves_last_atomic_observation_and_releases_lock() {
     );
 }
 #[test]
-fn corrupt_oversized_and_symlink_caches_do_not_hide_local_versions() {
+fn a_broken_store_does_not_hide_what_is_installed() {
     let root = tempfile::tempdir().unwrap();
     let config = config(root.path());
     inventory(&config, &[Some(github("owner/app"))]);
     std::fs::create_dir(&config.state_directory).unwrap();
-    let path = config.state_directory.join(FILE);
-    for bytes in [
-        b"invalid".to_vec(),
-        vec![b' '; MAX_BYTES as usize + 1],
-        br#"{"schema_version":2,"entries":[]}"#.to_vec(),
-    ] {
-        std::fs::write(&path, &bytes).unwrap();
-        let report = report(&config);
-        assert_eq!(report["available"], true);
-        assert_eq!(report["packages"][0]["version"], "1.0");
-        assert!(report["packages"][0]["release"]["version"].is_null());
-        assert_eq!(
-            report["packages"][0]["release"]["error"],
-            "Release cache unavailable"
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
+    let path = config
+        .state_directory
+        .join(shelllist_update_store::FILE_NAME);
+    std::fs::write(&path, "invalid").unwrap();
+    let found = known(&config).remove(0);
+    assert_eq!(found.package.version.as_deref(), Some("1.0"));
+    let release = found.release.unwrap();
+    assert_eq!(release.version, None);
+    assert_eq!(release.error.as_deref(), Some("Release cache unavailable"));
+    assert!(release.stale);
+    assert_eq!(std::fs::read(&path).unwrap(), b"invalid");
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
     assert!(load(&config.state_directory).is_err());
+}
+#[test]
+fn a_record_that_breaks_a_rule_is_not_believed() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let good = CheckedRelease {
+        source: github("owner/app").into(),
+        version: Some("2.0".into()),
+        checked_at: Some(90),
+        attempted_at: 100,
+        error: None,
+    };
+    let load = |release: &CheckedRelease| {
+        fs::private_directory(&config.state_directory).unwrap();
+        let database = config
+            .state_directory
+            .join(shelllist_update_store::FILE_NAME);
+        let row = ("row".to_owned(), serde_json::to_string(release).unwrap());
+        shelllist_update_store::Store::open(&database, true, true)
+            .unwrap()
+            .replace("releases", &[row])
+            .unwrap();
+        load(&config.state_directory)
+    };
+    assert_eq!(load(&good).unwrap()[0].stored(), good);
+    let broken: [fn(&mut CheckedRelease); 8] = [
+        |it| it.version = Some("bad\nversion".into()),
+        |it| it.version = None,
+        |it| it.checked_at = None,
+        |it| it.checked_at = Some(253_402_300_800),
+        |it| it.attempted_at = 0,
+        |it| it.error = Some("x".repeat(513)),
+        |it| it.source = github("../app").into(),
+        |it| (it.version, it.checked_at) = (None, None),
+    ];
+    for (index, breaks) in broken.into_iter().enumerate() {
+        let mut release = good.clone();
+        breaks(&mut release);
+        assert!(load(&release).is_err(), "{index}");
+    }
 }

@@ -53,13 +53,8 @@ impl System<'_> {
         }
         Ok(())
     }
-    fn invalidate_readiness(&self) -> Result<()> {
-        crate::readiness::publish(&self.delayed(), None)?;
-        Ok(())
-    }
-    /// Readers must see not-ready before any candidate artifact is retired.
+    /// What the retired lane left behind is never acted on.
     fn retire_legacy(&self) -> Result<()> {
-        self.invalidate_readiness()?;
         self.clear(LEGACY)
     }
 
@@ -99,19 +94,11 @@ impl System<'_> {
                 .exists(),
             "legacy transaction present; recover with the previous worker before migration"
         );
-        // Older workers never published the public projection. Do not infer
-        // ready from legacy fragments while migrating; a check revalidates it.
-        if crate::fs::optional_metadata(&self.delayed().join(shelllist_update_status::FILE_NAME))?
-            .is_none()
-        {
-            self.invalidate_readiness()?;
-        }
         if *job == Job::Recover {
             self.status.phase(Phase::Recovering)?;
         }
         crate::rollback::recover(self.config, self.runner).await?;
         if let Job::Approve(manifest, deployed) = job {
-            self.invalidate_readiness()?;
             return self.approve(manifest, deployed.as_deref()).await;
         }
         // A stop during one recovery must not start another: the journal stays.

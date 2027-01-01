@@ -124,16 +124,8 @@ async fn the_retired_scheduled_lane_leaves_nothing_actionable() {
         fs::write(delayed.join(name), "legacy").unwrap();
     }
     std::os::unix::fs::symlink(f.root().join("candidate"), delayed.join("system")).unwrap();
-    let candidate = shelllist_update_status::Candidate {
-        revision: "legacy".into(),
-        source_hash: "a".repeat(64),
-        lock_hash: "b".repeat(64),
-        base_hash: "c".repeat(64),
-        created_at: 1,
-        auto_apply: true,
-        system: f.root().join("candidate"),
-    };
-    update_worker::readiness::publish(&delayed, Some(candidate)).unwrap();
+    // Nothing reads this one any more, so it stays as it is.
+    fs::write(delayed.join("readiness.json"), "legacy").unwrap();
     assert!(f.system_job(stale_update()).await.is_err());
     for name in [
         "queue.json",
@@ -150,10 +142,7 @@ async fn the_retired_scheduled_lane_leaves_nothing_actionable() {
             "{name}"
         );
     }
-    let public =
-        shelllist_update_status::Readiness::decode(&f.read("state/delayed/readiness.json"))
-            .unwrap();
-    assert!(!public.ready && public.candidate.is_none());
+    assert_eq!(f.read("state/delayed/readiness.json"), b"legacy");
     // Nothing was discovered, built or staged.
     assert!(f.calls().is_empty());
     assert_eq!(f.profile("profile"), f.root().join("original"));

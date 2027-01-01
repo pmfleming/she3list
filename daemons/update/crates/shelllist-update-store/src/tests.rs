@@ -1,5 +1,5 @@
 use super::{FILE_NAME, JobState, Path, PathBuf, PermissionsExt, RunRecord, Store, block_on, fs};
-use shelllist_update_status::HISTORY_DAYS;
+use shelllist_update_status::{HISTORY_DAYS, Lane, Phase};
 
 #[test]
 fn subprocess_writer() {
@@ -47,11 +47,11 @@ fn process_death_and_concurrent_writers_preserve_committed_runs() {
 }
 
 fn record(id: &str) -> RunRecord {
-    serde_json::from_value(serde_json::json!({
-        "schema_version":1,"lane":"system","notification_owner":"desktop","components":[],
-        "job":{"schema_version":1,"id":id,"operation":"run-delayed","status":"completed","phase":"staged",
-        "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
-    })).unwrap()
+    let mut run = update_api::examples::run();
+    (run.lane, run.components) = (Lane::System, Vec::new());
+    (run.job.id, run.job.phase, run.job.error) = (id.into(), Phase::Staged, None);
+    (run.job.started_at, run.job.finished_at) = (1, Some(2));
+    run
 }
 
 /// Toggle write access to the directory and the database/WAL/shared-memory files.
@@ -84,32 +84,6 @@ fn same_owner_reader_sees_committed_wal_without_database_write_access() {
     assert!(reader.publish(&record("forbidden")).is_err());
     drop(reader);
     read_only(root.path(), &path, false);
-}
-
-#[test]
-fn import_is_atomic_idempotent_and_preserves_invalid_sources() {
-    let root = tempfile::tempdir().unwrap();
-    let history = root.path().join("history");
-    fs::create_dir(&history).unwrap();
-    fs::write(history.join("one.json"), record("one").encode().unwrap()).unwrap();
-    fs::write(history.join("bad.json"), b"broken").unwrap();
-    let path = root.path().join(FILE_NAME);
-    let store = Store::open(&path, true, false).unwrap();
-    store.import_history(&history).unwrap();
-    store.publish(&record("two")).unwrap();
-    store.import_history(&history).unwrap();
-    assert_eq!(store.runs().unwrap().len(), 2);
-    assert_eq!(store.observations("import-errors").unwrap().len(), 1);
-    assert_eq!(fs::read(history.join("bad.json")).unwrap(), b"broken");
-    drop(store);
-    assert_eq!(
-        Store::open(&path, false, false)
-            .unwrap()
-            .runs()
-            .unwrap()
-            .len(),
-        2
-    );
 }
 
 #[test]
@@ -178,7 +152,7 @@ fn retention_caps_terminal_runs_but_preserves_live_processes() {
             // A newer flood of clean no-change checks must not evict them.
             for i in 0..120 {
                 let mut run = record(&format!("check-{i}"));
-                run.job.phase = shelllist_update_status::Phase::Current;
+                run.job.phase = Phase::Current;
                 run.job.started_at = now - i;
                 run.job.finished_at = Some(now - i);
                 store.put_run(&run)?;

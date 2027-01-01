@@ -1,6 +1,6 @@
-//! Finite metadata-only checks. Status/UI reads only the bounded atomic cache.
+//! Finite metadata-only checks. What is shown is only what the last of them found.
 mod catalogue;
-mod inventory;
+pub(crate) mod inventory;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -11,19 +11,18 @@ use crate::{
     vendor::discovery::{Http, Metadata},
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use source::Source;
 use std::{collections::BTreeSet, path::Path, time::Duration};
+use update_api::{
+    observations::CheckedRelease,
+    software::{Applications, Installed, Inventory, Release},
+};
 
-const MAX_BYTES: u64 = 512 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_REQUESTS: usize = 32;
 const FRESH_SECONDS: u64 = 6 * 3600;
 const RETRY_SECONDS: u64 = 3600;
-const FILE: &str = "application-releases.json";
 
-#[derive(Deserialize, Serialize)]
 struct Entry {
     source: Source,
     version: Option<String>,
@@ -31,60 +30,42 @@ struct Entry {
     attempted_at: u64,
     error: Option<String>,
 }
-#[derive(Deserialize, Serialize)]
-struct Cache {
-    schema_version: u32,
-    entries: Vec<Entry>,
-}
-impl Default for Cache {
-    fn default() -> Self {
+impl From<CheckedRelease> for Entry {
+    fn from(stored: CheckedRelease) -> Self {
         Self {
-            schema_version: 1,
-            entries: Vec::new(),
+            source: stored.source.into(),
+            version: stored.version,
+            checked_at: stored.checked_at,
+            attempted_at: stored.attempted_at,
+            error: stored.error,
+        }
+    }
+}
+impl Entry {
+    fn stored(&self) -> CheckedRelease {
+        CheckedRelease {
+            source: self.source.clone().into(),
+            version: self.version.clone(),
+            checked_at: self.checked_at,
+            attempted_at: self.attempted_at,
+            error: self.error.clone(),
         }
     }
 }
 fn stamp(at: u64) -> bool {
     (1..253402300800).contains(&at)
 }
-fn load(directory: &Path) -> Result<Cache> {
+fn load(directory: &Path) -> Result<Vec<Entry>> {
     let database = directory.join(shelllist_update_store::FILE_NAME);
-    if let Some(rows) = shelllist_update_store::public::namespace(
-        &database,
-        shelllist_update_store::public::Namespace::Releases,
-    )? {
-        let entries = rows
-            .into_iter()
-            .map(|(key, payload)| -> Result<Entry> {
-                let entry: Entry = serde_json::from_str(&payload)?;
-                ensure!(
-                    serde_json::to_string(&entry.source)? == key,
-                    "Release identity mismatch"
-                );
-                Ok(entry)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        return validate(Cache {
-            schema_version: 1,
-            entries,
-        });
-    }
-    let path = directory.join(FILE);
-    match fs::optional_bounded_json(&path, MAX_BYTES, "Release cache exceeds size limit")? {
-        Some(cache) => validate(cache),
-        None => Ok(Cache::default()),
-    }
+    let releases = shelllist_update_store::public::releases(&database)?;
+    let entries = releases.into_iter().flatten().map(Entry::from);
+    validate(entries.collect())
 }
-fn validate(cache: Cache) -> Result<Cache> {
-    ensure!(
-        serde_json::to_vec(&cache)?.len() as u64 <= MAX_BYTES,
-        "Release cache exceeds size limit"
-    );
+fn validate(entries: Vec<Entry>) -> Result<Vec<Entry>> {
     let mut sources = BTreeSet::new();
     ensure!(
-        cache.schema_version == 1
-            && cache.entries.len() <= MAX_ENTRIES
-            && cache.entries.iter().all(|entry| entry.source.validate()
+        entries.len() <= MAX_ENTRIES
+            && entries.iter().all(|entry| entry.source.validate()
                 && sources.insert(&entry.source)
                 && stamp(entry.attempted_at)
                 && entry.checked_at.is_none_or(stamp)
@@ -94,71 +75,66 @@ fn validate(cache: Cache) -> Result<Cache> {
                 && (entry.version.is_some() || entry.error.is_some())),
         "Invalid release cache"
     );
-    Ok(cache)
+    Ok(entries)
 }
-fn save(directory: &Path, cache: &Cache) -> Result<()> {
-    let bytes = serde_json::to_vec(cache)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
-        "Release cache exceeds size limit"
-    );
-    let entries = cache
-        .entries
-        .iter()
-        .map(|entry| {
-            Ok((
-                serde_json::to_string(&entry.source)?,
-                serde_json::to_string(entry)?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
+fn save(directory: &Path, entries: &[Entry]) -> Result<()> {
+    let rows = entries.iter().map(|entry| {
+        let stored = entry.stored();
+        let key = serde_json::to_string(&stored.source)?;
+        Ok((key, serde_json::to_string(&stored)?))
+    });
     shelllist_update_store::Store::open(
         &directory.join(shelllist_update_store::FILE_NAME),
         true,
         true,
     )?
-    .replace("releases", &entries)?;
-    fs::atomic_write(&directory.join(FILE), &bytes, 0o644)
+    .replace("releases", &rows.collect::<Result<Vec<_>>>()?)
 }
 
-/// Export the authoritative namespace, including validated legacy data before import.
-pub(crate) fn export(directory: &Path, destination: &Path) -> Result<()> {
-    fs::write_json(&destination.join(FILE), &load(directory)?, 0o644)
-}
-
-pub(crate) fn report(config: &Config) -> Value {
+pub(crate) fn report(config: &Config) -> Applications {
     let inventory = match inventory::read(&config.active_system) {
         Ok(inventory) => inventory,
         Err(error) => {
-            return json!({"available":false,
-            "active_system":null,"observed_at":null,"packages":[],"total":0,"error":format!("{error:#}")});
+            return Applications::Unknown {
+                why: format!("{error:#}"),
+            };
         }
     };
-    let cache = load(&config.state_directory);
+    let checked = load(&config.state_directory);
     let at = now();
-    let packages: Vec<_> = inventory.packages.into_iter().map(|mut package| {
-        let release = package.release_source.take().map(|source| {
-                let entry = cache
-                    .as_ref()
-                    .ok()
-                    .and_then(|cache| cache.entries.iter().find(|entry| entry.source == source));
-                let error = cache
-                    .as_ref()
-                    .err()
-                    .map(|_| "Release cache unavailable")
-                    .or_else(|| entry.and_then(|entry| entry.error.as_deref()));
-                json!({"version":entry.and_then(|entry| entry.version.as_ref()), "source":source.url(),
-                    "checked_at":entry.and_then(|entry| entry.checked_at),
-                    "attempted_at":entry.map(|entry| entry.attempted_at),
-                    "stale":error.is_some() || !entry.and_then(|entry| entry.checked_at).is_some_and(|checked| recent(checked, at, FRESH_SECONDS)),
-                    "error":error})
-        });
-        let mut value = json!(package);
-        value["release"] = release.unwrap_or(Value::Null);
-        value
-    }).collect();
-    json!({"available":true,"active_system":inventory.active,"observed_at":at,
-        "packages":packages,"total":inventory.total,"error":null})
+    let packages = inventory.packages.into_iter().map(|mut package| Installed {
+        release: package
+            .release_source
+            .take()
+            .map(|source| release(&source, &checked, at)),
+        package: package.shown(),
+    });
+    Applications::Known(Inventory {
+        active_system: inventory.active.to_string_lossy().into_owned(),
+        observed_at: at,
+        packages: packages.collect(),
+        total: u32::try_from(inventory.total).unwrap_or(u32::MAX),
+    })
+}
+fn release(source: &Source, checked: &Result<Vec<Entry>>, at: u64) -> Release {
+    let entry = checked
+        .as_ref()
+        .ok()
+        .and_then(|entries| entries.iter().find(|entry| entry.source == *source));
+    let error = match checked {
+        Ok(_) => entry.and_then(|entry| entry.error.clone()),
+        Err(_) => Some("Release cache unavailable".into()),
+    };
+    let checked_at = entry.and_then(|entry| entry.checked_at);
+    let fresh = checked_at.is_some_and(|checked| recent(checked, at, FRESH_SECONDS));
+    Release {
+        version: entry.and_then(|entry| entry.version.clone()),
+        source: source.url(),
+        checked_at,
+        attempted_at: entry.map(|entry| entry.attempted_at),
+        stale: error.is_some() || !fresh,
+        error,
+    }
 }
 
 /// The installed CLI supplies embedded paths/CA roots, never arbitrary endpoints.
@@ -191,18 +167,16 @@ async fn check_with_metadata(config: &Config, client: &impl Metadata, at: u64) -
         .collect();
     // A broken cache may be replaced by fresh observations, never trusted as
     // release evidence. Removed/changed sources cannot supply another identity.
-    let mut cache = load(&config.state_directory).unwrap_or_default();
-    let previous_count = cache.entries.len();
-    cache
-        .entries
-        .retain(|entry| sources.contains(&entry.source));
-    if cache.entries.len() != previous_count {
-        save(&config.state_directory, &cache)?;
+    let mut entries = load(&config.state_directory).unwrap_or_default();
+    let previous_count = entries.len();
+    entries.retain(|entry| sources.contains(&entry.source));
+    if entries.len() != previous_count {
+        save(&config.state_directory, &entries)?;
     }
     let mut due: Vec<_> = sources
         .into_iter()
         .filter_map(|source| {
-            let entry = cache.entries.iter().find(|entry| entry.source == source);
+            let entry = entries.iter().find(|entry| entry.source == source);
             let attempted = entry.map_or(0, |entry| entry.attempted_at);
             let interval = if entry.is_some_and(|entry| entry.error.is_some()) {
                 RETRY_SECONDS
@@ -217,12 +191,9 @@ async fn check_with_metadata(config: &Config, client: &impl Metadata, at: u64) -
     due.sort();
     let mut failed = false;
     for (_, source) in due.into_iter().take(MAX_REQUESTS) {
-        let previous = cache
-            .entries
-            .iter()
-            .position(|entry| entry.source == source);
+        let previous = entries.iter().position(|entry| entry.source == source);
         let mut entry = previous
-            .map(|index| cache.entries.remove(index))
+            .map(|index| entries.remove(index))
             .unwrap_or(Entry {
                 source,
                 version: None,
@@ -232,8 +203,8 @@ async fn check_with_metadata(config: &Config, client: &impl Metadata, at: u64) -
             });
         entry.refresh(client, at).await;
         failed |= entry.error.is_some();
-        cache.entries.push(entry);
-        save(&config.state_directory, &cache)?;
+        entries.push(entry);
+        save(&config.state_directory, &entries)?;
     }
     Ok(i32::from(failed))
 }

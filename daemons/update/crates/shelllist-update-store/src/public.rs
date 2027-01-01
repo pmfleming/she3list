@@ -1,94 +1,61 @@
-//! Fixed public observations across the system/user ownership boundary.
-//! No caller supplies a database path, SQL, namespace string or privileged action
-//! over the socket. Private stores and producer reads stay local.
+//! What root has written down, for a person who may not open its database.
+//!
+//! [`serve`] answers one connection of `update_api::observations`, and the functions here ask
+//! it. Root itself, a test and whoever names another database read the file.
 use crate::{FILE_NAME, Store};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-use shelllist_update_status::RunRecord;
+use shelllist_daemon_core::{
+    BlockingCaller,
+    api::CallTo,
+    blocking_caller::NoAnswer,
+    socket::{Answer, Refused},
+};
+use shelllist_daemon_tokio::frames::{Asker, FrameLimits, serve_connection};
+use shelllist_update_status::{JobStatus, Lane, RunRecord, Stored};
 use std::{
-    io::{Read, Write},
-    net::Shutdown,
     os::unix::{fs::MetadataExt, net::UnixStream},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
+};
+use update_api::{
+    UpdateObservations,
+    generations::JobSeen,
+    observations::{self, CheckedRelease, Handler, LaneJob, Unreadable},
 };
 
 pub const SOCKET: &str = "/run/nixos-update-observations.sock";
 pub const DATABASE: &str = "/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db";
-const MAX_REPLY: usize = 96 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(2);
-type Rows = Vec<(String, String)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Namespace {
-    Jobs,
-    Releases,
+/// The runs that are kept. `None` here and below: the worker has not written any yet.
+pub fn history(database: &Path) -> Result<Option<Vec<RunRecord>>> {
+    static MEMO: Memo<Option<Vec<RunRecord>>> = Memo::new();
+    read::<observations::History>(database, &MEMO, local_history)
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Request {
-    History,
-    Namespace(Namespace),
+/// The last run of each lane, each of them once.
+pub fn jobs(database: &Path) -> Result<Option<Vec<LaneJob>>> {
+    static MEMO: Memo<Option<Vec<LaneJob>>> = Memo::new();
+    read::<observations::Jobs>(database, &MEMO, local_jobs)
 }
-impl Request {
-    fn wire(self) -> &'static [u8] {
-        match self {
-            Self::History => b"1H",
-            Self::Namespace(Namespace::Jobs) => b"1J",
-            Self::Namespace(Namespace::Releases) => b"1R",
-        }
-    }
-    fn decode(bytes: &[u8]) -> Result<Self> {
-        match bytes {
-            b"1H" => Ok(Self::History),
-            b"1J" => Ok(Self::Namespace(Namespace::Jobs)),
-            b"1R" => Ok(Self::Namespace(Namespace::Releases)),
-            _ => anyhow::bail!("Unsupported observation request"),
-        }
-    }
+/// The newest releases that the last checks found.
+pub fn releases(database: &Path) -> Result<Option<Vec<CheckedRelease>>> {
+    static MEMO: Memo<Option<Vec<CheckedRelease>>> = Memo::new();
+    read::<observations::Releases>(database, &MEMO, local_releases)
 }
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct History {
-    pub runs: Vec<RunRecord>,
-    pub errors: Vec<String>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Payload {
-    History(Option<History>),
-    Jobs(Option<Rows>),
-    Releases(Option<Rows>),
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reply {
-    version: u8,
-    result: std::result::Result<Payload, String>,
-}
-
-pub fn namespace(path: &Path, namespace: Namespace) -> Result<Option<Rows>> {
-    let reply = read(path, Request::Namespace(namespace))?;
-    match (namespace, reply) {
-        (Namespace::Jobs, Payload::Jobs(rows)) | (Namespace::Releases, Payload::Releases(rows)) => {
-            Ok(rows)
-        }
-        _ => anyhow::bail!("Observation response type mismatch"),
-    }
-}
-pub fn history(path: &Path) -> Result<Option<History>> {
-    match read(path, Request::History)? {
-        Payload::History(history) => Ok(history),
-        _ => anyhow::bail!("Observation response type mismatch"),
-    }
-}
-fn read(path: &Path, request: Request) -> Result<Payload> {
-    if path == Path::new(DATABASE) && !rustix::process::geteuid().is_root() {
-        MEMO.read(Path::new(DATABASE), request, Clock::now(), || {
-            remote(Path::new(SOCKET), request)
-        })
+fn read<M>(
+    database: &Path,
+    memo: &Memo<M::Result>,
+    local: fn(&Path) -> Result<M::Result>,
+) -> Result<M::Result>
+where
+    M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
+    M::Result: Clone,
+{
+    if database == Path::new(DATABASE) && !rustix::process::geteuid().is_root() {
+        memo.read(database, Clock::now(), || remote::<M>(Path::new(SOCKET)))
     } else {
-        local(path, request)
+        local(database)
     }
 }
 /// The stat identity of the published database and its WAL. A committed write
@@ -154,47 +121,45 @@ impl Clock {
         }
     }
 }
-type Remembered = (Request, Revision, Instant, Payload);
-/// Unprivileged callers' last reply per request. Each socket read starts a
-/// sandboxed root reader that opens the store and may ship the whole history,
-/// so an unchanged, settled store is answered from memory instead.
-struct Memo(Mutex<Vec<Remembered>>);
-static MEMO: Memo = Memo(Mutex::new(Vec::new()));
-impl Memo {
-    fn read(
-        &self,
-        database: &Path,
-        request: Request,
-        clock: Clock,
-        fetch: impl FnOnce() -> Result<Payload>,
-    ) -> Result<Payload> {
+/// The last answer to one question of a person who may not open the database. Each question
+/// starts a program of root that opens the store and may send the whole history, so an
+/// unchanged, settled store is answered from memory instead.
+struct Memo<T>(Mutex<Option<(Revision, Instant, T)>>);
+impl<T: Clone> Memo<T> {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+    fn read(&self, database: &Path, clock: Clock, fetch: impl FnOnce() -> Result<T>) -> Result<T> {
         // Observed before the read: a write racing it changes the revision, so
         // the next call reads again instead of trusting this reply for it.
         let revision = Revision::observe(database, clock.wall);
-        let entries = || {
-            self.0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
+        let last = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(revision) = &revision
-            && let Some((.., payload)) = entries().iter().find(|(seen, known, at, _)| {
-                *seen == request
-                    && known == revision
-                    && clock.monotonic.saturating_duration_since(*at) < MEMO_AGE
-            })
+            && let Some((known, at, answer)) = &*last()
+            && known == revision
+            && clock.monotonic.saturating_duration_since(*at) < MEMO_AGE
         {
-            return Ok(payload.clone());
+            return Ok(answer.clone());
         }
         let result = fetch();
-        let mut entries = entries();
-        entries.retain(|(seen, ..)| *seen != request);
-        if let (Some(revision), Ok(payload)) = (revision, &result) {
-            entries.push((request, revision, clock.monotonic, payload.clone()));
-        }
+        *last() = match (revision, &result) {
+            (Some(revision), Ok(answer)) => Some((revision, clock.monotonic, answer.clone())),
+            _ => None,
+        };
         result
     }
 }
-fn remote(address: &Path, request: Request) -> Result<Payload> {
+fn remote<M>(address: &Path) -> Result<M::Result>
+where
+    M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
+{
+    let end = Instant::now() + DEADLINE;
+    let stream = connect(address, 0).context("Connect to system observation reader")?;
+    ask::<M>(stream, end)
+}
+/// Connects to a socket of the system. Whoever listens there has to be `owner`, which is root
+/// everywhere but in a test.
+pub fn connect(address: &Path, owner: u32) -> Result<UnixStream> {
     let socket = rustix::net::socket_with(
         rustix::net::AddressFamily::UNIX,
         rustix::net::SocketType::STREAM,
@@ -203,141 +168,146 @@ fn remote(address: &Path, request: Request) -> Result<Payload> {
     )?;
     // Nonblocking connect also bounds admission when the activation queue is full.
     rustix::net::connect(&socket, &rustix::net::SocketAddrUnix::new(address)?)
-        .context("Connect to system observation reader")?;
-    let mut stream = UnixStream::from(socket);
+        .with_context(|| format!("Connect to {}", address.display()))?;
+    let stream = UnixStream::from(socket);
+    let uid = rustix::net::sockopt::socket_peercred(&stream)?.uid;
     ensure!(
-        rustix::net::sockopt::socket_peercred(&stream)?
-            .uid
-            .is_root(),
-        "Untrusted observation reader"
+        uid.as_raw() == owner,
+        "Somebody else listens at {}",
+        address.display()
     );
     stream.set_nonblocking(false)?;
-    exchange(&mut stream, request)
+    Ok(stream)
 }
-fn local(path: &Path, request: Request) -> Result<Payload> {
-    match request {
-        Request::Namespace(namespace) => {
-            let (name, wrap): (&str, fn(Option<Rows>) -> Payload) = match namespace {
-                Namespace::Jobs => ("jobs", Payload::Jobs),
-                Namespace::Releases => ("releases", Payload::Releases),
-            };
-            Ok(wrap(Store::read_namespace(path, name, true)?))
+fn ask<M>(stream: UnixStream, end: Instant) -> Result<M::Result>
+where
+    M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
+{
+    let left = || end.saturating_duration_since(Instant::now());
+    let mut reader = BlockingCaller::over(UpdateObservations, stream, left())
+        .context("Ask the system observation reader")?;
+    reader.call::<M>(&(), left()).map_err(|error| match error {
+        NoAnswer::Refused(Refused::Said(Unreadable { why })) => anyhow::Error::msg(why),
+        error => anyhow::anyhow!("System observation reader: {error}"),
+    })
+}
+fn local_jobs(path: &Path) -> Result<Option<Vec<LaneJob>>> {
+    Ok(Store::read_namespace(path, "jobs", true)?.map(|rows| lanes(&rows)))
+}
+fn local_releases(path: &Path) -> Result<Option<Vec<CheckedRelease>>> {
+    let rows = Store::read_namespace(path, "releases", true)?;
+    let decode = |(_, payload): &(String, String)| Ok(serde_json::from_str(payload)?);
+    rows.map(|rows| rows.iter().map(decode).collect())
+        .transpose()
+}
+/// Every lane has its own answer, so that one broken record does not hide the others.
+fn lanes(rows: &[(String, String)]) -> Vec<LaneJob> {
+    let job = |lane: Lane| {
+        let Some((_, payload)) = rows.iter().find(|(key, _)| key == lane.as_str()) else {
+            return JobSeen::NotRecorded;
+        };
+        match JobStatus::decode(payload.as_bytes()) {
+            Ok(job) => JobSeen::Recorded(Box::new(job)),
+            Err(error) => JobSeen::Unreadable {
+                why: error.to_string(),
+            },
         }
-        Request::History => {
-            match std::fs::symlink_metadata(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Payload::History(None));
-                }
-                metadata => {
-                    metadata?;
-                }
-            }
-            let store = Store::open(path, false, true)?;
-            if !store.has_namespace("history")? {
-                return Ok(Payload::History(None));
-            }
-            Ok(Payload::History(Some(History {
-                runs: store.runs()?,
-                errors: store
-                    .observations("import-errors")?
-                    .into_iter()
-                    .map(|(_, error)| error)
-                    .collect(),
-            })))
-        }
+    };
+    let lanes = Lane::ALL.iter();
+    lanes
+        .map(|&lane| LaneJob {
+            lane,
+            job: job(lane),
+        })
+        .collect()
+}
+fn local_history(path: &Path) -> Result<Option<Vec<RunRecord>>> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        metadata => metadata?,
+    };
+    let store = Store::open(path, false, true)?;
+    if !store.has_namespace("history")? {
+        return Ok(None);
+    }
+    Ok(Some(store.runs()?))
+}
+
+/// Serves one connection that systemd has accepted. The program around it gives the
+/// directory; the caller can name nothing. systemd bounds the lifetime of a connection, how
+/// many there are, the memory and the privileges.
+pub async fn serve(directory: &Path, stream: tokio::net::UnixStream) -> Result<()> {
+    let reader = Arc::new(Reader {
+        directory: directory.into(),
+    });
+    serve_connection(
+        stream,
+        reader,
+        FrameLimits::default(),
+        std::future::pending(),
+    )
+    .await
+}
+
+struct Reader {
+    directory: PathBuf,
+}
+
+shelllist_daemon_tokio::serve_tables! {
+    service: Reader;
+    daemon: UpdateObservations;
+    tables: [observations];
+}
+
+impl Reader {
+    async fn read<T: Send + 'static>(
+        &self,
+        local: fn(&Path) -> Result<T>,
+    ) -> Answer<T, Unreadable> {
+        let directory = self.directory.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            trusted(&directory)?;
+            local(&directory.join(FILE_NAME))
+        });
+        read.await
+            .map_err(anyhow::Error::from)
+            .flatten()
+            .map_err(|error| {
+                Refused::Said(Unreadable {
+                    why: format!("{error:#}"),
+                })
+            })
     }
 }
 
-/// One accepted systemd connection. The executable supplies its embedded state
-/// directory; the client supplies only one of three versioned two-byte opcodes.
-/// systemd bounds connection lifetime, concurrency, memory and privileges.
-pub fn serve(directory: &Path, mut input: impl Read, mut output: impl Write) -> Result<()> {
-    let mut bytes = Vec::new();
-    input.by_ref().take(3).read_to_end(&mut bytes)?;
-    let result = Request::decode(&bytes).and_then(|request| {
-        use std::os::unix::fs::MetadataExt;
-        match std::fs::symlink_metadata(directory) {
-            Ok(metadata) => ensure!(
-                metadata.is_dir()
-                    && metadata.uid() == rustix::process::geteuid().as_raw()
-                    && metadata.mode() & 0o022 == 0,
-                "Untrusted system observation directory"
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        local(&directory.join(FILE_NAME), request)
-    });
-    let reply = Reply {
-        version: 1,
-        result: result.map_err(|error| format!("{error:#}")),
-    };
-    let mut encoded = Limited(Vec::new());
-    if serde_json::to_writer(&mut encoded, &reply).is_err() {
-        encoded.0.clear();
-        serde_json::to_writer(
-            &mut encoded,
-            &Reply {
-                version: 1,
-                result: Err("Observation response exceeds byte limit".into()),
-            },
-        )?;
+fn trusted(directory: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(directory) {
+        Ok(metadata) => ensure!(
+            metadata.is_dir()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
+                && metadata.mode() & 0o022 == 0,
+            "Untrusted system observation directory"
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
-    output.write_all(&(encoded.0.len() as u32).to_be_bytes())?;
-    output.write_all(&encoded.0)?;
-    output.flush()?;
     Ok(())
 }
-struct Limited(Vec<u8>);
-impl Write for Limited {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_REPLY - self.0.len() {
-            return Err(std::io::Error::other("Observation byte limit"));
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+
+impl Handler for Reader {
+    type Caller = Asker;
+
+    async fn history(&self, (): (), _: Asker) -> Answer<Option<Vec<RunRecord>>, Unreadable> {
+        self.read(local_history).await
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+
+    async fn jobs(&self, (): (), _: Asker) -> Answer<Option<Vec<LaneJob>>, Unreadable> {
+        self.read(local_jobs).await
     }
-}
-struct Timed<'a> {
-    stream: &'a mut UnixStream,
-    end: Instant,
-}
-impl Read for Timed<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        let remaining = self
-            .end
-            .checked_duration_since(Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "Observation reader timed out")
-            })?;
-        self.stream.set_read_timeout(Some(remaining))?;
-        self.stream.read(bytes)
+
+    async fn releases(&self, (): (), _: Asker) -> Answer<Option<Vec<CheckedRelease>>, Unreadable> {
+        self.read(local_releases).await
     }
-}
-fn exchange(stream: &mut UnixStream, request: Request) -> Result<Payload> {
-    let end = Instant::now() + DEADLINE;
-    stream.set_write_timeout(Some(DEADLINE))?;
-    stream.write_all(request.wire())?;
-    stream.shutdown(Shutdown::Write)?;
-    let mut reader = Timed { stream, end };
-    let mut size = [0; 4];
-    reader
-        .read_exact(&mut size)
-        .context("Read system observation response")?;
-    let size = u32::from_be_bytes(size) as usize;
-    ensure!(size <= MAX_REPLY, "Observation response exceeds byte limit");
-    let mut bytes = vec![0; size];
-    reader.read_exact(&mut bytes)?;
-    let reply: Reply = serde_json::from_slice(&bytes)?;
-    ensure!(
-        reply.version == 1,
-        "Unsupported observation response version"
-    );
-    reply.result.map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]

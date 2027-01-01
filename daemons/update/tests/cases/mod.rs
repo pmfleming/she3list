@@ -1,7 +1,7 @@
 mod http;
 mod manifest;
 mod process;
-mod readiness;
+mod reader;
 mod source;
 mod source_graph;
 mod state;

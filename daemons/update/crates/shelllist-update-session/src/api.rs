@@ -1,127 +1,153 @@
-//! Update routes and their wire error vocabulary stay together.
-use crate::{
-    updates::{history, overview},
-    worker,
-};
-use serde_json::Value;
+//! What the session may ask, one function for each method.
+use std::{path::Path, time::Duration};
 
-pub async fn dispatch(method: &str, params: Value) -> Value {
-    let (result, code) = match method {
-        "updates.getPackagePolicy" => {
-            (worker::package_policy(params).await, "package-policy-error")
-        }
-        "updates.setPackagePolicy" => (
-            worker::set_package_policy(params).await,
-            "package-policy-error",
-        ),
-        "updates.listGenerations" => (
-            worker::generations(params, false).await,
-            "generation-list-error",
-        ),
-        "updates.getGeneration" => (
-            worker::generations(params, true).await,
-            "generation-detail-error",
-        ),
-        "updates.getOverview" => (overview::get(params).await, "update-overview-error"),
-        "updates.readLog" => (history::read_log(params).await, "update-log-error"),
-        "updates.queryHistory" => (history::query(params).await, "update-history-error"),
-        "updates.runAction" => (crate::actions::run(params).await, "update-action-error"),
-        _ => return unsupported_method(method),
-    };
-    reply(result, code)
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Answer, Never, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{Asker, States, refusal};
+use update_api::{
+    actions::Begin,
+    generations::{GenerationPage, Generations},
+    history::{HistoryPage, RunLog},
+    overview::{Overview, UpdateState},
+    params::{
+        Action, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
+        PolicyChange, PolicyParams,
+    },
+    policy, reader,
+    refusals::{NoGenerations, NoHistory, NoLog, NoPolicy, NoWorker, NotSaved, NotStarted},
+    runs::valid_run_id,
+    session::{Changed, Handler},
+    software::{PackagePolicy, Software},
+};
+
+use crate::{
+    Config,
+    state::StateStore,
+    updates::{self, history, overview},
+    worker::{self, PATIENCE},
+};
+
+/// Root has less than this to answer, and the caller waits longer.
+const ROOT_PATIENCE: Duration = Duration::from_secs(5);
+
+pub(crate) struct UpdateDaemon {
+    pub config: Config,
+    pub state: StateStore,
 }
 
-fn reply(result: anyhow::Result<Value>, code: &str) -> Value {
-    match result {
-        Ok(data) => success(data),
-        Err(error) => self::error(
-            if code == "update-history-error" && error.is::<history::StaleCursor>() {
-                "update-history-cursor-stale"
-            } else {
-                code
-            },
-            error.to_string(),
-        ),
+impl UpdateDaemon {
+    fn worker(&self) -> &Path {
+        &self.config.worker
+    }
+
+    async fn look(&self) -> UpdateState {
+        updates::refresh(&self.state, &self.config.state_dir).await
     }
 }
 
-const IDENTITY: shelllist_daemon_core::ApiIdentity =
-    shelllist_daemon_core::ApiIdentity::new("bar-api", shelllist_daemon_core::CONTRACT_VERSION);
-pub(crate) fn success(data: Value) -> Value {
-    shelllist_daemon_core::success(IDENTITY, data)
-}
-pub(crate) fn error(code: &str, message: impl Into<String>) -> Value {
-    shelllist_daemon_core::error(
-        IDENTITY,
-        shelllist_daemon_core::ApiError::new(code, message),
-    )
-}
-fn unsupported_method(method: &str) -> Value {
-    error(
-        "unsupported-method",
-        format!("Unsupported bar-api method: {method}"),
-    )
-}
+impl Handler for UpdateDaemon {
+    type Caller = Asker;
 
-#[cfg(test)]
-mod tests {
-    use super::{dispatch, history::StaleCursor, reply};
-    use serde_json::json;
+    async fn refresh(&self, (): (), _: Asker) -> Answer<UpdateState, Never> {
+        Ok(self.look().await)
+    }
 
-    #[tokio::test]
-    async fn read_routes_preserve_error_codes_and_reject_invalid_requests_before_effects() {
-        let large = "x".repeat(16385);
-        for (method, params, code) in [
-            (
-                "updates.getOverview",
-                json!({"unexpected":true}),
-                "update-overview-error",
-            ),
-            (
-                "updates.readLog",
-                json!({"unexpected":true}),
-                "update-log-error",
-            ),
-            (
-                "updates.getPackagePolicy",
-                json!({"package":large}),
-                "package-policy-error",
-            ),
-            (
-                "updates.setPackagePolicy",
-                json!({"package":large}),
-                "package-policy-error",
-            ),
-            (
-                "updates.listGenerations",
-                json!({"generation":1}),
-                "generation-list-error",
-            ),
-            (
-                "updates.getGeneration",
-                json!({}),
-                "generation-detail-error",
-            ),
-        ] {
-            let response = dispatch(method, params).await;
-            assert_eq!(response["error"]["code"], code, "{method}");
-        }
-        assert_eq!(
-            dispatch("updates.unknown", json!({})).await,
-            crate::api::unsupported_method("updates.unknown")
+    async fn overview(&self, (): (), _: Asker) -> Answer<Overview, Never> {
+        overview::get(&self.config).await.map_err(refusal)
+    }
+
+    async fn history(&self, params: HistoryParams, _: Asker) -> Answer<HistoryPage, NoHistory> {
+        let page = history::query(&self.config, params).await;
+        page.map_err(refusal)
+    }
+
+    async fn log(&self, params: LogParams, _: Asker) -> Answer<RunLog, NoLog> {
+        let log = history::read_log(&self.config, params).await;
+        log.map_err(refusal)
+    }
+
+    async fn generations(
+        &self,
+        params: GenerationsParams,
+        _: Asker,
+    ) -> Answer<Generations, NoGenerations> {
+        let list = worker::ask::<reader::List>(self.worker(), params, PATIENCE).await;
+        list.map_err(|why| why.said(NoGenerations::Worker))
+    }
+
+    async fn generation(
+        &self,
+        params: GenerationParams,
+        _: Asker,
+    ) -> Answer<GenerationPage, NoGenerations> {
+        let page = worker::ask::<reader::Page>(self.worker(), params, PATIENCE).await;
+        page.map_err(|why| why.said(NoGenerations::Worker))
+    }
+
+    async fn package_policy(
+        &self,
+        params: PolicyParams,
+        _: Asker,
+    ) -> Answer<Option<PackagePolicy>, NoPolicy> {
+        let policy = worker::ask::<reader::Policy>(self.worker(), params, PATIENCE).await;
+        policy.map_err(|why| why.said(NoPolicy::Worker))
+    }
+
+    async fn set_package_policy(
+        &self,
+        params: PolicyChange,
+        _: Asker,
+    ) -> Answer<PackagePolicy, NotSaved> {
+        let system = &self.config.system;
+        let set = worker::ask_root::<_, policy::Set>(
+            update_api::UpdatePolicy,
+            system.policy.clone(),
+            system.owner,
+            params,
+            ROOT_PATIENCE,
         );
-        assert_eq!(
-            reply(Ok(json!({"history":{}})), "unused"),
-            crate::api::success(json!({"history":{}}))
+        set.await.map_err(|why| why.said(NotSaved::Worker))
+    }
+
+    async fn run_action(&self, action: Action, _: Asker) -> Answer<(), NotStarted> {
+        let system = &self.config.system;
+        let asked = format!("{action:?}");
+        let begin = worker::ask_root::<_, Begin>(
+            update_api::UpdateActions,
+            system.actions.clone(),
+            system.owner,
+            action,
+            ROOT_PATIENCE,
         );
-        for (error, expected) in [
-            (anyhow::anyhow!("invalid"), "update-history-error"),
-            (StaleCursor.into(), "update-history-cursor-stale"),
-        ] {
-            assert_eq!(
-                reply(Err(error), "update-history-error")["error"]["code"],
-                expected
-            );
+        begin
+            .await
+            .map_err(|why| why.said(NotStarted::Worker))
+            .inspect(|()| tracing::info!(action = asked, "root has begun"))
+    }
+
+    async fn open(&self, params: OpenParams, _: Asker) -> Answer<(), Never> {
+        if params.run_id.as_ref().is_some_and(|it| !valid_run_id(it)) {
+            return Err(Refused::Invalid {
+                field: field_name!("run_id"),
+                rule: Rule::Form,
+            });
         }
+        let opened = updates::open(&self.config, &params).await;
+        opened.map_err(refusal)
+    }
+
+    async fn software(&self, (): (), _: Asker) -> Answer<Software, NoWorker> {
+        let software = worker::ask::<reader::Software>(self.worker(), (), PATIENCE).await;
+        software.map_err(|why| why.any().said(|worker| worker))
+    }
+
+    /// Nobody begins with a state that nobody has looked at yet.
+    async fn changed(&self, (): (), _: Asker) -> Answer<States<Changed>, Never> {
+        if !self.state.is_known() {
+            self.look().await;
+        }
+        States::of(self.state.subscribe())
     }
 }

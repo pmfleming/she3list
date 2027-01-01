@@ -41,7 +41,7 @@ impl Registry {
         );
         let mut ids = std::collections::BTreeSet::new();
         for package in &self.packages {
-            package.policy.validate()?;
+            crate::policy::validate(&package.policy)?;
             ensure!(
                 ids.insert(&package.policy.package),
                 "duplicate package policy"

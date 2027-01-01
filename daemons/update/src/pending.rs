@@ -8,9 +8,11 @@ use crate::{
     package_plan::Plan,
     policy::{Candidate, Lane, Policy},
     upstream,
+    vendor::Comparison,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use shelllist_update_status::Stored;
 use shelllist_update_status::pending::{
     FILE_NAME, PendingItem, PendingSet, SCHEMA_VERSION, WaitingItem, identity,
 };
@@ -164,7 +166,7 @@ fn inputs(config: &Config, now: u64, set: &mut PendingSet) {
                 target: Some(eligible.revision.clone()),
                 from_at,
                 to_at: Some(eligible.at),
-                channel: input.channel.into(),
+                channel: input.channel.to_string(),
                 behind_days: input.behind_days,
                 since: None,
             });
@@ -176,7 +178,7 @@ fn inputs(config: &Config, now: u64, set: &mut PendingSet) {
                 from,
                 to: Some(short(&latest.revision)),
                 eligible_at,
-                channel: Some(input.channel.into()),
+                channel: Some(input.channel.to_string()),
                 behind_days: input.behind_days,
             });
         }
@@ -240,8 +242,8 @@ fn push_package(
             from_at: None,
             to_at: None,
             channel: policy.source.clone(),
-            behind_days: behind["days"].as_u64(),
-            since: behind["since"].as_u64(),
+            behind_days: behind.as_ref().and_then(|it| it.days),
+            since: behind.as_ref().and_then(|it| it.since),
         });
     }
     if policy.pin.is_some() {
@@ -266,7 +268,7 @@ fn push_package(
             to: Some(latest.version.clone()),
             eligible_at,
             channel: Some(policy.source.clone()),
-            behind_days: behind["days"].as_u64(),
+            behind_days: behind.as_ref().and_then(|it| it.days),
         });
     }
 }
@@ -291,8 +293,8 @@ fn tools(config: &Config, now: u64, previous: Option<&PendingSet>, set: &mut Pen
         if tool.hold.is_some()
             || pinned.contains(&tool.tool)
             || !matches!(
-                tool.comparison.as_deref(),
-                Some("newer" | "rebuild" | "available")
+                tool.comparison,
+                Some(Comparison::Newer | Comparison::Rebuild | Comparison::Available)
             )
         {
             continue;
@@ -402,6 +404,7 @@ mod tests {
     use super::{CheckRecord, compute, due, record_check};
     use crate::test_packages::{candidate, record, register};
     use serde_json::json;
+    use shelllist_update_status::Stored;
 
     #[test]
     fn checks_run_once_per_boot_then_daily_and_never_need_a_build() {

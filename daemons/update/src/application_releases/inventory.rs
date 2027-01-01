@@ -4,6 +4,7 @@ use crate::fs;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::path::Path;
+use update_api::software;
 
 const MANIFEST: &str = "etc/shelllist/application-inventory.json";
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -18,27 +19,48 @@ pub(super) struct Inventory {
     #[serde(skip)]
     pub(super) total: usize,
 }
-#[derive(Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Package {
-    scope: String,
-    name: String,
-    version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    package_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    store_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    desktop_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    vendor_tool: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    update_route: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    channel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+#[derive(Deserialize, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(default)]
+pub(crate) struct Package {
+    pub scope: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub package_id: Option<String>,
+    pub store_path: Option<String>,
+    pub desktop_ids: Vec<String>,
+    pub kind: Option<String>,
+    pub vendor_tool: Option<String>,
+    pub update_route: Option<String>,
+    pub channel: Option<String>,
+    /// Where it is made, for what is made here.
+    pub local_repo: Option<String>,
     pub release_source: Option<Source>,
+}
+impl Package {
+    pub fn shown(self) -> software::Package {
+        software::Package {
+            scope: self.scope,
+            name: self.name,
+            version: self.version,
+            package_id: self.package_id,
+            store_path: self.store_path,
+            desktop_ids: self.desktop_ids,
+            kind: self.kind,
+            vendor_tool: self.vendor_tool,
+            update_route: self.update_route,
+            channel: self.channel,
+        }
+    }
+}
+/// What was installed with a system, also with one from before some of it was written down.
+/// `None`: nothing was.
+pub(crate) fn recorded(system: &Path) -> Option<Vec<Package>> {
+    #[derive(Deserialize)]
+    struct Recorded {
+        packages: Vec<Package>,
+    }
+    let recorded: Recorded = crate::generations::document(system, MANIFEST).ok()?;
+    Some(recorded.packages)
 }
 fn field(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
@@ -91,7 +113,7 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{MANIFEST, MAX_BYTES, read};
+    use super::{MANIFEST, MAX_BYTES, read, software};
     use serde_json::json;
     #[test]
     fn catalog_identity_metadata_is_preserved_and_validated() {
@@ -109,8 +131,17 @@ mod tests {
         };
         write(package.clone());
         assert_eq!(
-            serde_json::to_value(&read(root.path()).unwrap().packages[0]).unwrap(),
-            package
+            read(root.path()).unwrap().packages.remove(0).shown(),
+            software::Package {
+                scope: "system".into(),
+                name: "editor".into(),
+                version: Some("1.0".into()),
+                store_path: Some("/nix/store/abc-editor-1.0".into()),
+                desktop_ids: vec!["editor.desktop".into()],
+                kind: Some("command-line".into()),
+                vendor_tool: Some("codex".into()),
+                ..software::Package::default()
+            }
         );
         for (field, value) in [
             ("store_path", json!("/tmp/editor")),

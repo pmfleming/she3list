@@ -394,6 +394,7 @@ impl Effect {
             ["admin", command @ ..] => {
                 return update_worker::cli::administer_as(&config, command).await;
             }
+            ["read"] => return update_worker::cli::read(config).await,
             ["host-name"] => println!("{}", config.host_name),
             ["resolve-packages"] => println!(
                 "{}",
@@ -411,7 +412,7 @@ impl Effect {
                 update_worker::manifest::command(&config, &args[1..]).await?
             ),
             ["ai-tools", ..] => match Operation::parse(&args[1..])? {
-                Operation::Status(_) => println!(
+                Operation::Status => println!(
                     "{}",
                     serde_json::to_string_pretty(&update_worker::vendor::reports(&config))?
                 ),

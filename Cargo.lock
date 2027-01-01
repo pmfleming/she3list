@@ -7363,18 +7363,21 @@ dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
+ "clap",
  "futures",
  "notify",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "shelllist-update-store",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "update-api",
  "update-worker",
  "zbus 6.5.0",
 ]
@@ -7385,6 +7388,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "update-api",
 ]
 
 [[package]]
@@ -7394,11 +7398,14 @@ dependencies = [
  "anyhow",
  "futures",
  "rustix 1.1.6",
- "serde",
  "serde_json",
+ "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "tempfile",
+ "tokio",
  "turso",
+ "update-api",
 ]
 
 [[package]]
@@ -8856,10 +8863,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "shelllist-update-store",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "update-api",
 ]
 
 [[package]]

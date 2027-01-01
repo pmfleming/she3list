@@ -1,7 +1,10 @@
 use crate::vendor::{Operation, Tool};
 use anyhow::{Context, Result, bail, ensure};
 pub use shelllist_update_status::Phase;
-use shelllist_update_status::{JOB_SCHEMA_VERSION, JobState, JobStatus};
+use shelllist_update_status::{
+    ComponentResult, HISTORY_VERSION, JOB_SCHEMA_VERSION, JobState, JobStatus, Lane,
+    NotificationOwner, RunRecord, Stored, pending::valid_plan,
+};
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -73,11 +76,7 @@ impl Job {
             ("check-all", []) => Self::CheckAll { daily: false },
             ("check-all", [schedule]) if schedule == "daily" => Self::CheckAll { daily: true },
             ("update", [plan]) => {
-                ensure!(
-                    plan.len() == 16
-                        && plan.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
-                    "update requires a pending plan identity"
-                );
+                ensure!(valid_plan(plan), "update requires a pending plan identity");
                 Self::Update(plan.clone())
             }
             ("recover", []) => Self::Recover,
@@ -130,11 +129,11 @@ impl Job {
     pub fn family(&self) -> &'static str {
         if self.is_ai() { "ai-tools" } else { "system" }
     }
-    pub fn lane(&self) -> &'static str {
-        if matches!(self, Self::Vendor(Operation::Stale)) {
-            "ai-tools-stale"
-        } else {
-            self.family()
+    pub fn lane(&self) -> Lane {
+        match self {
+            Self::Vendor(Operation::Stale) => Lane::AiToolsStale,
+            Self::Vendor(_) => Lane::AiTools,
+            _ => Lane::System,
         }
     }
 }
@@ -159,10 +158,12 @@ impl Outcome {
 
 pub struct Status {
     record: JobStatus,
+    lane: Lane,
     path: PathBuf,
-    history_directory: Option<PathBuf>,
-    pub notification_owner: shelllist_update_status::NotificationOwner,
-    pub components: Vec<shelllist_update_status::ComponentResult>,
+    /// The state directory of a run that goes into the history.
+    state: Option<PathBuf>,
+    pub notification_owner: NotificationOwner,
+    pub components: Vec<ComponentResult>,
 }
 impl Status {
     /// Hold the family lock before publishing status, and retain it on return.
@@ -178,7 +179,7 @@ impl Status {
             return Ok(None);
         };
         let mut status = Self::new(jobs.join(format!("{}.json", job.lane())), job)?;
-        status.history_directory = Some(state.join("history"));
+        status.state = Some(state.into());
         status.save()?;
         Ok(Some((held, status)))
     }
@@ -211,8 +212,9 @@ impl Status {
                 process_start,
                 error: None,
             },
+            lane: job.lane(),
             path,
-            history_directory: None,
+            state: None,
             notification_owner: Default::default(),
             components: Vec::new(),
         })
@@ -225,20 +227,15 @@ impl Status {
     fn save(&self) -> Result<()> {
         // History is published first so replacing a lane never erases its run.
         // Display storage failure must not retry or misreport an applied update.
-        if let Some(directory) = &self.history_directory {
-            let record = shelllist_update_status::RunRecord {
-                schema_version: shelllist_update_status::HISTORY_VERSION,
-                lane: self
-                    .path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
+        if let Some(state) = &self.state {
+            let record = RunRecord {
+                schema_version: HISTORY_VERSION,
+                lane: self.lane,
                 notification_owner: self.notification_owner,
                 job: self.record.clone(),
                 components: self.components.clone(),
             };
-            if let Err(error) = crate::history::publish(directory, &record) {
+            if let Err(error) = crate::history::publish(state, &record) {
                 eprintln!(
                     "Update history publication failed (execution outcome unchanged): {error:#}"
                 );

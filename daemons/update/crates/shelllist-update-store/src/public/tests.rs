@@ -1,104 +1,112 @@
-use super::{DEADLINE, MAX_REPLY, Namespace, Payload, Reply, Request, exchange, remote, serve};
+use super::{DEADLINE, Memo, ask, remote, serve};
 use crate::{FILE_NAME, Store};
-use shelllist_update_status::RunRecord;
-use std::io::{Read, Write};
+use anyhow::Result;
+use shelllist_daemon_core::api::CallTo;
+use shelllist_update_status::{Lane, Phase, RunRecord, Stored};
 use std::{
     fs,
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
-        net::UnixListener,
+        net::{UnixListener, UnixStream},
         process::CommandExt,
     },
-    process::Command,
-};
-use std::{
-    os::unix::net::UnixStream,
     path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
+use update_api::{
+    UpdateObservations, examples,
+    generations::JobSeen,
+    observations::{History, Jobs, Releases, Unreadable},
+};
 
-fn request(directory: &Path, input: &[u8]) -> Reply {
-    let mut output = Vec::new();
-    serve(directory, input, &mut output).unwrap();
-    let length = u32::from_be_bytes(output[..4].try_into().unwrap()) as usize;
-    assert_eq!(length, output.len() - 4);
-    serde_json::from_slice(&output[4..]).unwrap()
+/// Asks a reader of its own, as systemd starts one for each connection.
+fn request<M>(directory: &Path) -> Result<M::Result>
+where
+    M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
+{
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| answer(directory, theirs));
+        ask::<M>(ours, Instant::now() + DEADLINE)
+    })
+}
+fn answer(directory: &Path, stream: UnixStream) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        stream.set_nonblocking(true).unwrap();
+        let stream = tokio::net::UnixStream::from_std(stream).unwrap();
+        serve(directory, stream).await.unwrap();
+    });
 }
 fn record() -> RunRecord {
-    serde_json::from_value(serde_json::json!({
-        "schema_version":1,"lane":"system","notification_owner":"desktop","components":[],
-        "job":{"schema_version":1,"id":"committed","operation":"run-delayed","status":"completed","phase":"staged",
-        "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
-    })).unwrap()
+    let mut run = update_api::examples::run();
+    (run.lane, run.components) = (Lane::System, Vec::new());
+    (run.job.id, run.job.phase, run.job.error) = ("committed".into(), Phase::Staged, None);
+    (run.job.started_at, run.job.finished_at) = (1, Some(2));
+    run
 }
 
 #[test]
-fn fixed_api_preserves_absent_empty_and_authoritative_failure() {
+fn nothing_written_nothing_in_it_and_not_readable_are_three_things() {
     let root = tempfile::tempdir().unwrap();
-    for opcode in [b"1H", b"1J", b"1R"] {
-        assert!(request(root.path(), opcode).result.is_ok());
-    }
+    assert_eq!(request::<History>(root.path()).unwrap(), None);
+    assert_eq!(request::<Jobs>(root.path()).unwrap(), None);
+    assert_eq!(request::<Releases>(root.path()).unwrap(), None);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-    for invalid in [
-        b"".as_slice(),
-        b"1",
-        b"2H",
-        b"1Hmore",
-        b"/etc/shadow",
-        b"SELECT",
-        b"1M",
-    ] {
-        assert!(request(root.path(), invalid).result.is_err());
-    }
+
     let database = root.path().join(FILE_NAME);
     let store = Store::open(&database, true, true).unwrap();
     store.replace("jobs", &[]).unwrap();
-    assert!(
-        matches!(request(root.path(), b"1J").result.unwrap(), Payload::Jobs(Some(rows)) if rows.is_empty())
-    );
+    store.replace("releases", &[]).unwrap();
+    let jobs = request::<Jobs>(root.path()).unwrap().unwrap();
+    assert_eq!(jobs.len(), Lane::ALL.len());
+    assert!(jobs.iter().all(|it| it.job == JobSeen::NotRecorded));
+    assert_eq!(request::<Releases>(root.path()).unwrap(), Some(vec![]));
+
     store.publish(&record()).unwrap();
-    let Payload::History(Some(history)) = request(root.path(), b"1H").result.unwrap() else {
-        panic!("missing history")
-    };
-    assert_eq!(history.runs[0].job.id, "committed");
-    assert!(history.errors.is_empty());
+    assert_eq!(
+        request::<History>(root.path()).unwrap(),
+        Some(vec![record()])
+    );
+    let jobs = request::<Jobs>(root.path()).unwrap().unwrap();
+    assert_eq!(jobs[0].lane, Lane::System);
+    assert_eq!(jobs[0].job, JobSeen::Recorded(Box::new(record().job)));
+
     drop(store);
     fs::write(database, b"corrupt authoritative database").unwrap();
-    assert!(request(root.path(), b"1H").result.is_err());
-    assert!(request(root.path(), b"1J").result.is_err());
-    assert!(request(root.path(), b"1R").result.is_err());
+    assert!(request::<History>(root.path()).is_err());
+    assert!(request::<Jobs>(root.path()).is_err());
+    assert!(request::<Releases>(root.path()).is_err());
 }
 
 #[test]
-fn rejects_oversized_truncated_wrong_version_and_error_replies() {
-    for response in [
-        ((MAX_REPLY + 1) as u32).to_be_bytes().to_vec(),
-        vec![0, 0, 0, 10, b'{'],
-        framed(br#"{"version":2,"result":{"Ok":{"jobs":null}}}"#),
-        framed(br#"{"version":1,"result":{"Err":"database unavailable"}}"#),
-    ] {
-        let (mut client, mut server) = UnixStream::pair().unwrap();
-        let thread = std::thread::spawn(move || {
-            let mut request = Vec::new();
-            server.read_to_end(&mut request).unwrap();
-            assert_eq!(request, b"1J");
-            let _ = server.write_all(&response);
-        });
-        assert!(exchange(&mut client, Request::Namespace(Namespace::Jobs)).is_err());
-        thread.join().unwrap();
-    }
-}
-fn framed(body: &[u8]) -> Vec<u8> {
-    [(body.len() as u32).to_be_bytes().as_slice(), body].concat()
+fn a_broken_job_does_not_hide_the_others_and_a_broken_release_is_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join(FILE_NAME), true, true).unwrap();
+    let job = String::from_utf8(record().job.encode().unwrap()).unwrap();
+    let rows = [("system".into(), "broken".into()), ("ai-tools".into(), job)];
+    store.replace("jobs", &rows).unwrap();
+    let jobs = request::<Jobs>(root.path()).unwrap().unwrap();
+    assert!(matches!(jobs[0].job, JobSeen::Unreadable { .. }));
+    assert!(matches!(jobs[1].job, JobSeen::Recorded(_)));
+    assert_eq!(jobs[2].job, JobSeen::NotRecorded);
+    store
+        .replace("releases", &[("one".into(), "broken".into())])
+        .unwrap();
+    assert!(request::<Releases>(root.path()).is_err());
 }
 
 #[test]
 fn stalled_reader_has_a_deadline() {
-    let (mut client, server) = UnixStream::pair().unwrap();
+    let (ours, theirs) = UnixStream::pair().unwrap();
     let start = Instant::now();
-    assert!(exchange(&mut client, Request::History).is_err());
+    assert!(ask::<History>(ours, start + DEADLINE).is_err());
     assert!(start.elapsed() < Duration::from_secs(3));
-    drop(server);
+    drop(theirs);
 }
 
 // Invoked by cross_uid_reader below after dropping supplementary groups and UID.
@@ -113,20 +121,14 @@ fn unprivileged_subprocess() {
     assert_eq!(fs::metadata(&database).unwrap().uid(), 0);
     // Reproduces the real bug, including read-only DB and owner-only writable tshm.
     assert!(Store::open(&database, false, true).is_err());
-    for request in [
-        Request::History,
-        Request::Namespace(Namespace::Jobs),
-        Request::Namespace(Namespace::Releases),
-    ] {
-        match remote(&root.join("reader.sock"), request).unwrap() {
-            Payload::History(Some(history)) => assert_eq!(history.runs[0].job.id, "committed"),
-            Payload::Jobs(Some(rows)) => assert_eq!(rows[0].0, "system"),
-            Payload::Releases(Some(rows)) => {
-                assert_eq!(rows, [("fixture".into(), "current".into())])
-            }
-            _ => panic!("missing committed observation"),
-        }
-    }
+    let socket = root.join("reader.sock");
+    assert_eq!(remote::<History>(&socket).unwrap(), Some(vec![record()]));
+    let jobs = remote::<Jobs>(&socket).unwrap().unwrap();
+    assert_eq!(jobs[0].job, JobSeen::Recorded(Box::new(record().job)));
+    assert_eq!(
+        remote::<Releases>(&socket).unwrap(),
+        Some(examples::releases())
+    );
     assert!(
         std::fs::OpenOptions::new()
             .write(true)
@@ -145,8 +147,9 @@ fn cross_uid_reader() {
     let database = root.path().join(FILE_NAME);
     let writer = Store::open(&database, true, true).unwrap();
     writer.publish(&record()).unwrap();
+    let release = serde_json::to_string(&examples::releases()[0]).unwrap();
     writer
-        .replace("releases", &[("fixture".into(), "current".into())])
+        .replace("releases", &[("fixture".into(), release)])
         .unwrap();
     let before = writer.runs().unwrap()[0].encode().unwrap();
     let socket = root.path().join("reader.sock");
@@ -221,12 +224,15 @@ fn cross_uid_reader() {
 fn missing_or_non_root_reader_is_an_error() {
     let root = tempfile::tempdir().unwrap();
     let socket = root.path().join("reader.sock");
-    assert!(remote(&socket, Request::History).is_err());
+    assert!(remote::<History>(&socket).is_err());
     if !rustix::process::geteuid().is_root() {
         let _listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(
-            remote(&socket, Request::History).err().unwrap().to_string(),
-            "Untrusted observation reader"
+            format!("{:#}", remote::<History>(&socket).err().unwrap()),
+            format!(
+                "Connect to system observation reader: Somebody else listens at {}",
+                socket.display()
+            )
         );
     }
 }
@@ -283,22 +289,22 @@ fn service_subprocess() {
     };
     assert!(rustix::process::geteuid().is_root());
     let stream = UnixStream::from(rustix::io::dup(std::io::stdin()).unwrap());
-    serve(Path::new(&root), &stream, &stream).unwrap();
+    answer(Path::new(&root), stream);
 }
 
 #[test]
 fn unchanged_settled_store_is_answered_without_another_root_reader() {
-    use super::{Clock, MEMO_AGE, Memo};
-    use std::{cell::Cell, sync::Mutex, time::SystemTime};
+    use super::{Clock, MEMO_AGE};
+    use std::{cell::Cell, time::SystemTime};
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join(FILE_NAME);
     fs::write(&database, b"one").unwrap();
-    let memo = Memo(Mutex::new(Vec::new()));
+    let memo = Memo::new();
     let fetches = Cell::new(0);
-    let read = |clock: Clock, request: Request| {
-        memo.read(&database, request, clock, || {
+    let read = |clock: Clock| {
+        memo.read(&database, clock, || {
             fetches.set(fetches.get() + 1);
-            Ok(Payload::Jobs(Some(Vec::new())))
+            Ok(())
         })
         .is_ok()
     };
@@ -307,35 +313,30 @@ fn unchanged_settled_store_is_answered_without_another_root_reader() {
         wall: SystemTime::now() + Duration::from_secs(10),
         monotonic: Instant::now() + age,
     };
-    let jobs = Request::Namespace(Namespace::Jobs);
     // Just written: same-tick writes could share a timestamp, so always read.
-    assert!(read(Clock::now(), jobs) && read(Clock::now(), jobs));
+    assert!(read(Clock::now()) && read(Clock::now()));
     assert_eq!(fetches.get(), 2);
-    assert!(read(settled(Duration::ZERO), jobs) && read(settled(Duration::ZERO), jobs));
+    assert!(read(settled(Duration::ZERO)) && read(settled(Duration::ZERO)));
     assert_eq!(fetches.get(), 3, "settled and unchanged: no second reader");
-    assert!(read(settled(Duration::ZERO), Request::History));
-    assert_eq!(fetches.get(), 4, "requests are remembered separately");
     fs::write(&database, b"changed").unwrap();
-    assert!(read(settled(Duration::ZERO), jobs) && read(settled(Duration::ZERO), jobs));
-    assert_eq!(fetches.get(), 5, "a database write is a new revision");
+    assert!(read(settled(Duration::ZERO)) && read(settled(Duration::ZERO)));
+    assert_eq!(fetches.get(), 4, "a database write is a new revision");
     fs::write(root.path().join(format!("{FILE_NAME}-wal")), b"frame").unwrap();
-    assert!(read(settled(Duration::ZERO), jobs));
-    assert_eq!(fetches.get(), 6, "a WAL commit is a new revision");
-    assert!(read(settled(MEMO_AGE), jobs));
+    assert!(read(settled(Duration::ZERO)));
+    assert_eq!(fetches.get(), 5, "a WAL commit is a new revision");
+    assert!(read(settled(MEMO_AGE)));
     assert_eq!(
         fetches.get(),
-        7,
+        6,
         "an old reply is refreshed even when unchanged"
     );
     // Failures are never remembered and retire the previous reply.
     assert!(
-        memo.read(&database, jobs, settled(MEMO_AGE * 2), || anyhow::bail!(
-            "down"
-        ))
-        .is_err()
+        memo.read(&database, settled(MEMO_AGE * 2), || anyhow::bail!("down"))
+            .is_err()
     );
-    assert!(read(settled(MEMO_AGE * 2), jobs));
-    assert_eq!(fetches.get(), 8);
+    assert!(read(settled(MEMO_AGE * 2)));
+    assert_eq!(fetches.get(), 7);
 }
 
 #[test]

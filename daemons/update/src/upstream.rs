@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
+pub use update_api::generations::{BaseInput, Channel, Point};
 
 pub const FILE_NAME: &str = "inputs.json";
 /// Revisions kept per input; enough to hold every candidate inside a waiting period.
@@ -159,9 +160,9 @@ impl RootInput {
         }
     }
     /// `stable` (a release branch), `unstable` (a rolling branch) or `pinned`.
-    pub fn channel(&self) -> &'static str {
+    pub fn channel(&self) -> Channel {
         if self.pinned() {
-            return "pinned";
+            return Channel::Pinned;
         }
         let reference = self.original["ref"].as_str().unwrap_or("");
         let release = ["nixos-", "release-", "nixpkgs-"].iter().any(|prefix| {
@@ -176,11 +177,11 @@ impl RootInput {
             })
         });
         if self.reference().is_none() {
-            "custom"
+            Channel::Custom
         } else if release {
-            "stable"
+            Channel::Stable
         } else {
-            "unstable"
+            Channel::Unstable
         }
     }
     /// The flake reference whose newest revision this input would move to.
@@ -392,38 +393,11 @@ pub async fn observe(config: &Config, runner: &Runner) -> Result<Ledger> {
     Ok(ledger)
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct Point {
-    pub revision: String,
-    pub at: u64,
-}
-impl Point {
-    fn of(observation: &Observation) -> Self {
-        Self {
-            revision: observation.revision.clone(),
-            at: observation.last_modified,
-        }
+fn point(observation: &Observation) -> Point {
+    Point {
+        revision: observation.revision.clone(),
+        at: observation.last_modified,
     }
-}
-
-/// Display and pending-set facts for one base input. Day counts compare
-/// upstream commit dates only: zero when the installed revision is the newest.
-#[derive(Clone, Debug, Serialize)]
-pub struct BaseInput {
-    pub name: String,
-    pub title: String,
-    pub follows: String,
-    pub channel: &'static str,
-    pub pinned: bool,
-    pub installed: Option<Point>,
-    pub latest: Option<Point>,
-    /// The newest revision past its waiting period that is newer than installed.
-    pub eligible: Option<Point>,
-    /// When the displayed latest revision leaves its waiting period.
-    pub eligible_at: Option<u64>,
-    pub behind_days: Option<u64>,
-    pub checked_at: Option<u64>,
-    pub error: Option<String>,
 }
 
 pub fn title(name: &str) -> String {
@@ -434,6 +408,8 @@ pub fn title(name: &str) -> String {
     }
 }
 
+/// What is shown of one base input, and what an update would do with it. Day counts compare
+/// upstream commit dates only: zero when the installed revision is the newest.
 pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64) -> BaseInput {
     // Visibility checks can run on an edited lock. Evidence for another
     // branch (even in the same repository) must not migrate with that edit.
@@ -470,14 +446,14 @@ pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64
         eligible: newer()
             .filter(matured)
             .max_by_key(|o| o.last_modified)
-            .map(Point::of),
+            .map(point),
         eligible_at: newer()
             .find(|o| latest == Some(*o) && !matured(o))
             .map(|o| o.first_seen.saturating_add(delay)),
         behind_days: latest
             .zip(installed.as_ref())
             .map(|(latest, installed)| latest.last_modified.saturating_sub(installed.at) / DAY),
-        latest: latest.map(Point::of),
+        latest: latest.map(point),
         installed,
         checked_at: record.and_then(|r| r.checked_at),
         error: record.and_then(|r| r.error.clone()),
@@ -563,7 +539,7 @@ pub fn advance(lock: &mut Value, name: &str, observation: &Observation) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::{Ledger, advance, describe, root_inputs};
+    use super::{Channel, Ledger, advance, describe, root_inputs};
     use serde_json::json;
 
     fn lock() -> serde_json::Value {
@@ -603,10 +579,10 @@ mod tests {
         assert_eq!(
             channels,
             [
-                ("pinned", "fixed commit".into()),
-                ("unstable", "nixos-unstable".into()),
-                ("unstable", "default branch".into()),
-                ("stable", "nixos-26.05".into())
+                (Channel::Pinned, "fixed commit".into()),
+                (Channel::Unstable, "nixos-unstable".into()),
+                (Channel::Unstable, "default branch".into()),
+                (Channel::Stable, "nixos-26.05".into())
             ]
         );
         let mut unsafe_ref = by("nixpkgs").clone();

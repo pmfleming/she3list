@@ -4,7 +4,8 @@ pub mod failure;
 mod model;
 pub mod profiles;
 pub use model::{
-    Asset, Hold, Operation, Release, Tool, ToolPhase, ToolState, VendorConfig, Version,
+    Asset, Comparison, Hold, Operation, Release, Tool, ToolPhase, ToolState, VendorConfig, Version,
+    command, parse_tool,
 };
 
 use crate::{
@@ -444,6 +445,10 @@ pub fn reports(config: &Config) -> Vec<ToolState> {
         .into_iter()
         .map(|tool| profiles.report(tool))
         .collect()
+}
+/// The same, as others are told.
+pub fn tool_reports(config: &Config) -> Vec<update_api::software::ToolReport> {
+    reports(config).into_iter().map(ToolState::report).collect()
 }
 
 #[cfg(test)]

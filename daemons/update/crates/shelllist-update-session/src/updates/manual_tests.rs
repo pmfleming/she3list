@@ -1,6 +1,8 @@
 use super::{history, manual, watch};
 use serde_json::{Value, json};
+use shelllist_update_status::{Outcome, Phase};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use update_api::params::HistoryParams;
 
 pub(super) fn report(directory: &Path, index: u64, code: i32, changed: bool) -> Value {
     let started = crate::time::unix_ms() / 1000 - 60 + index;
@@ -30,21 +32,19 @@ fn imports_private_rebuild_history_without_worker_records_or_source_writes() {
     assert!(catalog.available);
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
     assert_eq!(catalog.entries.len(), 2);
-    assert_eq!(catalog.entries[0].outcome, "current");
-    assert_eq!(catalog.entries[1].outcome, "activated");
-    assert_eq!(catalog.entries[1].title, "System rebuilt successfully");
-    let id = catalog.entries[1].record.job.id.clone();
+    assert_eq!(catalog.entries[0].run.outcome, Outcome::Current);
+    assert_eq!(catalog.entries[1].run.outcome, Outcome::Activated);
+    assert_eq!(catalog.entries[1].run.title, "System rebuilt successfully");
+    let id = catalog.entries[1].job().id.clone();
     assert!(shelllist_update_status::valid_run_id(&id));
-    let page = history::page(
+    let page = history::tests::page(
         catalog,
-        history::Query {
+        HistoryParams {
             run_id: Some(id),
             ..Default::default()
         },
-    )
-    .unwrap();
-    assert_eq!(page["history"]["entries"].as_array().unwrap().len(), 1);
-    assert!(page["history"]["entries"][0].get("manual_log").is_none());
+    );
+    assert_eq!(page.entries.len(), 1);
     assert_eq!(fs::read(root.join("history.jsonl")).unwrap(), original);
     assert!(!root.join("absent-worker").exists());
 }
@@ -68,39 +68,36 @@ fn preserves_activation_when_followup_fails_and_retains_failure_and_cancellation
         catalog
             .entries
             .iter()
-            .map(|e| e.outcome.as_str())
+            .map(|e| e.run.outcome)
             .collect::<Vec<_>>(),
-        ["interrupted", "partial", "failed"]
+        [Outcome::Interrupted, Outcome::Partial, Outcome::Failed]
     );
-    assert_eq!(catalog.entries[1].deployed, Some(true));
+    assert_eq!(catalog.entries[1].run.deployed, Some(true));
     assert_eq!(
-        catalog.entries[1].failed_stage.as_deref(),
+        catalog.entries[1].run.failed_stage.as_deref(),
         Some("Building the system")
     );
-    assert_eq!(catalog.entries[2].deployed, Some(false));
-    let result = history::page(
+    assert_eq!(catalog.entries[2].run.deployed, Some(false));
+    let result = history::tests::page(
         history::load_catalog(&root.join("missing"), Some(root)),
-        history::Query {
+        HistoryParams {
             query: "partial".into(),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     assert_eq!(
-        result["history"]["total"], 1,
+        result.total, 1,
         "outcome codes are searchable even without the word in the title"
     );
-    assert_eq!(result["history"]["entries"][0]["deployed"], true);
+    assert_eq!(result.entries[0].deployed, Some(true));
     assert_eq!(
-        result["history"]["entries"][0]["failed_stage"],
-        "Building the system"
+        result.entries[0].failed_stage.as_deref(),
+        Some("Building the system")
     );
-    assert_eq!(
-        catalog.entries[1].record.job.phase,
-        shelllist_update_status::Phase::Activated
-    );
+    assert_eq!(catalog.entries[1].run.record.job.phase, Phase::Activated);
     assert!(
         catalog.entries[2]
+            .run
             .record
             .job
             .error
@@ -113,19 +110,19 @@ fn preserves_activation_when_followup_fails_and_retains_failure_and_cancellation
 fn deployment_requires_a_recorded_after_system_and_only_known_differences_count_as_changed() {
     let directory = tempfile::tempdir().unwrap();
     for (before, after, outcome, changed) in [
-        (None, None, "completed", false),
-        (Some("/nix/store/old"), None, "completed", false),
-        (None, Some("/nix/store/new"), "activated", false),
+        (None, None, Outcome::Completed, false),
+        (Some("/nix/store/old"), None, Outcome::Completed, false),
+        (None, Some("/nix/store/new"), Outcome::Activated, false),
         (
             Some("/nix/store/same"),
             Some("/nix/store/same"),
-            "current",
+            Outcome::Current,
             false,
         ),
         (
             Some("/nix/store/old"),
             Some("/nix/store/new"),
-            "activated",
+            Outcome::Activated,
             true,
         ),
     ] {
@@ -135,22 +132,28 @@ fn deployment_requires_a_recorded_after_system_and_only_known_differences_count_
         publish(directory.path(), &[value]);
         let catalog = manual::load(directory.path()).unwrap();
         assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-        assert_eq!(catalog.entries[0].outcome, outcome);
-        assert_eq!(catalog.entries[0].record.components[0].changed, changed);
+        assert_eq!(catalog.entries[0].run.outcome, outcome);
+        assert_eq!(catalog.entries[0].run.record.components[0].changed, changed);
     }
 }
 
 #[test]
 fn failure_classification_keeps_deployment_evidence_separate() {
-    use shelllist_update_status::Phase;
     let directory = tempfile::tempdir().unwrap();
     for (code, deployed, after, outcome, phase, changed) in [
-        (1, Some(true), None, "partial", Phase::Checking, false),
+        (
+            1,
+            Some(true),
+            None,
+            Outcome::Partial,
+            Phase::Checking,
+            false,
+        ),
         (
             1,
             Some(true),
             Some("/nix/store/new"),
-            "partial",
+            Outcome::Partial,
             Phase::Activated,
             true,
         ),
@@ -158,7 +161,7 @@ fn failure_classification_keeps_deployment_evidence_separate() {
             1,
             Some(true),
             Some("/nix/store/old-system"),
-            "partial",
+            Outcome::Partial,
             Phase::Checking,
             false,
         ),
@@ -166,7 +169,7 @@ fn failure_classification_keeps_deployment_evidence_separate() {
             130,
             Some(true),
             Some("/nix/store/new"),
-            "interrupted",
+            Outcome::Interrupted,
             Phase::Activated,
             true,
         ),
@@ -174,7 +177,7 @@ fn failure_classification_keeps_deployment_evidence_separate() {
             0,
             None,
             Some("/nix/store/new"),
-            "completed",
+            Outcome::Completed,
             Phase::Checking,
             false,
         ),
@@ -182,7 +185,7 @@ fn failure_classification_keeps_deployment_evidence_separate() {
             0,
             Some(false),
             Some("/nix/store/new"),
-            "completed",
+            Outcome::Completed,
             Phase::Checking,
             false,
         ),
@@ -196,9 +199,9 @@ fn failure_classification_keeps_deployment_evidence_separate() {
         let entry = &catalog.entries[0];
         assert_eq!(
             (
-                &*entry.outcome,
-                entry.record.job.phase,
-                entry.record.components[0].changed
+                entry.run.outcome,
+                entry.run.record.job.phase,
+                entry.run.record.components[0].changed
             ),
             (outcome, phase, changed)
         );
@@ -227,24 +230,24 @@ fn terminal_publication_wins_over_live_marker_and_abandoned_markers_are_unknown(
     fs::write(&marker, serde_json::to_vec(&running).unwrap()).unwrap();
     let catalog = manual::load(root).unwrap();
     assert!(catalog.errors.is_empty(), "{:?}", catalog.errors);
-    assert_eq!(catalog.entries[0].outcome, "running");
+    assert_eq!(catalog.entries[0].run.outcome, Outcome::Running);
     publish(root, std::slice::from_ref(&complete));
     assert_eq!(
-        manual::load(root).unwrap().entries[0].outcome,
-        "activated",
+        manual::load(root).unwrap().entries[0].run.outcome,
+        Outcome::Activated,
         "terminal publication wins even over a live marker"
     );
     fs::remove_file(root.join("history.jsonl")).unwrap();
     running["boot_id"] = json!("another-boot");
     fs::write(&marker, serde_json::to_vec(&running).unwrap()).unwrap();
     assert_eq!(
-        manual::load(root).unwrap().entries[0].outcome,
-        "interrupted"
+        manual::load(root).unwrap().entries[0].run.outcome,
+        Outcome::Interrupted
     );
     publish(root, &[complete]);
     let catalog = manual::load(root).unwrap();
     assert_eq!(catalog.entries.len(), 1);
-    assert_eq!(catalog.entries[0].outcome, "activated");
+    assert_eq!(catalog.entries[0].run.outcome, Outcome::Activated);
 }
 #[test]
 fn rejects_untrusted_sources_and_log_paths_and_bounds_reads() {
@@ -323,7 +326,7 @@ fn malformed_ledger_records_and_markers_do_not_hide_valid_reports() {
     let catalog = manual::load(root).unwrap();
     assert_eq!(catalog.errors.len(), 8);
     assert_eq!(catalog.entries.len(), 1);
-    assert_eq!(catalog.entries[0].outcome, "activated");
+    assert_eq!(catalog.entries[0].run.outcome, Outcome::Activated);
     fs::remove_file(root.join("history.jsonl")).unwrap();
     let catalog = manual::load(root).unwrap();
     assert!(catalog.errors[0].contains("Rebuild marker identity mismatch"));
@@ -387,9 +390,6 @@ fn completed_reports_survive_turso_import_without_the_legacy_ledger() {
     std::fs::remove_file(root.path().join("history.jsonl")).unwrap();
     let after = super::manual::load(root.path()).unwrap();
     assert_eq!(after.entries.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&after.entries[0]).unwrap(),
-        serde_json::to_value(&before.entries[0]).unwrap()
-    );
+    assert_eq!(after.entries[0].run, before.entries[0].run);
     assert_eq!(after.entries[0].manual_log, before.entries[0].manual_log);
 }
