@@ -8,34 +8,52 @@ use sha2::{Digest, Sha256};
 
 use super::Fingerprint;
 
-/// This module as it was when this crate was built. A new file of it belongs here
-/// too: a test compares the list with the folder.
-const SOCKET: &[(&str, &str)] = &[
-    ("body.rs", include_str!("body.rs")),
-    ("event.rs", include_str!("event.rs")),
-    ("fingerprint.rs", include_str!("fingerprint.rs")),
-    ("frame.rs", include_str!("frame.rs")),
-    ("mod.rs", include_str!("mod.rs")),
-    ("opening.rs", include_str!("opening.rs")),
-    ("reader.rs", include_str!("reader.rs")),
-    ("refused.rs", include_str!("refused.rs")),
-    ("secret.rs", include_str!("secret.rs")),
-    ("writer.rs", include_str!("writer.rs")),
+macro_rules! sources {
+    ($($path:literal),+ $(,)?) => {
+        &[$(($path, include_str!(concat!("../", $path)))),+]
+    };
+}
+
+/// All of this crate as it was when it was built: how a body and a frame are written, the
+/// macro that gives the numbers, and the types that messages take from here. Nobody has to
+/// know which file can change the bytes, so every one counts. A test compares the list with
+/// the folder.
+const CORE: &[(&str, &str)] = sources![
+    "caller.rs",
+    "contract.rs",
+    "decimal.rs",
+    "endpoint.rs",
+    "envelope.rs",
+    "file.rs",
+    "jsonl_request.rs",
+    "jsonl_wire.rs",
+    "lib.rs",
+    "operation.rs",
+    "protocol.rs",
+    "socket/body.rs",
+    "socket/event.rs",
+    "socket/fingerprint.rs",
+    "socket/frame.rs",
+    "socket/mod.rs",
+    "socket/opening.rs",
+    "socket/reader.rs",
+    "socket/refused.rs",
+    "socket/secret.rs",
+    "socket/writer.rs",
+    "state.rs",
+    "watch.rs",
+    "wire.rs",
+    "workspace_wire.rs",
 ];
 
-/// The line of this crate's manifest that names the encoder with its exact version.
-fn encoder() -> &'static str {
-    include_str!("../../Cargo.toml")
-        .lines()
-        .find(|line| line.starts_with("postcard = "))
-        .unwrap_or_default()
-}
+/// The manifest has the encoder with its exact version.
+const MANIFEST: &str = include_str!("../../Cargo.toml");
 
 /// One file: the crate it belongs to, its path inside the folder, what is in it.
 type File = (String, String, Vec<u8>);
 
-/// The fingerprint of an api: of every file in the folders given, of this socket
-/// module, and of the encoder's version.
+/// The fingerprint of an api: of every file in the folders given, and of every file of
+/// this crate, its manifest with the encoder's version included.
 ///
 /// `crates` names each crate and its source folder: the api crate itself, and every
 /// api crate whose types it uses. The order makes no difference. A folder that is
@@ -78,7 +96,7 @@ pub fn fingerprint<P: AsRef<Path>>(crates: &[(&str, P)]) -> io::Result<Fingerpri
             return Err(wrong(folder.as_ref(), "there is no file in the folder"));
         }
     }
-    Ok(of(files, SOCKET, encoder()))
+    Ok(of(files, CORE, MANIFEST))
 }
 
 fn wrong(path: &Path, what: &str) -> io::Error {
@@ -112,16 +130,16 @@ fn collect(name: &str, folder: &Path, files: &mut Vec<File>) -> io::Result<()> {
 
 /// Every part has its length in front, so that no two sets of files run together
 /// into the same bytes.
-fn of(mut files: Vec<File>, socket: &[(&str, &str)], encoder: &str) -> Fingerprint {
+fn of(mut files: Vec<File>, core: &[(&str, &str)], manifest: &str) -> Fingerprint {
     files.sort();
     let mut sum = Sha256::new();
     let mut add = |part: &[u8]| {
         sum.update((part.len() as u64).to_be_bytes());
         sum.update(part);
     };
-    add(encoder.as_bytes());
-    add(&(socket.len() as u64).to_be_bytes());
-    for (path, text) in socket {
+    add(manifest.as_bytes());
+    add(&(core.len() as u64).to_be_bytes());
+    for (path, text) in core {
         add(path.as_bytes());
         add(text.as_bytes());
     }
@@ -142,27 +160,31 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = Vec::new();
         collect("", &folder, &mut found)?;
-        for (_, path, content) in found {
-            let listed = SOCKET.iter().any(|(listed, text)| {
-                format!("socket/{listed}") == path && text.as_bytes() == content
-            });
+        for (_, path, content) in &found {
+            let listed = CORE
+                .iter()
+                .any(|(listed, text)| listed == path && text.as_bytes() == content);
             assert!(listed, "src/{path} can change and the fingerprint does not");
         }
+        assert_eq!(found.len(), CORE.len(), "a file is listed twice");
         Ok(())
     }
 
     #[test]
     fn the_encoder_has_an_exact_version() {
-        assert!(encoder().contains("version = \"="), "{}", encoder());
+        let encoder = MANIFEST
+            .lines()
+            .find(|line| line.starts_with("postcard = "));
+        assert!(encoder.is_some_and(|line| line.contains("version = \"=")));
     }
 
     #[test]
-    fn the_frames_and_the_encoder_count_too() {
+    fn this_crate_and_its_manifest_count_too() {
         let files = || vec![("a".into(), "lib.rs".into(), b"one".to_vec())];
-        let first = of(files(), &[("frame.rs", "1")], "encoder 1");
-        assert_eq!(first, of(files(), &[("frame.rs", "1")], "encoder 1"));
-        assert_ne!(first, of(files(), &[("frame.rs", "2")], "encoder 1"));
-        assert_ne!(first, of(files(), &[("frame.rs", "1")], "encoder 2"));
+        let first = of(files(), &[("frame.rs", "1")], "manifest 1");
+        assert_eq!(first, of(files(), &[("frame.rs", "1")], "manifest 1"));
+        assert_ne!(first, of(files(), &[("frame.rs", "2")], "manifest 1"));
+        assert_ne!(first, of(files(), &[("frame.rs", "1")], "manifest 2"));
     }
 
     #[test]
@@ -170,12 +192,12 @@ mod tests {
         let mut files: Vec<File> = ["b.rs", "a.rs", "deep/c.rs", "a/b.rs"]
             .map(|path| ("x".into(), path.into(), path.as_bytes().to_vec()))
             .into();
-        let first = of(files.clone(), SOCKET, encoder());
+        let first = of(files.clone(), CORE, MANIFEST);
         for _ in 0..files.len() {
             files.rotate_left(1);
-            assert_eq!(first, of(files.clone(), SOCKET, encoder()));
+            assert_eq!(first, of(files.clone(), CORE, MANIFEST));
             files.reverse();
-            assert_eq!(first, of(files.clone(), SOCKET, encoder()));
+            assert_eq!(first, of(files.clone(), CORE, MANIFEST));
         }
     }
 }
