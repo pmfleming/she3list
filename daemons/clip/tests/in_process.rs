@@ -124,7 +124,7 @@ async fn start_ask_stop() {
         let mut stream = tokio::io::BufReader::new(stream);
         let settings = ask::<GetSettings>(&mut stream, &json!({})).await;
         assert_eq!(settings.capture.paused, Some(true));
-        assert!(settings.retention.synchronized);
+        assert_eq!(settings.settings.unwrap().max_entries, 1000);
         let page = ask::<HistoryQuery>(&mut stream, &QueryParams::default()).await;
         assert_eq!(page.history.total, 1);
         assert_eq!(page.history.entries[0].preview, "Something from before");
@@ -169,9 +169,9 @@ async fn start_ask_stop() {
                 }
             });
             let health = ask::<GetSettings>(&mut stream, &json!({})).await;
-            let error = health.retention.error.unwrap();
+            let error = health.error.unwrap();
             assert!(error.contains("history is damaged"), "{error}");
-            assert!(health.retention.effective.is_none());
+            assert!(health.settings.is_none());
             let refused = refusal::<HistoryQuery>(&mut stream, &QueryParams::default()).await;
             assert!(refused.contains("history-unavailable"), "{refused}");
             assert!(refused.contains("history is damaged"), "{refused}");

@@ -860,11 +860,6 @@ async fn refusals(daemon: &mut Recorder) {
             json!({"max_entries":0}),
         ),
         (
-            "settings.update store",
-            "backend-unavailable",
-            json!({"max_entries":7, "more":1}),
-        ),
-        (
             "history.wipe.commit word",
             "validation-error",
             json!({"challenge_id":"x", "response":"wipe"}),

@@ -164,7 +164,6 @@ pub struct Paste {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PauseReply {
     pub capture: Capture,
-    pub settings: ClipboardSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -175,24 +174,28 @@ pub struct Capture {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsReply {
-    pub settings: ClipboardSettings,
+    /// None while there is no history that can be read: they are stored in it.
+    pub settings: Option<HistorySettings>,
+    /// How many entries there are above the limits. That is only so when a history has lost
+    /// its limits and got the default ones. What is recorded next removes them, the oldest
+    /// first, so a caller can set higher limits before.
+    pub excess: u64,
+    /// Why there are no settings, if there are none.
+    pub error: Option<String>,
     pub capture: CaptureState,
-    pub retention: RetentionState,
-    /// Why the saved settings were not used, if they were not, and which limits hold then.
+    /// Why the saved choice whether to record was not used, if it was not. Recording is
+    /// paused then, until it is switched on or off again.
     pub load_error: Option<String>,
 }
 
-/// The settings, which the daemon also keeps as a file. Unless capture is verified,
-/// `capture_paused` and `private_mode` are false here: they never promise privacy that
-/// was not checked. [`CaptureState`] has what is wanted and what is known.
+/// How much the history keeps, and how it is listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct ClipboardSettings {
+pub struct HistorySettings {
     pub max_entries: u32,
     pub max_favorites: u32,
     pub max_entry_bytes: u64,
-    pub capture_paused: bool,
-    pub private_mode: bool,
+    /// For all entries together. It cannot be changed.
+    pub max_total_bytes: u64,
     pub collapse_self_echoes: bool,
 }
 
@@ -200,26 +203,15 @@ pub struct ClipboardSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UpdatedSettings {
     #[serde(flatten)]
-    pub settings: ClipboardSettings,
+    pub settings: HistorySettings,
     /// How many entries the new limits removed, and what that does not do. Only if there
     /// were any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
-impl Default for ClipboardSettings {
-    fn default() -> Self {
-        Self {
-            max_entries: 1000,
-            max_favorites: 100,
-            max_entry_bytes: 16 * 1024 * 1024,
-            capture_paused: true,
-            private_mode: false,
-            collapse_self_echoes: true,
-        }
-    }
-}
-
+/// What is wanted, and what is known to be so. Unless `verified`, nothing here promises that
+/// recording is paused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptureState {
     pub desired_paused: bool,
@@ -231,25 +223,6 @@ pub struct CaptureState {
     /// A capture dropped after a definite storage failure while capture kept
     /// running; cleared by the next stored capture.
     pub last_dropped: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RetentionState {
-    pub desired_max_entries: u32,
-    pub desired_max_favorites: u32,
-    pub desired_max_entry_bytes: u64,
-    pub desired_max_total_bytes: u64,
-    pub effective: Option<RetentionLimits>,
-    pub synchronized: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RetentionLimits {
-    pub max_entries: u32,
-    pub max_favorites: u32,
-    pub max_entry_bytes: u64,
-    pub max_total_bytes: u64,
 }
 
 /// Send `confirmation` back with `id` to wipe the history.

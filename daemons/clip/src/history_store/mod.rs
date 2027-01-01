@@ -43,8 +43,27 @@ pub struct StorePolicy {
     pub max_favorites: u32,
     pub max_entry_bytes: u64,
     pub max_total_bytes: u64,
+    /// Not a limit: whether the list leaves out the picture that came of an entry.
+    pub collapse_self_echoes: bool,
 }
 impl StorePolicy {
+    /// Whether the other one keeps and takes as much.
+    pub fn same_limits(&self, other: &Self) -> bool {
+        let of = |it: &Self| {
+            (
+                it.max_entries,
+                it.max_favorites,
+                it.max_entry_bytes,
+                it.max_total_bytes,
+            )
+        };
+        of(self) == of(other)
+    }
+    /// How many of so many entries and favourites are above the limits.
+    pub fn excess(&self, (regular, favorites): (u64, u64)) -> u64 {
+        regular.saturating_sub(self.max_entries.into())
+            + favorites.saturating_sub(self.max_favorites.into())
+    }
     /// Whether a history can have these limits. It can hold nothing, but not an unknown much.
     fn check(&self) -> BackendResult<()> {
         let fits = self.max_entries <= 100_000
@@ -63,6 +82,7 @@ impl Default for StorePolicy {
             max_favorites: 100,
             max_entry_bytes: 16 * 1024 * 1024,
             max_total_bytes: 256 * 1024 * 1024,
+            collapse_self_echoes: true,
         }
     }
 }
@@ -521,7 +541,7 @@ impl HistoryStore {
     }
     /// How many entries there are that are no favourites, and how many that are.
     pub fn held(&self) -> BackendResult<(u64, u64)> {
-        self.call(|db| Ok(db.held()))
+        self.call_patiently(|db| Ok(db.held()))
     }
     #[cfg(test)]
     pub(crate) fn forget_limits(&self) -> BackendResult<()> {

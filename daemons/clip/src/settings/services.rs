@@ -1,4 +1,6 @@
 //! Direct policy access to the embedded store; no external service control.
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 
 use crate::{
@@ -12,9 +14,7 @@ pub(super) trait PolicyControl: Send + Sync {
     /// How many entries the new limits have removed.
     async fn apply(&self, policy: StorePolicy) -> BackendResult<u64>;
     /// How many entries there are that are no favourites, and how many that are.
-    async fn held(&self) -> BackendResult<(u64, u64)> {
-        Ok((0, 0))
-    }
+    async fn held(&self) -> BackendResult<(u64, u64)>;
     /// Why nothing can be recorded, whatever the settings are.
     async fn usable(&self) -> BackendResult<()> {
         self.policy().await.map(drop)
@@ -50,30 +50,40 @@ impl PolicyControl for HistoryStore {
     }
 }
 
-/// There is no store: for this reason, or as none was ever attached to an API-only instance.
+/// For an instance to which no store was ever attached.
 #[derive(Default)]
-pub(super) struct Unavailable(pub Option<BackendError>);
+pub(super) struct InMemory(Mutex<StorePolicy>);
 
-impl Unavailable {
-    fn reason(&self) -> BackendError {
-        let none = || BackendError::unavailable("History store is unavailable");
-        self.0.clone().unwrap_or_else(none)
+#[async_trait]
+impl PolicyControl for InMemory {
+    async fn policy(&self) -> BackendResult<StorePolicy> {
+        self.0.lock().map(|it| it.clone()).map_err(operation_error)
+    }
+    async fn held(&self) -> BackendResult<(u64, u64)> {
+        Ok((0, 0))
+    }
+    async fn apply(&self, policy: StorePolicy) -> BackendResult<u64> {
+        *self.0.lock().map_err(operation_error)? = policy;
+        Ok(0)
     }
 }
+
+/// There is no store, for this reason.
+pub(super) struct Unavailable(pub BackendError);
 
 #[async_trait]
 impl PolicyControl for Unavailable {
     async fn policy(&self) -> BackendResult<StorePolicy> {
-        Err(self.reason())
+        Err(self.0.clone())
+    }
+    async fn held(&self) -> BackendResult<(u64, u64)> {
+        Err(self.0.clone())
     }
     async fn apply(&self, _: StorePolicy) -> BackendResult<u64> {
-        Err(self.reason())
-    }
-    async fn usable(&self) -> BackendResult<()> {
-        self.0.clone().map_or(Ok(()), Err)
+        Err(self.0.clone())
     }
     async fn close(&self) -> BackendResult<()> {
-        // API-only fixtures have no attached store to admit writes.
+        // Nothing can be written where there is nothing.
         Ok(())
     }
 }

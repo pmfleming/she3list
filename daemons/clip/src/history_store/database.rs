@@ -192,7 +192,7 @@ impl Database {
                 tracing::warn!(%error, "The clipboard history gets the default limits");
                 db.transaction(|db| {
                     db.exec("DELETE FROM effective_policy", ())?;
-                    db.exec("INSERT INTO effective_policy VALUES(1,0,1,1,1,1)", ())?;
+                    db.exec("INSERT INTO effective_policy VALUES(1,0,1,1,1,1,1)", ())?;
                     db.set_policy(&StorePolicy::default())
                 })?;
             }
@@ -352,7 +352,7 @@ impl Database {
         (self.held.regular, self.held.favorites)
     }
     pub(super) fn policy(&self) -> BackendResult<StorePolicy> {
-        let rows=self.rows("SELECT admission,max_entries,max_favorites,max_entry_bytes,max_total_bytes FROM effective_policy WHERE id=1",())?;
+        let rows=self.rows("SELECT admission,max_entries,max_favorites,max_entry_bytes,max_total_bytes,collapse_self_echoes FROM effective_policy WHERE id=1",())?;
         let row = rows
             .first()
             .ok_or_else(|| invalid_data("Missing history policy"))?;
@@ -362,6 +362,7 @@ impl Database {
             max_favorites: unsigned(row, 2)?,
             max_entry_bytes: unsigned(row, 3)?,
             max_total_bytes: unsigned(row, 4)?,
+            collapse_self_echoes: integer(row, 5)? != 0,
         })
     }
     pub(super) fn apply_policy(&mut self, policy: StorePolicy) -> BackendResult<u64> {
@@ -377,14 +378,7 @@ impl Database {
             if policy.max_entry_bytes < before.max_entry_bytes {
                 db.delete("byte_size>?1", [sql_int(policy.max_entry_bytes)])?;
             }
-            // To open or to close it changes no limit, so it removes nothing.
-            let admission = policy.admission;
-            if policy
-                != (StorePolicy {
-                    admission,
-                    ..before
-                })
-            {
+            if !policy.same_limits(&before) {
                 db.retain(&policy, None)?;
             }
             db.bump().map(drop)
@@ -1115,7 +1109,7 @@ impl Database {
 /// Rows that are written the same way into a new file.
 impl Engine {
     pub(super) fn set_policy(&self, policy: &StorePolicy) -> BackendResult<()> {
-        self.exec("UPDATE effective_policy SET admission=?1,max_entries=?2,max_favorites=?3,max_entry_bytes=?4,max_total_bytes=?5 WHERE id=1",params![i64::from(policy.admission),i64::from(policy.max_entries),i64::from(policy.max_favorites),sql_int(policy.max_entry_bytes),sql_int(policy.max_total_bytes)]).map(drop)
+        self.exec("UPDATE effective_policy SET admission=?1,max_entries=?2,max_favorites=?3,max_entry_bytes=?4,max_total_bytes=?5,collapse_self_echoes=?6 WHERE id=1",params![i64::from(policy.admission),i64::from(policy.max_entries),i64::from(policy.max_favorites),sql_int(policy.max_entry_bytes),sql_int(policy.max_total_bytes),i64::from(policy.collapse_self_echoes)]).map(drop)
     }
     pub(super) fn put_artifact(&self, record: &ArtifactRecord) -> BackendResult<()> {
         self.exec("INSERT INTO artifacts(path,source_entry_id,image_identity,created_at,device,inode,owner) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET source_entry_id=excluded.source_entry_id,image_identity=excluded.image_identity,created_at=excluded.created_at,device=excluded.device,inode=excluded.inode,owner=excluded.owner",params![utf8_path(&record.path)?,record.source_entry_id.as_str(),record.image_identity.as_str(),sql_int(record.created_at),record.device.cast_signed(),record.inode.cast_signed(),i64::from(record.owner)]).map(drop)

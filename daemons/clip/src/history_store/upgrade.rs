@@ -175,6 +175,7 @@ impl Old {
                 max_favorites: integer(&row[1])?.try_into().unwrap_or(u32::MAX),
                 max_entry_bytes: integer(&row[2])?.try_into().unwrap_or(0),
                 max_total_bytes: integer(&row[3])?.try_into().unwrap_or(0),
+                ..StorePolicy::default()
             };
             match limits.check() {
                 Ok(()) => new.set_policy(&limits)?,

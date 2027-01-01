@@ -16,8 +16,8 @@ use clip_api::{
         SessionParams, SettingsUpdate, WipeParams,
     },
     replies::{
-        self, Capture, Challenge, CommitReply, Edit, EditCancelled, ErrorCode, HistoryReply,
-        PauseReply, Reply, RevisionReply, SearchReply, Session, SettingsReply, UpdatedSettings,
+        self, Challenge, CommitReply, Edit, EditCancelled, ErrorCode, HistoryReply, PauseReply,
+        Reply, RevisionReply, SearchReply, Session, SettingsReply, UpdatedSettings,
     },
     stream,
 };
@@ -150,8 +150,8 @@ impl ApiService {
     }
 
     pub(crate) async fn initialize(&self) {
-        if let Err(error) = self.settings.initialize_retention().await {
-            tracing::warn!(%error, "Saved retention is not verified against the history store");
+        if let Err(error) = self.settings.initialize().await {
+            tracing::warn!(%error, "The settings of the clipboard history could not be read");
         }
         if let Err(error) = self.settings.reconcile_capture().await {
             tracing::warn!(%error, "Capture preference could not be verified; privacy is not asserted");
@@ -466,7 +466,11 @@ impl ApiService {
     }
 
     fn max_entry_bytes(&self) -> Result<u64, ApiError> {
-        Ok(self.settings.get().map_err(settings_error)?.max_entry_bytes)
+        self.settings.max_entry_bytes().map_err(settings_error)
+    }
+
+    fn collapse_self_echoes(&self) -> Result<bool, ApiError> {
+        self.settings.collapse_self_echoes().map_err(settings_error)
     }
 }
 
@@ -512,11 +516,7 @@ impl Handler for ApiService {
         params: QueryParams,
         owner: Option<String>,
     ) -> Result<HistoryReply, ApiError> {
-        let collapse = self
-            .settings
-            .get()
-            .map_err(settings_error)?
-            .collapse_self_echoes;
+        let collapse = self.collapse_self_echoes()?;
         // The lock orders clock observations with the snapshots they label: the page
         // carries its own revision. A search takes long, and must not keep every other
         // observation waiting. So its page is labelled afterwards, if it is still true.
@@ -545,8 +545,7 @@ impl Handler for ApiService {
         params: SearchParams,
         owner: Option<String>,
     ) -> Result<SearchReply, ApiError> {
-        let settings = self.settings.get().map_err(settings_error)?;
-        let collapse = settings.collapse_self_echoes;
+        let collapse = self.collapse_self_echoes()?;
         let search = async || {
             self.actions
                 .search(params.clone(), collapse, owner.as_deref())
@@ -648,18 +647,12 @@ impl Handler for ApiService {
         params: PauseParams,
         _: Option<String>,
     ) -> Result<PauseReply, ApiError> {
-        let settings = self
+        let capture = self
             .settings
             .set_paused(params.paused, params.private_mode)
             .await
             .map_err(settings_error)?;
-        let reply = PauseReply {
-            capture: Capture {
-                paused: settings.capture_paused,
-                private_mode: settings.private_mode,
-            },
-            settings,
-        };
+        let reply = PauseReply { capture };
         self.emit(LifecycleEvent::paused(reply));
         Ok(reply)
     }
@@ -715,14 +708,12 @@ impl Handler for ApiService {
 
     async fn get_settings(&self, _: Value, _: Option<String>) -> Result<SettingsReply, ApiError> {
         let _ = self.settings.refresh_capture().await;
+        let limits = self.settings.limits().await.map_err(settings_error)?;
         Ok(SettingsReply {
-            settings: self.settings.get().map_err(settings_error)?,
+            settings: limits.settings,
+            excess: limits.excess,
+            error: limits.error,
             capture: self.settings.capture_state().map_err(settings_error)?,
-            retention: self
-                .settings
-                .retention_state()
-                .await
-                .map_err(settings_error)?,
             load_error: self.settings.load_error(),
         })
     }
@@ -954,7 +945,6 @@ mod tests {
                 paused: true,
                 private_mode: false,
             },
-            settings: replies::ClipboardSettings::default(),
         });
         assert!(configuration.visible_to(Some(":1.2")));
         assert!(configuration.visible_to(None));
