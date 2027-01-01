@@ -104,9 +104,9 @@ act, such as `powerSleep.suspend`.
   not follow from the types: examples that lack fields, results with a sentence in them.
   So most methods have `registry:` in `declare_api!`. Remove it when the contract may
   change; what the macro makes is better.
-* **Refusals differ by family.** `location*` and `agenda.*` have a code of their own for wrong
-  parameters, `audio.*` and `battery.operation.*` the bare reason, `displayLayout.*`,
-  `displayProfiles.*` and `displayFocus.*` both. See `protocol::refuse`.
+* **The code of wrong parameters differs by family.** `location*`, `agenda.*`, `displayLayout.*`,
+  `displayProfiles.*` and `displayFocus.*` have a code of their own for everything; the
+  others answer `validation-error`. See `protocol::refuse` in the daemon.
 * **States beside replies.** When a reply has a field called like a stream, the daemon adds
   `snapshot` with the published state. `replies::read_snapshot` reads it.
 * **Methods that start another method.** `battery.operation.start` has the name and parameters
