@@ -272,7 +272,7 @@ impl fmt::Display for Fault {
 }
 
 /// Why something cannot be used now, as it is said.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reason {
     text: SharedString,
     words: usize,

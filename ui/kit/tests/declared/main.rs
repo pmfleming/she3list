@@ -13,6 +13,7 @@ mod field_row;
 mod flow;
 mod frame;
 mod head;
+mod lane;
 mod lines;
 mod list;
 mod page;
@@ -33,6 +34,7 @@ mod tiles;
 mod tip;
 mod toast;
 mod together;
+mod vessel;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
@@ -41,7 +43,7 @@ use gpui::{
 use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
-use kit::chart::{Chart, ChartData, Drawing, Fitted};
+use kit::chart::{Area, Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports, State, Typed, components};
@@ -50,6 +52,7 @@ use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::flow::{Column, ColumnData, Seat, Stand as On};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
+use kit::lane::{Handle, Handles, Lane, LaneData, Ruler, Shown};
 use kit::lines::{
     ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine, LogLine, Note, ReadLine,
 };
@@ -57,8 +60,9 @@ use kit::list::{Item, List};
 use kit::page::{Gauge, Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, Stand, StandIn};
 use kit::picture::{Artwork, Cover};
 use kit::question::{Picture, Question};
+use kit::reason::Reason;
 use kit::ring::Ring;
-use kit::row::{Chosen, Fact, Heading, Row, RowData, There, Work};
+use kit::row::{Chosen, Ends, Fact, Heading, Row, RowData, There, Work};
 use kit::scroll::ScrollArea;
 use kit::seam::{Id, Part, Reporter, Spot};
 use kit::seek::{Seek, SeekData, SeekMark};
@@ -73,6 +77,7 @@ use kit::tiles::{Strip, TileData, Tiles};
 use kit::tip::Tip;
 use kit::toast::{Toast, ToastData};
 use kit::tokens::Hue;
+use kit::vessel::{Grips, GripsData, Vessel, VesselData};
 use kit::{Art, Sign};
 
 type Draw = dyn Fn(&Reporter, &mut App) -> Vec<AnyElement>;

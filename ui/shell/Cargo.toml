@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 async-net = "2"
 audio = { path = "../panels/audio" }
+battery = { path = "../panels/battery" }
 env_logger = "0.11"
 frame = { path = "../frame" }
 futures.workspace = true

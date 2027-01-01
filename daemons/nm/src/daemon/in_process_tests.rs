@@ -122,8 +122,12 @@ fn run_and_end(end: End) -> Result<()> {
     let session = TestBus::at(&std::env::var("DBUS_SESSION_BUS_ADDRESS")?)?;
     let system = TestBus::at(&std::env::var("DBUS_SYSTEM_BUS_ADDRESS")?)?;
     let _fake = FakeNm::on_bus(&system, [])?;
+    let watcher = system.connect()?;
+    let before = names(&watcher)?;
+    // One of its own, so that every task there is one of the daemon.
+    let own = tokio::runtime::Runtime::new()?;
     let (stop, stopped) = oneshot::channel::<()>();
-    let daemon = tokio.spawn(crate::run(Config::from_environment(), async move {
+    let daemon = own.spawn(crate::run(Config::from_environment(), async move {
         let _ = stopped.await;
         assert!(!matches!(end, End::Panic), "made up");
     }));
@@ -160,7 +164,35 @@ fn run_and_end(end: End) -> Result<()> {
     let count = leftovers::count();
     ensure!(count == [0; 4], "left: {count:?}");
     ensure!(left.is_retired(), "somebody still waits");
+    // These end a moment later.
+    if !matches!(end, End::SystemBus) {
+        // NetworkManager would keep the agent of a connection that is still there.
+        until_none("names are still on the system bus", || {
+            Ok(names(&watcher)?.saturating_sub(before))
+        })?;
+    }
+    until_none("tasks go on", || Ok(own.metrics().num_alive_tasks()))?;
     Ok(())
+}
+
+fn names(watcher: &crate::sync_dbus::Connection) -> Result<usize> {
+    let names = watcher.block_on(async {
+        let bus = zbus::fdo::DBusProxy::new(watcher.inner()).await?;
+        bus.list_names().await
+    })?;
+    Ok(names.len())
+}
+
+fn until_none(what: &str, count: impl Fn() -> Result<usize>) -> Result<()> {
+    let mut left = 0;
+    for _ in 0..150 {
+        left = count()?;
+        if left == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    anyhow::bail!("{left} {what}");
 }
 
 /// NetworkManager knows an agent by its connection, and takes only one of a name.

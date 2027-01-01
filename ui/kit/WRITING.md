@@ -21,7 +21,9 @@ it, and [COMPONENTS.md](COMPONENTS.md).
    element: `said.put_on(element, Some(&self.reporter))`. What is told of or reports something
    needs an element with an id. All else goes through `said.put_plain(element)`. A part is
    found with `said.at(Part::…)` or `said.part(…)`, and `said.track(&reporter)` is laid over
-   the line that is dragged. What reports nothing has no `reporter`: give `None`.
+   the line that is dragged. What `said.track_in(&reporter, places)` is laid in needs an id with
+   the number of the field, as in `Grips`: the places have only their own number, and where two
+   such components lie on one picture a press is lost without it. What reports nothing has no `reporter`: give `None`.
 6. Name it in the `COMPONENTS` of its file, and a new file in `components()` in
    [declare.rs](src/declare.rs). A file without a component says at its head
    `//! No component: it holds …`.
@@ -43,7 +45,7 @@ A function of a panel that draws the data of a component by itself does step 5 a
 | something that is pressed | `Button` | [button.rs](src/button.rs). For most it is enough to use `Button`. |
 | on or off | `Switch` | [switch.rs](src/switch.rs) |
 | one of several | `Choice`, with an `Option` for each | [choice.rs](src/choice.rs), or [tiles.rs](src/tiles.rs) if each is a picture |
-| a value that is dragged | `Slider` | `Slider` in [slider.rs](src/slider.rs) |
+| a value that is dragged | `Slider` | `Slider` in [slider.rs](src/slider.rs), or `Grips` in [vessel.rs](src/vessel.rs) if its picture has other fields on it too |
 | a number with buttons | `Number` | [stepper.rs](src/stepper.rs) |
 | several fields that are one value | `Address`, with its parts | [address.rs](src/address.rs) |
 | a text that is typed | `Text` | None: use `TextField`. |
@@ -92,8 +94,11 @@ are `own` for a field of the panel's own kind, `still` and `scene` for what is n
 
 1. Look whether a component does it. `Pictured::component(Seek::new(data, reporter))` gives
    that back, as [the Media panel](../panels/media/src/face.rs) does. It says all by itself.
-2. Describe it: `Described::new(Kind::Picture { name, value })`. The name is the field's and the
-   value is a sentence, or a few words, with what is to be seen.
+2. Describe it: `Described::new(Kind::Picture { name, value })`. The name is
+   `self.told_as(field)`, and the value is a sentence, or a few words, with what is to be seen.
+   `told_as` gives the name of the field, which the status line has in its sentences too:
+   "Time unchanged". A panel gives another one there only if something else on the screen has
+   that name, as the tab "Time" has in [Time and weather](../panels/time-weather/src/face.rs).
 3. Give it the reason that `own` was called with, `.asleep(asleep)`, also if it never
    sleeps today.
 4. Say what it reports. The field itself is `.reports(Reports::Press(Part::Field(id,

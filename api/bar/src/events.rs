@@ -79,8 +79,8 @@ impl Event {
         }))
     }
 
-    /// What is sent, with sorted keys. The daemon writes the same text from a state that
-    /// it encodes once for all subscribers.
+    /// What is sent. The daemon writes the same from a state that it encodes once for all
+    /// subscribers.
     pub fn into_value(self) -> Value {
         Envelope::new(
             API,
@@ -99,8 +99,8 @@ pub fn schema<T: schemars::JsonSchema>() -> Value {
     shelllist_daemon_core::method_schemas::<(), T>()["result_schema"].take()
 }
 
-/// The entry of a stream in the published contract, with sorted keys. For most
-/// streams it says of the state only that it has `available`.
+/// The entry of a stream in the published contract. For most streams it says of the state
+/// only that it has `available`.
 pub fn registry(stream: &stream::Stream) -> Value {
     let mut state = State::schema(stream.name).unwrap_or_else(|| {
         json!({"type":"object", "properties":{"available":{"type":"boolean"}}, "required":["available"]})
@@ -110,7 +110,7 @@ pub fn registry(stream: &stream::Stream) -> Value {
         .as_array_mut()
         .expect("projection required fields")
         .push(json!("_publication"));
-    let mut entry = json!({
+    json!({
         "name": stream.name,
         "events": [
             {"name":Kind::Subscribed.as_str(), "data_schema":state},
@@ -120,7 +120,5 @@ pub fn registry(stream: &stream::Stream) -> Value {
         "delivery": if stream.ordered { "ordered-state" } else { "replaceable-state" },
         "initial": "snapshot-under-commit-lock",
         "recovery": {"method": "bar.snapshot", "params": {"streams": [stream.name]}}
-    });
-    entry.sort_all_objects();
-    entry
+    })
 }

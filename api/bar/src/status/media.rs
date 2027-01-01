@@ -127,7 +127,6 @@ pub mod operation {
     ];
 }
 
-// Refusals name this type, so it keeps its name.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MediaRequest {
     /// One of [`operation`].

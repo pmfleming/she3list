@@ -21,6 +21,7 @@ use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::flow::{Column, ColumnData, Seat, Stand};
 use kit::frame::Frame;
+use kit::lane::{self, Lane, LaneData, Shown};
 use kit::list::{Item, List, show_row};
 use kit::row::RowData;
 use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
@@ -31,6 +32,7 @@ use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::tokens::Hue;
+use kit::vessel::{Grips, GripsData};
 use kit::{Art, Sign};
 
 type Draw = Box<dyn Fn(&Reporter, &mut Window, &mut App) -> AnyElement>;
@@ -364,6 +366,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             .child(line(4, Stepper::new(number, reporter), reporter))
             .child(line(5, Address::new(address, reporter), reporter))
             .child(line(6, reel, reporter))
+            .child(line(7, pick(7, Arrangement::Signs(40)), reporter))
             .into_any_element()
     });
     for part in [
@@ -375,6 +378,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         "shows-4-5",
         "part-5-4",
         "option-6-2",
+        "option-7-4",
     ] {
         press(cx, part);
     }
@@ -389,6 +393,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             Part::Field(4, Spot::Whole),
             Part::Field(5, Spot::Part(4)),
             Part::Field(6, Spot::Option(2)),
+            Part::Field(7, Spot::Option(4)),
         ]
     );
 }
@@ -444,6 +449,60 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     assert_eq!(*hands.borrow(), [moved(far), moved(start), Hand::LetGo]);
     assert_eq!(*pressed.borrow(), Some(Vec::new()), "the end comes first");
     assert_eq!(presses(&heard), [Part::Field(7, Spot::Whole)]);
+}
+
+/// Two of them lie over one picture, and one sleeps. Each hears only of its own places.
+#[gpui::test]
+fn grips_take_the_hand_only_at_their_places(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let place = |left: f32, top: f32| Area {
+            left,
+            top,
+            right: left + 40.,
+            bottom: top + 20.,
+        };
+        let grips = |id, top| GripsData {
+            id,
+            name: format!("Example {id}").into(),
+            value: "5%".into(),
+            asleep: (id == 2).then(|| because!("Not now").into()),
+            editing: false,
+            seat: place(200., top),
+            places: vec![place(0., top), place(100., top)],
+        };
+        let fields = [grips(1, 20.), grips(2, 60.)];
+        let fields = fields.map(|it| Grips::new(it, reporter));
+        let picture = div().relative().w(px(300.)).h(px(400.));
+        picture.children(fields).into_any_element()
+    });
+    press(cx, "track-1-0");
+    press(cx, "track-2-1");
+    let whole = |id| Part::Field(id, Spot::Whole);
+    assert_eq!(presses(&heard), [whole(1), whole(2)]);
+}
+
+/// Anywhere on its picture, also while it sleeps.
+#[gpui::test]
+fn the_hand_takes_a_line_of_time_anywhere(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let data = LaneData {
+            id: 3,
+            name: "Example".into(),
+            value: "5 min".into(),
+            asleep: Some(because!("Not now").into()),
+            sign: Sign::Cell,
+            shown: Shown::Empty(Sign::Linked),
+        };
+        Lane::new(data, reporter).into_any_element()
+    });
+    let corner = point(px(lane::SIZE.0 - 4.), px(4.));
+    cx.simulate_click(corner, Modifiers::default());
+    assert_eq!(presses(&heard), [Part::Field(3, Spot::Whole)]);
+    let grabbed = heard
+        .borrow()
+        .iter()
+        .any(|it| matches!(it, Event::Grab(3, track, _) if track.picture));
+    assert!(grabbed);
 }
 
 struct Typing {

@@ -28,7 +28,8 @@ const READERS: usize = 4;
 pub(crate) const CONNECTIONS: usize = READERS + 2;
 
 pub(crate) struct Live {
-    // Dropped in this order: connections, then the database and its lock.
+    // Dropped in this order: connections, then the database and its lock, which
+    // `_opened` keeps.
     idle: Mutex<Vec<Connection>>,
     returned: Condvar,
     active: Mutex<Vec<Connection>>,
@@ -36,7 +37,7 @@ pub(crate) struct Live {
     closing: AtomicBool,
     config: StoreConfig,
     layout: Layout,
-    pub(crate) opened: Opened,
+    _opened: Opened,
     /// So that a test can ask the engine what it was given.
     #[cfg(test)]
     pub(crate) writer: std::sync::OnceLock<Connection>,
@@ -130,7 +131,7 @@ impl Live {
             closing: AtomicBool::new(false),
             config,
             layout,
-            opened,
+            _opened: opened,
             #[cfg(test)]
             writer: std::sync::OnceLock::new(),
         })

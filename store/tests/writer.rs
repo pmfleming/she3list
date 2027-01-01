@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use std::time::{Duration, Instant};
 use store::{
-    Files, Limits, Overflow, Registration, State, TableLimit, Trouble, Why, WriteError, sql,
+    Files, Limits, Overflow, Registration, State, Store, TableLimit, Trouble, Why, WriteError, sql,
     testing::{Fault, TestStore},
 };
 
@@ -396,4 +396,28 @@ async fn a_large_transaction_is_stored_with_the_settings_for_it() {
     let rows = alpha.query(sql!(sum)).await.unwrap();
     assert_eq!(rows[0].integer(0), Some(240));
     assert!(rows[0].integer(1).unwrap() > 30 << 20);
+}
+
+/// How many small changes are stored in a second, one after the other, in the
+/// directory for temporary files (`TMPDIR`): `cargo test --profile store -p store --
+/// --ignored --nocapture small_changes`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement"]
+async fn measure_small_changes() {
+    const EACH: u32 = 1000;
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    config.poll = Duration::from_secs(5);
+    let store = Store::start(config, vec![notes("alpha", Overflow::Refuse)]);
+    let alpha = ready(&store, "alpha").await;
+    for round in 0..2 {
+        let begun = Instant::now();
+        for change in 0..EACH {
+            add(&alpha, "alpha", &format!("{round} {change}"))
+                .await
+                .unwrap();
+        }
+        let rate = f64::from(EACH) / begun.elapsed().as_secs_f64();
+        println!("MEASURED {:?} {rate:.0} changes a second", files());
+    }
 }

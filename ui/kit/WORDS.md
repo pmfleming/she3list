@@ -91,7 +91,7 @@ does it look at words that are not in the table, or at the name of a method.
 | Field | What it is |
 |---|---|
 | `Area::left` | The left side of a box, in pixels. |
-
+| `Margins::left` | The room at the left of a chart, in pixels. |
 
 ## Where a `bool` has a word of its own
 
@@ -117,6 +117,14 @@ and the reason.
 | `StepperData::fresh` | The next digit takes the place of the number. |
 | `Artwork::faded` | The thing is gone. |
 | `ChartData::filled`, `Letters::large`, `Picture::big` | How it is drawn. |
+| `Ends::faint` | The words say what could be, and not what is. |
+| `Level::on` | Something happens at this level of a battery. One that is switched off is drawn too, and the hand can take it. |
+| `Level::asked` | It was asked for, and the battery keeps to another one. |
+| `Level::held`, `Handle::held` | The hand or the keys have it. |
+| `Handle::wrong`, `Aside::wrong` | What the words say cannot be, or was not saved. |
+| `Cell::charges` | The small battery is being charged. |
+| `Mile::vain` | It will be passed, and nothing happens there. |
+| `Way::broken` | What comes has a measure of its own on the chart. |
 | `Kind::Tab::open` | It is the one that is seen. |
 | `Drawn::seen`, `Drawn::told`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
 | `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |

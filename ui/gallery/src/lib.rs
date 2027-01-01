@@ -6,9 +6,10 @@
 
 mod charts;
 pub mod demo;
+mod levels;
 mod parts;
 mod playing;
 mod scenes;
 mod sound;
 
-pub use scenes::{Scene, Step, audio_state, media_state, scenes, state, time_state};
+pub use scenes::{Scene, Step, audio_state, battery_state, media_state, scenes, state, time_state};

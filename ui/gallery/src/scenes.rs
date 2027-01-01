@@ -13,6 +13,7 @@ use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
 use kit::reason::Because;
+use kit::row::{Ends, Fact, RowData};
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
 use kit::status::{Enter, Status, StatusData, Tone};
@@ -28,6 +29,7 @@ use sample::Instead;
 
 use crate::charts;
 use crate::demo::{self, Demo};
+use crate::levels;
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 use crate::playing;
 use crate::sound;
@@ -78,14 +80,14 @@ pub fn scenes() -> Vec<Scene> {
         }),
         scene("frame-over", 1040., 500., |_, cx| view(cx, question)),
         scene("frame-empty", 453., 300., |_, cx| view(cx, empty)),
-        scene("rows", 453., 660., |_, cx| view(cx, rows)),
+        scene("rows", 453., 730., |_, cx| view(cx, rows)),
         scene("buttons", 760., 700., |_, cx| view(cx, buttons)),
         scene("switches", 400., 180., |_, cx| view(cx, switches)),
         scene("tabs", 640., 150., |_, cx| view(cx, tabs)),
         scene("status", 640., 480., |_, cx| view(cx, status)),
         scene("fields", 620., 640., fields),
         scene("numbers", 620., 620., |_, cx| view(cx, numbers)),
-        scene("choices", 620., 520., |_, cx| view(cx, choices)),
+        scene("choices", 620., 540., |_, cx| view(cx, choices)),
         scene("lines", 620., 520., |_, cx| view(cx, lines)),
         scene("artwork", 1080., 880., |_, cx| view(cx, playing::artwork)),
         scene("seeks", 590., 770., |_, cx| view(cx, playing::seeks)),
@@ -93,6 +95,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("players", 453., 500., |_, cx| view(cx, playing::players)),
         scene("charts", 620., 700., |_, cx| view(cx, charts::charts)),
         scene("marks", 500., 390., |_, cx| view(cx, charts::marks)),
+        scene("histories", 620., 860., |_, cx| view(cx, levels::histories)),
+        scene("levels", 620., 620., |_, cx| view(cx, levels::levels)),
+        scene("lanes", 580., 800., |_, cx| view(cx, levels::lanes)),
         scene("picker", 453., 720., |_, cx| view(cx, charts::picker)),
         scene("fans", 1040., 1040., |_, cx| view(cx, sound::fans)),
         scene("seats", 400., 640., |_, cx| view(cx, sound::seats)),
@@ -132,8 +137,37 @@ pub fn scenes() -> Vec<Scene> {
     let audio = audio::SCENES
         .into_iter()
         .map(|name| audio_state(name, Instead::new()));
-    let panels = states.chain(media).chain(time).chain(audio);
+    let battery = battery::SCENES
+        .into_iter()
+        .chain(battery::MORE)
+        .map(|name| battery_state(name, Instead::new()));
+    let low = ["main", "care", "energy", "blocked", "twohealth", "critical"].map(battery_low);
+    let battery = battery.chain(low);
+    let panels = states.chain(media).chain(time).chain(battery).chain(audio);
     parts.into_iter().chain(panels).collect()
+}
+
+/// A state of the Battery panel, as a scene.
+pub fn battery_state(name: &'static str, instead: Instead) -> Scene {
+    Scene {
+        name: format!("state-battery-{name}").into(),
+        size: panel_size(name == "shut"),
+        build: Rc::new(move |_, cx| battery::open(name, instead.clone(), cx).into()),
+        // The tip shows as much of the reason as is kept.
+        steps: if name == "blockedlong" {
+            vec![Step::Point(800., 706.)]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The same on a screen that is only 720 high: the picture gets smaller, not the controls.
+fn battery_low(name: &'static str) -> Scene {
+    let mut scene = battery_state(name, Instead::new());
+    scene.name = format!("low-battery-{name}").into();
+    scene.size.height = px(656.);
+    scene
 }
 
 /// A state of the Audio panel, as a scene.
@@ -245,6 +279,26 @@ fn rows(_: &mut Window, cx: &mut App) -> AnyElement {
     for (at, row) in rows.iter_mut().enumerate().skip(3) {
         row.tick = Some(at % 2 == 0);
     }
+    rows.extend([
+        RowData {
+            fact: Fact::Ends(Ends {
+                words: "3 h left".into(),
+                tone: Tone::Warn,
+                value: "64%".into(),
+                ..Ends::default()
+            }),
+            ..RowData::new(9, Art::Battery, Hue::Sage, "Example battery")
+        },
+        RowData {
+            fact: Fact::Ends(Ends {
+                words: "at 20%".into(),
+                faint: true,
+                key: "K".into(),
+                ..Ends::default()
+            }),
+            ..RowData::new(10, Art::Padlock, Hue::Steel, "Example lock")
+        },
+    ]);
     let list = List::new(demo::items(&rows), &ScrollHandle::new(), &Reporter::none());
     // Row 8 is chosen without its page, row 1 with it in the scene `frame`.
     let list = list.chosen(Some(8), false);

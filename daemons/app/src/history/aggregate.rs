@@ -6,12 +6,13 @@ use crate::{
     },
 };
 
-use super::BUCKET_MILLISECONDS;
+use crate::rates::Rate;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct PendingPoint {
     pub(super) timestamp_ms: u64,
     pub(super) end_ms: u64,
+    pub(super) rate: Rate,
     duration_ms: u64,
     compute: WeightedCompute,
     storage: WeightedStorage,
@@ -89,13 +90,9 @@ struct WeightedNetwork {
     connection_count: f64,
 }
 
-pub(super) fn adjacent_in_bucket(
-    first: &ResourceHistoryPoint,
-    second: &ResourceHistoryPoint,
-) -> bool {
-    first.timestamp_ms == second.timestamp_ms.saturating_sub(second.duration_ms)
-        && first.timestamp_ms.saturating_sub(1) / BUCKET_MILLISECONDS
-            == second.timestamp_ms.saturating_sub(1) / BUCKET_MILLISECONDS
+/// Whether the time from `start` to `end` is within one bucket of this rate.
+pub(super) fn in_one_bucket(start: u64, end: u64, rate: Rate) -> bool {
+    start / rate.point_ms() == end.saturating_sub(1) / rate.point_ms()
 }
 
 impl PendingPoint {

@@ -382,13 +382,6 @@ impl Drop for Only {
     }
 }
 
-impl Opened {
-    /// The database was deleted or replaced under this process.
-    pub(crate) fn replaced(&self, layout: &Layout) -> bool {
-        Identity::of(&layout.main()).ok() != Some(self.file)
-    }
-}
-
 pub(crate) struct NotOpened {
     pub(crate) waiting: Waiting,
     pub(crate) detail: String,

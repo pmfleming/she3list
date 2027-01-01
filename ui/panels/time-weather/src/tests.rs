@@ -431,6 +431,29 @@ fn escape_gives_back_what_was_there_before() {
     assert_eq!((desk.moved(), desk.is_folded()), (None, false));
 }
 
+/// The line at the bottom calls the picture what its tab is called, and a screen reader is
+/// told of it by a name that the tab does not have.
+#[test]
+fn a_time_that_is_left_open_is_said_to_be_unchanged() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t 1 5 0 0 f7");
+    assert_eq!(
+        (desk.tab(), desk.says().as_str()),
+        (Some(WEATHER), "Time unchanged")
+    );
+    let mut desk = Desk::open();
+    desk.keys("alt-t 1 5 0 0").click(BERLIN);
+    assert_eq!(desk.says(), "Time unchanged");
+    let things = tree::things(&tree::tree(&mut desk.cx()));
+    let called = |name| {
+        let same = things.iter().filter(|it| tree::said(it, "label") == name);
+        let roles = same.map(|it| tree::said(it, "role"));
+        roles.collect::<Vec<_>>()
+    };
+    assert_eq!(called("Time"), ["Tab"]);
+    assert_eq!(called("Time there"), ["Image"]);
+}
+
 #[test]
 fn arrows_move_by_quarters_and_by_hours() {
     let mut desk = Desk::open();

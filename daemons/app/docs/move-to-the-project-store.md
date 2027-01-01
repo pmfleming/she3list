@@ -1,150 +1,280 @@
-# Moving to the project store
+# How the daemon was moved to the project store
 
-What it takes to replace `src/owned_store.rs`, `src/store_recovery.rs` and the storage
-half of `src/history` and `src/software` with a namespace of the [`store`](../../../store/README.md)
-crate. Nothing here is done yet. Sizes marked *about* are worked out from the code and
-from the fixtures in `api/app/test_support`, not measured on a running desktop.
+`daemons/app` is the first daemon that keeps its data with the crate
+[`store`](../../../store/README.md). This says what it was, what it is, and which test
+holds what. The steps for the next daemon are in
+[Moving a daemon onto the store](../../README.md#moving-a-daemon-onto-the-store); how
+history works from day to day is in [history storage](history-storage.md).
 
-## Today
+## Before and after
 
-Two files in `$XDG_STATE_HOME/app-daemon`, each owned by this process alone through a
-lock file, both `synchronous=FULL`:
+| | Before | Now |
+|---|---|---|
+| Files | `software-catalog-turso-v1.db` and `resource-history-turso-v1.db` in `$XDG_STATE_HOME/app-daemon` | in `$XDG_STATE_HOME/she3list`: `she3list.app.db` with the preferences, the namespace `app`, and `she3list.apphistory.db` with the usage history, the namespace `apphistory` |
+| Damaged | moved aside, and started empty without a word | preferences: nothing is replaced, and the person is asked on the socket. History: deleted, and begins empty without a question |
+| Not there at the start | off until the daemon starts again | comes back by itself, and is read then |
+| Copies | none | of the preferences, the store's: every six hours, the last five. Of the history none |
+| The list of installed programs, and what `update-worker` said last | stored, written at every start | not stored: a scan finds them again |
+| A long gap in the history | one transaction | transactions of 512 rows |
 
-| File | Table | Key | Rows | Kept |
-|---|---|---|---|---|
-| `software-catalog-turso-v1.db` | `applications` | `id` | one per program, 8192 at most | replaced as a whole |
-| | `preferences` | `id` | one per application the user changed | for ever |
-| | `snapshot` | `1` | one: revision, time, error | overwritten |
-| | `worker_observation` | `1` | one: what `update-worker` said last, 2 MiB at most | overwritten |
-| `resource-history-turso-v1.db` | `resource_points` | `target_id, timestamp_ms` | one per running application and 15 s | 24 hours |
-| | `energy_points` | `target_id, timestamp_ms` | one per running application and minute | 7 days |
-| | `cursor_epochs` | `target_id` | one per application with points | with its points |
+Gone with their code: the ownership lock, moving files aside, the retries, checkpoints
+and file checks (`src/owned_store.rs`, `src/store_recovery.rs`,
+`src/history/database.rs`).
 
-`preferences` is the only table with something that cannot be found out again: the
-category and the workspace a user chose for an application.
+Nothing is carried over. The old files stay where they are, and the daemon never opens,
+moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app-daemon`.
 
-The record of launches is not in a database. It is a JSON file in the runtime
-directory and stays there (`src/service/workspaces.rs`): it must survive a crash of the
-daemon and must not survive the session.
+## Where things are
 
-### Queries
+| File | What |
+|---|---|
+| `src/persistence.rs`, `src/persistence/*-1.sql` | the only place that names the store's types: the tables and their limits, `Databases` with both files, `Storage` for one of them with reading, writing and reopening, the question and the answer |
+| `src/service/persistence.rs` | the caretaker, a task that waits for changes of either database: tells the shell and reads what is stored; and changes of preferences |
+| `src/settings/store.rs` | the preferences as rows |
+| `src/history.rs`, `src/history/` | the history; `payload.rs` is one point as text, `cursor.rs` the cursor |
 
-* Catalog (`src/software/store.rs`): read all of `preferences`, `applications`,
-  `snapshot` and `worker_observation` at the start; one write, `replace`.
-* History writes (`src/history/storage.rs`, `apply`): for each finished point, read the
-  newest time stamp, the point before it and the point at the same time; merge; insert
-  or update; change the cursor epoch if an old point was changed. Energy is **added** to
-  its row. Once a minute old rows are deleted.
-* History reads: a page by time with a cursor, the first and last time in a window, one
-  summary of eight metrics over the window, and energy added up by application.
+### Tables
+
+| Table | Rows | Limit |
+|---|---|---|
+| `app__preferences` | one per application the person changed, with a column for the category and one for "new workspace" | 100,000, more are refused |
+| `apphistory__resource_points` | one per running application and minute, or 15 s [while somebody watches](history-storage.md#how-often) | 24 hours |
+| `apphistory__cursor_epochs` | one per application with points | 24 hours after its last point |
+| `apphistory__energy_points` | one per running application and minute | 7 days |
+
+### Two files
+
+They have nothing to do with each other: each is opened, checked, closed and replaced by
+itself, one that is away refuses only what needs it, and each counts its openings.
+
+The daemon starts a [`Store` for each of the two](../../../store/README.md#two-stores-in-one-process).
+To the files it makes no difference. Everything that a `Storage` asks or is told is then about
+one file, its last recovery for example, and a test can break one and leave the other.
+
+* **The preferences** have snapshots, and a damaged or missing file waits for the person.
+  This is the only question there is.
+* **The history** is registered with `Copies::Never`. It is on disk so that the graphs
+  outlast a restart. The store takes no snapshot of it. If the file is damaged or gone, at
+  the start or while the daemon runs, the store deletes it with its log and begins an empty
+  one at once. What is measured meanwhile waits in memory for that moment, or is not
+  recorded if it takes longer. `parts` on the socket says afterwards that this happened.
+* **For the history the daemon answers itself, after ten minutes.** In three cases the store
+  asks a person even about such a file, because nothing shows that it is damaged, or because
+  the disk is: the engine fails on it every time, the new file is damaged at once as well, or
+  another version of the engine wrote it. The person would be asked about graphs that are
+  worthless a day later. So the daemon chooses the empty start: the old file is deleted with
+  the files beside it, and the journal has a warning that says why. For the third case the
+  owner [decided it](#decided-by-the-owner-1-january-2027); for the first two the daemon takes
+  it that "if that is damaged the graphs begin empty" covers them. It answers only if the same
+  question was open for ten minutes. The store looks once more before it deletes the file, so
+  an error that passes costs a gap and not the history. **After that a file is given up that
+  may be sound.** On a broken disk this happens every ten minutes at most, and the history is
+  away in between. The daemon never answers for the preferences.
+* **A file of another engine waits the ten minutes too.** It does not become readable by
+  waiting, but the store says "another engine" after a single failed look, and also if the
+  engine only panicked, which a sound file can cause. The daemon cannot tell these apart, but
+  an error that has passed after ten minutes is not met by the second look. And whoever goes
+  back to the earlier version in that time still has the history.
+* **These never give the file up,** however long they last, because the store asks no question
+  then: another process has the file, the disk is full or something else is in the way of the
+  copy that the store makes before a new engine touches a file, or the file cannot be opened
+  for another reason. A file that this engine can read is opened and kept, whichever
+  version wrote it. A file of a newer version of the *store* is not given up either: it is
+  away, with the reason in `parts`, until that version is back.
+* **No transaction is about both.** If the daemon is killed between a write to one and a
+  write to the other, one has it and the other has not. Nothing is wrong then: no row of
+  one refers to the other, and what the history loses is what it always loses, the
+  minutes that were not stored yet.
+
+## What had to change in the daemon
+
+* **Live state does not come from the database.** Catalog and preferences are in memory.
+  A query never waits for the database. The start waits one second for one that is being
+  opened; a question about the past and a change of a preference ten, and are refused then.
+* **Storage comes and goes.** Everything asks `ready()` each time. The store
+  counts how often it has opened the database (`Storage::opening`), also when nobody saw it
+  away. Whoever keeps a copy in memory compares the number and reads again: after an answer
+  of the person, after a write with an unknown outcome, and when it came back by itself. A write goes
+  through the handle from the time of that reading, which the store refuses once the
+  database was gone, also when it is back.
+* **Rows are absolute.** Energy was *added* to its row; a write that had to be repeated
+  counted it twice. Now the sum is made before the write, and the same rows can be sent
+  again. That is safe because this process is the only writer and the lock on the history
+  is held over reading and writing.
+* **A write belongs to the daemon, not to the caller.** A batch that is on its way is kept
+  until its end is known. If the caller goes away, the next call sends the same rows again.
+  If the database may be another one, or the outcome is unknown, it looks first: what is
+  stored is not added again, and what belongs to a database that is gone does not come back.
+* **A preference has columns and no JSON.** No category is `NULL` if the person never chose
+  one, and `''` if the person wants none. The workspace is not stored, it follows from the
+  category. A change writes its own field only, and the database refuses a category that it
+  does not know.
+* **A preference is acknowledged when it is on disk** and refused when it is not. If
+  nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
+  again, and what it shows then is what is stored. Nobody should repeat the change unseen.
+  If somebody puts another file in the place of the database while it is in use, the store
+  notices that at the next change: the change is refused, or has the code `outcome-unknown` if it
+  happened during the commit, and the person is asked. Without a change it takes up to five seconds
+  until the store notices.
+* **A history page takes two reads**: first the window, then the page, and the epoch once
+  more to see that nothing came between.
+* **Points are shorter.** Fields with their default value are left out. The same 22,800
+  points take 30 MB in the file, with columns and indexes, and took 45 MB before.
 
 ## Large writes
 
-| Write | When | Size of the transaction |
+Measured with `cargo test --profile store -p app-daemon --lib measure_the -- --ignored
+--nocapture`: the engine is optimised, the daemon is not, on an ordinary SSD. Three runs;
+the first was on a computer very busy with other builds, and has the longest times.
+
+| Write | How it is split | Transactions | Longest |
+|---|---|---|---|
+| History, ten applications after 24 hours held up (57,600 points, 24 MB) | 512 rows, about 0.2 MB | 114 | 196 to 333 ms |
+| History, an ordinary pass of ten applications | not split | 1 | 5 to 141 ms, usually 4 ms |
+
+**The largest transaction carries 0.2 MB**, and the limit for one is 32 MiB and 4 s. The day of history took 10 to 16 s in all. Questions about the
+past wait during that time; the launcher does not.
+
+Old rows are deleted by the store, in small steps of its own.
+
+## Memory and start
+
+Release builds, on the same made-up data: 1500 programs, 5,700 points for each of four
+applications. `tests/session/measure.rs` says how to repeat it. Both builds ran side by
+side on a busy computer, two rounds of seven starts; the table has the medians of both
+rounds and the smallest and largest value of all. "Now" is with two files, without the
+stored list of programs, and with the third round of the store. Memory is what the process has for itself (anonymous).
+
+| | Before | Now |
 |---|---|---|
-| **Catalog, `replace`** | at any change: a program appears, a version changes, a preference is set | **All rows again.** About 0.7 KB a record, so 1 MB at about 1,500 records, and up to 2 MiB of `worker_observation` on top. 8192 records are about 6 MB. An ordinary desktop is probably below 1 MB, but not by much |
-| **History after a gap** | the daemon was held up for long (stopped with a signal, starved) while the machine was awake | One sample is spread over the time it covers, up to 24 hours: **5,760 points for each application, about 20 MB each** |
-| **History, old rows** | first pass after a day or more off | Deletes all points at once: few bytes in the call, but up to the whole table in the log |
-| History, normal | every minute, or every 15 s while somebody looks | 4 points of about 3.4 KB for each application: about 14 KB each, 1 MB at 75 applications |
-| History, end | when the daemon stops | one point and one energy row for each application |
+| Memory 3 s after the start, MB | 36, 34 (23 to 56) | 31, 39 (30 to 76) |
+| Memory after 8 pages of history, MB | 79, 68 (57 to 100) | 74, 73 (52 to 120) |
+| Memory without work after that, MB | 79, 68 | 74, 72 |
+| Processor time in 20 s without work | 30, 0 ms | 30, 0 ms |
+| Start until the first answer | 0.52, 0.30 s | 0.58, 0.37 s |
+| One page of 1000 points | 0.35, 0.23 s | 0.35, 0.25 s |
+| Files | 45 MB | 30 MB |
 
-A transaction in the store holds back **every** writer of **every** service, may take
-1 s and may carry 32 MiB. Inserting was measured at about 0.2 ms a row
-(`history-storage.md`), so the normal pass fits and the pass after a gap does not. Before
-the move:
+The store checks the whole file before it opens it, which is probably why the start takes
+0.07 s longer. Memory is the same within what one build differs from itself. Not measured: a daemon that has run for days.
 
-1. **Catalog:** write only the records that changed. The last snapshot is in memory, so
-   the difference is known. Write `worker_observation` only when it changed. This is
-   worth doing now, without the store: today one new version rewrites everything.
-2. **History after a gap:** several transactions, for example one for each application
-   and 500 points. Or do not fill a long gap at all; a flat line over hours of not
-   looking says little. That second way changes what the user sees.
-3. **Old rows:** leave to the store (`KeepNewest`), which deletes in small steps.
+The daemon uses the ordinary allocator of the system. The 64 MiB cache for writing makes no
+difference to these figures.
 
-**The size of the file is a question of its own.** An application that runs all day
-leaves about 20 MB of points, because each point carries its field names. Ten of them
-are 200 MB. The store copies the file every six hours, keeps five copies and checks all
-of it at the first opening, for every service. Either the points become smaller (numbers
-in columns, no JSON), or the history gets a `StoreConfig` with a directory of its own.
+## The question on the socket
 
-## What has to change
+`applications.persistence` answers with the state, `applications.persistence.changed`
+brings it at the subscription and at each change, and `applications.persistence.choose`
+takes the answer. The types are in `shelllist_daemon_core::persistence`, so every daemon
+says it in the same words.
 
-* **Names:** `app__resource_points` and so on; the index names too.
-* **Schema:** a migration is a fixed text. Today the columns for the metrics are put
-  together at run time (`summary::sql_columns`).
-* **Limits:** every table needs one. The points have a time to go by. `cursor_epochs`
-  has none; it needs a column with the time of its last use. `applications` and
-  `preferences` get `RefuseBeyond`.
-* **Reads before a write:** either a `transaction()`, or keep the last point of each
-  application in memory and send plain batches. The second is better: nobody else waits
-  while this daemon thinks, and this process is the only writer.
-* **Reads that belong together:** a history page takes five reads, held together today
-  by a lock around the whole store. `query_all` shows them one state, but takes them all
-  at once, so the window has to be worked out in SQL. Or compare the epoch again at the
-  end.
-* **An uncertain write:** today the store is closed until the daemon starts again. In
-  the new one, `reopen()` and read again. Since energy is added to its row, sending a
-  batch again would count it twice. Store the total of the minute instead of the
-  increase, or a number for each batch.
-* **Waiting:** today a store is there or not for the whole run, decided at the start.
-  In the new one it comes and goes. `History` and `software::Cache` have to ask each
-  time, and preferences that arrive late must raise the settings revision, or the shell
-  goes on showing the defaults.
-* **Calling:** today `block_on` in a blocking task that holds the lock, so a caller that
-  goes away cannot interrupt a commit. The store is asynchronous. The lock has to stay
-  with the write, not with the caller.
-* **Allocator:** the store turns on the feature `mimalloc` of `turso`, which changes the
-  memory allocator of the whole process. Measure the daemon before and after.
-* **Goes away:** ownership lock, moving damaged files aside, retrying, checkpoints, the
-  private-file checks. The store does all of it.
+```json
+{"state":"broken","detail":"File is not a database","retrying":false,
+ "question":{"id":1767139200000,"problem":"damaged","detail":"File is not a database",
+             "last_write_ms":1767139100000,"snapshot_ms":1767121200000,"bad_snapshots":0,
+             "deletes":false,"choices":["restore-snapshot","start-empty","try-again"]},
+ "last_recovery":null}
+```
 
-The store never reads the files of the earlier daemons, and import was dropped for it.
-For this daemon that means that preferences start empty, unless it copies that one
-table itself, once.
+```json
+{"question":1767139200000,"choice":"restore-snapshot"}
+```
 
-## What must work without the store
+* `ready`, `broken` (a person has to choose) or `without` (nobody can do anything here:
+  it is being opened, another process has it, there is no directory for it).
+* To wait is no message. The daemon goes on without its database.
+* An answer to a question that is no longer the current one changes nothing and gets
+  `stale-state`; a snapshot that does not exist, or a choice that was not offered,
+  `validation-error`; a database that is
+  still broken `operation-failed`; one that cannot be used for another reason
+  `daemon-unavailable`. In every case the event carries the question as it is now.
+* `state` and `question` are about the preferences. `parts` has an entry with the name
+  `history` while the history cannot be used, and also later if it once began empty. It has
+  a state, a detail and a last recovery of its own, and never a question. The field is
+  missing when there is nothing to say.
+* `last_recovery` stays after an answer: what was replaced, from when the data are, and
+  where the old file is.
 
-The start of the daemon and everything about launching: `applications.query`,
-`refresh`, `execute` in all its forms, `operation.status`, the events, and
-`applications.catalog`, put together in memory with the reason in `error`.
+## Without the database
 
-Refused with a reason, never answered as if it were empty: `applications.settings.update`
-for a category or a workspace, `applications.history` and `applications.energyOverview`
-(`daemon-unavailable`). Starting an application at login is a file in the user's
-configuration and does not need the store. Measuring goes on, nothing is recorded.
+The start and everything about launching work: `applications.query`, `refresh`, `execute`
+in all its forms, `operation.status`, the events, and `applications.catalog`, put together
+in memory with the reason in `error`.
+
+Refused with a reason, never answered as if it were empty:
+
+* `applications.history` and `applications.energyOverview` with `daemon-unavailable`;
+* `applications.settings.update` for a category or a workspace with `validation-error`. That
+  code says too little, but this method answered every refusal with it before the move too, so
+  it stays. The message begins with `preferences unavailable`.
+
+Starting an application at login is a file in the user's configuration and does not need the
+database. Measuring goes on, and nothing is recorded: the history has a gap there.
 
 ## Tests that hold this
 
 | What | Test |
 |---|---|
-| History cannot be read: only history is off | `service::degraded_tests::unreadable_history_is_moved_aside_and_only_history_is_disabled` |
-| Another process has the store | `service::degraded_tests::a_store_owned_by_another_process_is_never_moved_aside` |
-| Rows cannot be read: catalog in memory, changes refused | `service::degraded_tests::unreadable_catalog_rows_degrade_to_an_in_memory_catalog` |
-| History is off: the error says so | `service::degraded_tests::disabled_history_is_reported_through_the_history_error` |
-| A failed write is not counted twice | `history::persistence_tests::transaction_rollback_preserves_pending_and_retry_does_not_double_count` |
-| An uncertain write closes the store | `history::persistence_tests::uncertain_commit_and_failed_rollback_fence_further_reads_and_writes` |
-| Age limits | `history::persistence_tests::retention_deletes_resource_and_energy_ranges_inclusively_at_boundary` |
-| Summaries and windows are right | `history::persistence_tests::sql_summaries_match_reference_without_decoding_unpaged_payloads`, `history::recovery_tests::indexed_windows_match_linear_selection_including_late_overlaps` |
-| Indexes are used | `history::persistence_tests::range_queries_use_indexes` |
-| Cursors after a restart and after changes | `history::recovery_tests::cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills` |
-| A crash loses nothing that was confirmed | `history::persistence_tests::process_exit_recovers_committed_wal_without_final_save` |
-| Stopping saves last | `service::shutdown_tests::shutdown_drains_sampling_and_serializes_final_save_after_older_writers`, `service::shutdown_tests::cancelled_history_caller_does_not_release_the_running_worker` |
-| Preferences are kept | `service::software::tests::launcher_and_catalog_share_durable_category_and_version_records`, `software::tests::turso_roundtrip_retry_removals_and_pristine_identity` |
+| The first start is empty and asks nothing | `service::persistence_tests::the_first_start_begins_empty_without_a_question` |
+| A damaged history, at the start and while running | `…::a_damaged_history_begins_empty_and_refuses_no_preference` |
+| A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
+| A question about the history is answered by the daemon, one about the preferences never | `…::the_daemon_answers_a_question_about_the_history_itself`, `…::the_daemon_never_answers_for_the_preferences` |
+| An error that passes | `…::a_history_that_passing_errors_kept_away_is_not_given_up` |
+| A history that another version of the engine wrote | `…::a_history_of_another_engine_begins_empty_and_the_preferences_stay` |
+| The same when the file can be read at the last look, when it cannot be copied, and when another process has it | `…::a_history_of_another_engine_that_can_be_read_after_all_is_kept`, `…::a_history_of_another_engine_that_cannot_be_copied_is_not_given_up`, `…::a_history_of_another_engine_that_is_in_use_is_not_given_up` |
+| Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
+| A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
+| The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
+| Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
+| Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
+| Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
+| Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
+| Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
+| There is no snapshot | `…::without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing` |
+| A change made to a database that is gone | `…::a_change_made_to_a_database_that_is_gone_is_refused` |
+| A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
+| Two services on one file | `…::a_second_service_is_told_who_owns_the_file_and_takes_it_over` |
+| The database comes later | `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |
+| It is still being opened | `…::a_change_in_the_first_moments_waits_for_the_database` |
+| Nothing is written about the catalog | `…::the_catalog_costs_no_write` |
+| No directory | `…::without_a_state_directory_the_history_says_so` |
+| A preference with an unknown outcome | `…::an_uncertain_preference_is_answered_as_such_and_read_again` |
+| A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |
+| A batch for a history that has begun empty since | `…::a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back` |
+| A batch that always fails | `…::a_batch_that_fails_three_times_over_long_is_given_up`, `…::a_batch_that_fails_often_but_not_for_long_is_kept` |
+| Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
+| History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |
+| Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |
+| Preferences: a restart, a failed write, a category that is none of ours | `settings::store::tests` |
+| A change of one field leaves the other as it is stored | `…::a_change_leaves_the_other_field_as_it_is_stored` |
+| Stopping saves last | `service::shutdown_tests` |
+| The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
 
-These tests about files go with the files: `owned_store::tests`, `store_recovery::tests`,
-`history::persistence_tests::unsafe_incompatible_and_corrupt_stores_fail_closed_and_legacy_json_is_untouched`.
-The session tests open the history file after every shutdown
-(`validate_history_after_shutdown` in `tests/support/mod.rs`) and need another check then.
+## Decided by the owner (1 January 2027)
 
-Not covered yet, to be written before the move: a gap of several hours, a catalog above
-1 MB, a store that comes back while the daemon runs, and preferences that arrive after
-the first query.
+- **A history that another version of the engine wrote, and this one cannot read, is given
+  up** and begins empty, like a damaged one. It can happen after an update. It costs the
+  graphs of a day and the energy of a week. The preferences are not meant: in the same case the
+  person is asked about them.
 
 ## Decided by the owner (31 December 2026)
 
 - **Nothing is carried over** from the old files: no history, and also not the
   categories and workspaces the person chose. The new store starts empty.
-- **A file of its own.** Every daemon has its own database file, so the resource
-  history lives in the app daemon's file and holds up nobody else.
-- **A cache of 64 MiB for the writing connection,** for the large rewrites of the
-  catalogue and of the history after a stall.
+- **A file of its own.** Every daemon has its own database file.
+- **The history: "Stored, not in backups"** (17:25). It is on disk, so that the graphs
+  outlast a restart, but in a file of its own without snapshots. If that is damaged the
+  graphs begin empty, and nothing else is lost.
+- **Recording less often** (17:28): "the application resource data may be being recorded too
+  often - reduce it in the background & increase it when the panel is visible". How, and what
+  it saves, is in [history storage](history-storage.md#how-often).
+- **A cache of 64 MiB for the writing connection,** for the large writes of the history
+  after a stall. When this was decided the list of programs was stored too.
+- **The list of installed programs is not stored** (17:22): "Drop them." The daemon wrote it
+  at every start and never read it back. It keeps what a scan cannot find again, the
+  preferences and the usage history. Both name an application by its desktop id, which
+  the scan finds again, and refer to no other row: a preference for a program that is
+  away for a while waits for it, and its history ages like any other.
+  What `update-worker` said went too. The daemon asks it at each start, so versions are
+  missing from the catalog for the first seconds, and `observed_at` is the time at which
+  this run first put the catalog together.

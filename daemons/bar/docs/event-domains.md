@@ -70,9 +70,8 @@ values to the latest, while battery/notification receivers receive neither audio
 nor gaps. A separate 256-event battery burst reports 128 lost transitions only
 on battery. This is a saturation experiment, **not** a claim that ordinary audio
 or workspace use overflows a channel. Real peer-D-Bus signal tests exercise the
-production domain forwarder; native QML tests exercise generation loss, stale
-reads and 100 repeated gaps. The monitor-failure QML fixture comes from the actual
-StateStore failure publication path.
+production domain forwarder; the tests of the older QML shell exercised generation loss,
+stale reads and 100 repeated gaps.
 
 Shared D-Bus/JSONL/bridge capacity and the snapshot commit lock remain shared
 resources. Global congestion is still possible and must retain the bridge's

@@ -26,27 +26,6 @@ let
     };
   inherit (buildersFor pkgs) buildRustPackage;
 
-  protocolBindings = buildRustPackage {
-    pname = "shelllist-protocol-js";
-    version = "0.1.0";
-    cargoPackages = [ "shelllist-daemon-core" ];
-    files = ./crates/shelllist-daemon-core;
-    cargoBuildFlags = [
-      "--bin"
-      "shelllist-protocol-js"
-    ];
-    cargoTestFlags = [
-      "--bin"
-      "shelllist-protocol-js"
-    ];
-    meta = {
-      description = "Generate Shelllist JavaScript bindings from daemon protocol registries";
-      license = pkgs.lib.licenses.mit;
-      mainProgram = "shelllist-protocol-js";
-      platforms = [ system ];
-    };
-  };
-
   localBuild = buildRustPackage {
     pname = "local-build";
     version = "0.1.0";
@@ -84,7 +63,7 @@ in
   inherit toolchain buildersFor;
 
   packages = {
-    inherit protocolBindings localBuild;
+    inherit localBuild;
     hyprlandAcceptance = pkgs.writeShellApplication {
       name = "hyprland-ipc-acceptance";
       runtimeInputs = toolchain.packages ++ [ pkgs.coreutils ];
@@ -104,13 +83,17 @@ in
       pname = "daemon-framework-workspace-check";
       version = "0.1.0";
       cargoPackages = [
+        "sample-api"
         "shelllist-daemon-core"
         "shelllist-daemon-tokio"
         "shelllist-hyprland"
         "shelllist-search"
         "shelllist-local-build"
       ];
-      members = [ "framework/crates/shelllist-local-build" ];
+      members = [
+        "framework/crates/sample-api"
+        "framework/crates/shelllist-local-build"
+      ];
       files = ./crates;
       nativeCheckInputs = [
         pkgs.dbus

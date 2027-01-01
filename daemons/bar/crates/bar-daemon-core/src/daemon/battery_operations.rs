@@ -180,10 +180,10 @@ impl Operations {
     }
 }
 
-pub(crate) fn started(id: &str) -> Operation {
+fn started(id: &str) -> Operation {
     status(id, None, false)
 }
-pub(crate) fn status(id: &str, response: Option<Value>, cancellation_requested: bool) -> Operation {
+fn status(id: &str, response: Option<Value>, cancellation_requested: bool) -> Operation {
     Operation {
         id: id.into(),
         state: if response.is_some() {

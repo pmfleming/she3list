@@ -71,13 +71,18 @@ impl NetworkEvents {
         events
     }
 
+    /// Ends with the connection, which does not come back by itself: a daemon that has lost its
+    /// system bus is started again, and makes a new one.
     async fn monitor(&self, connection: &zbus::Connection, destination: &str) {
         loop {
-            // The stream also ends once the connection closes; retry like an error.
-            if let Err(error) = monitor_signals(connection, destination, self).await {
+            let interrupted = monitor_signals(connection, destination, self).await;
+            tokio::select! {
+                () = connection.closed() => return,
+                () = tokio::time::sleep(NETWORKMANAGER_EVENT_RETRY_DELAY) => {}
+            }
+            if let Err(error) = interrupted {
                 tracing::warn!(error = %crate::error::err_chain(&error), "NetworkManager event monitor interrupted; retrying");
             }
-            tokio::time::sleep(NETWORKMANAGER_EVENT_RETRY_DELAY).await;
         }
     }
 

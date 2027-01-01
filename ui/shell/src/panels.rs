@@ -13,7 +13,7 @@ use platform::surface::Spec;
 pub type Which = usize;
 
 /// The names by which panels are asked for, in the order of [`Panels`].
-pub const NAMES: [&str; 4] = ["sample", "media", "time-weather", "audio"];
+pub const NAMES: [&str; 5] = ["sample", "media", "time-weather", "battery", "audio"];
 
 /// What is fixed about a panel.
 #[derive(Debug, Clone, Copy)]
@@ -141,13 +141,22 @@ impl Panels {
             button: "Audio",
             sign: Sign::Vol,
         };
+        let battery = About {
+            shortcut: "battery",
+            does: "Open or close the battery panel",
+            button: "Battery",
+            sign: Sign::Bolt,
+        };
         let (gear, player) = (cx.new(sample::gear), cx.new(media::pretend));
-        let (sky, waves) = (cx.new(time_weather::pretend), cx.new(audio::pretend));
+        let sky = cx.new(time_weather::pretend);
+        let charge = cx.new(battery::pretend);
+        let waves = cx.new(audio::pretend);
         let all = [
             one(0, sample, gear, |_, _| {}, heard, cx),
             one(1, media, player, media::opened, heard, cx),
             one(2, time_weather, sky, time_weather::opened, heard, cx),
-            one(3, sound, waves, audio::opened, heard, cx),
+            one(3, battery, charge, battery::opened, heard, cx),
+            one(4, sound, waves, audio::opened, heard, cx),
         ];
         // As many as there are names.
         let all: [_; NAMES.len()] = all;

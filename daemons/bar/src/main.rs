@@ -52,7 +52,7 @@ enum Command {
         #[command(subcommand)]
         command: bar_daemon::AgendaMaintenance,
     },
-    /// Print stable protocol metadata or a contract fixture.
+    /// Print protocol metadata or local diagnostics.
     Debug {
         #[command(subcommand)]
         command: DebugCommand,
@@ -62,17 +62,6 @@ enum Command {
 #[derive(Debug, Subcommand)]
 enum DebugCommand {
     ProtocolRegistry,
-    RoutingJavascript,
-    ContractFixture,
-    ReadContractFixture,
-    ControlContractFixture,
-    SleepContractFixture,
-    DisplayContractFixture,
-    NotificationContractFixture,
-    SessionControlContractFixture,
-    BatteryContractFixture,
-    ActivityContractFixture,
-    QueryContractFixture,
     /// Read worker/manual rebuild history without updating or notifying.
     UpdateHistory,
     /// Read kernel/swap/ThinkPad sleep evidence without initiating sleep.
@@ -96,15 +85,6 @@ async fn main() -> Result<()> {
 }
 
 async fn dispatch(command: Command) -> Result<()> {
-    if matches!(
-        command,
-        Command::Debug {
-            command: DebugCommand::RoutingJavascript
-        }
-    ) {
-        print!("{}", bar_daemon::component::routing_javascript());
-        return Ok(());
-    }
     match command {
         Command::Daemon => run_daemon().await,
         Command::Client => run_client().await,
@@ -123,24 +103,7 @@ async fn dispatch(command: Command) -> Result<()> {
         } => bar_daemon::run_idle_sleep(sleep_minutes, &generation, episode).await,
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::RoutingJavascript => unreachable!("handled before JSON dispatch"),
                 DebugCommand::ProtocolRegistry => protocol::registry(),
-                DebugCommand::ContractFixture => protocol::contract_fixture()?,
-                DebugCommand::ReadContractFixture => protocol::read_contract_fixture().await?,
-                DebugCommand::ControlContractFixture => protocol::control_contract_fixture(),
-                DebugCommand::SleepContractFixture => protocol::sleep_contract_fixture().await,
-                DebugCommand::DisplayContractFixture => protocol::display_contract_fixture().await,
-                DebugCommand::NotificationContractFixture => {
-                    protocol::notification_contract_fixture().await
-                }
-                DebugCommand::SessionControlContractFixture => {
-                    protocol::session_control_contract_fixture().await
-                }
-                DebugCommand::BatteryContractFixture => protocol::battery_contract_fixture().await,
-                DebugCommand::ActivityContractFixture => {
-                    protocol::activity_contract_fixture().await
-                }
-                DebugCommand::QueryContractFixture => protocol::query_contract_fixture().await,
                 DebugCommand::UpdateHistory => bar_daemon::update_history().await?,
                 DebugCommand::SleepDiagnostics => bar_daemon::sleep_diagnostics(),
                 DebugCommand::LockState => bar_daemon::inspect_lock().await?,

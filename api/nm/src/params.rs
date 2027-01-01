@@ -13,7 +13,7 @@ use crate::{
         EnterpriseAuth, HotspotSecurity, InterfaceName, NmObjectPath, WepKeyType, WifiBand,
         WifiConnectTarget, WifiProfileUpdate,
     },
-    quiet::{Outside, quiet},
+    quiet::{Nameless, Outside, quiet},
     words::words,
 };
 
@@ -279,10 +279,11 @@ quiet! {
 }
 
 /// A text or a number in the place of the whole object may be the object as text, with its
-/// secrets. The settings and the target in it are quiet themselves.
+/// secrets, and so may the name of an unknown field. The settings and the target in it are quiet
+/// themselves.
 impl<'de> Deserialize<'de> for ProfileOperationParams {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        Self::deserialize(Outside(from))
+        Self::deserialize(Outside(from)).map_err(Nameless::into_inner)
     }
 }
 impl Serialize for ProfileOperationParams {

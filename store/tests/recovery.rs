@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 use store::{
-    Files, Overflow, Problem, Request, Store, WriteError, sql,
+    Files, Overflow, Problem, Request, Store, Unavailable, Waiting, Why, WriteError, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -704,4 +704,143 @@ async fn a_handle_is_for_one_opening() {
     assert_eq!(next.opening(), kept.opening() + 1);
     assert!(bodies(&next, "alpha").await.is_empty());
     add(&next, "alpha", "two").await.unwrap();
+}
+
+/// What can become of the database file while the store has it open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fate {
+    Deleted,
+    /// Something that is no database has its name.
+    Garbage,
+    /// A sound backup has its name.
+    Backup,
+}
+
+/// Whoever puts a file there removes the log of the old one first. The answer is
+/// what the new file holds.
+fn meet(main: &Path, fate: Fate, backup: &[u8]) -> Option<Vec<u8>> {
+    let _ = std::fs::remove_file(format!("{}-wal", main.display()));
+    let contents = match fate {
+        Fate::Deleted => {
+            std::fs::remove_file(main).unwrap();
+            return None;
+        }
+        Fate::Garbage => "not a database".repeat(1000).into_bytes(),
+        Fate::Backup => backup.to_vec(),
+    };
+    let other = main.with_extension("other");
+    std::fs::write(&other, &contents).unwrap();
+    std::fs::rename(other, main).unwrap();
+    Some(contents)
+}
+
+/// The file is replaced between two changes, long before the store looks at it by
+/// itself. The second change is refused and not confirmed, because it would be
+/// lost. The caller hears what everybody hears when the store has looked, the
+/// state is the same as then, and the other file is not touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_change_is_confirmed_once_the_file_was_replaced() {
+    let backup = {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "from the backup").await.unwrap();
+        assert!(store.shutdown(SOON).await);
+        fold(&main_file(root.path()));
+        std::fs::read(main_file(root.path())).unwrap()
+    };
+    let refused = || {
+        Err(WriteError::Unavailable(Unavailable {
+            why: Why::Waiting(Waiting::Recovery),
+            detail: "the database file was deleted or replaced".into(),
+        }))
+    };
+    for fate in [Fate::Deleted, Fate::Garbage, Fate::Backup] {
+        let mut problems = Vec::new();
+        for way in ["write", "transaction", "the store's own look"] {
+            let case = format!("{fate:?}, {way}");
+            let root = tempfile::tempdir().unwrap();
+            let mut config = config(root.path());
+            if way != "the store's own look" {
+                config.poll = Duration::from_secs(600);
+            }
+            let store = Store::start(config, alpha());
+            let handle = ready(&store, "alpha").await;
+            add(&handle, "alpha", "before").await.unwrap();
+            let main = main_file(root.path());
+            let theirs = meet(&main, fate, &backup);
+            let insert = sql!("INSERT INTO alpha__notes(body) VALUES ('lost')");
+            match way {
+                "write" => {
+                    let written = handle.write(vec![insert]).await.map(drop);
+                    assert_eq!(written, refused(), "{case}");
+                }
+                "transaction" => {
+                    let mut transaction = handle.transaction().await.unwrap();
+                    assert_eq!(transaction.execute(insert).await, Ok(1), "{case}");
+                    let committed = transaction.commit().await.map(drop);
+                    assert_eq!(committed, refused(), "{case}");
+                }
+                _ => {}
+            }
+            if fate == Fate::Backup {
+                // It is sound, so it is opened, for whoever reads it anew.
+                let namespace = store.namespace("alpha");
+                until("the backup is open", || {
+                    let now = namespace.ready();
+                    now.is_ok_and(|now| now.opening() != handle.opening())
+                })
+                .await;
+                let now = namespace.ready().unwrap();
+                assert_eq!(bodies(&now, "alpha").await, ["from the backup"], "{case}");
+                add(&now, "alpha", "after").await.unwrap();
+            } else {
+                let found = broken(&store, "alpha").await;
+                problems.push((found.problem, found.detail));
+                assert_eq!(std::fs::read(&main).ok(), theirs, "{case}");
+            }
+            let old = add(&handle, "alpha", "from memory").await;
+            assert!(matches!(old, Err(WriteError::Unavailable(_))), "{case}");
+            let counts = store.health().namespaces[0].counts;
+            assert_eq!(counts.uncertain, 0, "{case}");
+        }
+        assert!(problems.iter().all(|problem| *problem == problems[0]));
+    }
+}
+
+/// The file is replaced when the store has looked for the last time and sends the
+/// `COMMIT`. That succeeds, in a file that has no name any more, so nobody is told
+/// that it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_file_is_replaced_during_the_commit_is_uncertain() {
+    for interactive in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let faults = Faults::default();
+        let mut config = config(root.path()).with_faults(&faults);
+        config.poll = Duration::from_secs(600);
+        let store = Store::start(config, alpha());
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "before").await.unwrap();
+        let main = main_file(root.path());
+        let garbage = "not a database".repeat(1000).into_bytes();
+        std::fs::write(format!("{}.other", main.display()), &garbage).unwrap();
+        faults.once(Fault::ReplaceWhileCommitting);
+        let insert = sql!("INSERT INTO alpha__notes(body) VALUES ('lost')");
+        let written = if interactive {
+            let mut transaction = handle.transaction().await.unwrap();
+            transaction.execute(insert).await.unwrap();
+            transaction.commit().await
+        } else {
+            handle.write(vec![insert]).await
+        };
+        let error = written.expect_err("it is not in the database");
+        assert!(matches!(error, WriteError::Uncertain(_)), "{error:?}");
+        let namespace = store.namespace("alpha");
+        let why = namespace.ready().err().map(|error| error.why);
+        assert_eq!(why, Some(Why::Fenced));
+        broken(&store, "alpha").await;
+        assert_eq!(std::fs::read(&main).unwrap(), garbage);
+        let handle = choose(&store, "alpha", Request::StartEmpty).await;
+        assert!(bodies(&handle, "alpha").await.is_empty());
+    }
 }

@@ -2,7 +2,8 @@
 //!
 //! Nothing here reads or writes a socket, waits, or knows a runtime. The listener of the
 //! daemons (tokio), the client of the shell (async-io) and a blocking caller all use this.
-//! Nothing uses it yet.
+//! [`declare_api!`](crate::declare_api) makes the apis for it, see [`api`](crate::api). No
+//! daemon speaks it yet.
 //!
 //! # What is decided
 //!
@@ -11,7 +12,7 @@
 //! sides see the same two blocks, so both come to the same answer, and no further byte has
 //! to say it. On a [`Mismatch`] the connection is closed, and nothing was read with the
 //! wrong types. Nobody negotiates, and nobody counts a version: the [`Fingerprint`] is made
-//! from the sources by [`fingerprint()`].
+//! from the sources by [`build_script`].
 //!
 //! **The frame.** A header of 15 bytes and a body, see [`Header`]. All numbers in a header
 //! have the high byte first. The header is outside the body, so one encoded event goes to
@@ -52,13 +53,18 @@
 //! | `flatten` | It cannot be written: a map of unknown length. |
 //! | `untagged` | It is written, and cannot be read: nothing says which variant it is. |
 //! | `tag`, with or without `content` | It is written, and cannot be read. Plain enums have a number in front and need no tag. |
+//! | `skip_serializing` or `skip_deserializing` alone | As bad as the first: one side has the field and the other has not. `skip` is both, and harmless. |
 //!
 //! A list of values that take no bytes, such as `Vec<()>`, does not belong there either: a
 //! few bytes can claim any number of them, and the reader counts them all.
 //!
+//! Nor does a type that contains itself, such as a tree. The reader goes as deep as the bytes
+//! say, and three thousand of them are enough to end an unoptimised program.
+//!
 //! `serde_json::Value` is the same case as `untagged`. Attributes about names (`rename`,
 //! `alias`, `deny_unknown_fields`) do nothing, and neither does `default`: a field is always
-//! there. `tests/socket/attributes.rs` shows each of the four.
+//! there. `tests/socket/attributes.rs` shows each of them, and
+//! `src/rules.rs` and the tests that `declare_api!` writes keep them out of an api.
 //!
 //! # What is left open for the listener
 //!
@@ -84,8 +90,9 @@ mod secret;
 mod writer;
 
 pub use body::{Body, CannotRead, CannotWrite};
+pub(crate) use body::{as_codec, texts};
 pub use event::{Ended, Event, Never};
-pub use fingerprint::fingerprint;
+pub use fingerprint::{build_script, fingerprint};
 pub use frame::{BadFrame, FromCaller, FromDaemon, HEADER_BYTES, Header};
 pub use opening::{
     ApiName, FINGERPRINT_BYTES, Fingerprint, MARK, Mismatch, NAME_BYTES, OPENING_BYTES, Opening,

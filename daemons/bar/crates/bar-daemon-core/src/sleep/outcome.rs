@@ -209,59 +209,6 @@ impl Tracker {
     }
 }
 
-/// Offline examples run the actual transitions on an isolated tracker, never TRACKER.
-pub(crate) fn contract_operations(action: &str) -> Vec<(String, SleepOperation)> {
-    assert!(!service(action).is_empty());
-    let tracker = Tracker::default();
-    let capture = |name: &str| (name.to_owned(), tracker.state.borrow().operation.clone());
-    tracker.begin(action);
-    let mut examples = vec![capture("requested")];
-    tracker.dispatching();
-    examples.push(capture("dispatching"));
-    tracker.accepted();
-    examples.push(capture("accepted"));
-    tracker.job_new("/org/freedesktop/systemd1/job/42", service(action));
-    tracker.prepared(true);
-    examples.push(capture("preparing"));
-    tracker.prepared(false);
-    examples.push(capture("returned"));
-    tracker.job_removed("/org/freedesktop/systemd1/job/42", service(action), "done");
-    examples.push(capture("completed"));
-
-    tracker.begin(action);
-    tracker.dispatching();
-    tracker.job_new("/org/freedesktop/systemd1/job/43", service(action));
-    tracker.job_removed(
-        "/org/freedesktop/systemd1/job/43",
-        service(action),
-        "failed",
-    );
-    examples.push(capture("job-failed"));
-    tracker.begin(action);
-    tracker.finish_preflight_error(&anyhow::anyhow!(
-        "Keep awake is enabled; turn it off before sleeping"
-    ));
-    examples.push(capture("preflight-failed"));
-    tracker.begin(action);
-    drop(tracker.cancellation_guard());
-    examples.push(capture("cancelled-before-dispatch"));
-    tracker.begin(action);
-    let guard = tracker.cancellation_guard();
-    tracker.dispatching();
-    drop(guard);
-    examples.push(capture("interrupted-dispatch"));
-    tracker.begin(action);
-    tracker.dispatching();
-    tracker.accepted();
-    tracker.lost_monitor("Sleep outcome monitor unavailable; outcome unknown");
-    examples.push(capture("monitor-lost"));
-    tracker.begin(action);
-    tracker.dispatching();
-    tracker.failed("logind reply lost; outcome unknown".into(), true);
-    examples.push(capture("reply-lost"));
-    examples
-}
-
 pub(super) async fn monitor(store: StateStore) {
     tokio::join!(
         async {
@@ -329,6 +276,54 @@ mod tests {
         io::{ErrorKind, Read},
         os::{fd::OwnedFd, unix::net::UnixStream},
     };
+
+    /// From the request to the return, and every way in which it can end before.
+    #[test]
+    fn an_operation_tells_how_far_it_came() {
+        const JOB: &str = "/org/freedesktop/systemd1/job/42";
+        for action in ["suspend", "hibernate"] {
+            let unit = super::service(action);
+            let t = Tracker::default();
+            let now = || t.state.borrow().operation.clone();
+            t.begin(action);
+            assert_eq!(
+                (now().action.as_str(), now().phase.as_str()),
+                (action, "requested")
+            );
+            t.dispatching();
+            assert_eq!(now().phase, "dispatching");
+            t.accepted();
+            assert_eq!(now().phase, "accepted");
+            t.job_new(JOB, unit);
+            assert_eq!(now().job.as_deref(), Some(JOB));
+            t.prepared(true);
+            assert_eq!(now().phase, "preparing");
+            t.prepared(false);
+            assert_eq!(now().phase, "returned");
+            t.job_removed(JOB, unit, "done");
+            assert_eq!((now().phase.as_str(), now().error), ("completed", None));
+
+            let before = now().id;
+            t.begin(action);
+            assert_ne!(now().id, before, "another operation");
+            t.finish_preflight_error(&anyhow::anyhow!("Keep awake is enabled"));
+            let failed = now();
+            assert_eq!((failed.phase.as_str(), failed.job), ("failed", None));
+            assert!(failed.error.unwrap().contains("Keep awake is enabled"));
+            t.begin(action);
+            t.dispatching();
+            t.accepted();
+            t.lost_monitor("The monitor ended");
+            let lost = now();
+            assert_eq!(lost.phase, "unknown");
+            assert_eq!(lost.error.as_deref(), Some("The monitor ended"));
+            t.begin(action);
+            t.dispatching();
+            t.failed("The answer was lost".into(), true);
+            assert_eq!(now().phase, "unknown");
+            assert!(now().error.is_some());
+        }
+    }
 
     #[test]
     fn terminal_outcomes_release_the_lease_without_a_running_monitor() {

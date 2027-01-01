@@ -63,7 +63,10 @@ match namespace.ready() {
   `Overflow::DropOldest`. `transaction` is for reading before writing. While it is
   open nobody else in the same namespace can write (in the shared file: **nobody at all,
   in any process**), so do not wait for anything else inside it; after
-  `transaction_limit` it is rolled back.
+  `transaction_limit` it is rolled back. A change is confirmed only if the file is still the database
+  when it is on disk. If somebody has deleted or replaced the file, the caller hears
+  `Unavailable` with `Waiting(Recovery)`, and nothing is stored; if that happened during the
+  commit itself, `Uncertain`.
 - **Reading another service's data.** Ask that service over its socket.
   `store.reader(ReadOnly { .. })` answers `ReadError::OwnedElsewhere` for a namespace
   that this process does not own. Only in the shared file can it read another one, and
@@ -375,7 +378,7 @@ setting.
 ## Checking the proofs
 
 The pure core in `logic/` states what it promises in `#[contract]` attributes. They are
-proved in Lean, except for those that SPECS.md marks as not proved yet. With `tv` from `lenses/tv` and the proof repository:
+proved in Lean, in `proofs/StoreLogic` at the root of the repository. With `tv` from `lenses/tv`:
 
 ```text
 tv prove            check the proofs again and record the results

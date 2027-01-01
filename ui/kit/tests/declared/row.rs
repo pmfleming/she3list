@@ -108,6 +108,17 @@ fn a_row_tells_what_stands_at_its_right_end() {
     assert_eq!(told(Fact::There(there)), "In use · Rain, 17°, 03:20 +1");
     let muted = Fact::Told(Sign::Mute, "Muted".into(), Tone::Plain);
     assert_eq!(told(muted), "In use · Muted");
+    let ends = |words: &'static str| {
+        Fact::Ends(Ends {
+            words: words.into(),
+            value: "64%".into(),
+            key: "L".into(),
+            ..Ends::default()
+        })
+    };
+    assert_eq!(told(ends("3 h left")), "In use · 3 h left, 64%");
+    assert_eq!(told(ends("")), "In use · 64%");
+    assert_eq!(told(Fact::Ends(Ends::default())), "In use");
 }
 
 /// Also its picture, its light, its ring and the signs on it, each once.

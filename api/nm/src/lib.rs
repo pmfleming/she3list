@@ -130,7 +130,8 @@
 //! ```
 //!
 //! That is so for every field that the type does not name as an open one, for a text or a
-//! number in the place of the whole object, and for each item of a list. What is known to be no
+//! number in the place of the whole object, and for each item of a list. The name of a field
+//! that the type does not have is not repeated either. What is known to be no
 //! secret is open and still quoted, such as the `channel` of a hotspot. The login of a company
 //! network with the paths of its keys, the hardware address, the host name and the users of a
 //! profile are no secrets, but they are closed too: a refusal may end in a report of a bug. A caller that cannot

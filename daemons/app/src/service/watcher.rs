@@ -255,7 +255,7 @@ pub(super) async fn track_state(service: std::sync::Weak<ApplicationService>) {
         windows,
         catalog,
         catalog_sender,
-        resumes: initial.resume_events.clone(),
+        resumes: initial.resumes.subscribe(),
     };
     let mut state = WatchState {
         catalog: WatchRecovery::new(Instant::now()),

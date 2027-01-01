@@ -1,0 +1,584 @@
+//! The daemon's two databases in the project store, each with a file of its own:
+//! `app` with what the person chose, and `apphistory` with the usage of the last days.
+//! Either can be away while the other is in use, and no transaction is about both.
+//!
+//! The daemon runs with or without it. Whoever wants to read or write asks for it each
+//! time and says what happens when it is not there. What is wrong with it, and a
+//! person's answer, go over the socket as `shelllist_daemon_core::persistence`.
+#[cfg(test)]
+use std::sync::Mutex;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use shelllist_daemon_core::persistence::{
+    Choice, Choose, Part, Persistence, Problem, Question, Recovery, State,
+};
+use store::{
+    Broken, Copies, Namespace, NotDone, Overflow, ReadError, Ready, Registration, Request, Row,
+    Statement, Store, StoreConfig, TableLimit, Unavailable, Waiting, Why, WriteError, Written,
+};
+use tokio::sync::watch;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a question about the usage stays open before the daemon answers it: most of
+/// what keeps the engine from a sound file passes in that time. It is also the least time
+/// between two empty databases. A file of another engine waits as long, because the store
+/// says so after one look, and also if the engine only panicked.
+const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
+
+/// What the person chose. A released migration is never edited: add another. The first one
+/// was rewritten, when the list of programs went out of it and when the fields became columns,
+/// because it had never been
+/// on `main` and had never run outside of tests. Once it is on `main` nobody may do that again.
+fn preferences() -> Registration {
+    Registration::new("app", "she3list.app", Overflow::Refuse)
+        .migration(include_str!("persistence/preferences-1.sql"))
+        // Its rows are counted before every commit, so this is a small table.
+        .limit(TableLimit::RefuseBeyond {
+            table: "app__preferences",
+            max_rows: 100_000,
+        })
+}
+
+/// The usage of the last days. It is on disk so that it outlasts a restart, and in no
+/// copy: a damaged file is deleted and begins empty, without a question.
+fn history() -> Registration {
+    let aging = |table, order_by, days| TableLimit::KeepNewest {
+        table,
+        order_by,
+        max_rows: 1_000_000,
+        max_age: Some(DAY * days),
+    };
+    Registration::new("apphistory", "she3list.apphistory", Overflow::Refuse)
+        .migration(include_str!("persistence/history-1.sql"))
+        .limit(aging("apphistory__resource_points", "timestamp_ms", 1))
+        .limit(aging("apphistory__cursor_epochs", "last_ms", 1))
+        .limit(aging("apphistory__energy_points", "timestamp_ms", 7))
+        .large_writes()
+        .copies(Copies::Never)
+}
+
+/// Everything that the daemon registers with the store.
+pub fn registrations() -> Vec<Registration> {
+    vec![preferences(), history()]
+}
+
+/// Access to both files, for as long as the daemon runs.
+pub(crate) struct Databases {
+    pub(crate) preferences: Arc<Storage>,
+    pub(crate) history: Arc<Storage>,
+}
+
+impl Databases {
+    /// Never waits and never fails. Without a configuration there are no databases.
+    ///
+    /// A store for each file: they are the same either way, with a writer and a lock of
+    /// their own, and what one of these says is about one file.
+    pub(crate) fn start(config: Option<StoreConfig>) -> Self {
+        Self::apart(config.clone(), config)
+    }
+
+    fn apart(first: Option<StoreConfig>, second: Option<StoreConfig>) -> Self {
+        Self {
+            preferences: Storage::start(first, preferences(), Answers::Person),
+            history: Storage::start(second, history(), Answers::Daemon),
+        }
+    }
+}
+
+/// Who answers when the store asks what to do about a file that cannot be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    Person,
+    /// Nobody is bothered, see [`Storage::begin_empty_unasked`].
+    Daemon,
+}
+
+/// How the store ends the reason if another engine wrote the file. It is no help once that
+/// file is deleted.
+const GOING_BACK: &str = "; going back to that version may help";
+
+/// Access to one of them.
+pub(crate) struct Storage {
+    answers: Answers,
+    store: Option<Store>,
+    namespace: Option<Namespace>,
+    /// How long each write took, for the measurements.
+    #[cfg(test)]
+    times: Mutex<Vec<Duration>>,
+    /// A fault that strikes after so many writes.
+    #[cfg(test)]
+    armed: Mutex<Option<(u32, testing::Fault, testing::Faults)>>,
+}
+
+impl Storage {
+    fn start(
+        config: Option<StoreConfig>,
+        registration: Registration,
+        answers: Answers,
+    ) -> Arc<Self> {
+        let name = registration.name;
+        let store = config.map(|config| Store::start(config, vec![registration]));
+        let namespace = store.as_ref().map(|store| store.namespace(name));
+        Arc::new(Self {
+            answers,
+            namespace,
+            store,
+            #[cfg(test)]
+            times: Mutex::default(),
+            #[cfg(test)]
+            armed: Mutex::default(),
+        })
+    }
+
+    /// Whoever keeps something in memory that is also in the database reads it again when
+    /// [`Ready::opening`] is another number: the store can take up another file without being
+    /// asked, and be ready again before anybody looks.
+    pub(crate) fn ready(&self) -> Result<Ready, Unavailable> {
+        match &self.namespace {
+            Some(namespace) => namespace.ready(),
+            None => Err(Unavailable {
+                why: Why::NotRegistered,
+                detail: "there is no state directory to keep it in".into(),
+            }),
+        }
+    }
+
+    /// Wait while the database is being opened, but no longer than `limit`: at the start,
+    /// where an ordinary opening takes a moment, and at the end, where a write with an
+    /// unknown outcome may have closed it.
+    pub(crate) async fn opened(&self, limit: Duration) {
+        self.unfence();
+        let Some(mut changes) = self.changes() else {
+            return;
+        };
+        let opening = async {
+            loop {
+                changes.borrow_and_update();
+                let error = self.ready().err();
+                if !error.is_some_and(|error| comes_soon(&error))
+                    || changes.changed().await.is_err()
+                {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(limit, opening).await;
+    }
+
+    /// Store all of it or nothing. If nobody can say which, the database is opened again
+    /// and has another [`Ready::opening`].
+    ///
+    /// Statements are made from what was read, so `ready` is the handle from that time. The
+    /// store refuses it once the database was gone, also when it is back.
+    pub(crate) async fn write(
+        &self,
+        ready: &Ready,
+        statements: Vec<Statement>,
+    ) -> Result<Written, WriteError> {
+        // Whoever stops waiting does not hear of an uncertain write. The next one who asks
+        // is told that the namespace is fenced, and the caretaker opens it again.
+        #[cfg(test)]
+        self.strike_in_its_turn();
+        #[cfg(test)]
+        let began = std::time::Instant::now();
+        let result = ready.write(statements).await;
+        #[cfg(test)]
+        self.times.lock().unwrap().push(began.elapsed());
+        if let Err(WriteError::Uncertain(why)) = &result {
+            tracing::warn!(%why, "nobody knows whether a write was stored; reading again");
+            self.reopen();
+        }
+        result
+    }
+
+    pub(crate) async fn read(
+        &self,
+        statements: Vec<Statement>,
+    ) -> Result<Vec<Vec<Row>>, ReadError> {
+        self.ready()?.query_all(statements).await
+    }
+
+    fn reopen(&self) {
+        if let Some(namespace) = &self.namespace {
+            namespace.reopen();
+        }
+    }
+
+    /// Open the database again after a write that nobody waited for had an unknown end.
+    pub(crate) fn unfence(&self) {
+        if self.ready().is_err_and(|error| error.why == Why::Fenced) {
+            self.reopen();
+        }
+    }
+
+    pub(crate) fn changes(&self) -> Option<watch::Receiver<u64>> {
+        self.namespace.as_ref()?.changes()
+    }
+
+    /// The state as it goes over the socket.
+    pub(crate) fn state(&self) -> Persistence {
+        let last_recovery = self.last_recovery();
+        let Err(error) = self.ready() else {
+            return Persistence::ready(last_recovery);
+        };
+        let broken = self.namespace.as_ref().and_then(Namespace::broken);
+        let broken = broken.filter(|_| error.why == Why::Waiting(Waiting::Choice));
+        let person = self.answers == Answers::Person;
+        Persistence {
+            state: if person && broken.is_some() {
+                State::Broken
+            } else {
+                State::Without
+            },
+            detail: match &broken {
+                // The store's text ends with what can be chosen.
+                Some(broken) if !person => broken.detail.clone(),
+                _ => reason(&error),
+            },
+            retrying: match (&broken, error.why) {
+                (Some(broken), _) => !person || broken.problem == store::Problem::Unclear,
+                (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
+            },
+            question: broken.as_ref().filter(|_| person).map(ask),
+            last_recovery,
+            parts: Vec::new(),
+        }
+    }
+
+    /// The same as a part of what the daemon keeps, unless there is nothing to say.
+    pub(crate) fn part(&self, name: &str) -> Option<Part> {
+        let now = self.state();
+        (now.state != State::Ready || now.last_recovery.is_some()).then(|| Part {
+            name: name.into(),
+            state: now.state,
+            detail: now.detail,
+            retrying: now.retrying,
+            last_recovery: now.last_recovery,
+        })
+    }
+
+    fn last_recovery(&self) -> Option<Recovery> {
+        let health = self.store.as_ref()?.health();
+        let record = health.files.into_iter().find_map(|it| it.last_recovery)?;
+        let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let mut reason = record.reason;
+        if record.deleted && reason.ends_with(GOING_BACK) {
+            reason.truncate(reason.len() - GOING_BACK.len());
+        }
+        Some(Recovery {
+            at_ms: record.at_ms,
+            reason,
+            restored_from_ms: record.restored_from_ms,
+            last_write_ms: record.last_write_ms,
+            kept: if record.deleted {
+                Vec::new()
+            } else {
+                record.moved_aside.iter().map(text).collect()
+            },
+        })
+    }
+
+    /// Carry out what a person chose. The work goes on if the caller goes away.
+    pub(crate) async fn choose(&self, answer: Choose) -> Result<(), NotDone> {
+        let namespace = self.namespace.clone();
+        let Some(namespace) = namespace else {
+            return Err(self.ready().err().map_or(NotDone::NotBroken, NotDone::from));
+        };
+        let request = match answer.choice {
+            Choice::RestoreSnapshot => Request::RestoreSnapshot,
+            Choice::StartEmpty => Request::StartEmpty,
+            Choice::TryAgain => Request::TryAgain,
+        };
+        namespace.recover(answer.question, request).await
+    }
+
+    /// Answer for the person, for data that is worthless after a few days: the file is
+    /// deleted and the database begins empty. The store does the same by itself for damage,
+    /// but asks if the engine fails on a file that may be sound, if another engine wrote the
+    /// file and this one cannot read it, and if the new file is damaged as well. Never returns
+    /// while there is a store.
+    ///
+    /// Only a question that was open for [`EMPTY_AFTER`] is answered, and the store looks once
+    /// more before it deletes anything: a file that can be read again is kept. It asks nothing
+    /// while another process has the file, the disk is full or the file cannot be opened for
+    /// another reason, so none of these gives a file up.
+    pub(crate) async fn begin_empty_unasked(self: Arc<Self>) {
+        let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
+            return;
+        };
+        if self.answers == Answers::Person {
+            return;
+        }
+        loop {
+            changes.borrow_and_update();
+            let Some(broken) = namespace.broken() else {
+                if changes.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            tokio::time::sleep(EMPTY_AFTER).await;
+            let open = namespace.broken();
+            if open.is_none_or(|open| open.found_ms != broken.found_ms) {
+                continue;
+            }
+            let why = &broken.detail;
+            tracing::warn!(%why, "a database is given up without a question and begins empty");
+            let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
+            if let Err(error) = begun.await {
+                tracing::warn!(%error, "the database did not begin empty");
+            }
+        }
+    }
+
+    /// Finish what is queued and close the database.
+    pub(crate) async fn shutdown(&self, limit: Duration) {
+        if let Some(store) = self.store.clone()
+            && !store.shutdown(limit).await
+        {
+            tracing::warn!("the database was not closed in time");
+        }
+    }
+}
+
+/// Whether it is only being opened, or checked and then opened: nothing to tell anybody
+/// about.
+pub(crate) fn comes_soon(error: &Unavailable) -> bool {
+    matches!(
+        error.why,
+        Why::Waiting(Waiting::Opening | Waiting::Reopening | Waiting::Recovery) | Why::Fenced
+    )
+}
+
+/// Why there is no database now, for a person to read.
+pub(crate) fn reason(error: &Unavailable) -> String {
+    match error.why {
+        Why::Waiting(Waiting::Opening) if error.detail.is_empty() => {
+            "the database is being opened".into()
+        }
+        why if error.detail.is_empty() => format!("the database is not in use: {why:?}"),
+        _ => error.detail.clone(),
+    }
+}
+
+fn ask(broken: &Broken) -> Question {
+    Question {
+        id: broken.found_ms,
+        problem: match broken.problem {
+            store::Problem::Missing => Problem::Missing,
+            store::Problem::Damaged => Problem::Damaged,
+            store::Problem::Unclear => Problem::Unclear,
+            store::Problem::OtherEngine => Problem::OtherEngine,
+        },
+        detail: broken.detail.clone(),
+        last_write_ms: broken.last_write_ms,
+        snapshot_ms: broken.snapshot_ms,
+        bad_snapshots: broken.bad_snapshots.try_into().unwrap_or(u32::MAX),
+        deletes: broken.deletes,
+        choices: broken.choices().into_iter().filter_map(offer).collect(),
+    }
+}
+
+/// As it goes over the socket. The preferences are never offered the last one.
+fn offer(request: Request) -> Option<Choice> {
+    match request {
+        Request::RestoreSnapshot => Some(Choice::RestoreSnapshot),
+        Request::StartEmpty => Some(Choice::StartEmpty),
+        Request::TryAgain => Some(Choice::TryAgain),
+        Request::DeleteAndStartEmpty => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    pub(crate) use store::testing::{Fault, Faults};
+
+    /// A database in a directory of its own, that fails on demand.
+    pub(crate) struct Fixture {
+        pub(crate) storage: Arc<Storage>,
+        pub(crate) faults: Faults,
+        pub(crate) directory: Arc<tempfile::TempDir>,
+    }
+
+    /// Long enough for an unoptimised engine on a busy computer.
+    pub(crate) const LONG: Duration = Duration::from_secs(60);
+
+    pub(crate) fn config(directory: &std::path::Path) -> StoreConfig {
+        let mut config = store::testing::quick_config(directory);
+        config.read_limit = LONG;
+        config
+    }
+
+    impl Databases {
+        /// In one directory, and each fails by itself.
+        pub(crate) fn failing(
+            directory: &std::path::Path,
+            preferences: &Faults,
+            history: &Faults,
+        ) -> Self {
+            let config = |faults| Some(config(directory).with_faults(faults));
+            Self::apart(config(preferences), config(history))
+        }
+    }
+
+    impl Storage {
+        pub(crate) fn is_asked_about(&self) -> bool {
+            self.namespace.as_ref().unwrap().broken().is_some()
+        }
+
+        pub(crate) fn counts(&self) -> store::Counts {
+            self.store.as_ref().unwrap().health().namespaces[0].counts
+        }
+
+        pub(crate) async fn snapshot(&self) {
+            let store = self.store.as_ref().unwrap();
+            store.snapshot().await.result.unwrap();
+        }
+
+        pub(super) fn strike_in_its_turn(&self) {
+            let mut armed = self.armed.lock().unwrap();
+            match &mut *armed {
+                Some((0, fault, faults)) => {
+                    faults.once(*fault);
+                    *armed = None;
+                }
+                Some((writes, ..)) => *writes -= 1,
+                None => {}
+            }
+        }
+
+        /// Say how long the writes since the last call took, and forget them.
+        pub(crate) fn print_times(&self, what: &str) {
+            let mut times = std::mem::take(&mut *self.times.lock().unwrap());
+            times.sort();
+            println!(
+                "{what}: {} transactions, {:?} together, median {:?}, longest {:?}",
+                times.len(),
+                times.iter().sum::<Duration>(),
+                times[times.len() / 2],
+                times[times.len() - 1]
+            );
+        }
+    }
+
+    impl Fixture {
+        /// The one of the history.
+        pub(crate) async fn new() -> Self {
+            Self::again(Arc::new(tempfile::tempdir().unwrap())).await
+        }
+
+        /// The one of the preferences.
+        pub(crate) async fn preferences(directory: Arc<tempfile::TempDir>) -> Self {
+            let fixture = Self::of(preferences(), Answers::Person, directory, Faults::default());
+            fixture.ready().await;
+            fixture
+        }
+
+        /// The same directory after a restart.
+        pub(crate) async fn again(directory: Arc<tempfile::TempDir>) -> Self {
+            let fixture = Self::with(directory, Faults::default());
+            fixture.ready().await;
+            fixture
+        }
+
+        pub(crate) fn with(directory: Arc<tempfile::TempDir>, faults: Faults) -> Self {
+            Self::of(history(), Answers::Daemon, directory, faults)
+        }
+
+        fn of(
+            registration: Registration,
+            answers: Answers,
+            directory: Arc<tempfile::TempDir>,
+            faults: Faults,
+        ) -> Self {
+            let config = config(directory.path()).with_faults(&faults);
+            Self::configured(config, registration, answers, directory, faults)
+        }
+
+        /// The history with settings of its own.
+        pub(crate) fn history(config: StoreConfig, directory: Arc<tempfile::TempDir>) -> Self {
+            Self::configured(
+                config,
+                history(),
+                Answers::Daemon,
+                directory,
+                Faults::default(),
+            )
+        }
+
+        fn configured(
+            config: StoreConfig,
+            registration: Registration,
+            answers: Answers,
+            directory: Arc<tempfile::TempDir>,
+            faults: Faults,
+        ) -> Self {
+            Self {
+                storage: Storage::start(Some(config), registration, answers),
+                faults,
+                directory,
+            }
+        }
+
+        /// Let so many more writes succeed, and then this happen.
+        pub(crate) fn strike_after(&self, writes: u32, fault: Fault) {
+            *self.storage.armed.lock().unwrap() = Some((writes, fault, self.faults.clone()));
+        }
+
+        pub(crate) async fn ready(&self) {
+            let namespace = self.storage.namespace.as_ref().unwrap();
+            namespace.ready_within(LONG).await.unwrap();
+        }
+
+        pub(crate) async fn sql(&self, sql: &'static str) -> Vec<Row> {
+            let mut rows = self.storage.read(vec![store::sql!(sql)]).await.unwrap();
+            rows.pop().unwrap()
+        }
+
+        pub(crate) async fn put(&self, sql: &'static str) {
+            let ready = self.storage.ready().unwrap();
+            let statements = vec![store::sql!(sql)];
+            self.storage.write(&ready, statements).await.unwrap();
+        }
+
+        /// What the store has counted since it was started.
+        pub(crate) fn counts(&self) -> store::Counts {
+            self.storage.counts()
+        }
+
+        /// Damage the history's file, and wait until it has begun empty. Its log goes with
+        /// it: the store would ask about one that belongs to another file.
+        pub(crate) async fn start_empty(&self) {
+            let garbage = self.directory.path().join("garbage");
+            std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+            let file = self.directory.path().join("she3list.apphistory.db");
+            let _ = std::fs::remove_file(self.directory.path().join("she3list.apphistory.db-wal"));
+            std::fs::rename(&garbage, file).unwrap();
+            let mut changes = self.storage.changes().unwrap();
+            let replaced = async {
+                while self.storage.last_recovery().is_none() || self.storage.ready().is_err() {
+                    changes.changed().await.unwrap();
+                }
+            };
+            tokio::time::timeout(LONG, replaced).await.unwrap();
+        }
+
+        /// For a service that has this one and not the other.
+        pub(crate) fn databases(&self) -> Databases {
+            let mut databases = Databases::start(None);
+            if self.storage.answers == Answers::Person {
+                databases.preferences = Arc::clone(&self.storage);
+            } else {
+                databases.history = Arc::clone(&self.storage);
+            }
+            databases
+        }
+
+        /// Close the database, as a restart does, and give the directory back.
+        pub(crate) async fn close(self) -> Arc<tempfile::TempDir> {
+            self.storage.shutdown(LONG).await;
+            self.directory
+        }
+    }
+}

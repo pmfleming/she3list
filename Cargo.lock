@@ -346,6 +346,7 @@ dependencies = [
  "shelllist-daemon-core",
  "shelllist-daemon-tokio",
  "shelllist-hyprland",
+ "store",
  "tempfile",
  "tokio",
  "tracing",
@@ -994,6 +995,26 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "battery"
+version = "0.1.0"
+dependencies = [
+ "battery-core",
+ "frame",
+ "gpui",
+ "kit",
+ "kit-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "battery-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "bigdecimal"
@@ -2900,6 +2921,7 @@ dependencies = [
  "anyhow",
  "async-net",
  "audio",
+ "battery",
  "env_logger",
  "frame",
  "futures",
@@ -7011,6 +7033,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sample-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "schemars"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7245,6 +7275,7 @@ dependencies = [
  "anyhow",
  "async-net",
  "audio",
+ "battery",
  "env_logger",
  "frame",
  "futures",
@@ -7264,6 +7295,7 @@ name = "shelllist-daemon-core"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "proc-macro2",
  "proptest",
  "rustix 1.1.6",
  "schemars",

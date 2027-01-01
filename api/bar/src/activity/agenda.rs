@@ -111,8 +111,6 @@ pub struct Record {
     pub task: Option<TaskDetails>,
 }
 
-// Refusals name the types of the parameters, so they keep their names.
-
 /// What a new item is made of. Without details it gets empty ones of its kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

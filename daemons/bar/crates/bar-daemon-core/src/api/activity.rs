@@ -292,8 +292,29 @@ mod agenda_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityApi, ActivityService, StateStore, Value};
+    use super::{ActivityApi, ActivityService, StateStore};
+    use crate::examples::answered;
+    use bar_api::{
+        Call, NoParams,
+        activity::{
+            self, RefreshState,
+            agenda::ListRequest,
+            calendar::{
+                CompleteTodoRequest, CreateTodoRequest, RangeRequest, TodoItem, TodoRequest,
+            },
+        },
+        replies::ErrorCode,
+    };
+    use serde::{Serialize, de::DeserializeOwned};
     use serde_json::json;
+
+    async fn call<C: Call>(api: &ActivityApi, params: &C::Params) -> Result<C::Result, ErrorCode>
+    where
+        C::Params: Serialize,
+        C::Result: DeserializeOwned,
+    {
+        answered::<C>(&api.dispatch(C::NAME, json!(params)).await)
+    }
 
     #[tokio::test]
     async fn location_api_requires_revision_and_never_removes_protected_roles() {
@@ -335,8 +356,9 @@ mod tests {
         );
     }
 
+    /// A todo of the older methods is an item of the agenda, and is kept once.
     #[tokio::test]
-    async fn isolated_live_todo_lifecycle_matches_generated_replies_and_persists_once() {
+    async fn a_todo_from_its_creation_to_its_deletion() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("todos.json");
         let state = StateStore::default();
@@ -347,78 +369,69 @@ mod tests {
         )
         .await;
         let api = ActivityApi::new(state.clone(), service);
-        let fixture = crate::protocol::activity_contract_fixture().await;
-        let cases = &fixture["cases"];
-        let created = api
-            .dispatch("todos.create", cases["create"]["params"].clone())
-            .await;
-        let mut expected = cases["create"]["success"].clone();
-        // IDs/timestamps are allocated by the live service, not fixture constants.
-        let id = created["data"]["todo"]["id"].as_str().unwrap();
-        let timestamp = &created["data"]["todo"]["created_unix_ms"];
-        assert!(id.starts_with("local:"));
-        assert!(timestamp.as_i64().unwrap() > 0);
-        expected["data"]["todo"]["id"] = json!(id);
-        expected["data"]["todo"]["created_unix_ms"] = timestamp.clone();
-        assert_eq!(created, expected);
-        for (key, completed) in [("complete", true), ("reopen", false)] {
-            let reply = api
-                .dispatch("todos.complete", json!({"id":id, "completed":completed}))
-                .await;
-            let mut expected = cases[key]["success"].clone();
-            expected["data"]["todo"]["id"] = json!(id);
-            expected["data"]["todo"]["created_unix_ms"] = timestamp.clone();
-            if completed {
-                assert!(
-                    reply["data"]["todo"]["completed_unix_ms"].as_i64().unwrap()
-                        >= timestamp.as_i64().unwrap()
-                );
-                expected["data"]["todo"]["completed_unix_ms"] =
-                    reply["data"]["todo"]["completed_unix_ms"].clone();
-            }
-            assert_eq!(reply, expected);
+        let open = async || state.snapshot().await.activity.incomplete_todo_count;
+
+        let create = CreateTodoRequest {
+            title: "  Plan review  ".into(),
+            due_unix_ms: None,
+            due_date: Some("2026-01-15".into()),
+            priority: 0,
+        };
+        let todo = call::<activity::CreateTodo>(&api, &create).await.unwrap();
+        let expected = TodoItem {
+            id: todo.id.clone(),
+            source_id: "local".into(),
+            title: "Plan review".into(),
+            due_date: create.due_date,
+            created_unix_ms: todo.created_unix_ms,
+            ..TodoItem::default()
+        };
+        assert_eq!(todo, expected);
+        assert!(todo.id.starts_with("local:") && todo.created_unix_ms > 0);
+        for completed in [true, false] {
+            let id = todo.id.clone();
+            let request = CompleteTodoRequest { id, completed };
+            let now = call::<activity::CompleteTodo>(&api, &request).await;
+            let now = now.unwrap();
+            let at = now.completed_unix_ms;
+            assert_eq!(at.is_some(), completed);
+            assert!(at.is_none_or(|at| at >= todo.created_unix_ms));
+            let expected = TodoItem {
+                completed,
+                completed_unix_ms: at,
+                ..todo.clone()
+            };
+            assert_eq!(now, expected);
+            assert_eq!(open().await, u32::from(!completed));
         }
-        let range = api
-            .dispatch("activity.queryRange", cases["range"]["params"].clone())
-            .await;
-        assert_eq!(range["data"]["activity_range"]["todos"], json!([]));
-        let catalog = api.dispatch("agenda.list", json!({})).await;
-        assert_eq!(catalog["data"]["items"][0]["id"], id);
-        assert_eq!(state.snapshot().await.activity.incomplete_todo_count, 1);
+
+        // A day of another week.
+        let range = RangeRequest {
+            from_unix_ms: 1_768_608_000_000,
+            to_unix_ms: 1_768_867_200_000,
+        };
+        let range = call::<activity::QueryRange>(&api, &range).await.unwrap();
+        assert_eq!(range.todos, []);
+        let all = ListRequest {
+            query: String::new(),
+            day: None,
+            cursor: None,
+            limit: None,
+        };
+        let all = call::<activity::ListAgenda>(&api, &all).await.unwrap();
+        assert_eq!(all.items[0].id, todo.id);
         assert!(
             !path.exists(),
-            "legacy JSON must not be created or dual-written"
+            "the file of an older version is not written"
         );
-        let persisted = api.activity.data_snapshot_for_test().await;
-        assert_eq!(persisted.items.len(), 1);
-        assert_eq!(
-            api.dispatch("todos.delete", json!({"id":id})).await,
-            crate::api::success(json!({"deleted":id}))
-        );
-        assert_eq!(state.snapshot().await.activity.incomplete_todo_count, 0);
-        for (key, method) in [
-            ("create", "todos.create"),
-            ("complete", "todos.complete"),
-            ("delete", "todos.delete"),
-            ("range", "activity.queryRange"),
-        ] {
-            let case = &cases[key];
-            for (params, expected) in [
-                (case["failed_params"].clone(), &case["failed"]),
-                (Value::Null, &case["rejected"]),
-            ] {
-                assert_eq!(api.dispatch(method, params).await, *expected);
-            }
-        }
-        assert_eq!(
-            api.dispatch("todos.unknown", json!({})).await,
-            crate::api::unsupported_method("todos.unknown")
-        );
-        assert_eq!(
-            api.dispatch("activity.refresh", json!({})).await["ok"],
-            true
-        );
-        assert!(!path.exists());
-        assert!(api.activity.data_snapshot_for_test().await.items.is_empty());
+        let kept = api.activity.data_snapshot_for_test().await;
+        assert_eq!(kept.items.len(), 1);
+
+        let id = todo.id.clone();
+        let deleted = call::<activity::DeleteTodo>(&api, &TodoRequest { id }).await;
+        assert_eq!(deleted, Ok(todo.id));
+        assert_eq!(open().await, 0);
+        let refreshed = call::<activity::Refresh>(&api, &NoParams).await.unwrap();
+        assert_eq!(refreshed.operation.state, RefreshState::Accepted);
     }
 }

@@ -1,4 +1,4 @@
-use super::{Catalog, Observations, Release, SettingsStore, compose, read_worker, store};
+use super::{Catalog, Observations, Release, SettingsStore, compose, read_worker};
 use anyhow::{Context, Result};
 use serde_json::json;
 
@@ -278,43 +278,10 @@ fn release_precedence_fallback_and_staleness_preserve_observation_provenance() -
 }
 
 #[test]
-fn turso_roundtrip_retry_removals_and_pristine_identity() -> Result<()> {
-    let (root, catalog, observations) = fixture()?;
-    let path = root.path().join("catalog/catalog.db");
-    let legacy = root.path().join("application-settings-v2.json");
-    std::fs::write(&legacy, "invalid legacy file")?;
-    let mut store = store::Store::open(&path)?;
-    assert!(store.settings()?.entries().is_empty());
-    assert!(
-        store::Store::open(&path).is_err(),
-        "one process owns the database"
-    );
-    let (settings, _) = SettingsStore::default().prepare_patch(
-        "editor.desktop".into(),
-        Some(Some("media".into())),
-        Some(true),
-    )?;
-    let snapshot = compose(&catalog, &settings, &observations);
-    store.replace(&snapshot, Some(&settings), &observations)?;
-    assert_eq!(store.snapshot()?.as_ref(), Some(&snapshot));
-    drop(store);
-    let mut reopened = store::Store::open(&path)?;
-    let restored = reopened.settings()?;
-    let preference = restored
-        .for_application("editor.desktop")
-        .ok_or_else(|| anyhow::anyhow!("missing preference"))?;
-    assert_eq!(
-        (
-            &*preference.category,
-            preference.workspace_id.as_deref(),
-            preference.new_workspace
-        ),
-        ("media", Some("4"), true)
-    );
-    assert_eq!(reopened.snapshot()?.as_ref(), Some(&snapshot));
-    let mut cached = reopened.observations()?;
+fn an_unavailable_worker_marks_what_it_said_before_as_stale() -> Result<()> {
+    let (_root, catalog, mut cached) = fixture()?;
     cached.mark_unavailable("worker temporarily unavailable".into());
-    let stale = compose(&catalog, &restored, &cached);
+    let stale = compose(&catalog, &SettingsStore::default(), &cached);
     assert!(!stale.inventory_available);
     assert_eq!(stale.entries.len(), 3);
     assert!(
@@ -324,45 +291,5 @@ fn turso_roundtrip_retry_removals_and_pristine_identity() -> Result<()> {
             .flat_map(|r| &r.installations)
             .all(|i| { i.stale && i.release.as_ref().is_none_or(|r| r.stale) })
     );
-    let (changed, _) =
-        restored.prepare_patch("editor.desktop".into(), Some(Some("text".into())), None)?;
-    let updated = compose(&catalog, &changed, &observations);
-    reopened.test_sql("DROP TABLE preferences")?;
-    assert!(
-        reopened
-            .replace(&updated, Some(&changed), &observations)
-            .is_err()
-    );
-    assert_eq!(
-        reopened.snapshot()?.as_ref(),
-        Some(&snapshot),
-        "failed preference writes roll back earlier catalog writes"
-    );
-    reopened
-        .test_sql("CREATE TABLE preferences (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT")?;
-    reopened.replace(&updated, Some(&changed), &observations)?;
-    assert_eq!(reopened.snapshot()?, Some(updated));
-    assert_eq!(
-        reopened.settings()?.for_application("editor.desktop"),
-        changed.for_application("editor.desktop")
-    );
-    let empty = compose(&Catalog::default(), &restored, &Observations::default());
-    reopened.replace(&empty, None, &Default::default())?;
-    assert!(reopened.snapshot()?.is_some_and(|s| s.entries.is_empty()));
-    assert_eq!(
-        reopened.settings()?.for_application("editor.desktop"),
-        changed.for_application("editor.desktop")
-    );
-    assert_eq!(std::fs::read(&legacy)?, b"invalid legacy file");
-    let invalid = root.path().join("catalog/not-a-catalog.db");
-    std::fs::write(&invalid, b"not a database")?;
-    // Rejected contents are preserved aside, never opened or reset in place.
-    let error = store::Store::open(&invalid).err().unwrap();
-    let moved = &error
-        .downcast_ref::<crate::store_recovery::Quarantined>()
-        .unwrap()
-        .files;
-    assert!(!invalid.exists());
-    assert_eq!(std::fs::read(&moved[0])?, b"not a database");
     Ok(())
 }

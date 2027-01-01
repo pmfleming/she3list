@@ -68,6 +68,12 @@ pub enum FieldShape {
     Page,
     /// Something under the name, as wide as the card.
     Under,
+    /// Only the value: its name stands elsewhere.
+    Only,
+    /// Parts of a larger picture, which is as large as what is around the field. The
+    /// marker stands at this place, its middle. What can be pressed says so itself, see
+    /// [`crate::vessel::Grips`].
+    Free(f32, f32),
 }
 
 /// The data of a field, without its value.
@@ -99,6 +105,7 @@ pub struct FieldRow {
     data: FieldData,
     value: AnyElement,
     end: Option<AnyElement>,
+    name_width: Pixels,
     reporter: Reporter,
 }
 
@@ -110,8 +117,16 @@ impl FieldRow {
             data,
             value: value.into_any_element(),
             end: None,
+            name_width: size::FIELD_NAME,
             reporter: reporter.clone(),
         }
+    }
+
+    /// How wide the place of its name is, if that is before the value.
+    #[must_use]
+    pub fn name_width(mut self, width: Pixels) -> Self {
+        self.name_width = width;
+        self
     }
 
     /// Something at the right end of the box, such as a button that shows a secret.
@@ -132,6 +147,11 @@ impl Component for FieldRow {
             name: data.name.clone(),
             words: data.words.clone(),
         };
+        // What can be pressed of a larger picture says so itself: this lies over all of it.
+        let reports = match data.shape {
+            FieldShape::Free(..) => Reports::Nothing,
+            _ => Reports::Press(Part::Field(data.id, Spot::Whole)),
+        };
         // What stands there does not know of it. If that is only words, the line says it.
         let trouble = data.trouble.told().filter(|_| data.words.is_none());
         let trouble = trouble.map(|(words, tone)| {
@@ -146,7 +166,7 @@ impl Component for FieldRow {
             .is(State::Failed, data.trouble == Trouble::Failed)
             .is(State::Saving, data.trouble == Trouble::Saving)
             .is(State::Waiting, data.trouble == Trouble::Waiting)
-            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .reports(reports)
             .with(trouble)
     }
 }
@@ -211,6 +231,33 @@ impl RenderOnce for FieldRow {
             FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
             _ => None,
         };
+        // Its sign and its ring say it, and here it is in words.
+        let trouble_at = |x: Pixels, y: Pixels| {
+            said.parts().map(move |said| {
+                let place = div().id("trouble").absolute().top(y).left(x);
+                said.put_on(place.size(size::SEAT_MARK), None)
+            })
+        };
+        if let FieldShape::Free(x, y) = shape {
+            let line = div()
+                .id(("field", id))
+                .debug_selector(|| format!("field-{id}"))
+                .absolute()
+                .inset_0()
+                .children((marker == Marker::On).then(|| {
+                    div()
+                        .debug_selector(|| format!("marker-{id}"))
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y) - size::MARKER_HEIGHT / 2.)
+                        .w(size::MARKER_WIDTH)
+                        .h(size::MARKER_HEIGHT)
+                        .rounded_full()
+                        .bg(colours.accent_over)
+                }));
+            let line = line.child(self.value).children(trouble_at(px(x), px(y)));
+            return said.put_on(line, Some(&self.reporter));
+        }
         let value = match shape {
             FieldShape::Box => div()
                 .relative()
@@ -242,7 +289,11 @@ impl RenderOnce for FieldRow {
                     let open = marker == Marker::Open;
                     around(colour).when(open, |it| it.debug_selector(|| format!("open-{id}")))
                 })),
-            FieldShape::Bare | FieldShape::Tall(_) | FieldShape::Under => div()
+            FieldShape::Bare
+            | FieldShape::Tall(_)
+            | FieldShape::Under
+            | FieldShape::Only
+            | FieldShape::Free(..) => div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -259,7 +310,7 @@ impl RenderOnce for FieldRow {
         let label = div().text(text::TEXT).text_color(colours.ink).truncate();
         let label = match shape {
             FieldShape::End => label.flex_1().min_w_0(),
-            _ => label.flex_none().w(size::FIELD_NAME),
+            _ => label.flex_none().w(self.name_width),
         };
         let line = div()
             .id(("field", id))
@@ -282,13 +333,13 @@ impl RenderOnce for FieldRow {
                     .left(px(match shape {
                         FieldShape::Whole(_) => -15.,
                         FieldShape::Wide(_) => -3.,
-                        FieldShape::Page => -11.,
+                        FieldShape::Page | FieldShape::Only => -11.,
                         _ => -13.,
                     }))
                     .map(|it| match shape {
                         // Beside the line, which is not in the middle.
                         FieldShape::Wide(_) => it.top(px(14.)),
-                        FieldShape::Page => {
+                        FieldShape::Page | FieldShape::Only => {
                             it.top(gpui::relative(0.5)).mt(-size::MARKER_HEIGHT / 2.)
                         }
                         _ => {
@@ -325,6 +376,7 @@ impl RenderOnce for FieldRow {
             }
             None if matches!(shape, FieldShape::Wide(_)) => line.w_auto().mx(px(-10.)).mt(px(7.)),
             None if shape == FieldShape::Page => line.h_full(),
+            None if shape == FieldShape::Only => line.h_full().items_center(),
             None if whole.is_some() => line.w_auto().mx(px(-2.)).my(px(6.)),
             None => line
                 .min_h(size::FIELD)
@@ -332,12 +384,7 @@ impl RenderOnce for FieldRow {
                 .child(seat)
                 .child(label.child(name)),
         };
-        // Its sign and its ring say it, and here it is in words.
-        let trouble = said.parts().map(|said| {
-            let place = div().id("trouble").absolute().top_0().left_0();
-            said.put_on(place.size(size::SEAT_MARK), None)
-        });
-        let line = line.child(value).children(trouble);
+        let line = line.child(value).children(trouble_at(px(0.), px(0.)));
         said.put_on(line, Some(&self.reporter))
     }
 }

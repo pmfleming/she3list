@@ -918,7 +918,7 @@ impl Looks for Audio {
             let (_, width) = self.about().level();
             let data = FanData {
                 // What is in the hand keeps the name that it was taken by.
-                name: self.words.text(field.name).into(),
+                name: self.told_as(field),
                 asleep,
                 ..self.fan(thing, field.id)
             };
@@ -928,7 +928,7 @@ impl Looks for Audio {
         let (_, _, width) = self.about().column();
         let data = ColumnData {
             id: field.id.0,
-            name: self.words.text(field.name).into(),
+            name: self.told_as(field),
             asleep,
             places: column.places.into_iter().map(|it| it.seat).collect(),
             before: column.before.into(),

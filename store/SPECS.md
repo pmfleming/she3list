@@ -3,7 +3,9 @@
 **The contracts themselves are the `#[contract]` attributes in `logic/src/`.** They
 hold each promise, in plain words and in Lean, and `tv` reads nothing else. This
 page only says where to look and what changed since the first draft. If it
-disagrees with the code, the code is right. For the state of each proof, ask the ledger:
+disagrees with the code, the code is right. On 1 January 2027 all 43 are proved; the
+proofs are in `proofs/StoreLogic`, at the root of the repository. For the state of each
+proof, ask the ledger:
 
 ```text
 tv status            what is proved, and what waits for approval
@@ -12,8 +14,8 @@ tv explain <id>      one contract, its evidence and its history
 
 | Contract | On | Draft |
 |---|---|---|
-| `store.commit.committed` | `commit::settle` | STORE-COMMIT-1 |
-| `store.commit.rolled_back` | `commit::settle` | STORE-COMMIT-2, stronger |
+| `store.commit.committed` | `commit::settle` | STORE-COMMIT-1, changed |
+| `store.commit.rolled_back` | `commit::settle` | STORE-COMMIT-2, stronger, changed |
 | `store.life.usable_needs_ownership` | `lifecycle::usable` | STORE-LIFE-1 |
 | `store.life.fenced_stays` | `lifecycle::apply` | STORE-LIFE-2 |
 | `store.life.disabled_stays` | `lifecycle::apply` | STORE-LIFE-3 |
@@ -24,23 +26,23 @@ tv explain <id>      one contract, its evidence and its history
 | `store.queue.admit_answers` | `queue::admit` | STORE-QUEUE-3 |
 | `store.queue.turn_has_work` | `queue::next_turn` | STORE-QUEUE-4 |
 | `store.queue.turns_go_round` | `queue::next_turn` | STORE-QUEUE-5; to be replaced by the next one |
-| `store.queue.nobody_is_passed_twice` | `queue::next_turn` | new, **not proved yet** |
+| `store.queue.nobody_is_passed_twice` | `queue::next_turn` | new |
 | `store.queue.busy_is_reported` | `queue::after_busy` | STORE-QUEUE-6 |
-| `store.recovery.only_alone_replaces` | `recovery::open_action` | STORE-RECOVERY-1, changed, **not proved yet** |
-| `store.recovery.only_unreadable_is_replaced` | `recovery::open_action` | STORE-RECOVERY-2, changed, **not proved yet** |
-| `store.recovery.nothing_replaced_unasked` | `recovery::open_action` | new, **not proved yet** |
-| `store.recovery.done_as_chosen` | `recovery::open_action` | new, **not proved yet** |
-| `store.recovery.nobody_joins` | `recovery::open_action` | STORE-RECOVERY-3, changed, **not proved yet** |
-| `store.recovery.first_opens_checked` | `recovery::open_action` | STORE-RECOVERY-4, changed, **not proved yet** |
-| `store.recovery.asks_if_there_are_copies` | `recovery::on_damage` | new, **not proved yet** |
-| `store.recovery.only_the_open_question` | `recovery::consider` | new, **not proved yet** |
-| `store.recovery.trying_again_replaces_nothing` | `recovery::chosen_by`, `open_action` | new, **not proved yet** |
-| `store.recovery.trying_again_leaves_the_file` | `recovery::choice_now`, `open_action` | new, **not proved yet** |
-| `store.recovery.asked_is_waited_for` | `recovery::choice_now`, `open_action` | new, **not proved yet** |
-| `store.recovery.each_time_means_each_time` | `recovery::choice_now`, `on_damage`, `open_action` | new, **not proved yet** |
-| `store.recovery.a_choice_is_for_one_database` | `recovery::is_over` | new, **not proved yet** |
-| `store.recovery.deleted_as_laid_down` | `recovery::deletes` | new, **not proved yet** |
-| `store.recovery.done_as_told` | `recovery::deletes_now` | new, **not proved yet** |
+| `store.recovery.only_alone_replaces` | `recovery::open_action` | STORE-RECOVERY-1, changed |
+| `store.recovery.only_unreadable_is_replaced` | `recovery::open_action` | STORE-RECOVERY-2, changed |
+| `store.recovery.nothing_replaced_unasked` | `recovery::open_action` | new |
+| `store.recovery.done_as_chosen` | `recovery::open_action` | new |
+| `store.recovery.nobody_joins` | `recovery::open_action` | STORE-RECOVERY-3, changed |
+| `store.recovery.first_opens_checked` | `recovery::open_action` | STORE-RECOVERY-4, changed |
+| `store.recovery.asks_if_there_are_copies` | `recovery::on_damage` | new |
+| `store.recovery.only_the_open_question` | `recovery::consider` | new |
+| `store.recovery.trying_again_replaces_nothing` | `recovery::chosen_by`, `open_action` | new |
+| `store.recovery.trying_again_leaves_the_file` | `recovery::choice_now`, `open_action` | new |
+| `store.recovery.asked_is_waited_for` | `recovery::choice_now`, `open_action` | new |
+| `store.recovery.each_time_means_each_time` | `recovery::choice_now`, `on_damage`, `open_action` | new |
+| `store.recovery.a_choice_is_for_one_database` | `recovery::is_over` | new |
+| `store.recovery.deleted_as_laid_down` | `recovery::deletes` | new |
+| `store.recovery.done_as_told` | `recovery::deletes_now` | new |
 | `store.recovery.alarms_are_bounded` | `recovery::suspect` | STORE-RECOVERY-5 |
 | `store.engine.same_or_out` | `recovery::engine_rule` | STORE-ENGINE-1 |
 | `store.engine.copy_before_upgrade` | `recovery::engine_rule` | STORE-ENGINE-2 |
@@ -53,8 +55,8 @@ tv explain <id>      one contract, its evidence and its history
 | `store.migration.runs_what_is_missing` | `migration::plan` | STORE-MIGRATION-1, stronger |
 | `store.migration.newer_is_left_alone` | `migration::plan` | STORE-MIGRATION-2 |
 | `store.due.after_clock_change` | `due` | STORE-DUE-1 |
-| `store.directory.one_layout` | `directory::enter` | new, **not proved yet** |
-| `store.directory.nothing_is_hidden` | `directory::enter` | new, **not proved yet** |
+| `store.directory.one_layout` | `directory::enter` | new |
+| `store.directory.nothing_is_hidden` | `directory::enter` | new |
 
 ## Statements that differ from the draft
 
@@ -70,8 +72,7 @@ tv explain <id>      one contract, its evidence and its history
 - **`store.commit.rolled_back`** promised that everything else is uncertain without
   stating it. It now does.
 
-The two about `directory::enter` came later, with the second storage layout, and wait for
-a proof.
+The two about `directory::enter` came later, with the second storage layout.
 
 ## Changed on 31 December 2026
 
@@ -110,7 +111,7 @@ arguments, what was `Chosen` and what the owner of the data laid down for `Damag
   begun unasked only while the file was there. If somebody deleted it meanwhile, that start was
   finished without an answer. Now the statement has no such condition (`b = .No ∨ b = .Unasked`),
   and `choice_now` has the arm for it. The other two contracts on `choice_now` keep their
-  statements, and have to be proved about the changed function.
+  statements.
 - **New for the owner's "State it for many turns"**: `store.queue.nobody_is_passed_twice`. The
   statement of `turns_go_round` is about one turn. The new one takes any run of turns, in
   which everybody else's work may come and go: if somebody is served twice, whoever had work
@@ -122,7 +123,7 @@ arguments, what was `Chosen` and what the owner of the data laid down for `Damag
 - **`store.snapshot.empty_only_when_all_bad`** has the same statement and other words: the
   database no longer starts empty because of that answer.
 
-What has to be proved or checked again:
+All of this was proved or checked again on 1 January 2027, about the code as it is now:
 
 | Changed | In | Contracts on it |
 |---|---|---|
@@ -134,7 +135,21 @@ What has to be proved or checked again:
 | `engine_rule`: one more case for `MainFile` | `recovery.rs` | `store.engine.same_or_out`, `store.engine.copy_before_upgrade`, same statements |
 | the type `Waiting` (`Choice`) | `lifecycle.rs` | the five `store.life` contracts, same statements and functions |
 
+## Changed on 1 January 2027
+
+The owner decided that the store compares its file before every commit. It does so after the commit
+as well, and `commit::settle` has one more argument for that: whether the file was still in its
+place.
+
+- **`store.commit.committed`** promises more than before: "stored" is said only if the `COMMIT`
+  succeeded **and** the file it was sent to was still the database afterwards.
+- **`store.commit.rolled_back`** has the same words. Its statement counts a `COMMIT` that succeeded
+  in a file which has lost its place among what is uncertain.
+
+Both have to be approved in the new wording.
+
 ## What no contract covers
 
-That the I/O layer asks these functions at the right moment and does what they say,
-that Turso keeps its promises, and that file locks work. Tests cover those.
+That the I/O layer asks these functions at the right moment and does what they say, that it
+compares the file before and after a commit, that Turso keeps its promises, and that file locks
+work. Tests cover those.

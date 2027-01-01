@@ -7,18 +7,11 @@ Shared Rust infrastructure for the seven daemons in `daemons/`: `app`, `bar`, `b
 | Crate | Responsibility |
 | --- | --- |
 | `shelllist-daemon-core` | Protocol envelopes, JSONL wire types, fixtures, staged/atomic files, bounded reads and owner-scoped operations |
+| `sample-api` | A made-up api on the binary socket, to copy for a new one; the framework tests its macros in it |
 | `shelllist-daemon-tokio` | D-Bus/JSONL transport, subscriptions, connection-scoped owner monitoring, task groups, bounded blocking lanes, resume detection and async file helpers |
 | `shelllist-hyprland` | Optional bounded Hyprland IPC, typed monitor-command encoding, work-area and compositor-preference interpretation |
 | `shelllist-search` | Prepared catalogs and deterministic Unicode, fuzzy and typo-tolerant result ranking; execution and caller lifetimes belong to the consuming daemon |
 | `shelllist-local-build` | Native snapshot/build CLI and source-policy tests; not a daemon dependency |
-
-`shelllist-protocol-js` is a binary in **shelllist-daemon-core**, not a separate crate. It generates frontend constants from daemon-owned registries.
-Default output remains standalone. To share validation across generated clients,
-emit `shelllist-protocol-js --runtime` once and export it as `ProtocolValidation 1.0`
-in a QML module's `qmldir`. Generate clients with `--runtime-module Module.Uri`;
-their existing `schemaError`, `eventError`, `requestError` and `responseError` APIs
-forward to that module. URI imports work through both source and packaged module
-paths. Generate/check the runtime and clients together; never hand-edit outputs.
 
 Domain schemas, validation, persistence policy and effects stay in their owning daemons. `shelllist-search` provides shared fuzzy/typo ranking; bar-daemon owns ephemeral transport-scoped catalogs and query execution. Shelllist retains selection, keyboard navigation and unsaved field drafts. Hyprland does not become a core/Tokio dependency: app/bar consume its crate directly, bar owns shared cache/subscriber lifetimes, and Shelllist owns placement/animation. See [Hyprland APIs](crates/shelllist-hyprland/README.md) and [server lifecycle guarantees](docs/server-infrastructure.md).
 
@@ -28,7 +21,7 @@ The framework and its consumers are one Cargo workspace; see [Building and testi
 
 ```sh
 nix develop
-cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio \
+cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio -p sample-api \
   -p shelllist-hyprland -p shelllist-search -p shelllist-local-build
 nix build .#checks.x86_64-linux.framework
 ```
@@ -53,13 +46,7 @@ Transport tests require `dbus-daemon`, supplied by the development and check env
 
 ## Nix outputs and caching
 
-The root flake exposes `localBuild`, `protocolBindings`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
-
-Pipe a daemon registry JSON document into:
-
-```sh
-nix run .#protocolBindings
-```
+The root flake exposes `localBuild`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
 
 ## Direct Unix JSONL ingress
 

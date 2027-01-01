@@ -1,5 +1,5 @@
 //! Weather units, clock labels and forecast selection are native projections.
-//! QML owns asset maps and pixel geometry only.
+//! The shell owns asset maps and pixel geometry only.
 use super::astronomy::rounded;
 use super::model::{ActivityState, WeatherState, WorldClockState, clock_at};
 use crate::presentation::{number, utc_offset};
@@ -90,7 +90,7 @@ fn duration(ms: i64) -> String {
         format!("{} h {:02} min", minutes / 60, minutes % 60)
     }
 }
-/// Local time of day as a fraction of 24 hours, for a dial; QML owns the angle.
+/// Local time of day as a fraction of 24 hours, for a dial; the shell owns the angle.
 fn clock_fraction(ms: i64, zone: &str) -> f64 {
     zone.parse::<chrono_tz::Tz>()
         .ok()

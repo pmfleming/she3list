@@ -50,7 +50,8 @@ nix develop -c cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-
 
 # Daemons
 nix develop -c cargo build --release --locked -p storage-daemon
-nix develop -c cargo test --locked -p storage-daemon    # or app-, bt-, clip-daemon
+nix develop -c cargo test --locked -p storage-daemon    # or bt-, clip-daemon
+nix develop -c cargo test --profile store --locked -p app-daemon    # keeps its data in the store
 nix develop -c sh -c 'cd daemons/nm && cargo test --locked'    # one test at a time
 nix develop -c cargo test --locked -p update-worker -p shelllist-update-session \
     -p shelllist-update-status -p shelllist-update-store
@@ -63,9 +64,9 @@ nix develop -c cargo test --locked -p app-api           # or bar-api, bt-api, cl
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
 
 # User interface
-./dev cargo test --locked -p audio -p audio-core -p client -p client-gpui -p frame \
-    -p gallery -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+./dev cargo test --locked -p audio -p audio-core -p battery -p battery-core -p client \
+    -p client-gpui -p frame -p gallery -p kit -p kit-core -p media -p media-core -p platform \
+    -p sample -p shell -p time-weather -p time-weather-core
 ./dev cargo build --locked -p gallery --bins --examples
 ./dev cargo build --locked -p shell
 nix develop .#nested -c ui/nested/run    # in a hidden Hyprland, apart from the desktop
@@ -111,7 +112,8 @@ first run compiles everything, which takes a while and tens of gigabytes.
 Cargo reads these from the root `Cargo.toml` only.
 
 - **Profiles.** The daemons are built with Cargo's defaults, so every setting names
-  one package that no daemon uses. `kit-core`, `store-logic` and the cores of the
+  one package that no daemon uses, except `store-logic`: the small rules of the store,
+  which `app` uses too. `kit-core`, `store-logic` and the cores of the
   panels stop at a number that overflows, in every profile: the proofs of the first two
   assume it, and the cores are written to be proved.
 - **Turso** is pinned there once, for everybody, as it is published.

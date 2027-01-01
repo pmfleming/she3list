@@ -40,6 +40,29 @@ fn what_is_wrong_with_a_field_is_told_once(cx: &mut TestAppContext) {
     }
 }
 
+/// A field that is a part of a larger picture lies over all of it, and so over the others.
+#[gpui::test]
+fn a_field_on_a_larger_picture_reports_nothing_itself(cx: &mut TestAppContext) {
+    let free = || FieldData {
+        shape: FieldShape::Free(20., 40.),
+        ..field(Trouble::Failed, Marker::On)
+    };
+    let said = FieldRow::describe(&free());
+    assert_eq!(said.reports, Reports::Nothing);
+    assert_eq!(said.states, [State::Marked, State::Failed]);
+    let only = FieldData {
+        shape: FieldShape::Only,
+        ..field(Trouble::None, Marker::None)
+    };
+    let said = FieldRow::describe(&only).reports;
+    assert_eq!(said, Reports::Press(Part::Field(6, Spot::Whole)));
+    let told = told(cx, move |reporter, _| {
+        let row = FieldRow::new(free(), div(), reporter).into_any_element();
+        vec![div().relative().size_full().child(row).into_any_element()]
+    });
+    assert_eq!(told, ["Status label=Its name: Not saved"]);
+}
+
 #[test]
 fn a_card_says_nothing_itself() {
     holds::<Card>(&Card::default());

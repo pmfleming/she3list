@@ -153,8 +153,7 @@ impl Failure {
 /// An event envelope whose `data` was encoded once, so every subscriber of
 /// one publication shares that text instead of encoding its own copy.
 ///
-/// It serializes exactly as `Event::<T>::into_value` would after the value
-/// tree is written out: keys in sorted order, absent correlations omitted.
+/// A caller gets the same message as from `Event::<T>::into_value`.
 #[derive(Debug, Clone)]
 pub struct SharedEvent {
     api: ApiIdentity,
@@ -212,7 +211,6 @@ impl SharedEvent {
 impl Serialize for SharedEvent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        // Sorted, as a serde_json value tree writes its keys.
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("data", &*self.data)?;
         if let Some(error) = &self.error {
@@ -239,9 +237,8 @@ mod tests {
     use serde_json::{json, value::RawValue};
     use std::sync::Arc;
 
-    // A shared envelope is the same text a value-tree envelope produced.
     #[test]
-    fn shared_event_text_matches_the_value_envelope() -> serde_json::Result<()> {
+    fn a_shared_event_is_the_same_message_as_one_made_for_a_caller() -> serde_json::Result<()> {
         let api = ApiIdentity::new("bar-api", 1);
         let data = json!({"z": [1.5, null], "a": "é \"q\"\n", "m": {"y": true, "b": 2}});
         for correlation in [
@@ -257,7 +254,7 @@ mod tests {
             let value =
                 Event::new(api, "x.changed", "changed", correlation, data.clone()).into_value()?;
             let shared = SharedEvent::new(api, "x.changed", "changed", correlation, encoded);
-            assert_eq!(serde_json::to_string(&shared)?, value.to_string());
+            assert_eq!(serde_json::to_value(&shared)?, value);
             let error = ApiError::new("busy", "later").with_retryable(true);
             let mut value =
                 Event::new(api, "x.changed", "gap", correlation, Gap::lagged(3)).into_value()?;
@@ -266,7 +263,7 @@ mod tests {
                 RawValue::from_string(serde_json::to_value(Gap::lagged(3))?.to_string())?.into();
             let shared =
                 SharedEvent::new(api, "x.changed", "gap", correlation, gap).with_error(error);
-            assert_eq!(serde_json::to_string(&shared)?, value.to_string());
+            assert_eq!(serde_json::to_value(&shared)?, value);
         }
         Ok(())
     }

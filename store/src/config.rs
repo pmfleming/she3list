@@ -26,8 +26,10 @@ pub struct StoreConfig {
     pub open_wait: Duration,
     /// Pause between attempts to open a database that cannot be opened.
     pub retry: Duration,
-    /// How often to look whether recovery was asked for, whether a namespace
-    /// lock became free, and whether a snapshot or a sweep is due.
+    /// How often to look whether recovery was asked for, whether the file is still
+    /// the one that was opened, whether a namespace lock became free, and whether a
+    /// snapshot or a sweep is due. Whoever writes does not rely on it: the file is
+    /// compared at every commit as well.
     pub poll: Duration,
     /// Limit of one read.
     pub read_limit: Duration,

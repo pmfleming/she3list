@@ -1,7 +1,7 @@
 //! Where the daemons will be connected. Nothing is here yet: the sample panel has
-//! no daemon, its service is a clock (`ui/sample`), and the panels Media, Time and
-//! weather, and Audio have made-up ones (`media::Pretend`, `time_weather::Pretend`,
-//! `audio::Pretend`).
+//! no daemon, its service is a clock (`ui/sample`), and the panels Media, Time and weather,
+//! Audio and Battery have made-up ones (`media::Pretend`, `time_weather::Pretend`,
+//! `audio::Pretend`, `battery::Pretend`).
 //!
 //! What belongs here is one `client_gpui::Daemon` for each daemon's socket, and for each
 //! panel a source that holds a `client_gpui::Line`:
@@ -23,8 +23,8 @@
 //! `media::Source`, which a client implements with that `Line` in it. What the
 //! client hears is turned into `media_core::seam::News` and handed to `media::tell`.
 //! `ui/panels/media/SPECS.md` says which message becomes what. It is the same for
-//! `time_weather::Source` and `ui/panels/time-weather/SPECS.md`, and for `audio::Source`
-//! and `ui/panels/audio/SPECS.md`.
+//! `time_weather::Source` and `ui/panels/time-weather/SPECS.md`, for `audio::Source` and
+//! `ui/panels/audio/SPECS.md`, and for `battery::Source` and `ui/panels/battery/SPECS.md`.
 //!
 //! `shell::start` is where the connections are started, and the `Shell` keeps them: they
 //! live as long as it does, whether or not a panel is open.

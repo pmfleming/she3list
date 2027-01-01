@@ -7,6 +7,10 @@ license.workspace = true
 description = "Runtime-independent protocol infrastructure for Shelllist daemons"
 repository.workspace = true
 
+[features]
+# For the tests of an api crate: src/rules.rs, which reads its sources.
+rules = ["dep:proc-macro2"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -16,8 +20,10 @@ rustix = { version = "1", features = ["fs"] }
 postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
 sha2 = "0.10"
 zeroize = "1"
+proc-macro2 = { version = "1", features = ["span-locations"], optional = true }
 
 [dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
 proptest = "1"
 
 [lints.rust]

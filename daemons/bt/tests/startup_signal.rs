@@ -1,5 +1,5 @@
-//! Signals that come before the daemon has started, and while it stops. It is alone with a
-//! private bus, or with a socket where nobody answers.
+//! Signals that come before the daemon has started, and while it stops, and a start that
+//! fails. It is alone with a private bus, or with a socket where nobody answers.
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
     io::ErrorKind,
@@ -129,4 +129,24 @@ fn a_second_signal_does_not_cut_off_the_stop() {
     drop((guests, pipewire));
     let status = daemon.end();
     assert!(status.success(), "{status}\n{}", daemon.log());
+}
+
+/// The journal gets all that the daemon writes, also the error that it ends with.
+#[test]
+fn an_error_that_ends_the_daemon_does_not_say_an_address() {
+    const ADDRESS: &str = "02:00:00:00:00:01";
+    let home = tempfile::Builder::new().prefix(ADDRESS).tempdir().unwrap();
+    let state = home.path().join(".local/state/bt-daemon");
+    std::fs::create_dir_all(&state).unwrap();
+    // The error names the file.
+    std::fs::write(state.join("runtime-state.json"), "torn").unwrap();
+    let mut daemon = Daemon::start(home, None);
+    let (status, log) = (daemon.end(), daemon.log());
+    assert_eq!(status.code(), Some(1), "{log}");
+    assert!(!log.contains(ADDRESS), "{log}");
+    // In the log, and as the last word of a program.
+    for line in ["terminated with an error", "Error: read and decode"] {
+        assert!(log.contains(line), "{log}");
+    }
+    assert!(log.contains("/peer-"), "{log}");
 }

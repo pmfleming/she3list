@@ -1,6 +1,7 @@
-//! Places for words and numbers, so that no two of them touch.
+//! Places for words and numbers, so that no two of them touch, and the room around a chart
+//! that they stand in.
 //!
-//! No component: it holds room for words on a chart.
+//! No component: it holds room for words on a chart, and around it.
 
 use gpui::{Bounds, Pixels, point, px};
 
@@ -45,6 +46,21 @@ impl Area {
             && self.top >= other.top
             && self.bottom <= other.bottom
     }
+}
+
+/// Room around the ground, and what is on it. Without one a chart finds its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Margins {
+    /// At the left, for the names of the heights.
+    pub left: f32,
+    /// Above.
+    pub top: f32,
+    /// At the right, after what comes.
+    pub right: f32,
+    /// At the foot, for the names of the times.
+    pub foot: f32,
+    /// For what comes, between the ground and the right margin.
+    pub ahead: f32,
 }
 
 /// What has its place already.

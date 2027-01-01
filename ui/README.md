@@ -16,6 +16,7 @@ layer-shell windows on Hyprland.
 | `ui/panels/media` | The Media panel, the first real one: its `SPECS.md`, its state in `core` without GPUI, and its description to the frame. |
 | `ui/panels/time-weather` | The Time and weather panel, in the same three parts. It has the first charts and the first search that asks a daemon. |
 | `ui/panels/audio` | The Audio panel, in the same three parts. It has the level that is heard while it is moved, and a page that is one picture with several fields on it. |
+| `ui/panels/battery` | The Battery panel, in the same three parts. It has the first chart of two measures, what comes after now, and sliders with several handles. |
 | `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the panels. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
@@ -27,11 +28,11 @@ layer-shell windows on Hyprland.
    GPUI ─────────────────────────► frame ─────────► kit-core (decides)
     ▲                               │  ◄─────────      │ effects
     │        plain data             │    state         ▼
-   kit ◄────────────────────────────┘               the panel (sample, media, time-weather, audio):
-    ▲                                               its words, its pictures
+   kit ◄────────────────────────────┘               the panel (sample, media, time-weather,
+    ▲                                               audio, battery): its words, its pictures
     └── design/ by build.rs                            │ what is wanted   ▲ news
                                                        ▼                  │
-                                                    media-core, time-weather-core, audio-core (its record)
+                                                    media-core, audio-core, … (its record)
                                                        │ asks             ▲ news
                                                        ▼                  │
                                                     a Source: made up, later a daemon
@@ -62,7 +63,8 @@ gallery ► kit, sample, the panels
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
   status 3. `she3list toggle media`, `open media`, `close`, `status` and `quit` ask the
-  running one; the other panels are `time-weather` and `audio`. One panel is open at a time.
+  running one; the other panels are `time-weather`, `audio` and `battery`. One panel is open at a
+  time.
   `status` never tells what was typed.
 - **No panel is connected to its daemon yet.** What it takes is there, see "Talking to a
   daemon". `ui/shell/src/daemons.rs` says where the connections go.
@@ -222,10 +224,11 @@ nix run .#gallery -- frame      # shows one; stop it with Ctrl+C
 
 The window lets keys and presses through. With `SHE3LIST_KEYBOARD=take` it takes
 the keyboard, and Escape or a press outside closes it. The scenes called `state-…`
-are the sample panel, `state-media-…` the Media panel, `state-time-…` Time and weather
-and `state-audio-…` Audio; with the keyboard they can be used, not only looked at. `charts`
-and `picker` have what Time and weather brought to the kit, `fans`, `seats` and `doubts` what
-Audio did.
+are the sample panel, `state-media-…` the Media panel, `state-time-…` Time and weather,
+`state-audio-…` Audio and `state-battery-…` Battery; with the keyboard they can be used, not only
+looked at. `low-battery-…` is Battery on a screen that is 720 high. `charts` and `picker` have what
+Time and weather brought to the kit, `fans`, `seats` and `doubts` what Audio did, and `histories`,
+`levels` and `lanes` what Battery did.
 
 ## Tests
 
@@ -233,7 +236,7 @@ Audio did.
 # Everything without a compositor:
 ./dev cargo test -p audio -p audio-core -p client -p client-gpui -p frame -p gallery \
     -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+    -p time-weather -p time-weather-core -p battery -p battery-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
@@ -276,18 +279,22 @@ The flake builds the dependencies by themselves and keeps them. The first
   `SHE3LIST_REFERENCE=folder ./dev cargo test -p gallery --test reference -- --nocapture`
   prints how much of each state differs and draws where, into that folder. For the
   Media panel the variable is `SHE3LIST_REFERENCE_MEDIA`, for Time and weather
-  `SHE3LIST_REFERENCE_TIME`, for Audio `SHE3LIST_REFERENCE_AUDIO`. Without the variable it says that it was skipped. Keep the folder outside the repository.
+  `SHE3LIST_REFERENCE_TIME`, for Audio `SHE3LIST_REFERENCE_AUDIO`, for Battery
+  `SHE3LIST_REFERENCE_BATTERY`. Without the variable it says that it was skipped. Keep the folder
+  outside the repository.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
   two, `STAND=path` tests another build of the stand and `SHE3LIST=path` one of the
-  shell. `shell`, `media`, `time-weather`, `audio`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
+  shell. `shell`, `media`, `time-weather`, `audio`, `battery`, `once` and `shell-looks` test the
+  shell itself. The driver that types refuses to run
   outside the sandbox.
 
 ## A new panel
 
 `ui/panels/media` is the pattern, and `ui/panels/time-weather` shows it with a search that asks
 the daemon, a page that is one picture, and time that is worked out. `ui/panels/audio` has values that
-are asked for while the hand still moves them. In this order:
+are asked for while the hand still moves them. `ui/panels/battery` shows fields that lie on a
+picture, pages that fit a low screen, and a daemon that may be away for a second. In this order:
 
 1. **`SPECS.md`**: every state, row, control and key; for each thing it shows or asks
    for, which message of the daemon has it, by name, or that none has; how anything is
@@ -306,7 +313,9 @@ are asked for while the hand still moves them. In this order:
    `chance.rs` checks them after random events.
 4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence, the
    reasons among them with `because!`, `panel.rs` the `Host`, `face.rs` the `Looks`,
-   `source.rs` the trait behind which the daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
+   `source.rs` the trait behind which the daemon stands, `pretend.rs` a made-up one,
+   `scenes.rs` a state for every drawing. A page that is a picture gets a file of its own,
+   with its geometry in plain functions.
    There is one way from a change to the screen, `Media::after`: send what is asked,
    then `redrawn`, which compares the record with what the engine has and answers with
    `Follow`, `Rows` or `Show`.
@@ -329,8 +338,19 @@ are asked for while the hand still moves them. In this order:
 What to know about the engine before you begin:
 
 - `Act::Follow` changes rows, values, names and what sleeps, but it cannot add a
-  command or a tab, and it leaves the field alone on which the marker is. A value that
-  the daemon decides must be put there with `Act::Put` (`Media::truth`).
+  command, a field or a tab, and it leaves the field alone on which the marker is: its name,
+  its help and whether it can be used stay as they were drawn, too. A value that
+  the daemon decides must be put there with `Act::Put` (`Media::truth`). For everything else
+  the panel compares what it draws now with what the engine has and asks for a new drawing
+  with `Act::Go` (`Drawn` in `ui/panels/battery/src/panel.rs`).
+- `Follow` cannot add a hint to the bar either. Have all of them there from the start, those that
+  mean nothing now with `Chord::None`.
+- `Field::wait` is read when Enter is pressed, and stays as it was when the field was opened.
+  A panel that must wait answers `Effect::Save` with `Act::Edit` and a sentence instead.
+- Enter on a value that cannot be closes the edit (`Effect::Invalid`). `Act::Edit` opens it
+  again, if it is to stay in the hand.
+- `Act::Quiet` ends what a daemon had to say, `Act::KeyUsed` only good news. Another sentence is
+  replaced by saying something, for a millisecond if need be.
 - Whatever has `asleep` or `off` also has `why`. The type does not ask for it, the tests do.
   The engine says the reason of a command, a field and a tab when it is pressed. It
   does not say that of a tab without a key (`Chord::None`), whose press it ignores while it
@@ -350,11 +370,12 @@ What to know about the engine before you begin:
 - What a panel answers to an effect that waits for no answer comes after everything
   else. Do not compute it from what may have changed by then. A press on a button closes an
   open field first, so its `Discarded` comes before the `Command` and is answered after it.
-  `Audio` answers with one `Act::Put`, which comes back as `Effect::Changed` when the rest is
-  done, and brings the drawing up to date only then.
+  If the answer has to be a drawing, give back an `Act::Put` with a value of your own, and draw
+  when that comes back as `Effect::Changed` (`Audio::later`, `Battery::lets_go`).
 - `Act::Follow` adds and removes no field either, and does not change which are off. If the
   record does that, `Act::Go(Goto::State(state))` draws the state anew; a field that is open
-  and still there stays open.
+  and still there stays open. Nor does it touch the field that has the marker: if its name or its
+  help has changed, that too needs a new drawing (`Audio::redrawn`).
 - A gesture remembers its field by its place in the list. Fields that can come and go
   while the hand is on another one have to stand after it.
 - The number of a level, a command that says why it sleeps, and the switch over the list
@@ -363,6 +384,11 @@ What to know about the engine before you begin:
   `Engine::search` when a drawing is shown (`Effect::IsShown`).
 - When the record chooses another row by itself, send `Act::Keep` with it, or the
   engine goes on showing the row before.
+- The frame keeps the first press on a button for two seconds after news has changed what it
+  does (`ui/frame/src/buttons.rs`). By itself it takes another command in the large button and
+  another chosen row for such a change. A panel that knows better says with `Looks::asks` what a
+  press asks for, and nothing for one that does no harm; with `Looks::lost` it says in its own
+  words why nothing was done, and keeps keys as well.
 - A command at a row (`Place::Row`) is seen and works only while the marker is on that row.
   A button that every row has, such as the plus of a found place, is a command of the bar
   with a look that hides it there (`CommandLook`).
@@ -396,7 +422,7 @@ plain functions that are tested without a window.
 |---|---|
 | `Scale`, `extent`, `round_step`, `ticks`, `curves`, `Taken` | Values to pixels and back, round steps, a smooth line through points, places for numbers that do not touch. |
 | `Mark`, `Drawing`, `Fitted` | A picture of your own, as a list of areas, lines, words and signs. The list is made by a plain function, so that a test can read what is drawn. `Fitted` shows it smaller where there is no room. |
-| `Chart` with `ChartData` | One value over time, ready to use: Battery's history is meant to be this. |
+| `Chart` with `ChartData` | One value over time, ready to use, with a second measure as bars and with what comes: Battery's history. |
 
 `Chart` can draw: one value along one axis, as a line or as a ground; a smooth line that
 never goes beyond the values on either side of it; gaps where nothing is known; colours by
@@ -404,19 +430,49 @@ height; guides across and names below; the numbers at the points you name, left 
 one marker. It has a name and a value for a screen reader and reports the hand and the pointer;
 `ChartData::plan` says which value is under them.
 
+For Battery it learned: a second measure as bars that go up and down from the middle, with a
+scale of its own at the right (`Bars`); what comes after now, as one straight dotted way to one
+end, with signs on it that never touch (`Ahead`), in the scale of the past or, if it does not
+fit, in one of its own behind a break; straight pieces between the points and upright ones
+where time has no width; and a place somebody looks at (`Looked`).
+
 It cannot draw, or does not:
 
-- two lines in one chart, or two scales. `trace` and `Scale` give the lines for a drawing of
-  your own;
-- bars, except one by one with `low_high`, and no pies or stacked areas;
+- two lines in one chart. `trace` and `Scale` give the lines for a drawing of your own;
+- a second measure other than bars around the middle, bars beside each other, and no pies or
+  stacked areas;
+- a way ahead that bends, has a band of doubt or more than one end;
 - axes that are not linear, and dates: the panel chooses what stands at the bottom and what
   it is called;
 - zooming, scrolling and values that move by themselves to where they belong;
 - colours that flow into each other. Paint comes in bands with sharp edges;
 - pictures under a cut (`Mark::Within`), and cuts other than between two heights: GPUI only
   cuts to rectangles;
-- a very long history: every point is a piece of the line. It was tried with up to 60
-  points; thin out a longer one, or measure it first.
+- a very long history: every point is a piece of the line. It was tried with 675 points, a
+  week of the battery (`state-battery-pastweek`); thin out a longer one, as
+  `battery_core::past::thinned` does, or measure it first.
+
+## Sliders with several handles
+
+| Part | What it is |
+|---|---|
+| `kit::vessel` | A battery that stands upright (`Vessel`), with limits and levels at their heights and a thread from each handle to its row, and the places where the hand takes one field of it (`Grips`). `unit_in` makes it lower. |
+| `kit::lane` | A stretch of time (`Lane`) with up to two handles, on a line that is not even (`Ruler`), as the times are minutes and days. |
+
+Under both are plain functions from a value to a place and back; the panel has the numbers, the
+rules and the keys. Handles never share a place for the hand: those at one height stand beside
+each other. The hand takes a line, not only its knob, keeps its distance to it, and lets go far
+to the side.
+
+They cannot do other shapes or directions, more than five handles (no more were tried), more than two
+handles on a lane, or colours that flow into each other. A handle does not stop at its
+neighbour by itself: that is a rule of the panel's core. A screen reader gets the field with its
+value in words, not each handle.
+
+A drawing has no tips of its own; `Tip::over` lays one over a part of it, for a name that was
+cut. Nor is a screen reader told of the words in it. A panel that draws words on a
+`Block::Board` says them with a `Pictured` for each place, and gives all of them back with
+`Pictured::several`, as Battery does in `face.rs` (`told`, `ground`).
 
 ## Remove when upstream has …
 
@@ -459,16 +515,19 @@ The owner decided these on 31 December 2026, the last one on 1 January 2027. The
 built unless a line says so, and where. The full list is in `docs/decisions.md`.
 
 - **A daemon that goes away:** the panel keeps its last data for about a second and
-  only then says that the data is not available, so a quick restart is not seen. Audio does
-  this (`LOST` in its core).
+  only then says that the data is not available, so a quick restart is not seen. Audio
+  (`LOST_MS` in its core) and Battery (`GONE_MS`, `Model::go_away`) do this.
 - **Escape** in a panel's list closes the panel. Built: it folds an open page away first.
 - **A warning** has an amber ground and words in their normal colour. That is what a
-  panel gets; Audio does. Media and Time and weather still ask for amber words with
-  `Looks::amber`, which can go then.
+  panel gets; Audio and Battery do. Media and Time and weather still ask for amber words with
+  `Looks::amber`, which can go then. The kit still draws the words of a countdown in amber, and
+  the end of a row has a colour but no ground.
 - **A long title** is cut after two lines; a tip shows it whole. A panel gets
-  this with `Looks::brief`; Audio does. A tip has as many lines as it needs.
+  this with `Looks::brief`; Audio does, and Battery does it in its pictures (`board::in_two`). A
+  row of the list is still cut after one line, without a tip.
 - **A low screen:** a panel's picture gets smaller so that its controls stay in sight.
-  Time and weather and Audio do this; Media has to.
+  Time and weather, Audio and Battery do this; Media has to. The frame tells a panel how high its
+  page is before it draws (`Looks::room`).
 - **Dark only** for version 1. A light set of colours can follow; the colours are tokens.
 - **Shortcuts:** Super I opens the Tray, Super O Audio, Super F1 Messages, Super comma
   goes to a pop-up. The shell offers `she3list:audio`, and the nested tests bind it to Super
@@ -489,9 +548,11 @@ built unless a line says so, and where. The full list is in `docs/decisions.md`.
 | The daemon of Audio | Made up too. `bar-daemon` knows the output and the microphone in use, two mutes and steps of the output's level. Its `SPECS.md` lists the rest: all devices, exact levels, programs, and codes for errors. |
 | The Bluetooth panel | Audio has a button for it. `audio::Source::open_bluetooth` says that nobody can open it yet. |
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends, and Audio "Show empty sockets". |
+| Battery's daemon | Made up too. Its `SPECS.md` marks what the daemons lack. `bar-daemon`: whether there is no battery or it could not be read, when it was read, reading again, the mode that was picked, one switch for a level, that sleeping waits for a password, which way the flow went at a point of the history, a point each minute of the last day, the strongest flow there ever was, and the way that the charge will go. `app-daemon`: that the energy is still being added up. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
 | Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in section 15 of `ui/kit-core/ENGINE.md`; that question is still with the owner. |
+| Two places for the hand with one id | Two pictures whose places have the same full element id lose presses, and nothing finds it. Proposed: a debug build stops when `attach::places` draws the same full id twice in one drawing. |
 | Dragging the scrollbar | The design has an indicator only. |
 | Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
@@ -548,9 +609,9 @@ and `flake.lock` record what was built.
 ```sh
 nix flake update                   # the newest Rust overlay, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
-./dev cargo test --no-fail-fast -p audio -p audio-core -p client -p client-gpui \
-    -p frame -p gallery -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+./dev cargo test --no-fail-fast -p audio -p audio-core -p battery -p battery-core -p client \
+    -p client-gpui -p frame -p gallery -p kit -p kit-core -p media -p media-core -p platform \
+    -p sample -p shell -p time-weather -p time-weather-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run

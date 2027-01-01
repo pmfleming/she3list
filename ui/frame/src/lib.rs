@@ -17,10 +17,13 @@
 //! * code points for bytes, and texts without case and accents, see [`text`];
 //! * the widths of words, for a sentence that must fit its line;
 //! * which text box gets the keys the engine leaves to a text;
-//! * scrolling to what the engine has marked.
+//! * scrolling to what the engine has marked;
+//! * what a key or a press was meant for, when that is gone before it comes, see [`Meant`].
 
+mod buttons;
 mod draw;
 pub mod looks;
+mod meant;
 pub mod parts;
 mod pictured;
 mod stage;
@@ -29,6 +32,8 @@ pub mod unsaid;
 mod view;
 pub mod words;
 
+pub use draw::AROUND_BODY;
 pub use looks::Looks;
+pub use meant::Meant;
 pub use pictured::{Own, Pictured};
 pub use view::{FrameEvent, PanelView};

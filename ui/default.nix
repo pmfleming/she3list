@@ -14,6 +14,8 @@ let
   folders = {
     audio = "panels/audio";
     audio-core = "panels/audio/core";
+    battery = "panels/battery";
+    battery-core = "panels/battery/core";
     client = "client";
     client-gpui = "client-gpui";
     frame = "frame";

@@ -235,10 +235,13 @@ impl Seat {
         };
         marks.push(Mark::Disc(disc, DISC / 2., tint));
         let corner = |side: f32| (disc.0 - side / 2., disc.1 - side / 2.);
-        marks.push(match self.icon {
-            Icon::Art(art) => Mark::Art(art, corner(ART), ART),
-            Icon::Sign(sign) => Mark::Sign(sign, corner(SIGN), SIGN, colours.accent_over),
-        });
+        match self.icon {
+            Icon::Art(art) => marks.push(Mark::Art(art, corner(ART), ART)),
+            Icon::Sign(sign) => {
+                marks.push(Mark::Sign(sign, corner(SIGN), SIGN, colours.accent_over));
+            }
+            Icon::Cell(cell) => marks.extend(cell.marks(corner(ART), ART)),
+        }
         if self.live {
             let at = (disc.0 + 18., disc.1 + 18.);
             marks.push(Mark::Disc(at, 5., ground.unwrap_or(colours.card)));
@@ -445,11 +448,30 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::icons::Art;
+    use crate::icons::{Art, Cell, Fill};
     use crate::tokens::DARK;
 
     fn half(text: &str, letters: Letters) -> f32 {
         text.chars().count() as f32 * letters.size / 2.
+    }
+
+    #[test]
+    fn a_battery_is_as_large_as_any_other_picture_of_a_seat() {
+        let full = Cell {
+            percent: 100,
+            fill: Fill::Good,
+            charges: false,
+        };
+        // The case and the cap, on a ground of 32.
+        let marks = full.marks((100., 50.), 64.);
+        let boxes: Vec<_> = (marks.iter())
+            .filter_map(|it| match it {
+                Mark::Box(area, ..) => Some(*area),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes[0], [123., 53., 18., 8.]);
+        assert_eq!(boxes[1], [113., 58., 38., 52.]);
     }
 
     proptest! {

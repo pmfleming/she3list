@@ -2,12 +2,13 @@
 //!
 //! No component: it holds how a text is cut.
 
+use crate::letters::cuts;
+
 /// Where the longest beginning of a text ends that fits, with `more` after it. `None` if not
 /// even that has room. It looks twice as far each time and then halves the way back: what is
 /// measured hangs on the room, and not on the length of the text.
 fn reaches(text: &str, more: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Option<usize> {
-    let ends = text.char_indices().map(|(at, _)| at);
-    let ends: Vec<_> = ends.chain([text.len()]).collect();
+    let ends = cuts(text);
     let fits = |n: usize| wide(&(text[..ends[n]].trim_end().to_owned() + more)) <= room;
     if !fits(0) {
         return None;
@@ -61,14 +62,14 @@ mod tests {
         if wide(text) <= room {
             return text.into();
         }
-        let ends = text.char_indices().map(|(at, _)| at).rev();
+        let ends = cuts(text).into_iter().rev().skip(1);
         let mut cuts = ends.map(|at| text[..at].trim_end().to_owned() + "…");
         cuts.find(|it| wide(it) <= room).unwrap_or_default()
     }
 
     proptest! {
         #[test]
-        fn as_much_is_shown_as_fits(text in "[a-zé ]{0,60}", room in 0.0..500f32) {
+        fn as_much_is_shown_as_fits(text in "([a-zé ]|e\u{301}){0,60}", room in 0.0..500f32) {
             prop_assert_eq!(fitting(&text, room, &wide), tried(&text, room));
         }
     }
