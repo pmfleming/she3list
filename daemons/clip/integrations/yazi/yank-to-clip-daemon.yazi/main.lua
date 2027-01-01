@@ -9,52 +9,26 @@ local function notify_failure(message)
 	})
 end
 
-local function publish(paths, operation)
+local function publish(paths, cut)
 	ya.async(function()
-		local request, encode_error = ya.json_encode({
-			op = "call",
-			id = "yazi-yank",
-			method = "clipboard.selection.publishFiles",
-			params = { operation = operation, paths = paths },
-		})
-		if not request then
-			return notify_failure("Could not encode the copied-file selection: " .. tostring(encode_error))
+		local command = Command("@out@/bin/clip-daemon"):arg("publish-files")
+		if cut then
+			command = command:arg("--cut")
+		end
+		-- What comes after this is a path, whatever it begins with.
+		command = command:arg("--")
+		for _, path in ipairs(paths) do
+			command = command:arg(path)
 		end
 
-		local child, spawn_error = Command("@out@/bin/clip-daemon")
-			:arg("client")
-			:stdin(Command.PIPED)
-			:stdout(Command.PIPED)
-			:stderr(Command.NULL)
-			:spawn()
-		if not child then
-			return notify_failure("Could not contact clip-daemon: " .. tostring(spawn_error))
+		-- The command gives up by itself when the daemon does not answer.
+		local output, start_error = command:output()
+		if not output then
+			return notify_failure("Could not start clip-daemon: " .. tostring(start_error))
 		end
-
-		local written, write_error = child:write_all(request .. "\n")
-		if not written then
-			child:start_kill()
-			return notify_failure("Could not send the copied-file selection: " .. tostring(write_error))
-		end
-		child:flush()
-
-		local line, event = child:read_line_with({ timeout = 5000 })
-		child:start_kill()
-		if event == 3 then
-			return notify_failure("clip-daemon timed out while publishing copied files")
-		end
-		if event ~= 0 or not line then
-			return notify_failure("clip-daemon did not return a copied-file response")
-		end
-
-		local envelope, decode_error = ya.json_decode(line)
-		if not envelope then
-			return notify_failure("Could not decode the clip-daemon response: " .. tostring(decode_error))
-		end
-		if not envelope.ok or not envelope.response or not envelope.response.ok then
-			local api_error = envelope.response and envelope.response.error
-			local message = api_error and api_error.message or envelope.error or "unknown error"
-			return notify_failure("Could not publish copied files: " .. tostring(message))
+		if not output.status.success then
+			local reason = output.stderr:match("^Error: ([^\n]+)") or "unknown error"
+			return notify_failure("Could not publish copied files: " .. reason)
 		end
 	end)
 end
@@ -66,7 +40,7 @@ function M:setup()
 			paths[#paths + 1] = tostring(url)
 		end
 		if #paths > 0 then
-			publish(paths, cx.yanked.is_cut and "cut" or "copy")
+			publish(paths, cx.yanked.is_cut)
 		end
 	end)
 end
