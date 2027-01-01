@@ -4,7 +4,7 @@ use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, W
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::lines::{ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine};
 use kit::picture::{Artwork, Cover, Picture};
 use kit::row::{Fact, Row, RowData, Work};
@@ -83,10 +83,11 @@ fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
 
 pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
-    let line = |marker, data: SeekData| {
+    let line = |(marked, editing), data: SeekData| {
         let shape = FieldShape::Wide(seek::HEIGHT);
         let row = FieldData {
-            marker,
+            marked,
+            editing,
             ..field(data.id, "", shape)
         };
         FieldRow::new(row, Seek::new(data, &none), &none)
@@ -96,19 +97,21 @@ pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
         ..seek(id, share, mark, lit)
     };
     let here = SeekMark::Here;
+    // Whether the marker is on it, and whether it is being edited.
+    let (rest, marked, edited) = ((false, false), (true, false), (false, true));
     let lines = [
-        line(Marker::None, seek(1, Some(0.22), here, false)),
-        line(Marker::On, seek(2, Some(0.36), here, true)),
-        line(Marker::Open, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
-        line(Marker::Open, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
+        line(rest, seek(1, Some(0.22), here, false)),
+        line(marked, seek(2, Some(0.36), here, true)),
+        line(edited, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
+        line(edited, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
         line(
-            Marker::None,
+            rest,
             seek(5, Some(0.36), SeekMark::Asked(0.57), true),
         ),
-        line(Marker::None, seek(6, None, SeekMark::Asked(0.57), false)),
-        line(Marker::None, seek(7, Some(1.), SeekMark::None, false)),
-        line(Marker::None, open(8, None, SeekMark::None, false)),
-        line(Marker::None, open(9, Some(0.), SeekMark::None, true)),
+        line(rest, seek(6, None, SeekMark::Asked(0.57), false)),
+        line(rest, seek(7, Some(1.), SeekMark::None, false)),
+        line(rest, open(8, None, SeekMark::None, false)),
+        line(rest, open(9, Some(0.), SeekMark::None, true)),
     ];
     let card = Card::default().children(lines);
     sheet(cx).child(card).into_any_element()

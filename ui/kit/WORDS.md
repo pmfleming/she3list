@@ -66,7 +66,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `selected`, `active`, `current` | `chosen` |
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
 | `loading`, `pending` | `busy` |
-| `focused` | `marked` |
+| `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `title`, `label`, `caption`, `heading` | `name` |
@@ -138,8 +138,7 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| The marker is on it | `marked` in `ToastData`, `Row` and `List`. But `FieldData::marker` is `Marker::On`. In `ChartData` `marker` is a mark on the line, which the keyboard has nothing to do with. |
-| The field takes the keys | `editing`. But `FieldData::marker` is `Marker::Open`, `AddressData` and `PairData` say `held` with the part that has the keys, and the search of `ListHead` says `searching`. |
+| The field takes the keys | `editing`. But `AddressData` and `PairData` say `held` with the part that has the keys, and the search of `ListHead` says `searching`. |
 | The value cannot be saved | `invalid` in `StepperData`, `wrong` with the part in `AddressData`, `Trouble::Invalid` in `FieldData`. |
 | It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |

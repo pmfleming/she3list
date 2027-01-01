@@ -18,7 +18,7 @@ use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports};
 
-use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::lane::{self, Lane, LaneData, Shown};
 use kit::list::{Item, List, show_row};
@@ -142,7 +142,8 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             id: 7,
             sign: Sign::Bell,
             name: "Example".into(),
-            marker: Marker::None,
+            marked: false,
+            editing: false,
             trouble: Trouble::None,
             asleep: None,
             shape: FieldShape::End,
@@ -296,7 +297,8 @@ fn line(id: Id, value: impl IntoElement, reporter: &Reporter) -> AnyElement {
         id,
         sign: Sign::Bell,
         name: "Example".into(),
-        marker: Marker::None,
+        marked: false,
+        editing: false,
         trouble: Trouble::None,
         asleep: None,
         shape: FieldShape::Bare,

@@ -49,7 +49,7 @@ fn chart(id: u32, cx: &App) -> ChartData {
         colours: vec![(20., colours.selection), (0., Hue::Clay.rgba())],
         filled: true,
         told: Vec::new(),
-        marker: Some(17.5),
+        mark: Some(17.5),
         ..ChartData::default()
     }
 }
@@ -64,7 +64,7 @@ pub fn charts(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let gaps = ChartData {
         points: day(|it| !(7..=9).contains(&it) && it < 20),
-        marker: None,
+        mark: None,
         ..chart(2, cx)
     };
     let line = ChartData {

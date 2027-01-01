@@ -8,7 +8,7 @@ use kit::address::{self, Address, AddressData};
 use kit::because;
 use kit::button::ButtonData;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, REEL_LINE, Reel};
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::PageBody;
 use kit::lines::{LogLine, Note, ReadLine};
@@ -43,7 +43,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     let bare = |id, name| field(id, name, FieldShape::Bare);
     let end = |id, name| field(id, name, FieldShape::End);
     let open = |data| FieldData {
-        marker: Marker::Open,
+        editing: true,
         ..data
     };
     let sliders = [
@@ -227,7 +227,7 @@ pub fn choices(_: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(line(
             FieldData {
-                marker: Marker::Open,
+                editing: true,
                 ..bare(2, "Edited")
             },
             editing,

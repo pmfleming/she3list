@@ -12,7 +12,7 @@ use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::Typed;
 use kit::drawn;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
 use kit::lines::{ClockLine, KeysLine, KnownLine, LogLine, Note, ReadLine};
@@ -608,11 +608,8 @@ impl<P: Looks> PanelView<P> {
             id: field.id.0,
             sign: look.sign,
             name: self.words(field.name),
-            marker: match (on, editing) {
-                (true, true) => Marker::Open,
-                (true, false) => Marker::On,
-                _ => Marker::None,
-            },
+            marked: on && !editing,
+            editing,
             trouble,
             asleep,
             shape,

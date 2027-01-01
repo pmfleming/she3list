@@ -1,11 +1,12 @@
 use super::*;
 
-pub fn field(trouble: Trouble, marker: Marker) -> FieldData {
+pub fn field(trouble: Trouble, marked: bool) -> FieldData {
     FieldData {
         id: 6,
         sign: Sign::Tag,
         name: "Its name".into(),
-        marker,
+        marked,
+        editing: false,
         trouble,
         asleep: None,
         shape: FieldShape::Box,
@@ -24,12 +25,12 @@ fn what_is_wrong_with_a_field_is_told_once(cx: &mut TestAppContext) {
     ];
     for (trouble, beside, itself) in all {
         let told = told(cx, move |reporter, _| {
-            let control = field(trouble, Marker::None);
+            let control = field(trouble, false);
             let words = FieldData {
                 id: 7,
                 name: "Its net".into(),
                 words: Some("Moss".into()),
-                ..field(trouble, Marker::None)
+                ..field(trouble, false)
             };
             let line = |data| FieldRow::new(data, div(), reporter).into_any_element();
             vec![line(control), line(words)]
@@ -45,14 +46,14 @@ fn what_is_wrong_with_a_field_is_told_once(cx: &mut TestAppContext) {
 fn a_field_on_a_larger_picture_reports_nothing_itself(cx: &mut TestAppContext) {
     let free = || FieldData {
         shape: FieldShape::Free(20., 40.),
-        ..field(Trouble::Failed, Marker::On)
+        ..field(Trouble::Failed, true)
     };
     let said = FieldRow::describe(&free());
     assert_eq!(said.reports, Reports::Nothing);
     assert_eq!(said.states, [State::Marked, State::Failed]);
     let only = FieldData {
         shape: FieldShape::Only,
-        ..field(Trouble::None, Marker::None)
+        ..field(Trouble::None, false)
     };
     let said = FieldRow::describe(&only).reports;
     assert_eq!(said, Reports::Press(Part::Field(6, Spot::Whole)));

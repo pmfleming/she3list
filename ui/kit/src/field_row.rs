@@ -19,18 +19,6 @@ use crate::tokens::{radius, size, space, text};
 pub(crate) const COMPONENTS: &[fn() -> Declared] =
     &[Declared::of::<Card>, Declared::of::<FieldRow>];
 
-/// What the keyboard does with a field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Marker {
-    /// It is somewhere else.
-    #[default]
-    None,
-    /// The marker is on it.
-    On,
-    /// It is being edited.
-    Open,
-}
-
 /// What stands in the way of a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Trouble {
@@ -85,8 +73,10 @@ pub struct FieldData {
     pub sign: Sign,
     /// Its name.
     pub name: SharedString,
-    /// See [`Marker`].
-    pub marker: Marker,
+    /// The marker of the keyboard is on it, and it is not being edited.
+    pub marked: bool,
+    /// It takes the keys: it is being edited.
+    pub editing: bool,
     /// See [`Trouble`].
     pub trouble: Trouble,
     /// Why it does not apply now. It still reports presses.
@@ -160,8 +150,8 @@ impl Component for FieldRow {
         });
         Described::new(kind)
             .asleep(data.asleep.clone())
-            .is(State::Marked, data.marker == Marker::On)
-            .is(State::Editing, data.marker == Marker::Open)
+            .is(State::Marked, data.marked)
+            .is(State::Editing, data.editing)
             .is(State::Invalid, data.trouble == Trouble::Invalid)
             .is(State::Failed, data.trouble == Trouble::Failed)
             .is(State::Saving, data.trouble == Trouble::Saving)
@@ -179,14 +169,15 @@ impl RenderOnce for FieldRow {
             id,
             sign: name_sign,
             name,
-            marker,
+            marked,
+            editing,
             trouble,
             asleep,
             shape,
             words: _,
         } = self.data;
         let asleep = asleep.is_some();
-        let at_work = marker != Marker::None;
+        let at_work = marked || editing;
         let band = match shape {
             FieldShape::Tall(band) => Some(band),
             _ => None,
@@ -221,10 +212,10 @@ impl RenderOnce for FieldRow {
                 ))
             }))
             .children(asleep.then(|| slash(colours.ink_soft)));
-        let ring = match (marker, trouble) {
-            (_, Trouble::Invalid) => Some(colours.error),
-            (Marker::Open, _) => Some(colours.accent_over),
-            (_, Trouble::Failed) => Some(colours.error),
+        let ring = match trouble {
+            Trouble::Invalid => Some(colours.error),
+            _ if editing => Some(colours.accent_over),
+            Trouble::Failed => Some(colours.error),
             _ => None,
         };
         let whole = match shape {
@@ -244,7 +235,7 @@ impl RenderOnce for FieldRow {
                 .debug_selector(|| format!("field-{id}"))
                 .absolute()
                 .inset_0()
-                .children((marker == Marker::On).then(|| {
+                .children(marked.then(|| {
                     div()
                         .debug_selector(|| format!("marker-{id}"))
                         .absolute()
@@ -286,8 +277,7 @@ impl RenderOnce for FieldRow {
                 .child(self.value)
                 // It has no name that could say so.
                 .children(ring.map(|colour| {
-                    let open = marker == Marker::Open;
-                    around(colour).when(open, |it| it.debug_selector(|| format!("open-{id}")))
+                    around(colour).when(editing, |it| it.debug_selector(|| format!("open-{id}")))
                 })),
             FieldShape::Bare
             | FieldShape::Tall(_)
@@ -326,7 +316,7 @@ impl RenderOnce for FieldRow {
                 _ if asleep => 0.45,
                 _ => 1.,
             })
-            .children((marker == Marker::On).then(|| {
+            .children(marked.then(|| {
                 div()
                     .debug_selector(|| format!("marker-{id}"))
                     .absolute()
@@ -353,7 +343,7 @@ impl RenderOnce for FieldRow {
                     .bg(colours.accent_over)
             }));
         // Something the tests can ask for.
-        let label = if marker == Marker::Open {
+        let label = if editing {
             label.debug_selector(|| format!("open-{id}"))
         } else {
             label

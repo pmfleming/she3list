@@ -8,7 +8,7 @@ use gpui::{
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::{Badge, Chip};
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
@@ -450,15 +450,16 @@ struct Fields {
     texts: Vec<Entity<TextField>>,
 }
 
-/// The names of the fields with a text, and how they stand.
-const FIELDS: [(&str, Marker, Trouble); 7] = [
-    ("At rest", Marker::None, Trouble::None),
-    ("Marked", Marker::On, Trouble::None),
-    ("Editing", Marker::Open, Trouble::None),
-    ("Invalid", Marker::Open, Trouble::Invalid),
-    ("Saving", Marker::None, Trouble::Saving),
-    ("Waiting", Marker::None, Trouble::Waiting),
-    ("Failed", Marker::On, Trouble::Failed),
+/// The names of the fields with a text, whether the marker is on them, whether they are being
+/// edited, and what stands in their way.
+const FIELDS: [(&str, bool, bool, Trouble); 7] = [
+    ("At rest", false, false, Trouble::None),
+    ("Marked", true, false, Trouble::None),
+    ("Editing", false, true, Trouble::None),
+    ("Invalid", false, true, Trouble::Invalid),
+    ("Saving", false, false, Trouble::Saving),
+    ("Waiting", false, false, Trouble::Waiting),
+    ("Failed", true, false, Trouble::Failed),
 ];
 
 fn fields(window: &mut Window, cx: &mut App) -> AnyView {
@@ -492,7 +493,8 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
         id,
         sign: Sign::Edit,
         name: name.into(),
-        marker: Marker::None,
+        marked: false,
+        editing: false,
         trouble: Trouble::None,
         asleep: None,
         shape,
@@ -503,14 +505,14 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
 impl Render for Fields {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let none = Reporter::none();
-        let data = |id, name, marker, trouble, shape| FieldData {
-            marker,
-            trouble,
-            ..field(id, name, shape)
-        };
         let boxes = FIELDS.into_iter().zip(&self.texts).enumerate();
-        let boxes = boxes.map(|(at, ((name, marker, trouble), field))| {
-            let data = data(at as u32, name, marker, trouble, FieldShape::Box);
+        let boxes = boxes.map(|(at, ((name, marked, editing, trouble), field))| {
+            let data = FieldData {
+                marked,
+                editing,
+                trouble,
+                ..self::field(at as u32, name, FieldShape::Box)
+            };
             FieldRow::new(data, field.clone(), &none)
         });
         let switch = |id, name: &'static str, asleep: Option<Because>| {
@@ -536,13 +538,10 @@ impl Render for Fields {
                 &none,
             ),
             FieldRow::new(
-                data(
-                    21,
-                    "At the end, with a long name",
-                    Marker::On,
-                    Trouble::None,
-                    FieldShape::End,
-                ),
+                FieldData {
+                    marked: true,
+                    ..field(21, "At the end, with a long name", FieldShape::End)
+                },
                 switch(21, "At the end, with a long name", None),
                 &none,
             ),

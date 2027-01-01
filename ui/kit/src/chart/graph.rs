@@ -24,7 +24,7 @@ pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Chart>];
 const LEFT: f32 = 52.;
 /// The names of the times stand in this much room at the foot.
 const FOOT: f32 = 24.;
-/// Room at the right and above, for the marker.
+/// Room at the right and above, for the mark.
 const EDGE: f32 = 12.;
 const SMALL: Letters = Letters::new(12.5, 400.);
 const NUMBER: Letters = Letters::new(14., 600.);
@@ -95,8 +95,8 @@ pub struct ChartData {
     /// Numbers at these places of the line. One that would touch another is left out:
     /// the first ones matter most.
     pub told: Vec<(f64, SharedString)>,
-    /// A mark on the line.
-    pub marker: Option<f64>,
+    /// A place on the line that is marked.
+    pub mark: Option<f64>,
     /// How the values are joined.
     pub joined: Joined,
     /// How much room is around it.
@@ -126,7 +126,7 @@ impl Default for ChartData {
             colours: Vec::new(),
             filled: false,
             told: Vec::new(),
-            marker: None,
+            mark: None,
             joined: Joined::Smooth,
             margins: None,
             bars: None,
@@ -318,7 +318,7 @@ impl ChartData {
             Mark::Line(line, Pen::dots(2., 7., colours.ink_faint))
         }));
         marks.extend(self.words_below(&plan, size, colours, wide));
-        if let Some((x, y)) = self.marker.and_then(|x| Some((x, self.at(x)?))) {
+        if let Some((x, y)) = self.mark.and_then(|x| Some((x, self.at(x)?))) {
             let spot = (along.at(x), up.at(y));
             marks.push(Mark::Disc(spot, 7., colours.card));
             marks.push(Mark::Circle(spot, 6., Pen::new(3., colours.ink)));
@@ -489,7 +489,7 @@ impl ChartData {
             along, up, ground, ..
         } = self.plan(size);
         let mut taken = Taken::new(ground, 2.);
-        if let Some((x, y)) = self.marker.and_then(|x| Some((x, self.at(x)?))) {
+        if let Some((x, y)) = self.mark.and_then(|x| Some((x, self.at(x)?))) {
             let (x, y) = (along.at(x), up.at(y));
             taken.block(Area {
                 left: x - 8.,
@@ -651,7 +651,7 @@ mod tests {
             below: vec![(0., "first".into()), (last, "last".into())],
             colours: vec![(10., DARK.warn), (0., DARK.accent)],
             filled: true,
-            marker: Some(last / 2.),
+            mark: Some(last / 2.),
             ..ChartData::default()
         }
     }

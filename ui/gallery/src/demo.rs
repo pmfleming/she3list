@@ -8,7 +8,7 @@ use gpui::{
 };
 use kit::because;
 use kit::button::ButtonData;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
 use kit::list::{Item, List, show_row};
@@ -313,18 +313,16 @@ impl Render for Demo {
             None => frame,
             Some(row) => {
                 let editing = |field: &Entity<TextField>| {
-                    if field.focus_handle(cx).is_focused(window) {
-                        Marker::Open
-                    } else {
-                        Marker::None
-                    }
+                    let editing = field.focus_handle(cx).is_focused(window);
+                    (false, editing)
                 };
                 let address = "00:00:5E:00:53:01";
-                let field = |id, sign, name: &'static str, shape, marker| FieldData {
+                let field = |id, sign, name: &'static str, shape, (marked, editing)| FieldData {
                     id,
                     sign,
                     name: name.into(),
-                    marker,
+                    marked,
+                    editing,
                     trouble: Trouble::None,
                     asleep: None,
                     shape,
@@ -342,7 +340,7 @@ impl Render for Demo {
                     };
                     Switch::new(data, &reporter)
                 };
-                let (rest, end) = (Marker::None, FieldShape::End);
+                let (rest, end) = ((false, false), FieldShape::End);
                 let head = PageHead {
                     tile: Tile::Icon(row.icon, row.hue),
                     name: row.name.clone(),
@@ -361,7 +359,7 @@ impl Render for Demo {
                         &reporter,
                     ))
                     .child(FieldRow::new(
-                        field(2, Sign::Vol, "Default output", end, Marker::On),
+                        field(2, Sign::Vol, "Default output", end, (true, false)),
                         switch(2, "Default output", false),
                         &reporter,
                     ));
