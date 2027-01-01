@@ -14,8 +14,8 @@ use crate::sync_dbus::Proxy;
 use crate::test_support::bus::TestBus;
 use crate::test_support::workflows::{ACTIVE, FakeNm, Outcome, PROFILE, isolated};
 use anyhow::Result;
-use serde_json::Value;
-use std::collections::HashMap;
+use nm_api::replies::SecretProvided;
+use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use zbus::OwnedObjectPath;
@@ -181,14 +181,14 @@ fn pending() -> String {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn submit(owner: &str, id: &str, cancel: bool) -> Result<Value> {
+fn submit(owner: &str, id: &str, cancel: bool) -> Result<SecretProvided> {
     provide(
         Some(owner),
         SecretProvideParams {
             request_id: id.into(),
             save: false,
             password: None,
-            values: HashMap::from([("psk".into(), "synthetic-fresh".into())]),
+            values: BTreeMap::from([("psk".into(), "synthetic-fresh".into())]),
             cancel,
         },
     )
@@ -275,12 +275,12 @@ fn new_visible_network_uses_one_native_prompt_for_temporary_and_remembered_conne
                             request_id: id,
                             save: remember,
                             password: None,
-                            values: HashMap::from([("psk".into(), "synthetic-fresh".into())]),
+                            values: BTreeMap::from([("psk".into(), "synthetic-fresh".into())]),
                             cancel: false,
                         },
                     )
                     .unwrap();
-                    assert_eq!(result["data"]["result"]["accepted"], true);
+                    assert!(result.accepted);
                 });
                 let app = Application::new(&harness.fake.nm);
                 let entries = harness
@@ -371,14 +371,11 @@ fn manual_saved_activation_uses_real_agent_callbacks_without_speculative_forms_o
                 let reply = matches!(case, "provided" | "cancelled" | "rejected").then(|| {
                     std::thread::spawn(move || {
                         let id = pending();
-                        assert_eq!(
-                            submit(":9.999", &id, false).unwrap()["data"]["result"]["accepted"],
-                            false
-                        );
-                        assert_eq!(
-                            submit(&frontend, &id, case == "cancelled").unwrap()["data"]["result"]
-                                ["accepted"],
-                            true
+                        assert!(!submit(":9.999", &id, false).unwrap().accepted);
+                        assert!(
+                            submit(&frontend, &id, case == "cancelled")
+                                .unwrap()
+                                .accepted
                         );
                     })
                 });
@@ -466,13 +463,13 @@ fn expired_or_finished_activation_retires_exported_request_and_rejects_late_subm
                     drop(guard);
                 }
                 assert!(thread.join().unwrap().is_err());
-                assert_eq!(
-                    submit(
+                assert!(
+                    !submit(
                         harness.fake.peer.client.unique_name().unwrap().as_str(),
                         &id,
                         false
-                    )?["data"]["result"]["accepted"],
-                    false
+                    )?
+                    .accepted
                 );
                 assert!(with_pending_registry(|registry| registry
                     .requests

@@ -1,9 +1,9 @@
+use crate::model::{DisconnectStatus, WifiConnectTarget, WifiConnectTargetExt};
 use anyhow::Result;
 use std::sync::atomic::AtomicBool;
 
 use crate::application::Application;
 use crate::error::{DomainError, best_effort, cancellation_requested};
-use crate::model::WifiConnectTarget;
 use crate::nm::Nm;
 
 pub(crate) fn check_cancelled(cancellation: Option<&AtomicBool>) -> Result<()> {
@@ -35,7 +35,7 @@ pub(crate) fn abort_activation(nm: &Nm, target: &WifiConnectTarget) {
         "failed to abort Wi-Fi activation after cancellation",
         || Application::new(nm).disconnect_wifi_for_ssid(target.ssid_bytes()),
     ) {
-        if result.status == "disconnected" {
+        if result.status == DisconnectStatus::Disconnected {
             tracing::info!(ssid = %target.ssid, message = %result.message, "aborted Wi-Fi activation after cancellation");
         } else {
             tracing::info!(ssid = %target.ssid, message = %result.message, "skipped activation abort after cancelled target stopped matching");

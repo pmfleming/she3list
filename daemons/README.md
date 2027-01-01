@@ -13,7 +13,7 @@ the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 | `bar` | `bar-daemon` | five session daemons, `bar-battery-helper`, `bar-location-daemon` |
 | `bt` | `bt-daemon` | `bt-daemon`, including its RSSI helper |
 | `clip` | `clip-daemon` | `clip-daemon` |
-| `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy` |
+| `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy`, `nm-portal-launch`, `nm-credential-migrate` |
 | `storage` | `storage-daemon` | `storage-daemon` |
 | `update` | `update-daemon` | `update-worker`, `ai-tools`, `shelllist-update-session` |
 

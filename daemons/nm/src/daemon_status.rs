@@ -1,12 +1,14 @@
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
+use nm_api::events::{ConnectivityEvent, Data, InventoryEvent, NetworksEvent, StatusEvent};
+use nm_api::registry::Stream;
+use nm_api::replies::{NetworksReply, StatusReading};
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
 use crate::application::{Application, NetworksRequest};
-use crate::daemon_event::{emit_json_event_nonfatal, emit_subscription_event_nonfatal};
+use crate::daemon_event::{publish, request_event, subscription_event};
+use crate::model::{ConnectivityStatus, NetworkInventory};
 use crate::nm::Nm;
-use crate::protocol::{Method, Stream};
 
 pub(crate) mod network_updates;
 pub(crate) mod observation;
@@ -16,10 +18,10 @@ const SLOW_REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct SharedPayloads {
-    pub(crate) status: Option<Value>,
-    pub(crate) connectivity: Option<Value>,
-    pub(crate) inventory: Option<Value>,
-    pub(crate) networks: Option<Value>,
+    pub(crate) status: Option<StatusReading>,
+    pub(crate) connectivity: Option<ConnectivityStatus>,
+    pub(crate) inventory: Option<NetworkInventory>,
+    pub(crate) networks: Option<NetworksReply>,
 }
 
 pub(crate) struct SubscriptionState {
@@ -60,46 +62,59 @@ impl SubscriptionState {
         self.owner.as_deref()
     }
 
-    pub(crate) fn emit_external(&self, stream: Stream, request_id: &str, event: &str, data: Value) {
-        emit_json_event_nonfatal(&self.emitter, stream, Some(request_id), event, data);
+    pub(crate) fn emit_external(&self, request_id: &str, data: Data) {
+        publish(&self.emitter, request_event(request_id, data));
     }
 
     pub(crate) fn emit_changes(&mut self, payloads: &SharedPayloads) {
         if self.emitter.is_closed() {
             return;
         }
-        for (stream, method, previous, value) in [
-            (
-                Stream::WifiStatus,
-                Method::WifiStatus,
-                &mut self.last.status,
-                &payloads.status,
-            ),
-            (
-                Stream::NetworkConnectivity,
-                Method::NetworkConnectivity,
-                &mut self.last.connectivity,
-                &payloads.connectivity,
-            ),
-            (
-                Stream::NetworkInventory,
-                Method::NetworkInventory,
-                &mut self.last.inventory,
-                &payloads.inventory,
-            ),
-        ] {
-            if self.streams.contains(&stream)
-                && let Some(value) = value
-            {
-                emit_on_change(&self.emitter, stream, &self.id, method, previous, value);
+        if self.watches(Stream::WifiStatus)
+            && let Some(status) = news(&mut self.last.status, &payloads.status)
+        {
+            self.emit(StatusEvent::Changed { status });
+        }
+        if self.watches(Stream::NetworkConnectivity) {
+            let previous = self.last.connectivity.as_ref().map(|status| status.state);
+            if let Some(connectivity) = news(&mut self.last.connectivity, &payloads.connectivity) {
+                tracing::info!(
+                    subscription_id = self.id,
+                    previous_state = previous.map_or("unavailable", |state| state.as_str()),
+                    connectivity_state = connectivity.state.as_str(),
+                    connectivity_code = connectivity.code,
+                    captive_portal = connectivity.captive_portal,
+                    full = connectivity.full,
+                    "emitting NetworkManager connectivity transition"
+                );
+                self.emit(ConnectivityEvent::Changed { connectivity });
             }
         }
-        if self.watches(Stream::WifiNetworks)
-            && let Some(value) = &payloads.networks
+        if self.watches(Stream::NetworkInventory)
+            && let Some(inventory) = news(&mut self.last.inventory, &payloads.inventory)
         {
-            emit_network_changes(&self.emitter, &self.id, &mut self.networks, value);
+            self.emit(InventoryEvent::Changed { inventory });
+        }
+        if self.watches(Stream::WifiNetworks)
+            && let Some(networks) = &payloads.networks
+            && let Some(delta) = self.networks.project(networks)
+        {
+            self.emit(NetworksEvent::Changed(delta));
         }
     }
+
+    fn emit(&self, data: impl Into<Data>) {
+        publish(&self.emitter, subscription_event(&self.id, data));
+    }
+}
+
+/// What was read now, if it is not what was sent last; it becomes what was sent last.
+fn news<T: Clone + PartialEq>(last: &mut Option<T>, now: &Option<T>) -> Option<T> {
+    if now.is_none() || last == now {
+        return None;
+    }
+    last.clone_from(now);
+    now.clone()
 }
 
 pub(crate) fn refresh_payloads(
@@ -111,32 +126,22 @@ pub(crate) fn refresh_payloads(
     let started = Instant::now();
     let application = Application::new(nm);
     let connectivity = need_connectivity
-        .then(|| {
-            nm.connectivity_snapshot()
-                .map(|connectivity| json!(connectivity))
-        })
+        .then(|| nm.connectivity_snapshot())
         .and_then(log_typed_refresh_error);
     let payloads = SharedPayloads {
         // Only the runtime-owned status capture may populate this projection.
         status: None,
         connectivity,
         inventory: need_inventory
-            .then(|| {
-                application
-                    .network_inventory()
-                    .map(|inventory| json!(inventory))
-            })
+            .then(|| application.network_inventory())
             .and_then(log_typed_refresh_error),
         networks: need_networks
             .then(|| {
                 application
                     .networks(NetworksRequest::new(false, false, Duration::from_secs(10)))
-                    .map(|result| {
-                        json!({
-                            "networks": result.networks,
-                            "snapshot": result.snapshot,
-                            "warning": null,
-                        })
+                    .map(|result| NetworksReply {
+                        networks: result.networks,
+                        snapshot: result.snapshot,
                     })
             })
             .and_then(log_typed_refresh_error),
@@ -160,9 +165,7 @@ pub(crate) fn refresh_payloads(
         connectivity_state = payloads
             .connectivity
             .as_ref()
-            .and_then(|value| value.get("state"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("unavailable"),
+            .map_or("unavailable", |status| status.state.as_str()),
         elapsed_ms = elapsed.as_millis(),
         "refreshed shared NetworkManager subscription payloads"
     );
@@ -175,72 +178,4 @@ fn log_typed_refresh_error<T>(result: anyhow::Result<T>) -> Option<T> {
             tracing::warn!(error = %crate::error::err_chain(error), "shared subscription refresh failed");
         })
         .ok()
-}
-
-fn emit_network_changes(
-    emitter: &SignalEmitter<'static>,
-    subscription_id: &str,
-    updates: &mut NetworkUpdates,
-    value: &Value,
-) {
-    let Some(payload) = updates.project(value) else {
-        return;
-    };
-    emit_subscription_event_nonfatal(
-        emitter,
-        Stream::WifiNetworks,
-        subscription_id,
-        "changed",
-        payload,
-    );
-}
-
-fn emit_on_change(
-    emitter: &SignalEmitter<'static>,
-    stream: Stream,
-    subscription_id: &str,
-    method: Method,
-    last: &mut Option<Value>,
-    value: &Value,
-) {
-    if last.as_ref() == Some(value) {
-        return;
-    }
-    if stream == Stream::NetworkConnectivity {
-        tracing::info!(
-            subscription_id,
-            previous_state = last
-                .as_ref()
-                .and_then(|previous| previous.get("state"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("unavailable"),
-            connectivity_state = value
-                .get("state")
-                .and_then(|value| value.as_str())
-                .unwrap_or("unknown"),
-            connectivity_code = value
-                .get("code")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0),
-            captive_portal = value
-                .get("captive_portal")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            full = value
-                .get("full")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            "emitting NetworkManager connectivity transition"
-        );
-    }
-    *last = Some(value.clone());
-    let mut payload = Map::new();
-    payload.insert(method.spec().response_key.to_string(), value.clone());
-    emit_subscription_event_nonfatal(
-        emitter,
-        stream,
-        subscription_id,
-        "changed",
-        Value::Object(payload),
-    );
 }

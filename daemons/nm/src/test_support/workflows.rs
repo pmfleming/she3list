@@ -50,7 +50,15 @@ pub(crate) struct State {
     pub(crate) updates: usize,
     pub(crate) secret_probes: usize,
     pub(crate) connectivity_checks: usize,
+    /// `Some(true)` ends a requested scan at once, `Some(false)` never. Without it
+    /// this NetworkManager cannot scan.
+    pub(crate) scans: Option<bool>,
+    last_scan: i64,
+    /// The connection leads to a sign-in page instead of the internet.
+    pub(crate) captive: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
+    /// `Some` never answers what the settings of a profile are, and counts who waits.
+    pub(crate) unanswered: Option<usize>,
 }
 
 impl State {
@@ -138,7 +146,11 @@ impl FakeNm {
             updates: 0,
             secret_probes: 0,
             connectivity_checks: 0,
+            scans: None,
+            last_scan: -1,
+            captive: false,
             cancellation: Arc::new(AtomicBool::new(false)),
+            unanswered: None,
         }));
         let server = peer.server.object_server();
         server.at(NM_PATH, Manager(state.clone()))?;
@@ -146,6 +158,7 @@ impl FakeNm {
         server.at(PROFILE, Profile(state.clone()))?;
         server.at(DEVICE, Device(state.clone()))?;
         server.at(DEVICE, Wireless(state.clone()))?;
+        server.at(DEVICE, Statistics)?;
         server.at(AP1, AccessPoint(5180, "00:11:22:33:44:55", state.clone()))?;
         server.at(AP2, AccessPoint(2412, "00:11:22:33:44:66", state.clone()))?;
         server.at(ACTIVE, Active(state.clone()))?;
@@ -167,12 +180,7 @@ impl FakeNm {
         &self,
         run: impl FnOnce(shelllist_daemon_tokio::EventEmitter<'static>),
     ) -> Result<Value> {
-        let proxy = Proxy::new(
-            &self.peer.client,
-            ":1.0",
-            "/test",
-            crate::protocol::DBUS_INTERFACE,
-        )?;
+        let proxy = Proxy::new(&self.peer.client, ":1.0", "/test", nm_api::INTERFACE)?;
         let events = proxy.receive_signal("Event")?;
         let emitter = shelllist_daemon_tokio::EventEmitter::from(
             SignalEmitter::new(self.peer.server.inner(), "/test")?.into_owned(),
@@ -180,9 +188,9 @@ impl FakeNm {
         run(emitter.clone());
         // Same-connection fence: inspect every event emitted by the worker,
         // rather than accepting its first terminal signal and missing duplicates.
-        crate::daemon::emit_event_signal(
-            &emitter,
-            crate::protocol::Stream::Hotspot,
+        emitter.emit_sync(
+            nm_api::INTERFACE,
+            "hotspot",
             serde_json::json!({"event":"test-complete"}),
         )?;
         let mut terminal = None;
@@ -232,12 +240,33 @@ impl Manager {
     }
     fn check_connectivity(&self) -> u32 {
         self.0.lock().unwrap().connectivity_checks += 1;
-        4
+        if self.0.lock().unwrap().captive { 2 } else { 4 }
     }
     #[zbus(property)]
     fn connectivity(&self) -> u32 {
         // Internet reachability may still be unknown when the link is ready.
-        0
+        if self.0.lock().unwrap().captive { 2 } else { 0 }
+    }
+    #[zbus(property)]
+    fn version(&self) -> &str {
+        "1.56.0"
+    }
+    #[zbus(property)]
+    fn connectivity_check_uri(&self) -> &str {
+        if self.0.lock().unwrap().captive {
+            "http://192.0.2.1/check"
+        } else {
+            ""
+        }
+    }
+    #[zbus(property)]
+    fn primary_connection(&self) -> OwnedObjectPath {
+        let state = self.0.lock().unwrap();
+        path(if state.captive && state.current.is_some() {
+            ACTIVE
+        } else {
+            "/"
+        })
     }
     #[zbus(property)]
     fn wireless_enabled(&self) -> bool {
@@ -345,8 +374,45 @@ impl Settings {
 struct Profile(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl Profile {
-    fn get_settings(&self) -> ConnectionSettings {
-        self.0.lock().unwrap().settings.clone()
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn version_id(&self) -> u64 {
+        self.0.lock().unwrap().updates as u64 + 1
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn unsaved(&self) -> bool {
+        false
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn flags(&self) -> u32 {
+        0
+    }
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn filename(&self) -> &str {
+        "/etc/NetworkManager/system-connections/example"
+    }
+    fn update2(
+        &self,
+        settings: ConnectionSettings,
+        _flags: u32,
+        _args: HashMap<String, OwnedVariant>,
+    ) -> HashMap<String, OwnedVariant> {
+        self.update(settings);
+        HashMap::new()
+    }
+    async fn get_settings(&self) -> ConnectionSettings {
+        let settings = {
+            let mut state = self.0.lock().unwrap();
+            if let Some(waiting) = &mut state.unanswered {
+                *waiting += 1;
+                None
+            } else {
+                Some(state.settings.clone())
+            }
+        };
+        match settings {
+            Some(settings) => settings,
+            None => std::future::pending().await,
+        }
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();
@@ -417,6 +483,26 @@ impl Wireless {
     fn get_access_points(&self) -> Vec<OwnedObjectPath> {
         vec![path(AP1), path(AP2)]
     }
+    async fn request_scan(
+        &self,
+        _options: HashMap<String, OwnedVariant>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        {
+            let mut state = self.0.lock().unwrap();
+            match state.scans {
+                Some(true) => state.last_scan = crate::nm::boottime_ms().unwrap_or(1),
+                Some(false) => {}
+                None => return Err(zbus::fdo::Error::UnknownMethod("RequestScan".into())),
+            }
+        }
+        self.last_scan_changed(&emitter).await?;
+        Ok(())
+    }
+    #[zbus(property)]
+    fn last_scan(&self) -> i64 {
+        self.0.lock().unwrap().last_scan
+    }
     #[zbus(property)]
     fn wireless_capabilities(&self) -> u32 {
         0x640
@@ -436,6 +522,24 @@ impl Wireless {
         } else {
             path("/")
         }
+    }
+}
+struct Statistics;
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Statistics")]
+impl Statistics {
+    #[zbus(property)]
+    fn refresh_rate_ms(&self) -> u32 {
+        0
+    }
+    #[zbus(property)]
+    fn set_refresh_rate_ms(&self, _rate: u32) {}
+    #[zbus(property)]
+    fn rx_bytes(&self) -> u64 {
+        4_294_967_296
+    }
+    #[zbus(property)]
+    fn tx_bytes(&self) -> u64 {
+        1_073_741_824
     }
 }
 struct AccessPoint(u32, &'static str, Arc<Mutex<State>>);
@@ -503,10 +607,10 @@ struct Vpn(Arc<Mutex<State>>);
 impl Vpn {
     #[zbus(property(emits_changed_signal = "false"))]
     fn vpn_state(&self) -> u32 {
-        if self.0.lock().unwrap().active_state() == 2 {
-            5
-        } else {
-            6
+        match self.0.lock().unwrap().active_state() {
+            2 => 5,
+            1 => 3,
+            _ => 6,
         }
     }
 }
@@ -542,7 +646,7 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
             assert_eq!(fake.state.lock().unwrap().deleted, 0);
             assert!(fake.nm.wifi_status()?.active);
             let payloads = crate::daemon_status::refresh_payloads(&fake.nm, true, false, false);
-            assert_eq!(payloads.connectivity.unwrap()["code"], 0);
+            assert_eq!(payloads.connectivity.unwrap().code, 0);
             assert_eq!(fake.state.lock().unwrap().connectivity_checks, 0);
             // Preserve the explicit diagnostic probe API.
             assert_eq!(Application::new(&fake.nm).connectivity()?.code, 4);
@@ -561,7 +665,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
         ),
         || {
             use crate::application::{
-                Application, ConnectCandidate, ConnectEvent, ConnectOutcome, ConnectRequest,
+                Application, ConnectCandidate, ConnectOutcome, ConnectRequest, ConnectStep,
             };
             use crate::model::{ConnectFailureReason, NmObjectPath};
             for (script, attempts, reason) in [
@@ -591,7 +695,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                 request.alternatives = vec![alternate.clone(), alternate];
                 let mut finished = 0;
                 let outcome = Application::new(&fake.nm).connect(&request, None, |event| {
-                    finished += usize::from(matches!(event, ConnectEvent::Finished { .. }));
+                    finished += usize::from(matches!(event, ConnectStep::Finished { .. }));
                     Ok(())
                 })?;
                 let result = match outcome {
@@ -633,8 +737,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
         ),
         || {
             use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
-            use crate::model::VpnSelector;
-            use crate::model::{HotspotSecurity, WifiBand};
+            use crate::model::{HotspotSecurity, VpnSelector, WifiBand};
             use crate::nm::HotspotRequest;
             for outcome in [Outcome::DhcpFailed, Outcome::CancelBeforeWait] {
                 for vpn in [false, true] {
@@ -692,11 +795,60 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
 /// Bound hangs and isolate real cache/history writes without unsafe process-global
 /// environment changes. Never retry a failing child (which could hide flakiness).
 pub(crate) fn isolated(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    // A regression must fail, not fall through to the live desktop keyring.
+    isolated_at(name, "unix:path=/nonexistent/nm-workflow-bus", run)
+}
+
+/// The same with a private bus, which is the session bus and the system bus of the test.
+pub(crate) fn isolated_on_bus(
+    name: &str,
+    run: impl FnOnce(&super::bus::TestBus) -> Result<()>,
+) -> Result<()> {
+    if is_child(name) {
+        return isolated_at(
+            name,
+            "",
+            || run(&super::bus::TestBus::of_the_environment()?),
+        );
+    }
+    let bus = super::bus::TestBus::new()?;
+    isolated_at(name, bus.address(), || unreachable!("runs in the child"))
+}
+
+/// The same, but the test starts the session bus and the system bus itself, at the addresses
+/// of the environment, and can do so again after they have ended.
+pub(crate) fn isolated_with_buses(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    if is_child(name) {
+        return isolated_at(name, "", run);
+    }
+    let folder = tempfile::tempdir()?;
+    let address = |bus| format!("unix:path={}/{bus}", folder.path().display());
+    let buses = [&*address("session"), &*address("system")];
+    isolated_between(name, buses, || unreachable!("runs in the child"))
+}
+
+fn short(name: &str) -> &str {
+    name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(name)
+}
+
+fn is_child(name: &str) -> bool {
+    std::env::var("NM_WORKFLOW_TEST").as_deref() == Ok(short(name))
+}
+
+fn isolated_at(name: &str, bus: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    isolated_between(name, [bus, bus], run)
+}
+
+fn isolated_between(
+    name: &str,
+    [session, system]: [&str; 2],
+    run: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    let name = name
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap_or(name);
-    if std::env::var("NM_WORKFLOW_TEST").as_deref() == Ok(name) {
+    let child = is_child(name);
+    let name = short(name);
+    if child {
         let runtime = tokio::runtime::Runtime::new()?;
         let _entered = runtime.enter();
         run()?;
@@ -721,11 +873,8 @@ pub(crate) fn isolated(name: &str, run: impl FnOnce() -> Result<()>) -> Result<(
         .env("TOKIO_WORKER_THREADS", "1")
         .env("XDG_RUNTIME_DIR", &directory)
         .env("XDG_STATE_HOME", &directory)
-        // A regression must fail, not fall through to the live desktop keyring.
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent/nm-workflow-bus",
-        )
+        .env("DBUS_SESSION_BUS_ADDRESS", session)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", system)
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(45);
     let result = loop {

@@ -138,9 +138,9 @@ restart-safe observations. Direct CLI operations use the same owner fence.
 The private-bus regression suite covers absence at startup, pending secret
 cancellation, owner replacement, denied/legacy/hung registration, stale cleanup,
 late terminal success, and recovery without restarting the adapter. It does not
-restart the host's system bus. Recovery from a **system D-Bus daemon restart**
-requires restarting nm-daemon; this is distinct from NetworkManager restarting
-on the same bus. VM checks cover the system companion's fail-closed lifecycle.
+restart the host's system bus. Without its **system
+or session D-Bus daemon** nm-daemon ends with an error, and its unit starts it
+again; this is distinct from NetworkManager restarting on the same bus. VM checks cover the system companion's fail-closed lifecycle.
 
 No tool in this repository automatically switches the host, restarts its
 NetworkManager, repairs private files, or migrates live connection profiles.

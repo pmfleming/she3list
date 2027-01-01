@@ -5146,6 +5146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nm-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "nm-daemon"
 version = "0.1.0"
 dependencies = [
@@ -5154,6 +5163,7 @@ dependencies = [
  "futures",
  "neli",
  "neli-wifi",
+ "nm-api",
  "qrcode",
  "rustix 1.1.6",
  "serde",

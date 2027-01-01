@@ -1,50 +1,30 @@
 //! Captive-portal decisions only. Browser execution and compositor intent belong to the UI.
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::sync::{Mutex, OnceLock};
+use nm_api::events::{ConnectEvent, Data, Event};
+use nm_api::params::{ClaimParams, CompleteParams, PortalMode, PrepareParams};
+use nm_api::registry::Stream;
+use nm_api::replies::{
+    PortalChoice, PortalClaimed, PortalCompleted, PortalDecision, PortalIntent, RequestStatus,
+};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
-mod ledger;
+pub(crate) mod ledger;
 
 use crate::{
     daemon_runtime::DaemonRuntime,
     error::{DomainError, ErrorOperation},
-    model::{ConnectivityStatus, PrimaryConnectionIdentity},
-    output::api_data_value,
+    model::{ConnectStatus, ConnectivityStatus, PrimaryConnectionIdentity},
 };
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Mode {
-    Automatic,
-    Manual,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PrepareParams {
-    pub mode: Mode,
-    #[serde(default)]
-    pub connect_request_id: Option<String>,
-    #[serde(default)]
-    pub fallback: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Intent {
-    pub launch_id: String,
-    pub episode: String,
-    pub url: String,
-    pub reason: Mode,
-    pub expires_at_ms: u64,
-}
 
 pub(crate) fn invalid(message: &str) -> anyhow::Error {
     DomainError::validation(ErrorOperation::Connectivity, message).into()
 }
 
 pub(crate) fn now_ms() -> u64 {
-    crate::deadline::saturating_ms(crate::cache::now_ms())
+    crate::cache::now_ms()
 }
 
 // Reject credentials, control characters, browser pseudo-schemes and parser repairs.
@@ -92,24 +72,17 @@ pub(crate) fn validate(
     params: &PrepareParams,
     nm_owner: &str,
     status: &ConnectivityStatus,
-    proof: &Value,
+    proof: Option<&RequestStatus>,
     now: u64,
-) -> Result<Intent> {
+) -> Result<PortalIntent> {
     let (episode, current) = episode_context(nm_owner, status)?;
-    if params.mode == Mode::Automatic {
-        let result = &proof["event"]["data"]["result"];
+    if params.mode == PortalMode::Automatic {
         // The probe usually finishes after the link: the verdict must be current,
         // the proof only names the activation it has to belong to.
-        let activated = &result["active_connection"];
-        if params.fallback
-            || !status.captive_portal
-            || proof["status"] != "finished"
-            || proof["stream"] != "wifi.connect"
-            || proof["event"]["event"] != "succeeded"
-            || result["status"] != "connected"
-            || activated["path"] != current.path
-            || activated["uuid"] != current.uuid
-        {
+        let activated = proof
+            .and_then(activated_by)
+            .is_some_and(|(path, uuid)| path == current.path && uuid == current.uuid);
+        if params.fallback || !status.captive_portal || !activated {
             return Err(invalid(
                 "automatic portal launch requires this caller's successful connect on the current captive connection",
             ));
@@ -119,7 +92,7 @@ pub(crate) fn validate(
             "manual portal launch does not take a connect request",
         ));
     }
-    Ok(Intent {
+    Ok(PortalIntent {
         launch_id: crate::random::random_uuid_v4()?,
         episode,
         url: status
@@ -132,29 +105,50 @@ pub(crate) fn validate(
     })
 }
 
+/// Path and UUID of the connection that a finished connect request activated.
+fn activated_by(proof: &RequestStatus) -> Option<(String, String)> {
+    let RequestStatus::Finished {
+        stream: Stream::WifiConnect,
+        event,
+        ..
+    } = proof
+    else {
+        return None;
+    };
+    let Data::WifiConnect(ConnectEvent::Succeeded { result, .. }) = Event::read(event).ok()??.data
+    else {
+        return None;
+    };
+    let active = result
+        .active_connection
+        .filter(|_| result.status == ConnectStatus::Connected)?;
+    Some((active.path, active.uuid))
+}
+
 pub(crate) fn prepare(
     runtime: &DaemonRuntime,
     owner: Option<&str>,
     params: PrepareParams,
-) -> Result<Value> {
+) -> Result<PortalDecision> {
     let owner = owner.ok_or_else(|| invalid("portal launch requires a transport owner"))?;
     let proof = match (&params.mode, &params.connect_request_id) {
-        (Mode::Automatic, Some(id)) if !id.is_empty() && id.len() <= 256 => {
-            runtime.request_status(id, Some(owner))
+        (PortalMode::Automatic, Some(id)) if !id.is_empty() && id.len() <= 256 => {
+            Some(runtime.request_status(id, Some(owner)))
         }
-        (Mode::Automatic, _) => {
+        (PortalMode::Automatic, _) => {
             return Err(invalid(
                 "automatic portal launch requires a connect request",
             ));
         }
-        _ => Value::Null,
+        _ => None,
     };
     let (nm_owner, status) =
         runtime.call_read(ErrorOperation::Connectivity, |nm| nm.portal_snapshot())?;
     let now = now_ms();
-    let intent = validate(&params, &nm_owner, &status, &proof, now)?;
+    let intent = validate(&params, &nm_owner, &status, proof.as_ref(), now)?;
     let fallback = params.fallback;
-    let intent = with_ledger(|ledger| ledger.reserve(intent, owner, fallback, now))?;
+    let intent =
+        runtime.with_portal_ledger(|ledger| ledger.reserve(intent, owner, fallback, now))?;
     match &intent {
         Some(intent) => tracing::info!(
             launch_id = %intent.launch_id,
@@ -171,11 +165,14 @@ pub(crate) fn prepare(
             "portal launch suppressed: this connection already had its automatic one"
         ),
     }
-    api_data_value(
-        "portal",
-        &serde_json::json!({"decision": if intent.is_some() { "launch" } else { "suppressed" }, "intent": intent}),
-        "serialize portal intent",
-    )
+    Ok(PortalDecision {
+        decision: if intent.is_some() {
+            PortalChoice::Launch
+        } else {
+            PortalChoice::Suppressed
+        },
+        intent,
+    })
 }
 
 /// A refused step explains a sign-in page that never opened.
@@ -185,50 +182,39 @@ pub(crate) fn log_refusal<T>(step: &str, result: Result<T>) -> Result<T> {
     })
 }
 
-fn with_ledger<T>(action: impl FnOnce(&mut ledger::Ledger) -> Result<T>) -> Result<T> {
-    static LEDGER: OnceLock<Mutex<Result<ledger::Ledger, String>>> = OnceLock::new();
-    let ledger = LEDGER.get_or_init(|| {
-        Mutex::new(
-            (|| {
-                let path = shelllist_daemon_core::resolve_xdg_path(
-                    shelllist_daemon_core::XdgRoot::Runtime,
-                    "nm-daemon-portal",
-                    std::path::Path::new("portal.json"),
-                )
-                .ok_or_else(|| invalid("XDG_RUNTIME_DIR required for portal launch policy"))?;
-                ledger::Ledger::open(path)
-            })()
-            .map_err(|e: anyhow::Error| e.to_string()),
-        )
-    });
-    let mut guard = ledger
-        .lock()
-        .map_err(|_| invalid("portal ledger poisoned"))?;
-    action(guard.as_mut().map_err(|e| invalid(e))?)
-}
+/// Opened when it is first needed; an error stays until the daemon starts again.
+#[derive(Default)]
+pub(crate) struct PortalLedger(OnceLock<Mutex<Result<ledger::Ledger, String>>>);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ClaimParams {
-    pub launch_id: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CompleteParams {
-    pub launch_id: String,
-    pub outcome: ledger::Outcome,
+impl PortalLedger {
+    pub(crate) fn with<T>(
+        &self,
+        path: Option<&Path>,
+        action: impl FnOnce(&mut ledger::Ledger) -> Result<T>,
+    ) -> Result<T> {
+        let ledger = self.0.get_or_init(|| {
+            let opened = path
+                .ok_or_else(|| invalid("XDG_RUNTIME_DIR required for portal launch policy"))
+                .and_then(|path| ledger::Ledger::open(path.to_owned()));
+            Mutex::new(opened.map_err(|error| error.to_string()))
+        });
+        let mut guard = ledger
+            .lock()
+            .map_err(|_| invalid("portal ledger poisoned"))?;
+        action(guard.as_mut().map_err(|e| invalid(e))?)
+    }
 }
 
 pub(crate) fn claim(
     runtime: &DaemonRuntime,
     owner: Option<&str>,
     params: ClaimParams,
-) -> Result<Value> {
+) -> Result<PortalClaimed> {
     let owner = owner.ok_or_else(|| invalid("portal claim requires a transport owner"))?;
     let (nm_owner, status) =
         runtime.call_read(ErrorOperation::Connectivity, |nm| nm.portal_snapshot())?;
     let episode = episode(&nm_owner, &status)?;
-    let intent = with_ledger(|ledger| {
+    let intent = runtime.with_portal_ledger(|ledger| {
         ledger.claim(
             &params.launch_id,
             owner,
@@ -238,29 +224,34 @@ pub(crate) fn claim(
         )
     })?;
     tracing::info!(launch_id = %intent.launch_id, reason = ?intent.reason, "portal launch claimed");
-    api_data_value(
-        "portal",
-        &serde_json::json!({"intent": intent}),
-        "serialize portal claim",
-    )
+    Ok(PortalClaimed { intent })
 }
 
-pub(crate) fn complete(owner: Option<&str>, params: CompleteParams) -> Result<Value> {
+pub(crate) fn complete(
+    runtime: &DaemonRuntime,
+    owner: Option<&str>,
+    params: CompleteParams,
+) -> Result<PortalCompleted> {
     let owner = owner.ok_or_else(|| invalid("portal completion requires a transport owner"))?;
-    with_ledger(|ledger| ledger.complete(&params.launch_id, owner, params.outcome))?;
+    runtime
+        .with_portal_ledger(|ledger| ledger.complete(&params.launch_id, owner, params.outcome))?;
     tracing::info!(launch_id = %params.launch_id, outcome = ?params.outcome, "portal launch completed");
-    api_data_value(
-        "portal",
-        &serde_json::json!({"launch_id":params.launch_id,"outcome":params.outcome}),
-        "serialize portal completion",
-    )
+    Ok(PortalCompleted {
+        launch_id: params.launch_id,
+        outcome: params.outcome,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, PrepareParams, episode, safe_url, validate};
-    use crate::model::{ConnectivityStatus, PrimaryConnectionIdentity};
-    use serde_json::{Value, json};
+    use super::ledger::Mode;
+    use super::{episode, safe_url, validate};
+    use crate::model::{ConnectivityStatus, ConnectivityStatusExt, PrimaryConnectionIdentity};
+    use crate::test_support::messages::connect_succeeded;
+    use nm_api::events::{ConnectEvent, Data};
+    use nm_api::params::PrepareParams;
+    use nm_api::registry::Stream;
+    use nm_api::replies::RequestStatus;
 
     pub(super) fn status() -> ConnectivityStatus {
         ConnectivityStatus::from_nm_code(2).with_portal_context(
@@ -284,25 +275,37 @@ mod tests {
             fallback: false,
         }
     }
-    fn proof(status: &ConnectivityStatus) -> Value {
-        json!({"status":"finished", "stream":"wifi.connect", "event":{"event":"succeeded", "data":{"result":{"status":"connected", "suggest_open_portal":false,
-            "connectivity":{"state":"none"}, "active_connection":status.primary_connection}}}})
+    fn proof(status: &ConnectivityStatus) -> RequestStatus {
+        proof_with(status.primary_connection.clone())
+    }
+    fn proof_with(active: Option<Box<PrimaryConnectionIdentity>>) -> RequestStatus {
+        let mut event = connect_succeeded("connect-1");
+        let Data::WifiConnect(ConnectEvent::Succeeded { result, .. }) = &mut event.data else {
+            unreachable!()
+        };
+        result.active_connection = active;
+        RequestStatus::Finished {
+            request_id: "connect-1".into(),
+            stream: Stream::WifiConnect,
+            event: event.into_value(),
+            operation_revision: 3,
+        }
     }
     #[test]
     fn automatic_proof_and_episode_identity_follow_the_current_network_not_its_label() {
         let mut status = status();
         let p = params(Mode::Automatic);
-        assert!(validate(&p, ":1.4", &status, &proof(&status), 100).is_ok());
-        assert!(validate(&p, ":1.4", &status, &Value::Null, 100).is_err());
-        let mut stale = proof(&status);
-        stale["event"]["data"]["result"]["active_connection"]["path"] = json!("/active/2");
-        assert!(validate(&p, ":1.4", &status, &stale, 100).is_err());
-        let mut unidentified = proof(&status);
-        unidentified["event"]["data"]["result"]["active_connection"] = Value::Null;
-        assert!(validate(&p, ":1.4", &status, &unidentified, 100).is_err());
+        assert!(validate(&p, ":1.4", &status, Some(&proof(&status)), 100).is_ok());
+        assert!(validate(&p, ":1.4", &status, None, 100).is_err());
+        let mut stale = status.primary_connection.clone().unwrap();
+        stale.path = "/active/2".into();
+        let stale = proof_with(Some(stale));
+        assert!(validate(&p, ":1.4", &status, Some(&stale), 100).is_err());
+        let unidentified = proof_with(None);
+        assert!(validate(&p, ":1.4", &status, Some(&unidentified), 100).is_err());
         let mut full = status.clone();
         full.captive_portal = false;
-        assert!(validate(&p, ":1.4", &full, &proof(&status), 100).is_err());
+        assert!(validate(&p, ":1.4", &full, Some(&proof(&status)), 100).is_err());
 
         let first = episode(":1.4", &status).unwrap();
         status.primary_connection.as_mut().unwrap().id = "Renamed".into();
@@ -311,12 +314,14 @@ mod tests {
         status.primary_connection.as_mut().unwrap().path = "/active/2".into();
         assert_ne!(first, episode(":1.4", &status).unwrap());
         for mode in [Mode::Automatic, Mode::Manual] {
-            assert!(validate(&params(mode), "", &status, &proof(&status), 100).is_err());
+            assert!(validate(&params(mode), "", &status, Some(&proof(&status)), 100).is_err());
         }
         let reject = |current: &ConnectivityStatus| {
             assert!(episode(":1.4", current).is_err());
             for mode in [Mode::Automatic, Mode::Manual] {
-                assert!(validate(&params(mode), ":1.4", current, &proof(current), 100).is_err());
+                assert!(
+                    validate(&params(mode), ":1.4", current, Some(&proof(current)), 100).is_err()
+                );
             }
         };
         status.primary_connection.as_mut().unwrap().path = "/".into();
@@ -347,7 +352,7 @@ mod tests {
         );
         let mut status = status();
         status.check_uri = Some("file:///etc/passwd".into());
-        let intent = validate(&params(Mode::Manual), ":1.4", &status, &Value::Null, 100).unwrap();
+        let intent = validate(&params(Mode::Manual), ":1.4", &status, None, 100).unwrap();
         assert_eq!(intent.url, "http://neverssl.com/");
         assert_eq!(intent.expires_at_ms, 10_100);
     }

@@ -1,3 +1,5 @@
+//! The shape on the wire of the types that say the same with fewer fields in memory.
+//! The names of these structs are in refusals, and so a part of the wire.
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -5,6 +7,7 @@ use super::{
     AuthKind, Bssid, ConnectionReadiness, EnterpriseAuth, InterfaceName, NetworkAuth,
     NetworkCapabilities, NmObjectPath, Security, Ssid, TargetProfileSettings, WifiConnectTarget,
 };
+use crate::quiet::{Quiet, Unsaid};
 
 macro_rules! serialize_via_ref {
     ($model:ty, $wire:ident) => {
@@ -48,6 +51,25 @@ struct WifiConnectTargetV1 {
     #[serde(default)]
     profile: TargetProfileSettings,
 }
+
+/// Every field but the login, see [`crate::quiet`].
+const OPEN: &[&str] = &[
+    "ssid",
+    "ssid_bytes",
+    "path",
+    "ap_path",
+    "bssid",
+    "device_iface",
+    "ifname",
+    "device_path",
+    "name",
+    "connection_name",
+    "private",
+    "hidden",
+    "security",
+    "key_mgmt",
+    "profile",
+];
 
 #[derive(Serialize)]
 struct WifiConnectTargetRef<'a> {
@@ -93,7 +115,8 @@ impl<'de> Deserialize<'de> for WifiConnectTarget {
     where
         D: Deserializer<'de>,
     {
-        let wire = WifiConnectTargetV1::deserialize(deserializer)?;
+        let wire = WifiConnectTargetV1::deserialize(Quiet::fields(deserializer, OPEN))
+            .map_err(Unsaid::into_inner)?;
         let bytes = if wire.ssid_bytes.is_empty() {
             wire.ssid.as_bytes().to_vec()
         } else {

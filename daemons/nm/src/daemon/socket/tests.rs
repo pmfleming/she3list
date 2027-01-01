@@ -1,11 +1,13 @@
 //! Real private D-Bus + Unix sockets; all NetworkManager work is scripted.
 mod probe;
 mod status;
+mod wire_text;
 use super::{
-    Arc, DBUS_OBJECT_PATH, JsonlListener, JsonlSocketConfig, NmDaemonInterface, Result, Service,
+    Arc, JsonlListener, JsonlSocketConfig, NmDaemonInterface, OBJECT_PATH, Result, Service,
 };
 use crate::test_support::{
     bus::TestBus,
+    messages::as_json,
     workflows::{FakeNm, Outcome, isolated},
 };
 use anyhow::{Context, ensure};
@@ -33,15 +35,27 @@ struct Rig {
 }
 impl Rig {
     fn new(script: impl IntoIterator<Item = Outcome>) -> Result<Self> {
+        Self::with(script, false)
+    }
+    /// With `vpn`, the one saved profile is a VPN.
+    fn with(script: impl IntoIterator<Item = Outcome>, vpn: bool) -> Result<Self> {
+        Self::on(TestBus::new()?, FakeNm::new(script, vpn)?)
+    }
+    /// With NetworkManager on the bus of the daemon, where its name has an owner.
+    fn on_one_bus(script: impl IntoIterator<Item = Outcome>) -> Result<Self> {
         let bus = TestBus::new()?;
-        let FakeNm { nm, state, peer } = FakeNm::new(script, false)?;
+        let fake = FakeNm::on_bus(&bus, script)?;
+        Self::on(bus, fake)
+    }
+    fn on(bus: TestBus, fake: FakeNm) -> Result<Self> {
+        let FakeNm { nm, state, peer } = fake;
         let fake = Fixture { state, _peer: peer };
         let handle = tokio::runtime::Handle::current();
         let runtime = crate::daemon_runtime::DaemonRuntime::start(nm, handle.clone())?;
         let connection = crate::sync_dbus::connection::Builder::address(bus.address())
-            .name(crate::protocol::DBUS_BUS_NAME)
+            .name(nm_api::BUS_NAME)
             .serve_at(
-                DBUS_OBJECT_PATH,
+                OBJECT_PATH,
                 NmDaemonInterface::new(runtime.clone(), &handle),
             )
             .build()?;
@@ -99,9 +113,9 @@ impl Rig {
     fn dbus(&self) -> Result<crate::sync_dbus::Proxy<'_>> {
         Ok(crate::sync_dbus::Proxy::new(
             &self.client,
-            crate::protocol::DBUS_BUS_NAME,
-            DBUS_OBJECT_PATH,
-            crate::protocol::DBUS_INTERFACE,
+            nm_api::BUS_NAME,
+            OBJECT_PATH,
+            nm_api::INTERFACE,
         )?)
     }
     fn secret_owners(&self) -> Vec<String> {
@@ -282,17 +296,15 @@ fn quiet_connect_terminal_status_matches_native_event_without_replay() -> Result
             let mut a = rig.peer()?;
             a.subscribe("owner", &["wifi.secret"])?;
             let owner = rig.secret_owners().pop().context("socket owner")?;
-            let params = crate::daemon_connect::DbusConnectTargetParams::for_target(
-                open_target()?,
-                None,
-                None,
-            );
+            let params = crate::daemon_connect::connect_target_params(open_target()?, None, None);
             let started = a.call("wifi.connectTarget", serde_json::to_value(params)?)?;
             let id = started["data"]["result"]["request_id"]
                 .as_str()
                 .context("accepted id")?;
             // Deliberately do not consume the terminal notification first.
-            until(|| rig.runtime.request_status(id, Some(&owner))["status"] == "finished")?;
+            until(|| {
+                as_json(&rig.runtime.request_status(id, Some(&owner)))["status"] == "finished"
+            })?;
             let recovered =
                 a.call("operation.status", json!({"request_id":id}))?["data"]["result"].clone();
             assert_eq!(recovered["status"], "finished");
@@ -340,11 +352,7 @@ fn disconnect_cancels_owned_connect_and_reconnect_never_replays_it() -> Result<(
             let owner = rig.secret_owners().pop().context("socket owner")?;
             let mut b = rig.peer()?;
             b.subscribe("b", &["wifi.secret"])?;
-            let params = crate::daemon_connect::DbusConnectTargetParams::for_target(
-                open_target()?,
-                None,
-                None,
-            );
+            let params = crate::daemon_connect::connect_target_params(open_target()?, None, None);
             let started = a.call("wifi.connectTarget", serde_json::to_value(params)?)?;
             assert_eq!(started["ok"], true, "{started}");
             let id = started["data"]["result"]["request_id"]
@@ -352,7 +360,7 @@ fn disconnect_cancels_owned_connect_and_reconnect_never_replays_it() -> Result<(
                 .context("connect operation id")?;
             until(|| rig.fake.state.lock().unwrap().activations.len() == 1).with_context(|| {
                 format!(
-                    "connect status: {}",
+                    "connect status: {:?}",
                     rig.runtime.request_status(id, Some(&owner))
                 )
             })?;
@@ -368,9 +376,11 @@ fn disconnect_cancels_owned_connect_and_reconnect_never_replays_it() -> Result<(
             assert!(rig.fake.state.lock().unwrap().deactivated.is_empty());
             drop(a);
             until(|| !rig.fake.state.lock().unwrap().deactivated.is_empty())?;
-            until(|| rig.runtime.request_status(id, Some(&owner))["status"] == "finished")?;
+            until(|| {
+                as_json(&rig.runtime.request_status(id, Some(&owner)))["status"] == "finished"
+            })?;
             assert_eq!(
-                rig.runtime.request_status(id, Some(&owner))["event"]["event"],
+                as_json(&rig.runtime.request_status(id, Some(&owner)))["event"]["event"],
                 "cancelled"
             );
             assert_eq!(b.call("network.connectivity", json!({}))?["ok"], true);

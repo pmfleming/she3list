@@ -4,10 +4,9 @@
 //! the reason arrives with the signal and the surrounding identity — which
 //! device, which profile — is resolved here.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use anyhow::Result;
-use serde::Serialize;
 use zbus::OwnedObjectPath;
 
 use super::inventory::{active_connection_state_name, device_state_name};
@@ -16,61 +15,12 @@ use super::{
 };
 use crate::model::reason::ReasonCategory;
 use crate::model::{
-    TypedReason, active_connection_state_reason, device_state_reason, vpn_state_name,
-    vpn_state_reason,
+    HealthSeverity, HealthTransitionKind, NetworkHealthEvent, TypedReason, TypedReasonExt,
+    active_connection_state_reason, device_state_reason, vpn_state_name, vpn_state_reason,
 };
 use crate::variant::value_string;
 
 const HEALTH_FAILURE_CORRELATION_WINDOW: Duration = Duration::from_secs(3);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HealthTransitionKind {
-    Informational,
-    Progress,
-    Success,
-    ExpectedLifecycle,
-    Failure,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum HealthSeverity {
-    Info,
-    Warning,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct NetworkHealthEvent {
-    /// `device`, `connection`, or `vpn`.
-    pub(crate) subject: &'static str,
-    pub(crate) state: u32,
-    pub(crate) state_name: &'static str,
-    pub(crate) previous_state: Option<u32>,
-    pub(crate) previous_state_name: Option<&'static str>,
-    pub(crate) reason: TypedReason,
-    /// True when the transition was explicitly requested rather than a failure.
-    pub(crate) user_requested: bool,
-    /// True when the transition was neither requested nor an ordinary step.
-    pub(crate) unexpected: bool,
-    pub(crate) transition_kind: HealthTransitionKind,
-    pub(crate) notification_recommended: bool,
-    pub(crate) severity: HealthSeverity,
-    /// Ready-to-render summary for unexpected transitions. Frontends should
-    /// prefer this over translating NetworkManager's numeric state themselves.
-    pub(crate) message: Option<String>,
-    pub(crate) suggested_actions: Vec<&'static str>,
-    pub(crate) device_path: Option<String>,
-    pub(crate) device_iface: Option<String>,
-    pub(crate) device_type: Option<u32>,
-    pub(crate) active_connection_path: Option<String>,
-    pub(crate) profile_path: Option<String>,
-    pub(crate) id: Option<String>,
-    pub(crate) uuid: Option<String>,
-    pub(crate) connection_type: Option<String>,
-    pub(crate) at_ms: u128,
-}
 
 impl Nm {
     pub(crate) fn network_health_event(&self, signal: &HealthSignal) -> Result<NetworkHealthEvent> {
@@ -79,16 +29,16 @@ impl Nm {
             "health signal belongs to an old NetworkManager owner"
         );
         let (state_name, previous_state_name, reason) = describe(signal);
-        let transition_kind = classify_transition(signal, reason);
+        let transition_kind = classify_transition(signal, &reason);
         let mut event = NetworkHealthEvent {
-            subject: signal.subject.as_str(),
+            subject: signal.subject,
             state: signal.state,
-            state_name,
+            state_name: state_name.into(),
             previous_state: signal.previous_state,
-            previous_state_name,
-            reason,
+            previous_state_name: previous_state_name.map(Into::into),
             user_requested: reason.expected() && reason.name == "user-requested"
                 || reason.name == "user-disconnected",
+            reason,
             unexpected: transition_kind == HealthTransitionKind::Failure,
             transition_kind,
             notification_recommended: transition_kind == HealthTransitionKind::Failure,
@@ -107,12 +57,12 @@ impl Nm {
         };
         match signal.subject {
             HealthSubject::Device => self.describe_device(&signal.path, &mut event),
-            HealthSubject::ActiveConnection | HealthSubject::Vpn => {
+            HealthSubject::Connection | HealthSubject::Vpn => {
                 self.describe_active_connection(&signal.path, &mut event)
             }
         }
         if event.notification_recommended
-            && signal.subject == HealthSubject::ActiveConnection
+            && signal.subject == HealthSubject::Connection
             && event.device_path.as_deref().is_some_and(|device_path| {
                 recent_detailed_device_failure(
                     self.latest_detailed_health_signal(HealthSubject::Device, device_path)
@@ -189,12 +139,12 @@ impl Nm {
     }
 }
 
-fn classify_transition(signal: &HealthSignal, reason: TypedReason) -> HealthTransitionKind {
+fn classify_transition(signal: &HealthSignal, reason: &TypedReason) -> HealthTransitionKind {
     let expected_lifecycle =
-        reason.category == ReasonCategory::UserRequested || benign_lifecycle_reason(reason.name);
+        reason.category == ReasonCategory::UserRequested || benign_lifecycle_reason(&reason.name);
     let known_transition = match signal.subject {
         HealthSubject::Device => classify_device_state(signal.state, expected_lifecycle),
-        HealthSubject::ActiveConnection => {
+        HealthSubject::Connection => {
             classify_active_connection_state(signal.state, expected_lifecycle)
         }
         HealthSubject::Vpn => classify_vpn_state(signal.state, expected_lifecycle),
@@ -241,11 +191,11 @@ fn classify_vpn_state(state: u32, expected_lifecycle: bool) -> Option<HealthTran
     }
 }
 
-fn explicit_failure(reason: TypedReason) -> bool {
+fn explicit_failure(reason: &TypedReason) -> bool {
     !matches!(
         reason.category,
         ReasonCategory::None | ReasonCategory::Unknown | ReasonCategory::UserRequested
-    ) && !benign_lifecycle_reason(reason.name)
+    ) && !benign_lifecycle_reason(&reason.name)
 }
 
 fn transition_severity(
@@ -289,7 +239,7 @@ fn recent_detailed_device_failure(signal: Option<&HealthSignal>) -> bool {
         return false;
     }
     let (_, _, reason) = describe(signal);
-    classify_transition(signal, reason) == HealthTransitionKind::Failure
+    classify_transition(signal, &reason) == HealthTransitionKind::Failure
         && reason.category != ReasonCategory::Unknown
 }
 
@@ -321,34 +271,41 @@ fn health_message(event: &NetworkHealthEvent) -> String {
     }
 }
 
-fn suggested_actions(category: ReasonCategory) -> Vec<&'static str> {
-    match category {
+fn suggested_actions(category: ReasonCategory) -> Vec<Cow<'static, str>> {
+    let actions: &[&str] = match category {
         ReasonCategory::AddressAssignment => {
-            vec!["retry", "try-alternate-band", "restart-access-point"]
+            &["retry", "try-alternate-band", "restart-access-point"]
         }
-        ReasonCategory::Authentication => vec!["check-credentials", "retry"],
-        ReasonCategory::Carrier => vec!["retry", "move-closer", "try-alternate-band"],
-        ReasonCategory::Hardware => vec!["enable-wifi", "check-firmware"],
-        ReasonCategory::Configuration => vec!["refresh-networks", "retry"],
-        _ => vec!["retry"],
-    }
+        ReasonCategory::Authentication => &["check-credentials", "retry"],
+        ReasonCategory::Carrier => &["retry", "move-closer", "try-alternate-band"],
+        ReasonCategory::Hardware => &["enable-wifi", "check-firmware"],
+        ReasonCategory::Configuration => &["refresh-networks", "retry"],
+        _ => &["retry"],
+    };
+    actions.iter().copied().map(Cow::Borrowed).collect()
 }
 
 fn describe(signal: &HealthSignal) -> (&'static str, Option<&'static str>, TypedReason) {
     match signal.subject {
         HealthSubject::Device => (
-            device_state_name(signal.state),
-            signal.previous_state.map(device_state_name),
+            device_state_name(signal.state).as_str(),
+            signal
+                .previous_state
+                .map(|state| device_state_name(state).as_str()),
             device_state_reason(signal.reason),
         ),
-        HealthSubject::ActiveConnection => (
-            active_connection_state_name(signal.state),
-            signal.previous_state.map(active_connection_state_name),
+        HealthSubject::Connection => (
+            active_connection_state_name(signal.state).as_str(),
+            signal
+                .previous_state
+                .map(|state| active_connection_state_name(state).as_str()),
             active_connection_state_reason(signal.reason),
         ),
         HealthSubject::Vpn => (
-            vpn_state_name(signal.state),
-            signal.previous_state.map(vpn_state_name),
+            vpn_state_name(signal.state).as_str(),
+            signal
+                .previous_state
+                .map(|state| vpn_state_name(state).as_str()),
             vpn_state_reason(signal.reason),
         ),
     }

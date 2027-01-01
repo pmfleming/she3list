@@ -9,9 +9,10 @@ use crate::variant::{insert_optional_value, insert_string, setting};
 pub(in crate::nm) fn apply_target_connection_metadata(
     settings: &mut ConnectionSettings,
     target: &WifiConnectTarget,
+    user: Option<&str>,
 ) -> Result<()> {
     apply_connection_name(settings, target.connection_name.as_deref())?;
-    apply_private_connection(settings, target.private)?;
+    apply_private_connection(settings, target.private, user)?;
     crate::nm::profile_policy::validate_private_ca_paths(settings, ErrorOperation::Connect)
 }
 
@@ -27,9 +28,12 @@ fn apply_connection_name(settings: &mut ConnectionSettings, name: Option<&str>) 
     Ok(())
 }
 
-fn apply_private_connection(settings: &mut ConnectionSettings, private: bool) -> Result<()> {
-    let user = current_user_name();
-    let Some(permissions) = private_permissions(private, user.as_deref())? else {
+fn apply_private_connection(
+    settings: &mut ConnectionSettings,
+    private: bool,
+    user: Option<&str>,
+) -> Result<()> {
+    let Some(permissions) = private_permissions(private, user)? else {
         return Ok(());
     };
     settings
@@ -94,12 +98,6 @@ fn private_permissions(private: bool, user: Option<&str>) -> Result<Option<Vec<S
             .with_detail("field", "private")
         })?;
     Ok(Some(vec![format!("user:{user}:")]))
-}
-
-fn current_user_name() -> Option<String> {
-    ["USER", "LOGNAME"]
-        .into_iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
 }
 
 fn metered_code(value: &str) -> Result<u32> {

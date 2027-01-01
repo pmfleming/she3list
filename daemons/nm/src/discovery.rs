@@ -6,7 +6,8 @@ use tokio::time::{Instant, timeout_at};
 
 use anyhow::Result;
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
+use nm_api::model::{DiscoveredService, DiscoveryAddress, DiscoverySnapshot, DiscoveryTxtRecord};
+use nm_api::params::AddressFamily;
 use zbus::{Connection, Proxy};
 
 use crate::error::{DomainError, ErrorOperation, ensure_domain};
@@ -85,73 +86,20 @@ impl ServiceQuery {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum AddressFamily {
-    #[default]
-    Any,
-    Ipv4,
-    Ipv6,
-}
-
-impl AddressFamily {
-    fn mdns_flags(self) -> u64 {
-        match self {
-            Self::Any => MDNS_IPV4 | MDNS_IPV6,
-            Self::Ipv4 => MDNS_IPV4,
-            Self::Ipv6 => MDNS_IPV6,
-        }
-    }
-
-    fn resolved_value(self) -> i32 {
-        match self {
-            Self::Any => AF_UNSPEC,
-            Self::Ipv4 => AF_INET,
-            Self::Ipv6 => AF_INET6,
-        }
+fn mdns_flags(family: AddressFamily) -> u64 {
+    match family {
+        AddressFamily::Any => MDNS_IPV4 | MDNS_IPV6,
+        AddressFamily::Ipv4 => MDNS_IPV4,
+        AddressFamily::Ipv6 => MDNS_IPV6,
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct DiscoverySnapshot {
-    pub(crate) source: &'static str,
-    pub(crate) service_type: String,
-    pub(crate) domain: &'static str,
-    pub(crate) instance: Option<String>,
-    pub(crate) interface_index: i32,
-    pub(crate) family: AddressFamily,
-    pub(crate) response_flags: u64,
-    pub(crate) services: Vec<DiscoveredService>,
-    pub(crate) warnings: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct DiscoveredService {
-    pub(crate) instance: String,
-    pub(crate) service_type: String,
-    pub(crate) domain: String,
-    pub(crate) hostname: String,
-    pub(crate) canonical_hostname: String,
-    pub(crate) port: u16,
-    pub(crate) priority: u16,
-    pub(crate) weight: u16,
-    pub(crate) addresses: Vec<DiscoveryAddress>,
-    pub(crate) txt: Vec<DiscoveryTxtRecord>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct DiscoveryAddress {
-    pub(crate) interface_index: i32,
-    pub(crate) family: &'static str,
-    pub(crate) address: String,
-    pub(crate) raw_hex: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct DiscoveryTxtRecord {
-    pub(crate) key: Option<String>,
-    pub(crate) value: Option<String>,
-    pub(crate) raw_hex: String,
+fn resolved_value(family: AddressFamily) -> i32 {
+    match family {
+        AddressFamily::Any => AF_UNSPEC,
+        AddressFamily::Ipv4 => AF_INET,
+        AddressFamily::Ipv6 => AF_INET6,
+    }
 }
 
 pub(crate) async fn resolve_services(
@@ -203,8 +151,8 @@ async fn resolve_one(
                 instance,
                 query.service_type.as_str(),
                 MDNS_DOMAIN,
-                query.family.resolved_value(),
-                query.family.mdns_flags(),
+                resolved_value(query.family),
+                mdns_flags(query.family),
             ),
         ),
     )
@@ -236,7 +184,7 @@ async fn browse(
                 record_name.as_str(),
                 DNS_CLASS_IN,
                 DNS_TYPE_PTR,
-                query.family.mdns_flags(),
+                mdns_flags(query.family),
             ),
         ),
     )
@@ -352,9 +300,9 @@ async fn resolve_instances(
 
 fn empty_snapshot(query: &ServiceQuery, response_flags: u64) -> DiscoverySnapshot {
     DiscoverySnapshot {
-        source: "systemd-resolved",
+        source: "systemd-resolved".into(),
         service_type: query.service_type.clone(),
-        domain: MDNS_DOMAIN,
+        domain: MDNS_DOMAIN.into(),
         instance: query.name.clone(),
         interface_index: query.interface_index,
         family: query.family,
@@ -473,7 +421,7 @@ fn discovery_address((interface_index, family, bytes): ResolvedAddress) -> Disco
     };
     DiscoveryAddress {
         interface_index,
-        family: family_name,
+        family: family_name.into(),
         address,
         raw_hex: hex(&bytes),
     }
