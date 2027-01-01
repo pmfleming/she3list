@@ -135,7 +135,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | FIND-3 | With `stays`, the row last acted on remains visible until another is chosen or the search changes. | `sift`, `mem.hold` |
 | FIND-4 | If the selected row is hidden, the first visible one is selected. | `sift`, `query` |
 | FIND-5 | If nothing is found the panel's "nothing found" state is shown; the next letter or Esc looks again. | `show`, `query` |
-| FIND-6 | With `ranked`, the best match is first and always selected: whole name, start of the name, start of a word in it, inside it, elsewhere; things marked quiet come after all others. Equal ones keep their order. | `rank` |
+| FIND-6 | With `ranked`, the best match is first and always selected: whole name, start of the name, start of a word in it, inside it, elsewhere; things that are `away` come after all others. Equal ones keep their order. | `rank` |
 | FIND-7 | Headings count what is shown under them, without helper rows, and disappear when empty. | `sift` |
 | FIND-8 | Esc in the search empties it, and only then lets go. The filter "only" goes with a second Esc in the "nothing found" state. | `press`, `run0` |
 | FIND-9 | A state marked `any` lays the search to rest; choosing a row ends the search. | `mem.rest`, `pickRow` |

@@ -82,7 +82,7 @@ pub struct Gesture {
     /// The panel reads the hand by itself.
     pub own: bool,
     /// The mark of a pair that was taken.
-    pub mark: Option<super::field::Mark>,
+    pub end: Option<super::field::End>,
 }
 
 /// A countdown that runs.
@@ -361,7 +361,7 @@ module_contract! {
               Turn AnyDrawing NoAct now e i es e' →
                 (TabDrops f i → .Discarded f.id ∈ es ∧ ∀ id w, .Save id w ∉ es) ∧
                 (¬ TabDrops f i → (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val) →
-                  f.mixed = false → core.field.Control.value f.control = ok v → core.field.Field.wrong f = ok false →
+                  f.mixed = false → core.field.Control.value f.control = ok v → core.field.Field.is_invalid f = ok false →
                     f.wait = none ∨ v = d.before → .Save f.id v ∈ es)
     "#,
     definitions = "specs/engine.lean",
@@ -388,7 +388,7 @@ module_contract! {
           FieldsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
             ∀ id v, .Save id v ∈ es → ∃ f ∈ e.view.fields.val, f.id = id ∧
               ∀ g ∈ e.view.fields.val, g.id = id →
-                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.wrong (WithControl g c) = ok false
+                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.is_invalid (WithControl g c) = ok false
     "#,
     definitions = "specs/engine.lean",
     tier = T4,

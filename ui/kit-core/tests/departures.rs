@@ -114,7 +114,7 @@ fn words() -> Field {
         first: false,
         tells: false,
         looks: false,
-        marked_wrong: false,
+        invalid: false,
         mixed: false,
         saving: false,
         waits: false,
@@ -149,7 +149,7 @@ fn row(id: u32) -> Row {
         text: vec![65],
         words: vec![],
         kinds: vec![],
-        quiet: false,
+        away: false,
         helper: false,
         allowed: true,
         leads_to: None,
@@ -695,7 +695,7 @@ fn a_refused_text_that_was_opened_again_counts_as_typed() {
     let now = Cell::new(65);
     let draw = |state: StateId| {
         let mut field = holding(now.get());
-        field.marked_wrong = now.get() == 65;
+        field.invalid = now.get() == 65;
         covered_by(state, field)
     };
     let mut e = start(panel(true, false), &draw);
@@ -714,7 +714,7 @@ fn a_refused_draft_comes_back_over_news() {
     let now = Cell::new(65);
     let draw = |state: StateId| {
         let mut field = holding(now.get());
-        field.marked_wrong = now.get() == 65;
+        field.invalid = now.get() == 65;
         covered_by(state, field)
     };
     let mut e = start(panel(true, false), &draw);
@@ -868,7 +868,7 @@ fn an_old_text_that_nobody_typed_waits_for_nothing() {
     let mut e = start(panel(true, false), &draw);
     turn(&mut e, 1, press(), &draw);
     turn(&mut e, 2, follow(holding(67)), &draw);
-    for act in [Act::Wrong(FIELD, false), Act::Wrong(FIELD, true)] {
+    for act in [Act::Invalid(FIELD, false), Act::Invalid(FIELD, true)] {
         let mut e = e.clone();
         turn(&mut e, 3, Input::Act(act), &draw);
         let told = turn(&mut e, 4, key(Key::Enter), &draw);
@@ -1064,7 +1064,7 @@ fn a_touch_without_a_change_saves_nothing_over_news() {
     let own = |letter| Field {
         control: Control::Own {
             value: vec![letter],
-            held: 0,
+            editing: 0,
             up_down: false,
             left_right: false,
             said: None,
@@ -1184,7 +1184,7 @@ fn tab_saves_nothing_that_enter_would_not() {
     };
     let saves = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Save(..)));
 
-    let draw = with(|f| f.marked_wrong = true);
+    let draw = with(|f| f.invalid = true);
     let mut e = start(panel(false, false), &draw);
     type_b(&mut e, 1, &draw);
     let told = turn(&mut e, 2, key(Key::Tab), &draw);

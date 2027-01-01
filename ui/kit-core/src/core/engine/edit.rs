@@ -295,7 +295,7 @@ impl Engine {
             return;
         };
         if let Some(why) = f.wait {
-            if f.control.value() != edit.before && !f.wrong() && !self.asks() {
+            if f.control.value() != edit.before && !f.is_invalid() && !self.asks() {
                 self.say(Say::Own(why), Tone::Why);
                 return;
             }
@@ -323,7 +323,7 @@ impl Engine {
         if f.mixed {
             return;
         }
-        if f.wrong() {
+        if f.is_invalid() {
             if f.good.is_none() {
                 f.good = Some(match before {
                     Some(v) => v,
@@ -522,7 +522,7 @@ impl Engine {
             draft: f.control.value(),
             before: edit.before.clone(),
             good: copied(&f.good),
-            held: f.control.held(),
+            editing: f.control.editing(),
             fresh: f.fresh && chosen.is_none(),
             mixed: f.mixed,
             typed: edit.typed,
@@ -591,7 +591,7 @@ impl Engine {
             if c.good.is_some() {
                 f.good = Some(before);
             }
-            f.control.hold(c.held);
+            f.control.edit_part(c.editing);
             if same {
                 f.fresh = c.fresh;
                 if let (Control::Words { text, chosen, .. }, Some(at)) = (&mut f.control, c.chosen)

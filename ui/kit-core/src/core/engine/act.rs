@@ -49,10 +49,10 @@ impl Engine {
                 }
             }
             Act::Save => self.save(),
-            Act::Wrong(id, wrong) => {
+            Act::Invalid(id, invalid) => {
                 if let Some(place) = self.view.any_field(id) {
                     if let Some(f) = self.view.fields.get_mut(place) {
-                        f.marked_wrong = wrong;
+                        f.invalid = invalid;
                     }
                 }
             }
@@ -63,10 +63,10 @@ impl Engine {
                     }
                 }
             }
-            Act::Hold(id, part) => {
+            Act::EditPart(id, part) => {
                 if let Some(place) = self.view.any_field(id) {
                     if let Some(f) = self.view.fields.get_mut(place) {
-                        f.control.hold(part);
+                        f.control.edit_part(part);
                     }
                 }
             }
@@ -278,12 +278,12 @@ impl Engine {
         }
         let refused = self.shows_refused(place, &new.control.value());
         if let Some(f) = self.view.fields.get_mut(place) {
-            let held = f.control.held();
+            let editing = f.control.editing();
             let (saving, waits, fresh) = (f.saving, f.waits, f.fresh);
             let good = f.good.take();
             core::mem::swap(f, new);
 
-            f.control.hold(held);
+            f.control.edit_part(editing);
             f.saving = saving;
             f.waits = waits;
             f.fresh = fresh;

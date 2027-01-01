@@ -78,7 +78,7 @@ fn row(id: u32, name: &str) -> Row {
         text: letters(name),
         words: Vec::new(),
         kinds: Vec::new(),
-        quiet: false,
+        away: false,
         helper: false,
         allowed: true,
         leads_to: Some(MAIN),
@@ -543,7 +543,7 @@ fn grows(own: Draws) -> Shed {
     let mut shed = Shed::new(|words, view| {
         let control = Control::Own {
             value: letters("slow"),
-            held: 0,
+            editing: 0,
             up_down: true,
             left_right: true,
             said: None,

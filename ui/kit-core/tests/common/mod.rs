@@ -281,16 +281,12 @@ fn control(names: &mut Names, kind: &str, d: &[String]) -> Control {
             min: int(&d[2]),
             max: int(&d[3]),
             gap: int(&d[4]),
-            held: if d[5] == "a" {
-                Mark::Lower
-            } else {
-                Mark::Upper
-            },
+            editing: if d[5] == "a" { End::Lower } else { End::Upper },
             stops: stops(&d[6]),
         },
         "ip" => Control::Address {
             parts: address(&d[0]),
-            held: d[1].parse().unwrap(),
+            editing: d[1].parse().unwrap(),
             moved_on: false,
         },
         "text" => Control::Words {
@@ -304,7 +300,7 @@ fn control(names: &mut Names, kind: &str, d: &[String]) -> Control {
             up_down: d[1] == "1",
             left_right: d[2] == "1",
             said: names.label(&d[3]),
-            held: d[4].parse().unwrap_or(0),
+            editing: d[4].parse().unwrap_or(0),
         },
         other => panic!("no such field: {other}"),
     }
@@ -419,7 +415,7 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
                     .filter(|w| !w.is_empty())
                     .map(|k| KindId(names.id(k)))
                     .collect(),
-                quiet: has(6, 'q'),
+                away: has(6, 'q'),
                 helper: has(6, 'h'),
                 allowed: has(6, 'a'),
                 leads_to: names.state(&c[7]),
@@ -452,7 +448,7 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
                     first: has(11, 'f'),
                     tells: has(11, 't'),
                     looks: has(11, 'l'),
-                    marked_wrong: has(11, 'b'),
+                    invalid: has(11, 'b'),
                     mixed: has(11, 'm'),
                     saving: has(11, 'g'),
                     waits: false,
@@ -527,7 +523,7 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
                 name: Label(names.id(&c[2])),
                 key: chord(&c[3]),
                 asleep: names.label(&c[4]),
-                marked: c[5] == "1",
+                tells: c[5] == "1",
                 leads_to: names.state(&c[6]),
             }),
             "bar" => {
@@ -633,7 +629,7 @@ pub fn look(names: &Names, heads: &[String], e: &Engine) -> BTreeMap<String, Str
         let asks = if f.zone == Zone::Question { "?" } else { "" };
         let mut flags = String::new();
         for (on, c) in [
-            (f.wrong(), 'b'),
+            (f.is_invalid(), 'b'),
             (f.failed.is_some(), 'x'),
             (f.saving, 'g'),
             (f.mixed, 'm'),
@@ -703,7 +699,7 @@ pub fn look(names: &Names, heads: &[String], e: &Engine) -> BTreeMap<String, Str
     let marks: Vec<&str> = v
         .tabs
         .iter()
-        .filter(|t| e.tab_is_marked(t.id))
+        .filter(|t| e.tab_tells(t.id))
         .map(|t| names.name(t.id.0))
         .collect();
     put("marks", marks.join(","));

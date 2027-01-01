@@ -1,7 +1,7 @@
 //! What a panel tells the engine of its fields and commands, in few words. Everything
 //! begins with nothing special about it; [`Told`] and [`Does`] add what is.
 
-use kit_core::core::field::{Choice, Control, Field, Layout, Mark, Wording, Zone};
+use kit_core::core::field::{Choice, Control, End, Field, Layout, Wording, Zone};
 use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::ruler::Stop;
 use kit_core::core::text::Selection;
@@ -39,7 +39,7 @@ pub fn field(words: &mut Words, id: FieldId, name: &str, zone: Zone, c: Control)
         first: false,
         tells: false,
         looks: false,
-        marked_wrong: false,
+        invalid: false,
         mixed: false,
         saving: false,
         waits: false,
@@ -137,7 +137,7 @@ pub fn pair(at: (i64, i64), limits: (i64, i64), gap: i64, ruler: &[(i64, i32)]) 
         min: limits.0,
         max: limits.1,
         gap,
-        held: Mark::Upper,
+        editing: End::Upper,
         stops: ruler.iter().map(stop).collect(),
     }
 }
@@ -246,7 +246,7 @@ pub fn tab(words: &mut Words, id: TabId, key: Chord, name: &str, why: Option<Lab
         name: words.label(name),
         key,
         asleep: why,
-        marked: false,
+        tells: false,
         leads_to: None,
     }
 }

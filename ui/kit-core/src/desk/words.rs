@@ -1,6 +1,6 @@
 //! Facts into English, word for word as the design says them.
 
-use crate::core::field::{Mark, Wording};
+use crate::core::field::{End, Wording};
 use crate::core::ids::Label;
 use crate::core::say::{EnterDoes, Hint, Offer, Say, Spoken};
 use crate::core::text::{Letter, Text};
@@ -127,13 +127,13 @@ pub fn sentence<T: Texts>(texts: &T, say: &Say) -> String {
             format!("{} {}. Space flips it", name(l), value(texts, v))
         }
         Say::HeldMark {
-            mark,
+            end,
             value,
             wording,
         } => {
-            let which = match mark {
-                Mark::Lower => "Lower",
-                Mark::Upper => "Upper",
+            let which = match end {
+                End::Lower => "Lower",
+                End::Upper => "Upper",
             };
             let v = number(texts, *value, *wording);
             format!("{which} mark {v}. ↑ ↓ takes the other")

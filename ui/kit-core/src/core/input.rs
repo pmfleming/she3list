@@ -146,12 +146,12 @@ pub enum Act {
     Edit(FieldId, bool),
     /// Save the open edit.
     Save,
-    /// Tell that a field's value is wrong, or right again.
-    Wrong(FieldId, bool),
+    /// Tell that a field's value is invalid, or right again.
+    Invalid(FieldId, bool),
     /// Tell that a save failed, or that this is over.
     Failed(FieldId, Option<Failed>),
-    /// Hold a part of the panel's own picture.
-    Hold(FieldId, u32),
+    /// Go on with a part of the panel's own picture.
+    EditPart(FieldId, u32),
     /// Put a command to sleep, or wake it.
     Sleep(CommandId, bool),
     /// Open a tab.

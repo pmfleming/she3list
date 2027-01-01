@@ -79,7 +79,7 @@ abbrev Sentence := core.say.Source × core.say.Say × core.say.Tone
 /-- What the bar could say outside a question, the most important first: why something was refused, a
 wrong value, a failed save, a save on its way, news, what the pointer is on, the marked field. -/
 def Sentences (e : core.engine.Engine) : List (Result (Option Sentence)) :=
-  [core.engine.speak.Engine.refusal e, core.engine.speak.Engine.says_wrong e,
+  [core.engine.speak.Engine.refusal e, core.engine.speak.Engine.says_invalid e,
    core.engine.speak.Engine.says_failed e, core.engine.speak.Engine.says_saving e,
    core.engine.speak.Engine.news e, core.engine.speak.Engine.says_pointed e,
    core.engine.speak.Engine.says_field e]
@@ -180,8 +180,8 @@ far away, and what the panel does to values. -/
 def OnPurpose (e : core.engine.Engine) : core.input.Input → Prop
   | .Key press => press.key = .Escape
   | .DragEnd => ∃ g, e.gesture = some g ∧ g.away = true
-  | .Act (.Put _ _) | .Act (.Set _ _) | .Act (.Remember _ _ _) | .Act (.Wrong _ _) | .Act (.Failed _ _)
-  | .Act .Forget | .Act (.Context _) | .Act (.Hold _ _) | .Act .Reset => True
+  | .Act (.Put _ _) | .Act (.Set _ _) | .Act (.Remember _ _ _) | .Act (.Invalid _ _) | .Act (.Failed _ _)
+  | .Act .Forget | .Act (.Context _) | .Act (.EditPart _ _) | .Act .Reset => True
   | _ => False
 
 /-- The sentence says that the field called `label` was left unchanged. -/

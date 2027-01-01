@@ -147,7 +147,7 @@ impl Drawn {
         Self {
             fields: fields.collect(),
             tabs: tabs
-                .map(|it| (it.id, it.name, why(it.asleep), it.marked))
+                .map(|it| (it.id, it.name, why(it.asleep), it.tells))
                 .collect(),
             asks: Self::question(view, words),
         }
@@ -499,7 +499,7 @@ impl Battery {
             text: folded_letters(&name),
             words: words.split_whitespace().map(folded_letters).collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),
@@ -865,7 +865,7 @@ impl Battery {
             tab(w, USED, Chord::F(8), "Energy by app", only),
             tab(w, HEALTH, Chord::F(9), "Health", only),
         ];
-        view.tabs[1].marked = mark;
+        view.tabs[1].tells = mark;
         view.open_tab = Some(tab_of(page));
     }
 
@@ -905,7 +905,7 @@ impl Battery {
         };
         let control = Control::Own {
             value: letters(&self.value_of(id)),
-            held: 0,
+            editing: 0,
             up_down: id != MOMENT,
             left_right: turns,
             said: None,
@@ -1431,7 +1431,7 @@ impl Battery {
             };
             acts.push(Act::Put(field.id, value));
             if is_own(field.id) {
-                acts.push(Act::Wrong(field.id, open && self.model.rule().is_some()));
+                acts.push(Act::Invalid(field.id, open && self.model.rule().is_some()));
             }
         }
         acts

@@ -323,7 +323,7 @@ fn told(panel: &Battery, view: &View, open: Option<FieldId>) -> Vec<String> {
     });
     let tabs = view.tabs.iter().map(|it| {
         let why = maybe(it.asleep);
-        format!("{:?} {} {why:?} {}", it.id, text(it.name), it.marked)
+        format!("{:?} {} {why:?} {}", it.id, text(it.name), it.tells)
     });
     let commands = view.commands.iter().map(|it| {
         let why = maybe(it.why).filter(|_| it.asleep);
@@ -2038,7 +2038,7 @@ fn a_level_that_is_not_known_is_not_wrong() {
         "nothing",
     ] {
         let desk = Desk::with(if change == "nothing" { "" } else { change });
-        let marked = desk.look(|it| [LEVELS, FIRST].map(|tab| it.engine().tab_is_marked(tab)));
+        let marked = desk.look(|it| [LEVELS, FIRST].map(|tab| it.engine().tab_tells(tab)));
         assert_eq!(marked, [false, false], "{change}");
     }
 }

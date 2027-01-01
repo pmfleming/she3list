@@ -326,7 +326,7 @@ impl TimeWeather {
             text: folded_letters(&text.join(" ")),
             words: words.split_whitespace().map(folded_letters).collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),
@@ -726,7 +726,7 @@ impl TimeWeather {
         let mut picture = |id, name, tab, value: String| {
             let control = Control::Own {
                 value: letters(&value),
-                held: 0,
+                editing: 0,
                 up_down: true,
                 left_right: true,
                 said: None,

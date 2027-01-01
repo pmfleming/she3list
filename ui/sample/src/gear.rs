@@ -441,7 +441,7 @@ impl Gear {
             text: folded(&it.name),
             words: words.split(' ').map(folded).collect(),
             kinds,
-            quiet: false,
+            away: false,
             helper: false,
             allowed: (self.show_shut_out || !it.shut_out)
                 && (self.show_before || !it.before || it.known),
@@ -786,7 +786,7 @@ impl Gear {
         let parts = std::array::from_fn(|at| Some(w.number(names[at], parts[at]) as u32));
         let address = kit_core::core::field::Control::Address {
             parts,
-            held: 0,
+            editing: 0,
             moved_on: false,
         };
         let codecs = pick(w, &CODECS, 2, Layout::Grid(4));
@@ -1401,7 +1401,7 @@ impl Host for Gear {
                 let code = string(code);
                 let figures = code.chars().all(|it| it.is_ascii_digit());
                 return vec![
-                    Act::Wrong(CODE, !figures || code.len() > 6),
+                    Act::Invalid(CODE, !figures || code.len() > 6),
                     Act::Sleep(YES, !figures || code.len() != 6),
                 ];
             }

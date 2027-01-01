@@ -174,7 +174,7 @@ fn control(r: &mut R) -> Control {
             min: 0,
             max: 5,
             gap: 1,
-            held: r.of(&[Mark::Lower, Mark::Upper]),
+            editing: r.of(&[End::Lower, End::Upper]),
             stops: stops(r),
         },
         5 => Control::Address {
@@ -185,7 +185,7 @@ fn control(r: &mut R) -> Control {
                 Some(1),
                 Some(8),
             ],
-            held: r.below(5) as usize,
+            editing: r.below(5) as usize,
             moved_on: r.p(20),
         },
         6 => {
@@ -206,7 +206,7 @@ fn control(r: &mut R) -> Control {
         }
         _ => Control::Own {
             value: text(r),
-            held: 0,
+            editing: 0,
             up_down: r.p(50),
             left_right: r.p(50),
             said: None,
@@ -245,7 +245,7 @@ fn field(r: &mut R, q: bool, id: FieldId) -> Field {
         first: r.p(10),
         tells: r.p(5),
         looks: r.p(5),
-        marked_wrong: r.p(8),
+        invalid: r.p(8),
         mixed: r.p(8),
         saving: r.p(5),
         waits: r.p(3),
@@ -312,7 +312,7 @@ fn row(r: &mut R, id: RowId) -> Row {
         text: text(r),
         words: vec![],
         kinds: if r.p(50) { vec![KindId(1)] } else { vec![] },
-        quiet: r.p(10),
+        away: r.p(10),
         helper: r.p(10),
         allowed: !r.p(10),
         leads_to: r.opt(30, state),
@@ -373,7 +373,7 @@ fn view(r: &mut R, dup: bool) -> View {
                 name: label(r),
                 key: chord(r),
                 asleep: r.opt(15, label),
-                marked: false,
+                tells: false,
                 leads_to: r.opt(15, state),
             })
             .collect(),
@@ -455,9 +455,9 @@ fn act(r: &mut R) -> Act {
         8 => Act::Remember(rid(r), fid(r), value(r)),
         9 | 10 => Act::Edit(fid(r), r.p(70)),
         11 => Act::Save,
-        12 => Act::Wrong(fid(r), r.p(50)),
+        12 => Act::Invalid(fid(r), r.p(50)),
         13 => Act::Failed(fid(r), r.opt(70, failed)),
-        14 => Act::Hold(fid(r), r.below(6) as u32),
+        14 => Act::EditPart(fid(r), r.below(6) as u32),
         15 => Act::Sleep(cid(r), r.p(50)),
         16 => Act::Tab(tid(r)),
         17 | 18 => Act::Settings(r.opt(50, tid)),
@@ -863,11 +863,11 @@ fn is_on_purpose(e: &Engine, input: &Input) -> bool {
             Act::Put(..)
             | Act::Set(..)
             | Act::Remember(..)
-            | Act::Wrong(..)
+            | Act::Invalid(..)
             | Act::Failed(..)
             | Act::Forget
             | Act::Context(_)
-            | Act::Hold(..)
+            | Act::EditPart(..)
             | Act::Reset,
         ) => true,
         _ => false,

@@ -1,7 +1,7 @@
 //! What the status bar says, as facts. Turning a fact into words is the
 //! caller's work, so no old sentence is ever kept.
 
-use super::field::{Address, Field, Mark, Value, Wording};
+use super::field::{Address, End, Field, Value, Wording};
 use super::ids::{FieldId, Label, OptionId};
 use super::text::{Text, copy};
 use super::view::Chord;
@@ -105,7 +105,7 @@ pub enum Say {
     /// "Upper mark 80%. ↑ ↓ takes the other"
     HeldMark {
         /// Which mark.
-        mark: Mark,
+        end: End,
         /// Its value.
         value: i64,
         /// How it is written.
@@ -165,11 +165,11 @@ impl Clone for Say {
                 value: value.clone(),
             },
             Say::HeldMark {
-                mark,
+                end,
                 value,
                 wording,
             } => Say::HeldMark {
-                mark: *mark,
+                end: *end,
                 value: *value,
                 wording: *wording,
             },
@@ -259,8 +259,8 @@ pub enum Offer {
 pub enum Source {
     /// Why something was refused.
     Refusal,
-    /// The value being typed is wrong.
-    Wrong,
+    /// The value being typed is invalid.
+    Invalid,
     /// A save failed.
     Failure,
     /// A save is on its way.

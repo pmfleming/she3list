@@ -284,7 +284,7 @@ impl Media {
             text: folded(&name),
             words: words.split_whitespace().map(folded).collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: self.model.is_shown(player),
             leads_to: Some(MAIN),
@@ -593,7 +593,7 @@ impl Media {
         let goes = w.label("go");
         let line = Control::Own {
             value: letters(&line),
-            held: 0,
+            editing: 0,
             up_down: true,
             left_right: true,
             said: None,

@@ -464,7 +464,7 @@ impl Audio {
                 .map(folded_letters)
                 .collect(),
             kinds: Vec::new(),
-            quiet: false,
+            away: false,
             helper: false,
             allowed: true,
             leads_to: Some(MAIN),
@@ -756,7 +756,7 @@ impl Audio {
         let mut picture = |id, sentence: &str, value: String, does: &str, help, along| {
             let control = Control::Own {
                 value: letters(&value),
-                held: 0,
+                editing: 0,
                 up_down: true,
                 left_right: along,
                 said: None,
