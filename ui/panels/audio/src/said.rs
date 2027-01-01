@@ -586,6 +586,10 @@ impl Voice<'_> {
             Word::LevelUnsure(of, level) => {
                 bad(self.fill("{} {}% was not confirmed", &[&name(of), &level.to_string()]))
             }
+            Word::MutedElsewhere(of) => {
+                let sentence = "{} muted elsewhere · take hold again to change it";
+                (with(sentence, of), Tone::Why)
+            }
             Word::LevelElsewhere { name: of, level } => {
                 let sentence = "{} set to {}% elsewhere · take hold again to change it";
                 let text = self.fill(sentence, &[&name(of), &level.to_string()]);

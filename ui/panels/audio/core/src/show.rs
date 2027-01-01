@@ -109,6 +109,8 @@ pub enum Word {
     LevelDropped(u32, Why),
     /// Nobody knows whether this level holds.
     LevelUnsure(Text, u32),
+    /// Something else has muted this while its level was in the hand. The hand is empty now.
+    MutedElsewhere(Text),
     /// Something else has set a level while the pointer held it. The pointer holds nothing now.
     LevelElsewhere {
         /// Of what.

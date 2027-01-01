@@ -475,6 +475,176 @@ fn a_hold_goes_on_when_what_it_asked_for_is_told() {
     holds(&mut m, 130);
 }
 
+/// `audio.level.muted`: a mute that somebody else sets takes the level out of the hand, and the
+/// speaker stays muted until the hand takes it again.
+#[test]
+fn a_mute_from_elsewhere_takes_the_level_out_of_the_hand() {
+    let to = |level, muted| {
+        with(room(), "Box", |it| {
+            (it.level, it.muted) = (Some(level), Some(muted));
+        })
+    };
+    let ends = |m: &mut Model, level: i64| {
+        let turn = tell(m, 10, to(level, true));
+        assert_eq!(turn.says, [Word::MutedElsewhere(text("Box"))]);
+        assert_eq!((turn.asks, m.hand, m.waits.len()), (vec![], None, 0));
+        // Whatever the hand did next was meant for what it held.
+        for touch in [on(20), on(50), None] {
+            assert_eq!(m.drag(at(11), touch), Turn::nothing());
+        }
+        assert_eq!(key(m, up()), Turn::nothing());
+        assert_eq!(m.lets_go(at(12)), Turn::nothing());
+        assert_eq!(keep(m), Turn::nothing());
+        assert_eq!(give_back(m), Turn::nothing());
+        assert_eq!(m.muted(id_of(m, "Box")), Some(true));
+        // Taken again, moving it ends the mute as it always does.
+        m.take(at(900));
+        assert_eq!(m.grab(at(901), on(level as u32)), Turn::nothing());
+        let sounds = Want::Level {
+            to: level as u32 - 10,
+            muted: Some(false),
+        };
+        assert_eq!(only(&m.drag(at(902), on(level as u32 - 10))).want, sounds);
+    };
+    let taken = || {
+        let mut m = panel_of(to(80, false));
+        m.take(at(0));
+        m
+    };
+    // The pointer holds the bright wave, or has pulled it, and that was done or not.
+    let mut m = taken();
+    m.grab(at(1), on(80));
+    ends(&mut m, 80);
+    let pulled = |answers: bool| {
+        let mut m = taken();
+        m.grab(at(1), on(80));
+        let turn = m.drag(at(2), on(60));
+        if answers {
+            done(&mut m, 3, &turn);
+            tell(&mut m, 4, to(60, false));
+        }
+        m
+    };
+    ends(&mut pulled(true), 60);
+    ends(&mut pulled(false), 60);
+    // Another level at the same time: it is said once, and that it is muted.
+    ends(&mut pulled(true), 30);
+    // The keys have moved it, or something waits for Enter or for a second click.
+    let mut m = taken();
+    let turn = key(&mut m, down());
+    done(&mut m, 2, &turn);
+    tell(&mut m, 3, to(75, false));
+    ends(&mut m, 75);
+    let mut m = taken();
+    key(&mut m, LevelKey::Digit(4));
+    ends(&mut m, 80);
+    let mut m = panel_of(to(20, false));
+    m.take(at(0));
+    m.grab(at(1), on(90));
+    m.lets_go(at(2));
+    assert!(m.hand.unwrap().clicked);
+    ends(&mut m, 20);
+}
+
+/// `audio.level.muted`: only a mute that is new and from elsewhere does that.
+#[test]
+fn a_mute_of_its_own_leaves_the_level_in_the_hand() {
+    let muted = |muted| with(room(), "Box", |it| it.muted = Some(muted));
+    for pulls in [true, false] {
+        // The switch, or Alt N, while the level is in the hand.
+        let mut m = panel();
+        m.take(at(0));
+        let turn = if pulls {
+            m.grab(at(1), on(60));
+            m.drag(at(2), on(50))
+        } else {
+            m.level_key(at(2), down())
+        };
+        done(&mut m, 3, &turn);
+        let level = level_of(&turn);
+        let lower = |it: bool| with(muted(it), "Box", |it| it.level = Some(i64::from(level)));
+        tell(&mut m, 4, lower(false));
+        let turn = m.wish(at(5), Wish::Mute);
+        assert_eq!(only(&turn).want, Want::Mute(true));
+        done(&mut m, 6, &turn);
+        let said = tell(&mut m, 7, lower(true)).says;
+        assert!(
+            matches!(said[..], [Word::Muted { muted: true, .. }]),
+            "{said:?}"
+        );
+        assert!(m.is_held(id_of(&m, "Box")) && m.is_pulled() == pulls);
+        // The same once more, and that it sounds again, are no new mute.
+        tell(&mut m, 8, lower(true));
+        tell(&mut m, 9, lower(false));
+        assert!(m.is_held(id_of(&m, "Box")));
+    }
+    // It was muted when the hand took it.
+    let mut m = panel_of(muted(true));
+    m.take(at(0));
+    m.grab(at(1), on(60));
+    tell(
+        &mut m,
+        2,
+        with(muted(true), "Radio", |it| it.muted = Some(true)),
+    );
+    assert!(m.is_pulled());
+    // What Escape brings back was asked for here, and another hand may have the level by then.
+    let turn = m.drag(at(3), on(50));
+    done(&mut m, 4, &turn);
+    tell(
+        &mut m,
+        5,
+        with(muted(false), "Box", |it| it.level = Some(50)),
+    );
+    give_back(&mut m);
+    m.take(at(6));
+    m.grab(at(7), on(60));
+    tell(&mut m, 8, muted(true));
+    assert!(m.is_pulled());
+    // That hand may even have moved it, which ends the mute again once it is done.
+    for answered in [false, true] {
+        let mut m = panel_of(muted(true));
+        m.take(at(0));
+        let turn = key(&mut m, down());
+        done(&mut m, 1, &turn);
+        tell(
+            &mut m,
+            2,
+            with(muted(false), "Box", |it| it.level = Some(55)),
+        );
+        let back = give_back(&mut m);
+        m.take(at(3));
+        assert_eq!(key(&mut m, down()), Turn::nothing());
+        if answered {
+            done(&mut m, 4, &back);
+        }
+        assert_eq!(tell(&mut m, 5, muted(true)).says, []);
+        assert!(m.hand.is_some(), "answered: {answered}");
+    }
+    // Only taken by the keys: nothing waits, and Enter asks for nothing.
+    let mut m = panel();
+    m.take(at(0));
+    assert_eq!(tell(&mut m, 1, muted(true)), Turn::nothing());
+    assert!(m.hand.is_some());
+    assert_eq!(keep(&mut m), Turn::nothing());
+    // Moving the level of a microphone never opens it. It is said that it was shut.
+    let open = |open: bool| with(room(), "Desk", |it| it.muted = Some(!open));
+    let mut m = panel_of(open(true));
+    choose(&mut m, "Desk");
+    m.take(at(0));
+    m.grab(at(1), on(100));
+    let turn = tell(&mut m, 2, open(false));
+    assert_eq!(turn.says, [Word::ShutElsewhere(text("Desk"))]);
+    assert!(m.is_pulled());
+    assert!(matches!(
+        only(&m.drag(at(3), on(90))).want,
+        Want::Level {
+            to: 90,
+            muted: None
+        }
+    ));
+}
+
 /// `audio.level.click`: a click that is a jump waits for a second one or for Enter; a pull sets
 /// it when it lets go.
 #[test]

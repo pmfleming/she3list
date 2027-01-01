@@ -577,6 +577,7 @@ impl Model {
         if (output || microphone) && asked.is_none() {
             self.guard = until;
         }
+        let mut silenced = None;
         let mut i = 0;
         while i < self.things.len() {
             if let Some(new) = self.things.get(i) {
@@ -586,7 +587,7 @@ impl Model {
                         let silent = new.told.muted == Some(true);
                         // What Escape brings back was asked for here.
                         let own = match self.wait(new.id) {
-                            Some(wait) => wait.muted == Some(true),
+                            Some(wait) => wait.silences || wait.muted == Some(true),
                             None => false,
                         };
                         if changed && new.told.kind == Kind::Microphone {
@@ -605,11 +606,17 @@ impl Model {
                             }
                         } else if changed && silent && !is(muting, new.id) && !own {
                             self.hush = Some(Hush { id: new.id, until });
+                            if self.is_held(new.id) {
+                                silenced = Some(new.id);
+                            }
                         }
                     }
                 }
             }
             i = i.saturating_add(1);
+        }
+        if let Some(id) = silenced {
+            self.silence_hand(id, turn);
         }
     }
 

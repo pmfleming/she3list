@@ -86,6 +86,9 @@ pub struct Wait {
     pub level: u32,
     /// And whether it shall be muted.
     pub muted: Option<bool>,
+    /// One of its requests was to mute it. Until this is over, a mute that is told comes from
+    /// here, whatever is wanted by then.
+    pub silences: bool,
     /// See [`Mutes`].
     pub mutes: Mutes,
     /// The number of the last request about it.
@@ -227,11 +230,16 @@ impl Model {
                 _ => Want::Step((level as i64).saturating_sub(from as i64)),
             }
         };
+        let silenced = match self.wait(id) {
+            Some(wait) => wait.silences,
+            None => false,
+        };
         let ask = self.ask(Some(id), want);
         let wait = Wait {
             id,
             level,
             muted,
+            silences: silenced || muted == Some(true),
             mutes,
             ask: ask.number,
             sent: level,
@@ -616,13 +624,31 @@ impl Model {
         if self.is_own(id, level) {
             return;
         }
-        self.hand = None;
-        // What is on its way may still be done, and is then told like anything else. Nothing
-        // is sent after it.
-        self.put_wait(id, None);
-        self.own_levels = Vec::new();
+        self.take_from_hand(id);
         let name = self.name(id);
         turn.say(Word::LevelElsewhere { name, level });
+    }
+
+    /// Somebody else has muted what is in the hand. To go on, or only to let go, would let it
+    /// sound again, so the hand is empty from now on. What the keys have only taken stays: it
+    /// takes another key to move it.
+    pub(crate) fn silence_hand(&mut self, id: ThingId, turn: &mut Turn) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        if hand.beside.is_none() && !hand.moved && hand.typed.is_none() {
+            return;
+        }
+        self.take_from_hand(id);
+        turn.say(Word::MutedElsewhere(self.name(id)));
+    }
+
+    /// The hand has lost what it held to somebody else. What is on its way may still be done,
+    /// and is then told like anything else. Nothing is sent after it.
+    fn take_from_hand(&mut self, id: ThingId) {
+        self.hand = None;
+        self.put_wait(id, None);
+        self.own_levels = Vec::new();
     }
 
     /// Can this level come from what the pointer has asked for? Until the answer a level
@@ -1000,7 +1026,7 @@ impl Model {
 
     /// It was muted just now, not by this panel. The first key that would let it sound
     /// again does nothing.
-    fn is_hushed(&mut self, id: ThingId) -> bool {
+    pub(crate) fn is_hushed(&mut self, id: ThingId) -> bool {
         let Some(hush) = self.hush else {
             return false;
         };

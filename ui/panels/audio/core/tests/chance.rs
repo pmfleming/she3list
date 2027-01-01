@@ -14,7 +14,9 @@ mod common;
 use audio_core::gate::Gate;
 use audio_core::hand::{AWAY, BESIDE, Hand, LevelKey, Mutes, NEAR, Touch};
 use audio_core::level::{self, LEAP};
-use audio_core::model::{ANSWER_MS, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service};
+use audio_core::model::{
+    ANSWER_MS, Doing, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service,
+};
 use audio_core::news::Turn;
 use audio_core::seam::*;
 use audio_core::seats::{SEATS, window};
@@ -1092,6 +1094,22 @@ proptest! {
                 let asked = then.wait(hand.id).is_some();
                 prop_assert!(!m.is_pulled() || same || asked, "somebody else has set it");
                 prop_assert!(!over || !same || asked, "nobody has set it");
+            }
+            // audio.level.muted
+            let quiet = |it: &Word| matches!(it, Word::MutedElsewhere(_));
+            let quiet = turn.says.iter().any(quiet);
+            prop_assert!(!quiet || m.hand.is_none() && turn.asks.is_empty());
+            if let (Event::News(News::Told(_)), Some(hand)) = (event, then.hand)
+                && then.service == Service::Well
+                && m.is_held(hand.id)
+                && m.is_quiet(hand.id)
+                && !then.is_quiet(hand.id)
+            {
+                let wait = then.wait(hand.id).is_some_and(|it| it.silences);
+                let errand = then.errand.as_ref().map(|it| it.doing);
+                let own = wait || errand == Some(Doing::Muting(hand.id, true));
+                let waits = hand.moved || hand.typed.is_some() || then.is_pulled();
+                prop_assert!(own || !waits, "somebody else has muted it");
             }
             if let (Event::Drag(_), None) = (event, then.hand) {
                 prop_assert_eq!(&turn, &passes, "it holds nothing");
