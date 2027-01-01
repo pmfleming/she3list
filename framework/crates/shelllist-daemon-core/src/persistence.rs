@@ -32,7 +32,9 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Persistence {
     pub state: State,
-    /// Why it is not in use, for a person to read. Empty when it is ready.
+    /// Why it is not in use, for a person to read. When it is ready there is usually nothing
+    /// here. Otherwise it says that the last changes are lost, because the database was opened
+    /// without its log, or where a log lies that was not its own and was set aside.
     pub detail: String,
     /// The daemon goes on trying, and the database may come back by itself.
     pub retrying: bool,
@@ -47,15 +49,16 @@ pub struct Persistence {
 
 /// Data in a file of their own without snapshots. Nobody is asked about them: if the file
 /// is damaged or gone, they begin empty, and if only its log is, they go on without the last
-/// changes. One that is ready, was never replaced and has lost nothing is not mentioned.
+/// changes. One that is ready, was never replaced and has nothing to say in `detail` is not
+/// mentioned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     /// What the data are, such as `history`.
     pub name: String,
     /// `ready` or `without`, never `broken`.
     pub state: State,
-    /// Why the file is not in use, for a person to read. When it is ready: that the last
-    /// changes are lost, if the daemon went on without them, and otherwise empty.
+    /// Why the file is not in use, for a person to read. When it is ready, the same as
+    /// [`Persistence::detail`] says then.
     pub detail: String,
     /// The daemon goes on trying, and the file may come back by itself.
     pub retrying: bool,
