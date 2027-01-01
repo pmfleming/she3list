@@ -11,7 +11,7 @@
 //! sides see the same two blocks, so both come to the same answer, and no further byte has
 //! to say it. On a [`Mismatch`] the connection is closed, and nothing was read with the
 //! wrong types. Nobody negotiates, and nobody counts a version: the [`Fingerprint`] is made
-//! from the sources by [`fingerprint()`].
+//! from the sources by [`build_script`].
 //!
 //! **The frame.** A header of 15 bytes and a body, see [`Header`]. All numbers in a header
 //! have the high byte first. The header is outside the body, so one encoded event goes to
@@ -87,7 +87,7 @@ mod writer;
 pub use body::{Body, CannotRead, CannotWrite};
 pub(crate) use body::{as_codec, texts};
 pub use event::{Ended, Event, Never};
-pub use fingerprint::fingerprint;
+pub use fingerprint::{build_script, fingerprint};
 pub use frame::{BadFrame, FromCaller, FromDaemon, HEADER_BYTES, Header};
 pub use opening::{
     ApiName, FINGERPRINT_BYTES, Fingerprint, MARK, Mismatch, NAME_BYTES, OPENING_BYTES, Opening,

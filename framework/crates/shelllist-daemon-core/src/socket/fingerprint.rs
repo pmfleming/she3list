@@ -1,12 +1,13 @@
 //! How the fingerprint of an api is made. For the build script of an api crate.
 use std::{
-    fs, io,
+    env, fs, io,
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
 use super::Fingerprint;
+use crate::manifest::Manifest;
 
 macro_rules! sources {
     ($($path:literal),+ $(,)?) => {
@@ -30,6 +31,7 @@ const CORE: &[(&str, &str)] = sources![
     "jsonl_wire.rs",
     "lib.rs",
     "made_up.rs",
+    "manifest.rs",
     "operation.rs",
     "protocol.rs",
     "socket/body.rs",
@@ -62,30 +64,7 @@ type File = (String, String, Vec<u8>);
 /// missing or empty, a crate named twice and a symbolic link are errors, because a
 /// wrong path must not give a fingerprint that never changes.
 ///
-/// A build script calls it like this:
-///
-/// ```no_run
-/// # // build.rs of the crate `bar-api`, which uses types of `app-api`
-/// use shelllist_daemon_core::socket::fingerprint;
-///
-/// fn main() -> std::io::Result<()> {
-///     let crates = [("bar-api", "src"), ("app-api", "../app/src")];
-///     for (_, folder) in crates {
-///         println!("cargo::rerun-if-changed={folder}");
-///     }
-///     println!("cargo::rustc-env=API_FINGERPRINT={}", fingerprint(&crates)?);
-///     Ok(())
-/// }
-/// ```
-///
-/// and the crate has it as a constant:
-///
-/// ```ignore
-/// pub const OPENING: Opening = Opening {
-///     name: ApiName::new("bar-api"),
-///     fingerprint: Fingerprint::from_hex(env!("API_FINGERPRINT")),
-/// };
-/// ```
+/// [`build_script`] finds the crates by itself.
 pub fn fingerprint<P: AsRef<Path>>(crates: &[(&str, P)]) -> io::Result<Fingerprint> {
     let mut files = Vec::new();
     for (at, (name, folder)) in crates.iter().enumerate() {
@@ -99,6 +78,65 @@ pub fn fingerprint<P: AsRef<Path>>(crates: &[(&str, P)]) -> io::Result<Fingerpri
         }
     }
     Ok(of(files, CORE, MANIFEST))
+}
+
+/// All that the build script of an api crate has to do:
+///
+/// ```no_run
+/// fn main() -> std::io::Result<()> {
+///     shelllist_daemon_core::socket::build_script()
+/// }
+/// ```
+///
+/// It gives [`on_socket!`](crate::on_socket) the fingerprint of the crate, and has it made
+/// again when a source changes. Which other crates count is read from the `Cargo.toml`: all
+/// that are folders here, and what those use. So nobody can forget the one whose type a
+/// message has.
+pub fn build_script() -> io::Result<()> {
+    let folder = env::var_os("CARGO_MANIFEST_DIR")
+        .ok_or_else(|| io::Error::other("this is for a build script"))?;
+    let crates = crates_of(Path::new(&folder))?;
+    for (_, folder) in &crates {
+        for read in [folder.join("src"), folder.join("Cargo.toml")] {
+            println!("cargo::rerun-if-changed={}", read.display());
+        }
+    }
+    let sources: Vec<_> = (crates.iter())
+        .map(|(name, folder)| (name.as_str(), folder.join("src")))
+        .collect();
+    println!(
+        "cargo::rustc-env=API_FINGERPRINT={}",
+        fingerprint(&sources)?
+    );
+    Ok(())
+}
+
+/// The crate in a folder and every crate in a folder that it uses, without this one: that
+/// counts always.
+fn crates_of(folder: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut crates: Vec<(String, PathBuf)> = Vec::new();
+    let mut waiting = vec![folder.to_owned()];
+    while let Some(folder) = waiting.pop() {
+        let folder = folder.canonicalize()?;
+        let file = folder.join("Cargo.toml");
+        let manifest = Manifest::read(&fs::read_to_string(&file)?);
+        let known = crates.iter().any(|(_, known)| *known == folder);
+        if known || manifest.name == env!("CARGO_PKG_NAME") {
+            continue;
+        }
+        for used in manifest.depends {
+            if used.of_workspace {
+                let what = format!(
+                    "say here where `{}` comes from, not in the workspace",
+                    used.name
+                );
+                return Err(wrong(&file, &what));
+            }
+            waiting.extend(used.path.map(|path| folder.join(path)));
+        }
+        crates.push((manifest.name, folder));
+    }
+    Ok(crates)
 }
 
 fn wrong(path: &Path, what: &str) -> io::Error {
@@ -170,6 +208,64 @@ mod tests {
         }
         assert_eq!(found.len(), CORE.len(), "a file is listed twice");
         Ok(())
+    }
+
+    /// Crates in a folder of their own, each with its manifest.
+    fn with_crates(
+        crates: &[(&str, &str)],
+        check: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let directory = crate::file::tests::Directory::new();
+        for (name, depends) in crates {
+            let folder = directory.0.join(name);
+            fs::create_dir_all(folder.join("src"))?;
+            fs::write(folder.join("src/lib.rs"), name)?;
+            let manifest = format!("[package]\nname = \"{name}\"\n[dependencies]\n{depends}");
+            fs::write(folder.join("Cargo.toml"), manifest)?;
+        }
+        check(&directory.0)
+    }
+
+    #[test]
+    fn the_crates_that_an_api_uses_are_found() -> io::Result<()> {
+        let crates = [
+            (
+                "bar-api",
+                "app-api = { path = \"../app-api\" }\nserde = \"1\"\n\
+                 shelllist-daemon-core = { path = \"../shelllist-daemon-core\" }",
+            ),
+            ("app-api", "words = { path = \"../words\" }"),
+            ("words", "app-api = { path = \"../app-api\" }"),
+            ("other-api", ""),
+            (
+                "shelllist-daemon-core",
+                "other-api = { path = \"../other-api\" }",
+            ),
+        ];
+        with_crates(&crates, |all| {
+            let found = crates_of(&all.join("bar-api"))?;
+            let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["bar-api", "app-api", "words"]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_crate_that_cannot_be_found_is_an_error() -> io::Result<()> {
+        let crates = [
+            ("first", "app-api.workspace = true"),
+            ("second", "app-api = { path = \"../app-api\" }"),
+        ];
+        with_crates(&crates, |all| {
+            let error = crates_of(&all.join("first")).unwrap_err();
+            assert!(
+                error.to_string().starts_with("say here where `app-api`"),
+                "{error}"
+            );
+            let error = crates_of(&all.join("second")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            Ok(())
+        })
     }
 
     #[test]
