@@ -165,7 +165,7 @@ impl<P: Looks> PanelView<P> {
             (field.zone == Zone::Question) == question && self.engine.field_seen(*place)
         });
         let fields = fields.map(|(_, field)| {
-            let name = self.words(field.name);
+            let name = self.panel.told_as(field);
             let kind = Kind::Field { name, words: None };
             Described::new(kind).asleep(self.why_off(field))
         });

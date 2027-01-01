@@ -308,9 +308,8 @@ impl TimeWeather {
             return Pictured::nothing();
         };
         let voice = self.voice();
-        // Its field gives it the name that the status line has for it too.
         let name = match (field, self.model.tab) {
-            (Some((field, _)), _) => self.words.text(field.name).into(),
+            (Some((field, _)), _) => self.told_as(field),
             (None, Tab::Time) => self.words.show("The time there"),
             (None, Tab::Weather) => self.words.show("The weather there"),
         };
@@ -670,6 +669,14 @@ impl Looks for TimeWeather {
                 Piece::Plain(Art::Bin.into()),
             ],
             text: self.words.fill("Remove {}?", &[&name]).into(),
+        }
+    }
+
+    /// The tab has the same name as the field under it.
+    fn told_as(&self, field: &Field) -> SharedString {
+        match field.id {
+            CLOCK => self.words.show("Time there"),
+            _ => self.words.text(field.name).into(),
         }
     }
 
