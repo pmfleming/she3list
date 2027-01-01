@@ -540,8 +540,9 @@ on the screen, the clock and what the owner did (`Onlooker`), and not by the gua
 
 ## 5. What the owner decided
 
-These were questions. The owner answered them on 31 December 2026; the answer is in quotes.
-What is still to be built is said with each one, and where.
+These were questions. The owner answered the first twelve on 31 December 2026, with the answer in
+quotes, and those after them on 1 January 2027. What is still to be built is said with each
+one, and where.
 
 1. **What is "off" for a level?** "Remember it." A level that is off keeps its number and its
    mode. The panel is built so. **Daemon:** a switch for each level, `warning_enabled` and
@@ -594,6 +595,16 @@ What is still to be built is said with each one, and where.
     coloured. A small amber sign stands before a countdown and before "Blocked", "Held" and
     "Limited" at the end of a row. **Kit:** not built. It changes the pictures of every panel,
     so it is done once for all of them. Until then these words are amber here.
+13. **How long is a key still meant for what is gone?** It stays at two seconds, and the first
+    Enter does nothing however late it comes (section 1). The panel is built so. It is known what
+    this costs on each side.
+    - *Too short.* The row *Suspend*, `ON_BATTERY` is open and a 4 is typed. The daemon says that
+      automatic sleep is not available (`dozes = false`), so the field is gone. 2.1 seconds later
+      ↓ goes to *Hibernate*, for it moves the marker and so ends the guard, and Enter
+      hibernates.
+    - *Too long.* An Enter that somebody presses on purpose, long after the line has told of the
+      loss, does nothing the first time. The same key pressed again and again within two seconds
+      goes on doing nothing.
 
 One more answer was given for every panel. **What do Tab and Shift Tab do with what is in the
 hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
@@ -602,19 +613,10 @@ numbers of *Levels* in section 1.
 
 ## 6. Waiting for the owner
 
-Both are about what news takes away (section 1). Nothing of them is changed until there is an
+This is about what news takes away (section 1). Nothing of it is changed until there is an
 answer; the panel does what is written here.
 
-1. **How long is a key still meant for what is gone?** Two seconds, and the first Enter however
-   late it comes. This has a cost on each side.
-   - *Too short.* The row *Suspend*, `ON_BATTERY` is open and a 4 is typed. The daemon says that
-     automatic sleep is not available (`dozes = false`), so the field is gone. 2.1 seconds later
-     ↓ goes to *Hibernate*, for it moves the marker and so ends the guard, and Enter
-     hibernates. Is two seconds enough when that is what comes of it?
-   - *Too long.* An Enter that somebody presses on purpose, long after the line has told of the
-     loss, does nothing the first time. The same key pressed again and again within two seconds
-     goes on doing nothing.
-2. **Is a press of the pointer meant for what was there, too?** Today it does what the thing
+1. **Is a press of the pointer meant for what was there, too?** Today it does what the thing
    under it does. The row *Balanced* with its page open; the battery is taken out, the modes go
    with it, and *Lock* is chosen. The large button has not moved, and a click that was on its
    way to "Use Balanced" locks the computer. On other rows it could be *Suspend*. A guard like
