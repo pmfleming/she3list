@@ -52,6 +52,8 @@ const LEFT_BY_BLUER: usize = 2;
 /// what BlueZ or obexd has not answered by then is broken off, as when a process ends. The
 /// remaining time is for a question to PipeWire and for the disk. What did not end in time is
 /// in the log. Only a thread that hangs in such work can be left then, until the process ends.
+/// If the system has no thread to give for the last wait, this does not wait for the threads:
+/// they are told to end, and that is in the log.
 ///
 /// Whoever drops this instead of waiting for it ends the daemon as well, but without the usual
 /// clean-up.
@@ -208,8 +210,16 @@ impl Threads {
                 runtime.shutdown_timeout(limit.saturating_duration_since(Instant::now()));
                 let _ = done.send(Instant::now() < limit);
             });
-        // Without that thread the others are told to end when this is dropped.
-        let (Ok(last), Some(runtime)) = (last, self.0.take()) else {
+        let last = match last {
+            Ok(last) => last,
+            Err(error) => {
+                // The runtime stays here, and the others are told to end when this is
+                // dropped. They must not be waited for on a thread of the caller.
+                tracing::warn!(%error, "no thread to wait for the end of the others");
+                return false;
+            }
+        };
+        let Some(runtime) = self.0.take() else {
             return false;
         };
         let _ = give.send(runtime);
@@ -276,6 +286,54 @@ mod tests {
         // First: otherwise the test would hang here instead of failing.
         release.send(()).unwrap();
         ended.expect("the stop waits for the caller").unwrap();
+    }
+
+    /// The daemon may have no more threads when it stops. This needs a process of its own,
+    /// because the limit is for all threads of one.
+    #[test]
+    fn a_stop_without_another_thread_ends() {
+        const NAME: &str = "daemon::run::tests::a_stop_without_another_thread_ends";
+        const INSIDE: &str = "BT_DAEMON_TEST_NO_THREADS";
+        if std::env::var_os(INSIDE).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (held, left) = oneshot::channel::<()>();
+        let daemon = |stop: Stop| async move {
+            tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await
+            });
+            stop.await;
+            (Ok(()), Left::default())
+        };
+        let stop = async {
+            use rustix::process::{Resource, Rlimit, setrlimit};
+            let none = Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            };
+            setrlimit(Resource::Nproc, none).unwrap();
+            let one = std::thread::Builder::new().spawn(|| ());
+            assert!(one.is_err(), "the limit does not hold for this user");
+        };
+        let caller = Builder::new_current_thread().enable_time().build().unwrap();
+        caller.block_on(async {
+            bounded(LIMITS, daemon, stop).await.unwrap();
+            // The threads were told to end, with what was left on them.
+            let gone = tokio::time::timeout(Duration::from_secs(5), left).await;
+            assert!(gone.expect("the threads go on").is_err());
+        });
     }
 
     /// The time runs from the moment at which the daemon begins to end, also by itself.
