@@ -53,8 +53,9 @@ shelllist_daemon_core::declare_api! {
             },
         }
         /// Ends the inventory or the cleanup that is under way, whoever began it, at its next
-        /// step. What was removed stays removed. After one that the daemon began by itself it
-        /// begins nothing by itself for an hour. The answer says whether there was one.
+        /// step. What was removed stays removed, and what was measured for a person is kept as
+        /// an inventory that is not `complete`. After work that the daemon began by itself it
+        /// begins nothing by itself for an hour. The answer says whether there was any.
         Cancel {
             name: "storage.cancel", params: (), result: bool,
             handler: cancel, policy: EFFECT, example: (), result_example: true,

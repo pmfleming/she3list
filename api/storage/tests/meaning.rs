@@ -130,14 +130,19 @@ fn a_pin_holds_for_everything_below_it_and_for_nothing_beside_it() {
 #[test]
 fn every_method_says_what_it_does() {
     for method in Method::ALL {
-        let policy = method.policy().expect(method.name());
+        let policy = method.policy();
         let expected = match method {
             Method::State | Method::Inventory | Method::History => ExecutionMode::Read,
             Method::Scan | Method::Clean | Method::Cancel | Method::SetPolicy => {
                 ExecutionMode::Effect
             }
         };
-        assert_eq!(policy.execution, expected, "{}", method.name());
+        assert_eq!(
+            policy.map(|it| it.execution),
+            Some(expected),
+            "{}",
+            method.name()
+        );
     }
 }
 
