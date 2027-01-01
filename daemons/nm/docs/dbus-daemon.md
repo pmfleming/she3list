@@ -526,6 +526,8 @@ ExecStart=<package>/bin/nm-daemon daemon
 
 The package installs `share/dbus-1/services/org.laufan.NmDaemon.service` alongside the user unit. A session-bus call asks systemd to start `nm-daemon.service` and waits for `BusName=org.laufan.NmDaemon`, avoiding daemon/frontend ordering races in Hyprland sessions. The unit can still be enabled at `default.target` for eager login startup.
 
+After an error the unit never gives up, and waits longer before each new start, from 2 to 30 seconds ([how](../../README.md#when-a-daemon-ends-with-an-error)).
+
 ## Implementation status
 
 Implemented here:
