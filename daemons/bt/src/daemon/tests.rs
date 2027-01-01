@@ -272,7 +272,7 @@ async fn failed_scan_stop_is_reported_and_remains_retryable() {
             let stopped = scans.stop(Some(&id), "owner").await;
             assert!(matches!(stopped, Err(Refused::Failed { .. })));
             assert!(scans.contains(&id));
-            assert_eq!(going_on(&scans), [id.clone()]);
+            assert_eq!(going_on(&scans), std::slice::from_ref(&id));
             assert!(!steps.borrow().state.is_over());
             fail.store(false, Ordering::SeqCst);
             assert_eq!(scans.stop(Some(&id), "owner").await.unwrap().len(), 1);

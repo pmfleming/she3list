@@ -230,7 +230,7 @@ impl Collection {
     ) -> Result<(OwnedObjectPath, OwnedObjectPath), Error> {
         assert!(replace);
         let attributes = &properties["org.freedesktop.Secret.Item.Attributes"];
-        let attributes = attributes.try_clone().map_err(zbus::Error::from)?;
+        let attributes = attributes.try_clone()?;
         let attributes = HashMap::<String, String>::try_from(attributes).unwrap();
         let number = {
             let mut kept = self.0.kept();

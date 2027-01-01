@@ -967,9 +967,12 @@ mod tests {
     use bt_api::refusals::Fault;
     use shelllist_daemon_tokio::frames::{refusal, say};
 
+    /// Every state of a transfer that was told, in order.
+    type Told = Arc<StdMutex<Vec<File>>>;
+
     /// What is told of a transfer, and the transfer.
-    fn told() -> (Arc<StdMutex<Vec<File>>>, Progress<impl FnMut(&File)>) {
-        let told = Arc::<StdMutex<Vec<File>>>::default();
+    fn told() -> (Told, Progress<impl FnMut(&File)>) {
+        let told = Told::default();
         let tell = Arc::clone(&told);
         let file = outgoing("request", "peer", "file", 1);
         let progress = Progress::new(file, move |file: &File| {

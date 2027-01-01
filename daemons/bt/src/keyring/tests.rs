@@ -259,9 +259,10 @@ async fn a_keyring_that_wants_to_ask_first_is_not_let() {
     rig.nobody_was_asked();
 
     // It has no place for anything: that is as good as none.
-    let mut kept = rig.store.kept();
-    (kept.asks, kept.homeless) = (false, true);
-    drop(kept);
+    {
+        let mut kept = rig.store.kept();
+        (kept.asks, kept.homeless) = (false, true);
+    }
     let saved = rig.keyring.save("speaker", key(2)).await;
     assert_eq!(said(saved), Trouble::KeyringAway);
     rig.store.say(&service).await;
