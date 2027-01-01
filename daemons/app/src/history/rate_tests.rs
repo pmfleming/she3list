@@ -299,8 +299,7 @@ async fn readings_that_do_not_quite_meet_are_still_one_point() {
     assert_eq!(bytes, measured);
 }
 
-/// Time in which nothing was measured stays a gap, and a clock that was put back does not
-/// make a point of the past longer.
+/// Time in which nothing was measured stays a gap.
 #[tokio::test]
 async fn a_real_gap_is_not_closed() {
     let mut recorder = Recorder::new(0).await;
@@ -313,4 +312,44 @@ async fn a_real_gap_is_not_closed() {
         .map(|point| (point.timestamp_ms - recorder.began, point.duration_ms))
         .collect();
     assert_eq!(found, [(10_000, 10_000), (15_000, 2_000)]);
+}
+
+impl Recorder {
+    /// The points in milliseconds after the beginning, and the bytes of each.
+    async fn points(&mut self) -> Vec<(u64, u64, u64)> {
+        self.history.flush(true).await.unwrap();
+        let page = self.ask().await;
+        let points = page.points.iter().map(|point| {
+            (
+                point.timestamp_ms - self.began,
+                point.duration_ms,
+                point.resources.storage.logical_read_bytes,
+            )
+        });
+        points.collect()
+    }
+}
+
+/// The clock on the wall was put back by a second between two readings. One second has its
+/// figures already, and the later reading counts for the other three.
+#[tokio::test]
+async fn a_clock_put_back_a_little_makes_no_second_point_for_one_time() {
+    let mut recorder = Recorder::new(0).await;
+    recorder.pass(10_000, Rate::Watched).await;
+    recorder.measured(3_000, 4_000, Rate::Watched).await;
+    assert_eq!(recorder.points().await, [(13_000, 13_000, 13_000)]);
+}
+
+/// A reading that ends before the last one did is not joined to it: it would have a
+/// negative length.
+#[tokio::test]
+async fn a_reading_that_ends_before_the_last_one_keeps_its_own_time() {
+    let mut recorder = Recorder::new(0).await;
+    recorder.pass(10_000, Rate::Watched).await;
+    recorder.time -= 100;
+    recorder.measured(0, 300, Rate::Watched).await;
+    assert_eq!(
+        recorder.points().await,
+        [(9_900, 300, 300), (10_000, 10_000, 10_000)]
+    );
 }

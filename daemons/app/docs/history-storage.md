@@ -53,6 +53,8 @@ Distances between points are therefore uneven, and every point says how long it 
 point never crosses a full minute. So when the rate changes there is no gap and no second
 point for the same time, and what a piece of a minute is never becomes coarser later.
 Summaries weigh by duration, sums are split by it, and a page counts points and not time.
+If the clock is put back by less than a reading is long, only the rest of that reading makes a
+point. If it is put back further, some times have two points.
 Energy goes to its minute at either rate, so the sum over the whole time is the same. Only that
 is tested: a question whose window cuts through a reading can differ at the two rates, by the
 energy of one reading at each end, which is a minute's at most.

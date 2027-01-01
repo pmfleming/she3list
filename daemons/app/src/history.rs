@@ -461,7 +461,11 @@ impl PendingBuckets {
             &usage.energy.energy_confidence,
         );
         let sample_start = timestamp_ms.saturating_sub(duration_ms);
-        let mut start = sample_start.max(timestamp_ms.saturating_sub(RETENTION_MILLISECONDS));
+        // If the clock was put back a little, the first part of the reading has its point.
+        let told = self.read_until.filter(|last| *last < timestamp_ms);
+        let mut start = sample_start
+            .max(told.unwrap_or_default())
+            .max(timestamp_ms.saturating_sub(RETENTION_MILLISECONDS));
         while start < timestamp_ms {
             let rate = if self.watched == Some(minute(start)) {
                 Rate::Watched
