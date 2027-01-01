@@ -440,3 +440,17 @@ mod faulty {
         no_faults([examples_of_call::<Large>()]);
     }
 }
+
+/// A listener gives each call to a task of its own, whoever the daemon and the caller are.
+#[test]
+fn an_answer_can_be_waited_for_on_any_thread() {
+    fn sends<T: Send>(work: T) -> T {
+        work
+    }
+    fn answer<H: keys::Handler>(handler: &H, caller: H::Caller) -> impl Future {
+        let body = keys::Method::Names.example().unwrap();
+        let request = keys::Request::read(keys::Method::Names, &body).unwrap();
+        sends(request.answer(handler, caller))
+    }
+    now(answer(&Keys, 1));
+}

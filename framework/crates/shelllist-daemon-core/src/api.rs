@@ -47,8 +47,8 @@
 //!
 //! # A type that contains itself
 //!
-//! does not cross the socket. The encoder goes as deep as the bytes say, so a few thousand of
-//! them would end the process that reads them. Send a list whose entries name their parent.
+//! does not cross the socket. The reader goes as deep as the bytes say, and three thousand of
+//! them end an unoptimised program. Send a list whose entries name their parent.
 use std::{collections::BTreeSet, fmt::Debug};
 
 use serde::{Serialize, de::DeserializeOwned};
