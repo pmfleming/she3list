@@ -880,7 +880,9 @@ impl Media {
         };
         let mut acts = self.wish(wish);
         if self.open == Some(PLACE) {
-            acts.push(self.put_place());
+            // Before the drawing, which must be no news to the engine, or Escape would
+            // give it.
+            acts.insert(0, self.put_place());
         }
         acts
     }
