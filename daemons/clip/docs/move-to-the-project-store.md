@@ -118,7 +118,7 @@ Built as described in [the store of today](../src/history_store/README.md#conten
 * The limit of all bytes together stays with the daemon; the store counts rows only.
 
 This also opens the way to handing content to a caller as a path or an open file instead
-of one long line of JSON; see `api/clip`, "Large messages".
+of one large message; see `api/clip`.
 
 What clip has on disk already, beside the database:
 
@@ -202,7 +202,7 @@ closed it, `run` ends with an error and systemd starts the daemon again. With th
 new start in between. It should be:
 
 * **Works:** putting text, images and files on the clipboard (`publishText`,
-  `publishFiles`, D-Bus `Publish`), also as sensitive content, which never touches the
+  `publishFiles`, `publish`), also as sensitive content, which never touches the
   history; screenshots; sessions; settings; status and events. A publication that could
   not be recorded says so; it is not an error of the publication.
 * **Refused with a reason**, never answered as if the history were empty: `history.query`,

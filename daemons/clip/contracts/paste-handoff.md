@@ -1,12 +1,12 @@
 # Paste handoff lifetime
 
 Normal paste, image-as-file and save-and-paste publish before arming a paste
-session. `clipboard.session.hidden` remains a single-use acknowledgement; its
+session. `SessionHidden` remains a single-use acknowledgement; its
 response precedes the delayed compositor dispatch.
 
 After that acknowledgement, a frontend must keep its connection alive while the
-picker is hidden. `clipboard.session.wait {session_id}` observes the owned hidden
-session and returns `session.state = "finished"` only when its dispatch task has
+picker is hidden. `SessionWait`, with the id of the session, observes the owned hidden
+session and answers with the state `Finished` only when its dispatch task has
 finished. It does not publish, arm, hide, replay or detach any work. “Finished”
 means the dispatch attempt ended, not that the target application consumed the
 clipboard. Existing manual-paste notification behavior remains.
