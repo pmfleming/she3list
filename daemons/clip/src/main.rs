@@ -2,12 +2,12 @@ use std::io::IsTerminal;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use tokio::io::AsyncReadExt;
 use tracing_subscriber::EnvFilter;
 
+use clip_api::params::FileSelectionOperation;
 use clip_daemon::{
     Config,
-    backend::{ClipboardBackend, MAX_WAYLAND_SELECTION_BYTES},
+    backend::ClipboardBackend,
     client,
     history::HistoryBackend,
     history_store::HistoryStore,
@@ -22,15 +22,22 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run clipboard capture and D-Bus with embedded Turso history storage.
+    /// Run clipboard capture and the socket with embedded Turso history storage.
     Daemon,
-    /// Bridge JSON Lines on stdin/stdout to the session service.
-    Client,
     /// Publish stdin to the clipboard through the running daemon.
     Publish {
         /// MIME type of the stdin content.
         #[arg(long)]
         mime: String,
+    },
+    /// Put files on the clipboard through the running daemon, as a file manager does.
+    PublishFiles {
+        /// Whoever pastes them moves them.
+        #[arg(long)]
+        cut: bool,
+        /// Absolute paths, at most 100.
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
     },
     /// Start a daemon-owned screenshot (region selection by default).
     Screenshot {
@@ -53,17 +60,6 @@ enum Command {
     /// history is wiped the next time. Use after exporting when a store can no longer be
     /// opened.
     ResetStore,
-    /// Print stable protocol metadata and fixtures.
-    Debug {
-        #[command(subcommand)]
-        command: DebugCommand,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-enum DebugCommand {
-    ProtocolRegistry,
-    ContractFixture,
 }
 
 #[tokio::main]
@@ -86,9 +82,20 @@ async fn run(command: Command) -> Result<()> {
             let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
             clip_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
-        Command::Client => client::run().await,
-        Command::Publish { mime } => publish_stdin(&mime).await,
-        Command::Screenshot { screen, annotate } => client::screenshot(screen, annotate).await,
+        Command::Publish { mime } => {
+            asked(move |runtime_dir| client::publish(runtime_dir, mime, std::io::stdin())).await
+        }
+        Command::PublishFiles { cut, paths } => {
+            let operation = if cut {
+                FileSelectionOperation::Cut
+            } else {
+                FileSelectionOperation::Copy
+            };
+            asked(move |runtime_dir| client::publish_files(runtime_dir, operation, paths)).await
+        }
+        Command::Screenshot { screen, annotate } => {
+            asked(move |runtime_dir| client::screenshot(runtime_dir, screen, annotate)).await
+        }
         Command::StoreStatus => store_status().await,
         Command::ExportHistory { output } => {
             offline_store(move |store| {
@@ -110,7 +117,6 @@ async fn run(command: Command) -> Result<()> {
             .await
         }
         Command::ResetStore => tokio::task::spawn_blocking(reset_store).await?,
-        Command::Debug { command } => print_debug(command),
     }
 }
 
@@ -130,26 +136,12 @@ fn reset_store() -> Result<()> {
     Ok(())
 }
 
-fn print_debug(command: DebugCommand) -> Result<()> {
-    let value = match command {
-        DebugCommand::ProtocolRegistry => clip_api::registry(),
-        DebugCommand::ContractFixture => clip_api::fixtures::contract_fixture()?,
-    };
-    println!("{}", serde_json::to_string_pretty(&value)?);
-    Ok(())
-}
-
-async fn publish_stdin(mime: &str) -> Result<()> {
-    let mut bytes = Vec::new();
-    tokio::io::stdin()
-        .take(MAX_WAYLAND_SELECTION_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= MAX_WAYLAND_SELECTION_BYTES,
-        "stdin exceeds the hard clipboard limit of {MAX_WAYLAND_SELECTION_BYTES} bytes"
-    );
-    client::publish(mime, bytes).await
+/// Ask the running daemon, away from the runtime.
+async fn asked(
+    question: impl FnOnce(Option<&std::path::Path>) -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let runtime_dir = Config::from_environment().runtime_dir;
+    tokio::task::spawn_blocking(move || question(runtime_dir.as_deref())).await?
 }
 
 /// Run `work` on the history store without a daemon. The store's owner lock
@@ -169,9 +161,8 @@ async fn store_status() -> Result<()> {
     let backend = open_backend().await?;
     let status = backend.status().await;
     // Never print clipboard IDs, previews, MIME values, or content.
-    let report = serde_json::to_string_pretty(&status);
     let shutdown = backend.shutdown().await;
-    println!("{}", report?);
+    println!("engine: {}\nstate: {}", status.engine, status.detail);
     shutdown?;
     anyhow::ensure!(status.available, "History store is unavailable");
     Ok(())

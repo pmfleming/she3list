@@ -1,9 +1,13 @@
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
+use shelllist_daemon_core::socket::Secret;
 use wl_clipboard_rs::copy::{ClipboardType, MimeSource, MimeType, Options, Seat, Source};
 
-use crate::backend::{
-    BackendError, BackendErrorKind, BackendResult, operation_error as selection_io_error,
+use crate::{
+    backend::{
+        BackendError, BackendErrorKind, BackendResult, operation_error as selection_io_error,
+    },
+    model::FileSelectionOperation,
 };
 
 pub use crate::backend::MAX_WAYLAND_SELECTION_BYTES;
@@ -13,7 +17,7 @@ pub use clear::Uncleared;
 
 pub trait SelectionPublisher: Send + Sync {
     fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()>;
-    fn publish_sensitive(&self, _bytes: Vec<u8>, _seconds: u16) -> BackendResult<()> {
+    fn publish_sensitive(&self, _text: Secret<String>, _seconds: u16) -> BackendResult<()> {
         Err(selection_error(
             "Sensitive clipboard publication unavailable".into(),
         ))
@@ -42,8 +46,8 @@ impl SelectionPublisher for WaylandSelectionPublisher {
         clear::clear()
     }
 
-    fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
-        secret::publish(bytes, seconds).map_err(selection_error)
+    fn publish_sensitive(&self, text: Secret<String>, seconds: u16) -> BackendResult<()> {
+        secret::publish(text, seconds).map_err(selection_error)
     }
 
     fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
@@ -148,9 +152,9 @@ impl SelectionService {
         self.publisher.clear()
     }
 
-    pub fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
-        validate_sensitive(&bytes, seconds).map_err(crate::backend::invalid_data)?;
-        self.publisher.publish_sensitive(bytes, seconds)
+    pub fn publish_sensitive(&self, text: Secret<String>, seconds: u16) -> BackendResult<()> {
+        validate_sensitive(&text, seconds).map_err(crate::backend::invalid_data)?;
+        self.publisher.publish_sensitive(text, seconds)
     }
 
     pub fn publish_file_link(&self, uri: Vec<u8>, configured_limit: u64) -> BackendResult<()> {
@@ -160,16 +164,11 @@ impl SelectionService {
 
     pub fn publish_files(
         &self,
-        operation: &str,
+        operation: FileSelectionOperation,
         uri_list: Vec<u8>,
         configured_limit: u64,
     ) -> BackendResult<()> {
-        if !matches!(operation, "copy" | "cut") {
-            return Err(BackendError::new(
-                BackendErrorKind::InvalidData,
-                "File selection operation must be copy or cut",
-            ));
-        }
+        let operation = file_word(operation);
         // This payload includes the entire URI list plus its operation header.
         validate_size(
             uri_list.len() as u64 + operation.len() as u64 + 1,
@@ -191,12 +190,16 @@ impl SelectionService {
     }
 }
 
-pub(crate) fn validate_sensitive(bytes: &[u8], seconds: u16) -> Result<(), &'static str> {
-    if !(1..=256).contains(&bytes.len())
-        || std::str::from_utf8(bytes).is_err()
-        || (seconds != 0 && !(10..=300).contains(&seconds))
+/// How many bytes a password may have.
+pub(crate) const SENSITIVE_BYTES: std::ops::RangeInclusive<usize> = 1..=256;
+/// After how many seconds it goes, unless it stays.
+pub(crate) const SENSITIVE_SECONDS: std::ops::RangeInclusive<u16> = 10..=300;
+
+fn validate_sensitive(text: &Secret<String>, seconds: u16) -> Result<(), &'static str> {
+    if !SENSITIVE_BYTES.contains(&text.reveal_secret().len())
+        || (seconds != 0 && !SENSITIVE_SECONDS.contains(&seconds))
     {
-        return Err("Sensitive text must be 1–256 UTF-8 bytes; expiry must be 0 or 10–300 seconds");
+        return Err("Sensitive text must be 1–256 bytes; expiry must be 0 or 10–300 seconds");
     }
     Ok(())
 }
@@ -232,7 +235,7 @@ pub(crate) fn validate_size(size: u64, configured_limit: u64) -> BackendResult<(
     let limit = effective_limit(configured_limit);
     if size > limit {
         return Err(BackendError::new(
-            BackendErrorKind::InvalidData,
+            BackendErrorKind::TooLarge { most: limit },
             format!(
                 "Clipboard entry is {size} bytes; Wayland publishing is limited to {limit} bytes"
             ),
@@ -242,7 +245,7 @@ pub(crate) fn validate_size(size: u64, configured_limit: u64) -> BackendResult<(
 }
 
 fn validate_mime(mime: &str) -> BackendResult<()> {
-    (valid_mime_ascii(mime) && valid_mime_essence(mime))
+    is_mime(mime)
         .then_some(())
         .ok_or_else(|| {
             BackendError::new(
@@ -250,6 +253,10 @@ fn validate_mime(mime: &str) -> BackendResult<()> {
                 "Clipboard MIME type is invalid for Wayland publishing",
             )
         })
+}
+
+pub(crate) fn is_mime(mime: &str) -> bool {
+    valid_mime_ascii(mime) && valid_mime_essence(mime)
 }
 
 fn valid_mime_ascii(mime: &str) -> bool {
@@ -276,6 +283,14 @@ fn valid_mime_token(value: &str) -> bool {
                     b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
                 )
         })
+}
+
+/// How a file manager says what is to become of the files.
+pub(crate) const fn file_word(operation: FileSelectionOperation) -> &'static str {
+    match operation {
+        FileSelectionOperation::Copy => "copy",
+        FileSelectionOperation::Cut => "cut",
+    }
 }
 
 fn selection_error(message: String) -> BackendError {
@@ -318,6 +333,7 @@ mod tests {
 
     #[test]
     fn unsafe_content_is_rejected_before_publication() {
+        use crate::model::FileSelectionOperation::{Copy, Cut};
         // Both advertised and actual bytes must satisfy the publication limit.
         assert_eq!(
             super::read_selection(b"abcd".as_slice(), 4, 4).unwrap(),
@@ -337,13 +353,15 @@ mod tests {
         }
         let uri = b"file:///tmp/file\r\n";
         let size = (uri.len() + b"cut\n".len()) as u64;
-        for (operation, limit) in [("copy", size), ("cut", size - 1), ("move", size)] {
+        for (operation, limit) in [(Copy, size - 2), (Cut, size - 1)] {
             assert_eq!(
                 service
                     .publish_files(operation, uri.to_vec(), limit)
                     .unwrap_err()
                     .kind,
-                crate::backend::BackendErrorKind::InvalidData
+                crate::backend::BackendErrorKind::TooLarge {
+                    most: limit
+                }
             );
         }
         let directory = tempfile::tempdir().unwrap();
@@ -355,7 +373,7 @@ mod tests {
             crate::backend::BackendErrorKind::OperationFailed
         );
         assert!(publisher.values.lock().unwrap().is_empty());
-        for (operation, header) in [("copy", b"copy\n".as_slice()), ("cut", b"cut\n")] {
+        for (operation, header) in [(Copy, b"copy\n".as_slice()), (Cut, b"cut\n")] {
             let limit = (uri.len() + header.len()) as u64;
             service
                 .publish_files(operation, uri.to_vec(), limit)

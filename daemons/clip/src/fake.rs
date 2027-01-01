@@ -13,10 +13,12 @@ use crate::{
     },
     classification::{bounded_preview, classify},
     model::{
-        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
-        ReplacementResult, paginate,
+        BackendStatus, EntryAction, EntryDetails, EntryThumbnail, HistoryPage, OperationKind,
+        OperationResult, ReplacementResult, acted, completed, paginate,
     },
 };
+#[cfg(test)]
+use crate::model::{EntryKind, EntrySummary};
 
 #[derive(Clone)]
 pub struct FakeBackend {
@@ -151,18 +153,22 @@ impl FakeBackend {
             .position(|item| item.entry.id == opaque_id)
             .ok_or_else(unknown_entry)?;
         entries.remove(position);
-        completed("delete", "Fake entry deleted")
+        Ok(acted(EntryAction::Delete, "Fake entry deleted"))
     }
 
     fn wipe(&self) -> BackendResult<OperationResult> {
         self.entries.write().map_err(fake_unavailable)?.clear();
-        completed("wipe", "Fake history cleared")
+        Ok(completed(OperationKind::Wipe, "Fake history cleared"))
     }
 
     fn favorite(&self, opaque_id: &str, favorite: bool) -> BackendResult<OperationResult> {
         self.mutate_entry(opaque_id, None, |entry| entry.entry.favorite = favorite)?;
-        let action = if favorite { "favorite" } else { "unfavorite" };
-        completed(action, "Fake favorite updated")
+        let action = if favorite {
+            EntryAction::Favorite
+        } else {
+            EntryAction::Unfavorite
+        };
+        Ok(acted(action, "Fake favorite updated"))
     }
 }
 
@@ -293,7 +299,7 @@ impl ClipboardBackend for FakeBackend {
         _region: ScreenshotRegion,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        completed("screenshot", "Fake screenshot copied")
+        Ok(completed(OperationKind::Screenshot, "Fake screenshot copied"))
     }
 
     async fn publish(
@@ -308,16 +314,15 @@ impl ClipboardBackend for FakeBackend {
                 "Published clipboard content must have a MIME type and non-empty bytes",
             ));
         }
-        completed("publish", "Fake clipboard content published")
+        Ok(completed(OperationKind::Publish, "Fake clipboard content published"))
     }
 
     async fn publish_files(
         &self,
-        selection: FileSelection,
+        _: FileSelection,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        crate::backend::validate_files(&selection).map_err(crate::backend::invalid_data)?;
-        completed("publish-files", "Fake file selection published")
+        Ok(completed(OperationKind::PublishFiles, "Fake file selection published"))
     }
 
     async fn mutate(
@@ -342,15 +347,15 @@ impl ClipboardBackend for FakeBackend {
             ));
         }
         match mutation {
-            BackendMutation::Restore { .. } => completed("copy", "Fake operation completed"),
+            BackendMutation::Restore { .. } => Ok(acted(EntryAction::Copy, "Fake operation completed")),
             BackendMutation::ImageAsFile { .. } => {
-                completed("image-as-file", "Fake operation completed")
+                Ok(acted(EntryAction::ImageAsFile, "Fake operation completed"))
             }
-            BackendMutation::Annotate { .. } => completed("annotate", "Fake operation completed"),
+            BackendMutation::Annotate { .. } => Ok(acted(EntryAction::Annotate, "Fake operation completed")),
             BackendMutation::Remove => self.remove(opaque_id),
             BackendMutation::SetFavorite(value) => self.favorite(opaque_id, value),
             BackendMutation::Wipe => self.wipe(),
-            BackendMutation::Cleanup => completed("cleanup", "Fake caches cleared"),
+            BackendMutation::Cleanup => Ok(acted(EntryAction::Cleanup, "Fake caches cleared")),
         }
     }
 
@@ -369,10 +374,10 @@ impl ClipboardBackend for FakeBackend {
             .collect::<HashSet<_>>();
         entries.retain(|entry| !ids.contains(entry.entry.id.as_str()));
         let count = targets.len();
-        completed(
-            "delete-many",
+        Ok(completed(
+            OperationKind::DeleteMany,
             &format!("{count} fake clipboard entries deleted"),
-        )
+        ))
     }
 
     async fn replace(
@@ -422,16 +427,33 @@ fn check_revision(expected: Option<u64>, actual: u64) -> BackendResult<()> {
     Ok(())
 }
 
-fn completed(action: &str, message: &str) -> BackendResult<OperationResult> {
-    Ok(crate::model::completed(action, message))
-}
-
 fn fake_unavailable<T>(_: std::sync::PoisonError<T>) -> BackendError {
     BackendError::unavailable("Fake clipboard backend is unavailable")
 }
 
 fn unknown_entry() -> BackendError {
     BackendError::not_found("Unknown clipboard entry ID")
+}
+
+/// A text that is its own name.
+#[cfg(test)]
+pub(crate) fn text_entry(text: &str) -> EntryDetails {
+    EntryDetails {
+        entry: EntrySummary {
+            id: text.into(),
+            revision: 1,
+            kind: EntryKind::Text,
+            mime: "text/plain".into(),
+            byte_size: text.len() as u64,
+            favorite: false,
+            current: false,
+            preview: text.into(),
+        },
+        text: Some(text.into()),
+        files: vec![],
+        image: None,
+        preview_truncated: false,
+    }
 }
 
 /// Wait until `id` is no longer an active operation of `backend`.

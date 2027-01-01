@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Clipboard policy and clip-api daemon for Shelllist"
+description = "Clipboard policy and history daemon for Shelllist"
 repository.workspace = true
 
 [dependencies]
@@ -38,7 +38,6 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [features]
 benchmarks = []
-native-quickshell-socket = []
 
 [dev-dependencies]
 wayland-server = "0.31"

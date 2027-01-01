@@ -6,15 +6,21 @@ use std::{
 };
 
 use clip_api::{
-    MAX_DELETE_ENTRIES, MAX_TEXT_BYTES, action,
+    MAX_DELETE_ENTRIES, MAX_TEXT_BYTES,
+    model::{Committed, Edit, Paste, Publication, Session},
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
-        PublishTextParams, QueryParams, SearchParams, SensitiveTextParams, SessionParams,
+        PublishParams, PublishTextParams, QueryParams, SearchParams, SensitiveTextParams,
+        SessionParams, SettingsUpdate, ThumbnailParams,
     },
-    replies::{
-        CommitReply, Edit, EditCancelled, ErrorCode, History, Next, Paste, Publication, Search,
-        Session,
+    refusals::{
+        NoEntry, NoPage, NoScreenshot, NoSession, NoThumbnail, NotActed, NotDeleted, NotEditable,
+        NotPublished, NotSaved,
     },
+};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Answer, FieldName, Never, Refused, Rule, Secret},
 };
 use tokio::{process::Command, sync::Mutex};
 use url::Url;
@@ -22,45 +28,29 @@ use uuid::Uuid;
 
 use crate::{
     backend::{
-        BackendError, BackendErrorKind, BackendMutation, ClipboardBackend, EntryTarget,
-        FileSelection, HistoryQuery, InteractiveScreenshot, MAX_QUERY_BYTES, MAX_QUERY_LIMIT,
-        ScreenshotRegion, invalid_data as invalid, valid_dimensions, validate_files,
+        BackendError, BackendErrorKind, BackendMutation, BackendResult, ClipboardBackend,
+        EntryTarget, FileSelection, HistoryQuery, InteractiveScreenshot, MAX_FILES,
+        MAX_QUERY_BYTES, MAX_QUERY_LIMIT, ScreenshotRegion, invalid_data as invalid,
+        operation_error, valid_dimensions,
     },
+    history_search::Found,
+    history_store::MAX_ID_BYTES,
     model::{
-        EntryDetails, EntryKind, EntryThumbnail, FilePreview, OperationResult, SearchRequest,
-        status,
+        EntryAction, EntryDetails, EntryKind, EntryThumbnail, FilePreview, OperationResult,
+        OperationStatus, SearchPage, SearchRequest, acted,
     },
-    owned::{Owned, lease_owners, release_owned, take_owned},
+    owned::{Owned, release_owned, take_owned},
+    refusals::Invalid,
+    selection::{SENSITIVE_BYTES, SENSITIVE_SECONDS, is_mime},
     session::SessionManager,
+    settings::{MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_FAVORITES},
 };
+
+#[cfg(test)]
+mod tests;
 
 pub type Backend = Arc<dyn ClipboardBackend>;
 pub(crate) type OperationEvents = tokio::sync::broadcast::Receiver<OperationResult>;
-
-#[derive(Debug, Clone)]
-pub struct ApiError {
-    pub code: ErrorCode,
-    pub message: String,
-}
-
-impl ApiError {
-    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-
-    pub(crate) fn validation(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::ValidationError, message)
-    }
-}
-
-impl From<BackendError> for ApiError {
-    fn from(error: BackendError) -> Self {
-        Self::new(error.kind.code(), error.to_string())
-    }
-}
 
 pub(crate) struct ClipboardService {
     backend: Backend,
@@ -82,100 +72,66 @@ impl ClipboardService {
     pub async fn delete_entries(
         &self,
         request: DeleteEntriesParams,
-    ) -> Result<OperationResult, ApiError> {
+    ) -> Answer<OperationResult, NotDeleted> {
         validate_delete_targets(&request.entries)?;
         Ok(self.backend.remove_many(&request.entries).await?)
     }
 
-    pub async fn begin_session(&self, owner: Option<&str>) -> Session {
+    pub async fn begin_session(&self, owner: &str) -> Session {
         self.sessions.begin(owner).await
     }
 
-    pub async fn end_session(&self, params: &SessionParams, owner: Option<&str>) -> Session {
+    pub async fn end_session(&self, params: &SessionParams, owner: &str) -> Session {
         self.sessions.end(&params.session_id, owner).await
     }
 
     pub async fn wait_session(
         &self,
         params: &SessionParams,
-        owner: Option<&str>,
-    ) -> Result<Session, ApiError> {
+        owner: &str,
+    ) -> Answer<Session, NoSession> {
         let waited = self.sessions.wait(&params.session_id, owner).await;
-        waited.map_err(stale_target)
+        waited.map_err(Refused::Said)
     }
 
     pub async fn hide_session(
         &self,
         params: &SessionParams,
-        owner: Option<&str>,
-    ) -> Result<Session, ApiError> {
+        owner: &str,
+    ) -> Answer<Session, NoSession> {
         let hidden = self.sessions.hidden(&params.session_id, owner).await;
-        hidden.map_err(stale_target)
+        hidden.map_err(Refused::Said)
     }
 
     pub(crate) async fn query(
         &self,
         params: QueryParams,
         collapse_self_echoes: bool,
-        owner: Option<&str>,
-    ) -> Result<History, ApiError> {
+        owner: &str,
+    ) -> Answer<Found, NoPage> {
+        use clip_api::params::Page;
         validate_query(&params.query, params.limit)?;
         let question = self
             .history_search
             .question(&params.query, params.generation);
-        let further = params.offset > 0 || params.cursor.is_some();
-        if params.cursor_mode {
-            if params.offset != 0 {
-                return Err(ApiError::validation(
-                    "Use next_cursor, not offsets, in cursor mode",
-                ));
-            }
-            let page =
-                self.history_search
-                    .query(&self.backend, params, owner, collapse_self_echoes);
-            return self
-                .history_search
-                .newest(owner, question, further, page)
-                .await;
-        }
-        if params.cursor.is_some() {
-            return Err(ApiError::validation("A cursor requires cursor mode"));
-        }
-        let page = self.backend.query(HistoryQuery {
-            query: params.query,
-            generation: params.generation,
-            offset: params.offset,
-            limit: params.limit,
-            collapse_self_echoes,
-        });
-        let page = async { Ok(page.await?) };
+        let further = !matches!(params.page, Page::First | Page::At(0));
         let page = self
             .history_search
+            .query(&self.backend, params, owner, collapse_self_echoes);
+        self.history_search
             .newest(owner, question, further, page)
-            .await?;
-        Ok(History {
-            total: page.total,
-            revision: page.revision,
-            snapshot_revision: page.revision.to_string(),
-            generation: page.generation,
-            current: page.current,
-            entries: page.entries,
-            has_more: page.has_more,
-            next: Next::Offset {
-                next_offset: page.next_offset,
-            },
-        })
+            .await
     }
 
     pub(crate) async fn search(
         &self,
         params: SearchParams,
         collapse_self_echoes: bool,
-        owner: Option<&str>,
-    ) -> Result<Search, ApiError> {
+        owner: &str,
+    ) -> Answer<SearchPage, NoPage> {
         validate_query(&params.query, params.limit)?;
         let page = self.backend.search(SearchRequest {
-            owner: owner.map(str::to_owned),
+            owner: Some(owner.to_owned()),
             query: HistoryQuery {
                 query: params.query,
                 generation: params.generation,
@@ -185,132 +141,126 @@ impl ClipboardService {
             },
         });
         let page = page.await?;
-        let snapshot_revision = page.revision.to_string();
         if params
-            .snapshot_revision
-            .is_some_and(|before| before != snapshot_revision)
+            .revision
+            .is_some_and(|before| before != page.revision)
         {
-            return Err(ApiError::new(
-                ErrorCode::StaleCursor,
-                "Clipboard history changed; read the search from its first page",
-            ));
+            return Err(Refused::Said(NoPage::CursorOver));
         }
-        Ok(Search {
-            generation: params.generation,
-            revision: page.revision,
-            snapshot_revision,
-            offset: params.offset,
-            entries: page.entries,
-            current: page.current,
-            found: page.found,
-            searched: page.searched,
-            entries_total: page.entries_total,
-            complete: page.complete,
-        })
+        Ok(page)
     }
 
-    pub(crate) async fn details(
-        &self,
-        entry_id: &str,
-        revision: Option<u64>,
-    ) -> Result<EntryDetails, ApiError> {
-        validate_entry_id(entry_id)?;
-        let details = self.backend.details(entry_id, MAX_TEXT_BYTES).await?;
+    pub(crate) async fn details(&self, params: EntryParams) -> Answer<EntryDetails, NoEntry> {
+        validate_entry_id(&params.entry_id, field_name!("entry_id"))?;
+        Ok(self.entry(&params.entry_id, params.revision).await?)
+    }
+
+    async fn entry(&self, id: &str, revision: Option<u64>) -> BackendResult<EntryDetails> {
+        let details = self.backend.details(id, MAX_TEXT_BYTES).await?;
         validate_revision(revision, details.entry.revision)?;
         Ok(details)
     }
 
-    pub(crate) async fn thumbnail(&self, params: EntryParams) -> Result<EntryThumbnail, ApiError> {
-        validate_entry_id(&params.entry_id)?;
-        Ok(self
+    pub(crate) async fn thumbnail(
+        &self,
+        params: ThumbnailParams,
+    ) -> Answer<EntryThumbnail, NoThumbnail> {
+        validate_entry_id(&params.entry_id, field_name!("entry_id"))?;
+        let edge = params.edge.unwrap_or(512);
+        let thumbnail = self
             .backend
-            .thumbnail(
-                &params.entry_id,
-                params.revision,
-                params.edge.unwrap_or(512),
-            )
-            .await?)
+            .thumbnail(&params.entry_id, params.revision, edge);
+        Ok(thumbnail.await?)
     }
 
     pub(crate) async fn interactive_screenshot(
         &self,
         request: InteractiveScreenshot,
         max_entry_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        Ok(self
+    ) -> Answer<OperationResult, NoScreenshot> {
+        let begun = self
             .backend
-            .interactive_screenshot(request, max_entry_bytes)
-            .await?)
+            .interactive_screenshot(request, max_entry_bytes);
+        Ok(begun.await?)
     }
 
     pub(crate) async fn capture_screenshot(
         &self,
         region: ScreenshotRegion,
         max_entry_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        if !valid_dimensions(region.width, region.height) {
-            return Err(ApiError::validation(
-                "screenshot dimensions exceed the 16384-pixel edge or 32-megapixel limit",
-            ));
-        }
-        Ok(self
-            .backend
-            .capture_screenshot(region, max_entry_bytes)
-            .await?)
+    ) -> Answer<OperationResult, Never> {
+        validate_region(region)?;
+        let taken = self.backend.capture_screenshot(region, max_entry_bytes);
+        Ok(taken.await?)
     }
 
     pub(crate) async fn publish(
         &self,
-        mime: &str,
-        bytes: Vec<u8>,
+        params: PublishParams,
         max_entry_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        if bytes.is_empty() {
-            return Err(ApiError::validation("clipboard content must not be empty"));
+    ) -> Answer<OperationResult, NotPublished> {
+        if !is_mime(&params.mime) {
+            let field = field_name!("mime");
+            return Err(Invalid { field, rule: Rule::Form }.into());
         }
-        Ok(self.backend.publish(mime, bytes, max_entry_bytes).await?)
-    }
-
-    pub(crate) async fn publish_sensitive(
-        &self,
-        params: SensitiveTextParams,
-    ) -> Result<OperationResult, ApiError> {
-        crate::selection::validate_sensitive(params.text.as_bytes(), params.expiry_seconds)
-            .map_err(ApiError::validation)?;
-        Ok(self
-            .backend
-            .publish_sensitive(params.text, params.expiry_seconds)
-            .await?)
+        let bytes = params.bytes.reveal_secret();
+        self.publish_content(field_name!("bytes"), &params.mime, bytes, max_entry_bytes)
+            .await
     }
 
     pub(crate) async fn publish_text(
         &self,
         params: PublishTextParams,
-        max_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        self.publish(
-            "text/plain;charset=utf-8",
-            params.text.into_bytes(),
-            max_bytes,
-        )
-        .await
+        max_entry_bytes: u64,
+    ) -> Answer<OperationResult, NotPublished> {
+        const MIME: &str = "text/plain;charset=utf-8";
+        let text = params.text.reveal_secret().as_bytes();
+        self.publish_content(field_name!("text"), MIME, text, max_entry_bytes)
+            .await
+    }
+
+    async fn publish_content(
+        &self,
+        field: FieldName,
+        mime: &str,
+        bytes: &[u8],
+        max_entry_bytes: u64,
+    ) -> Answer<OperationResult, NotPublished> {
+        if bytes.is_empty() {
+            return Err(Invalid { field, rule: Rule::Empty }.into());
+        }
+        // Before it is copied.
+        crate::selection::validate_size(bytes.len() as u64, max_entry_bytes)?;
+        let published = self.backend.publish(mime, bytes.to_vec(), max_entry_bytes);
+        Ok(published.await?)
+    }
+
+    pub(crate) async fn publish_sensitive(
+        &self,
+        params: SensitiveTextParams,
+    ) -> Answer<OperationResult, Never> {
+        validate_sensitive(&params)?;
+        let published = self
+            .backend
+            .publish_sensitive(params.text, params.expiry_seconds);
+        Ok(published.await?)
     }
 
     pub(crate) async fn publish_files(
         &self,
         params: FileSelection,
         max_entry_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        validate_files(&params).map_err(ApiError::validation)?;
+    ) -> Answer<OperationResult, NotPublished> {
+        validate_files(&params)?;
         Ok(self.backend.publish_files(params, max_entry_bytes).await?)
     }
 
-    pub(crate) fn active_operations(&self) -> Result<HashSet<String>, ApiError> {
-        Ok(self.backend.active_operations()?)
+    pub(crate) fn active_operations(&self) -> BackendResult<HashSet<String>> {
+        self.backend.active_operations()
     }
 
-    pub(crate) fn operation_status(&self, id: &str) -> Result<Option<OperationResult>, ApiError> {
-        Ok(self.backend.operation_status(id)?)
+    pub(crate) fn operation_status(&self, id: &str) -> BackendResult<Option<OperationResult>> {
+        self.backend.operation_status(id)
     }
 
     pub(crate) fn operation_events(&self) -> OperationEvents {
@@ -321,12 +271,12 @@ impl ClipboardService {
         self.backend.history_changes()
     }
 
-    pub(crate) async fn change_token(&self) -> Result<u64, ApiError> {
-        Ok(self.backend.change_token().await?)
+    pub(crate) async fn change_token(&self) -> BackendResult<u64> {
+        self.backend.change_token().await
     }
 
-    pub(crate) async fn wipe(&self) -> Result<OperationResult, ApiError> {
-        Ok(self.backend.mutate("", None, BackendMutation::Wipe).await?)
+    pub(crate) async fn wipe(&self) -> BackendResult<OperationResult> {
+        self.backend.mutate("", None, BackendMutation::Wipe).await
     }
 
     pub async fn cancel(&self, operation_id: &str) -> bool {
@@ -353,45 +303,41 @@ impl ClipboardService {
         edits
     }
 
-    pub(crate) async fn owners(&self) -> Vec<String> {
-        let mut owners = self.sessions.owners().await;
-        owners.extend(self.backend.search_owners());
-        owners.extend(lease_owners(&*self.edits().await));
-        owners
-    }
-
     pub(crate) async fn action(
         &self,
         params: ActionParams,
         max_entry_bytes: u64,
-        owner: Option<&str>,
-    ) -> Result<OperationResult, ApiError> {
-        let details = self
-            .details(&params.entry_id, Some(params.revision))
-            .await?;
-        validate_action(&details, &params.action)?;
-        match params.action.as_str() {
-            action::OPEN_URL => open_url(complete_text(&details)?),
-            action::OPEN_FILE => open_file(selected_file(&details, params.file_index)?),
-            action::REVEAL_FILE => reveal_file(selected_file(&details, params.file_index)?).await,
-            action::PASTE | action::IMAGE_AS_FILE => {
-                self.paste(params, max_entry_bytes, owner).await
-            }
-            _ => self.mutate_entry(params, max_entry_bytes).await,
+        owner: &str,
+    ) -> Answer<OperationResult, NotActed> {
+        validate_entry_id(&params.entry_id, field_name!("entry_id"))?;
+        let details = self.entry(&params.entry_id, Some(params.revision)).await?;
+        if !is_for(&details, params.action) {
+            return Err(Refused::Said(NotActed::NotForThis));
         }
+        let index = params.file_index;
+        Ok(match params.action {
+            EntryAction::OpenUrl => open_url(complete_text(&details)?)?,
+            EntryAction::OpenFile => open_file(selected_file(&details, index)?)?,
+            EntryAction::RevealFile => reveal_file(selected_file(&details, index)?).await?,
+            EntryAction::Paste | EntryAction::ImageAsFile => {
+                return self.paste(params, max_entry_bytes, owner).await;
+            }
+            _ => self.mutate_entry(&params, max_entry_bytes).await?,
+        })
     }
 
     async fn mutate_entry(
         &self,
-        params: ActionParams,
+        params: &ActionParams,
         max_entry_bytes: u64,
-    ) -> Result<OperationResult, ApiError> {
-        let mutation = required_mutation(&params.action, max_entry_bytes)?;
+    ) -> BackendResult<OperationResult> {
+        let mutation = BackendMutation::for_action(params.action, max_entry_bytes)
+            .ok_or_else(|| operation_error("The history has nothing to do with this action"))?;
         let mut operation = self
             .backend
             .mutate(&params.entry_id, Some(params.revision), mutation)
             .await?;
-        operation.action = params.action;
+        operation.kind = crate::model::OperationKind::Entry(params.action);
         Ok(operation)
     }
 
@@ -399,46 +345,39 @@ impl ClipboardService {
         &self,
         params: ActionParams,
         max_entry_bytes: u64,
-        owner: Option<&str>,
-    ) -> Result<OperationResult, ApiError> {
-        let session_id = params
-            .session_id
-            .clone()
-            .ok_or_else(|| ApiError::validation("session_id is required for paste"))?;
-        let has_target = self.validate_paste(Some(&session_id), owner).await?;
-        let image_as_file = params.action == action::IMAGE_AS_FILE;
-        let mut operation = self.mutate_entry(params, max_entry_bytes).await?;
-        let has_target = has_target && self.sessions.arm_paste(&session_id, owner).await;
+        owner: &str,
+    ) -> Answer<OperationResult, NotActed> {
+        let Some(session_id) = &params.session_id else {
+            let field = field_name!("session_id");
+            return Err(Invalid { field, rule: Rule::Missing }.into());
+        };
+        let has_target = self.sessions.validate_paste(session_id, owner).await;
+        let has_target =
+            has_target.map_err(|NoSession::NotKnown| Refused::Said(NotActed::NoSession))?;
+        let image_as_file = params.action == EntryAction::ImageAsFile;
+        let mut operation = self.mutate_entry(&params, max_entry_bytes).await?;
+        let has_target = has_target && self.sessions.arm_paste(session_id, owner).await;
         let (status, message) = paste_feedback(has_target, image_as_file);
-        operation.status = status.into();
+        operation.status = status;
         operation.message = message.into();
         Ok(operation)
-    }
-
-    async fn validate_paste(
-        &self,
-        session_id: Option<&str>,
-        owner: Option<&str>,
-    ) -> Result<bool, ApiError> {
-        match session_id {
-            Some(id) => self
-                .sessions
-                .validate_paste(id, owner)
-                .await
-                .map_err(stale_target),
-            None => Ok(false),
-        }
     }
 
     pub(crate) async fn begin_edit(
         &self,
         params: EntryParams,
-        owner: Option<&str>,
-    ) -> Result<Edit, ApiError> {
-        let details = self.details(&params.entry_id, params.revision).await?;
+        owner: &str,
+    ) -> Answer<Edit, NotEditable> {
+        validate_entry_id(&params.entry_id, field_name!("entry_id"))?;
+        let details = self.entry(&params.entry_id, params.revision).await?;
+        let Some(value) = editable_value(details.text, details.entry.kind)
+            .filter(|_| !details.preview_truncated)
+        else {
+            return Err(Refused::Said(NotEditable::NotForThis));
+        };
         let edit = Edit {
             id: format!("edit-{}", Uuid::new_v4()),
-            value: editable_value(&details)?.to_owned(),
+            value: Secret::new(value),
             entry_id: details.entry.id,
             revision: details.entry.revision,
             mime: details.entry.mime,
@@ -448,7 +387,7 @@ impl ClipboardService {
         self.edits().await.insert(
             edit.id.clone(),
             EditLease {
-                owner: owner.map(str::to_owned),
+                owner: owner.to_owned(),
                 entry_id: edit.entry_id.clone(),
                 revision: edit.revision,
                 mime: edit.mime.clone(),
@@ -462,15 +401,19 @@ impl ClipboardService {
         &self,
         params: EditCommitParams,
         max_entry_bytes: u64,
-        owner: Option<&str>,
-    ) -> Result<CommitReply, ApiError> {
-        let paste_target = self
-            .validate_paste(params.paste_session_id.as_deref(), owner)
-            .await?;
+        owner: &str,
+    ) -> Answer<Committed, NotSaved> {
+        let paste_target = match &params.paste_session_id {
+            Some(id) => {
+                let target = self.sessions.validate_paste(id, owner).await;
+                target.map_err(|NoSession::NotKnown| Refused::Said(NotSaved::NoSession))?
+            }
+            None => false,
+        };
         let lease = take_owned(&mut *self.edits().await, &params.edit_id, owner)
-            .ok_or_else(|| edit_error("Edit session is unknown or already used"))?;
+            .ok_or(Refused::Said(NotSaved::NoEdit))?;
         let replacement = lease
-            .replace(&self.backend, &params.value, max_entry_bytes)
+            .replace(&self.backend, params.value.reveal_secret(), max_entry_bytes)
             .await?;
         let paste = match params.paste_session_id {
             Some(session_id) => {
@@ -494,8 +437,8 @@ impl ClipboardService {
             }
             None => None,
         };
-        Ok(CommitReply {
-            entry: replacement.entry,
+        Ok(Committed {
+            entry: replacement.entry.into(),
             publication: Publication {
                 published: replacement.selection_published,
                 message: replacement.publication_message,
@@ -504,21 +447,13 @@ impl ClipboardService {
         })
     }
 
-    pub(crate) async fn cancel_edit(
-        &self,
-        params: EditCancelParams,
-        owner: Option<&str>,
-    ) -> EditCancelled {
-        let cancelled = take_owned(&mut *self.edits().await, &params.edit_id, owner).is_some();
-        EditCancelled {
-            id: params.edit_id,
-            cancelled,
-        }
+    pub(crate) async fn cancel_edit(&self, params: &EditCancelParams, owner: &str) -> bool {
+        take_owned(&mut *self.edits().await, &params.edit_id, owner).is_some()
     }
 }
 
 struct EditLease {
-    owner: Option<String>,
+    owner: String,
     entry_id: String,
     revision: u64,
     mime: String,
@@ -526,8 +461,8 @@ struct EditLease {
 }
 
 impl Owned for EditLease {
-    fn owner(&self) -> Option<&str> {
-        self.owner.as_deref()
+    fn owner(&self) -> &str {
+        &self.owner
     }
 }
 
@@ -537,12 +472,10 @@ impl EditLease {
         backend: &Backend,
         value: &str,
         max_entry_bytes: u64,
-    ) -> Result<crate::model::ReplacementResult, ApiError> {
-        if self.expires <= Instant::now() {
-            return Err(edit_error("Edit session expired"));
-        }
-        if value.len() as u64 > (MAX_TEXT_BYTES as u64).min(max_entry_bytes) {
-            return Err(edit_error("Edited text exceeds the configured limit"));
+    ) -> Answer<crate::model::ReplacementResult, NotSaved> {
+        let most = (MAX_TEXT_BYTES as u64).min(max_entry_bytes);
+        if value.len() as u64 > most {
+            return Err(Refused::Said(NotSaved::TooLarge { most }));
         }
         validate_revision(Some(self.revision), backend.revision(&self.entry_id).await?)?;
         Ok(backend
@@ -551,72 +484,121 @@ impl EditLease {
     }
 }
 
-fn validate_delete_targets(entries: &[EntryTarget]) -> Result<(), ApiError> {
-    if !(1..=MAX_DELETE_ENTRIES).contains(&entries.len()) {
-        return Err(ApiError::validation(
-            "entries must contain between 1 and 5000 clipboard entries",
-        ));
-    }
+fn validate_delete_targets(entries: &[EntryTarget]) -> Result<(), Invalid> {
+    let field = field_name!("entries");
+    in_length(field.clone(), entries.len(), 1, MAX_DELETE_ENTRIES)?;
     let mut unique_ids = HashSet::with_capacity(entries.len());
     for entry in entries {
-        validate_entry_id(&entry.opaque_id)?;
+        validate_entry_id(&entry.opaque_id, field_name!("entries.opaque_id"))?;
         if !unique_ids.insert(entry.opaque_id.as_str()) {
-            return Err(ApiError::validation("entries must not contain duplicates"));
+            let rule = Rule::Repeated;
+            return Err(Invalid { field, rule });
         }
     }
     Ok(())
 }
 
-fn editable_value(details: &EntryDetails) -> Result<&str, ApiError> {
-    let editable = matches!(
-        details.entry.kind,
-        EntryKind::Text | EntryKind::Link | EntryKind::Html | EntryKind::Json | EntryKind::Color
-    );
-    if !editable || details.preview_truncated {
-        return Err(edit_error("Clipboard entry is not safely editable"));
+fn validate_files(selection: &FileSelection) -> Result<(), Invalid> {
+    let field = field_name!("paths");
+    in_length(field.clone(), selection.paths.len(), 1, MAX_FILES)?;
+    if selection.paths.iter().any(|path| !path.is_absolute()) {
+        let rule = Rule::Form;
+        return Err(Invalid { field, rule });
     }
-    let value = details
-        .text
-        .as_deref()
-        .ok_or_else(|| edit_error("Clipboard entry is not valid UTF-8 text"))?;
-    (value.len() <= MAX_TEXT_BYTES)
-        .then_some(value)
-        .ok_or_else(|| edit_error("Clipboard entry exceeds the editable text limit"))
+    Ok(())
 }
 
-fn complete_text(details: &EntryDetails) -> Result<&str, ApiError> {
+fn validate_sensitive(params: &SensitiveTextParams) -> Result<(), Invalid> {
+    let (text, seconds) = (params.text.reveal_secret(), params.expiry_seconds);
+    let (least, most) = SENSITIVE_BYTES.into_inner();
+    in_length(field_name!("text"), text.len(), least, most)?;
+    if seconds == 0 {
+        return Ok(());
+    }
+    let (least, most) = SENSITIVE_SECONDS.into_inner();
+    let field = field_name!("expiry_seconds");
+    in_range(field, Some(seconds.into()), least.into(), most.into())
+}
+
+fn validate_region(region: ScreenshotRegion) -> Result<(), Invalid> {
+    for (field, side) in [
+        (field_name!("width"), region.width),
+        (field_name!("height"), region.height),
+    ] {
+        in_range(field, Some(side.into()), 1, 16_384)?;
+    }
+    if !valid_dimensions(region.width, region.height) {
+        // Each side alone would do.
+        let other = field_name!("height");
+        let field = field_name!("width");
+        return Err(Invalid { field, rule: Rule::Against { other } });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_settings(update: &SettingsUpdate) -> Result<(), Invalid> {
+    let entries = update.max_entries.map(i64::from);
+    let (least, most) = MAX_ENTRIES.into_inner();
+    in_range(field_name!("max_entries"), entries, least.into(), most.into())?;
+    let favorites = update.max_favorites.map(i64::from);
+    let (least, most) = MAX_FAVORITES.into_inner();
+    in_range(field_name!("max_favorites"), favorites, least.into(), most.into())?;
+    // What does not fit is above every limit.
+    let signed = |bytes| i64::try_from(bytes).unwrap_or(i64::MAX);
+    let bytes = update.max_entry_bytes.map(signed);
+    let (least, most) = MAX_ENTRY_BYTES.into_inner();
+    in_range(field_name!("max_entry_bytes"), bytes, signed(least), signed(most))
+}
+
+fn in_range(field: FieldName, value: Option<i64>, least: i64, most: i64) -> Result<(), Invalid> {
+    if value.is_none_or(|value| (least..=most).contains(&value)) {
+        return Ok(());
+    }
+    let rule = Rule::Range { least, most };
+    Err(Invalid { field, rule })
+}
+
+fn editable_value(text: Option<String>, kind: EntryKind) -> Option<String> {
+    use EntryKind::{Color, Html, Json, Link, Text};
+    let editable = matches!(kind, Text | Link | Html | Json | Color);
+    text.filter(|text| editable && text.len() <= MAX_TEXT_BYTES)
+}
+
+fn complete_text(details: &EntryDetails) -> BackendResult<&str> {
     if details.preview_truncated {
-        return Err(invalid("Clipboard text is too large to launch safely").into());
+        return Err(invalid("Clipboard text is too large to launch safely"));
     }
     details
         .text
         .as_deref()
-        .ok_or_else(|| invalid("Clipboard entry is not valid UTF-8 text").into())
+        .ok_or_else(|| invalid("Clipboard entry is not valid UTF-8 text"))
 }
 
-fn open_url(value: &str) -> Result<OperationResult, ApiError> {
+fn open_url(value: &str) -> BackendResult<OperationResult> {
     let url = Url::parse(value.trim()).map_err(|_| invalid("URL is malformed"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(invalid("Only HTTP and HTTPS URLs can be opened directly").into());
+        return Err(invalid(
+            "Only HTTP and HTTPS URLs can be opened directly",
+        ));
     }
     spawn("xdg-open", &[url.as_str()])?;
-    Ok(crate::model::completed(action::OPEN_URL, "URL opened"))
+    Ok(acted(EntryAction::OpenUrl, "URL opened"))
 }
 
-fn open_file(file: &FilePreview) -> Result<OperationResult, ApiError> {
+fn open_file(file: &FilePreview) -> BackendResult<OperationResult> {
     let path = existing_local_path(file)?;
     spawn("xdg-open", &[path])?;
-    Ok(crate::model::completed(action::OPEN_FILE, "File opened"))
+    Ok(acted(EntryAction::OpenFile, "File opened"))
 }
 
-async fn reveal_file(file: &FilePreview) -> Result<OperationResult, ApiError> {
+async fn reveal_file(file: &FilePreview) -> BackendResult<OperationResult> {
     let path = existing_local_path(file)?;
     let uri = Url::from_file_path(&path)
         .map_err(|_| invalid("Clipboard entry is not a local file"))?
         .to_string();
     let connection = zbus::Connection::session()
         .await
-        .map_err(|_| launch_error("Could not connect to the desktop file manager"))?;
+        .map_err(|_| operation_error("Could not connect to the desktop file manager"))?;
     let proxy = zbus::Proxy::new(
         &connection,
         "org.freedesktop.FileManager1",
@@ -624,44 +606,43 @@ async fn reveal_file(file: &FilePreview) -> Result<OperationResult, ApiError> {
         "org.freedesktop.FileManager1",
     )
     .await
-    .map_err(|_| launch_error("Desktop file manager is unavailable"))?;
+    .map_err(|_| operation_error("Desktop file manager is unavailable"))?;
     proxy
         .call_method("ShowItems", &(vec![uri], ""))
         .await
-        .map_err(|_| launch_error("Desktop file manager could not reveal the file"))?;
-    Ok(crate::model::completed(
-        action::REVEAL_FILE,
-        "File revealed",
-    ))
+        .map_err(|_| operation_error("Desktop file manager could not reveal the file"))?;
+    Ok(acted(EntryAction::RevealFile, "File revealed"))
 }
 
-fn existing_local_path(file: &FilePreview) -> Result<PathBuf, ApiError> {
+fn existing_local_path(file: &FilePreview) -> BackendResult<PathBuf> {
     let path = Url::parse(&file.uri)
         .ok()
         .and_then(|url| url.to_file_path().ok())
-        .ok_or_else(|| ApiError::from(invalid("Clipboard entry is not a local file")))?;
-    path.exists()
-        .then_some(path)
-        .ok_or_else(|| BackendError::not_found("Clipboard file no longer exists").into())
+        .ok_or_else(|| invalid("Clipboard entry is not a local file"))?;
+    path.exists().then_some(path).ok_or_else(|| {
+        BackendError::new(
+            BackendErrorKind::FileGone,
+            "Clipboard file no longer exists",
+        )
+    })
 }
 
 /// Launch a desktop handler. Under systemd it runs in its own transient scope
 /// in app.slice: as a plain child it would join the daemon's service cgroup
 /// and be killed with it on every daemon restart or stop. Without systemd, or
 /// without systemd-run, it falls back to a direct child.
-fn spawn(program: &str, arguments: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), ApiError> {
+fn spawn(program: &str, arguments: &[impl AsRef<std::ffi::OsStr>]) -> BackendResult<()> {
+    let failed = |_| operation_error("Application launch failed");
     let under_systemd = std::env::var_os("INVOCATION_ID").is_some();
     if under_systemd {
         match launch_command(program, arguments, true).spawn() {
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(launch_error("Application launch failed")),
+            Err(error) => return Err(failed(error)),
         }
     }
-    launch_command(program, arguments, false)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| launch_error("Application launch failed"))
+    let launched = launch_command(program, arguments, false).spawn();
+    launched.map(drop).map_err(failed)
 }
 
 fn launch_command(
@@ -689,378 +670,77 @@ fn launch_command(
     command
 }
 
-fn launch_error(message: &'static str) -> ApiError {
-    BackendError::new(BackendErrorKind::OperationFailed, message).into()
-}
-
-fn required_mutation(action: &str, max_bytes: u64) -> Result<BackendMutation, ApiError> {
-    BackendMutation::for_action(action, max_bytes)
-        .ok_or_else(|| ApiError::validation("unsupported entry action"))
-}
-
-fn paste_feedback(has_target: bool, image_as_file: bool) -> (&'static str, &'static str) {
+fn paste_feedback(has_target: bool, image_as_file: bool) -> (OperationStatus, &'static str) {
+    use OperationStatus::{Completed, PastePrepared};
     match (has_target, image_as_file) {
-        (true, true) => (
-            status::PASTE_PREPARED,
-            "Image file link prepared; hide the picker",
-        ),
-        (true, false) => (status::PASTE_PREPARED, "Paste prepared; hide the picker"),
-        (false, true) => (status::COMPLETED, "Image file link copied; paste manually"),
-        (false, false) => (status::COMPLETED, "Copied; paste manually"),
+        (true, true) => (PastePrepared, "Image file link prepared; hide the picker"),
+        (true, false) => (PastePrepared, "Paste prepared; hide the picker"),
+        (false, true) => (Completed, "Image file link copied; paste manually"),
+        (false, false) => (Completed, "Copied; paste manually"),
     }
 }
 
-fn validate_action(details: &EntryDetails, action: &str) -> Result<(), ApiError> {
+/// Whether the action can be done with what is in the entry.
+fn is_for(details: &EntryDetails, action: EntryAction) -> bool {
     let kind = details.entry.kind;
-    let allowed = match action {
-        action::COPY
-        | action::DELETE
-        | action::FAVORITE
-        | action::UNFAVORITE
-        | action::PIN_CURRENT
-        | action::CLEANUP => true,
-        action::PASTE => kind != EntryKind::Binary,
-        action::IMAGE_AS_FILE | action::ANNOTATE => kind == EntryKind::Image,
-        action::OPEN_URL => kind == EntryKind::Link,
-        action::OPEN_FILE | action::REVEAL_FILE => !details.files.is_empty(),
-        _ => false,
-    };
-    allowed
-        .then_some(())
-        .ok_or_else(|| ApiError::validation("action is unsafe for this clipboard type"))
-}
-
-fn selected_file(details: &EntryDetails, index: Option<usize>) -> Result<&FilePreview, ApiError> {
-    details
-        .files
-        .get(index.unwrap_or_default())
-        .ok_or_else(|| ApiError::validation("file_index does not identify a clipboard file"))
-}
-
-pub(crate) fn validate_query(query: &str, limit: usize) -> Result<(), ApiError> {
-    if query.len() > MAX_QUERY_BYTES {
-        return Err(ApiError::validation("Search query exceeds 4096 bytes"));
+    match action {
+        EntryAction::Copy
+        | EntryAction::Delete
+        | EntryAction::Favorite
+        | EntryAction::Unfavorite
+        | EntryAction::Cleanup => true,
+        EntryAction::Paste => kind != EntryKind::Binary,
+        EntryAction::ImageAsFile | EntryAction::Annotate => kind == EntryKind::Image,
+        EntryAction::OpenUrl => kind == EntryKind::Link,
+        EntryAction::OpenFile | EntryAction::RevealFile => !details.files.is_empty(),
     }
-    if !(1..=MAX_QUERY_LIMIT).contains(&limit) {
-        return Err(ApiError::validation("limit must be between 1 and 200"));
+}
+
+fn selected_file(details: &EntryDetails, index: Option<usize>) -> Result<&FilePreview, Invalid> {
+    let file = details.files.get(index.unwrap_or_default());
+    file.ok_or_else(|| Invalid {
+        field: field_name!("file_index"),
+        rule: Rule::Range {
+            least: 0,
+            most: details.files.len() as i64 - 1,
+        },
+    })
+}
+
+fn validate_query(query: &str, limit: usize) -> Result<(), Invalid> {
+    in_length(field_name!("query"), query.len(), 0, MAX_QUERY_BYTES)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    in_range(field_name!("limit"), Some(limit), 1, MAX_QUERY_LIMIT as i64)
+}
+
+fn validate_entry_id(id: &str, field: FieldName) -> Result<(), Invalid> {
+    if id.is_empty() {
+        let rule = Rule::Empty;
+        return Err(Invalid { field, rule });
     }
-    Ok(())
+    in_length(field, id.len(), 1, MAX_ID_BYTES)
 }
 
-fn validate_entry_id(id: &str) -> Result<(), ApiError> {
-    (!id.is_empty())
-        .then_some(())
-        .ok_or_else(|| ApiError::validation("entry_id is required"))
+pub(crate) fn in_length(
+    field: FieldName,
+    length: usize,
+    least: usize,
+    most: usize,
+) -> Result<(), Invalid> {
+    if (least..=most).contains(&length) {
+        return Ok(());
+    }
+    let (least, most) = (least as u32, most as u32);
+    let rule = Rule::Length { least, most };
+    Err(Invalid { field, rule })
 }
 
-pub(crate) fn validate_revision(expected: Option<u64>, actual: u64) -> Result<(), ApiError> {
+fn validate_revision(expected: Option<u64>, actual: u64) -> BackendResult<()> {
     match expected {
-        Some(revision) if revision != actual => Err(ApiError::new(
-            ErrorCode::StaleEntry,
+        Some(revision) if revision != actual => Err(BackendError::stale(
             "Clipboard entry changed; refresh and try again",
         )),
         _ => Ok(()),
     }
 }
 
-fn edit_error(message: &'static str) -> ApiError {
-    ApiError::new(ErrorCode::EditError, message)
-}
-
-fn stale_target(message: &'static str) -> ApiError {
-    ApiError::new(ErrorCode::StaleTarget, message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ClipboardService;
-    use crate::{
-        backend::ClipboardBackend,
-        fake::FakeBackend,
-        model::{EntryDetails, EntryKind, EntrySummary},
-    };
-    use clip_api::methods::Request;
-    use serde_json::{Value, json};
-    use std::sync::Arc;
-
-    fn text_details(truncated: bool) -> EntryDetails {
-        EntryDetails {
-            entry: EntrySummary {
-                id: "entry".into(),
-                revision: 1,
-                kind: EntryKind::Link,
-                mime: "text/plain".into(),
-                byte_size: 1,
-                favorite: false,
-                current: false,
-                preview: "https://example.test".into(),
-            },
-            text: Some("https://example.test".into()),
-            files: Vec::new(),
-            image: None,
-            preview_truncated: truncated,
-        }
-    }
-
-    /// An entry method by its name, as a client calls it.
-    async fn dispatch_entry(
-        service: &ClipboardService,
-        method: &str,
-        params: Value,
-        limit: u64,
-        owner: Option<&str>,
-    ) -> Result<Value, super::ApiError> {
-        Ok(match Request::decode(method, params).unwrap() {
-            Request::Action(params) => {
-                json!({"operation": service.action(params, limit, owner).await?})
-            }
-            Request::EditBegin(params) => json!({"edit": service.begin_edit(params, owner).await?}),
-            Request::EditCommit(params) => json!(service.commit_edit(params, limit, owner).await?),
-            Request::EditCancel(params) => {
-                json!({"edit": service.cancel_edit(params, owner).await})
-            }
-            other => panic!("not an entry method: {other:?}"),
-        })
-    }
-
-    async fn edit(
-        service: &ClipboardService,
-        action: &str,
-        params: Value,
-        owner: Option<&str>,
-    ) -> Result<Value, super::ApiError> {
-        dispatch_entry(
-            service,
-            &format!("clipboard.entry.edit.{action}"),
-            params,
-            1024,
-            owner,
-        )
-        .await
-    }
-
-    async fn begin_edit(service: &ClipboardService, owner: Option<&str>) -> Value {
-        edit(
-            service,
-            "begin",
-            json!({"entry_id":"entry", "revision":1}),
-            owner,
-        )
-        .await
-        .unwrap()["edit"]["id"]
-            .take()
-    }
-
-    #[tokio::test]
-    async fn edits_and_paste_authority_are_owner_scoped_single_use_and_require_publication() {
-        for (owner, published) in [
-            (Some(":1.1"), true),
-            (Some(":1.1"), false),
-            (None, true),
-            (None, false),
-        ] {
-            let backend = FakeBackend::with_entries(vec![text_details(false)]);
-            let backend = Arc::new(if published {
-                backend
-            } else {
-                backend.with_failed_publication()
-            });
-            let service = ClipboardService::new(backend.clone());
-            let session = service.sessions.test_target_owned(owner).await;
-            let id = begin_edit(&service, owner).await;
-            for foreign in [None, Some(":1.2")]
-                .into_iter()
-                .filter(|foreign| *foreign != owner)
-            {
-                let rejected = edit(
-                    &service,
-                    "commit",
-                    json!({"edit_id":id, "value":"foreign"}),
-                    foreign,
-                )
-                .await
-                .unwrap_err();
-                assert_eq!(rejected.code.as_str(), "edit-error");
-                let cancel = edit(&service, "cancel", json!({"edit_id":id}), foreign)
-                    .await
-                    .unwrap();
-                assert_eq!(cancel["edit"]["cancelled"], false);
-                let rejected = dispatch_entry(&service, "clipboard.entry.action",
-                    json!({"entry_id":"entry", "revision":1, "action":"paste", "session_id":session}),
-                    1024, foreign).await.unwrap_err();
-                assert_eq!(rejected.code.as_str(), "stale-target");
-                let unchanged = backend.details("entry", 1024).await.unwrap();
-                assert_eq!(unchanged.text.as_deref(), Some("https://example.test"));
-                assert!(!unchanged.entry.current);
-                assert!(!service.sessions.test_is_armed(&session).await);
-            }
-            // An owned edit must not be committed into a different owner's session.
-            let peer = service.sessions.test_target_owned(Some(":1.2")).await;
-            let rejected = edit(
-                &service,
-                "commit",
-                json!({"edit_id":id, "value":"replacement", "paste_session_id":peer}),
-                owner,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(rejected.code.as_str(), "stale-target");
-            let params = json!({"edit_id":id, "value":"replacement", "paste_session_id":session});
-            let committed = edit(&service, "commit", params.clone(), owner)
-                .await
-                .unwrap();
-            assert_eq!(committed["entry"]["text"], "replacement");
-            assert_eq!(committed["publication"]["published"], published);
-            assert!(
-                !committed["publication"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .is_empty()
-            );
-            assert_eq!(committed["paste"]["prepared"], published);
-            assert_eq!(
-                edit(&service, "commit", params, owner)
-                    .await
-                    .unwrap_err()
-                    .code
-                    .as_str(),
-                "edit-error"
-            );
-            assert!(!service.sessions.test_is_armed(&peer).await);
-            assert_eq!(service.sessions.test_is_armed(&session).await, published);
-            service.release_owner(":1.1").await;
-            assert_eq!(
-                service
-                    .sessions
-                    .validate_paste(&session, owner)
-                    .await
-                    .is_err(),
-                owner.is_some()
-            );
-            assert!(
-                service
-                    .sessions
-                    .validate_paste(&peer, Some(":1.2"))
-                    .await
-                    .unwrap()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn releasing_an_owner_preserves_peer_and_unowned_edit_leases() {
-        let backend = FakeBackend::with_entries(vec![text_details(false)]);
-        let service = ClipboardService::new(Arc::new(backend));
-        let mut edits = Vec::new();
-        for owner in [Some(":1.1"), Some(":1.2"), None] {
-            edits.push((owner, begin_edit(&service, owner).await));
-        }
-        service.release_owner(":1.1").await;
-        service.release_owner(":1.1").await;
-        for (owner, id) in edits {
-            let cancel = edit(&service, "cancel", json!({"edit_id":id}), owner)
-                .await
-                .unwrap();
-            assert_eq!(cancel["edit"]["cancelled"], owner != Some(":1.1"));
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_publication_never_arms_a_targeted_paste() {
-        let mut entry = text_details(false);
-        entry.entry.kind = EntryKind::Image;
-        let backend = FakeBackend::with_entries(vec![entry]).with_failed_publication();
-        let service = ClipboardService::new(Arc::new(backend));
-        let session_id = service.sessions.test_target().await;
-        for action in ["paste", "image-as-file"] {
-            let error = dispatch_entry(
-                &service,
-                "clipboard.entry.action",
-                json!({
-                    "entry_id": "entry", "revision": 1, "action": action, "session_id": session_id
-                }),
-                1024,
-                None,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(error.code.as_str(), "operation-failed");
-            assert!(!service.sessions.test_is_armed(&session_id).await);
-        }
-    }
-
-    #[tokio::test]
-    async fn stale_and_invalid_edits_preserve_content_and_lease_rules() {
-        let oversized = "a".repeat(super::MAX_TEXT_BYTES + 1);
-        for (case, value, limit, code) in [
-            ("session", "stale value", 1024, "stale-target"),
-            ("revision", "stale value", 1024, "stale-entry"),
-            ("expiry", "stale value", 1024, "edit-error"),
-            ("configured-limit", "stale value", 2, "edit-error"),
-            ("hard-limit", oversized.as_str(), u64::MAX, "edit-error"),
-        ] {
-            let backend = Arc::new(FakeBackend::with_entries(vec![text_details(false)]));
-            let service = ClipboardService::new(backend.clone());
-            let id = begin_edit(&service, None).await;
-            if case == "revision" {
-                backend
-                    .replace("entry", 1, "text/plain", b"concurrent value")
-                    .await
-                    .unwrap();
-            }
-            if case == "expiry" {
-                let mut edits = service.edits.lock().await;
-                edits.get_mut(id.as_str().unwrap()).unwrap().expires = std::time::Instant::now();
-            }
-            let expected = backend.details("entry", 1024).await.unwrap();
-            let error = dispatch_entry(&service, "clipboard.entry.edit.commit",
-                json!({"edit_id":id,"value":value,"paste_session_id":(case == "session").then_some("expired")}),
-                limit, None).await.unwrap_err();
-            assert_eq!(error.code.as_str(), code, "{case}");
-            assert_eq!(backend.details("entry", 1024).await.unwrap(), expected);
-            // Paste authority is validated before consuming the edit. Once an
-            // owned edit is consumed, validation failures must not allow replay.
-            let retry = edit(
-                &service,
-                "commit",
-                json!({"edit_id":id,"value":"retry"}),
-                None,
-            )
-            .await;
-            if case == "session" {
-                assert_eq!(retry.unwrap()["entry"]["text"], "retry");
-            } else {
-                assert_eq!(retry.unwrap_err().code.as_str(), "edit-error");
-            }
-        }
-    }
-
-    #[test]
-    fn launched_handlers_leave_the_service_cgroup_under_systemd() {
-        let args = |command: tokio::process::Command| {
-            let command = command.as_std();
-            std::iter::once(command.get_program())
-                .chain(command.get_args())
-                .map(|arg| arg.to_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            args(super::launch_command("xdg-open", &["https://x.test"], true)),
-            [
-                "systemd-run",
-                "--user",
-                "--scope",
-                "--collect",
-                "--quiet",
-                "--slice=app.slice",
-                "--",
-                "xdg-open",
-                "https://x.test"
-            ]
-        );
-        assert_eq!(
-            args(super::launch_command("xdg-open", &["/tmp/a b"], false)),
-            ["xdg-open", "/tmp/a b"]
-        );
-    }
-}

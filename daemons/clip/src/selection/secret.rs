@@ -1,6 +1,7 @@
 //! Memory-only data-control source. Expiry drops *this connection*, never clears
 //! the seat selection, so a newer owner cannot be erased by an old timer.
 use rustix::fs::{OFlags, fcntl_setfl};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     fs::File,
     io::Write,
@@ -39,7 +40,7 @@ impl Drop for Admission {
     }
 }
 
-pub(super) fn publish(text: Vec<u8>, seconds: u16) -> Result<(), String> {
+pub(super) fn publish(text: Secret<String>, seconds: u16) -> Result<(), String> {
     super::validate_sensitive(&text, seconds)?;
     OWNERS
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
@@ -80,15 +81,10 @@ struct State {
     seats: Vec<wl_seat::WlSeat>,
     ext: Option<u32>,
     wlr: Option<u32>,
-    text: Vec<u8>,
+    text: Secret<String>,
     owners: usize,
     owned: bool,
     error: Option<&'static str>,
-}
-impl Drop for State {
-    fn drop(&mut self) {
-        self.text.fill(0);
-    }
 }
 impl State {
     fn initialize(&mut self, connection: &Connection, qh: &QueueHandle<Self>) {
@@ -136,7 +132,7 @@ impl State {
             return;
         }
         let data: &[u8] = match mime {
-            "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" => &self.text,
+            "text/plain;charset=utf-8" | "text/plain" | "UTF8_STRING" => self.text.reveal_secret().as_bytes(),
             "x-kde-passwordManagerHint" => b"secret",
             "application/x-shelllist-sensitive" => b"1",
             _ => return,
@@ -145,7 +141,7 @@ impl State {
     }
 }
 fn run(
-    text: Vec<u8>,
+    text: Secret<String>,
     seconds: u16,
     ack: &mpsc::SyncSender<Result<(), String>>,
     cancel: &std::sync::atomic::AtomicBool,
@@ -161,7 +157,7 @@ fn run(
 }
 fn run_on(
     connection: Connection,
-    text: Vec<u8>,
+    text: Secret<String>,
     expiry: Option<Duration>,
     ack: &mpsc::SyncSender<Result<(), String>>,
     cancel: &std::sync::atomic::AtomicBool,
@@ -310,12 +306,8 @@ mod tests {
     fn sensitive_markers_are_always_offered_and_invalid_requests_never_open_wayland() {
         assert!(super::MIMES.contains(&"x-kde-passwordManagerHint"));
         assert!(super::MIMES.contains(&"application/x-shelllist-sensitive"));
-        for (text, seconds) in [
-            (vec![], 0),
-            (vec![b'1'; 257], 0),
-            (b"123456".to_vec(), 301),
-            (vec![255], 30),
-        ] {
+        for (text, seconds) in [("", 0), (&*"1".repeat(257), 0), ("123456", 301), ("123456", 9)] {
+            let text = super::Secret::new(text.to_owned());
             assert!(super::publish(text, seconds).is_err());
         }
         assert_eq!(super::OWNERS.load(std::sync::atomic::Ordering::SeqCst), 0);

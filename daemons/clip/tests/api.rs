@@ -1,25 +1,43 @@
+//! What the methods promise, whoever brings the call. The history is made up; what belongs to
+//! the socket is in `session.rs`.
 use std::sync::Arc;
 
+use clip_api::{
+    MAX_DELETE_ENTRIES, WIPE,
+    model::{
+        EntryKind, EntrySummary, History, OperationKind, OperationResult, OperationStatus,
+        SessionState,
+    },
+    params::{
+        ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryAction,
+        EntryParams, EntryTarget, FileSelection, FileSelectionOperation, Page, PublishParams,
+        PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams, SessionParams,
+        SettingsUpdate, ThumbnailParams, WipeParams,
+    },
+    refusals::{
+        NoEntry, NoPage, NoSession, NoThumbnail, NotActed, NotDeleted, NotEditable, NotSwitched,
+        NotWiped,
+    },
+};
 use clip_daemon::{
     api::ApiService,
     backend::ClipboardBackend,
+    capture::CaptureControl,
     fake::FakeBackend,
-    model::{EntryDetails, EntryKind, EntrySummary},
+    model::EntryDetails,
 };
-use serde_json::{Value, json};
+use shelllist_daemon_core::socket::{Answer, Refused, Rule, Secret};
+
+const ME: &str = "me";
 
 fn entry(id: &str, kind: EntryKind, text: Option<&str>) -> EntryDetails {
+    let image = kind == EntryKind::Image;
     EntryDetails {
         entry: EntrySummary {
             id: id.into(),
             revision: 1,
             kind,
-            mime: if kind == EntryKind::Image {
-                "image/png"
-            } else {
-                "text/plain"
-            }
-            .into(),
+            mime: if image { "image/png" } else { "text/plain" }.into(),
             byte_size: 4,
             favorite: false,
             current: false,
@@ -32,71 +50,86 @@ fn entry(id: &str, kind: EntryKind, text: Option<&str>) -> EntryDetails {
     }
 }
 
-struct TestApi(ApiService);
-impl TestApi {
-    fn new(entries: Vec<EntryDetails>) -> Self {
-        Self(ApiService::new(Arc::new(FakeBackend::with_entries(
-            entries,
-        ))))
+fn with(entries: Vec<EntryDetails>) -> ApiService {
+    ApiService::new(Arc::new(FakeBackend::with_entries(entries)))
+}
+
+async fn history(api: &ApiService) -> History {
+    let page = api.history_query(QueryParams::default(), ME).await;
+    page.unwrap()
+}
+
+/// The field that a method does not take as it is, and the rule that it breaks.
+#[track_caller]
+fn invalid<T, E>(answer: Answer<T, E>) -> (String, Rule) {
+    match answer {
+        Err(Refused::Invalid { field, rule }) => (field.as_str().to_owned(), rule),
+        Err(_) => panic!("refused for another reason"),
+        Ok(_) => panic!("not refused"),
     }
-    async fn ok(&self, method: &str, params: Value) -> Value {
-        let mut response = self
-            .0
-            .dispatch(&format!("clipboard.{method}"), params)
-            .await;
-        assert_eq!(response["ok"], true, "{method}: {response}");
-        response["data"].take()
+}
+
+#[track_caller]
+fn said<T, E>(answer: Answer<T, E>) -> E {
+    match answer {
+        Err(Refused::Said(why)) => why,
+        Err(_) => panic!("refused for another reason"),
+        Ok(_) => panic!("not refused"),
     }
-    async fn rejects(&self, method: &str, params: Value, code: &str) {
-        let response = self
-            .0
-            .dispatch(&format!("clipboard.{method}"), params)
-            .await;
-        assert_eq!(response["ok"], false, "{method}: {response}");
-        assert_eq!(response["error"]["code"], code, "{method}: {response}");
+}
+
+fn target(id: &str, revision: u64) -> EntryTarget {
+    EntryTarget {
+        opaque_id: id.into(),
+        expected_revision: revision,
     }
-    async fn history(&self, params: Value) -> Value {
-        self.ok("history.query", params).await["history"].take()
+}
+
+/// Recording that nobody can switch.
+struct FailedFence;
+#[async_trait::async_trait]
+impl CaptureControl for FailedFence {
+    async fn set_paused(&self, _: bool, _: u64) -> Result<(), String> {
+        Err("uncertain capture submission".into())
+    }
+    async fn is_paused(&self) -> Result<bool, String> {
+        Err("uncertain".into())
     }
 }
 
 #[tokio::test]
-async fn wipe_requires_a_verified_capture_fence_before_deleting_anything() {
-    struct FailedFence;
-    #[async_trait::async_trait]
-    impl clip_daemon::capture::CaptureControl for FailedFence {
-        async fn set_paused(&self, _: bool, _: u64) -> Result<(), String> {
-            Err("uncertain capture submission".into())
-        }
-        async fn is_paused(&self) -> Result<bool, String> {
-            Err("uncertain".into())
-        }
-    }
-    let backend = Arc::new(FakeBackend::with_entries(vec![entry(
-        "keep",
-        EntryKind::Text,
-        Some("keep"),
-    )]));
-    let api = TestApi(ApiService::with_capture(
-        backend,
-        None,
-        Arc::new(FailedFence),
-    ));
-    let before = api.history(json!({})).await;
-    let challenge = api.ok("history.wipe.prepare", json!({})).await;
-    api.rejects(
-        "history.wipe.commit",
-        json!({
-            "challenge_id": challenge["challenge"]["id"], "response":"WIPE"
-        }),
-        "settings-error",
-    )
-    .await;
-    assert_eq!(api.history(json!({})).await, before);
+async fn a_wipe_needs_recording_to_stop_before_anything_is_deleted() {
+    let entries = vec![entry("keep", EntryKind::Text, Some("keep"))];
+    let backend = Arc::new(FakeBackend::with_entries(entries));
+    let api = ApiService::with_capture(backend, None, Arc::new(FailedFence));
+    let before = history(&api).await;
+    let wipe = WipeParams {
+        challenge_id: api.wipe_prepare(ME).await.id,
+        response: WIPE.into(),
+    };
+    let refused = api.wipe_commit(wipe, ME).await.unwrap_err();
+    // Nobody has a word for it, so the sentence is in the journal.
+    assert!(matches!(refused, Refused::Failed { .. }), "{refused:?}");
+    assert_eq!(history(&api).await, before);
 }
 
 #[tokio::test]
-async fn native_search_uses_revision_bound_owner_scoped_cursors() {
+async fn recording_that_does_not_follow_is_told_from_settings_that_are_not_saved() {
+    let api = ApiService::with_capture(Arc::new(FakeBackend::default()), None, Arc::new(FailedFence));
+    let pause = clip_api::params::PauseParams {
+        paused: true,
+        private_mode: true,
+    };
+    assert_eq!(said(api.set_paused(pause).await), NotSwitched::NotFollowed);
+    let capture = api.get_settings().await.unwrap().capture;
+    assert!(capture.desired_paused && capture.desired_private_mode);
+    assert!(!capture.verified && !capture.private_mode);
+    assert_eq!(capture.paused, None);
+    assert!(capture.error.is_some());
+}
+
+#[tokio::test]
+async fn pages_are_bound_to_a_revision_and_to_their_caller() {
     let mut pinned = entry("three", EntryKind::Text, Some("Café three"));
     pinned.entry.favorite = true;
     let backend = Arc::new(FakeBackend::with_entries(vec![
@@ -104,329 +137,358 @@ async fn native_search_uses_revision_bound_owner_scoped_cursors() {
         entry("two", EntryKind::Text, Some("Café two")),
         pinned,
     ]));
-    let api = TestApi(ApiService::new(backend.clone()));
-    let plain = api.history(json!({"limit":3})).await;
+    let api = ApiService::new(backend.clone());
+    let plain = history(&api).await;
     for query in ["", " \t\n", "\u{2003}"] {
-        let blank = api
-            .history(json!({"query":query,"cursor_mode":true,"limit":3}))
-            .await;
-        assert_eq!(blank["entries"], plain["entries"]);
+        let query = query.into();
+        let blank = QueryParams {
+            query,
+            ..QueryParams::default()
+        };
+        let blank = api.history_query(blank, ME).await.unwrap();
+        assert_eq!(blank.entries, plain.entries);
     }
-    let request = || json!({"query":"café","generation":9,"cursor_mode":true,"limit":2});
-    let first = api
-        .0
-        .dispatch_owned("clipboard.history.query", request(), Some(":1.1".into()))
-        .await;
-    assert_eq!(first["ok"], true, "{first}");
-    let first = &first["data"]["history"];
-    assert_eq!(first["total"], 3);
-    assert_eq!(first["entries"][0]["id"], "three");
-    assert_eq!(first["entries"][1]["id"], "one");
-    let next = || {
-        let mut value = request();
-        value["cursor"] = first["next_cursor"].clone();
-        value
+    let ask = |page| QueryParams {
+        query: "café".into(),
+        generation: 9,
+        page,
+        limit: 2,
     };
-    let second = api
-        .0
-        .dispatch_owned("clipboard.history.query", next(), Some(":1.1".into()))
-        .await;
-    assert_eq!(second["ok"], true, "{second}");
-    assert_eq!(second["data"]["history"]["entries"][0]["id"], "two");
-    assert!(second["data"]["history"]["next_cursor"].is_null());
-    for owner in [None, Some(":1.2".into())] {
-        let denied = api
-            .0
-            .dispatch_owned("clipboard.history.query", next(), owner)
-            .await;
-        assert_eq!(denied["error"]["code"], "stale-cursor");
-    }
-    backend
-        .replace("one", 1, "text/plain", b"changed")
-        .await
-        .unwrap();
-    let changed = api
-        .0
-        .dispatch_owned("clipboard.history.query", next(), Some(":1.1".into()))
-        .await;
-    assert_eq!(changed["error"]["code"], "stale-cursor");
-    assert_eq!(api.history(request()).await["total"], 2);
+    let first = api.history_query(ask(Page::First), ME).await.unwrap();
+    let ids = |page: &History| -> Vec<String> {
+        page.entries.iter().map(|it| it.id.clone()).collect()
+    };
+    assert_eq!((first.total, first.generation), (3, 9));
+    assert_eq!(ids(&first), ["three", "one"]);
+    let next = first.next.unwrap();
+    assert!(matches!(next, Page::After(_)), "{next:?}");
+    let second = api.history_query(ask(next), ME).await.unwrap();
+    assert_eq!(ids(&second), ["two"]);
+    assert_eq!(second.next, None);
+    let foreign = api.history_query(ask(next), "another").await;
+    assert_eq!(said(foreign), NoPage::CursorOver);
+    let changed = backend.replace("one", 1, "text/plain", b"changed");
+    changed.await.unwrap();
+    let over = api.history_query(ask(next), ME).await;
+    assert_eq!(said(over), NoPage::CursorOver);
+    let again = api.history_query(ask(Page::First), ME).await.unwrap();
+    assert_eq!(again.total, 2);
 }
 
 #[tokio::test]
-async fn bulk_delete_validates_the_selection_before_removing_entries() {
-    let api = TestApi::new(
-        ["one", "two", "three"]
-            .map(|id| entry(id, EntryKind::Text, Some(id)))
-            .into(),
-    );
-    let before = api.history(json!({})).await;
-    for (entries, code) in [
-        (json!([]), "validation-error"),
-        (
-            json!([{"entry_id":"two","revision":1},{"entry_id":"two","revision":1}]),
-            "validation-error",
-        ),
-        (
-            json!([{"entry_id":"one","revision":1},{"entry_id":"two","revision":99}]),
-            "stale-action",
-        ),
-        (
-            json!([{"entry_id":"missing","revision":1}]),
-            "entry-not-found",
-        ),
-        (json!([{"entry_id":"","revision":1}]), "validation-error"),
-        (json!([{"entry_id":"two"}]), "validation-error"),
-        (
-            json!([{"entry_id":"two","revision":-1}]),
-            "validation-error",
-        ),
-        (
-            json!(vec![json!({"entry_id":"two","revision":1}); 5001]),
-            "validation-error",
-        ),
+async fn bulk_delete_looks_at_the_whole_selection_before_it_removes_anything() {
+    let entries = ["one", "two", "three"].map(|id| entry(id, EntryKind::Text, Some(id)));
+    let api = with(entries.into());
+    let before = history(&api).await;
+    let delete = async |entries| api.delete_entries(DeleteEntriesParams { entries }).await;
+    let (least, most) = (1, MAX_DELETE_ENTRIES as u32);
+    let length = Rule::Length { least, most };
+    for (entries, field, rule) in [
+        (vec![], "entries", length.clone()),
+        (vec![target("two", 1); 2], "entries", Rule::Repeated),
+        (vec![target("two", 1); MAX_DELETE_ENTRIES + 1], "entries", length),
+        (vec![target("", 1)], "entries.opaque_id", Rule::Empty),
     ] {
-        api.rejects("entries.delete", json!({"entries":entries}), code)
-            .await;
-        assert_eq!(api.history(json!({})).await, before);
+        assert_eq!(invalid(delete(entries).await), (field.into(), rule));
+        assert_eq!(history(&api).await, before);
     }
-    let page = api
-        .history(json!({"generation":10,"offset":1,"limit":1}))
-        .await;
-    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(page["entries"][0]["id"], "two");
-    assert_eq!(page["next_offset"], 2);
-    let deleted = api
-        .ok(
-            "entries.delete",
-            json!({"entries":[
-                {"entry_id":"one","revision":1},{"entry_id":"three","revision":1}
-            ]}),
-        )
-        .await;
-    assert_eq!(deleted["operation"]["action"], "delete-many");
-    let remaining = api.history(json!({})).await;
-    assert_eq!(remaining["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(remaining["entries"][0]["id"], "two");
-    assert!(remaining["next_offset"].is_null());
+    for (second, why) in [
+        (target("two", 99), NoEntry::Changed),
+        (target("missing", 1), NoEntry::Gone),
+    ] {
+        let refused = delete(vec![target("one", 1), second]).await;
+        assert_eq!(said(refused), NotDeleted::Entry(why));
+        assert_eq!(history(&api).await, before);
+    }
+    let page = QueryParams {
+        generation: 10,
+        page: Page::At(1),
+        limit: 1,
+        ..QueryParams::default()
+    };
+    let page = api.history_query(page, ME).await.unwrap();
+    assert_eq!((page.entries.len(), page.offset), (1, 1));
+    assert_eq!(page.entries[0].id, "two");
+    assert_eq!(page.next, Some(Page::At(2)));
+    let deleted = delete(vec![target("one", 1), target("three", 1)]).await;
+    assert_eq!(deleted.unwrap().kind, OperationKind::DeleteMany);
+    let remaining = history(&api).await;
+    assert_eq!(remaining.entries.len(), 1);
+    assert_eq!(remaining.entries[0].id, "two");
+    assert_eq!(remaining.next, None);
 }
 
 #[tokio::test]
-async fn validation_publication_and_wipe_challenges_are_stable() {
-    let api = TestApi::new(vec![]);
-    let empty = api.history(json!({"cursor_mode":true})).await;
-    assert_eq!(empty["entries"], json!([]));
-    assert_eq!(empty["total"], 0);
-    for (method, params) in [
-        ("selection.publishText", json!({"text":""})),
-        ("selection.publishText", json!({"text":"ok","extra":true})),
-        ("entry.edit.begin", json!({})),
-        ("capture.interactive", json!({"mode":"window"})),
-        (
-            "capture.interactive",
-            json!({"mode":"region","command":"evil"}),
-        ),
-        ("history.query", json!({"limit":0})),
-        ("history.query", json!({"limit":201})),
-        ("history.query", json!({"query":"x".repeat(4097)})),
-        ("history.query", json!({"cursor_mode":true,"offset":1})),
-        ("history.query", json!({"cursor":"unused"})),
-        (
-            "history.query",
-            json!({"cursor_mode":true,"query":"é".repeat(2049)}),
-        ),
+async fn what_breaks_a_rule_is_refused_by_the_name_of_its_field() {
+    let api = with(vec![]);
+    let empty = history(&api).await;
+    assert_eq!((empty.entries.len(), empty.total), (0, 0));
+
+    let query = |query: String, limit| QueryParams {
+        query,
+        limit,
+        ..QueryParams::default()
+    };
+    for (params, field) in [
+        (query(String::new(), 0), "limit"),
+        (query(String::new(), 201), "limit"),
+        (query("x".repeat(4097), 1), "query"),
+        // In bytes and not in letters.
+        (query("é".repeat(2049), 1), "query"),
     ] {
-        api.rejects(method, params, "validation-error").await;
+        assert_eq!(invalid(api.history_query(params, ME).await).0, field);
     }
-    for method in ["nope", "entry.nope", "session.nope", "history.wipe.nope"] {
-        api.rejects(method, json!({}), "unsupported-method").await;
+
+    let text = |text: &str| PublishTextParams {
+        text: Secret::new(text.into()),
+    };
+    let refused = invalid(api.publish_text(text("")).await);
+    assert_eq!(refused, ("text".into(), Rule::Empty));
+    let content = |mime: &str, bytes: &[u8]| PublishParams {
+        mime: mime.into(),
+        bytes: Secret::new(bytes.into()),
+    };
+    let refused = invalid(api.publish(content("image/png", b"")).await);
+    assert_eq!(refused, ("bytes".into(), Rule::Empty));
+    for mime in ["", "no-mime", "text/plain\nimage/png"] {
+        let refused = invalid(api.publish(content(mime, b"made up")).await);
+        assert_eq!(refused, ("mime".into(), Rule::Form));
     }
-    api.rejects(
-        "settings.update",
-        json!({"max_entries":0}),
-        "settings-error",
-    )
-    .await;
-    api.rejects(
-        "history.query",
-        json!({"cursor_mode":true,"cursor":"invalid"}),
-        "stale-cursor",
-    )
-    .await;
-    for (width, height) in [(0, 720), (16385, 1), (16384, 16384)] {
-        api.rejects(
-            "capture.screenshot",
-            json!({"x":0,"y":0,"width":width,"height":height}),
-            "validation-error",
-        )
-        .await;
-    }
-    for params in [
-        json!({"operation":"copy","paths":["relative.txt"]}),
-        json!({"operation":"cut","paths":[]}),
-        json!({"operation":"invalid","paths":["/tmp/file"]}),
-        json!({"operation":"copy","paths":vec!["/tmp/file";101]}),
+
+    let none = SettingsUpdate {
+        max_entries: Some(0),
+        ..SettingsUpdate::default()
+    };
+    assert_eq!(invalid(api.update_settings(none).await).0, "max_entries");
+
+    for (width, height, field) in [
+        (0, 720, "width"),
+        (16385, 1, "width"),
+        (1, 16385, "height"),
+        (16384, 16384, "width"),
     ] {
-        api.rejects("selection.publishFiles", params, "validation-error")
-            .await;
+        let region = ScreenshotRegion {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        assert_eq!(invalid(api.screenshot(region).await).0, field);
     }
-    // No sensitive-source capability: never fall back to ordinary publication.
-    let api = TestApi::new(vec![entry("keep", EntryKind::Text, Some("keep"))]);
-    let before = api.history(json!({})).await;
-    api.rejects(
-        "selection.publishSensitive",
-        json!({"text":"001234","expiry_seconds":0}),
-        "backend-unavailable",
-    )
-    .await;
-    for params in [
-        json!({"text":"001234","expiry_seconds":5}),
-        json!({"text":"001234","expiry_seconds":301}),
-        json!({"text":"1".repeat(257),"expiry_seconds":30}),
-        json!({"text":"001234","expiry_seconds":30,"persist":true}),
+
+    let files = |paths: &[&str]| FileSelection {
+        operation: FileSelectionOperation::Copy,
+        paths: paths.iter().map(Into::into).collect(),
+    };
+    let length = Rule::Length {
+        least: 1,
+        most: 100,
+    };
+    for (paths, rule) in [
+        (["relative.txt"].as_slice(), Rule::Form),
+        (&["/tmp/one", "two"], Rule::Form),
+        (&[], length.clone()),
+        (&["/tmp/file"; 101], length),
     ] {
-        api.rejects("selection.publishSensitive", params, "validation-error")
-            .await;
+        let refused = invalid(api.publish_files(files(paths)).await);
+        assert_eq!(refused, ("paths".into(), rule));
     }
-    assert_eq!(api.history(json!({})).await, before);
-    for (method, params, action) in [
-        (
-            "capture.screenshot",
-            json!({"x":-1280,"y":0,"width":1280,"height":720}),
-            "screenshot",
-        ),
-        (
-            "selection.publishFiles",
-            json!({"operation":"cut","paths":["/tmp/one.txt","/tmp/two.txt"]}),
-            "publish-files",
-        ),
-        (
-            "selection.publishText",
-            json!({"text":"clipboard text"}),
-            "publish",
-        ),
-    ] {
-        assert_eq!(api.ok(method, params).await["operation"]["action"], action);
-    }
-    let published = api.0.publish_selection("image/png", vec![1, 2, 3, 4]).await;
-    assert_eq!(published["ok"], true);
-    assert_eq!(published["data"]["operation"]["action"], "publish");
-    assert_eq!(
-        api.0.publish_selection("image/png", vec![]).await["error"]["code"],
-        "validation-error"
-    );
-    let challenge = api.ok("history.wipe.prepare", json!({})).await;
-    let id = &challenge["challenge"]["id"];
-    let wipe = |response| json!({"challenge_id":id,"response":response});
-    api.rejects("history.wipe.commit", wipe("NO"), "validation-error")
-        .await;
-    assert_eq!(
-        api.ok("history.wipe.commit", wipe("WIPE")).await["operation"]["action"],
-        "wipe"
-    );
-    api.rejects("history.wipe.commit", wipe("WIPE"), "stale-action")
-        .await;
+
+    let unnamed = EntryParams {
+        entry_id: String::new(),
+        revision: None,
+    };
+    let refused = invalid(api.details(unnamed).await);
+    assert_eq!(refused, ("entry_id".into(), Rule::Empty));
+    assert_eq!(invalid(api.operation_status("", ME)).0, "operation_id");
 }
 
 #[tokio::test]
-async fn edit_and_type_action_policy_are_daemon_enforced() {
-    let mut truncated = entry("truncated", EntryKind::Link, Some("not a URL"));
+async fn a_secret_is_never_published_like_anything_else() {
+    let api = with(vec![entry("keep", EntryKind::Text, Some("keep"))]);
+    let before = history(&api).await;
+    let secret = |text: &str, expiry_seconds| SensitiveTextParams {
+        text: Secret::new(text.into()),
+        expiry_seconds,
+    };
+    // This backend cannot do it, and nothing else is done instead.
+    let refused = api.publish_sensitive(secret("001234", 0)).await;
+    assert!(matches!(refused, Err(Refused::Failed { .. })), "{refused:?}");
+    for (params, field) in [
+        (secret("001234", 5), "expiry_seconds"),
+        (secret("001234", 301), "expiry_seconds"),
+        (secret("", 30), "text"),
+        (secret(&"1".repeat(257), 30), "text"),
+    ] {
+        assert_eq!(invalid(api.publish_sensitive(params).await).0, field);
+    }
+    assert_eq!(history(&api).await, before);
+}
+
+#[tokio::test]
+async fn what_is_published_says_what_it_was() {
+    let api = with(vec![]);
+    let text = PublishTextParams {
+        text: Secret::new("clipboard text".into()),
+    };
+    let picture = PublishParams {
+        mime: "image/png".into(),
+        bytes: Secret::new(vec![1, 2, 3, 4]),
+    };
+    let files = FileSelection {
+        operation: FileSelectionOperation::Cut,
+        paths: vec!["/tmp/one.txt".into(), "/tmp/two.txt".into()],
+    };
+    let region = ScreenshotRegion {
+        x: -1280,
+        y: 0,
+        width: 1280,
+        height: 720,
+    };
+    let done = |result: OperationResult| {
+        assert_eq!(result.status, OperationStatus::Completed);
+        result.kind
+    };
+    let published = api.publish_text(text).await.unwrap();
+    assert_eq!(done(published), OperationKind::Publish);
+    let published = api.publish(picture).await.unwrap();
+    assert_eq!(done(published), OperationKind::Publish);
+    let published = api.publish_files(files).await.unwrap();
+    assert_eq!(done(published), OperationKind::PublishFiles);
+    let taken = api.screenshot(region).await.unwrap();
+    assert_eq!(done(taken), OperationKind::Screenshot);
+}
+
+#[tokio::test]
+async fn the_history_is_wiped_only_with_the_word_and_only_once() {
+    let api = with(vec![entry("one", EntryKind::Text, Some("one"))]);
+    let challenge = api.wipe_prepare(ME).await;
+    assert_eq!(challenge.confirmation, WIPE);
+    let commit = async |response: &str| {
+        let wipe = WipeParams {
+            challenge_id: challenge.id.clone(),
+            response: response.into(),
+        };
+        api.wipe_commit(wipe, ME).await
+    };
+    let wrong = invalid(commit("NO").await);
+    assert_eq!(wrong, ("response".into(), Rule::Form));
+    assert_eq!(history(&api).await.total, 1);
+    // A wrong word does not use it up.
+    assert_eq!(commit(WIPE).await.unwrap().kind, OperationKind::Wipe);
+    assert_eq!(history(&api).await.total, 0);
+    assert_eq!(said(commit(WIPE).await), NotWiped::ChallengeOver);
+}
+
+#[tokio::test]
+async fn an_edit_is_saved_and_published_once() {
+    let api = with(vec![
+        entry("text", EntryKind::Text, Some("old")),
+        entry("binary", EntryKind::Binary, None),
+        truncated(),
+    ]);
+    let of = |id: &str, revision| EntryParams {
+        entry_id: id.into(),
+        revision: Some(revision),
+    };
+    let begun = api.edit_begin(of("text", 1), ME).await.unwrap();
+    assert_eq!(begun.value.reveal_secret(), "old");
+    let commit = EditCommitParams {
+        edit_id: begun.id,
+        value: Secret::new("new".into()),
+        paste_session_id: None,
+    };
+    let committed = api.edit_commit(commit, ME).await.unwrap();
+    assert!(committed.publication.published);
+    assert_eq!(committed.paste, None);
+    for details in [committed.entry, api.details(of("text", 2)).await.unwrap()] {
+        assert_eq!(details.text.unwrap().reveal_secret(), "new");
+    }
+    for id in ["binary", "truncated"] {
+        let refused = api.edit_begin(of(id, 1), ME).await;
+        assert_eq!(said(refused), NotEditable::NotForThis);
+    }
+    let edit_id = api.edit_begin(of("text", 2), ME).await.unwrap().id;
+    for cancelled in [true, false] {
+        let edit_id = edit_id.clone();
+        let cancel = EditCancelParams { edit_id };
+        assert_eq!(api.edit_cancel(cancel, ME).await, cancelled);
+    }
+}
+
+/// Only the start of it is here.
+fn truncated() -> EntryDetails {
+    let mut truncated = entry("truncated", EntryKind::Link, Some("https://example.test"));
     truncated.preview_truncated = true;
-    let api = TestApi::new(vec![
-        truncated,
+    truncated
+}
+
+#[tokio::test]
+async fn an_action_is_only_done_with_what_it_is_for() {
+    let api = with(vec![
+        truncated(),
         entry("text", EntryKind::Text, Some("old")),
         entry("link", EntryKind::Link, Some("not a URL")),
         entry("image", EntryKind::Image, None),
         entry("binary", EntryKind::Binary, None),
     ]);
-    let begun = api
-        .ok("entry.edit.begin", json!({"entry_id":"text","revision":1}))
-        .await;
-    let edit_id = &begun["edit"]["id"];
-    let committed = api
-        .ok(
-            "entry.edit.commit",
-            json!({"edit_id":edit_id,"value":"new"}),
-        )
-        .await;
-    assert_eq!(committed["entry"]["text"], "new");
-    assert_eq!(committed["publication"]["published"], true);
-    let details = api
-        .ok("entry.details", json!({"entry_id":"text","revision":2}))
-        .await;
-    assert_eq!(details["entry"]["text"], "new");
-    for (entry_id, action, revision, code) in [
-        ("binary", "paste", 1, "validation-error"),
-        ("text", "not-an-action", 2, "validation-error"),
-        ("text", "open-file", 2, "validation-error"),
-        ("link", "open-url", 1, "invalid-entry"),
-        ("truncated", "open-url", 1, "invalid-entry"),
-        ("image", "image-as-file", 1, "validation-error"),
-        ("text", "copy", 1, "stale-entry"),
-        ("missing", "copy", 1, "entry-not-found"),
+    use EntryAction::{Copy, ImageAsFile, OpenFile, OpenUrl, Paste};
+    let not = NotActed::NotForThis;
+    for (id, action, revision, why) in [
+        ("binary", Paste, 1, not),
+        ("text", ImageAsFile, 1, not),
+        ("text", OpenFile, 1, not),
+        ("text", OpenUrl, 1, not),
+        ("link", OpenUrl, 1, not),
+        ("truncated", OpenUrl, 1, not),
+        ("text", Copy, 2, NotActed::Entry(NoEntry::Changed)),
+        ("missing", Copy, 1, NotActed::Entry(NoEntry::Gone)),
     ] {
-        api.rejects(
-            "entry.action",
-            json!({"entry_id":entry_id,"revision":revision,"action":action}),
-            code,
-        )
-        .await;
+        let acted = api.action(ActionParams::of(id, revision, action), ME);
+        assert_eq!(said(acted.await), why, "{id} {action:?}");
     }
-    let incomplete = api
-        .0
-        .dispatch(
-            "clipboard.entry.action",
-            json!({"entry_id":"truncated","revision":1,"action":"open-url"}),
-        )
-        .await;
-    assert_eq!(
-        incomplete["error"]["message"],
-        "Clipboard text is too large to launch safely"
-    );
-    for id in ["binary", "truncated"] {
-        api.rejects(
-            "entry.edit.begin",
-            json!({"entry_id":id,"revision":1}),
-            "edit-error",
-        )
-        .await;
+    let nowhere = api.action(ActionParams::of("image", 1, ImageAsFile), ME);
+    let nowhere = invalid(nowhere.await);
+    assert_eq!(nowhere, ("session_id".into(), Rule::Missing));
+    let thumbnail = ThumbnailParams {
+        entry_id: "image".into(),
+        revision: Some(1),
+        edge: None,
+    };
+    let none = said(api.thumbnail(thumbnail).await);
+    assert_eq!(none, NoThumbnail::Entry(NoEntry::Gone));
+}
+
+#[tokio::test]
+async fn a_session_pastes_until_it_is_ended() {
+    let api = with(vec![entry("image", EntryKind::Image, None)]);
+    let session = api.session_begin(ME).await;
+    assert_eq!(session.state, SessionState::Active);
+    let params = || SessionParams {
+        session_id: session.id.clone(),
+    };
+    for action in [EntryAction::Paste, EntryAction::ImageAsFile] {
+        let paste = ActionParams {
+            session_id: Some(session.id.clone()),
+            ..ActionParams::of("image", 1, action)
+        };
+        let pasted = api.action(paste, ME).await.unwrap();
+        assert_eq!(pasted.kind, OperationKind::Entry(action));
+        // Where the test runs there may be no window to paste into.
+        let expected = if session.target_available {
+            OperationStatus::PastePrepared
+        } else {
+            OperationStatus::Completed
+        };
+        assert_eq!(pasted.status, expected);
     }
-    api.rejects(
-        "entry.thumbnail",
-        json!({"entry_id":"image","revision":1}),
-        "entry-not-found",
-    )
-    .await;
-    let edit = api
-        .ok("entry.edit.begin", json!({"entry_id":"text","revision":2}))
-        .await;
-    for cancelled in [true, false] {
-        let result = api
-            .ok("entry.edit.cancel", json!({"edit_id":edit["edit"]["id"]}))
-            .await;
-        assert_eq!(result["edit"]["cancelled"], cancelled);
-    }
-    let session = api.ok("session.begin", json!({})).await;
-    let session_id = &session["session"]["id"];
-    for action in ["paste", "image-as-file"] {
-        let result = api
-            .ok(
-                "entry.action",
-                json!({"entry_id":"image","revision":1,"action":action,"session_id":session_id}),
-            )
-            .await;
-        assert_eq!(result["operation"]["action"], action);
-        assert!(matches!(
-            result["operation"]["status"].as_str(),
-            Some("completed" | "paste-prepared")
-        ));
-    }
-    api.ok("session.end", json!({"session_id":session_id}))
-        .await;
-    api.rejects(
-        "session.hidden",
-        json!({"session_id":session_id}),
-        "stale-target",
-    )
-    .await;
+    let ended = api.session_end(params(), ME).await;
+    assert_eq!(ended.state, SessionState::Ended);
+    let hidden = said(api.session_hidden(params(), ME).await);
+    assert_eq!(hidden, NoSession::NotKnown);
+    let paste = ActionParams {
+        session_id: Some(session.id.clone()),
+        ..ActionParams::of("image", 1, EntryAction::Paste)
+    };
+    assert_eq!(said(api.action(paste, ME).await), NotActed::NoSession);
 }

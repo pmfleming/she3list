@@ -268,7 +268,7 @@ impl HistoryStore {
             .lock()
             .map_err(|_| BackendError::unavailable("History submission lock failed"))?;
         if state.sender.is_none() {
-            return Err(BackendError::unavailable("History storage is closed"));
+            return Err(BackendError::stopping("History storage is closed"));
         }
         if bytes > QUEUE_BYTE_BUDGET.saturating_sub(state.bytes) {
             return Err(BackendError::unavailable(
@@ -330,7 +330,7 @@ impl HistoryStore {
         // Only shutdown clears the sender, so a disconnected receiver behind a
         // live sender means the worker died, possibly inside a transaction.
         match send {
-            None => return Err(BackendError::unavailable("History storage is closed")),
+            None => return Err(BackendError::stopping("History storage is closed")),
             Some(Err(mpsc::TrySendError::Full(_))) => {
                 return Err(BackendError::unavailable("History queue is full"));
             }
@@ -608,8 +608,11 @@ impl HistoryStore {
         self.call_mut(|db| db.clear_inline_echoes())
     }
 }
+/// The longest name of an entry. The daemon gives shorter ones.
+pub(crate) const MAX_ID_BYTES: usize = 128;
+
 fn validate_id(id: &str) -> BackendResult<()> {
-    if id.len() > 128 {
+    if id.len() > MAX_ID_BYTES {
         return Err(crate::backend::invalid_data(
             "Clipboard entry ID is too long",
         ));

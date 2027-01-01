@@ -6,13 +6,13 @@ use super::{
 use crate::{
     Config,
     backend::{
-        BackendError, BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
+        BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
         invalid_data as invalid_entry, operation_error,
     },
     classification::classify,
     history_store::StoredEntry,
-    model::{EntryDetails, EntryKind, EntryThumbnail, FilePreview, ImageMetadata},
-    selection::read_path,
+    model::{EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation, ImageMetadata},
+    selection::{file_word, read_path},
 };
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
@@ -306,13 +306,14 @@ fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
     let mut lines = text
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    use FileSelectionOperation::{Copy, Cut};
     let operation = if mime == "x-special/gnome-copied-files" {
         lines
             .next()
-            .filter(|value| matches!(*value, "copy" | "cut"))
-            .unwrap_or("copy")
+            .filter(|word| *word == file_word(Cut))
+            .map_or(Copy, |_| Cut)
     } else {
-        "copy"
+        Copy
     };
     // Inspect enough valid URIs to distinguish a single-image selection from
     // a longer file list, even when invalid lines precede later references.
@@ -324,7 +325,7 @@ fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
         .take(MAX_FILES + 1)
         .collect()
 }
-fn file_preview(uri: &str, operation: &str, file_scheme_only: bool) -> Option<FilePreview> {
+fn file_preview(uri: &str, operation: FileSelectionOperation, file_scheme_only: bool) -> Option<FilePreview> {
     let url = Url::parse(uri).ok()?;
     if file_scheme_only && url.scheme() != "file" {
         return None;
@@ -345,7 +346,7 @@ fn file_preview(uri: &str, operation: &str, file_scheme_only: bool) -> Option<Fi
         exists: local_path.is_some_and(|path| path.exists()),
         uri: url.to_string(),
         display_name,
-        operation: operation.to_owned(),
+        operation,
     })
 }
 fn canonical_mime(mime: &str) -> &str {
@@ -408,15 +409,13 @@ pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
     match fs::remove_dir_all(cache) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(BackendError::unavailable(
-            "Clipboard cache could not be cleared",
-        )),
+        Err(_) => Err(operation_error("Clipboard cache could not be cleared")),
     }
 }
 fn thumbnail_directory(cache: &Path) -> BackendResult<PathBuf> {
     let directory = cache.join("thumbnails");
     let directory = private_directory(directory)
-        .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))?;
+        .map_err(|_| operation_error("Clipboard thumbnail cache is unavailable"))?;
     prune_thumbnail_cache(&directory);
     Ok(directory)
 }
@@ -456,7 +455,7 @@ fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
 
 fn cache_dir(config: &Config) -> BackendResult<&Path> {
     let directory = config.cache_dir.as_deref();
-    directory.ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
+    directory.ok_or_else(|| operation_error("Clipboard cache directory is unavailable"))
 }
 
 #[cfg(test)]
@@ -558,7 +557,7 @@ mod tests {
         assert!(content.local_image().is_none());
         let files = content.into_files();
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].operation, "cut");
+        assert_eq!(files[0].operation, FileSelectionOperation::Cut);
         let link = directory.path().join("link.png");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         let link = Url::from_file_path(link).unwrap();

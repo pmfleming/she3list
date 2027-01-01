@@ -2,6 +2,7 @@
 //! whether anything is recorded is their choice, which has a file of its own.
 use std::{
     fs, io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex, MutexGuard,
@@ -11,15 +12,18 @@ use std::{
 
 use clip_api::{
     LEFT_AFTER_DELETING,
-    replies::{Capture, HistorySettings, UpdatedSettings},
+    model::{Capture, HistorySettings, UpdatedSettings},
 };
-pub use clip_api::{params::SettingsUpdate, replies::CaptureState};
+pub use clip_api::{model::CaptureState, params::SettingsUpdate};
 use shelllist_daemon_core::AtomicFilePolicy;
-use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
+use tokio::{
+    sync::{Mutex as AsyncMutex, watch},
+    task::spawn_blocking,
+};
 
 mod services;
 use crate::{
-    backend::{BackendError, BackendErrorKind, BackendResult, invalid_data, operation_error},
+    backend::{BackendError, BackendErrorKind, BackendResult, operation_error},
     capture::CaptureControl,
     history_store::{HistoryStore, StorePolicy},
 };
@@ -37,20 +41,22 @@ impl From<&StorePolicy> for HistorySettings {
     }
 }
 
-fn apply_update(update: SettingsUpdate, value: &StorePolicy) -> BackendResult<StorePolicy> {
-    Ok(StorePolicy {
-        max_entries: validated_update(update.max_entries, value.max_entries, 1..=100_000)?,
-        max_favorites: validated_update(update.max_favorites, value.max_favorites, 1..=10_000)?,
-        max_entry_bytes: validated_update(
-            update.max_entry_bytes,
-            value.max_entry_bytes,
-            64 * 1024..=64 * 1024 * 1024,
-        )?,
+/// What can be set, from the least to the most.
+pub(crate) const MAX_ENTRIES: RangeInclusive<u32> = 1..=100_000;
+pub(crate) const MAX_FAVORITES: RangeInclusive<u32> = 1..=10_000;
+pub(crate) const MAX_ENTRY_BYTES: RangeInclusive<u64> = 64 * 1024..=64 * 1024 * 1024;
+
+/// Whoever asks has looked at the ranges already.
+fn apply_update(update: SettingsUpdate, value: &StorePolicy) -> StorePolicy {
+    StorePolicy {
+        max_entries: update.max_entries.unwrap_or(value.max_entries),
+        max_favorites: update.max_favorites.unwrap_or(value.max_favorites),
+        max_entry_bytes: update.max_entry_bytes.unwrap_or(value.max_entry_bytes),
         collapse_self_echoes: update
             .collapse_self_echoes
             .unwrap_or(value.collapse_self_echoes),
         ..*value
-    })
+    }
 }
 
 /// What the person chose, apart from what the recording really does. It is stored as one word
@@ -91,6 +97,8 @@ pub struct SettingsManager {
     stopping: AtomicBool,
     policy: Arc<dyn PolicyControl>,
     capture: Arc<dyn CaptureControl>,
+    /// The state of the recording as it was told last.
+    told: watch::Sender<CaptureState>,
 }
 
 /// What the settings refuse for reasons of their own. What the store refuses keeps its kind, so
@@ -109,6 +117,26 @@ struct SettingsState {
     capture_error: Option<String>,
     /// Why recording does not run although it is switched on, from the last attempt.
     stopped: Option<String>,
+}
+
+impl SettingsState {
+    fn capture(&self, capture: &Arc<dyn CaptureControl>) -> CaptureState {
+        let paused = self.recording.paused();
+        CaptureState {
+            desired_paused: paused,
+            desired_private_mode: self.recording.private(),
+            paused: self.capture_verified.then_some(paused),
+            private_mode: self.capture_verified && self.recording.private(),
+            verified: self.capture_verified,
+            error: self.capture_error.clone(),
+            last_dropped: capture.dropped().borrow().clone(),
+        }
+    }
+}
+
+/// What was asked is stored already, so this is no refusal to do it.
+fn not_followed(error: BackendError) -> BackendError {
+    error.of_kind(BackendErrorKind::NotFollowed)
 }
 
 /// What a caller can know of the settings of the history.
@@ -148,20 +176,23 @@ impl SettingsManager {
                 (Recording::Paused, Some(error))
             }
         };
-        Self {
-            state: StdMutex::new(SettingsState {
+        let state = SettingsState {
                 recording,
                 load_error,
                 limits: StorePolicy::default(),
                 capture_verified: false,
                 capture_error: Some("Capture state has not been verified".into()),
                 stopped: None,
-            }),
+            };
+        let told = watch::Sender::new(state.capture(&capture));
+        Self {
+            state: StdMutex::new(state),
             path,
             transaction: AsyncMutex::new(()),
             stopping: AtomicBool::new(false),
             policy,
             capture,
+            told,
         }
     }
 
@@ -211,9 +242,7 @@ impl SettingsManager {
 
     fn validated_state(&self) -> BackendResult<MutexGuard<'_, SettingsState>> {
         if self.stopping.load(Ordering::Acquire) {
-            return Err(BackendError::unavailable(
-                "Clipboard service is shutting down",
-            ));
+            return Err(BackendError::stopping("Clipboard service is shutting down"));
         }
         self.lock_state("Clipboard settings are unavailable")
     }
@@ -228,7 +257,7 @@ impl SettingsManager {
         let recording = self.recording()?;
         // Without a history there is nothing they could be set for.
         let before = self.policy.policy().await?;
-        let after = apply_update(update, &before)?;
+        let after = apply_update(update, &before);
         let mut removed = 0;
         if after != before {
             // Nothing is recorded while entries may be removed.
@@ -248,7 +277,7 @@ impl SettingsManager {
         // Also without a change: recording may have failed to start before.
         self.apply_capture(recording)
             .await
-            .map_err(|error| error.after(SETTINGS_SAVED))?;
+            .map_err(|error| not_followed(error.after(SETTINGS_SAVED)))?;
         let entries = if removed == 1 { "entry" } else { "entries" };
         Ok(UpdatedSettings {
             settings: HistorySettings::from(&self.validated_state()?.limits),
@@ -369,11 +398,12 @@ impl SettingsManager {
                 let _ = self.close_admission().await;
                 let _ = self.record_capture(Err(error.clone()));
             }
-            return Err(error);
+            self.tell();
+            return Err(error.of_kind(BackendErrorKind::NotStored));
         }
         // Idempotent control is intentional: a prior failure or external restart
         // must never turn a repeated request into a false success.
-        self.apply_capture(recording).await?;
+        self.apply_capture(recording).await.map_err(not_followed)?;
         Ok(Capture {
             paused: recording.paused(),
             private_mode: recording.private(),
@@ -381,17 +411,32 @@ impl SettingsManager {
     }
 
     pub fn capture_state(&self) -> BackendResult<CaptureState> {
-        let state = self.lock_state("Capture state is unavailable")?;
-        let paused = state.recording.paused();
-        Ok(CaptureState {
-            desired_paused: paused,
-            desired_private_mode: state.recording.private(),
-            paused: state.capture_verified.then_some(paused),
-            private_mode: state.capture_verified && state.recording.private(),
-            verified: state.capture_verified,
-            error: state.capture_error.clone(),
-            last_dropped: self.capture.last_dropped(),
-        })
+        Ok(self
+            .lock_state("Capture state is unavailable")?
+            .capture(&self.capture))
+    }
+
+    pub(crate) fn watch_capture(&self) -> watch::Receiver<CaptureState> {
+        self.told.subscribe()
+    }
+
+    /// Tell whoever watches how it is now, unless they know.
+    fn tell(&self) {
+        self.told.send_if_modified(|told| {
+            let now = self.capture_state().unwrap_or_else(|_| told.clone());
+            let other = *told != now;
+            *told = now;
+            other
+        });
+    }
+
+    /// Runs as long as the daemon: a capture that was not stored is part of the state, and
+    /// nobody asked for it.
+    pub(crate) async fn observe_drops(&self) {
+        let mut dropped = self.capture.dropped();
+        while dropped.changed().await.is_ok() {
+            self.tell();
+        }
     }
 
     fn record_capture(&self, result: BackendResult<()>) -> BackendResult<()> {
@@ -427,7 +472,9 @@ impl SettingsManager {
         .await;
         self.lock_state("Capture state is unavailable")?.stopped =
             result.as_ref().err().map(ToString::to_string);
-        self.record_capture(result)
+        let result = self.record_capture(result);
+        self.tell();
+        result
     }
 
     pub(crate) async fn stop_capture(&self) -> BackendResult<()> {
@@ -435,7 +482,9 @@ impl SettingsManager {
         // already accepted by a transport from reopening capture at shutdown.
         let _transaction = self.transaction.lock().await;
         self.stopping.store(true, Ordering::Release);
-        self.quiesce_locked().await
+        let stopped = self.quiesce_locked().await;
+        self.tell();
+        stopped
     }
 
     pub async fn reconcile_capture(&self) -> BackendResult<()> {
@@ -450,24 +499,13 @@ impl SettingsManager {
             .lock_state("Capture state is unavailable")?
             .stopped
             .clone();
-        self.record_capture(verified.map_err(|error| match stopped {
+        let verified = self.record_capture(verified.map_err(|error| match stopped {
             Some(why) => failed(format!("{why}. Pause and resume recording to try again")),
             None => error,
-        }))
+        }));
+        self.tell();
+        verified
     }
-}
-
-fn validated_update<T: Copy + PartialOrd>(
-    update: Option<T>,
-    current: T,
-    range: std::ops::RangeInclusive<T>,
-) -> BackendResult<T> {
-    if update.is_some_and(|value| !range.contains(&value)) {
-        return Err(invalid_data(
-            "Clipboard setting is outside the supported range",
-        ));
-    }
-    Ok(update.unwrap_or(current))
 }
 
 fn load_recording(path: Option<&Path>) -> Result<Recording, String> {
@@ -877,16 +915,6 @@ mod tests {
             fs::write(&path, broken).unwrap();
             load_recording(Some(&path)).unwrap_err();
         }
-    }
-
-    #[test]
-    fn a_request_may_not_set_what_is_out_of_range() {
-        let wanted = SettingsUpdate {
-            max_entry_bytes: Some(64 * 1024 * 1024 + 1),
-            ..Default::default()
-        };
-        assert!(super::apply_update(wanted, &StorePolicy::default()).is_err());
-        assert!(super::apply_update(entries(0), &StorePolicy::default()).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -9,10 +9,10 @@ use super::{
 };
 use crate::{
     backend::{
-        BackendError, BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error,
+        BackendError, BackendErrorKind, BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error,
     },
     history_store::{HistoryStore, Unfinished},
-    model::{EntryKind, OperationResult, status},
+    model::{EntryAction, EntryKind, OperationKind, OperationResult, OperationStatus},
     selection::{Uncleared, effective_limit, read_path, validate_size},
 };
 use clip_api::{LEFT_AFTER_DELETING, LEFT_AFTER_EDITING};
@@ -51,7 +51,7 @@ impl HistoryBackend {
     fn delete(&self, targets: &[EntryTarget]) -> BackendResult<()> {
         self.store()?.remove_many(targets)?;
         self.remove_copies().map_err(|error| {
-            operation_error(format!(
+            BackendError::new(BackendErrorKind::CopyLeft, format!(
                 "The entries are deleted, but a copy of their content is left, which is tried again: {error}"
             ))
         })
@@ -92,8 +92,7 @@ impl HistoryBackend {
             tracing::warn!(%error, "Published entry could not be marked current");
         }
         self.selection_changed()?;
-        Ok(crate::model::completed(
-            "copy",
+        Ok(crate::model::acted(EntryAction::Copy,
             "Entry published to the Wayland clipboard",
         ))
     }
@@ -119,9 +118,11 @@ impl HistoryBackend {
             self.rollback_image_file(&path, created)?;
             return Err(error);
         }
-        self.artifact_registry()?.activate_if_generated(&path)?;
-        let mut result = crate::model::completed(
-            "image-as-file",
+        // It is on the clipboard already, so this is no refusal to have copied it.
+        self.artifact_registry()
+            .and_then(|it| it.activate_if_generated(&path))
+            .map_err(|error| error.of_kind(BackendErrorKind::OperationFailed))?;
+        let mut result = crate::model::acted(EntryAction::ImageAsFile,
             if created {
                 "Image file copied"
             } else {
@@ -137,7 +138,7 @@ impl HistoryBackend {
     ) -> BackendResult<OperationResult> {
         let backend = self.clone();
         self.operations.launch(
-            "annotate",
+            OperationKind::Entry(EntryAction::Annotate),
             "Image editor started",
             vec![staged.input.clone(), staged.output.clone()],
             move |control| run_annotation(backend, staged, control),
@@ -182,8 +183,7 @@ impl HistoryBackend {
             opaque_id: id.to_owned(),
             expected_revision,
         }])?;
-        Ok(crate::model::completed(
-            "delete",
+        Ok(crate::model::acted(EntryAction::Delete,
             &format!("Clipboard entry deleted. {LEFT_AFTER_DELETING}"),
         ))
     }
@@ -191,8 +191,7 @@ impl HistoryBackend {
         // The worker validates every target and deletes in one SQL transaction.
         self.delete(targets)?;
         let count = targets.len();
-        Ok(crate::model::completed(
-            "delete-many",
+        Ok(crate::model::completed(OperationKind::DeleteMany,
             &format!(
                 "{count} clipboard {} deleted. {LEFT_AFTER_DELETING}",
                 if count == 1 { "entry" } else { "entries" }
@@ -208,8 +207,7 @@ impl HistoryBackend {
         let store = self.store()?;
         let revision = store.summary(id, expected)?.revision;
         store.favorite(id, revision, favorite)?;
-        Ok(crate::model::completed(
-            if favorite { "favorite" } else { "unfavorite" },
+        Ok(crate::model::acted(if favorite { EntryAction::Favorite } else { EntryAction::Unfavorite },
             "Favorite state updated",
         ))
     }
@@ -234,8 +232,7 @@ impl HistoryBackend {
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
         let removed = cleanup(self, |images| images.reconcile(GRACE))?;
-        Ok(crate::model::completed(
-            "cleanup",
+        Ok(crate::model::acted(EntryAction::Cleanup,
             &format!("Clipboard caches cleared; {removed} unreferenced generated files removed"),
         ))
     }
@@ -262,7 +259,7 @@ impl HistoryBackend {
             Some(_) => "The history is wiped, but not everything of it is gone",
             None => "Clipboard history and clipboard cleared",
         };
-        let mut result = crate::model::completed("wipe", message);
+        let mut result = crate::model::completed(OperationKind::Wipe, message);
         result.warning = left;
         Ok(result)
     }
@@ -422,7 +419,7 @@ fn apply_annotation(
         .replace(id, revision, "image/png", &bytes)?;
     let left = backend.remove_former();
     let mut completion = OperationCompletion {
-        status: status::COMPLETED,
+        status: OperationStatus::Completed,
         message: format!("Image edit completed. {LEFT_AFTER_EDITING}"),
         warning: left,
     };
@@ -558,7 +555,10 @@ mod tests {
         assert_eq!(bytes, uri.as_bytes());
         let error =
             super::selected_image(&backend, &entry.id, Some(entry.revision), 1).unwrap_err();
-        assert_eq!(error.kind, crate::backend::BackendErrorKind::InvalidData);
+        assert_eq!(
+            error.kind,
+            crate::backend::BackendErrorKind::TooLarge { most: 1 }
+        );
         let content = super::resolved_content(&internal.mime, &bytes, 1024);
         assert_eq!(content.local_image().unwrap().path, image);
         let details =

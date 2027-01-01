@@ -13,10 +13,9 @@ pub struct ImageEditorCommand {
 }
 
 impl ImageEditorCommand {
-    pub fn from_json(value: &str) -> Result<Self, String> {
-        let argv: Vec<String> = serde_json::from_str(value)
-            .map_err(|_| "command must be a JSON array of strings".to_owned())?;
-        Self::new(argv)
+    /// One argument on each line, and none that is empty at the end.
+    pub fn from_lines(value: &str) -> Result<Self, String> {
+        Self::new(value.lines().map(str::to_owned).collect())
     }
 
     fn new(argv: Vec<String>) -> Result<Self, String> {
@@ -112,24 +111,25 @@ mod tests {
     #[tokio::test]
     async fn editor_requires_placeholders_and_passes_paths_literally_to_the_process() {
         for invalid in [
-            r#"["editor","{input}"]"#,
-            r#"["editor","{output}"]"#,
-            r#""editor --in {input}""#,
+            "editor\n{input}",
+            "editor\n{output}",
+            "editor --in {input} {output}",
+            "",
         ] {
-            assert!(ImageEditorCommand::from_json(invalid).is_err(), "{invalid}");
+            assert!(ImageEditorCommand::from_lines(invalid).is_err(), "{invalid:?}");
         }
         let directory = tempfile::tempdir().expect("temporary directory");
         let input = directory.path().join("input image; $.png");
         let output = directory.path().join("output image; $.png");
         std::fs::write(&input, b"input").expect("write input");
-        let success = ImageEditorCommand::from_json(
-            r#"["sh","-c","cp \"$1\" \"$2\"","editor","{input}","{output}"]"#,
+        let success = ImageEditorCommand::from_lines(
+            "sh\n-c\ncp \"$1\" \"$2\"\neditor\n{input}\n{output}",
         )
         .expect("success editor");
         success.run(&input, &output).await.expect("editor succeeds");
         assert_eq!(std::fs::read(&output).unwrap(), b"input");
         let failure =
-            ImageEditorCommand::from_json(r#"["sh","-c","exit 9","editor","{input}","{output}"]"#)
+            ImageEditorCommand::from_lines("sh\n-c\nexit 9\neditor\n{input}\n{output}")
                 .expect("failure editor");
         assert!(failure.run(&input, &output).await.is_err());
     }

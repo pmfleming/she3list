@@ -1127,8 +1127,10 @@ impl Engine {
 }
 
 fn allowed_size(policy: &StorePolicy, size: usize) -> BackendResult<()> {
-    if size as u64 > policy.max_entry_bytes.min(policy.max_total_bytes) {
-        return Err(invalid_data(
+    let most = policy.max_entry_bytes.min(policy.max_total_bytes);
+    if size as u64 > most {
+        return Err(BackendError::new(
+            BackendErrorKind::TooLarge { most },
             "Clipboard entry exceeds effective storage limits",
         ));
     }

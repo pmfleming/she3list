@@ -1,10 +1,51 @@
-//! What storage and actions work with. What goes to a client is in [`clip_api::model`].
-use serde::{Deserialize, Serialize};
+//! What storage and actions work with. What goes to a caller is in [`clip_api::model`].
+use std::fmt;
 
-pub use clip_api::model::{
-    EntryDetails, EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata,
-    OperationResult, status,
+use clip_api::model as api;
+use shelllist_daemon_core::socket::Secret;
+
+pub use clip_api::{
+    model::{
+        EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata, OperationKind,
+        OperationResult, OperationStatus,
+    },
+    params::{EntryAction, FileSelectionOperation},
 };
+
+/// An entry with its content, before it is known who gets it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EntryDetails {
+    pub entry: EntrySummary,
+    pub text: Option<String>,
+    pub files: Vec<FilePreview>,
+    pub image: Option<ImageMetadata>,
+    pub preview_truncated: bool,
+}
+
+impl fmt::Debug for EntryDetails {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EntryDetails")
+            .field("entry", &self.entry)
+            .field("text_bytes", &self.text.as_ref().map(String::len))
+            .field("files", &self.files)
+            .field("image", &self.image)
+            .field("preview_truncated", &self.preview_truncated)
+            .finish()
+    }
+}
+
+impl From<EntryDetails> for api::EntryDetails {
+    fn from(details: EntryDetails) -> Self {
+        Self {
+            entry: details.entry,
+            text: details.text.map(Secret::new),
+            files: details.files,
+            image: details.image,
+            preview_truncated: details.preview_truncated,
+        }
+    }
+}
 
 /// Inverse of [`kind_label`].
 pub(crate) fn kind_from_label(label: &str) -> Option<EntryKind> {
@@ -27,14 +68,33 @@ pub(crate) fn kind_label(kind: EntryKind) -> &'static str {
     }
 }
 
+/// An operation as storage knows it. The api counts its states.
+pub(crate) fn operation(
+    id: String,
+    kind: OperationKind,
+    status: OperationStatus,
+    message: impl Into<String>,
+) -> OperationResult {
+    OperationResult {
+        id,
+        kind,
+        status,
+        message: message.into(),
+        path: None,
+        warning: None,
+        revision: 1,
+    }
+}
+
 /// An operation that is done, under a new id.
-pub(crate) fn completed(action: &str, message: &str) -> OperationResult {
-    OperationResult::with_id(
-        format!("operation-{}", uuid::Uuid::new_v4()),
-        action,
-        status::COMPLETED,
-        message,
-    )
+pub(crate) fn completed(kind: OperationKind, message: &str) -> OperationResult {
+    let id = format!("operation-{}", uuid::Uuid::new_v4());
+    operation(id, kind, OperationStatus::Completed, message)
+}
+
+/// The same for what is done with one entry.
+pub(crate) fn acted(action: EntryAction, message: &str) -> OperationResult {
+    completed(OperationKind::Entry(action), message)
 }
 
 /// Shared history request; storage and native search use the same paging policy.
@@ -66,8 +126,8 @@ pub(crate) fn paginate<T>(
     (page, matched)
 }
 
-/// A page as storage gives it. A client gets a [`clip_api::replies::History`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A page as storage gives it. A caller gets a [`clip_api::model::History`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
     /// SQL count in the same owner-serialized snapshot as this page.
     pub total: usize,
@@ -132,14 +192,14 @@ impl SearchPage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacementResult {
     pub entry: EntryDetails,
     pub selection_published: bool,
     pub publication_message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendStatus {
     pub available: bool,
     pub engine: String,

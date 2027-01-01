@@ -164,7 +164,8 @@ impl HistoryStore {
 }
 
 fn is_policy_refusal(error: &BackendError) -> bool {
-    error.kind == crate::backend::BackendErrorKind::InvalidData
+    use crate::backend::BackendErrorKind::{InvalidData, TooLarge};
+    matches!(error.kind, InvalidData | TooLarge { .. })
 }
 
 fn write_line(out: &mut impl Write, value: &impl Serialize) -> BackendResult<()> {

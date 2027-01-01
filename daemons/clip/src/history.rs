@@ -8,12 +8,13 @@ use crate::{
     },
     history_store::{HistoryStore, Search, StoredEntry, searched_text},
     model::{
-        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
+        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationKind, OperationResult,
         ReplacementResult, SearchPage, SearchRequest,
     },
     selection::SelectionService,
 };
 use async_trait::async_trait;
+use shelllist_daemon_core::socket::Secret;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -155,7 +156,7 @@ impl HistoryBackend {
 
     fn ensure_running(&self) -> BackendResult<()> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err(BackendError::unavailable("Clipboard backend is shut down"));
+            return Err(BackendError::stopping("Clipboard backend is shut down"));
         }
         Ok(())
     }
@@ -390,22 +391,20 @@ impl HistoryBackend {
         }
         self.selection.publish(mime, bytes, max_bytes)?;
         self.selection_changed()?;
-        Ok(crate::model::completed(
-            "publish",
+        Ok(crate::model::completed(OperationKind::Publish,
             "Content published to the Wayland clipboard",
         ))
     }
 
-    fn publish_sensitive_sync(&self, text: String, seconds: u16) -> BackendResult<OperationResult> {
+    fn publish_sensitive_sync(&self, text: Secret<String>, seconds: u16) -> BackendResult<OperationResult> {
         // Never insert, stage to disk, or fall back to an ordinary publisher.
         self.selection
-            .publish_sensitive(text.into_bytes(), seconds)?;
+            .publish_sensitive(text, seconds)?;
         // The clipboard no longer holds any history entry.
         if let Err(error) = self.store().and_then(|store| store.clear_current()) {
             tracing::warn!(%error, "Current entry could not be cleared");
         }
-        Ok(crate::model::completed(
-            "publish-sensitive",
+        Ok(crate::model::completed(OperationKind::PublishSensitive,
             "Sensitive content copied without history",
         ))
     }
@@ -415,16 +414,14 @@ impl HistoryBackend {
         selection: FileSelection,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        crate::backend::validate_files(&selection).map_err(invalid_data)?;
         let count = selection.paths.len();
         self.selection.publish_files(
-            selection.operation.as_str(),
+            selection.operation,
             encode_file_uris(&selection.paths)?,
             max_bytes,
         )?;
         self.selection_changed()?;
-        Ok(crate::model::completed(
-            "publish-files",
+        Ok(crate::model::completed(OperationKind::PublishFiles,
             &format!(
                 "Mirrored {count} {} to the clipboard",
                 if count == 1 { "file" } else { "files" }
@@ -546,7 +543,7 @@ impl ClipboardBackend for HistoryBackend {
     }
     async fn publish_sensitive(
         &self,
-        text: String,
+        text: Secret<String>,
         seconds: u16,
     ) -> BackendResult<OperationResult> {
         run_backend!(self, publish_sensitive_sync(text, seconds))
@@ -620,6 +617,7 @@ fn lock_error() -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::EntryAction;
     fn fixture() -> (tempfile::TempDir, HistoryBackend) {
         let directory = tempfile::tempdir().unwrap();
         let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
@@ -745,7 +743,7 @@ mod tests {
         };
         // Copying an older entry publishes its bytes and makes it current and newest.
         let copied = mutate(&old.id, BackendMutation::Restore { max_bytes: 1024 }).await;
-        assert_eq!(copied.unwrap().action, "copy");
+        assert_eq!(copied.unwrap().kind, OperationKind::Entry(EntryAction::Copy));
         assert_eq!(
             *recorder.0.lock().unwrap(),
             [("text/plain".to_owned(), b"old".to_vec())]
@@ -760,9 +758,12 @@ mod tests {
         let page = page.await.unwrap();
         assert_eq!(page.current.unwrap().id, old.id);
         assert_eq!(page.entries[0].id, old.id);
-        for (favorite, action) in [(true, "favorite"), (false, "unfavorite")] {
+        for (favorite, action) in [
+            (true, EntryAction::Favorite),
+            (false, EntryAction::Unfavorite),
+        ] {
             let result = mutate(&new.id, BackendMutation::SetFavorite(favorite)).await;
-            assert_eq!(result.unwrap().action, action);
+            assert_eq!(result.unwrap().kind, OperationKind::Entry(action));
             assert_eq!(store.get(&new.id, None).unwrap().summary.favorite, favorite);
         }
         let targets: Vec<_> = [&old, &new]
@@ -794,7 +795,7 @@ mod tests {
         let recorder = Arc::new(Recorder::default());
         backend.selection = SelectionService::with_publisher(recorder.clone());
         let published = backend.publish("text/plain", b"made-up".to_vec(), 1024);
-        assert_eq!(published.await.unwrap().action, "publish");
+        assert_eq!(published.await.unwrap().kind, OperationKind::Publish);
         assert_eq!(recorder.0.lock().unwrap().len(), 1);
         for refused in [
             backend.change_token().await.map(drop),
