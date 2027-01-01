@@ -74,6 +74,7 @@ struct Desk {
     daemon: Rc<RefCell<Pretend>>,
     asked: Rc<RefCell<Vec<Want>>>,
     onlooker: Onlooker,
+    large: Large,
 }
 
 /// What has the marker.
@@ -105,6 +106,49 @@ struct Onlooker {
     under: Under,
     since: u64,
     loss: Option<Loss>,
+}
+
+/// The same onlooker, with an eye on the large button: `battery.press.meant`.
+#[derive(Default)]
+struct Large {
+    /// What the owner knows that it does, if anybody can say so.
+    known: Option<Option<String>>,
+    /// What it does, if it can be pressed at all.
+    does: Option<String>,
+    since: u64,
+    /// When something else than the owner changed that last.
+    news: Option<u64>,
+}
+
+impl Large {
+    fn sees(&mut self, does: Option<String>, owner: bool, now: u64) {
+        if does == self.does {
+            return;
+        }
+        let there = now - self.since;
+        if there >= STILL + STEP {
+            self.known = Some(self.does.clone());
+        } else if there + STEP >= STILL {
+            self.known = None;
+        }
+        (self.does, self.since) = (does, now);
+        if owner {
+            self.known = Some(self.does.clone());
+        }
+        self.news = (!owner).then_some(now);
+    }
+
+    /// Must a press do nothing now?
+    fn forbids(&self, now: u64) -> bool {
+        let other = self.known.as_ref().and_then(Option::as_ref);
+        other.is_some_and(|it| self.does.as_ref() != Some(it))
+            && self.news.is_some_and(|at| now + STEP < at + STILL)
+    }
+
+    /// Must it do what the button says?
+    fn allows(&self, now: u64) -> bool {
+        self.does.is_some() && self.news.is_none_or(|at| now >= at + STILL)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -317,7 +361,9 @@ impl Desk {
             daemon,
             asked,
             onlooker: Onlooker::sees(Under(Meant::Row(None), String::new()), 0),
+            large: Large::default(),
         };
+        desk.looks_at_large(false);
         // The owner has seen it from the beginning.
         desk.onlooker = Onlooker::sees(desk.under(), 0);
         // The history and the energy have come.
@@ -369,6 +415,7 @@ impl Desk {
                     );
                 }
             }
+            self.looks_at_large(true);
             let (is, edits) = (self.under(), self.edits().is_some());
             self.onlooker.key(kind, (searched, edits), is, now);
         }
@@ -458,10 +505,63 @@ impl Desk {
     fn looks_on(&mut self) {
         let (is, now) = (self.under(), self.now());
         self.onlooker.news(is, now);
+        self.looks_at_large(false);
+    }
+
+    /// What the large button says by now, or what lies in its place.
+    fn looks_at_large(&mut self, owner: bool) {
+        let drawn = self.bounds("button-3").is_some();
+        let clears = self.bounds("button-23").is_some();
+        let (state, now) = (self.state(), self.now());
+        let does = self.look(|it| {
+            let (view, panel) = (it.engine().view(), it.panel());
+            if clears {
+                // It empties the search, and lies in the same place.
+                return Some("clears".into());
+            }
+            let go = &view.commands[view.command_place(GO)?];
+            let name = panel.text(go.name);
+            let pack = panel.model.pack;
+            match panel.model.row {
+                _ if view.question.is_some() => Some(format!("{state:?}")),
+                _ if !drawn || go.asleep => None,
+                // Which pack is told only if there are two.
+                Row::Battery if state == MAIN => {
+                    Some(format!("{pack:?} {}", name.starts_with("Charge")))
+                }
+                _ => Some(name),
+            }
+        });
+        self.large.sees(does, owner, now);
+    }
+
+    /// Presses the large button, and judges what comes of it.
+    fn press_large(&mut self) {
+        let (now, state) = (self.now(), self.state());
+        let before = self.asked.borrow().len();
+        // Without the daemon it only asks again, and that does no harm.
+        let forbids = self.large.forbids(now) && state == MAIN && self.large.does.is_some();
+        let allows = self.large.allows(now) && state == MAIN;
+        let (known, does) = (self.large.known.clone(), self.large.does.clone());
+        self.click("button-3");
+        let asked = self.asked.borrow()[before..].to_vec();
+        let says = self.says();
+        let nothing = says.ends_with(" · nothing done");
+        if forbids {
+            let asks = asked.iter().any(|it| !only_reads(it));
+            assert!(
+                !asks && nothing,
+                "{known:?}, now {does:?}: {asked:?}, {says}"
+            );
+            self.large.known = Some(does.clone());
+            self.large.news = None;
+        }
+        assert!(!(allows && nothing), "{does:?} did nothing: {says}");
     }
 
     /// The hand has done something with what there is.
     fn hand_did(&mut self) {
+        self.looks_at_large(true);
         self.onlooker = Onlooker::sees(self.under(), self.now());
     }
 
@@ -2204,6 +2304,104 @@ fn the_line_does_not_say_nothing_done_when_something_is() {
     assert!(!desk.says().contains("nothing done"), "{}", desk.says());
 }
 
+/// `battery.press.meant`: a click that was on its way to a button is not for what the button
+/// does by now. The button has not moved, but another row is chosen.
+#[test]
+fn a_press_that_was_meant_for_another_act_of_the_button_asks_nothing() {
+    let gone = || {
+        let mut desk = Desk::open();
+        desk.click("row-2").keys("right").wait(2_100);
+        assert_eq!(desk.place().0, Row::Mode(Mode::Balanced));
+        desk.change(|it| it.told.battery = None);
+        assert_eq!(desk.place().0, Row::Rest(Rest::Lock));
+        desk
+    };
+    let lock = || vec![Want::Rest(Rest::Lock)];
+    let mut desk = gone();
+    desk.click("button-3");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Lock is chosen now · nothing done");
+    // Whoever presses again has read that.
+    desk.click("button-3");
+    assert_eq!(desk.asked(), lock());
+
+    // So has whoever takes so long.
+    let mut desk = gone();
+    desk.wait(1_900).click("button-3");
+    assert_eq!(desk.asked(), []);
+    let mut desk = gone();
+    desk.wait(2_000).click("button-3");
+    assert_eq!(desk.asked(), lock());
+
+    // Whoever chooses a row knows what the button does from then on.
+    let mut desk = gone();
+    desk.click("row-5").click("button-3");
+    assert_eq!(desk.asked(), [Want::Rest(Rest::Suspend)]);
+}
+
+/// The button has other words, but a press asks for the same.
+#[test]
+fn a_press_on_a_button_that_only_changed_its_words_acts() {
+    let mut desk = Desk::with("limits=60-80:off two=24100/26000/19800/26000");
+    desk.keys("right").wait(2_100);
+    let name = |desk: &Desk| desk.look(|it| it.panel().voice().protects());
+    let was = name(&desk);
+    desk.change(|it| it.battery().packs.truncate(1));
+    assert_ne!(was, name(&desk));
+    desk.click("button-3");
+    assert!(matches!(desk.asked()[..], [Want::Protect(_, true)]));
+}
+
+/// The same row and the same button, but it does the contrary by now.
+#[test]
+fn a_press_on_a_button_that_news_has_turned_asks_nothing() {
+    let mut desk = Desk::with("limits=60-80:on");
+    desk.keys("right").wait(2_100);
+    desk.change(|it| it.battery().packs[0].limits.as_mut().unwrap().on = false);
+    desk.click("button-3");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "It has changed · nothing done");
+}
+
+/// A question is taken away, and the large button of the page lies where its act was.
+#[test]
+fn a_press_that_was_meant_for_a_question_that_is_gone_asks_nothing() {
+    let mut desk = Desk::with("charge=74 plugged flow=0");
+    desk.click("row-6").keys("right alt-c");
+    assert_eq!(desk.state(), CALIBRATE);
+    desk.change(|it| it.battery().plugged = false);
+    assert_eq!(desk.state(), MAIN);
+    desk.click("button-3");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Hibernate is chosen now · nothing done");
+    desk.click("button-3");
+    assert_eq!(desk.asked(), [Want::Rest(Rest::Hibernate)]);
+}
+
+/// `battery.count.cancel`: what stopped the calibration cancels the countdown at once.
+#[test]
+fn the_first_press_cancels_a_countdown_whatever_the_button_did_before() {
+    let mut desk = Desk::with("charge=74 plugged flow=0");
+    desk.change(|it| it.battery().packs[0].calibrates = Some(Phase::Draining));
+    desk.keys("right").wait(3_000);
+    desk.change(|it| it.count(3_400, 60));
+    desk.click("button-11");
+    assert_eq!(desk.asked(), [Want::Spare]);
+}
+
+/// What the daemon tells after a press is news, and has turned the button.
+#[test]
+fn a_second_press_within_two_seconds_does_not_undo_the_first() {
+    let mut desk = Desk::open();
+    desk.click("switch-Command(1)").wait(500);
+    assert_eq!(desk.asked(), [Want::Awake(true)]);
+    desk.click("switch-Command(1)");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "It has changed · nothing done");
+    desk.click("switch-Command(1)");
+    assert_eq!(desk.asked(), [Want::Awake(false)]);
+}
+
 // ---- At random ----
 
 struct Chance(u64);
@@ -2284,6 +2482,7 @@ const PARTS: &[&str] = &[
     "row-5",
     "row-6",
     "button-2",
+    "button-3",
     "button-3",
     "button-9",
     "button-10",
@@ -2424,9 +2623,14 @@ fn aim(chance: &mut Chance, desk: &mut Desk) {
     }
     hear(*chance.of(all), chance, desk);
     for _ in 0..=chance.below(3) {
-        let key = *chance.of(LATE);
-        println!("  late {key}");
-        desk.keys(key);
+        if chance.below(3) == 0 && desk.bounds("button-3").is_some() {
+            println!("  late press");
+            desk.press_large();
+        } else {
+            let key = *chance.of(LATE);
+            println!("  late {key}");
+            desk.keys(key);
+        }
         if chance.below(4) == 0 {
             desk.wait(*chance.of(&[250, 1_500]));
         }
@@ -2651,7 +2855,10 @@ fn play(quarter: u64) {
                     let part = *chance.of(PARTS);
                     if desk.bounds(part).is_some() {
                         println!("  {part}");
-                        desk.click(part);
+                        match part {
+                            "button-3" => desk.press_large(),
+                            _ => _ = desk.click(part),
+                        }
                     }
                 }
             }

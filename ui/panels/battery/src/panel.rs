@@ -1564,9 +1564,23 @@ impl Battery {
                 let row = self.voice().row(self.model.row);
                 self.words.fill("{} is chosen now · nothing done", &[&row])
             }
+            Meant::Button(id) => self.why_no_press(id).text().to_string(),
         };
         self.says_nothing = true;
         self.say(text, Tone::Why)
+    }
+
+    /// Why the first press on this button did nothing: it did something else just before.
+    fn why_no_press(&self, id: CommandId) -> Reason {
+        let row = self.model.row;
+        // What is asked for on any other row can only change with the row.
+        if matches!(id, GO | USE) && row != Which::Battery {
+            let row = self.voice().row(row);
+            let why = because!("{} is chosen now · nothing done");
+            return self.words.because(why, [&row]);
+        }
+        let why = because!("It has changed · nothing done");
+        self.words.because(why, [])
     }
 
     /// What a key would ask of the daemon that acts on this, whether that can be done now or
@@ -1576,6 +1590,7 @@ impl Battery {
         let model = &self.model;
         let want = |wish: Wish| format!("{:?}", model.want_of(wish));
         match meant {
+            Meant::Button(id) => self.press_would_ask(engine, id),
             _ if self.home() != MAIN => want(Wish::Read),
             Meant::Nothing => String::new(),
             // Enter leaves the settings, wherever the list is.
@@ -1588,6 +1603,19 @@ impl Battery {
                 format!("{reserve:?}, at once {at_once}")
             }
             Meant::Field(id) => self.field_would_ask(engine, id),
+        }
+    }
+
+    /// The same for a press on a button, but nothing if it does no harm: it only reads, asks
+    /// first, or cancels a countdown, which has to work at any time.
+    fn press_would_ask(&self, engine: &Engine, id: CommandId) -> String {
+        if id == YES {
+            return self.would_ask(engine, Meant::Question(self.state));
+        }
+        let want = self.wish_of(id).and_then(|it| self.model.want_of(it));
+        match want {
+            None | Some(Want::Read | Want::Spare) => String::new(),
+            Some(want) => format!("{want:?}"),
         }
     }
 
@@ -1702,9 +1730,9 @@ impl Battery {
         acts
     }
 
-    /// The panel's part of a command.
-    fn run(&mut self, id: CommandId, engine: &Engine) -> Vec<Act> {
-        let wish = match id {
+    /// What a command asks for at once.
+    fn wish_of(&self, id: CommandId) -> Option<Wish> {
+        Some(match id {
             GO if self.home() != MAIN => Wish::Read,
             GO | USE => Self::act_of(self.model.row),
             AWAKE | AWAKE_TOO => Wish::Awake,
@@ -1714,11 +1742,18 @@ impl Battery {
             HIBERNATE => Wish::Rest(Rest::Hibernate),
             ONCE => Wish::Once,
             PAUSE => Wish::Pause,
-            MEASURE if !self.stops() => return Vec::new(),
+            MEASURE if !self.stops() => return None,
             MEASURE | STOP | STOP_HINT => Wish::Stop,
             FOLLOW => Wish::Follow,
             AGAIN | AGAIN_HINT => Wish::Again,
             LEAVE | LEAVE_HINT => Wish::Drop,
+            _ => return None,
+        })
+    }
+
+    /// The panel's part of a command.
+    fn run(&mut self, id: CommandId, engine: &Engine) -> Vec<Act> {
+        let wish = match id {
             TYPE => return self.types(engine),
             YES => match (self.asked.take(), self.model.reserve()) {
                 (Some(CALIBRATE), _) => Wish::Calibrate,
@@ -1732,7 +1767,10 @@ impl Battery {
                 self.asked = None;
                 return Vec::new();
             }
-            _ => return Vec::new(),
+            _ => match self.wish_of(id) {
+                Some(wish) => wish,
+                None => return Vec::new(),
+            },
         };
         self.wish(wish)
     }

@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use gpui::SharedString;
+use kit::because;
 use kit::reason::{Because, Name, Reason};
 use kit_core::core::ids::Label;
 
@@ -14,6 +15,10 @@ pub type Instead = HashMap<String, String>;
 /// So many of the texts that are forgotten at some time are kept: far more than the engine
 /// can show at once. Only when there are twice as many they are looked through.
 const KEPT: usize = 500;
+
+/// What the line says where a press was kept and the panel has no words of its own for it, see
+/// [`crate::Looks::lost`]. [`Words`] never gives this label to another text.
+pub(crate) const CHANGED: Label = Label(u32::MAX);
 
 /// A text that has a label.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -195,6 +200,10 @@ impl Words {
 
     /// The text behind a label.
     pub fn text(&self, label: Label) -> String {
+        if label == CHANGED {
+            let why = because!("This button has just changed · nothing done");
+            return self.because(why, []).text().to_string();
+        }
         match self.read(label) {
             Some(Text::Plain(text)) => text.clone(),
             Some(Text::Why(reason)) => reason.text().to_string(),

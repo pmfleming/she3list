@@ -369,6 +369,11 @@ What to know about the engine before you begin:
   `Engine::search` when a drawing is shown (`Effect::IsShown`).
 - When the record chooses another row by itself, send `Act::Keep` with it, or the
   engine goes on showing the row before.
+- The frame keeps the first press on a button for two seconds after news has changed what it
+  does (`ui/frame/src/buttons.rs`). By itself it takes another command in the large button and
+  another chosen row for such a change. A panel that knows better says with `Looks::asks` what a
+  press asks for, and nothing for one that does no harm; with `Looks::lost` it says in its own
+  words why nothing was done, and keeps keys as well.
 - A command at a row (`Place::Row`) is seen and works only while the marker is on that row.
   A button that every row has, such as the plus of a found place, is a command of the bar
   with a look that hides it there (`CommandLook`).

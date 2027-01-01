@@ -282,6 +282,28 @@ two seconds has been seen, and is what the next key is meant for: after "Try aga
 when the daemon is back. The frame watches all this (`ui/frame/src/meant.rs`) for every panel
 that asks for it (`Looks::lost`, `Looks::asks`).
 
+**A press that was meant for something else.** The hand has a guard of its own. The row
+*Balanced* with its page open; the battery is taken out, the modes go with it, and *Lock* is
+chosen. The large button has not moved, and a click that was on its way to "Use Balanced" would
+lock the computer. So for two seconds after news has changed **what a press on a button asks
+of the daemon**, the first press on that button does nothing, and the line says "Lock is chosen
+now · nothing done" or "It has changed · nothing done". A second press acts, and so does one
+after the two seconds. The large button is one button, whatever its command is, also where
+a question was that is gone.
+
+A press is never kept
+
+- when only the words have changed: "Protect BAT0" and "Protect the battery" ask for the same;
+- after something that the owner did, such as choosing another row;
+- when the button did nothing before, as it slept or was not seen, or did it for less than two
+  seconds and was not pressed;
+- when it does no harm: reading again, emptying the search, a question that is only opened, and
+  cancelling a countdown, which works at once whatever the button did before.
+
+What the daemon tells after a press counts as news. So whoever turns *Keep awake* on, and off
+again within two seconds, has to press once more. Rows, tabs, fields and switches on a page have
+no such guard. The frame has it for every panel (`ui/frame/src/buttons.rs`).
+
 ### The settings
 
 *General*: what History and Energy open with (kept until the shell ends), and what cannot be used here, each struck
@@ -528,6 +550,7 @@ on the screen, the clock and what the owner did (`Onlooker`), and not by the gua
 | `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
 | `battery.key.meant` | After news has taken away the field, the question or the row with the marker, or has changed what acting on it would ask for, no key asks the daemon for anything until the guard ends (section 1), but one that names its own target; and the line says why. | V |
+| `battery.press.meant` | For two seconds after news has changed what a button asks for, the first press on it asks the daemon for nothing, and the line says why. A second one acts, and so does one that cancels a countdown. | V |
 | `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. A field that is open and not changed by hand follows what the daemon tells; one that is left shows what holds now, not what held when it was opened. | V |
 | `battery.page.told` | After everything that can happen, what sleeps says why in a sentence of this panel, and a screen reader is told what is on the page and nothing else. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
@@ -605,6 +628,10 @@ one, and where.
     - *Too long.* An Enter that somebody presses on purpose, long after the line has told of the
       loss, does nothing the first time. The same key pressed again and again within two seconds
       goes on doing nothing.
+14. **Is a press of the pointer meant for what was there, too?** Yes, it gets the same guard as the
+    keys. The first press on a button whose meaning has changed within the last two seconds does
+    nothing, and the line says why; a second one acts (section 1). **Frame:** built, for every
+    panel.
 
 One more answer was given for every panel. **What do Tab and Shift Tab do with what is in the
 hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
@@ -613,11 +640,5 @@ numbers of *Levels* in section 1.
 
 ## 6. Waiting for the owner
 
-This is about what news takes away (section 1). Nothing of it is changed until there is an
-answer; the panel does what is written here.
-
-1. **Is a press of the pointer meant for what was there, too?** Today it does what the thing
-   under it does. The row *Balanced* with its page open; the battery is taken out, the modes go
-   with it, and *Lock* is chosen. The large button has not moved, and a click that was on its
-   way to "Use Balanced" locks the computer. On other rows it could be *Suspend*. A guard like
-   that of the keys would keep the first press on a button whose meaning has just changed.
+Only whether a log on a disk may have an application's reason for blocking sleep (section 5,
+point 8).

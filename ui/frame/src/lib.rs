@@ -18,8 +18,9 @@
 //! * the widths of words, for a sentence that must fit its line;
 //! * which text box gets the keys the engine leaves to a text;
 //! * scrolling to what the engine has marked;
-//! * what a key was meant for, when that is gone before the key comes, see [`Meant`].
+//! * what a key or a press was meant for, when that is gone before it comes, see [`Meant`].
 
+mod buttons;
 mod draw;
 pub mod looks;
 mod meant;

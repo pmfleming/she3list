@@ -20,15 +20,18 @@ use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Layout, Zone};
 use kit_core::core::ids::{CommandId, FieldId, OptionId, RowId, StateId, TabId};
 use kit_core::core::input::{Act, Effect, Grip, Handled, Input, Key, Pointed, Press, Spot, Target};
+use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
 use kit_core::core::view::{Panel, Role, View};
 use kit_core::core::{layout, ruler};
 use kit_core::desk::words::{letters, string};
 use kit_core::desk::{Host, begin, drive};
 
+use crate::buttons::Buttons;
 use crate::looks::Looks;
 use crate::meant::{Aim, By, Late, Marked, Meant};
 use crate::text;
+use crate::words;
 
 /// What the frame tells the window it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,7 @@ pub struct PanelView<P: Looks> {
     pub(crate) revealed: HashSet<u32>,
     seen: Seen,
     aim: Aim,
+    buttons: Buttons,
     pub(crate) to_show: ToShow,
     width: Pixels,
     timer: Option<Task<()>>,
@@ -210,6 +214,7 @@ impl<P: Looks> PanelView<P> {
             revealed: HashSet::new(),
             seen: Seen::default(),
             aim: Aim::default(),
+            buttons: Buttons::default(),
             to_show: ToShow::default(),
             width: px(0.),
             timer: None,
@@ -298,6 +303,8 @@ impl<P: Looks> PanelView<P> {
         let meant = Meant::of(&self.engine);
         let asks = self.panel.asks(&self.engine, meant);
         self.aim.after(by, now, Marked { meant, asks });
+        let asks = |meant| self.panel.asks(&self.engine, meant);
+        self.buttons.after(by, now, &self.engine, asks);
         self.follow(effects, cx);
         handled
     }
@@ -317,6 +324,26 @@ impl<P: Looks> PanelView<P> {
             self.input(Input::Act(act), cx);
         }
         self.aim.kept(late, now);
+        true
+    }
+
+    /// Is this press kept, as its button did something else until just now?
+    fn is_press_kept(&mut self, id: CommandId, cx: &mut Context<Self>) -> bool {
+        let now = self.now(cx);
+        let late = self.buttons.is_late(now, id, &self.engine);
+        self.buttons.pressed(id, &self.engine);
+        if !late {
+            return false;
+        }
+        self.panel.clock(now);
+        let acts = self.panel.lost(Meant::Button(id));
+        let acts = acts.unwrap_or_else(|| {
+            let say = Say::Own(words::CHANGED);
+            vec![Act::Say(say, Tone::Why, None)]
+        });
+        for act in acts {
+            self.input(Input::Act(act), cx);
+        }
         true
     }
 
@@ -449,6 +476,7 @@ impl<P: Looks> PanelView<P> {
 
     pub(crate) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Press(Part::Command(id)) if self.is_press_kept(CommandId(id), cx) => {}
             Event::Press(part) => {
                 let input = match part {
                     Part::Search => Input::IntoSearch,

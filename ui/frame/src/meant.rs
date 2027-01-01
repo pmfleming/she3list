@@ -24,14 +24,14 @@
 //! A key that was kept does not end it, and neither does one that has moved nothing.
 
 use kit_core::core::engine::{Engine, Focus};
-use kit_core::core::ids::{FieldId, RowId, StateId};
+use kit_core::core::ids::{CommandId, FieldId, RowId, StateId};
 use kit_core::core::input::{Act, Input, Key, Press};
 
 /// So long after it is gone, or after the last such key, every key is still meant for it. And
 /// so long somebody has to have had something in view to mean it. In milliseconds.
-const STILL_MS: u64 = 2_000;
+pub(crate) const STILL_MS: u64 = 2_000;
 
-/// What has the marker.
+/// What has the marker, or is under the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Meant {
     /// Nothing.
@@ -43,10 +43,12 @@ pub enum Meant {
     Field(FieldId),
     /// The question of this state.
     Question(StateId),
+    /// The button of this command, which is pressed. It never has the marker.
+    Button(CommandId),
 }
 
 impl Meant {
-    /// As it is now.
+    /// What has the marker now.
     pub fn of(engine: &Engine) -> Self {
         if engine.view().question.is_some() {
             return Self::Question(engine.state());

@@ -29,6 +29,7 @@ use kit_core::core::input::Act;
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
 
+use crate::buttons;
 use crate::meant::Meant;
 use crate::pictured::Pictured;
 
@@ -510,8 +511,15 @@ pub trait Looks: Host + Texts + 'static {
     /// become others and it was not the owner who did that, then what the owner looks at is
     /// gone, even if it has the same place and name, and [`Self::lost`] comes. They must not
     /// change with the time alone.
-    fn asks(&self, _: &Engine, _: Meant) -> String {
-        String::new()
+    ///
+    /// For a button no words at all say that a press on it does no harm, whatever it was meant
+    /// for: it only reads, asks first, or ends something. Without an answer of the panel a
+    /// button of the page asks for something about the chosen row.
+    fn asks(&self, engine: &Engine, meant: Meant) -> String {
+        match meant {
+            Meant::Button(id) => buttons::about_a_row(engine, id),
+            _ => String::new(),
+        }
     }
 
     /// This is not there any more, or would do something else, and it was not the owner who
@@ -521,6 +529,9 @@ pub trait Looks: Host + Texts + 'static {
     ///
     /// An F key and a letter with Alt or Ctrl do not come here: they name what they are for.
     /// Every other key does, Tab and Ctrl+Enter too, for as long as [`Meant`] says.
+    ///
+    /// The first press on a button that does something else since less than two seconds comes
+    /// here as well. It is kept in any case, and without an answer the frame says why.
     fn lost(&mut self, _: Meant) -> Option<Vec<Act>> {
         None
     }
