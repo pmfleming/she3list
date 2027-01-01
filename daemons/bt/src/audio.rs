@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use bt_api::audio::EndpointKind;
+use bt_api::audio::{EndpointKind, EndpointState, ProfileMode};
 use pipewire as pw;
 use pw::{
     device::Device,
@@ -18,7 +18,7 @@ use pw::{
     spa::utils::dict::DictRef,
     types::ObjectType,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod profile;
@@ -36,9 +36,9 @@ pub fn profile_key(device_key: &str, profile_name: &str) -> String {
     opaque_audio_key("profile", device_key, profile_name)
 }
 
-/// Derive a stable sink/source identifier scoped to an opaque Bluetooth device key.
-pub fn endpoint_key(device_key: &str, kind: &str) -> String {
-    opaque_audio_key("endpoint", device_key, kind)
+/// Derive a stable identifier of a node, scoped to an opaque Bluetooth device key.
+fn endpoint_key(device_key: &str, kind: &str, node_name: &str) -> String {
+    opaque_audio_key("endpoint", device_key, &format!("{kind}:{node_name}"))
 }
 
 fn opaque_audio_key(kind: &str, device_key: &str, value: &str) -> String {
@@ -58,7 +58,7 @@ macro_rules! bind_or_return {
     };
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 /// A probed Bluetooth PipeWire device and its profiles/endpoints.
 /// Transport addresses are internal; the daemon maps them to opaque keys for clients.
 pub struct AudioDevice {
@@ -72,19 +72,16 @@ pub struct AudioDevice {
     /// Public logical nodes, never internal per-component transport nodes.
     pub endpoints: Vec<AudioEndpoint>,
     pub internal_endpoints: Vec<AudioEndpoint>,
-    /// Deterministic compatibility aliases for older clients.
-    pub sink: Option<AudioEndpoint>,
-    pub source: Option<AudioEndpoint>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 /// Current PipeWire node lifecycle state and default-route status.
 pub struct AudioEndpoint {
     pub pipewire_id: u32,
     pub serial: Option<u64>,
     pub name: String,
     pub kind: EndpointKind,
-    pub state: String,
+    pub state: EndpointState,
     pub is_default: bool,
     pub codec: Option<String>,
     pub priority: i32,
@@ -94,11 +91,15 @@ pub struct AudioEndpoint {
 impl AudioEndpoint {
     /// Stable opaque identity for this logical endpoint, scoped to its Bluetooth device.
     pub fn key(&self, device_key: &str) -> String {
-        endpoint_key(device_key, &format!("{}:{}", self.kind.as_str(), self.name))
+        let kind = match self.kind {
+            EndpointKind::Sink => "sink",
+            EndpointKind::Source => "source",
+        };
+        endpoint_key(device_key, kind, &self.name)
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 /// PipeWire profile metadata, including availability, selection index and codec.
 pub struct AudioProfile {
     pub index: u32,
@@ -106,11 +107,16 @@ pub struct AudioProfile {
     pub description: String,
     pub available: bool,
     pub priority: i32,
-    pub mode: String,
+    pub mode: ProfileMode,
     pub codec: Option<String>,
 }
 
 impl AudioDevice {
+    /// The one that the sound of the device uses, unless somebody names another.
+    fn first(&self, kind: EndpointKind) -> Option<&AudioEndpoint> {
+        self.endpoints.iter().find(|node| node.kind == kind)
+    }
+
     pub(crate) fn available_profile(&self, device_key: &str, key: &str) -> Option<&AudioProfile> {
         self.profiles
             .iter()
@@ -537,8 +543,6 @@ impl ProbeState {
                 profiles: Vec::new(),
                 endpoints: Vec::new(),
                 internal_endpoints: Vec::new(),
-                sink: None,
-                source: None,
             },
         );
         let devices_for_info = Rc::clone(&self.devices);
@@ -591,7 +595,7 @@ impl ProbeState {
                 .and_then(|value| value.parse().ok()),
             name: properties.get("node.name").unwrap_or_default().to_string(),
             kind,
-            state: "creating".to_string(),
+            state: EndpointState::Creating,
             is_default: false,
             codec: None,
             priority: 0,
@@ -616,7 +620,7 @@ impl ProbeState {
                 else {
                     return;
                 };
-                endpoint.state = node_state(info.state()).to_string();
+                endpoint.state = node_state(info.state());
                 if let Some(properties) = info.props() {
                     update_endpoint_properties(endpoint, properties);
                 }
@@ -790,12 +794,6 @@ impl AudioDevice {
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.pipewire_id.cmp(&b.pipewire_id))
         });
-        [self.sink, self.source] = [EndpointKind::Sink, EndpointKind::Source].map(|kind| {
-            self.endpoints
-                .iter()
-                .find(|node| node.kind == kind)
-                .cloned()
-        });
         if let Some(codec) = common_codec(&self.endpoints)
             && let Some(active) = self
                 .profiles
@@ -822,22 +820,38 @@ fn endpoint_kind(media_class: Option<&str>) -> Option<EndpointKind> {
     }
 }
 
-fn node_state(state: NodeState<'_>) -> &'static str {
+fn node_state(state: NodeState<'_>) -> EndpointState {
     match state {
-        NodeState::Error(_) => "error",
-        NodeState::Creating => "creating",
-        NodeState::Suspended => "suspended",
-        NodeState::Idle => "idle",
-        NodeState::Running => "running",
+        NodeState::Error(_) => EndpointState::Error,
+        NodeState::Creating => EndpointState::Creating,
+        NodeState::Suspended => EndpointState::Suspended,
+        NodeState::Idle => EndpointState::Idle,
+        NodeState::Running => EndpointState::Running,
     }
 }
 
+/// The value of the default nodes in the metadata of PipeWire.
+#[derive(Serialize, Deserialize)]
+struct DefaultNode<'a> {
+    name: std::borrow::Cow<'a, str>,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "PipeWire has its default nodes in JSON (Spa:String:JSON)"
+)]
 fn default_node_name(value: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(value)
-        .ok()?
-        .get("name")?
-        .as_str()
-        .map(str::to_string)
+    let node: DefaultNode<'_> = serde_json::from_str(value).ok()?;
+    Some(node.name.into_owned())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "PipeWire takes its default nodes in JSON (Spa:String:JSON)"
+)]
+fn default_node(name: &str) -> Result<String> {
+    let name = name.into();
+    serde_json::to_string(&DefaultNode { name }).context("write the name of a PipeWire node")
 }
 
 fn adapter_from_bluez_path(path: &str) -> Option<String> {
@@ -847,7 +861,7 @@ fn adapter_from_bluez_path(path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::{AudioDevice, AudioEndpoint, AudioProfile, Defaults, finalize_devices};
@@ -858,7 +872,7 @@ mod tests {
             serial: Some(u64::from(id) * 10),
             name: name.into(),
             kind: super::EndpointKind::Sink,
-            state: "running".into(),
+            state: super::EndpointState::Running,
             is_default: false,
             codec: Some("lc3".into()),
             priority: 0,
@@ -892,7 +906,10 @@ mod tests {
         let mut device = result.pop().unwrap();
         assert_eq!(device.endpoints.len(), 2);
         assert_eq!(device.internal_endpoints.len(), 1);
-        assert_eq!(device.sink.as_ref().unwrap().name, "first");
+        assert_eq!(
+            device.first(super::EndpointKind::Sink).unwrap().name,
+            "first"
+        );
         assert_eq!(device.profiles[0].codec.as_deref(), Some("lc3"));
         assert_ne!(
             device.endpoints[0].key("peer"),
@@ -953,10 +970,24 @@ mod tests {
                 [1, 2]
             );
             assert_eq!(device.profiles[1].codec.as_deref(), Some(expected));
-            assert_eq!(device.sink.as_ref().unwrap().pipewire_id, 0);
-            assert!(device.sink.as_ref().unwrap().is_default);
-            assert_eq!(device.source.as_ref().unwrap().pipewire_id, 2);
-            assert!(!device.source.as_ref().unwrap().is_default);
+            assert_eq!(
+                device.first(super::EndpointKind::Sink).unwrap().pipewire_id,
+                0
+            );
+            assert!(device.first(super::EndpointKind::Sink).unwrap().is_default);
+            assert_eq!(
+                device
+                    .first(super::EndpointKind::Source)
+                    .unwrap()
+                    .pipewire_id,
+                2
+            );
+            assert!(
+                !device
+                    .first(super::EndpointKind::Source)
+                    .unwrap()
+                    .is_default
+            );
         }
         let mut first = audio_device();
         first.pipewire_id = 1;
@@ -972,11 +1003,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 7]
         );
-        assert!(
-            ordered
-                .iter()
-                .all(|device| device.sink.is_none() && device.source.is_none())
-        );
+        assert!(ordered.iter().all(|device| device.endpoints.is_empty()));
     }
 
     #[test]
@@ -1023,7 +1050,7 @@ mod tests {
         assert_eq!(node.priority, 100);
     }
 
-    pub(super) fn audio_device() -> AudioDevice {
+    pub(crate) fn audio_device() -> AudioDevice {
         AudioDevice {
             pipewire_id: 7,
             serial: Some(70),
@@ -1034,8 +1061,6 @@ mod tests {
             profiles: vec![],
             endpoints: vec![],
             internal_endpoints: vec![],
-            sink: None,
-            source: None,
         }
     }
 
@@ -1046,7 +1071,7 @@ mod tests {
             description: "High Fidelity".into(),
             available: true,
             priority,
-            mode: "high-fidelity".into(),
+            mode: super::ProfileMode::HighFidelity,
             codec: None,
         }
     }

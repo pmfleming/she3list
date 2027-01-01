@@ -4,7 +4,7 @@ use aes::{
     Aes128,
     cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use bluer::{
     Address,
     l2cap::{PSM_LE_DYN_START, PSM_LE_MAX},
@@ -13,7 +13,11 @@ use p256::PublicKey;
 use sha2::{Digest, Sha256};
 
 use super::{HEARABLE_CONTROLS_GROUP, MAX_FRAME_PAYLOAD, SET_ANC_STATE_CODE};
-use bt_api::model::{Battery, FastPairMultipoint, FastPairNoiseControl};
+use bt_api::{
+    model::{Battery, FastPairMultipoint, FastPairNoiseControl, NoiseMode},
+    refusals::Trouble,
+};
+use shelllist_daemon_tokio::frames::say;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BatteryReport {
@@ -69,27 +73,27 @@ pub(super) fn decode_audio_switch_capability(payload: &[u8]) -> Result<FastPairM
     })
 }
 
-const ANC_MODES: [(u8, &str); 4] = [
-    (0x80, "transparent"),
-    (0x40, "adaptive"),
-    (0x20, "off"),
-    (0x08, "noise-cancelling"),
+const ANC_MODES: [NoiseMode; 4] = [
+    NoiseMode::Transparent,
+    NoiseMode::Adaptive,
+    NoiseMode::Off,
+    NoiseMode::NoiseCancelling,
 ];
 
-fn anc_modes(flags: u8) -> Vec<String> {
-    ANC_MODES
-        .into_iter()
-        .filter(|(flag, _)| flags & flag != 0)
-        .map(|(_, name)| name.to_string())
-        .collect()
+const fn anc_mode_flag(mode: NoiseMode) -> u8 {
+    match mode {
+        NoiseMode::Transparent => 0x80,
+        NoiseMode::Adaptive => 0x40,
+        NoiseMode::Off => 0x20,
+        NoiseMode::NoiseCancelling => 0x08,
+    }
 }
 
-fn anc_mode_flag(mode: &str) -> Result<u8> {
-    ANC_MODES.into_iter().find(|(_, name)| *name == mode)
-        .map(|(flag, _)| flag)
-        .with_context(|| format!(
-            "unsupported Fast Pair noise-control mode {mode}; expected transparent, adaptive, off, or noise-cancelling"
-        ))
+fn anc_modes(flags: u8) -> Vec<NoiseMode> {
+    ANC_MODES
+        .into_iter()
+        .filter(|mode| flags & anc_mode_flag(*mode) != 0)
+        .collect()
 }
 
 pub(super) fn decode_anc_state(payload: &[u8]) -> Result<FastPairNoiseControl> {
@@ -106,33 +110,30 @@ pub(super) fn decode_anc_state(payload: &[u8]) -> Result<FastPairNoiseControl> {
     })
 }
 
-fn noise_control_payload(state: &FastPairNoiseControl, mode: &str) -> Result<[u8; 4]> {
-    ensure!(
-        matches!(state.version, 1 | 2),
-        "unsupported Fast Pair ANC protocol version"
-    );
-    let mode_flag = anc_mode_flag(mode)?;
-    if !state
-        .settable_modes
-        .iter()
-        .any(|candidate| candidate == mode)
-    {
-        bail!("Fast Pair noise-control mode {mode} is not currently settable");
+fn noise_control_payload(state: &FastPairNoiseControl, mode: NoiseMode) -> Result<[u8; 4]> {
+    if !matches!(state.version, 1 | 2) || !state.settable_modes.contains(&mode) {
+        return Err(say(
+            Trouble::NoControl,
+            "the device does not offer this noise-control mode now",
+        ));
     }
-    let flags = |modes: &[String]| {
-        modes.iter().try_fold(0_u8, |flags, mode| {
-            Ok::<_, anyhow::Error>(flags | anc_mode_flag(mode)?)
-        })
+    let flags = |modes: &[NoiseMode]| {
+        modes
+            .iter()
+            .fold(0_u8, |flags, mode| flags | anc_mode_flag(*mode))
     };
     Ok([
         state.version,
-        flags(&state.available_modes)?,
-        flags(&state.settable_modes)?,
-        mode_flag,
+        flags(&state.available_modes),
+        flags(&state.settable_modes),
+        anc_mode_flag(mode),
     ])
 }
 
-pub(super) fn noise_control_frame(state: &FastPairNoiseControl, mode: &str) -> Result<Vec<u8>> {
+pub(super) fn noise_control_frame(
+    state: &FastPairNoiseControl,
+    mode: NoiseMode,
+) -> Result<Vec<u8>> {
     // Hearable Controls removed HMAC/nonce in April 2024. The optional trailing
     // 16 bytes are reserved, not authentication. Audio Switch still uses MACs.
     Frame::encoded(
@@ -321,6 +322,7 @@ mod tests {
         BatteryReport, crypt_block, decode_anc_state, derive_aes_key, noise_control_payload,
     };
     use crate::fast_pair::{audio_switch, commands};
+    use bt_api::model::NoiseMode;
 
     #[test]
     fn message_payloads_preserve_valid_readings_and_reject_untrusted_data() {
@@ -350,18 +352,13 @@ mod tests {
         }
 
         let state = decode_anc_state(&[2, 0xe8, 0xa8, 0x20]).unwrap();
-        assert_eq!(state.active_mode.as_deref(), Some("off"));
+        assert_eq!(state.active_mode, Some(NoiseMode::Off));
+        assert_eq!(state.available_modes, super::ANC_MODES);
         assert_eq!(
-            state.available_modes,
-            ["transparent", "adaptive", "off", "noise-cancelling"]
-        );
-        assert_eq!(
-            noise_control_payload(&state, "transparent").unwrap(),
+            noise_control_payload(&state, NoiseMode::Transparent).unwrap(),
             [2, 0xe8, 0xa8, 0x80]
         );
-        for unavailable in ["adaptive", "wind"] {
-            assert!(noise_control_payload(&state, unavailable).is_err());
-        }
+        assert!(noise_control_payload(&state, NoiseMode::Adaptive).is_err());
         for invalid in [
             &[2, 0xa8, 0xa8][..],
             &[2, 0xa8, 0xa8, 0xa0][..],
@@ -371,7 +368,7 @@ mod tests {
         }
         for version in [0, 3, 255] {
             let unsupported = decode_anc_state(&[version, 0x20, 0x20, 0x20]).unwrap();
-            assert!(noise_control_payload(&unsupported, "off").is_err());
+            assert!(noise_control_payload(&unsupported, NoiseMode::Off).is_err());
         }
 
         for (name, expected) in [
@@ -401,16 +398,16 @@ mod tests {
         for version in [1, 2] {
             let state = decode_anc_state(&[version, 0xe8, 0xe8, 0x08]).unwrap();
             assert_eq!(
-                super::noise_control_frame(&state, "transparent").unwrap(),
+                super::noise_control_frame(&state, NoiseMode::Transparent).unwrap(),
                 [8, 0x12, 0, 4, version, 0xe8, 0xe8, 0x80]
             );
             assert_eq!(
-                super::noise_control_frame(&state, "adaptive").unwrap(),
+                super::noise_control_frame(&state, NoiseMode::Adaptive).unwrap(),
                 [8, 0x12, 0, 4, version, 0xe8, 0xe8, 0x40]
             );
             let mut unavailable = state;
             unavailable.settable_modes.clear();
-            assert!(super::noise_control_frame(&unavailable, "off").is_err());
+            assert!(super::noise_control_frame(&unavailable, NoiseMode::Off).is_err());
         }
     }
 

@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 
 use bt_api::model::{
-    Adapter, Battery, Device, DeviceCapabilities, NoiseControl, RssiKind, Snapshot,
+    Adapter, Battery, Device, DeviceCapabilities, NoiseControl, Provisioning, RssiKind, Snapshot,
+    Unsupported,
 };
 
 use crate::{
@@ -67,6 +68,7 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
     let powered = snapshot.adapters.iter().any(|adapter| adapter.powered);
     let switch = backend.radio_switch.as_ref();
     snapshot.radio = crate::rfkill::radio_state(switch, snapshot.adapters.len(), powered);
+    snapshot.keyring = backend.keyring.seen();
     snapshot.management = backend.management.policy();
     tracing::debug!(
         adapters = snapshot.adapters.len(),
@@ -407,7 +409,7 @@ fn device_capabilities(
         can_provision_fast_pair: can_provision_fast_pair && !blocked,
         can_set_multipoint: can_set_multipoint && !blocked,
         can_set_noise_control: can_set_noise_control && !blocked,
-        unsupported_reasons: unsupported_reasons(
+        unsupported: unsupported(
             paired,
             connected,
             wake_allowed,
@@ -442,46 +444,30 @@ fn fast_pair_capabilities(
         && features.noise_control.as_ref().is_some_and(|noise| {
             matches!(noise.version, 1 | 2) && !noise.settable_modes.is_empty()
         });
-    (features.provisioning_available, multipoint, noise_control)
+    let provisioning = features.provisioning == Provisioning::Possible;
+    (provisioning, multipoint, noise_control)
 }
 
-fn unsupported_reasons(
+fn unsupported(
     paired: bool,
     connected: bool,
     wake_allowed: Option<bool>,
     can_provision_fast_pair: bool,
     can_set_multipoint: bool,
     can_set_noise_control: bool,
-) -> std::collections::BTreeMap<String, String> {
+) -> Vec<Unsupported> {
     [
-        (paired, "pair", "Device is already paired"),
-        (connected, "connect", "Device is already connected"),
-        (!connected, "disconnect", "Device is not connected"),
-        (
-            wake_allowed.is_none(),
-            "wake",
-            "BlueZ does not expose wake control for this device",
-        ),
-        (!paired, "send_file", "Pair the device before sending files"),
-        (
-            !can_provision_fast_pair,
-            "provision_fast_pair",
-            "Fast Pair provisioning requires recent-pairing model metadata from a connected device",
-        ),
-        (
-            !can_set_multipoint,
-            "set_multipoint",
-            "Authenticated configurable Fast Pair multipoint is unavailable",
-        ),
-        (
-            !can_set_noise_control,
-            "set_noise_control",
-            "Noise control is unavailable or disabled",
-        ),
+        (paired, Unsupported::Pair),
+        (connected, Unsupported::Connect),
+        (!connected, Unsupported::Disconnect),
+        (wake_allowed.is_none(), Unsupported::Wake),
+        (!paired, Unsupported::SendFile),
+        (!can_provision_fast_pair, Unsupported::ProvisionFastPair),
+        (!can_set_multipoint, Unsupported::SetMultipoint),
+        (!can_set_noise_control, Unsupported::SetNoiseControl),
     ]
     .into_iter()
-    .filter(|(unsupported, _, _)| *unsupported)
-    .map(|(_, operation, reason)| (operation.into(), reason.into()))
+    .filter_map(|(cannot, what)| cannot.then_some(what))
     .collect()
 }
 

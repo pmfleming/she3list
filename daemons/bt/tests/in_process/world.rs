@@ -1,7 +1,7 @@
 //! What the tests of the library run in: a process of their own, a private bus with a
 //! made-up BlueZ and obexd, and somebody who starts the daemon and calls it.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
@@ -10,26 +10,23 @@ use std::{
 };
 
 use bt_api::{
-    API, Call, ClientMessage, ServerMessage,
-    methods::{GetRequests, GetSnapshot, OperateDevice, SendFile},
-    model::Snapshot,
-    params::{DeviceOperation, DeviceOperationParams, ObexSend, Param},
-    read_result,
+    BtDaemon,
+    bluetooth::{GetRequests, GetSnapshot, OperateDevice, SendFile, StartScan},
+    model::{Seen, Snapshot},
+    params::{self, DeviceOperation, DeviceOperationParams},
+    requests::{File, Operation, Scan, Stage},
 };
 use bt_daemon::Config;
-use futures::StreamExt;
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::json;
+use shelllist_daemon_core::api::CallTo;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::{mpsc, oneshot, watch},
+    sync::{oneshot, watch},
     task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 use zbus::{OwnedObjectPath, fdo};
 
-use super::{bluez, obexd, profiles::Profiles, test_bus};
+use super::{bluez, obexd, peer::Peer, profiles::Profiles, test_bus};
 
 const INSIDE: &str = "BT_DAEMON_TEST_IN_PROCESS";
 /// Nobody answers there, unless a test does.
@@ -141,10 +138,7 @@ impl World {
             agent: Arc::default(),
             held: Default::default(),
         };
-        let desk = obexd::Desk {
-            asked: Arc::default(),
-            held: radio.held.clone(),
-        };
+        let desk = obexd::Desk::new(&radio.held);
         let bluez = bluez::serve(connect(), &radio).await;
         let profiles = Profiles {
             held: radio.held.clone(),
@@ -181,6 +175,11 @@ impl World {
             home,
             log,
         }
+    }
+
+    /// A way to the bus for one more that is made up.
+    pub fn connect(&self) -> zbus::connection::Builder<'static> {
+        zbus::connection::Builder::address(&*std::env::var(INSIDE).unwrap())
     }
 
     /// The names on the bus that hold a profile, one for each.
@@ -293,55 +292,6 @@ impl World {
         }
     }
 
-    /// The same call on D-Bus.
-    pub fn ask_on_the_bus<C: Call>(&self, params: &C::Params) -> JoinHandle<zbus::Result<String>>
-    where
-        C::Params: Serialize,
-    {
-        let params = serde_json::to_string(params).unwrap();
-        self.ask_the_bus("Call", &(C::NAME, params))
-    }
-
-    fn ask_the_bus<B>(&self, member: &'static str, body: &B) -> JoinHandle<zbus::Result<String>>
-    where
-        B: Serialize + zbus::Type + Clone + Send + Sync + 'static,
-    {
-        let bus = self.stranger.clone();
-        let body = body.clone();
-        tokio::spawn(async move {
-            let reply = bus
-                .call_method(
-                    Some(bt_api::BUS_NAME),
-                    bt_api::OBJECT_PATH,
-                    Some(bt_api::INTERFACE),
-                    member,
-                    &body,
-                )
-                .await?;
-            reply.body().deserialize()
-        })
-    }
-
-    /// What D-Bus gives a subscriber.
-    pub async fn events_on_the_bus(
-        &self,
-        stream: &'static str,
-    ) -> mpsc::UnboundedReceiver<serde_json::Value> {
-        let (name, path, interface) = (bt_api::BUS_NAME, bt_api::OBJECT_PATH, bt_api::INTERFACE);
-        let daemon = zbus::Proxy::new(&self.stranger, name, path, interface);
-        let mut signals = daemon.await.unwrap().receive_signal("Event").await.unwrap();
-        let reply = self.ask_the_bus("Subscribe", &(vec![stream],));
-        assert!(reply.await.unwrap().unwrap().contains(r#""ok":true"#));
-        let (events, received) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(signal) = signals.next().await {
-                let (_, text): (String, String) = signal.body().deserialize().unwrap();
-                let _ = events.send(serde_json::from_str(&text).unwrap());
-            }
-        });
-        received
-    }
-
     /// A device begins to pair, and BlueZ asks the daemon to confirm the number.
     pub fn asks_to_confirm(&self) -> JoinHandle<zbus::Result<()>> {
         let (name, path) = self.radio.agent.lock().unwrap().clone().unwrap();
@@ -366,21 +316,9 @@ impl World {
     /// A device offers a file, and obexd asks the daemon whether it may come.
     pub fn offers_a_file(&self) -> JoinHandle<zbus::Result<()>> {
         let obexd = self.obexd.clone();
+        let agent = self.desk.agent();
         let transfer: OwnedObjectPath = obexd::transfer(101).try_into().unwrap();
-        tokio::spawn(async move {
-            let path = format!("{}/ObexAgent", bt_api::OBJECT_PATH);
-            let agent = Some("org.bluez.obex.Agent1");
-            obexd
-                .call_method(
-                    Some(bt_api::BUS_NAME),
-                    path.as_str(),
-                    agent,
-                    "AuthorizePush",
-                    &(transfer,),
-                )
-                .await?;
-            Ok(())
-        })
+        tokio::spawn(async move { agent.call(&obexd, "AuthorizePush", &(transfer,)).await })
     }
 
     /// A PipeWire that lets everybody in, and never says a word.
@@ -418,16 +356,36 @@ impl World {
     }
 
     /// What the daemon restores when it starts.
-    pub fn remembered(&self) -> serde_json::Value {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the job \"state into the store\" takes this file away"
+    )]
+    pub fn remembered(&self) -> Remembered {
         let file = self.home.join(".local/state/bt-daemon/runtime-state.json");
-        let text = std::fs::read_to_string(file).unwrap_or("null".into());
-        serde_json::from_str(&text).unwrap()
+        let text = std::fs::read_to_string(file);
+        text.map_or_else(
+            |_| Remembered::default(),
+            |text| serde_json::from_str(&text).unwrap(),
+        )
+    }
+
+    /// Whether somebody can still connect.
+    pub async fn lets_in(&self) -> bool {
+        let socket = self.home.join("bt-daemon.sock");
+        Peer::open(BtDaemon, &socket).await.is_ok()
     }
 
     /// The files that came or are to come.
     pub fn downloads(&self) -> usize {
         std::fs::read_dir(self.home.join("Downloads")).map_or(0, Iterator::count)
     }
+}
+
+/// A part of it.
+#[derive(Debug, Default, PartialEq, serde::Deserialize)]
+pub struct Remembered {
+    pub adapter_power: BTreeMap<String, bool>,
+    pub connected_device_keys: Vec<String>,
 }
 
 /// What the daemon takes for the session bus. Behind it is the bus, or nobody.
@@ -563,11 +521,13 @@ impl std::io::Write for Log {
     }
 }
 
+pub type Caller = Peer<BtDaemon>;
+
 /// A daemon that runs and has found BlueZ.
 pub struct Daemon {
     pub stop: oneshot::Sender<()>,
     pub run: std::thread::JoinHandle<anyhow::Result<()>>,
-    pub caller: BufReader<UnixStream>,
+    pub caller: Caller,
     pub snapshot: Arc<Snapshot>,
     before: Baseline,
 }
@@ -579,19 +539,19 @@ impl Daemon {
         let run = run(world.config.clone(), async {
             let _ = stopped.await;
         });
-        let stream = loop {
-            match UnixStream::connect(world.home.join("bt-daemon.sock")).await {
-                Ok(stream) => break stream,
+        let socket = world.home.join("bt-daemon.sock");
+        let mut caller = loop {
+            match Peer::open(BtDaemon, &socket).await {
+                Ok(caller) => break caller,
                 Err(_) if !run.is_finished() => sleep(Duration::from_millis(10)).await,
                 Err(_) => panic!("the daemon ended: {:?}", run.join()),
             }
         };
-        let mut caller = BufReader::new(stream);
-        // Refused until the daemon has found BlueZ.
+        // It says that it is loading until it has found BlueZ.
         let snapshot = loop {
-            match ask::<GetSnapshot>(&mut caller, &json!({})).await {
-                Some(reply) => break reply.snapshot,
-                None => sleep(Duration::from_millis(10)).await,
+            match ask::<GetSnapshot>(&mut caller, &()).await.seen {
+                Seen::There(snapshot) => break snapshot,
+                _ => sleep(Duration::from_millis(10)).await,
             }
         };
         Self {
@@ -603,19 +563,10 @@ impl Daemon {
         }
     }
 
-    /// Somebody who gets the events of every stream, on the socket and on the bus.
-    pub async fn subscriber(&self, world: &World) -> BufReader<UnixStream> {
+    /// Somebody else on the socket.
+    pub async fn other(&self, world: &World) -> Caller {
         let socket = world.home.join("bt-daemon.sock");
-        let mut subscriber = BufReader::new(UnixStream::connect(socket).await.unwrap());
-        let request = json!({"op": "subscribe", "id": "all", "streams": bt_api::STREAMS});
-        tell(&mut subscriber, &request).await;
-        let mut reply = String::new();
-        subscriber.read_line(&mut reply).await.unwrap();
-        assert!(reply.contains(r#""ok":true"#), "{reply}");
-        let reply = world.ask_the_bus("Subscribe", &(bt_api::STREAMS,));
-        let reply = reply.await.unwrap().unwrap();
-        assert!(reply.contains(r#""ok":true"#), "{reply}");
-        subscriber
+        Peer::open(BtDaemon, &socket).await.unwrap()
     }
 
     /// The key of the device that is paired, and near.
@@ -625,27 +576,25 @@ impl Daemon {
         lantern.unwrap().key.clone()
     }
 
-    /// What makes the lantern connect.
-    pub fn a_connection(&self) -> DeviceOperationParams {
+    /// Something is to be done with the lantern.
+    pub fn with_the_lantern(&self, operation: DeviceOperation) -> DeviceOperationParams {
         DeviceOperationParams {
             key: self.lantern(),
-            operation: DeviceOperation::Connect {
-                power_on: Param::default(),
-                trust: Param::default(),
-                wait_for_services: Param::default(),
-            },
+            operation,
         }
     }
 
     /// Returns when it is connected, and the next operation would not wait for this one.
     pub async fn connects_the_lantern(&mut self, world: &World) {
-        let (key, connection) = (self.lantern(), self.a_connection());
-        let caller = &mut self.caller;
-        ask::<OperateDevice>(caller, &connection).await.unwrap();
+        let key = self.lantern();
+        let connection = self.with_the_lantern(DeviceOperation::CONNECT);
+        let mut asked = self.caller.ask::<OperateDevice>(&connection).await.unwrap();
+        asked.answer().await.unwrap().unwrap();
+        let mut steps = asked.then();
+        let connected = steps.until(|it: &Operation| it.stage.is_over()).await;
+        assert_eq!(connected.unwrap().stage, Stage::Completed);
         until("the connection", async || {
-            let now = ask::<GetRequests>(caller, &json!({})).await;
-            now.unwrap().operations.active.is_empty()
-                && world.remembered()["connected_device_keys"] == json!([key])
+            world.remembered().connected_device_keys == [&*key]
         })
         .await;
     }
@@ -656,28 +605,53 @@ impl Daemon {
         study.unwrap().key.clone()
     }
 
-    /// Returns when the file is on its way.
-    pub async fn sends_a_file(&mut self, world: &World) {
-        let file = self.a_file(world);
-        ask::<SendFile>(&mut self.caller, &file).await.unwrap();
-        until("the file", async || world.asked().contains(&"SendFile")).await;
+    /// A search that does not end by itself.
+    pub async fn searches(&mut self) -> Scan {
+        let search = self.a_search();
+        ask::<StartScan>(&mut self.caller, &search).await
     }
 
-    pub fn a_file(&self, world: &World) -> ObexSend {
-        ObexSend {
+    pub fn a_search(&self) -> params::StartScan {
+        params::StartScan {
+            adapter_key: Some(self.study()),
+            timeout_ms: 60_000,
+        }
+    }
+
+    /// Returns when the file is on its way.
+    pub async fn sends_a_file(&mut self, world: &World) -> File {
+        let file = self.a_file(world);
+        let sent = ask::<SendFile>(&mut self.caller, &file).await;
+        until("the file", async || world.asked().contains(&"SendFile")).await;
+        sent
+    }
+
+    pub fn a_file(&self, world: &World) -> params::SendFile {
+        params::SendFile {
             device_key: self.lantern(),
             path: world.home.join("star.txt").to_str().unwrap().into(),
         }
     }
 
-    /// Does `meanwhile` while the daemon stops, when it has refused all calls. It still
-    /// waits for obexd to cancel the file that its caller on the socket has sent.
+    /// Whether files that come in are asked about.
+    pub async fn receives_files(&mut self) -> bool {
+        ask::<bt_api::bluetooth::GetFileService>(&mut self.caller, &())
+            .await
+            .asks
+    }
+
+    pub async fn open_prompts(&mut self) -> usize {
+        let requests = ask::<GetRequests>(&mut self.caller, &()).await;
+        requests.pairing.open.len()
+    }
+
+    /// Does `meanwhile` while the daemon stops, when it lets nobody in any more. It still
+    /// waits for obexd to cancel the file that its caller has sent.
     pub async fn stop_while(self, world: &World, meanwhile: impl AsyncFnOnce()) {
         world.radio.held.hold("Cancel");
         self.stop.send(()).unwrap();
         world.is_held("Cancel").await;
-        let refused = world.ask_on_the_bus::<GetRequests>(&json!({}));
-        assert!(refused.await.unwrap().is_err());
+        assert!(!world.lets_in().await);
         meanwhile().await;
         world.radio.held.answer("Cancel");
         end_of(self.run).await.unwrap();
@@ -700,40 +674,13 @@ impl Daemon {
     }
 }
 
-/// The reply, or nothing if the call was refused.
-pub async fn ask<C: Call>(
-    stream: &mut BufReader<UnixStream>,
-    params: &C::Params,
-) -> Option<C::Result>
+/// The result of a call that is not refused.
+pub async fn ask<C: CallTo<BtDaemon>>(caller: &mut Caller, params: &C::Params) -> C::Result
 where
-    C::Params: Serialize,
-    C::Result: DeserializeOwned,
+    C::Refused: std::fmt::Debug,
 {
-    let request = ClientMessage::call::<C>("1", params, None).unwrap();
-    tell(stream, &request).await;
-    loop {
-        let mut line = String::new();
-        stream.read_line(&mut line).await.unwrap();
-        match ServerMessage::parse(&line).unwrap() {
-            ServerMessage::Response {
-                result: Ok(reply), ..
-            } => return read_result::<C>(API, reply.get()).ok(),
-            ServerMessage::Event { .. } => {}
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
-/// The next line that the daemon writes.
-pub async fn line(stream: &mut BufReader<UnixStream>) -> serde_json::Value {
-    let mut line = String::new();
-    stream.read_line(&mut line).await.unwrap();
-    serde_json::from_str(&line).unwrap()
-}
-
-pub async fn tell(stream: &mut BufReader<UnixStream>, message: &impl Serialize) {
-    let line = serde_json::to_string(message).unwrap() + "\n";
-    stream.get_mut().write_all(line.as_bytes()).await.unwrap();
+    let answer = caller.call::<C>(params).await.unwrap();
+    answer.unwrap_or_else(|refused| panic!("{}: {refused:?}", C::NAME))
 }
 
 pub async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {

@@ -1,24 +1,25 @@
-use std::{sync::Arc, time::Duration};
+//! What is done with a device: one thing at a time for each, and each for the connection that
+//! began it.
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use bt_api::{
     MAX_ENDED_OPERATIONS, OPERATION_RETENTION_SECONDS,
-    model::Snapshot,
+    bluetooth::After,
     params::{DeviceOperation, DeviceOperationParams},
-    replies::{ErrorCode, Refusal, Reply, success},
-    requests::{OperationEvent, Operations, event, stage},
+    refusals::{NoRequest, NotBegun},
+    requests::{Operation, Operations, Stage},
 };
-use serde_json::{Value, json};
 use shelllist_daemon_core::{
-    OperationAdmissionError, OperationLimits, OwnedOperations, RecentResults,
+    OperationLimits, OwnedOperation, OwnedOperations, RecentResults,
+    socket::{Answer, NotDone, Refused, Unknown},
 };
-use tokio::{
-    sync::{Mutex, broadcast, oneshot},
-    task::JoinHandle,
-};
+use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
-    api::{self, Answer},
-    backend::BluetoothBackend,
+    backend::{BluetoothBackend, OperationProgress, fault},
     task::{Finishing, Stopping},
 };
 
@@ -29,376 +30,267 @@ const TERMINAL_RETENTION: Duration = Duration::from_secs(OPERATION_RETENTION_SEC
 /// How long the end of the daemon waits for operations that are being cancelled. They are
 /// told to end, and need no answer for it.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
-const MAX_REVISION: u64 = (1_u64 << 53) - 1;
+const LIMITS: OperationLimits = OperationLimits {
+    total: 256,
+    per_owner: 64,
+};
+const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
 
-/// How far an operation is, and whose it is. Only its caller is told.
-#[derive(Clone)]
-pub(super) struct Update {
+/// An operation that goes on. Its watches end when `steps` is dropped.
+struct Running {
+    /// `None`: it is being cancelled.
+    worker: Option<JoinHandle<()>>,
+    steps: watch::Sender<Operation>,
+}
+
+impl Running {
+    fn step(&self, stage: Stage, after: After) {
+        self.steps.send_modify(|operation| {
+            operation.revision += 1;
+            operation.stage = stage;
+            operation.snapshot = after.map(Arc::new);
+        });
+    }
+
+    fn now(&self) -> Operation {
+        self.steps.borrow().clone()
+    }
+}
+
+struct State {
+    active: OwnedOperations<Running>,
+    recent: RecentResults<Ended>,
+}
+
+struct Ended {
     owner: Option<String>,
-    pub(super) event: OperationEvent,
+    /// Nobody sends into it any more, but what was sent last is still there.
+    last: watch::Receiver<Operation>,
 }
 
-impl Update {
-    // Never-reused IDs and exact per-operation revisions, not delivery counters.
-    fn queued(
-        request_id: String,
-        device_key: String,
-        operation: &'static str,
-        owner: Option<String>,
-    ) -> Self {
-        let event = OperationEvent {
-            event: event::QUEUED.into(),
-            request_id,
-            revision: 1,
-            device_key,
-            operation: operation.into(),
-            state: stage::QUEUED.into(),
-            stage: stage::QUEUED.into(),
-            snapshot: None,
-            error: None,
-        };
-        Self { owner, event }
+impl State {
+    /// Ends an operation, unless it has an end already.
+    fn end(&mut self, request_id: &str, stage: Stage, after: After) {
+        if let Some(ended) = self.active.claim(request_id) {
+            ended.value.step(stage, after);
+            let last = Ended {
+                owner: ended.owner.clone(),
+                last: ended.value.steps.subscribe(),
+            };
+            self.recent.record(request_id.to_owned(), ended.owner, last);
+        }
     }
-
-    pub(super) fn visible_to(&self, owner: Option<&str>) -> bool {
-        self.owner.as_deref() == owner
-    }
-
-    fn set_state(&mut self, name: &'static str, state: &'static str) {
-        self.event.revision += 1;
-        self.event.event = name.into();
-        self.event.state = state.into();
-        self.event.stage = state.into();
-    }
-
-    fn progress(&mut self, stage: &'static str) {
-        self.set_state(event::PROGRESS, stage::RUNNING);
-        self.event.stage = stage.into();
-    }
-
-    fn finished(mut self, result: anyhow::Result<Snapshot>) -> Self {
-        let terminal = match result {
-            Ok(snapshot) => {
-                self.event.snapshot = Some(Arc::new(snapshot));
-                event::COMPLETED
-            }
-            Err(error) => {
-                self.event.error = Some(api::failure(&error));
-                event::FAILED
-            }
-        };
-        self.set_state(terminal, terminal);
-        self
-    }
-}
-
-struct OperationTask {
-    handle: Option<JoinHandle<()>>,
-    update: Update,
-}
-
-struct OperationState {
-    active: OwnedOperations<OperationTask>,
-    recent: RecentResults<Update>,
 }
 
 pub(super) struct OperationCoordinator {
     backend: Arc<dyn BluetoothBackend>,
     // Active -> retained terminal and publication are one critical section.
-    state: Mutex<OperationState>,
-    events: broadcast::Sender<Update>,
+    state: Mutex<State>,
     cancellations: Finishing,
     stopping: Stopping,
 }
 
-fn unavailable(error: OperationAdmissionError) -> Refusal {
-    Refusal::new(ErrorCode::OperationUnavailable, error.to_string())
-}
-
 impl OperationCoordinator {
     pub(super) fn new(backend: Arc<dyn BluetoothBackend>, stopping: Stopping) -> Arc<Self> {
-        let (events, _) = broadcast::channel(32);
         Arc::new(Self {
             backend,
-            state: Mutex::new(OperationState {
-                active: OwnedOperations::new(OperationLimits {
-                    total: 256,
-                    per_owner: 64,
-                }),
+            state: Mutex::new(State {
+                active: OwnedOperations::new(LIMITS),
                 recent: RecentResults::new(MAX_ENDED_OPERATIONS, Some(TERMINAL_RETENTION)),
             }),
-            events,
             cancellations: Finishing::default(),
             stopping,
         })
     }
 
-    pub(super) fn subscribe(&self) -> broadcast::Receiver<Update> {
-        self.events.subscribe()
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     #[cfg(test)]
-    pub(super) async fn counts(&self) -> (usize, usize) {
-        let mut state = self.state.lock().await;
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let mut state = self.state();
         (state.active.iter().count(), state.recent.values().count())
     }
 
-    pub(super) async fn snapshot(&self, owner: Option<&str>) -> Operations {
-        let mut state = self.state.lock().await;
-        let OperationState { active, recent } = &mut *state;
-        let owned = |update: &&Update| update.visible_to(owner);
-        let event = |update: &Update| update.event.clone();
+    /// Those of one caller.
+    pub(super) fn of(&self, owner: &str) -> Operations {
+        let mut state = self.state();
+        let State { active, recent } = &mut *state;
+        let active = active
+            .iter()
+            .filter(|(_, it)| it.owner.as_deref() == Some(owner))
+            .map(|(id, it)| (id.clone(), it.value.now()));
+        let mut active: Vec<_> = active.collect();
+        active.sort_by(|a, b| a.0.cmp(&b.0));
+        let recent = recent.values();
+        let recent = recent.filter(|it| it.owner.as_deref() == Some(owner));
         Operations {
-            active: active
-                .iter()
-                .map(|(_, task)| &task.value.update)
-                .filter(owned)
-                .map(event)
-                .collect(),
-            recent: recent.values().filter(owned).map(event).collect(),
+            active: active.into_iter().map(|(_, operation)| operation).collect(),
+            recent: recent.map(|it| it.last.borrow().clone()).collect(),
         }
     }
 
-    pub(super) async fn status(
+    /// One of them from how it is now to its end, also if it is over.
+    pub(super) fn follow(
         &self,
         request_id: &str,
-        owner: Option<&str>,
-    ) -> Answer<OperationEvent> {
-        let mut state = self.state.lock().await;
-        let OperationState { active, recent } = &mut *state;
-        let update = active
-            .get_owned(request_id, owner)
-            .map(|task| &task.update)
-            .or_else(|| recent.get_owned(request_id, owner));
-        update.map(|update| update.event.clone()).ok_or_else(|| {
-            Refusal::new(
-                ErrorCode::RequestNotFound,
-                "No retained operation for this caller",
-            )
-        })
+        owner: &str,
+    ) -> Answer<watch::Receiver<Operation>, NoRequest> {
+        let mut state = self.state();
+        let active = state.active.get_owned(request_id, Some(owner));
+        let steps = match active {
+            Some(running) => Some(running.steps.subscribe()),
+            None => {
+                let ended = state.recent.get_owned(request_id, Some(owner));
+                ended.map(|it| it.last.clone())
+            }
+        };
+        steps.ok_or(NOT_KNOWN)
     }
 
-    pub(super) async fn start_owned(
+    pub(super) fn start(
         self: &Arc<Self>,
         params: DeviceOperationParams,
-        owner: Option<String>,
-    ) -> Answer<OperationEvent> {
+        owner: &str,
+    ) -> Answer<Operation, NotBegun> {
         let DeviceOperationParams {
             key: device_key,
             operation,
         } = params;
-        let mut state = self.state.lock().await;
-        state.active.admit(owner.as_deref()).map_err(unavailable)?;
-        if state
-            .active
-            .iter()
-            .any(|(_, task)| task.value.update.event.device_key == device_key)
-        {
-            return Err(Refusal::new(
-                ErrorCode::DeviceBusy,
-                "Device already has an active operation",
-            ));
+        let mut state = self.state();
+        let taken = |(_, it): (_, &OwnedOperation<Running>)| {
+            it.value.steps.borrow().device_key == device_key
+        };
+        if state.active.iter().any(taken) {
+            return Err(Refused::Said(NotBegun::DeviceBusy));
+        }
+        if let Err(error) = state.active.admit(Some(owner)) {
+            tracing::warn!(%error, "an operation on a device was turned away");
+            return Err(Refused::NotDone(NotDone::Busy));
         }
         let request_id = format!("operation-{}", uuid::Uuid::new_v4());
-        tracing::info!(%request_id, %device_key, %operation, "Bluetooth device operation queued");
-        let queued = Update::queued(
-            request_id.clone(),
-            device_key,
-            operation.name(),
-            owner.clone(),
-        );
-        let receipt = queued.event.clone();
-        let execution = Arc::clone(self);
-        let task_event = queued.event.clone();
-        let (start_sender, start_receiver) = oneshot::channel();
-        let handle = crate::task::spawn("device-operation", async move {
-            execution.run(task_event, operation, start_receiver).await;
+        let queued = Operation {
+            request_id: request_id.clone(),
+            revision: 1,
+            device_key: device_key.clone(),
+            kind: operation.kind(),
+            stage: Stage::Queued,
+            snapshot: None,
+        };
+        tracing::info!(%request_id, %device_key, kind = ?queued.kind, "operation on a device queued");
+        let steps = watch::Sender::new(queued.clone());
+        // It waits for `state`, and so finds itself there.
+        let (execution, id) = (Arc::clone(self), request_id.clone());
+        let worker = crate::task::spawn("device-operation", async move {
+            execution.run(id, device_key, operation).await;
         });
-        let abort = handle.abort_handle();
-        if let Err(error) = state.active.insert(
-            request_id,
-            owner,
-            OperationTask {
-                handle: Some(handle),
-                update: queued,
-            },
-        ) {
+        let abort = worker.abort_handle();
+        let running = Running {
+            worker: Some(worker),
+            steps,
+        };
+        let owner = Some(owner.to_owned());
+        if state.active.insert(request_id, owner, running).is_err() {
             abort.abort();
-            return Err(unavailable(error));
+            return Err(Refused::NotDone(NotDone::Busy));
         }
-        drop(state);
-        let _ = start_sender.send(());
-        Ok(receipt)
+        Ok(queued)
     }
 
-    pub(super) async fn cancel_owned(
+    /// Answers when it has ended. What becomes of it does not hang on whoever waits here.
+    pub(super) async fn cancel(
         self: &Arc<Self>,
         request_id: &str,
-        owner: Option<&str>,
-    ) -> bool {
-        let mut state = self.state.lock().await;
-        let Some(task) = state
-            .active
-            .get_mut(request_id)
-            .filter(|task| task.update.visible_to(owner))
-        else {
-            return false;
-        };
-        let Some(handle) = task.handle.take() else {
-            return true; // Cancellation already owns the worker's terminal claim.
-        };
-        handle.abort();
-        // Keep the active entry/admission until the worker actually stops. The
-        // reaper is independent of the Cancel RPC future: losing that reply or
-        // dropping its waiter cannot create a missing-outcome/admission hole.
-        let coordinator = Arc::clone(self);
-        let id = request_id.to_owned();
-        let (finished, stopped) = oneshot::channel();
-        self.cancellations.spawn(async move {
-            let _ = handle.await;
-            let mut state = coordinator.state.lock().await;
-            if let Some(task) = state.active.claim(&id) {
-                tracing::info!(request_id = %id, "Bluetooth device operation cancelled; effects are not rolled back");
-                let mut update = task.value.update;
-                update.set_state(event::CANCELLED, event::CANCELLED);
-                coordinator.retain_terminal(&mut state, update);
+        owner: &str,
+    ) -> Answer<Operation, NoRequest> {
+        let mut steps = {
+            let mut state = self.state();
+            if state.active.get_owned(request_id, Some(owner)).is_none() {
+                return Err(NOT_KNOWN);
             }
-            let _ = finished.send(());
-        });
-        drop(state);
-        let _ = stopped.await;
-        true
+            let running = state.active.get_mut(request_id).ok_or(NOT_KNOWN)?;
+            if let Some(worker) = running.worker.take() {
+                worker.abort();
+                // The operation stays where it is, and its device taken, until the worker has
+                // stopped.
+                let (coordinator, id) = (Arc::clone(self), request_id.to_owned());
+                self.cancellations.spawn(async move {
+                    let _ = worker.await;
+                    tracing::info!(request_id = %id, "operation on a device cancelled; what it did stays");
+                    coordinator.state().end(&id, Stage::Cancelled, None);
+                });
+            }
+            running.steps.subscribe()
+        };
+        let ended = steps.wait_for(|operation| operation.stage.is_over()).await;
+        match ended {
+            Ok(operation) => Ok(operation.clone()),
+            // The daemon stops, and has no time left for a last word.
+            Err(_) => Err(Refused::Unknown(Unknown::Unconfirmed)),
+        }
     }
 
     pub(super) async fn cancel_owner(self: &Arc<Self>, owner: &str) {
-        let ids = self
-            .state
-            .lock()
-            .await
-            .active
-            .iter()
-            .filter(|(_, entry)| entry.owner.as_deref() == Some(owner))
-            .map(|(id, _)| id.to_owned())
-            .collect::<Vec<_>>();
+        let ids: Vec<_> = {
+            let state = self.state();
+            let owned = state.active.iter();
+            let owned = owned.filter(|(_, it)| it.owner.as_deref() == Some(owner));
+            owned.map(|(id, _)| id.clone()).collect()
+        };
         for id in ids {
-            self.cancel_owned(&id, Some(owner)).await;
+            let _ = self.cancel(&id, owner).await;
         }
     }
 
     /// Ends the operations that still run, without a word to their callers.
     pub(super) async fn shutdown(&self) {
         let running = {
-            let mut state = self.state.lock().await;
-            let ids: Vec<_> = state.active.iter().map(|(id, _)| id.to_owned()).collect();
+            let mut state = self.state();
+            let ids: Vec<_> = state.active.iter().map(|(id, _)| id.clone()).collect();
             ids.iter()
-                .filter_map(|id| state.active.get_mut(id)?.handle.take())
+                .filter_map(|id| state.active.get_mut(id)?.worker.take())
                 .collect::<Vec<_>>()
         };
-        for handle in running {
-            handle.abort();
-            let _ = handle.await;
+        for worker in running {
+            worker.abort();
+            let _ = worker.await;
         }
         self.cancellations.finish(STOP_LIMIT).await;
     }
 
-    fn retain_terminal(&self, state: &mut OperationState, update: Update) {
-        state.recent.record(
-            update.event.request_id.clone(),
-            update.owner.clone(),
-            update.clone(),
-        );
-        let _ = self.events.send(update);
-    }
-
-    async fn run(
-        self: Arc<Self>,
-        event: OperationEvent,
-        operation: DeviceOperation,
-        start: oneshot::Receiver<()>,
-    ) {
-        if start.await.is_err() || !self.publish_started(&event).await {
-            return;
-        }
-        let progress = self.progress_reporter(&event);
-        let result = crate::task::catch(
-            "Bluetooth backend device operation",
-            self.backend
-                .device_operation(&event.device_key, &operation, progress),
-        );
+    async fn run(self: Arc<Self>, request_id: String, device_key: String, what: DeviceOperation) {
+        let progress = self.progress(&request_id);
+        progress(Stage::Running);
+        let work = self.backend.device_operation(&device_key, &what, progress);
+        let work = crate::task::catch("Bluetooth backend device operation", work);
         // Without a word to the caller, and without the next step of the operation.
-        let Some(result) = self.stopping.unless(result).await else {
+        let Some(result) = self.stopping.unless(work).await else {
             return;
         };
-        log_operation_result(&event.request_id, &result);
-        let mut state = self.state.lock().await;
-        if let Some(task) = state.active.claim(&event.request_id) {
-            self.retain_terminal(&mut state, task.value.update.finished(result));
-        }
-    }
-
-    async fn publish_started(&self, event: &OperationEvent) -> bool {
-        let mut state = self.state.lock().await;
-        let Some(task) = state.active.get_mut(&event.request_id) else {
-            return false;
+        let (stage, after) = match result {
+            Ok(after) => {
+                tracing::info!(%request_id, "operation on a device completed");
+                (Stage::Completed, after)
+            }
+            Err(error) => {
+                tracing::warn!(%request_id, error = %format!("{error:#}"), "operation on a device failed");
+                (Stage::Failed(fault(error)), None)
+            }
         };
-        task.update.set_state(event::STARTED, stage::RUNNING);
-        let _ = self.events.send(task.update.clone());
-        true
+        self.state().end(&request_id, stage, after);
     }
 
-    fn progress_reporter(
-        self: &Arc<Self>,
-        event: &OperationEvent,
-    ) -> Arc<dyn Fn(&'static str) + Send + Sync> {
-        let id = event.request_id.clone();
-        let coordinator = Arc::clone(self);
+    /// Says how far it is, until it has ended or is being cancelled.
+    fn progress(self: &Arc<Self>, request_id: &str) -> OperationProgress {
+        let (coordinator, id) = (Arc::clone(self), request_id.to_owned());
         Arc::new(move |stage| {
-            if let Ok(mut state) = coordinator.state.try_lock()
-                && let Some(task) = state.active.get_mut(&id)
-                // Reserve the final exact revision for a terminal transition.
-                && task.handle.is_some()
-                && task.update.event.revision < MAX_REVISION - 1
+            let mut state = coordinator.state();
+            if let Some(running) = state.active.get_mut(&id)
+                && running.worker.is_some()
             {
-                task.update.progress(stage);
-                let _ = coordinator.events.send(task.update.clone());
+                running.step(stage, None);
             }
         })
     }
-}
-
-fn log_operation_result(request_id: &str, result: &anyhow::Result<Snapshot>) {
-    match result {
-        Ok(_) => tracing::info!(%request_id, "Bluetooth device operation completed"),
-        Err(error) => {
-            tracing::warn!(%request_id, %error, error_chain = %format!("{error:#}"), "Bluetooth device operation failed")
-        }
-    }
-}
-
-// Same constructors as receipts/status/events; fixed opaque ID only for offline evidence.
-pub(super) fn ordering_fixture() -> Value {
-    let queued = Update::queued(
-        "fixture-operation".into(),
-        "device-opaque".into(),
-        "connect",
-        Some("fixture-owner".into()),
-    );
-    let mut started = queued.clone();
-    started.set_state(event::STARTED, stage::RUNNING);
-    let mut progress = started.clone();
-    progress.progress(stage::CONNECTING);
-    let completed = progress.clone().finished(Ok(Snapshot::default()));
-    let failed = progress
-        .clone()
-        .finished(Err(anyhow::anyhow!("fixture failure")));
-    let mut cancelled = progress.clone();
-    cancelled.set_state(event::CANCELLED, event::CANCELLED);
-    let status = success(Reply::Status {
-        operation_status: completed.event.clone(),
-    });
-    json!({
-        "queued": queued.event, "started": started.event, "progress": progress.event,
-        "completed": completed.event, "failed": failed.event, "cancelled": cancelled.event,
-        "status": status,
-    })
 }

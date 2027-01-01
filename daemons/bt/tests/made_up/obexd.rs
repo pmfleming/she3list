@@ -1,7 +1,8 @@
 //! A made-up obexd: it takes files and offers some, and nothing leaves the process.
 use std::{collections::HashMap, sync::Mutex};
 use zbus::{
-    Connection, DBusError, OwnedObjectPath, OwnedVariant, Variant, object_server::SignalEmitter,
+    Connection, DBusError, OwnedObjectPath, OwnedVariant, Variant, message::Header,
+    object_server::SignalEmitter,
 };
 
 use super::test_bus::Bus;
@@ -22,9 +23,43 @@ pub enum Error {
 pub struct Desk {
     pub asked: std::sync::Arc<Mutex<Vec<&'static str>>>,
     pub held: super::bluez::Held,
+    /// Who asks the person about files that are offered.
+    agent: std::sync::Arc<Mutex<Option<Agent>>>,
+}
+
+/// It has no name on the bus but that of its connection, and obexd knows it from there.
+#[derive(Clone)]
+pub struct Agent {
+    name: String,
+    path: OwnedObjectPath,
+}
+
+impl Agent {
+    pub async fn call<B>(&self, obexd: &Connection, method: &str, body: &B) -> zbus::Result<()>
+    where
+        B: serde::Serialize + zbus::DynamicType,
+    {
+        let interface = Some("org.bluez.obex.Agent1");
+        let (name, path) = (Some(self.name.as_str()), self.path.as_str());
+        obexd
+            .call_method(name, path, interface, method, body)
+            .await?;
+        Ok(())
+    }
 }
 
 impl Desk {
+    /// It holds the same calls as BlueZ.
+    pub fn new(held: &super::bluez::Held) -> Self {
+        Self {
+            held: held.clone(),
+            ..Default::default()
+        }
+    }
+    pub fn agent(&self) -> Agent {
+        let agent = self.agent.lock().unwrap().clone();
+        agent.expect("nobody asks about files")
+    }
     async fn ask(&self, method: &'static str) {
         self.asked.lock().unwrap().push(method);
         self.held.pass(method).await;
@@ -58,7 +93,9 @@ struct AgentManager(Desk);
 
 #[zbus::interface(name = "org.bluez.obex.AgentManager1")]
 impl AgentManager {
-    async fn register_agent(&self, _path: OwnedObjectPath) {
+    async fn register_agent(&self, path: OwnedObjectPath, #[zbus(header)] header: Header<'_>) {
+        let name = header.sender().unwrap().to_string();
+        *self.0.agent.lock().unwrap() = Some(Agent { name, path });
         self.0.held.pass("RegisterAgent").await;
     }
 }

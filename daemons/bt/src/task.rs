@@ -17,6 +17,13 @@ pub(crate) use shelllist_daemon_tokio::{TaskGroup, catch_task as catch, spawn_na
 pub(crate) struct Stopping(Arc<watch::Sender<bool>>);
 
 impl Stopping {
+    /// For work that the end of the daemon waits for. Nothing once the stop has begun.
+    pub(crate) fn enter(&self) -> Option<impl Sized + use<>> {
+        let place = self.0.subscribe();
+        let stops = *place.borrow();
+        (!stops).then_some(place)
+    }
+
     /// Does `work`, or as much of it as is done when the daemon stops.
     pub(crate) async fn unless<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         tokio::select! {
@@ -164,6 +171,18 @@ pub(crate) async fn next_change(
 mod tests {
     use std::time::Duration;
     use tokio::sync::broadcast;
+
+    /// The end waits for what has begun, and nothing more begins.
+    #[tokio::test]
+    async fn a_stop_waits_for_what_has_entered() {
+        let stopping = super::Stopping::default();
+        let inside = stopping.enter().expect("nothing stops yet");
+        let mut stop = std::pin::pin!(stopping.stop());
+        assert!(futures::poll!(&mut stop).is_pending());
+        assert!(stopping.enter().is_none());
+        drop(inside);
+        stop.await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn changes_coalesce_bursts_survive_lag_and_stop_when_closed() {

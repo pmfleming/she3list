@@ -7,13 +7,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use shelllist_daemon_core::api::Daemon as _;
+use shelllist_daemon_tokio::frames::FrameListener;
 use tokio::{
     runtime::{Builder, Runtime},
     sync::oneshot,
     time::Instant,
 };
 
-use super::serve;
+use super::{BluetoothDaemon, serve};
 use crate::{
     Config,
     bluez::RecoveringBackend,
@@ -128,6 +130,11 @@ impl Left {
 
 async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
     let mut left = Left::default();
+    // First of all: a second daemon ends here, before it has touched anything.
+    let listener = match listen(&config).await {
+        Ok(listener) => listener,
+        Err(error) => return (Err(error), left),
+    };
     let backend = match RecoveringBackend::load(&config) {
         Ok(backend) => backend,
         Err(error) => return (Err(error), left),
@@ -138,12 +145,12 @@ async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
     left.watch("the known devices", &backend.identity_registry());
     let stopping = Stopping::default();
     backend.start_recovery(pairing.clone(), stopping.clone());
+    let daemon = BluetoothDaemon::new(backend.clone(), pairing.clone(), &config, stopping.clone());
     let served = serve(
-        backend.clone(),
-        pairing.clone(),
-        &config,
+        listener,
+        Arc::new(daemon),
+        backend.keyring(),
         stop,
-        stopping.clone(),
         &mut left,
     );
     let result = served.await;
@@ -155,6 +162,13 @@ async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
         left.objects.push(("a session with BlueZ", generation));
     }
     (result.and(saved), left)
+}
+
+async fn listen(config: &Config) -> Result<FrameListener> {
+    let runtime_dir = config.runtime_dir.as_deref();
+    let runtime_dir =
+        runtime_dir.context("XDG_RUNTIME_DIR is required for the Bluetooth socket")?;
+    FrameListener::bind(runtime_dir, bt_api::BtDaemon::SOCKET).await
 }
 
 struct Threads(Option<Runtime>);

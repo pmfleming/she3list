@@ -1,3 +1,10 @@
+//! The files where the daemon keeps what it has to know after a restart: the identities of
+//! the devices, the policies, and what was on and connected. They are JSON until the job
+//! "state into the store" takes them.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the job \"state into the store\" takes these files away"
+)]
 use std::path::Path;
 
 use anyhow::{Context, Result};

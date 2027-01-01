@@ -48,6 +48,10 @@ impl Catalog {
         ensure!(data.len() <= 1_048_576, "Fast Pair metadata exceeds 1 MiB");
         Self::parse(&data).context("validate trusted Fast Pair model metadata")
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "whoever runs the machine writes this file, `/etc/bluetooth/fast-pair-models.json`"
+    )]
     fn parse(data: &[u8]) -> Result<Self> {
         let file: MetadataFile = serde_json::from_slice(data)?;
         ensure!(file.version == 1, "unsupported Fast Pair metadata version");
@@ -181,23 +185,27 @@ mod tests {
     fn catalog_checks_public_key_model_identity_and_private_bounded_files() -> anyhow::Result<()> {
         // SEC1 P-256 generator coordinates, for parser tests only (not production metadata).
         let key = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
-        let data = serde_json::json!({"version":1,"models":{"aabbcc":{"name":"Test","anti_spoofing_public_key":key}}});
-        let bytes = serde_json::to_vec(&data)?;
+        let model = |id: &str, name: &str, key: &str| {
+            format!(r#""{id}":{{"name":"{name}","anti_spoofing_public_key":"{key}"}}"#)
+        };
+        let file =
+            |version: u8, models: &str| format!(r#"{{"version":{version},"models":{{{models}}}}}"#);
+        let test = model("aabbcc", "Test", key);
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("models.json");
         assert!(Catalog::load(&path)?.is_empty());
-        fs::write(&path, &bytes)?;
+        fs::write(&path, file(1, &test))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let catalog = Catalog::load(&path)?;
         assert!(catalog.get(&[0xaa, 0xbb, 0xcc]).is_some());
         assert!(catalog.get(&[0, 0, 0]).is_none());
         for invalid in [
-            serde_json::json!({"version":2,"models":{}}),
-            serde_json::json!({"version":1,"models":{"aabbcc":{"name":"Invalid","anti_spoofing_public_key":"00"}}}),
-            serde_json::json!({"version":1,"models":{"aabb":{"name":"Test","anti_spoofing_public_key":key}}}),
-            serde_json::json!({"version":1,"models":{"aabbcc":{"name":"Test","anti_spoofing_public_key":key},"AABBCC":{"name":"Test","anti_spoofing_public_key":key}}}),
+            file(2, ""),
+            file(1, &model("aabbcc", "Invalid", "00")),
+            file(1, &model("aabb", "Test", key)),
+            file(1, &format!("{test},{}", model("AABBCC", "Test", key))),
         ] {
-            assert!(Catalog::parse(&serde_json::to_vec(&invalid)?).is_err());
+            assert!(Catalog::parse(invalid.as_bytes()).is_err(), "{invalid}");
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o622))?;
         assert!(Catalog::load(&path).is_err());

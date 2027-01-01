@@ -1,13 +1,12 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
 use bluer::{
     Address,
     agent::{
@@ -17,82 +16,81 @@ use bluer::{
 };
 use bt_api::{
     params::PairingAnswer,
-    requests::{PairingEvent, event, pairing},
+    refusals::NoRequest,
+    requests::{Asks, EndedPrompt, Prompt, PromptEnd, Prompts},
 };
-use tokio::sync::{broadcast, oneshot};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{Answer, Refused, Rule, Secret},
+};
+use tokio::sync::{oneshot, watch};
 
-use crate::identity::DeviceIdentityRegistry;
+use crate::{board::forget_old, identity::DeviceIdentityRegistry};
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The last event of a prompt. It needs no answer and holds no secret.
-fn ended(prompt: PairingEvent, event: &'static str, reason: &'static str) -> PairingEvent {
-    PairingEvent {
-        event: event.into(),
-        response_required: false,
-        value: None,
-        service: None,
-        reason: Some(reason.into()),
-        timeout_ms: 0,
-        ..prompt
-    }
-}
-
-enum PendingResponse {
+/// Who in BlueZ waits for an answer.
+enum Waiting {
     Pin(oneshot::Sender<ReqResult<String>>),
     Passkey(oneshot::Sender<ReqResult<u32>>),
     Unit(oneshot::Sender<ReqResult<()>>),
 }
 
-impl PendingResponse {
-    fn validate(&self, value: &str) -> Result<()> {
+/// What an answer says, once it is found to fit.
+enum Reply {
+    Pin(String),
+    Passkey(u32),
+    Unit,
+}
+
+impl Waiting {
+    /// What to tell BlueZ.
+    ///
+    /// # Errors
+    /// The rule that the answer breaks.
+    fn reply(&self, value: Option<&Secret<String>>) -> Result<Reply, Rule> {
+        let value = || value.map(Secret::reveal_secret).ok_or(Rule::Missing);
         match self {
-            Self::Pin(_) => pin_value(value).map(drop),
-            Self::Passkey(_) => passkey_value(value).map(drop),
-            Self::Unit(_) => Ok(()),
+            Self::Pin(_) => pin_value(value()?).map(Reply::Pin),
+            Self::Passkey(_) => passkey_value(value()?).map(Reply::Passkey),
+            Self::Unit(_) => Ok(Reply::Unit),
         }
     }
 
-    fn finish(self, error: ReqError) {
-        match self {
-            Self::Pin(sender) => drop(sender.send(Err(error))),
-            Self::Passkey(sender) => drop(sender.send(Err(error))),
-            Self::Unit(sender) => drop(sender.send(Err(error))),
+    /// Whoever asked may be gone. Then the prompt is ended by the guard of its callback.
+    fn accept(self, reply: Reply) {
+        match (self, reply) {
+            (Self::Pin(asked), Reply::Pin(pin)) => drop(asked.send(Ok(pin))),
+            (Self::Passkey(asked), Reply::Passkey(passkey)) => drop(asked.send(Ok(passkey))),
+            (Self::Unit(asked), _) => drop(asked.send(Ok(()))),
+            (asked, _) => asked.refuse(ReqError::Rejected),
         }
     }
 
-    fn accept(self, value: &str) -> Result<()> {
+    fn refuse(self, error: ReqError) {
         match self {
-            Self::Pin(sender) => send_response(sender, Ok(pin_value(value)?.to_owned())),
-            Self::Passkey(sender) => send_response(sender, Ok(passkey_value(value)?)),
-            Self::Unit(sender) => send_response(sender, Ok(())),
+            Self::Pin(asked) => drop(asked.send(Err(error))),
+            Self::Passkey(asked) => drop(asked.send(Err(error))),
+            Self::Unit(asked) => drop(asked.send(Err(error))),
         }
     }
 }
 
-fn send_response<T>(sender: oneshot::Sender<ReqResult<T>>, response: ReqResult<T>) -> Result<()> {
-    sender
-        .send(response)
-        .map_err(|_| anyhow::anyhow!("pairing request was cancelled"))
-}
-
-fn pin_value(value: &str) -> Result<&str> {
-    if value.is_empty() || value.chars().count() > 16 {
-        bail!("PIN must contain 1 to 16 characters");
+fn pin_value(value: &str) -> Result<String, Rule> {
+    match value.chars().count() {
+        1..=16 => Ok(value.to_owned()),
+        _ => Err(Rule::Length { least: 1, most: 16 }),
     }
-    Ok(value)
 }
 
-fn passkey_value(value: &str) -> Result<u32> {
-    if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        bail!("passkey must contain 1 to 6 digits");
+fn passkey_value(value: &str) -> Result<u32, Rule> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(Rule::Form);
     }
-    value.parse().context("parse pairing passkey")
-}
-
-struct PendingRequest {
-    response: PendingResponse,
-    event: PairingEvent,
+    match value.len() {
+        1..=6 => value.parse().map_err(|_| Rule::Form),
+        _ => Err(Rule::Length { least: 1, most: 6 }),
+    }
 }
 
 struct RequestGuard {
@@ -101,13 +99,6 @@ struct RequestGuard {
 }
 
 impl RequestGuard {
-    fn new(broker: Arc<PairingBroker>, request_id: String) -> Self {
-        Self {
-            broker,
-            request_id: Some(request_id),
-        }
-    }
-
     fn disarm(&mut self) {
         self.request_id = None;
     }
@@ -117,7 +108,7 @@ impl Drop for RequestGuard {
     fn drop(&mut self) {
         // BlueR reports Agent1.Cancel by dropping the callback future.
         if let Some(request_id) = self.request_id.take() {
-            self.broker.cancel_pending(&request_id, "bluez-cancelled");
+            self.broker.end(&request_id, PromptEnd::CancelledByBluez);
         }
     }
 }
@@ -126,14 +117,20 @@ impl Drop for RequestGuard {
 pub struct PairingBroker {
     sequence: AtomicU64,
     // Synchronous so a dropped callback can remove its prompt in Drop without a race.
-    pending: Mutex<HashMap<String, PendingRequest>>,
-    displays: Mutex<HashMap<String, PairingEvent>>,
-    events: broadcast::Sender<PairingEvent>,
+    waiting: Mutex<Waits>,
+    /// Changed only with `waiting` held.
+    prompts: watch::Sender<Prompts>,
     identities: Arc<DeviceIdentityRegistry>,
     prompt_timeout: Duration,
     tasks: crate::task::TaskGroup,
-    /// Set before the prompts are cancelled, and looked at with the lock on them held.
-    closed: AtomicBool,
+}
+
+#[derive(Default)]
+struct Waits {
+    /// By the open prompts that have something to answer.
+    answers: HashMap<String, Waiting>,
+    /// Nobody is asked any more.
+    closed: bool,
 }
 
 impl PairingBroker {
@@ -145,65 +142,46 @@ impl PairingBroker {
         identities: Arc<DeviceIdentityRegistry>,
         prompt_timeout: Duration,
     ) -> Arc<Self> {
-        let (events, _) = broadcast::channel(32);
         Arc::new(Self {
             sequence: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-            displays: Mutex::new(HashMap::new()),
-            events,
+            waiting: Mutex::default(),
+            prompts: watch::Sender::default(),
             identities,
             prompt_timeout,
             tasks: crate::task::TaskGroup::default(),
-            closed: AtomicBool::new(false),
         })
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<PairingEvent> {
-        self.events.subscribe()
+    fn waiting(&self) -> MutexGuard<'_, Waits> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn pending_events(&self) -> Vec<PairingEvent> {
-        let mut events: Vec<_> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .values()
-            .map(|request| request.event.clone())
-            .collect();
-        events.extend(
-            self.displays
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .values()
-                .cloned(),
-        );
-        events.sort_by(|a, b| a.request_id.cmp(&b.request_id));
-        events
+    /// The prompts that are open, and how the last ones ended.
+    pub fn watch(&self) -> watch::Receiver<Prompts> {
+        self.prompts.subscribe()
     }
 
-    pub(crate) fn cancel_all(&self, reason: &'static str) {
-        let requests = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()));
-        let displays =
-            std::mem::take(&mut *self.displays.lock().unwrap_or_else(|p| p.into_inner()));
-        for request in requests.into_values() {
-            request.response.finish(ReqError::Canceled);
-            self.emit(ended(request.event, event::CANCELLED, reason));
-        }
-        for display in displays.into_values() {
-            self.emit(ended(display, event::CANCELLED, reason));
+    pub fn prompts(&self) -> Prompts {
+        self.prompts.borrow().clone()
+    }
+
+    pub(crate) fn cancel_all(&self, reason: PromptEnd) {
+        let open = self.prompts().open;
+        for prompt in open {
+            self.end(&prompt.request_id, reason);
         }
     }
 
     /// From now on every prompt is refused.
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.waiting().closed = true;
     }
 
     /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts. Those
     /// that still come are refused.
     pub(crate) async fn shutdown(&self) {
         self.close();
-        self.cancel_all("bluez-unavailable");
+        self.cancel_all(PromptEnd::BluezAway);
         self.tasks.shutdown().await;
     }
 
@@ -227,213 +205,174 @@ impl PairingBroker {
 
     /// # Errors
     /// Why the answer was not taken. Then the prompt still waits, if it was there.
-    pub fn respond(&self, answer: &PairingAnswer) -> Result<bool> {
+    pub fn respond(&self, answer: &PairingAnswer) -> Answer<(), NoRequest> {
         let PairingAnswer {
-            request_id, accept, ..
+            request_id,
+            accept,
+            value,
         } = answer;
-        let (accept, value) = (*accept, answer.value.as_deref().unwrap_or_default());
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let request = pending
-            .get(request_id)
-            .context("pairing request is no longer pending")?;
-        if accept {
-            request.response.validate(value)?;
+        let mut waits = self.waiting();
+        let waiting = waits.answers.get(request_id);
+        let waiting = waiting.ok_or(Refused::Said(NoRequest::NotKnown))?;
+        let reply = accept.then(|| waiting.reply(value.as_ref())).transpose();
+        let reply = reply.map_err(|rule| Refused::Invalid {
+            field: field_name!("value"),
+            rule,
+        })?;
+        tracing::info!(%request_id, accept, "pairing response received");
+        let waiting = waits.answers.remove(request_id);
+        let waiting = waiting.ok_or(Refused::Said(NoRequest::NotKnown))?;
+        match reply {
+            Some(reply) => {
+                waiting.accept(reply);
+                self.put_away(request_id, PromptEnd::Accepted);
+            }
+            None => {
+                waiting.refuse(ReqError::Rejected);
+                self.put_away(request_id, PromptEnd::Rejected);
+            }
         }
-        tracing::info!(%request_id, accept, kind = %request.event.kind, device_key = %request.event.device_key, "pairing response received");
-        let request = pending
-            .remove(request_id)
-            .context("pairing request is no longer pending")?;
-        drop(pending);
-        if accept {
-            request.response.accept(value)?;
-        } else {
-            request.response.finish(ReqError::Rejected);
-        }
-        let reason = if accept { "accepted" } else { "rejected" };
-        self.emit(ended(request.event, event::ANSWERED, reason));
-        Ok(accept)
+        Ok(())
     }
 
-    async fn request_input<T>(
+    async fn ask<T>(
         self: &Arc<Self>,
-        kind: &'static str,
         adapter: String,
         device: Address,
-        pending: impl FnOnce(oneshot::Sender<ReqResult<T>>) -> PendingResponse,
+        asks: Asks,
+        waiting: impl FnOnce(oneshot::Sender<ReqResult<T>>) -> Waiting,
     ) -> ReqResult<T> {
-        self.request_value(kind, adapter, device, None, None, pending)
-            .await
-    }
-
-    async fn request_value<T>(
-        self: &Arc<Self>,
-        kind: &'static str,
-        adapter: String,
-        device: Address,
-        value: Option<String>,
-        service: Option<String>,
-        pending: impl FnOnce(oneshot::Sender<ReqResult<T>>) -> PendingResponse,
-    ) -> ReqResult<T> {
-        let (sender, receiver) = oneshot::channel();
-        let id = self.insert_request(kind, &adapter, device, pending(sender), value, service);
-        self.wait_for_response(id.ok_or(ReqError::Canceled)?, receiver)
-            .await
+        let (sender, answer) = oneshot::channel();
+        let id = self.open(&adapter, device, asks, Some(waiting(sender)));
+        self.answer(id.ok_or(ReqError::Canceled)?, answer).await
     }
 
     /// Nothing if nobody would answer any more.
-    fn insert_request(
+    fn open(
         self: &Arc<Self>,
-        kind: &'static str,
         adapter: &str,
         device: Address,
-        pending: PendingResponse,
-        value: Option<String>,
-        service: Option<String>,
+        asks: Asks,
+        waiting: Option<Waiting>,
     ) -> Option<String> {
-        let id = format!("pairing-{}", self.sequence.fetch_add(1, Ordering::Relaxed));
-        let event = PairingEvent {
-            event: event::REQUESTED.into(),
-            request_id: id.clone(),
-            kind: kind.into(),
-            device_key: self.identities.device_key(adapter, device),
-            response_required: true,
-            value,
-            entered: None,
-            service,
-            reason: None,
-            timeout_ms: self.prompt_timeout.as_millis() as u64,
-        };
-        tracing::info!(request_id = %id, %kind, device_key = %event.device_key, timeout_ms = event.timeout_ms, "pairing request started");
-        let request = PendingRequest {
-            response: pending,
-            event: event.clone(),
-        };
-        {
-            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-            if self.closed.load(Ordering::SeqCst) {
-                return None;
-            }
-            pending.insert(id.clone(), request);
+        let number = self.sequence.fetch_add(1, Ordering::Relaxed);
+        let request_id = format!("pairing-{number}");
+        let device_key = self.identities.device_key(adapter, device);
+        let (kind, shows) = (asks.kind(), waiting.is_none());
+        let limit = u64::try_from(self.prompt_timeout.as_millis()).unwrap_or(u64::MAX);
+        let prompt = Arc::new(Prompt {
+            request_id: request_id.clone(),
+            device_key,
+            asks,
+            timeout_ms: (!shows).then_some(limit),
+        });
+        let mut waits = self.waiting();
+        if waits.closed {
+            return None;
         }
-        self.emit(event);
-        self.schedule_timeout(id.clone());
-        Some(id)
+        tracing::info!(%request_id, ?kind, device_key = %prompt.device_key, "pairing prompt opened");
+        if let Some(waiting) = waiting {
+            waits.answers.insert(request_id.clone(), waiting);
+        }
+        self.prompts.send_modify(|prompts| {
+            // The next number takes the place of the one that was shown before.
+            let old = prompts.open.iter().position(|old| {
+                shows && old.device_key == prompt.device_key && old.asks.kind() == kind
+            });
+            if let Some(old) = old {
+                end_at(prompts, old, PromptEnd::NotNeeded);
+            }
+            prompts.open.push(prompt);
+        });
+        drop(waits);
+        if !shows {
+            self.schedule_timeout(request_id.clone());
+        }
+        Some(request_id)
     }
 
-    /// A passkey question nobody answers; dropping the future takes it back.
-    #[cfg(test)]
-    pub(crate) fn pretend_asked(self: &Arc<Self>) -> impl Future<Output = ReqResult<u32>> {
-        let (sender, receiver) = oneshot::channel();
-        let pending = PendingResponse::Passkey(sender);
-        let id = self.insert_request("passkey", "hci0", Address::any(), pending, None, None);
-        self.wait_for_response(id.unwrap(), receiver)
-    }
-
-    async fn wait_for_response<T>(
+    fn answer<T>(
         self: &Arc<Self>,
         request_id: String,
-        receiver: oneshot::Receiver<ReqResult<T>>,
-    ) -> ReqResult<T> {
-        let mut guard = RequestGuard::new(Arc::clone(self), request_id);
-        let result = match receiver.await {
-            Ok(result) => result,
-            Err(_) => Err(ReqError::Canceled),
+        answer: oneshot::Receiver<ReqResult<T>>,
+    ) -> impl Future<Output = ReqResult<T>> + use<T> {
+        let mut guard = RequestGuard {
+            broker: Arc::clone(self),
+            request_id: Some(request_id),
         };
-        guard.disarm();
-        result
+        async move {
+            let result = answer.await.unwrap_or(Err(ReqError::Canceled));
+            guard.disarm();
+            result
+        }
     }
 
-    fn cancel_pending(&self, request_id: &str, reason: &'static str) {
-        let request = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .remove(request_id);
-        if let Some(request) = request {
-            tracing::warn!(%request_id, kind = %request.event.kind, device_key = %request.event.device_key, %reason, "pairing request cancelled");
-            request.response.finish(ReqError::Canceled);
-            self.emit(ended(request.event, event::CANCELLED, reason));
+    /// Ends a prompt, unless it is over already. BlueZ hears that nobody answered.
+    fn end(&self, request_id: &str, reason: PromptEnd) {
+        let mut waits = self.waiting();
+        if let Some(waiting) = waits.answers.remove(request_id) {
+            waiting.refuse(ReqError::Canceled);
         }
+        self.put_away(request_id, reason);
+    }
+
+    /// With `waiting` held.
+    fn put_away(&self, request_id: &str, reason: PromptEnd) {
+        self.prompts.send_if_modified(|prompts| {
+            let place = prompts
+                .open
+                .iter()
+                .position(|it| it.request_id == request_id);
+            if let Some(place) = place {
+                tracing::info!(%request_id, ?reason, "pairing prompt ended");
+                end_at(prompts, place, reason);
+            }
+            place.is_some()
+        });
     }
 
     fn schedule_timeout(self: &Arc<Self>, request_id: String) {
         let broker = Arc::clone(self);
         self.tasks.spawn("pairing-timeout", async move {
             tokio::time::sleep(broker.prompt_timeout).await;
-            broker.cancel_pending(&request_id, "timeout");
+            broker.end(&request_id, PromptEnd::TimedOut);
         });
     }
 
-    fn display(
-        &self,
-        kind: &'static str,
+    /// Shows something until BlueZ says that it is not needed any more.
+    fn show(
+        self: &Arc<Self>,
         adapter: &str,
         device: Address,
-        value: String,
-        entered: Option<u16>,
-    ) -> Option<String> {
-        let id = format!(
-            "pairing-display-{}",
-            self.sequence.fetch_add(1, Ordering::Relaxed)
-        );
-        let device_key = self.identities.device_key(adapter, device);
-        tracing::info!(request_id = %id, %kind, %device_key, "pairing display started");
-        let event = PairingEvent {
-            event: event::DISPLAY.into(),
-            request_id: id.clone(),
-            kind: kind.into(),
-            device_key,
-            response_required: false,
-            value: Some(value),
-            entered,
-            service: None,
-            reason: None,
-            timeout_ms: 0,
-        };
-        let mut displays = self.displays.lock().unwrap_or_else(|p| p.into_inner());
-        if self.closed.load(Ordering::SeqCst) {
-            return None;
-        }
-        displays.retain(|_, old| old.device_key != event.device_key || old.kind != event.kind);
-        displays.insert(id.clone(), event.clone());
-        drop(displays);
-        self.emit(event);
-        Some(id)
-    }
-
-    fn cancelled(
-        &self,
-        request_id: String,
-        kind: &'static str,
-        adapter: &str,
-        device: Address,
-        reason: &'static str,
-    ) {
-        self.displays
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&request_id);
-        tracing::warn!(%request_id, %kind, %reason, "pairing interaction cancelled");
-        self.emit(PairingEvent {
-            event: event::CANCELLED.into(),
-            request_id,
-            kind: kind.into(),
-            device_key: self.identities.device_key(adapter, device),
-            response_required: false,
-            value: None,
-            entered: None,
-            service: None,
-            reason: Some(reason.into()),
-            timeout_ms: 0,
+        asks: Asks,
+        cancel: oneshot::Receiver<()>,
+    ) -> ReqResult<()> {
+        let id = self.open(adapter, device, asks, None);
+        let id = id.ok_or(ReqError::Canceled)?;
+        let broker = Arc::clone(self);
+        self.tasks.spawn("pairing-display", async move {
+            let _ = cancel.await;
+            broker.end(&id, PromptEnd::NotNeeded);
         });
+        Ok(())
     }
+}
 
-    fn emit(&self, event: PairingEvent) {
-        let _ = self.events.send(event);
-    }
+/// Nothing of what it asked or showed is kept.
+fn end_at(prompts: &mut Prompts, place: usize, reason: PromptEnd) {
+    let prompt = prompts.open.remove(place);
+    prompts.ended.push(EndedPrompt {
+        request_id: prompt.request_id.clone(),
+        device_key: prompt.device_key.clone(),
+        kind: prompt.asks.kind(),
+        reason,
+    });
+    forget_old(&mut prompts.ended, |_| true);
+}
+
+/// As it is shown on both sides.
+fn six_digits(passkey: u32) -> Secret<String> {
+    Secret::new(format!("{passkey:06}"))
 }
 
 macro_rules! pairing_callbacks {
@@ -449,166 +388,188 @@ macro_rules! pairing_callbacks {
 
 pairing_callbacks! {
     callback_pin(RequestPinCode) -> bluer::agent::RequestPinCodeFn |broker, request|
-        broker.request_input(pairing::PIN_CODE, request.adapter, request.device, PendingResponse::Pin).await;
+        broker.ask(request.adapter, request.device, Asks::PinCode, Waiting::Pin).await;
     callback_passkey(RequestPasskey) -> bluer::agent::RequestPasskeyFn |broker, request|
-        broker.request_input(pairing::PASSKEY, request.adapter, request.device, PendingResponse::Passkey).await;
+        broker.ask(request.adapter, request.device, Asks::Passkey, Waiting::Passkey).await;
     callback_confirmation(RequestConfirmation) -> bluer::agent::RequestConfirmationFn |broker, request|
-        broker.request_value(pairing::CONFIRMATION, request.adapter, request.device,
-            Some(format!("{:06}", request.passkey)), None, PendingResponse::Unit).await;
+        broker.ask(request.adapter, request.device,
+            Asks::Confirmation { number: six_digits(request.passkey) }, Waiting::Unit).await;
     callback_authorization(RequestAuthorization) -> bluer::agent::RequestAuthorizationFn |broker, request|
-        broker.request_value(pairing::AUTHORIZATION, request.adapter, request.device,
-            None, None, PendingResponse::Unit).await;
+        broker.ask(request.adapter, request.device, Asks::Authorization, Waiting::Unit).await;
     callback_service(AuthorizeService) -> bluer::agent::AuthorizeServiceFn |broker, request|
-        broker.request_value(pairing::SERVICE_AUTHORIZATION, request.adapter, request.device,
-            None, Some(request.service.to_string()), PendingResponse::Unit).await;
+        broker.ask(request.adapter, request.device,
+            Asks::ServiceAuthorization { service: request.service.to_string() }, Waiting::Unit).await;
     callback_display_pin(DisplayPinCode) -> bluer::agent::DisplayPinCodeFn |broker, request|
-        begin_display(broker, pairing::DISPLAY_PIN, request.adapter, request.device,
-            (request.pincode, None), request.cancel);
+        broker.show(&request.adapter, request.device,
+            Asks::DisplayPin { pin: Secret::new(request.pincode) }, request.cancel);
     callback_display_passkey(DisplayPasskey) -> bluer::agent::DisplayPasskeyFn |broker, request|
-        begin_display(broker, pairing::DISPLAY_PASSKEY, request.adapter, request.device,
-            (format!("{:06}", request.passkey), Some(request.entered)), request.cancel);
-}
-
-fn begin_display(
-    broker: Arc<PairingBroker>,
-    kind: &'static str,
-    adapter: String,
-    device: Address,
-    value: (String, Option<u16>),
-    cancel: oneshot::Receiver<()>,
-) -> ReqResult<()> {
-    let id = broker
-        .display(kind, &adapter, device, value.0, value.1)
-        .ok_or(ReqError::Canceled)?;
-    let ended = Arc::clone(&broker);
-    broker.tasks.spawn("pairing-display", async move {
-        let _ = cancel.await;
-        ended.cancelled(id, kind, &adapter, device, "cancelled");
-    });
-    Ok(())
+        broker.show(&request.adapter, request.device,
+            Asks::DisplayPasskey { passkey: six_digits(request.passkey), entered: request.entered },
+            request.cancel);
 }
 
 #[cfg(test)]
 mod tests {
-    use bt_api::params::PairingAnswer;
+    use bt_api::requests::PromptKind;
+    use tokio::task::JoinHandle;
 
-    use crate::identity::DeviceIdentityRegistry;
+    use super::*;
 
-    use std::{sync::Arc, time::Duration};
+    fn address() -> Address {
+        "AA:BB:CC:DD:EE:FF".parse().unwrap()
+    }
 
-    use bluer::agent::{ReqError, ReqResult};
-    use tokio::{sync::broadcast, task::JoinHandle};
-
-    use super::{PairingBroker, PairingEvent, PendingResponse};
-
-    fn yes(event: &PairingEvent, value: Option<&str>) -> PairingAnswer {
+    fn yes(prompt: &Prompt, value: Option<&str>) -> PairingAnswer {
         PairingAnswer {
-            request_id: event.request_id.clone(),
+            request_id: prompt.request_id.clone(),
             accept: true,
-            value: value.map(str::to_owned),
+            value: value.map(|value| Secret::new(value.to_owned())),
         }
     }
 
-    fn confirmation_request(
+    fn number() -> Asks {
+        Asks::Confirmation {
+            number: Secret::new("123456".into()),
+        }
+    }
+
+    /// A question of BlueZ that waits, and the prompt of it.
+    async fn asked<T: Send + 'static>(
         broker: &Arc<PairingBroker>,
-        value: Option<String>,
-    ) -> (broadcast::Receiver<PairingEvent>, JoinHandle<ReqResult<()>>) {
-        let events = broker.subscribe();
-        let request_broker = Arc::clone(broker);
-        let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
-        let request = tokio::spawn(async move {
-            request_broker
-                .request_value(
-                    "confirmation",
-                    "hci0".into(),
-                    address,
-                    value,
-                    None,
-                    PendingResponse::Unit,
-                )
-                .await
-        });
-        (events, request)
+        asks: Asks,
+        waiting: fn(oneshot::Sender<ReqResult<T>>) -> Waiting,
+    ) -> (Arc<Prompt>, JoinHandle<ReqResult<T>>) {
+        let mut prompts = broker.watch();
+        let asking = Arc::clone(broker);
+        let asking =
+            tokio::spawn(async move { asking.ask("hci0".into(), address(), asks, waiting).await });
+        let open = prompts.wait_for(|prompts| !prompts.open.is_empty()).await;
+        let prompt = Arc::clone(open.unwrap().open.last().unwrap());
+        (prompt, asking)
+    }
+
+    fn display(passkey: bool, entered: u16) -> Asks {
+        let shown = Secret::new("000123".to_owned());
+        if passkey {
+            Asks::DisplayPasskey {
+                passkey: shown,
+                entered,
+            }
+        } else {
+            Asks::DisplayPin { pin: shown }
+        }
     }
 
     #[tokio::test]
-    async fn display_progress_replaces_old_prompts_and_cancellation_clears_secrets() {
-        for (kind, progress) in [
-            ("display-pin", [None, None]),
-            ("display-passkey", [Some(1), Some(2)]),
-        ] {
+    async fn the_next_number_takes_the_place_of_the_last_and_goes_when_it_is_not_needed() {
+        for passkey in [false, true] {
             let broker = PairingBroker::new(DeviceIdentityRegistry::in_memory());
-            let mut events = broker.subscribe();
-            let mut cancellations = Vec::new();
-            for entered in progress {
-                let (cancel, cancelled) = tokio::sync::oneshot::channel();
-                super::begin_display(
-                    Arc::clone(&broker),
-                    kind,
-                    "hci0".into(),
-                    bluer::Address::default(),
-                    ("000123".into(), entered),
-                    cancelled,
-                )
-                .unwrap();
-                let display = events.recv().await.unwrap();
-                assert_eq!(display.kind, kind);
-                assert_eq!(display.value.as_deref(), Some("000123"));
-                assert_eq!(display.entered, entered);
-                assert!(!display.response_required);
-                cancellations.push((cancel, display.request_id));
+            let mut prompts = broker.watch();
+            let mut cancels = Vec::new();
+            for entered in [1, 2] {
+                let (cancel, cancelled) = oneshot::channel();
+                let shown = broker.show("hci0", address(), display(passkey, entered), cancelled);
+                shown.unwrap();
+                cancels.push(cancel);
             }
-            let current = broker.pending_events();
-            assert_eq!(current.len(), 1);
-            assert_eq!(current[0].request_id, cancellations[1].1);
-            assert_eq!(current[0].entered, progress[1]);
-            for (index, (cancel, id)) in cancellations.into_iter().enumerate() {
+            let now = broker.prompts();
+            let [prompt] = &now.open[..] else {
+                panic!("one is open: {now:?}");
+            };
+            assert_eq!(prompt.timeout_ms, None);
+            match &prompt.asks {
+                Asks::DisplayPin { pin } if !passkey => assert_eq!(pin.reveal_secret(), "000123"),
+                Asks::DisplayPasskey {
+                    passkey: shown,
+                    entered: 2,
+                } if passkey => assert_eq!(shown.reveal_secret(), "000123"),
+                other => panic!("{other:?}"),
+            }
+            let [first] = &now.ended[..] else {
+                panic!("the first one is over: {now:?}");
+            };
+            assert_eq!(first.reason, PromptEnd::NotNeeded);
+            // There is nothing to answer.
+            let answer = broker.respond(&yes(prompt, None));
+            assert_eq!(answer, Err(Refused::Said(NoRequest::NotKnown)));
+
+            // That of the first one is over already, and ends nothing else.
+            for cancel in cancels {
                 cancel.send(()).unwrap();
-                let terminal = tokio::time::timeout(Duration::from_secs(1), events.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(terminal.event, "cancelled");
-                assert_eq!(terminal.request_id, id);
-                assert!(terminal.value.is_none() && terminal.entered.is_none());
-                assert_eq!(broker.pending_events().len(), 1 - index);
             }
+            let now = prompts.wait_for(|now| now.open.is_empty()).await.unwrap();
+            let ended: Vec<_> = now.ended.iter().map(|it| (it.kind, it.reason)).collect();
+            let kind = if passkey {
+                PromptKind::DisplayPasskey
+            } else {
+                PromptKind::DisplayPin
+            };
+            assert_eq!(ended, [(kind, PromptEnd::NotNeeded); 2]);
+            assert_eq!(now.ended[1].request_id, prompt.request_id);
+        }
+    }
+
+    #[test]
+    fn a_pin_and_a_passkey_follow_their_rules() {
+        let sixteen = "é".repeat(16);
+        assert_eq!(pin_value(&sixteen), Ok(sixteen));
+        for wrong in [String::new(), "1".repeat(17)] {
+            assert_eq!(pin_value(&wrong), Err(Rule::Length { least: 1, most: 16 }));
+        }
+        assert_eq!(passkey_value("000123"), Ok(123));
+        for wrong in ["", "0000123"] {
+            assert_eq!(
+                passkey_value(wrong),
+                Err(Rule::Length { least: 1, most: 6 })
+            );
+        }
+        for wrong in ["12x", "+12", "-1", "１２"] {
+            assert_eq!(passkey_value(wrong), Err(Rule::Form));
         }
     }
 
     #[tokio::test]
-    async fn prompt_responses_preserve_identity_validate_passkeys_and_answer_bluez() {
-        for invalid in [String::new(), "1".repeat(17)] {
-            assert!(super::pin_value(&invalid).is_err());
-        }
-        let unicode = "é".repeat(16);
-        assert_eq!(super::pin_value(&unicode).unwrap(), unicode);
+    async fn an_answer_reaches_bluez_and_a_wrong_one_leaves_the_prompt_open() {
         let identities = DeviceIdentityRegistry::in_memory();
-        let expected_key = identities.device_key("hci0", "AA:BB:CC:DD:EE:FF".parse().unwrap());
+        let device_key = identities.device_key("hci0", address());
         let broker = PairingBroker::new(identities);
-        let (mut events, request) = confirmation_request(&broker, Some("123456".into()));
-        let event = events.recv().await.unwrap();
-        assert_eq!(event.kind, "confirmation");
-        assert_eq!(event.value.as_deref(), Some("123456"));
-        assert_eq!(event.device_key, expected_key);
-        assert!(!event.device_key.contains("AA:BB"));
-        broker.respond(&yes(&event, None)).unwrap();
-        assert_eq!(request.await.unwrap(), Ok(()));
-        let mut events = broker.subscribe();
-        let request_broker = broker.clone();
-        let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
-        let request = tokio::spawn(async move {
-            request_broker
-                .request_input("passkey", "hci0".into(), address, PendingResponse::Passkey)
-                .await
-        });
-        let event = events.recv().await.unwrap();
-        let result = broker.respond(&yes(&event, Some("12x")));
-        assert!(result.is_err());
-        assert!(!request.is_finished());
-        assert_eq!(broker.pending_events()[0].request_id, event.request_id);
-        broker.respond(&yes(&event, Some("000123"))).unwrap();
-        assert_eq!(request.await.unwrap(), Ok(123));
+
+        let (prompt, asking) = asked(&broker, number(), Waiting::Unit).await;
+        let Asks::Confirmation { number } = &prompt.asks else {
+            panic!("{prompt:?}");
+        };
+        assert_eq!(number.reveal_secret(), "123456");
+        assert_eq!(prompt.device_key, device_key);
+        assert!(!prompt.device_key.contains("AA:BB"));
+        assert_eq!(prompt.timeout_ms, Some(60_000));
+        broker.respond(&yes(&prompt, None)).unwrap();
+        assert_eq!(asking.await.unwrap(), Ok(()));
+        let again = broker.respond(&yes(&prompt, None));
+        assert_eq!(again, Err(Refused::Said(NoRequest::NotKnown)));
+
+        let (prompt, asking) = asked(&broker, Asks::Passkey, Waiting::Passkey).await;
+        for (value, rule) in [(Some("12x"), Rule::Form), (None, Rule::Missing)] {
+            let field = field_name!("value");
+            let wrong = broker.respond(&yes(&prompt, value));
+            assert_eq!(wrong, Err(Refused::Invalid { field, rule }));
+            assert_eq!(broker.prompts().open[0].request_id, prompt.request_id);
+        }
+        assert!(!asking.is_finished());
+        broker.respond(&yes(&prompt, Some("000123"))).unwrap();
+        assert_eq!(asking.await.unwrap(), Ok(123));
+
+        let (prompt, asking) = asked(&broker, Asks::PinCode, Waiting::Pin).await;
+        // A no needs no value.
+        let no = PairingAnswer {
+            accept: false,
+            ..yes(&prompt, None)
+        };
+        broker.respond(&no).unwrap();
+        assert_eq!(asking.await.unwrap(), Err(ReqError::Rejected));
+        let ended: Vec<_> = broker.prompts().ended;
+        let reasons: Vec<_> = ended.iter().map(|it| it.reason).collect();
+        use PromptEnd::{Accepted, Rejected};
+        assert_eq!(reasons, [Accepted, Accepted, Rejected]);
     }
 
     /// BlueZ knows the agent for a moment longer than somebody would answer.
@@ -616,73 +577,58 @@ mod tests {
     async fn a_prompt_after_the_shutdown_is_refused_at_once() {
         let broker = PairingBroker::new(DeviceIdentityRegistry::in_memory());
         broker.shutdown().await;
-        let (mut events, request) = confirmation_request(&broker, Some("123456".into()));
-        let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
-        assert_eq!(answer.unwrap().unwrap(), Err(ReqError::Canceled));
-        let shown = super::begin_display(
-            Arc::clone(&broker),
-            "display-pin",
-            "hci0".into(),
-            bluer::Address::default(),
-            ("000123".into(), None),
-            tokio::sync::oneshot::channel().1,
-        );
+        let asking = broker.ask("hci0".into(), address(), number(), Waiting::Unit);
+        let answer = tokio::time::timeout(Duration::from_secs(5), asking).await;
+        assert_eq!(answer.unwrap(), Err(ReqError::Canceled));
+        let shown = broker.show("hci0", address(), display(false, 0), oneshot::channel().1);
         assert_eq!(shown, Err(ReqError::Canceled));
-        assert!(broker.pending_events().is_empty());
-        assert!(events.try_recv().is_err());
+        let now = broker.prompts();
+        assert!(now.open.is_empty() && now.ended.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn interrupted_pairing_clears_secrets_emits_once_and_rejects_late_answers() {
-        for reason in ["bluez-cancelled", "timeout", "bluez-unavailable"] {
+    async fn a_prompt_that_is_interrupted_ends_once_and_takes_no_late_answer() {
+        for reason in [
+            PromptEnd::CancelledByBluez,
+            PromptEnd::TimedOut,
+            PromptEnd::BluezAway,
+        ] {
             let broker = PairingBroker::with_timeout(
                 DeviceIdentityRegistry::in_memory(),
                 Duration::from_millis(10),
             );
-            let (mut events, request) = confirmation_request(&broker, Some("123456".into()));
-            let requested = events.recv().await.unwrap();
-            let mut expected = vec![requested.request_id.clone()];
-            if reason == "bluez-unavailable" {
-                let display = broker.display(
-                    "display-pin",
-                    "hci0",
-                    "AA:BB:CC:DD:EE:FF".parse().unwrap(),
-                    "secret".into(),
-                    None,
-                );
-                expected.push(display.unwrap());
-                assert_eq!(events.recv().await.unwrap().event, "display");
-                broker.cancel_all(reason);
+            let mut prompts = broker.watch();
+            let (prompt, asking) = asked(&broker, number(), Waiting::Unit).await;
+            let mut expected = vec![prompt.request_id.clone()];
+            match reason {
+                PromptEnd::BluezAway => {
+                    let (_cancel, cancelled) = oneshot::channel();
+                    broker
+                        .show("hci0", address(), display(false, 0), cancelled)
+                        .unwrap();
+                    expected.push(broker.prompts().open[1].request_id.clone());
+                    broker.cancel_all(reason);
+                }
+                PromptEnd::CancelledByBluez => asking.abort(),
+                _ => {}
             }
-            if reason == "bluez-cancelled" {
-                request.abort();
-            }
-            let mut terminal_ids = Vec::new();
-            for _ in 0..expected.len() {
-                let cancelled = tokio::time::timeout(Duration::from_secs(1), events.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(cancelled.event, "cancelled");
-                assert_eq!(cancelled.reason.as_deref(), Some(reason));
-                assert!(!cancelled.response_required);
-                assert!(cancelled.value.is_none() && cancelled.entered.is_none());
-                terminal_ids.push(cancelled.request_id);
-            }
-            expected.sort();
-            terminal_ids.sort();
-            assert_eq!(terminal_ids, expected);
-            if reason == "bluez-cancelled" {
-                assert!(request.await.unwrap_err().is_cancelled());
+            let now = prompts.wait_for(|now| now.open.is_empty()).await.unwrap();
+            let ended: Vec<_> = now.ended.iter().map(|it| it.request_id.clone()).collect();
+            assert!(now.ended.iter().all(|it| it.reason == reason), "{now:?}");
+            drop(now);
+            assert_eq!(ended, expected);
+            if reason == PromptEnd::CancelledByBluez {
+                assert!(asking.await.unwrap_err().is_cancelled());
             } else {
-                assert_eq!(request.await.unwrap(), Err(ReqError::Canceled));
+                assert_eq!(asking.await.unwrap(), Err(ReqError::Canceled));
             }
-            assert!(broker.pending_events().is_empty());
-            assert!(broker.respond(&yes(&requested, None)).is_err());
-            broker.cancel_all("again");
+            let late = broker.respond(&yes(&prompt, None));
+            assert_eq!(late, Err(Refused::Said(NoRequest::NotKnown)));
+            prompts.borrow_and_update();
+            broker.cancel_all(PromptEnd::NotNeeded);
             tokio::time::advance(Duration::from_secs(61)).await;
             tokio::task::yield_now().await;
-            assert!(events.try_recv().is_err());
+            assert!(!prompts.has_changed().unwrap());
         }
     }
 }

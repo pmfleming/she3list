@@ -1,6 +1,6 @@
 //! Cancellation-safe ownership of authorization prompts and destination files.
 use super::IncomingBroker;
-use bt_api::requests::{ObexEvent, event::CANCELLED};
+use bt_api::requests::{File, FileState};
 use std::path::PathBuf;
 
 pub(super) struct Destination {
@@ -18,7 +18,7 @@ impl Drop for Destination {
 
 pub(super) struct Prompt<'a> {
     pub broker: &'a IncomingBroker,
-    pub event: ObexEvent,
+    pub file: File,
 }
 
 impl Drop for Prompt<'_> {
@@ -28,13 +28,12 @@ impl Drop for Prompt<'_> {
             .pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&self.event.request_id);
+            .remove(&self.file.request_id);
         if pending.is_some() {
-            let mut event = self.event.clone();
-            event.event = CANCELLED.into();
-            event.status = "cancelled".into();
-            event.timeout_ms = None;
-            let _ = self.broker.events.send(event);
+            self.broker.files.put(File {
+                state: FileState::Cancelled,
+                ..self.file.clone()
+            });
         }
     }
 }

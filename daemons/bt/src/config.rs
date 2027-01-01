@@ -16,7 +16,7 @@ use crate::RadioSwitch;
 pub struct Config {
     /// Holds the socket. Without it the daemon does not start.
     pub runtime_dir: Option<PathBuf>,
-    /// Holds the identities of devices, the policies and the Fast Pair keys. Without it
+    /// Holds the identities of devices and the policies. Without it
     /// the daemon does not start.
     pub state_dir: Option<PathBuf>,
     /// The Fast Pair models that whoever runs this machine trusts. Without it, or if

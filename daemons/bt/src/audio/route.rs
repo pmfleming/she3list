@@ -10,8 +10,8 @@ use pw::{device::Device, metadata::Metadata, spa::utils::dict::DictRef, types::O
 
 use super::{
     AudioDevice, AudioEndpoint, Completion, DeviceIdentity, EndpointKind, Global,
-    OPERATION_TIMEOUT, Objects, RegistryRc, default_node_name, device_properties_match,
-    endpoint_kind, object_matches, pipewire_session, probe, pw, told,
+    OPERATION_TIMEOUT, Objects, RegistryRc, default_node, default_node_name,
+    device_properties_match, endpoint_kind, object_matches, pipewire_session, probe, pw, told,
 };
 
 /// Make this Bluetooth device's sink the PipeWire default; performs blocking I/O.
@@ -22,8 +22,7 @@ pub(super) fn set_default_sink(adapter: &str, address: &str) -> Result<DefaultRo
         .find(|device| device.adapter == adapter && device.address.eq_ignore_ascii_case(address))
         .context("Bluetooth audio device is unavailable")?;
     let endpoint = device
-        .sink
-        .as_ref()
+        .first(EndpointKind::Sink)
         .context("requested Bluetooth audio endpoint is unavailable")?;
     if endpoint.name.is_empty() {
         anyhow::bail!("requested Bluetooth audio endpoint has no PipeWire node name");
@@ -86,12 +85,16 @@ impl RouteChange {
         let Some(metadata) = metadata.as_ref() else {
             return;
         };
+        let wanted = match default_node(&self.name) {
+            Ok(wanted) => wanted,
+            Err(error) => return self.completion.fail(format!("{error:#}")),
+        };
         self.written.set(true);
         metadata.set_property(
             0,
             configured_default_key(self.kind),
             Some("Spa:String:JSON"),
-            Some(&serde_json::json!({ "name": self.name }).to_string()),
+            Some(&wanted),
         );
         self.confirm();
     }

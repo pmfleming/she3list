@@ -1,123 +1,130 @@
 use super::*;
-use std::sync::Mutex as StdMutex;
+use crate::daemon::tests::test_backend;
 
 fn coordinator(complete: bool) -> Arc<OperationCoordinator> {
-    let backend =
-        crate::daemon::tests::test_backend(complete, false, Arc::new(StdMutex::new(Vec::new())));
+    let backend = test_backend(complete, false, Default::default());
     OperationCoordinator::new(backend, Default::default())
 }
 
-async fn start(
-    c: &Arc<OperationCoordinator>,
-    key: &str,
-    owner: &str,
-) -> Result<OperationEvent, Option<ErrorCode>> {
-    let params = json!({"key": key, "operation": "connect"});
-    let params = serde_json::from_value(params).unwrap();
-    let receipt = c.start_owned(params, Some(owner.into())).await;
-    receipt.map_err(|refusal| ErrorCode::parse(&refusal.error.code))
+fn start(c: &Arc<OperationCoordinator>, key: &str, owner: &str) -> Answer<Operation, NotBegun> {
+    let params = DeviceOperationParams {
+        key: key.into(),
+        operation: DeviceOperation::CONNECT,
+    };
+    c.start(params, owner)
 }
 
-async fn status(
-    c: &Arc<OperationCoordinator>,
-    id: &str,
-    owner: Option<&str>,
-) -> Result<OperationEvent, Option<ErrorCode>> {
-    let status = c.status(id, owner).await;
-    status.map_err(|refusal| ErrorCode::parse(&refusal.error.code))
+fn stage(c: &Arc<OperationCoordinator>, id: &str, owner: &str) -> Answer<Stage, NoRequest> {
+    c.follow(id, owner).map(|steps| steps.borrow().stage)
 }
 
-const UNKNOWN: Result<OperationEvent, Option<ErrorCode>> = Err(Some(ErrorCode::RequestNotFound));
-const BUSY: Result<OperationEvent, Option<ErrorCode>> = Err(Some(ErrorCode::DeviceBusy));
+const BUSY: Refused<NotBegun> = Refused::Said(NotBegun::DeviceBusy);
 
-/// Polls an operation the owner can always read until it reaches `state`.
-async fn await_state(
-    c: &Arc<OperationCoordinator>,
-    id: &str,
-    state: &str,
-    why: &str,
-) -> OperationEvent {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let status = status(c, id, Some("owner")).await.expect(why);
-            if status.state == state {
-                return status;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap()
+async fn soon<T>(work: impl Future<Output = T>) -> T {
+    let work = tokio::time::timeout(Duration::from_secs(1), work);
+    work.await.expect("too late")
 }
 
+/// What it is when it gets there. Steps before may be missed.
+async fn until(steps: &mut watch::Receiver<Operation>, stage: Stage) -> Operation {
+    let fits = steps.wait_for(|operation| operation.stage == stage);
+    soon(fits).await.unwrap().clone()
+}
+
+/// Each step is one more, also when nobody reads them in time; the last one stays, and only
+/// its owner hears of any.
 #[tokio::test]
-async fn status_is_atomic_owned_and_identical_to_each_published_revision() {
+async fn an_operation_is_its_owners_from_its_begin_to_after_its_end() {
     let c = coordinator(false);
-    let mut events = c.subscribe();
-    let queued = start(&c, "device", "owner").await.unwrap();
-    assert_eq!(queued.revision, 1);
-    let id = queued.request_id.as_str();
-    let mut previous = 1;
-    for _ in 0..2 {
-        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(event.event.revision > previous);
-        previous = event.event.revision;
-        assert!(event.visible_to(Some("owner")));
-        assert!(!event.visible_to(Some("foreign")));
+    let queued = start(&c, "device", "owner").unwrap();
+    assert_eq!((queued.revision, queued.stage), (1, Stage::Queued));
+    let id = &*queued.request_id;
+    let mut steps = c.follow(id, "owner").unwrap();
+    assert_eq!(*steps.borrow(), queued, "the stream begins with the answer");
+    let running = until(&mut steps, Stage::Connecting).await;
+    assert_eq!(running.revision, 3);
+    assert_eq!(c.of("owner").active, std::slice::from_ref(&running));
+
+    assert_eq!(stage(&c, id, "foreign"), Err(NOT_KNOWN));
+    assert_eq!(c.of("foreign"), Operations::default());
+    assert_eq!(c.cancel(id, "foreign").await, Err(NOT_KNOWN));
+    assert_eq!(*steps.borrow(), running);
+
+    let terminal = c.cancel(id, "owner").await.unwrap();
+    assert_eq!((terminal.revision, terminal.stage), (4, Stage::Cancelled));
+    assert_eq!(until(&mut steps, Stage::Cancelled).await, terminal);
+    assert!(steps.changed().await.is_err(), "it goes on after its end");
+    let later = c.follow(id, "owner").unwrap();
+    assert_eq!(*later.borrow(), terminal);
+    let Operations { active, recent } = c.of("owner");
+    assert_eq!((active, recent), (vec![], vec![terminal]));
+    assert_eq!(c.cancel(id, "owner").await, Err(NOT_KNOWN));
+    assert_eq!(stage(&c, id, "foreign"), Err(NOT_KNOWN));
+    assert_eq!(stage(&c, "missing", "owner"), Err(NOT_KNOWN));
+    // A read begins nothing.
+    assert_eq!(c.counts(), (0, 1));
+}
+
+/// A step that was still on its way when the operation was cancelled is not told any more,
+/// neither before its end nor after it.
+#[tokio::test]
+async fn progress_after_a_cancellation_is_not_told() {
+    let c = coordinator(false);
+    let id = start(&c, "device", "owner").unwrap().request_id;
+    let mut steps = c.follow(&id, "owner").unwrap();
+    until(&mut steps, Stage::Connecting).await;
+    let progress = c.progress(&id);
+    progress(Stage::ResolvingServices);
+    assert_eq!(steps.borrow_and_update().revision, 4);
+    {
+        let cancellation = std::pin::pin!(c.cancel(&id, "owner"));
+        assert!(futures::poll!(cancellation).is_pending());
     }
-    let running = status(&c, id, Some("owner")).await.unwrap();
-    assert_eq!(running.revision, previous);
-    assert_eq!(running.stage, "connecting");
-    for owner in [None, Some("foreign")] {
-        assert_eq!(status(&c, id, owner).await, UNKNOWN);
-        assert_eq!(c.snapshot(owner).await, Operations::default());
-        assert!(!c.cancel_owned(id, owner).await);
-    }
-    assert!(c.cancel_owned(id, Some("owner")).await);
-    let terminal = events.recv().await.unwrap().event;
-    assert_eq!(terminal.revision, previous + 1);
-    assert_eq!(terminal.state, "cancelled");
-    assert_eq!(status(&c, id, Some("owner")).await.as_ref(), Ok(&terminal));
-    assert_eq!(c.snapshot(Some("owner")).await.recent, [terminal]);
-    assert!(!c.cancel_owned(id, Some("owner")).await);
-    assert_eq!(status(&c, id, Some("foreign")).await, UNKNOWN);
-    assert_eq!(status(&c, "missing", Some("owner")).await, UNKNOWN);
+    progress(Stage::Trusting);
+    assert!(!steps.has_changed().unwrap());
+    let end = until(&mut steps, Stage::Cancelled).await;
+    assert_eq!(end.revision, 5);
+    progress(Stage::Trusting);
+    let later = c.follow(&id, "owner").unwrap();
+    assert_eq!(*later.borrow(), end);
 }
 
 #[tokio::test]
 async fn abandoned_cancel_waiter_retains_admission_until_the_worker_and_terminal_are_reconciled() {
     let c = coordinator(false);
-    let receipt = start(&c, "device", "owner").await.unwrap();
-    let id = receipt.request_id.as_str();
+    let id = start(&c, "device", "owner").unwrap().request_id;
     {
-        let cancellation = c.cancel_owned(id, Some("owner"));
-        tokio::pin!(cancellation);
-        assert!(futures::poll!(&mut cancellation).is_pending());
+        let cancellation = std::pin::pin!(c.cancel(&id, "owner"));
+        assert!(futures::poll!(cancellation).is_pending());
         // Drop the caller at the first suspension after cancellation was accepted.
     }
-    assert!(status(&c, id, Some("owner")).await.is_ok());
-    assert_eq!(start(&c, "device", "peer").await, BUSY);
-    let why = "losing the Cancel waiter cannot lose the accepted operation";
-    await_state(&c, id, "cancelled", why).await;
-    assert!(start(&c, "device", "peer").await.is_ok());
+    let mut steps = c.follow(&id, "owner").unwrap();
+    assert!(!steps.borrow().stage.is_over());
+    assert_eq!(start(&c, "device", "peer"), Err(BUSY));
+    until(&mut steps, Stage::Cancelled).await;
+    assert!(start(&c, "device", "peer").is_ok());
     c.cancel_owner("peer").await;
 }
 
+/// Nobody watches, and an operation ends while it is asked about: it is always one of the two,
+/// under way or over.
 #[tokio::test]
 async fn quiet_terminal_loss_and_completion_status_race_never_report_a_missing_active_id() {
     let c = coordinator(true);
     let mut ids = std::collections::HashSet::new();
     for _ in 0..20 {
-        let receipt = start(&c, "device", "owner").await.unwrap();
-        let id = receipt.request_id.as_str();
-        assert!(ids.insert(id.to_owned()));
-        // Intentionally no subscription: completion must be recoverable in silence.
-        let why = "active -> terminal has no missing-result window";
-        let status = await_state(&c, id, "completed", why).await;
-        assert!(status.revision >= 3);
+        // Completion releases the device.
+        let id = start(&c, "device", "owner").unwrap().request_id;
+        assert!(ids.insert(id.clone()));
+        soon(async {
+            while !stage(&c, &id, "owner").unwrap().is_over() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let end = c.follow(&id, "owner").unwrap().borrow().clone();
+        assert_eq!((end.revision, end.stage), (4, Stage::Completed));
+        assert!(end.snapshot.is_some());
     }
 }
 
@@ -126,66 +133,47 @@ async fn terminals_are_bounded_expire_and_do_not_release_other_active_work() {
     let c = coordinator(false);
     // Zero retention for a deterministic expiry witness (RecentResults uses Instant,
     // not Tokio's paused clock). Production policy is asserted independently below.
-    c.state.lock().await.recent = RecentResults::new(1, Some(Duration::ZERO));
-    let a = start(&c, "a", "owner").await.unwrap();
-    let b = start(&c, "b", "peer").await.unwrap();
-    let (a_id, b_id) = (a.request_id.as_str(), b.request_id.as_str());
+    c.state().recent = RecentResults::new(1, Some(Duration::ZERO));
+    let a = start(&c, "a", "owner").unwrap().request_id;
+    let b = start(&c, "b", "peer").unwrap().request_id;
     c.cancel_owner("owner").await;
-    assert_eq!(status(&c, a_id, Some("owner")).await, UNKNOWN);
-    assert!(status(&c, b_id, Some("peer")).await.is_ok());
-    assert_eq!(c.snapshot(Some("peer")).await.active.len(), 1);
-    c.state.lock().await.recent = RecentResults::new(1, Some(TERMINAL_RETENTION));
-    assert!(c.cancel_owned(b_id, Some("peer")).await);
-    let d = start(&c, "d", "owner").await.unwrap();
-    let d_id = d.request_id.as_str();
-    assert!(c.cancel_owned(d_id, Some("owner")).await);
-    assert_eq!(status(&c, b_id, Some("peer")).await, UNKNOWN);
-    assert!(status(&c, d_id, Some("owner")).await.is_ok());
+    assert_eq!(stage(&c, &a, "owner"), Err(NOT_KNOWN));
+    assert!(stage(&c, &b, "peer").is_ok());
+    assert_eq!(c.of("peer").active.len(), 1);
+    c.state().recent = RecentResults::new(1, Some(TERMINAL_RETENTION));
+    c.cancel(&b, "peer").await.unwrap();
+    let d = start(&c, "d", "owner").unwrap().request_id;
+    c.cancel(&d, "owner").await.unwrap();
+    assert_eq!(stage(&c, &b, "peer"), Err(NOT_KNOWN));
+    assert_eq!(stage(&c, &d, "owner"), Ok(Stage::Cancelled));
     assert_eq!(MAX_ENDED_OPERATIONS, 64);
     assert_eq!(TERMINAL_RETENTION, Duration::from_secs(300));
 }
 
+/// One caller cannot take all the room there is.
 #[tokio::test]
-async fn last_exact_progress_revision_reserves_a_terminal_and_stale_callbacks_cannot_publish() {
+async fn a_caller_has_so_many_operations_at_once() {
     let c = coordinator(false);
-    let mut events = c.subscribe();
-    let receipt = start(&c, "device", "owner").await.unwrap();
-    let id = receipt.request_id.as_str();
-    // Wait until backend reached its pending effect, retaining admission.
-    for _ in 0..2 {
-        events.recv().await.unwrap();
+    for number in 0..LIMITS.per_owner {
+        start(&c, &format!("device-{number}"), "owner").unwrap();
     }
-    let event = {
-        let mut state = c.state.lock().await;
-        let task = state.active.get_mut(id).unwrap();
-        task.update.event.revision = MAX_REVISION - 2;
-        task.update.event.clone()
-    };
-    let progress = c.progress_reporter(&event);
-    progress("waiting");
-    assert_eq!(
-        events.recv().await.unwrap().event.revision,
-        MAX_REVISION - 1
-    );
-    progress("ignored");
-    assert!(events.try_recv().is_err());
-    assert!(c.cancel_owned(id, Some("owner")).await);
-    assert_eq!(events.recv().await.unwrap().event.revision, MAX_REVISION);
-    progress("late");
-    assert!(events.try_recv().is_err());
-    assert!(start(&c, "device", "peer").await.is_ok());
-    c.cancel_owner("peer").await;
+    let busy = Refused::NotDone(NotDone::Busy);
+    assert_eq!(start(&c, "one-more", "owner"), Err(busy));
+    assert!(start(&c, "one-more", "peer").is_ok());
+    assert_eq!(c.counts(), (LIMITS.per_owner + 1, 0));
+    c.cancel_owner("owner").await;
+    assert!(start(&c, "device-0", "owner").is_ok());
+    c.shutdown().await;
 }
 
 /// The caller of a cancellation has gone, and the operation has not ended yet.
 #[tokio::test]
 async fn a_shutdown_waits_for_the_operations_that_are_being_cancelled() {
     let c = coordinator(false);
-    let receipt = start(&c, "device", "owner").await.unwrap();
+    let id = start(&c, "device", "owner").unwrap().request_id;
     {
-        let cancellation = c.cancel_owned(&receipt.request_id, Some("owner"));
-        tokio::pin!(cancellation);
-        assert!(futures::poll!(&mut cancellation).is_pending());
+        let cancellation = std::pin::pin!(c.cancel(&id, "owner"));
+        assert!(futures::poll!(cancellation).is_pending());
     }
     c.shutdown().await;
     let metrics = tokio::runtime::Handle::current().metrics();
@@ -196,18 +184,17 @@ async fn a_shutdown_waits_for_the_operations_that_are_being_cancelled() {
 #[tokio::test]
 async fn an_operation_ends_as_soon_as_the_daemon_begins_to_stop() {
     let c = coordinator(false);
-    start(&c, "device", "owner").await.unwrap();
+    start(&c, "device", "owner").unwrap();
     c.stopping.begin();
-    let ended = async || {
-        let state = c.state.lock().await;
+    let ended = || {
+        let state = c.state();
         let (_, task) = state.active.iter().next().unwrap();
-        task.value.handle.as_ref().unwrap().is_finished()
+        task.value.worker.as_ref().unwrap().is_finished()
     };
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !ended().await {
+    soon(async {
+        while !ended() {
             tokio::task::yield_now().await;
         }
     })
-    .await
-    .expect("it goes on");
+    .await;
 }

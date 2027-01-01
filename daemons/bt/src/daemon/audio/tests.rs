@@ -1,29 +1,12 @@
-use super::select_default;
+use super::{apply_then_remember, device_snapshot, select_default, select_profile};
 use crate::{
     audio::{self, AudioDevice, AudioEndpoint, AudioProfile},
     identity::DeviceIdentityRegistry,
     pairing::PairingBroker,
 };
-use bt_api::replies::{ErrorCode, ProfileOutcome};
-use serde_json::{Value, json};
-
-/// What a caller sees of a device.
-fn device_snapshot(pairing: &PairingBroker, device: AudioDevice) -> Option<Value> {
-    super::device_snapshot(pairing, device).map(|device| json!(device))
-}
+use bt_api::audio::{EndpointKind, EndpointState, ProfileMode};
 
 fn device() -> AudioDevice {
-    let sink = AudioEndpoint {
-        pipewire_id: 20,
-        serial: Some(200),
-        name: "private-pipewire-node".into(),
-        kind: bt_api::audio::EndpointKind::Sink,
-        state: "running".into(),
-        is_default: true,
-        codec: Some("aac".into()),
-        priority: 100,
-        internal: false,
-    };
     AudioDevice {
         pipewire_id: 10,
         serial: Some(100),
@@ -37,13 +20,21 @@ fn device() -> AudioDevice {
             description: "High Fidelity".into(),
             available: true,
             priority: 100,
-            mode: "high-fidelity".into(),
+            mode: ProfileMode::HighFidelity,
             codec: Some("AAC".into()),
         }],
-        endpoints: vec![sink.clone()],
+        endpoints: vec![AudioEndpoint {
+            pipewire_id: 20,
+            serial: Some(200),
+            name: "private-pipewire-node".into(),
+            kind: EndpointKind::Sink,
+            state: EndpointState::Running,
+            is_default: true,
+            codec: Some("aac".into()),
+            priority: 100,
+            internal: false,
+        }],
         internal_endpoints: vec![],
-        sink: Some(sink),
-        source: None,
     }
 }
 
@@ -53,44 +44,36 @@ fn snapshots_expose_only_resolvable_opaque_devices_and_endpoint_readiness() {
     let input = device();
     let key = identities.device_key(&input.adapter, input.address.parse().unwrap());
     let pairing = PairingBroker::new(identities);
-    let value = device_snapshot(&pairing, input).unwrap();
-    assert_eq!(value["device_key"], key);
-    assert_eq!(
-        value["active_profile_key"],
-        audio::profile_key(&key, "a2dp-sink")
-    );
-    assert_eq!(value["profiles"][0]["codec"], "AAC");
-    assert_eq!(value["sink"]["key"], audio::endpoint_key(&key, "sink"));
-    assert_eq!(value["sink"]["ready"], true);
-    assert_eq!(value["sink"]["is_default"], true);
-    assert!(value["source"].is_null());
-    assert!(!value.to_string().contains("AA:BB:CC:DD:EE:FF"));
-    assert!(!value.to_string().contains("private-pipewire-node"));
+    let seen = device_snapshot(&pairing, input).unwrap();
+    assert_eq!(seen.device_key, key);
+    let profile = audio::profile_key(&key, "a2dp-sink");
+    assert_eq!(seen.active_profile_key.as_deref(), Some(&*profile));
+    assert_eq!(seen.profiles[0].key, profile);
+    assert_eq!(seen.profiles[0].codec.as_deref(), Some("AAC"));
+    let sink = &seen.endpoints[0];
+    assert!(sink.is_default && sink.state.is_ready());
+    assert_eq!(sink.kind, EndpointKind::Sink);
+    assert_eq!(sink.codec.as_deref(), Some("aac"));
+    let shown = format!("{seen:?}");
+    for private in ["AA:BB:CC:DD:EE:FF", "private-pipewire-node", "Headphones"] {
+        assert!(!shown.contains(private), "{private}");
+    }
+
     let mut other_adapter = device();
     other_adapter.adapter = "hci1".into();
-    let other_value = device_snapshot(&pairing, other_adapter).unwrap();
-    assert_ne!(other_value["device_key"], value["device_key"]);
-    assert_ne!(
-        other_value["endpoints"][0]["key"],
-        value["endpoints"][0]["key"]
-    );
-    let profile = value["active_profile_key"].as_str().unwrap();
-    assert!(super::select_profile(&key, profile, device()).is_some());
-    assert!(super::select_profile("other-device", profile, device()).is_none());
-    let sink = value["sink"]["key"].as_str().unwrap();
-    assert!(select_default(&key, sink, device()).is_some());
-    let explicit = value["endpoints"][0]["key"].as_str().unwrap();
-    assert_ne!(explicit, sink);
-    assert!(select_default(&key, explicit, device()).is_some());
-    assert!(select_default("other-device", explicit, device()).is_none());
-    assert_eq!(value["endpoints"][0]["kind"], "sink");
-    assert_eq!(value["endpoints"][0]["codec"], "aac");
-    assert!(select_default("other-device", sink, device()).is_none());
-    assert!(select_default(&key, &audio::endpoint_key(&key, "source"), device()).is_none());
+    let other = device_snapshot(&pairing, other_adapter).unwrap();
+    assert_ne!(other.device_key, seen.device_key);
+    assert_ne!(other.endpoints[0].key, sink.key);
 
+    assert!(select_profile(&key, &profile, device()).is_some());
+    assert!(select_profile("other-device", &profile, device()).is_none());
+    assert!(select_default(&key, &sink.key, device()).is_some());
+    assert!(select_default("other-device", &sink.key, device()).is_none());
+    assert!(select_default(&key, &profile, device()).is_none());
+    // An input at the same place is another endpoint.
     let mut source = device();
-    source.source = source.sink.take();
-    assert!(select_default(&key, &audio::endpoint_key(&key, "source"), source).is_some());
+    source.endpoints[0].kind = EndpointKind::Source;
+    assert!(select_default(&key, &sink.key, source).is_none());
 
     let mut input = device();
     input.address = "not-an-address".into();
@@ -100,61 +83,38 @@ fn snapshots_expose_only_resolvable_opaque_devices_and_endpoint_readiness() {
     assert!(device_snapshot(&pairing, input).is_none());
     let mut input = device();
     input.active_profile = Some(999);
-    assert!(device_snapshot(&pairing, input).unwrap()["active_profile_key"].is_null());
-
-    for (state, expected) in [
-        ("creating", false),
-        ("error", false),
-        ("suspended", true),
-        ("running", true),
-    ] {
-        let mut input = device();
-        input.sink.as_mut().unwrap().state = state.into();
-        assert_eq!(
-            device_snapshot(&pairing, input).unwrap()["sink"]["ready"],
-            expected
-        );
-    }
+    let input = device_snapshot(&pairing, input).unwrap();
+    assert_eq!(input.active_profile_key, None);
 }
 
+/// What was set stays set, also if it cannot be remembered, and what was not set is not
+/// remembered.
 #[test]
-fn applied_profiles_report_effect_persistence_and_refresh_failures_independently() {
-    for (apply_ok, persist_ok) in [(false, true), (true, false), (true, true)] {
+fn applied_profiles_report_effect_and_persistence_independently() {
+    for (apply_ok, persist) in [
+        (false, Some(true)),
+        (true, Some(false)),
+        (true, Some(true)),
+        (true, None),
+    ] {
         let mut persisted = false;
-        let result = super::apply_then_remember(
+        let remember = persist.map(|persist_ok| {
+            let persisted = &mut persisted;
+            move || {
+                *persisted = true;
+                anyhow::ensure!(persist_ok, "disk full");
+                Ok(())
+            }
+        });
+        let result = apply_then_remember(
             || {
                 anyhow::ensure!(apply_ok, "unavailable");
                 Ok(())
             },
-            || {
-                persisted = true;
-                anyhow::ensure!(persist_ok, "disk full");
-                Ok(())
-            },
+            remember,
         );
-        assert_eq!(persisted, apply_ok);
-        assert_eq!(result.is_ok(), apply_ok);
-        let Ok(((), error)) = result else {
-            continue;
-        };
-        assert_eq!(error.as_deref(), (!persist_ok).then_some("disk full"));
-        for seen in [
-            Ok(Vec::new()),
-            Err(ErrorCode::AudioUnavailable.error("offline")),
-        ] {
-            let unasked = super::applied(seen.clone(), false, None, None);
-            assert_eq!(unasked.audio_devices, seen.clone().ok());
-            assert_eq!(unasked.refresh_error, seen.clone().err());
-            assert_eq!(unasked.profile_outcome, None);
-            let reply = super::applied(seen.clone(), true, error.clone(), None);
-            let outcome = ProfileOutcome {
-                applied: true,
-                remembered: persist_ok,
-                persistence_error: error.clone(),
-            };
-            assert_eq!(reply.profile_outcome, Some(outcome));
-            assert_eq!(reply.audio_devices, seen.clone().ok());
-            assert_eq!(reply.refresh_error, seen.err());
-        }
+        assert_eq!(persisted, apply_ok && persist.is_some());
+        let expected = apply_ok.then_some(((), persist));
+        assert_eq!(result.ok(), expected);
     }
 }

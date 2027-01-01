@@ -4,10 +4,10 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use bt_api::{
-    model::{DevicePolicy, ManagementPolicy},
-    params::{DevicePolicyChange, LaunchState, ManagementChange, Param},
+    model::{AudioRoute, DevicePolicy, ManagementPolicy},
+    params::{DevicePolicyChange, ManagementChange},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -29,7 +29,7 @@ struct DevicePolicyOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fast_pair_controls_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    audio_route_on_connect: Option<String>,
+    audio_route_on_connect: Option<AudioRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preferred_audio_profile_key: Option<String>,
 }
@@ -173,7 +173,6 @@ impl ManagementStore {
                 policy.version
             );
         }
-        validate_launch_state(&policy.launch_state)?;
         let runtime: RuntimeState = load_state(runtime_path.as_deref(), "Bluetooth runtime state")?;
         if runtime.version != RUNTIME_VERSION {
             bail!(
@@ -207,9 +206,8 @@ impl ManagementStore {
     }
 
     /// # Errors
-    /// Why the change that came is refused, or that it could not be saved.
-    pub fn update(&self, change: &Param<ManagementChange>) -> Result<ManagementPolicy> {
-        let change = change.get().map_err(refused)?;
+    /// The change could not be saved, and was not made.
+    pub fn update(&self, change: &ManagementChange) -> Result<ManagementPolicy> {
         let mut policy = self.policy_lock();
         let mut updated = policy.clone();
         apply(&mut updated, change);
@@ -228,13 +226,12 @@ impl ManagementStore {
     }
 
     /// # Errors
-    /// Why the change that came is refused, or that it could not be saved.
+    /// The change could not be saved, and was not made.
     pub fn update_device_policy(
         &self,
         device_key: &str,
-        change: &Param<DevicePolicyChange>,
+        change: &DevicePolicyChange,
     ) -> Result<DevicePolicy> {
-        let change = change.get().map_err(refused)?;
         let mut policies = self.device_policy_lock();
         let mut updated = policies
             .devices
@@ -409,9 +406,7 @@ fn apply(policy: &mut ManagementPolicy, change: &ManagementChange) {
             target.clone_from(value);
         }
     }
-    if let Some(state) = change.launch_state {
-        policy.launch_state = state.as_str().into();
-    }
+    set(&mut policy.launch_state, change.launch_state.as_ref());
     set(
         &mut policy.preferred_adapter_key,
         change.preferred_adapter_key.as_ref(),
@@ -444,10 +439,7 @@ impl DevicePolicyOverrides {
             power_on_connect: self.power_on_connect.unwrap_or(true),
             wait_for_services: self.wait_for_services.unwrap_or(true),
             fast_pair_controls_enabled: self.fast_pair_controls_enabled.unwrap_or(true),
-            audio_route_on_connect: self
-                .audio_route_on_connect
-                .clone()
-                .unwrap_or_else(|| "keep".into()),
+            audio_route_on_connect: self.audio_route_on_connect.unwrap_or_default(),
             preferred_audio_profile_key: self.preferred_audio_profile_key.clone(),
         }
     }
@@ -458,9 +450,10 @@ impl DevicePolicyOverrides {
                 target.clone_from(value);
             }
         }
-        if let Some(route) = change.audio_route_on_connect {
-            self.audio_route_on_connect = route.map(|route| route.as_str().into());
-        }
+        set(
+            &mut self.audio_route_on_connect,
+            change.audio_route_on_connect.as_ref(),
+        );
         set(
             &mut self.preferred_audio_profile_key,
             change.preferred_audio_profile_key.as_ref(),
@@ -532,17 +525,6 @@ fn load_state<T: DeserializeOwned + Default>(
         .map(|value| value.flatten().unwrap_or_default())
 }
 
-fn refused(text: &str) -> anyhow::Error {
-    anyhow!(text.to_owned())
-}
-
-fn validate_launch_state(value: &str) -> Result<()> {
-    if LaunchState::parse(value).is_none() {
-        bail!("launch_state must be remember, enable, or disable")
-    }
-    Ok(())
-}
-
 const fn default_runtime_version() -> u8 {
     RUNTIME_VERSION
 }
@@ -552,20 +534,9 @@ const fn default_device_policy_version() -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use bt_api::params::{DevicePolicyChange, DevicePolicyUpdate, ManagementChange, Param};
-    use serde_json::{Value, json};
+    use bt_api::model::LaunchState;
 
-    use super::{ManagementStore, RuntimeState};
-
-    fn all(change: Value) -> Param<ManagementChange> {
-        serde_json::from_value(change).unwrap()
-    }
-
-    fn one(mut change: Value) -> Param<DevicePolicyChange> {
-        change["key"] = json!("peer");
-        let update: DevicePolicyUpdate = serde_json::from_value(change).unwrap();
-        update.changes
-    }
+    use super::*;
 
     /// One adapter and one device.
     fn seen(powered: bool, connected: bool) -> RuntimeState {
@@ -652,78 +623,100 @@ mod tests {
         }
     }
 
+    /// Every setting of a device by itself: how it is set, and how it is taken back.
+    fn settings() -> Vec<(DevicePolicyChange, DevicePolicyChange, DevicePolicy)> {
+        let same = DevicePolicyChange::default;
+        let defaults = ManagementStore::in_memory().device_policy("peer");
+        macro_rules! setting {
+            ($name:ident, $value:expr, $seen:expr) => {
+                (
+                    DevicePolicyChange {
+                        $name: Some(Some($value)),
+                        ..same()
+                    },
+                    DevicePolicyChange {
+                        $name: Some(None),
+                        ..same()
+                    },
+                    DevicePolicy {
+                        $name: $seen,
+                        ..defaults.clone()
+                    },
+                )
+            };
+        }
+        vec![
+            setting!(reconnect_on_resume, false, false),
+            setting!(trust_after_pair, false, false),
+            setting!(power_on_connect, false, false),
+            setting!(wait_for_services, false, false),
+            setting!(fast_pair_controls_enabled, false, false),
+            setting!(
+                audio_route_on_connect,
+                AudioRoute::Switch,
+                AudioRoute::Switch
+            ),
+            setting!(
+                preferred_audio_profile_key,
+                "profile".into(),
+                Some("profile".into())
+            ),
+        ]
+    }
+
     #[test]
-    fn policy_updates_validate_persist_reset_and_roll_back_failed_saves() {
+    fn each_setting_of_a_device_is_saved_and_can_be_taken_back() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("device-policy.json");
-        let mut store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
-        for invalid in [
-            json!({"launch_state": "sometimes"}),
-            json!({"unknown": true}),
-            json!({"launch_state": "disable", "reconnect_on_resume": "yes"}),
-        ] {
-            assert!(store.update(&all(invalid)).is_err());
-            assert_eq!(store.policy(), super::ManagementPolicy::default());
-        }
+        let load = || ManagementStore::load(None, None, Some(path.clone())).unwrap();
+        let mut store = load();
         let defaults = store.device_policy("peer");
-        for (name, value, invalid) in [
-            ("reconnect_on_resume", json!(false), json!("yes")),
-            ("trust_after_pair", json!(false), json!(0)),
-            ("power_on_connect", json!(false), json!([])),
-            ("wait_for_services", json!(false), json!({})),
-            ("fast_pair_controls_enabled", json!(false), json!(1)),
-            ("audio_route_on_connect", json!("switch"), json!("other")),
-            ("preferred_audio_profile_key", json!("profile"), json!("")),
-        ] {
-            let policy = store
-                .update_device_policy("peer", &one(json!({name: value})))
-                .unwrap();
-            assert_eq!(serde_json::to_value(&policy).unwrap()[name], value);
-            store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
+        for (set, reset, expected) in settings() {
+            let policy = store.update_device_policy("peer", &set).unwrap();
+            assert_eq!(policy, expected);
+            assert_ne!(policy, defaults);
+            store = load();
             assert_eq!(store.device_policy("peer"), policy);
             assert_eq!(store.device_policy("other"), defaults);
-            assert!(
-                store
-                    .update_device_policy("peer", &one(json!({name: invalid})))
-                    .is_err()
-            );
-            assert_eq!(store.device_policy("peer"), policy);
+            // What is not said stays as it is.
+            let unchanged = DevicePolicyChange::default();
             assert_eq!(
-                store
-                    .update_device_policy("peer", &one(json!({name: null})))
-                    .unwrap(),
+                store.update_device_policy("peer", &unchanged).unwrap(),
+                policy
+            );
+            assert_eq!(
+                store.update_device_policy("peer", &reset).unwrap(),
                 defaults
             );
         }
-        assert!(
-            store
-                .update_device_policy(
-                    "peer",
-                    &one(json!({"audio_route_on_connect": "switch", "unknown": true}))
-                )
-                .is_err()
-        );
-        assert_eq!(store.device_policy("peer"), defaults);
+    }
+
+    #[test]
+    fn a_setting_that_is_not_saved_is_not_made() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("device-policy.json");
+        let mut store = ManagementStore::load(None, None, Some(path.clone())).unwrap();
+        let defaults = store.device_policy("peer");
+        let trust = |trust| DevicePolicyChange {
+            trust_after_pair: Some(trust),
+            ..Default::default()
+        };
         let policy = store
-            .update_device_policy("peer", &one(json!({"trust_after_pair": false})))
+            .update_device_policy("peer", &trust(Some(false)))
             .unwrap();
         store
-            .update_device_policy("other", &one(json!({"trust_after_pair": false})))
+            .update_device_policy("other", &trust(Some(false)))
             .unwrap();
         // Failed updates and Forget must both leave the saved and live policy retryable.
         store.device_policy_path = Some(path.join("blocked.json"));
         for key in ["peer", "new"] {
-            assert!(
-                store
-                    .update_device_policy(key, &one(json!({"fast_pair_controls_enabled": false})))
-                    .is_err()
-            );
+            let controls = DevicePolicyChange {
+                fast_pair_controls_enabled: Some(Some(false)),
+                ..Default::default()
+            };
+            assert!(store.update_device_policy(key, &controls).is_err());
         }
-        assert!(
-            store
-                .update_device_policy("peer", &one(json!({"trust_after_pair": null})))
-                .is_err()
-        );
+        assert!(store.update_device_policy("peer", &trust(None)).is_err());
         store.forget_device_policy("peer");
         store.forget_device_policy("missing");
         assert_eq!(store.device_policy("peer"), policy);
@@ -739,12 +732,83 @@ mod tests {
         let saved = ManagementStore::load(None, None, Some(path)).unwrap();
         assert_eq!(saved.device_policy("peer"), defaults);
         assert_eq!(saved.device_policy("other"), policy);
-        let global = store
-            .update(&all(
-                json!({"launch_state": "disable", "preferred_adapter_key": "adapter-opaque"}),
-            ))
-            .unwrap();
-        assert_eq!(global.launch_state, "disable");
-        assert_eq!(store.policy().preferred_adapter_key, "adapter-opaque");
+    }
+
+    #[test]
+    fn the_settings_for_every_device_are_saved_one_by_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("management-policy.json");
+        let load = || ManagementStore::load(Some(path.clone()), None, None);
+        let store = load().unwrap();
+        let mut expected = ManagementPolicy::default();
+        let mut set = |change: ManagementChange, made: fn(&mut ManagementPolicy)| {
+            made(&mut expected);
+            assert_eq!(store.update(&change).unwrap(), expected);
+            assert_eq!(store.policy(), expected);
+            assert_eq!(load().unwrap().policy(), expected);
+        };
+        let same = ManagementChange::default;
+        set(same(), |_| ());
+        set(
+            ManagementChange {
+                launch_state: Some(LaunchState::Disable),
+                preferred_adapter_key: Some("adapter-opaque".into()),
+                ..same()
+            },
+            |policy| {
+                policy.launch_state = LaunchState::Disable;
+                policy.preferred_adapter_key = "adapter-opaque".into();
+            },
+        );
+        set(
+            ManagementChange {
+                reconnect_on_resume: Some(false),
+                trust_after_pair: Some(false),
+                ..same()
+            },
+            |policy| {
+                policy.reconnect_on_resume = false;
+                policy.trust_after_pair = false;
+            },
+        );
+        set(
+            ManagementChange {
+                preferred_adapter_key: Some(String::new()),
+                show_blocked_devices: Some(true),
+                show_recent_devices: Some(true),
+                ..same()
+            },
+            |policy| {
+                policy.preferred_adapter_key = String::new();
+                policy.show_blocked_devices = true;
+                policy.show_recent_devices = true;
+            },
+        );
+    }
+
+    /// The files have been on disks for a while, and the daemon reads what it wrote.
+    #[test]
+    fn what_was_written_before_is_still_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            Some(path)
+        };
+        let policy = file(
+            "management-policy.json",
+            r#"{"version":1,"launch_state":"disable","trust_after_pair":false}"#,
+        );
+        let devices = file(
+            "device-policy.json",
+            r#"{"version":1,"devices":{"peer":{"audio_route_on_connect":"switch"}}}"#,
+        );
+        let store = ManagementStore::load(policy, None, devices).unwrap();
+        assert_eq!(store.policy().launch_state, LaunchState::Disable);
+        let peer = store.device_policy("peer");
+        assert_eq!(peer.audio_route_on_connect, AudioRoute::Switch);
+        assert!(!peer.trust_after_pair);
+        let unknown = file("other.json", r#"{"version":1,"launch_state":"sometimes"}"#);
+        assert!(ManagementStore::load(unknown, None, None).is_err());
     }
 }

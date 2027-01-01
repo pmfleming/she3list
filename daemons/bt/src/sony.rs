@@ -12,7 +12,11 @@ use tokio::{
     sync::{RwLock, broadcast, mpsc, oneshot},
 };
 
-use bt_api::model::NoiseControl;
+use bt_api::{
+    model::{NoiseControl, NoiseMode},
+    refusals::Trouble,
+};
+use shelllist_daemon_tokio::frames::say;
 
 use crate::{
     log::peer,
@@ -90,24 +94,24 @@ impl SonyControlProvider {
     /// Reported noise control, or `None` before the headphones answer.
     pub async fn noise_control(&self, address: Address) -> Option<NoiseControl> {
         let state = self.channels.read().await.get(&address)?.noise_control?;
-        let modes: Vec<String> = protocol::MODES.into_iter().map(Into::into).collect();
+        let modes = protocol::MODES.to_vec();
         Some(NoiseControl {
             source: SOURCE.into(),
             available_modes: modes.clone(),
             settable_modes: modes,
-            active_mode: state.active_mode().map(Into::into),
+            active_mode: state.active_mode(),
         })
     }
 
-    pub async fn set_noise_control(&self, address: Address, mode: &str) -> Result<()> {
+    pub async fn set_noise_control(&self, address: Address, mode: NoiseMode) -> Result<()> {
         let (commands, payload) = {
             let channels = self.channels.read().await;
             let channel = channels
                 .get(&address)
-                .context("Sony control channel is not connected")?;
+                .ok_or_else(|| say(Trouble::NoControl, "the Sony channel is not connected"))?;
             let state = channel
                 .noise_control
-                .context("Sony headphones have not reported noise control")?;
+                .ok_or_else(|| say(Trouble::NoControl, "the headphones have not reported one"))?;
             (
                 channel.commands.clone(),
                 protocol::nc_asm_payload(&state, mode)?,
@@ -136,12 +140,12 @@ impl SonyControlProvider {
         })
         .await;
         if confirmed.is_err() {
-            tracing::debug!(peer = %peer(address), mode, "Sony headphones acknowledged without a state notification");
+            tracing::debug!(peer = %peer(address), ?mode, "Sony headphones acknowledged without a state notification");
         }
         Ok(())
     }
 
-    async fn active_mode(&self, address: Address) -> Option<&'static str> {
+    async fn active_mode(&self, address: Address) -> Option<NoiseMode> {
         self.channels
             .read()
             .await

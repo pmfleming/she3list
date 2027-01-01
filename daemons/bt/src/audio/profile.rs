@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use bt_api::audio::ProfileMode;
 use pipewire as pw;
 use pw::{device::Device, spa::utils::dict::DictRef, types::ObjectType};
 
@@ -65,7 +66,7 @@ impl ProfileValues {
         let description = self.description.unwrap_or_default();
         Some(AudioProfile {
             index: self.index?,
-            mode: profile_mode(&name).into(),
+            mode: profile_mode(&name),
             codec: profile_codec(&name),
             name,
             description,
@@ -75,20 +76,20 @@ impl ProfileValues {
     }
 }
 
-pub(super) fn profile_mode(name: &str) -> &'static str {
+pub(super) fn profile_mode(name: &str) -> ProfileMode {
     if name == "off" {
-        return "off";
+        return ProfileMode::Off;
     }
     [
-        ("a2dp-", "high-fidelity"),
-        ("headset-", "headset"),
-        ("handsfree-", "headset"),
-        ("bap-", "le-audio"),
-        ("asha-", "hearing-aid"),
+        ("a2dp-", ProfileMode::HighFidelity),
+        ("headset-", ProfileMode::Headset),
+        ("handsfree-", ProfileMode::Headset),
+        ("bap-", ProfileMode::LeAudio),
+        ("asha-", ProfileMode::HearingAid),
     ]
     .into_iter()
     .find_map(|(prefix, mode)| name.starts_with(prefix).then_some(mode))
-    .unwrap_or("other")
+    .unwrap_or(ProfileMode::Other)
 }
 
 /// Profile names are machine identifiers; translated descriptions are not data.

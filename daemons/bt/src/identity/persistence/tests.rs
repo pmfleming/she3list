@@ -1,6 +1,6 @@
 use super::Writer;
 use crate::identity::{REGISTRY_VERSION, RegistryFile};
-use std::fs;
+use std::{fs, path::Path};
 
 fn state(key: &str) -> RegistryFile {
     RegistryFile {
@@ -10,7 +10,13 @@ fn state(key: &str) -> RegistryFile {
     }
 }
 
+fn read(path: &Path) -> anyhow::Result<RegistryFile> {
+    let file = crate::state::read_json(path, "the registry")?;
+    file.ok_or_else(|| anyhow::anyhow!("there is no file"))
+}
+
 #[test]
+
 fn writer_flushes_latest_state_recovers_failed_saves_and_drains_on_drop() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("identities.json");
@@ -24,7 +30,7 @@ fn writer_flushes_latest_state_recovers_failed_saves_and_drains_on_drop() -> any
         first.join().unwrap()?;
         second.join().unwrap()
     })?;
-    let saved: RegistryFile = serde_json::from_slice(&fs::read(&path)?)?;
+    let saved = read(&path)?;
     assert_eq!(saved.devices["identity"], "latest");
 
     // A directory at the destination prevents atomic replacement by a file.
@@ -36,12 +42,12 @@ fn writer_flushes_latest_state_recovers_failed_saves_and_drains_on_drop() -> any
     fs::remove_dir(&path)?;
     writer.schedule(state("recovered"));
     writer.flush()?;
-    let saved: RegistryFile = serde_json::from_slice(&fs::read(&path)?)?;
+    let saved = read(&path)?;
     assert_eq!(saved.devices["identity"], "recovered");
 
     writer.schedule(state("on-drop"));
     drop(writer);
-    let saved: RegistryFile = serde_json::from_slice(&fs::read(&path)?)?;
+    let saved = read(&path)?;
     assert_eq!(saved.devices["identity"], "on-drop");
     Ok(())
 }

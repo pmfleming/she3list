@@ -379,7 +379,7 @@ fn decoded_device_assembles_into_the_published_device() {
                 power_on_connect: false,
                 wait_for_services: false,
                 fast_pair_controls_enabled: false,
-                audio_route_on_connect: String::new(),
+                audio_route_on_connect: Default::default(),
                 preferred_audio_profile_key: None,
             },
         },

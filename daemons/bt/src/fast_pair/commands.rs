@@ -1,6 +1,8 @@
 //! Cancellation-safe ownership of authenticated Message Stream commands.
 use anyhow::{Context, Result, bail};
 use bluer::Address;
+use bt_api::refusals::Trouble;
+use shelllist_daemon_tokio::frames::say;
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{
@@ -56,11 +58,14 @@ impl PendingCommands {
                 .await
                 .context("Fast Pair control acknowledgement was cancelled")?
                 .map_err(|reason| {
-                    anyhow::anyhow!("Fast Pair provider rejected control command: {reason}")
+                    say(
+                        Trouble::Rejected,
+                        format!("the device refused the command: {reason}"),
+                    )
                 })
         })
         .await
-        .context("Fast Pair control acknowledgement timed out")?
+        .map_err(|_| say(Trouble::Late, "the answer of the device timed out"))?
     }
 
     pub fn reserve(&self, key: Key) -> Result<(Reservation<'_>, oneshot::Receiver<Reply>)> {

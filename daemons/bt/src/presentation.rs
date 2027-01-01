@@ -42,7 +42,7 @@ pub(crate) fn fast_pair_noise_control(state: &FastPairNoiseControl) -> NoiseCont
         source: "google-fast-pair-message-stream".into(),
         available_modes: state.available_modes.clone(),
         settable_modes: state.settable_modes.clone(),
-        active_mode: state.active_mode.clone(),
+        active_mode: state.active_mode,
     }
 }
 

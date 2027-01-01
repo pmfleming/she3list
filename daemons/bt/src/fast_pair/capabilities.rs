@@ -1,14 +1,14 @@
 //! Pure presentation of trusted provisioning evidence and runtime capabilities.
 use super::RuntimeReport;
-use bt_api::model::FastPairFeatures;
+use bt_api::model::{FastPairFeatures, Keyring, Provisioning};
 
 pub(super) fn describe(
     runtime: RuntimeReport,
-    account_key_available: bool,
+    has_key: bool,
+    keyring: Keyring,
     trusted_model_name: Option<&str>,
     recent: bool,
 ) -> FastPairFeatures {
-    let reason = provisioning_reason(account_key_available, trusted_model_name.is_some(), recent);
     FastPairFeatures {
         model_id: runtime.model_id.map(hex::encode),
         advertised_capabilities: None,
@@ -16,9 +16,7 @@ pub(super) fn describe(
         // The caller revalidates connection, nonce, credentials and operator policy.
         controls_available: false,
         authenticated_controls: false,
-        account_key_available,
-        provisioning_available: reason.is_none(),
-        provisioning_reason: reason.map(Into::into),
+        provisioning: provisioning(has_key, keyring, trusted_model_name.is_some(), recent),
         trusted_model_name: trusted_model_name.map(str::to_owned),
         multipoint: runtime.multipoint,
         noise_control: runtime.noise_control,
@@ -27,70 +25,77 @@ pub(super) fn describe(
     }
 }
 
-fn provisioning_reason(
+fn provisioning(
     has_key: bool,
+    keyring: Keyring,
     trusted_model: bool,
     recent_pairing: bool,
-) -> Option<&'static str> {
-    if has_key {
-        Some("Account key already provisioned")
-    } else if !trusted_model {
-        Some("Trusted model metadata is missing; configure fast-pair-models.json")
-    } else if !recent_pairing {
-        Some("Re-pair this device to open its one-minute Fast Pair provisioning window")
-    } else {
-        None
+) -> Provisioning {
+    match (keyring, trusted_model, recent_pairing) {
+        _ if has_key => Provisioning::Done,
+        (Keyring::Away, ..) => Provisioning::KeyringAway,
+        (Keyring::Locked, ..) => Provisioning::KeyringLocked,
+        (Keyring::Open, false, _) => Provisioning::NoMetadata,
+        (Keyring::Open, true, false) => Provisioning::NotJustPaired,
+        (Keyring::Open, true, true) => Provisioning::Possible,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::RuntimeReport;
-    use super::describe;
+    use super::*;
 
     #[test]
-    fn advertised_features_keep_trust_separate_and_require_all_provisioning_prerequisites() {
-        for (key, trusted, recent) in [
-            (false, false, false),
-            (false, false, true),
-            (false, true, false),
-            (false, true, true),
-            (true, false, false),
-            (true, false, true),
-            (true, true, false),
-            (true, true, true),
+    fn a_key_can_be_given_only_if_nothing_is_in_the_way() {
+        for (key, keyring, trusted, recent, expected) in [
+            (true, Keyring::Open, false, false, Provisioning::Done),
+            (true, Keyring::Open, true, true, Provisioning::Done),
+            (false, Keyring::Away, true, true, Provisioning::KeyringAway),
+            (
+                false,
+                Keyring::Away,
+                false,
+                false,
+                Provisioning::KeyringAway,
+            ),
+            (
+                false,
+                Keyring::Locked,
+                true,
+                true,
+                Provisioning::KeyringLocked,
+            ),
+            (
+                false,
+                Keyring::Locked,
+                false,
+                true,
+                Provisioning::KeyringLocked,
+            ),
+            (false, Keyring::Open, false, true, Provisioning::NoMetadata),
+            (false, Keyring::Open, false, false, Provisioning::NoMetadata),
+            (
+                false,
+                Keyring::Open,
+                true,
+                false,
+                Provisioning::NotJustPaired,
+            ),
+            (false, Keyring::Open, true, true, Provisioning::Possible),
         ] {
-            let features = describe(
-                RuntimeReport {
-                    model_id: Some([0xaa, 0xbb, 0xcc]),
-                    ..RuntimeReport::default()
-                },
-                key,
-                trusted.then_some("Trusted buds"),
-                recent,
-            );
+            let runtime = RuntimeReport {
+                model_id: Some([0xaa, 0xbb, 0xcc]),
+                ..RuntimeReport::default()
+            };
+            let name = trusted.then_some("Trusted buds");
+            let features = describe(runtime, key, keyring, name, recent);
             assert_eq!(features.model_id.as_deref(), Some("aabbcc"));
-            assert_eq!(
-                features.trusted_model_name.as_deref(),
-                trusted.then_some("Trusted buds")
-            );
+            assert_eq!(features.trusted_model_name.as_deref(), name);
             assert!(!features.authenticated_controls);
-            assert_eq!(features.account_key_available, key);
             assert_eq!(
-                features.provisioning_available,
-                !key && trusted && recent,
-                "key={key}, trusted={trusted}, recent={recent}"
+                features.provisioning, expected,
+                "key={key}, {keyring:?}, trusted={trusted}, recent={recent}"
             );
-            assert_eq!(
-                features.provisioning_reason.is_none(),
-                features.provisioning_available
-            );
-            if key {
-                assert_eq!(
-                    features.provisioning_reason.as_deref(),
-                    Some("Account key already provisioned")
-                );
-            }
         }
     }
 }

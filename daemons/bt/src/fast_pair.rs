@@ -24,20 +24,33 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use bt_api::model::{Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl};
+use bt_api::{
+    model::{
+        Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl,
+        Keyring as KeyringSeen, NoiseMode,
+    },
+    refusals::Trouble,
+    requests::Stage,
+};
+use shelllist_daemon_core::socket::Secret;
+use shelllist_daemon_tokio::frames::say;
 
-use crate::{Config, identity::DeviceIdentityRegistry, log::peer};
+use crate::{
+    Config,
+    backend::OperationProgress,
+    identity::DeviceIdentityRegistry,
+    keyring::{AccountKey, KEY_TYPE, Keyring},
+    log::peer,
+};
 
 mod audio_switch;
 mod capabilities;
 mod commands;
 mod retry;
 use retry::RetryPolicy;
-mod keys;
 mod message;
 mod metadata;
 use commands::PendingCommands;
-use keys::AccountKeyStore;
 use message::{
     BatteryReport, Frame, FrameDecoder, PsmAvailability, crypt_block, decode_address,
     decode_anc_state, decode_audio_switch_capability, decode_fixed, decode_message_stream_psm,
@@ -73,6 +86,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 // ConnectProfile may return successfully without delivering NewConnection.
 const STALE_CONNECT: Duration = Duration::from_secs(30);
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
+/// After a pairing a device takes an account key for this long.
+const PAIRING_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Default)]
 struct RuntimeReport {
@@ -217,7 +232,7 @@ impl FastPairUuids {
 pub struct FastPairBatteryProvider {
     session: Session,
     identities: Arc<DeviceIdentityRegistry>,
-    account_keys: AccountKeyStore,
+    keyring: Arc<Keyring>,
     management: Arc<crate::management::ManagementStore>,
     catalog: metadata::Catalog,
     paired_at: RwLock<HashMap<String, Instant>>,
@@ -536,19 +551,19 @@ fn provisioning_request(
     anti_spoofing_key: &str,
     remote_address: Address,
     local_address: Address,
-) -> Result<([u8; 16], Vec<u8>)> {
+) -> Result<(AccountKey, Vec<u8>)> {
     let provider_key = parse_anti_spoofing_public_key(anti_spoofing_key)?;
     let ephemeral = EphemeralSecret::generate_from_rng(&mut UnwrapErr(SysRng));
     let seeker_public = PublicKey::from(&ephemeral).to_sec1_point(false);
     let shared = ephemeral.diffie_hellman(&provider_key);
-    let shared_key = derive_aes_key(shared.raw_secret_bytes());
+    let shared_key = Secret::new(derive_aes_key(shared.raw_secret_bytes()));
     let mut request = [0_u8; 16];
     request[0] = 0x00;
     request[1] = 0x10;
     request[2..8].copy_from_slice(&remote_address.0);
     request[8..14].copy_from_slice(&local_address.0);
     UnwrapErr(SysRng).fill_bytes(&mut request[14..]);
-    crypt_block(&shared_key, &mut request, true);
+    crypt_block(shared_key.reveal_secret(), &mut request, true);
     let mut write = request.to_vec();
     write.extend_from_slice(&seeker_public.as_bytes()[1..]);
     Ok((shared_key, write))
@@ -573,7 +588,7 @@ async fn provisioning_characteristics(
 async fn complete_key_pairing(
     pairing: &Characteristic,
     request: &[u8],
-    shared_key: &[u8; 16],
+    shared_key: &AccountKey,
     device_address: Address,
 ) -> Result<()> {
     let notifications = pairing
@@ -590,7 +605,7 @@ async fn complete_key_pairing(
         .context("Fast Pair key-based pairing response timed out")?
         .context("Fast Pair key-based pairing notification stream ended")?;
     let mut response = decode_fixed(&response, "key-based pairing response")?;
-    crypt_block(shared_key, &mut response, false);
+    crypt_block(shared_key.reveal_secret(), &mut response, false);
     ensure!(
         response[0] == 0x01,
         "Fast Pair provider returned an invalid key-based pairing response"
@@ -602,13 +617,26 @@ async fn complete_key_pairing(
     Ok(())
 }
 
+/// Whether an account key can be given to a device with this, see
+/// [`bt_api::params::DeviceOperation::ProvisionFastPair`].
+pub(crate) fn is_public_key(text: &str) -> bool {
+    message::parse_anti_spoofing_public_key(text).is_ok()
+}
+
+fn new_account_key() -> AccountKey {
+    let mut key = [0_u8; 16];
+    UnwrapErr(SysRng).fill_bytes(&mut key);
+    key[0] = KEY_TYPE;
+    Secret::new(key)
+}
+
 async fn write_account_key(
     characteristic: &Characteristic,
-    shared_key: &[u8; 16],
-) -> Result<[u8; 16]> {
-    let account_key = AccountKeyStore::generate();
-    let mut encrypted = account_key;
-    crypt_block(shared_key, &mut encrypted, true);
+    shared_key: &AccountKey,
+) -> Result<AccountKey> {
+    let account_key = new_account_key();
+    let mut encrypted = *account_key.reveal_secret();
+    crypt_block(shared_key.reveal_secret(), &mut encrypted, true);
     characteristic
         .write(&encrypted)
         .await
@@ -621,11 +649,11 @@ impl FastPairBatteryProvider {
         session: Session,
         identities: Arc<DeviceIdentityRegistry>,
         management: Arc<crate::management::ManagementStore>,
+        keyring: Arc<Keyring>,
         changes: broadcast::Sender<()>,
         config: &Config,
     ) -> Result<Arc<Self>> {
         let uuids = FastPairUuids::parse().context("parse fixed Fast Pair UUIDs")?;
-        let account_keys = AccountKeyStore::configured(config)?;
         let catalog = metadata::Catalog::configured(config).unwrap_or_else(|error| {
             tracing::warn!(%error, "trusted Fast Pair metadata unavailable; battery monitoring remains enabled");
             metadata::Catalog::default()
@@ -649,7 +677,7 @@ impl FastPairBatteryProvider {
         let provider = Arc::new(Self {
             session,
             identities,
-            account_keys,
+            keyring,
             management,
             catalog,
             paired_at: RwLock::new(HashMap::new()),
@@ -668,10 +696,6 @@ impl FastPairBatteryProvider {
         }
         Self::spawn_reconciler(Arc::clone(&provider));
         Ok(provider)
-    }
-
-    pub fn forget_account_key(&self, device_key: &str) -> Result<()> {
-        self.account_keys.remove(device_key)
     }
 
     pub(crate) fn abort(&self) {
@@ -720,8 +744,8 @@ impl FastPairBatteryProvider {
             .filter(|data| Some(data.model_id) == runtime.model_id)
             .and_then(|data| data.capabilities);
         let device_key = self.identities.device_key(adapter, address);
-        let account_key_available = self.account_keys.get(&device_key).is_some();
-        if !has_report && runtime.model_id.is_none() && !account_key_available {
+        let has_key = self.keyring.key(&device_key).is_some();
+        if !has_report && runtime.model_id.is_none() && !has_key {
             return None;
         }
         let model = runtime
@@ -733,7 +757,7 @@ impl FastPairBatteryProvider {
             .read()
             .await
             .get(&device_key)
-            .is_some_and(|start| start.elapsed() < Duration::from_secs(60));
+            .is_some_and(|start| start.elapsed() < PAIRING_WINDOW);
         let controls_available = connected
             && self.controls_enabled(&device_key)
             && self.connections.lock().await.writers.contains_key(&address);
@@ -742,10 +766,11 @@ impl FastPairBatteryProvider {
             controls_available,
             authenticated_controls: controls_available
                 && runtime.session_nonce.is_some()
-                && account_key_available,
+                && has_key,
             ..capabilities::describe(
                 runtime,
-                account_key_available,
+                has_key,
+                self.keyring.seen(),
                 model.map(|model| model.name.as_str()),
                 recent,
             )
@@ -765,13 +790,13 @@ impl FastPairBatteryProvider {
     pub async fn note_pairing(&self, adapter: &str, address: Address, paired: bool) {
         let key = self.identities.device_key(adapter, address);
         let mut windows = self.paired_at.write().await;
-        windows.retain(|_, start| start.elapsed() < Duration::from_secs(60));
+        windows.retain(|_, start| start.elapsed() < PAIRING_WINDOW);
         if paired {
             if let std::collections::hash_map::Entry::Vacant(entry) = windows.entry(key) {
                 entry.insert(Instant::now());
                 let changes = self.changes.clone();
                 self.tasks.spawn("fast-pair-pairing-window", async move {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    tokio::time::sleep(PAIRING_WINDOW).await;
                     let _ = changes.send(());
                 });
             }
@@ -781,24 +806,38 @@ impl FastPairBatteryProvider {
         let _ = self.changes.send(());
     }
 
-    pub async fn provision_from_catalog(&self, adapter: &Adapter, device: &Device) -> Result<()> {
+    pub async fn provision_from_catalog(
+        &self,
+        adapter: &Adapter,
+        device: &Device,
+        progress: &OperationProgress,
+    ) -> Result<()> {
         let (model_id, _) = self
             .wait_for_provisioning_metadata(device.address())
             .await?;
-        let model = self.catalog.get(&model_id)
-            .context("trusted Fast Pair model metadata is missing; configure /etc/bluetooth/fast-pair-models.json")?;
-        self.provision_account_key(adapter, device, &model.anti_spoofing_public_key)
+        let model = self.catalog.get(&model_id).ok_or_else(|| {
+            say(
+                Trouble::NoMetadata,
+                "fast-pair-models.json says nothing of this model",
+            )
+        })?;
+        self.provision_account_key(adapter, device, &model.anti_spoofing_public_key, progress)
             .await
     }
 
-    pub async fn auto_provision(&self, adapter: &Adapter, device: &Device) -> Result<()> {
+    pub async fn auto_provision(
+        &self,
+        adapter: &Adapter,
+        device: &Device,
+        progress: &OperationProgress,
+    ) -> Result<()> {
         if self.catalog.is_empty() {
             return Ok(());
         }
         let key = self
             .identities
             .device_key(device.adapter_name(), device.address());
-        if !self.controls_enabled(&key) || self.account_keys.get(&key).is_some() {
+        if !self.controls_enabled(&key) || self.keyring.key(&key).is_some() {
             return Ok(());
         }
         let uuids = device.uuids().await?.unwrap_or_default();
@@ -809,7 +848,7 @@ impl FastPairBatteryProvider {
             .wait_for_provisioning_metadata(device.address())
             .await?;
         if let Some(model) = self.catalog.get(&model_id) {
-            self.provision_account_key(adapter, device, &model.anti_spoofing_public_key)
+            self.provision_account_key(adapter, device, &model.anti_spoofing_public_key, progress)
                 .await?;
         }
         Ok(())
@@ -836,18 +875,18 @@ impl FastPairBatteryProvider {
     }
 
     pub async fn set_multipoint(&self, device: &Device, enabled: bool) -> Result<()> {
-        let capability = self
+        let can_be_set = self
             .runtime
             .read()
             .await
             .get(&device.address())
             .and_then(|state| state.multipoint)
-            .context("Fast Pair multipoint capability has not been reported")?;
-        if !capability.supported {
-            bail!("Fast Pair Audio Switch is not supported by this device");
-        }
-        if !capability.configurable {
-            bail!("multipoint cannot be changed on this device");
+            .is_some_and(|it| it.supported && it.configurable);
+        if !can_be_set {
+            return Err(say(
+                Trouble::NoControl,
+                "the device has no multipoint that can be set",
+            ));
         }
         self.send_authenticated(
             device,
@@ -858,14 +897,19 @@ impl FastPairBatteryProvider {
         .await
     }
 
-    pub async fn set_noise_control(&self, device: &Device, mode: &str) -> Result<()> {
+    pub async fn set_noise_control(&self, device: &Device, mode: NoiseMode) -> Result<()> {
         self.validate_control(device).await?;
         let frame = {
             let runtime = self.runtime.read().await;
             let state = runtime
                 .get(&device.address())
                 .and_then(|state| state.noise_control.as_ref())
-                .context("Fast Pair ANC state has not been reported")?;
+                .ok_or_else(|| {
+                    say(
+                        Trouble::NoControl,
+                        "the device has not reported a noise control",
+                    )
+                })?;
             noise_control_frame(state, mode)?
         };
         self.pending_commands
@@ -880,31 +924,48 @@ impl FastPairBatteryProvider {
             .await
     }
 
+    /// Gives the device an account key, and the keyring the same one. If the keyring cannot
+    /// take one, this waits for it as long as the device would take one.
     pub async fn provision_account_key(
         &self,
         adapter: &Adapter,
         device: &Device,
         anti_spoofing_key: &str,
+        progress: &OperationProgress,
     ) -> Result<()> {
-        ensure!(
-            device.is_paired().await? && !device.is_blocked().await?,
-            "pair and unblock the device before provisioning Fast Pair"
-        );
+        if !device.is_paired().await? {
+            return Err(say(Trouble::NotPaired, "only a paired device takes a key"));
+        }
+        if device.is_blocked().await? {
+            return Err(say(Trouble::Blocked, "a blocked device takes no key"));
+        }
         let key = self
             .identities
             .device_key(device.adapter_name(), device.address());
-        ensure!(
-            self.account_keys.get(&key).is_none(),
-            "Fast Pair account key is already provisioned"
-        );
-        ensure!(
-            self.paired_at
-                .read()
-                .await
-                .get(&key)
-                .is_some_and(|start| start.elapsed() < Duration::from_secs(60)),
-            "Fast Pair retroactive provisioning requires pairing within the last minute; re-pair the device"
-        );
+        let no_key_yet = || {
+            if self.keyring.key(&key).is_some() {
+                return Err(say(Trouble::HasKey, "the device has an account key"));
+            }
+            Ok(())
+        };
+        no_key_yet()?;
+        let paired_at = self.paired_at.read().await.get(&key).copied();
+        let until = paired_at
+            .map(|start| start + PAIRING_WINDOW)
+            .filter(|until| *until > Instant::now())
+            .ok_or_else(|| {
+                say(
+                    Trouble::NotJustPaired,
+                    "a device takes a key only within a minute after it was paired",
+                )
+            })?;
+        // Before anything is given to the device: it would have a key that nobody else has.
+        self.keyring
+            .opened(until, || progress(Stage::WaitingForKeyring))
+            .await?;
+        // Only now it is certain that there is none.
+        no_key_yet()?;
+        progress(Stage::Running);
         let (model_id, ble_address) = self
             .wait_for_provisioning_metadata(device.address())
             .await?;
@@ -925,7 +986,13 @@ impl FastPairBatteryProvider {
             .promote_device(device.adapter_name(), device.address());
         self.identities.flush().await?;
         let account_key = write_account_key(&account_key_characteristic, &shared_key).await?;
-        self.account_keys.insert(device_key, account_key)?;
+        // If this fails, the device has a key that nobody else has. That does no harm, and the
+        // next try gives it another one. It is not said as `KeyringLocked` or `KeyringAway`:
+        // with those, nothing was given to the device.
+        let saved = self.keyring.save(&device_key, account_key).await;
+        saved.map_err(|error| {
+            anyhow::anyhow!("the device has a key, and the keyring has not: {error:#}")
+        })?;
         tracing::info!(
             peer = %peer(device.address()),
             model_id = %hex::encode(model_id),
@@ -954,7 +1021,12 @@ impl FastPairBatteryProvider {
             }
         })
         .await
-        .context("timed out waiting for Fast Pair retroactive-pairing metadata")
+        .map_err(|_| {
+            say(
+                Trouble::Late,
+                "the device did not say in time what model it is",
+            )
+        })
     }
 
     fn controls_enabled(&self, device_key: &str) -> bool {
@@ -964,19 +1036,27 @@ impl FastPairBatteryProvider {
     }
 
     async fn validate_control(&self, device: &Device) -> Result<String> {
-        ensure!(
-            device.is_paired().await?
-                && device.is_connected().await?
-                && !device.is_blocked().await?,
-            "Fast Pair controls require a connected, paired, unblocked device"
-        );
+        if !device.is_paired().await? {
+            return Err(say(Trouble::NotPaired, "controls need a paired device"));
+        }
+        if device.is_blocked().await? {
+            return Err(say(
+                Trouble::Blocked,
+                "controls need a device that is not blocked",
+            ));
+        }
+        if !device.is_connected().await? {
+            return Err(say(Trouble::NoControl, "controls need a connected device"));
+        }
         let key = self
             .identities
             .device_key(device.adapter_name(), device.address());
-        ensure!(
-            self.controls_enabled(&key),
-            "Fast Pair controls are disabled for this device"
-        );
+        if !self.controls_enabled(&key) {
+            return Err(say(
+                Trouble::ControlsOff,
+                "the controls of Fast Pair are switched off for this device",
+            ));
+        }
         Ok(key)
     }
 
@@ -995,17 +1075,22 @@ impl FastPairBatteryProvider {
             .await
             .get(&address)
             .and_then(|state| state.session_nonce)
-            .context("Fast Pair session nonce is unavailable")?;
-        let account_key = self.account_keys.get(&device_key).context(
-            "Fast Pair account key is unavailable; pair or provision this device through bt-daemon",
-        )?;
+            .ok_or_else(|| say(Trouble::NoControl, "the device has begun no session"))?;
+        let account_key = self.keyring.key(&device_key).ok_or_else(|| {
+            let why = match self.keyring.seen() {
+                KeyringSeen::Open => Trouble::NoControl,
+                KeyringSeen::Locked => Trouble::KeyringLocked,
+                KeyringSeen::Away => Trouble::KeyringAway,
+            };
+            say(why, "there is no account key for this device")
+        })?;
         let mut message_nonce = [0_u8; 8];
         UnwrapErr(SysRng).fill_bytes(&mut message_nonce);
         let frame = commands::authenticated_frame(
             group,
             code,
             message,
-            &account_key,
+            account_key.reveal_secret(),
             &session_nonce,
             &message_nonce,
         )?;

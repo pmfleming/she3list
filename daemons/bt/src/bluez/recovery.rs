@@ -10,16 +10,21 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bluer::agent::AgentHandle;
 use bt_api::{
+    bluetooth::After,
     model::Snapshot,
-    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange},
+    refusals::Trouble,
+    requests::PromptEnd,
 };
 use futures::StreamExt;
+use shelllist_daemon_tokio::frames::say;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::{
     Config,
-    backend::{BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
+    backend::{BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
     identity::DeviceIdentityRegistry,
+    keyring::Keyring,
     management::ManagementStore,
     pairing::PairingBroker,
     task::{Stopping, within},
@@ -59,6 +64,8 @@ pub struct RecoveringBackend {
     current: RwLock<Option<Arc<BluezBackend>>>,
     identities: Arc<DeviceIdentityRegistry>,
     management: Arc<ManagementStore>,
+    /// Of the session, and so not of a generation.
+    keyring: Arc<Keyring>,
     changes: broadcast::Sender<()>,
     agent: Mutex<Option<AgentHandle>>,
     available: AtomicBool,
@@ -78,6 +85,7 @@ impl RecoveringBackend {
             identities: DeviceIdentityRegistry::configured(config)?,
             management: Arc::new(ManagementStore::configured(config)?),
             config: config.clone(),
+            keyring: Arc::new(Keyring::new(changes.clone())),
             changes,
             agent: Mutex::new(None),
             available: AtomicBool::new(false),
@@ -107,6 +115,10 @@ impl RecoveringBackend {
         Arc::clone(&self.identities)
     }
 
+    pub(crate) fn keyring(&self) -> Arc<Keyring> {
+        Arc::clone(&self.keyring)
+    }
+
     fn current(&self) -> Result<Arc<BluezBackend>> {
         let current = self
             .current
@@ -117,7 +129,7 @@ impl RecoveringBackend {
         {
             return Ok(Arc::clone(backend));
         }
-        Err(BackendErrorKind::Unavailable.error("BlueZ is recovering"))
+        Err(say(Trouble::BluezAway, "BlueZ is recovering"))
     }
 
     fn forward_changes(&self, backend: Arc<BluezBackend>) {
@@ -194,7 +206,7 @@ impl RecoveringBackend {
 
     fn invalidate(&self, pairing: &PairingBroker) {
         self.available.store(false, Ordering::Release);
-        pairing.cancel_all("bluez-unavailable");
+        pairing.cancel_all(PromptEnd::BluezAway);
         let _ = self.changes.send(());
     }
 
@@ -299,6 +311,7 @@ impl RecoveringBackend {
                     session,
                     Arc::clone(&self.identities),
                     Arc::clone(&self.management),
+                    Arc::clone(&self.keyring),
                     &self.config,
                 )
                 .await?,
@@ -343,12 +356,12 @@ macro_rules! impl_recovering_backend {
 
 impl_recovering_backend! {
     fn snapshot() -> Snapshot;
-    fn set_powered(adapter_key: Option<&str>, powered: bool) -> Snapshot;
+    fn set_powered(adapter_key: Option<&str>, powered: bool) -> After;
     fn set_scanning(adapter_key: Option<&str>, enabled: bool) -> Snapshot;
     fn adapter_operation(adapter_key: &str, operation: &AdapterOperation) -> ();
-    fn update_management(change: &Param<ManagementChange>) -> Snapshot;
-    fn update_device_policy(device_key: &str, change: &Param<DevicePolicyChange>) -> Snapshot;
+    fn update_management(change: &ManagementChange) -> After;
+    fn update_device_policy(device_key: &str, change: &DevicePolicyChange) -> After;
     fn obex_target(device_key: &str) -> ObexTarget;
     fn obex_remote(source: &str, destination: &str) -> ObexRemote;
-    fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> Snapshot;
+    fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> After;
 }

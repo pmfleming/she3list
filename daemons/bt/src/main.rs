@@ -1,17 +1,13 @@
 use std::{
     io::{IsTerminal, Write},
     process::ExitCode,
-    sync::Arc,
 };
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
-use bt_daemon::{
-    Config, api, audio, backend::BluetoothBackend, bluez::BluezBackend, client, daemon,
-    log::WithoutAddresses,
-};
+use bt_daemon::{Config, log::WithoutAddresses, probe};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -22,24 +18,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the session D-Bus service.
+    /// Run the daemon of this session.
     Daemon,
-    /// Bridge a frontend-owned JSON Lines session through the D-Bus daemon.
-    Client,
-    /// Verify BlueZ access and print the current bt-api snapshot.
+    /// Ask BlueZ, and print the adapters and the devices.
     ProbeBluez,
-    /// Print stable protocol metadata and fixtures.
-    Debug {
-        #[command(subcommand)]
-        command: DebugCommand,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-enum DebugCommand {
-    ProtocolRegistry,
-    ContractFixture,
-    AudioProbe,
+    /// Ask PipeWire, and print the devices that have sound.
+    ProbeAudio,
 }
 
 // The daemon has threads of its own.
@@ -73,25 +57,11 @@ async fn run() -> Result<()> {
             let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
             bt_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
-        Command::Client => client::run().await,
-        Command::ProbeBluez => {
-            let bluez = Arc::new(BluezBackend::new(&Config::from_environment()).await?);
-            bluez.start_monitoring();
-            let backend: Arc<dyn BluetoothBackend> = bluez;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&api::probe(&*backend).await)?
-            );
-            Ok(())
-        }
-        Command::Debug { command } => {
-            let value = match command {
-                DebugCommand::ProtocolRegistry => bt_api::registry(),
-                DebugCommand::ContractFixture => daemon::contract_fixture()?,
-                DebugCommand::AudioProbe => serde_json::to_value(audio::probe()?)?,
-            };
-            println!("{}", serde_json::to_string_pretty(&value)?);
-            Ok(())
-        }
+        Command::ProbeBluez => print(&probe::bluez(&Config::from_environment()).await?),
+        Command::ProbeAudio => print(&probe::sound()?),
     }
+}
+
+fn print(text: &str) -> Result<()> {
+    Ok(std::io::stdout().write_all(text.as_bytes())?)
 }

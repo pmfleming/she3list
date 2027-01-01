@@ -2,6 +2,7 @@ use super::{
     Cell, Completion, DeviceIdentity, ProfileChange, ProfileDevice, parse_profile,
     profile_parameter,
 };
+use bt_api::audio::ProfileMode;
 use pipewire::{
     main_loop::MainLoopRc,
     spa::{
@@ -23,27 +24,42 @@ fn profile_pods_expose_typed_metadata_and_reject_invalid_shapes() {
     for (name, mode, description, codec) in [
         (
             "a2dp-sink",
-            "high-fidelity",
+            ProfileMode::HighFidelity,
             "High Fidelity (codec AAC)",
             None,
         ),
         (
             "a2dp-sink-aac",
-            "high-fidelity",
+            ProfileMode::HighFidelity,
             "Hoge kwaliteit",
             Some("aac"),
         ),
-        ("bap-sink-lc3", "le-audio", "LE Audio", Some("lc3")),
-        ("bap-duplex", "le-audio", "LE Audio duplex", None),
-        ("asha-sink", "hearing-aid", "Hearing aid", None),
-        ("headset-head-unit-msbc", "headset", "Headset", Some("msbc")),
-        ("headset-head-unit", "headset", "Headset", None),
-        ("handsfree-head-unit", "headset", "codec ", None),
-        ("off", "off", "codec )", None),
-        ("", "other", "", None),
-        ("a2dp", "other", "Bare prefix", None),
-        ("off-extra", "other", "Not off", None),
-        ("A2DP-sink", "other", "Case-sensitive identifier", None),
+        (
+            "bap-sink-lc3",
+            ProfileMode::LeAudio,
+            "LE Audio",
+            Some("lc3"),
+        ),
+        ("bap-duplex", ProfileMode::LeAudio, "LE Audio duplex", None),
+        ("asha-sink", ProfileMode::HearingAid, "Hearing aid", None),
+        (
+            "headset-head-unit-msbc",
+            ProfileMode::Headset,
+            "Headset",
+            Some("msbc"),
+        ),
+        ("headset-head-unit", ProfileMode::Headset, "Headset", None),
+        ("handsfree-head-unit", ProfileMode::Headset, "codec ", None),
+        ("off", ProfileMode::Off, "codec )", None),
+        ("", ProfileMode::Other, "", None),
+        ("a2dp", ProfileMode::Other, "Bare prefix", None),
+        ("off-extra", ProfileMode::Other, "Not off", None),
+        (
+            "A2DP-sink",
+            ProfileMode::Other,
+            "Case-sensitive identifier",
+            None,
+        ),
     ] {
         let availability = if name == "off" {
             sys::SPA_PARAM_AVAILABILITY_no

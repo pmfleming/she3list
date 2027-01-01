@@ -1258,7 +1258,6 @@ name = "bt-api"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "shelllist-daemon-core",
 ]
 

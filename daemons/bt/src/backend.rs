@@ -1,80 +1,53 @@
-use std::{error::Error, fmt, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use bt_api::{
+    bluetooth::After,
     model::Snapshot,
-    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
-    replies::ErrorCode,
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange},
+    refusals::{Fault, Trouble},
+    requests::Stage,
 };
+use shelllist_daemon_core::socket::Refused;
+use shelllist_daemon_tokio::frames::refusal;
 
-/// Thread-safe callback for non-sensitive operation stage names.
-pub type OperationProgress = Arc<dyn Fn(&'static str) + Send + Sync>;
+/// Is told how far an operation is.
+pub type OperationProgress = Arc<dyn Fn(Stage) + Send + Sync>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Stable failure categories used to derive bt-api codes and retryability.
-pub enum BackendErrorKind {
-    Timeout,
-    DeviceUnavailable,
-    Rejected,
-    Unavailable,
-    InvalidInput,
-    OperationFailed,
-}
-
-impl BackendErrorKind {
-    pub const fn code(self) -> ErrorCode {
-        match self {
-            Self::Timeout => ErrorCode::Timeout,
-            Self::DeviceUnavailable => ErrorCode::DeviceUnavailable,
-            Self::Rejected => ErrorCode::Rejected,
-            Self::Unavailable => ErrorCode::BluezUnavailable,
-            Self::InvalidInput => ErrorCode::ValidationError,
-            Self::OperationFailed => ErrorCode::OperationFailed,
-        }
-    }
-
-    pub const fn retryable(self) -> bool {
-        matches!(self.code().retryable(), Some(true))
-    }
-
-    /// Wraps `message` as a classified failure of this kind.
-    pub fn error(self, message: impl Into<String>) -> anyhow::Error {
-        BackendError::new(self, message).into()
+/// Why something that was begun failed. What is no [`Trouble`] gets a ticket, and the journal
+/// has its sentence.
+pub(crate) fn fault(error: anyhow::Error) -> Fault {
+    match refusal::<Trouble>(error) {
+        Refused::Said(why) => Fault::Said(why),
+        Refused::Failed { ticket } => Fault::Failed { ticket },
+        // No backend says these. They are here so that one that does is not misread.
+        Refused::Invalid { .. } => Fault::Said(Trouble::NotTaken),
+        Refused::NotDone(_) => Fault::Said(Trouble::Rejected),
+        Refused::Unknown(_) => Fault::Said(Trouble::Late),
     }
 }
 
-#[derive(Debug)]
-/// A classified backend failure whose kind survives additional anyhow context.
-pub struct BackendError {
-    pub kind: BackendErrorKind,
-    message: String,
-}
-
-impl BackendError {
-    pub fn new(kind: BackendErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
+/// A refusal in the words of another method.
+pub(crate) fn said_as<E, F>(refused: Refused<E>, word: impl FnOnce(E) -> F) -> Refused<F> {
+    match refused {
+        Refused::Said(why) => Refused::Said(word(why)),
+        Refused::Invalid { field, rule } => Refused::Invalid { field, rule },
+        Refused::NotDone(why) => Refused::NotDone(why),
+        Refused::Unknown(why) => Refused::Unknown(why),
+        Refused::Failed { ticket } => Refused::Failed { ticket },
     }
 }
 
-impl fmt::Display for BackendError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl Error for BackendError {}
-
-/// A parameter that the backend has come to. A wrong one is refused as wrong input.
-pub(crate) fn needed<T>(param: &Param<T>) -> Result<&T> {
-    param
-        .get()
-        .map_err(|refused| BackendErrorKind::InvalidInput.error(refused))
+/// The state after a change that was made. That it cannot be read takes nothing back.
+pub(crate) fn after(snapshot: Result<Snapshot>) -> After {
+    snapshot
+        .inspect_err(|error| {
+            tracing::warn!(error = %format!("{error:#}"), "the state after a change cannot be read");
+        })
+        .ok()
 }
 
 #[derive(Debug, Clone)]
@@ -94,24 +67,28 @@ pub struct ObexRemote {
 #[async_trait]
 /// Injectable Bluetooth backend used by request coordinators and hardware-free tests.
 /// Implementations must validate current hardware state, even when a prior snapshot
-/// advertised an operation as available. Adapter setters return the write acknowledgement
-/// separately from snapshot reads, so a failed read cannot erase a known applied write.
+/// advertised an operation as available.
+///
+/// What goes wrong in a way that a caller has to know is a [`Trouble`], carried by
+/// [`say`](shelllist_daemon_tokio::frames::say). A change that was made is no failure, also if
+/// the state after it cannot be read: then there is none in the answer.
 pub trait BluetoothBackend: Send + Sync {
     fn subscribe_changes(&self) -> broadcast::Receiver<()>;
     async fn snapshot(&self) -> Result<Snapshot>;
-    async fn set_powered(&self, adapter_key: Option<&str>, powered: bool) -> Result<Snapshot>;
+    async fn set_powered(&self, adapter_key: Option<&str>, powered: bool) -> Result<After>;
+    /// Here the state is needed: it says which adapters search.
     async fn set_scanning(&self, adapter_key: Option<&str>, enabled: bool) -> Result<Snapshot>;
     async fn adapter_operation(
         &self,
         adapter_key: &str,
         operation: &AdapterOperation,
     ) -> Result<()>;
-    async fn update_management(&self, change: &Param<ManagementChange>) -> Result<Snapshot>;
+    async fn update_management(&self, change: &ManagementChange) -> Result<After>;
     async fn update_device_policy(
         &self,
         device_key: &str,
-        change: &Param<DevicePolicyChange>,
-    ) -> Result<Snapshot>;
+        change: &DevicePolicyChange,
+    ) -> Result<After>;
     /// Persist only, without reacquiring the caller-held device gate.
     fn remember_audio_profile(&self, _device_key: &str, _profile_key: &str) -> Result<()> {
         anyhow::bail!("audio profile persistence is unavailable")
@@ -123,5 +100,5 @@ pub trait BluetoothBackend: Send + Sync {
         device_key: &str,
         operation: &DeviceOperation,
         progress: OperationProgress,
-    ) -> Result<Snapshot>;
+    ) -> Result<After>;
 }

@@ -5,6 +5,8 @@
 //! of kind, sequence, length and payload. Only the v2 command set (WF-1000XM4
 //! and newer; eight-byte init reply) is handled here.
 use anyhow::{Context, Result, bail, ensure};
+use bt_api::{model::NoiseMode, refusals::Trouble};
+use shelllist_daemon_tokio::frames::say;
 
 use crate::framing::{self, DelimitedFrames};
 
@@ -24,7 +26,11 @@ pub(super) const NC_ASM_NOTIFY: u8 = 0x69;
 /// NC/ASM inquired types. 0x17 is the newer variant (wind-noise capable models,
 /// WF-1000XM5); 0x15 is the older one. Query 0x17 last so it wins when both answer.
 const NC_ASM_TYPES: [u8; 2] = [0x15, 0x17];
-pub(super) const MODES: [&str; 3] = ["transparent", "off", "noise-cancelling"];
+pub(super) const MODES: [NoiseMode; 3] = [
+    NoiseMode::Transparent,
+    NoiseMode::Off,
+    NoiseMode::NoiseCancelling,
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Frame {
@@ -97,12 +103,12 @@ pub(super) struct NcAsm {
 
 impl NcAsm {
     /// Wind-noise reduction has no vendor-neutral mode, so it reports as unknown.
-    pub fn active_mode(&self) -> Option<&'static str> {
+    pub fn active_mode(&self) -> Option<NoiseMode> {
         match (self.enabled, self.ambient, self.wind) {
-            (false, _, _) => Some("off"),
+            (false, _, _) => Some(NoiseMode::Off),
             (true, _, Some(0x03 | 0x05)) => None,
-            (true, true, _) => Some("transparent"),
-            (true, false, _) => Some("noise-cancelling"),
+            (true, true, _) => Some(NoiseMode::Transparent),
+            (true, false, _) => Some(NoiseMode::NoiseCancelling),
         }
     }
 }
@@ -142,14 +148,17 @@ pub(super) fn decode_nc_asm(payload: &[u8]) -> Result<NcAsm> {
     })
 }
 
-pub(super) fn nc_asm_payload(state: &NcAsm, mode: &str) -> Result<Vec<u8>> {
+pub(super) fn nc_asm_payload(state: &NcAsm, mode: NoiseMode) -> Result<Vec<u8>> {
     let (enabled, ambient) = match mode {
-        "noise-cancelling" => (1, 0),
-        "transparent" => (1, 1),
-        "off" => (0, 0),
-        _ => bail!(
-            "unsupported Sony noise-control mode {mode}; expected transparent, off, or noise-cancelling"
-        ),
+        NoiseMode::NoiseCancelling => (1, 0),
+        NoiseMode::Transparent => (1, 1),
+        NoiseMode::Off => (0, 0),
+        NoiseMode::Adaptive => {
+            return Err(say(
+                Trouble::NoControl,
+                "the headphones have no adaptive mode",
+            ));
+        }
     };
     // 0x01 marks a settled change; the Sony app sends 0x00 while a slider moves.
     let mut payload = vec![NC_ASM_SET, state.inquired, 0x01, enabled, ambient];
@@ -162,7 +171,7 @@ pub(super) fn nc_asm_payload(state: &NcAsm, mode: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameDecoder, decode_nc_asm, encode, nc_asm_payload};
+    use super::{FrameDecoder, NoiseMode, decode_nc_asm, encode, nc_asm_payload};
 
     // Captured from a WF-1000XM5 (firmware reply 01 00 03 00 30 18 00 00).
     const XM5_NC: [u8; 7] = [0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x14];
@@ -212,17 +221,21 @@ mod tests {
     #[test]
     fn nc_asm_modes_preserve_layout_voice_and_level_and_reject_invalid_reports() {
         for (report, active, tail) in [
-            (&XM5_NC[..], Some("noise-cancelling"), &[0, 20][..]),
+            (&XM5_NC[..], Some(NoiseMode::NoiseCancelling), &[0, 20][..]),
             (&[0x69, 0x17, 1, 1, 0, 3, 1, 10], None, &[2, 1, 10]),
             (&[0x69, 0x17, 1, 1, 0, 5, 1, 10], None, &[2, 1, 10]),
-            (&[0x67, 0x15, 1, 0, 1, 0, 20], Some("off"), &[0, 20]),
+            (
+                &[0x67, 0x15, 1, 0, 1, 0, 20],
+                Some(NoiseMode::Off),
+                &[0, 20],
+            ),
         ] {
             let state = decode_nc_asm(report).unwrap();
             assert_eq!(state.active_mode(), active);
             for (mode, enabled, ambient) in [
-                ("transparent", 1, 1),
-                ("off", 0, 0),
-                ("noise-cancelling", 1, 0),
+                (NoiseMode::Transparent, 1, 1),
+                (NoiseMode::Off, 0, 0),
+                (NoiseMode::NoiseCancelling, 1, 0),
             ] {
                 let mut expected = vec![0x68, report[1], 1, enabled, ambient];
                 expected.extend_from_slice(tail);
@@ -230,7 +243,7 @@ mod tests {
                 expected[0] = 0x69;
                 assert_eq!(decode_nc_asm(&expected).unwrap().active_mode(), Some(mode));
             }
-            assert!(nc_asm_payload(&state, "adaptive").is_err());
+            assert!(nc_asm_payload(&state, NoiseMode::Adaptive).is_err());
         }
         for invalid in [
             &[0x67, 0x17, 1, 1, 0, 0][..],
