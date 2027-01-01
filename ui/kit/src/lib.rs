@@ -6,7 +6,8 @@
 //! [`seam`] says what the interaction engine has to connect.
 //!
 //! What a component is, its name, how it stands and what it reports, it says in one
-//! place, see [`declare`].
+//! place, see [`declare`]. How one is written is in `WRITING.md`, all of them are in
+//! `COMPONENTS.md`.
 //!
 //! Everything is drawn from [`tokens`] and the icons generated from `design/`.
 

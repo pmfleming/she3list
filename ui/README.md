@@ -7,7 +7,7 @@ layer-shell windows on Hyprland.
 |---|---|
 | `design/` | Tokens, icons and the font, and where they come from. |
 | `ui/platform` | Everything between GPUI and Hyprland: bars, panels, the keyboard, global shortcuts, monitors. |
-| `ui/kit` | The components. Plain data in, events out. |
+| `ui/kit` | The components. Plain data in, events out. All of them are in its `COMPONENTS.md`, how one is written in `WRITING.md`, the words for their fields in `WORDS.md`. |
 | `ui/kit-core` | The keyboard engine: every rule about keys, focus, drafts, questions and messages. Pure Rust with nothing else in it, see its `ENGINE.md`; its contracts stand on the code, see `SPECS.md`. |
 | `ui/client` | The connection to a daemon: typed requests and events, on `async-io`. No GPUI in it. |
 | `ui/client-gpui` | Between that and a panel: answers and events on GPUI's thread. |
@@ -43,6 +43,10 @@ gallery ► kit, sample, the panels
   pressed, pointed at or typed. What a press means, where the focus goes, drafts
   and modes belong to `kit-core`. `ui/kit/src/seam.rs` lists what is
   connected, type by type.
+- **A component says what it is in one place.** `Component::describe` in
+  `ui/kit/src/declare.rs` turns its data into what kind of thing it is, its name, its
+  state, why it sleeps, and what it reports. What assistive technology is told, what a
+  press reports and `ui/kit/COMPONENTS.md` all come from there.
 - **The frame does not decide either.** It turns GPUI's events into the engine's
   inputs and draws the engine's state. If the screen does something the engine did
   not say, that is a fault in `ui/frame`, and the parity test is there to find it.
@@ -230,8 +234,11 @@ The flake builds the dependencies by themselves and keeps them. The first
 `nix build` took 15 minutes on a busy laptop, and one after a small change in
 `ui/kit` 25 seconds.
 
-- **Components** are tested with `#[gpui::test]`: what they report, and all of the
-  text field.
+- **Components** are tested with `#[gpui::test]`: what they report, what they say of
+  themselves, what a screen reader hears of it, and all of the text field.
+- **The rules of the kit** are tests that read its sources. `ui/kit/WRITING.md` lists them.
+  `ui/kit/COMPONENTS.md` is written from the sources too; after a change there:
+  `KIT_KEEP=1 ./dev cargo test --locked -p kit --test documents`.
 - **Parity** (`ui/frame/tests/parity`) puts a panel into a GPUI window and works it
   with real keys, a real pointer and GPUI's clock, with the bare engine beside it.
   After every step both engines must be the same down to their private state, must
@@ -273,7 +280,8 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    lists. `seam.rs` has the types of what the daemon tells and is asked. `Model::hear`
    takes news, `Model::wish` what the person wants, `Model::pass` that time has passed;
    each gives back what to ask and what to say. `Model::why` is the one place that knows
-   when something cannot be done. `show.rs` works out what is to be seen. The time is an
+   when something cannot be done. Its sentences have at most 8 words, a name that is filled
+   in counted as one. `show.rs` works out what is to be seen. The time is an
    argument everywhere. `Model::due` says when to call `pass`
    next. After a call nothing may be due any more, whatever the state, also while the daemon
    is gone; otherwise the panel wakes a thousand times a second and nobody sees it. Have
@@ -286,7 +294,8 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    There is one way from a change to the screen, `Media::after`: send what is asked,
    then `redrawn`, which compares the record with what the engine has and answers with
    `Follow`, `Rows` or `Show`.
-5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery.
+5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery, as
+   [`ui/kit/WRITING.md`](kit/WRITING.md) says. Look into `ui/kit/COMPONENTS.md` first.
 6. **The gallery**: a line in `ui/gallery/src/scenes.rs` for its states. Compare them with
    the design's drawings in private (`tests/reference.rs`).
 7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the

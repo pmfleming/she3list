@@ -2,7 +2,8 @@
 
 One word and one type for each idea that more than one component has. A new component
 takes its field names from here. The engine's words, such as row, page, marker and
-draft, are in `ui/kit-core/ENGINE.md`, section 1.
+draft, are in `ui/kit-core/ENGINE.md`, section 1. `tests/rules.rs` reads the tables and holds
+the fields to them; how a component is written is in [WRITING.md](WRITING.md).
 
 ## Words
 
