@@ -887,6 +887,8 @@ impl Battery {
         // say by itself that it is saved.
         for field in &mut all {
             field.acts = true;
+            // Tab keeps what is in the hand. In these two nothing is, they are only read.
+            field.tab_keeps = ![MOMENT, APPS].contains(&field.id);
         }
         all
     }
@@ -917,12 +919,15 @@ impl Battery {
         it
     }
 
-    /// The value of a picture in words. While it is open that is what the hand has.
+    /// The value a picture is drawn with, in words: not what the hand has done with it. The
+    /// engine would take that for news of the field, see "News for an open edit" in
+    /// `ENGINE.md`. It is told of it as of what was typed, see `truth`.
     fn value_of(&self, id: FieldId) -> String {
         let voice = self.voice();
         let model = &self.model;
         if self.open == Some(id) {
-            return voice.draft().unwrap_or_default();
+            let unmoved = model.draft.and_then(|it| voice.draft_of(it.unmoved()));
+            return unmoved.unwrap_or_default();
         }
         let charge = |line| {
             model
@@ -1420,7 +1425,11 @@ impl Battery {
             if open && self.touched && !is_own(field.id) {
                 continue;
             }
-            acts.push(Act::Put(field.id, field.control.value()));
+            let value = match self.voice().draft() {
+                Some(draft) if open && is_own(field.id) => Value::Own(letters(&draft)),
+                _ => field.control.value(),
+            };
+            acts.push(Act::Put(field.id, value));
             if is_own(field.id) {
                 acts.push(Act::Wrong(field.id, open && self.model.rule().is_some()));
             }

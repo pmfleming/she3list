@@ -211,11 +211,11 @@ battery:
 
 A number is moved with ↑ ↓ (Shift: five), typed, or dragged on the battery. A press on
 the number itself opens it for typing. The hand that goes far to the side puts the old
-value back. Only Enter and letting go save today: Escape and Tab both drop what is in the
-hand, because the engine tells a panel the same for the two. It is decided that Tab and Shift
-Tab save it and go on (section 5), but that is not yet built. A number that cannot be stays
-in the hand after Enter, and the line says why. So does one for which an earlier one is still
-being saved, and one that is entered while the service is away for a moment. The battery is
+value back, and so does Escape. Enter and letting go save it. Tab and Shift Tab save it too, and
+go on to the next field or the one before; this holds for the choices beside the numbers as
+well. A number that cannot be stays in the hand after Enter or Tab, and the line says why. So
+does one for which an earlier one is still being saved, and one that is entered while the
+service is away for a moment. The battery is
 drawn with the number in the hand, but with the one that is saved as long as the former cannot
 be, for there is no place for it (the picture `stopwrong`); what is in force and what is
 foretold wait until it is saved.
@@ -637,8 +637,9 @@ one, and where.
 
 One more answer was given for every panel. **What do Tab and Shift Tab do with what is in the
 hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
-the old value back. **Engine** (`ui/kit-core`): not built. Today they drop it here, see the
-numbers of *Levels* in section 1.
+the old value back. Built, for every field here that holds a setting, see the numbers of *Levels*
+in section 1. The history and the energy by app hold none: they are only read, and Tab leaves
+them.
 
 ## 6. Waiting for the owner
 

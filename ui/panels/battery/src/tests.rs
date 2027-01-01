@@ -1851,6 +1851,91 @@ fn a_number_stays_in_the_hand_while_the_service_is_away() {
     }
 }
 
+/// Tab and Shift Tab keep what is in the hand, as Enter does, and go on to the next field
+/// or the one before. Only Escape puts the old value back.
+#[test]
+fn tab_keeps_what_is_in_the_hand_and_goes_on() {
+    let all = [
+        (LEVELS, LIMITS, "9 5"),
+        (LEVELS, LOW, "2 4"),
+        (LEVELS, LOW_DOES, "right"),
+        (LEVELS, CRITICAL, "up"),
+        (LEVELS, RESERVE_AT, "up"),
+        (LEVELS, WARN, "up"),
+        (FIRST, ON_BATTERY, "right"),
+        (FIRST, LID, "right"),
+    ];
+    for (page, field, moved) in all {
+        let left = |key: &str| {
+            let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+            match page {
+                LEVELS => desk.keys("f7"),
+                _ => desk.click("row-5").keys("right"),
+            };
+            desk.mark(field).keys("enter").keys(moved).keys(key);
+            let marked = desk.look(|it| it.engine().field_id());
+            (desk.asked(), marked)
+        };
+        let (kept, marked) = left("enter");
+        assert_eq!((kept.len(), marked), (1, Some(field)), "{field:?}");
+        for key in ["tab", "shift-tab"] {
+            let (asked, marked) = left(key);
+            assert_eq!(asked, kept, "{field:?}, {key}");
+            assert_ne!(marked, Some(field), "{field:?}, {key}");
+        }
+        assert_eq!(left("escape"), (vec![], Some(field)), "{field:?}");
+    }
+}
+
+/// Tab past a field that nobody has changed asks for nothing, and neither does Tab in a
+/// picture that is only read.
+#[test]
+fn tab_past_what_nobody_has_changed_asks_for_nothing() {
+    for field in [LIMITS, LOW, LOW_DOES, RESERVE_AT, WARN] {
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(field).keys("enter tab");
+        assert_eq!(desk.asked(), vec![], "{field:?}");
+    }
+    let mut desk = Desk::open();
+    desk.keys("right").mark(MOMENT).keys("enter left left tab");
+    assert_eq!(desk.asked(), vec![]);
+    assert_ne!(desk.edits(), Some(MOMENT));
+}
+
+/// A number that cannot be is not kept by Tab either. It stays in the hand, as after Enter,
+/// and so does one that nobody can take now.
+#[test]
+fn tab_stays_with_a_number_that_cannot_be_kept() {
+    for key in ["enter", "tab", "shift-tab"] {
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(RESERVE_AT).keys("enter 9 9").keys(key);
+        assert_eq!((desk.asked(), desk.edits()), (vec![], Some(RESERVE_AT)));
+        desk.keys("escape");
+
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(LOW).keys("enter");
+        desk.tell(News::Down).keys("2 4").keys(key);
+        assert_eq!(desk.says(), "The service is away · Enter again soon");
+        assert_eq!((desk.asked(), desk.edits()), (vec![], Some(LOW)), "{key}");
+    }
+}
+
+/// The engine knows a number that was moved for one that was typed: it is not drawn as if
+/// the service held it.
+#[test]
+fn a_moved_number_is_a_change_to_the_engine() {
+    let changed = |desk: &Desk| desk.look(|it| it.engine().is_changed());
+    for (field, moved) in [(LIMITS, "up"), (LOW, "2 4"), (RESERVE_AT, "up")] {
+        let mut desk = Desk::with("limits=70-80 reserve=4:60:on");
+        desk.keys("f7").mark(field).keys("enter");
+        assert!(!changed(&desk), "{field:?}");
+        desk.keys(moved);
+        assert!(changed(&desk), "{field:?}");
+        desk.change(|_| {});
+        assert!(changed(&desk), "{field:?} after news of something else");
+    }
+}
+
 /// The reason for not sleeping is another one with each film, and the time that is left with
 /// each minute: a shell that runs for weeks does not keep them all.
 #[test]
@@ -1959,13 +2044,14 @@ fn a_level_that_is_not_known_is_not_wrong() {
 }
 
 /// `battery.page.same`: a field that is open and not changed follows what the daemon tells;
-/// after Escape, or Tab, every one does.
+/// after Escape every one does. Tab keeps what was chosen, as Enter does.
 #[test]
 fn an_open_field_gives_back_what_holds_now() {
     let lid = |desk: &Desk| LIDS[desk.chosen(LID)].0;
     for (moved, leaves) in [
         ("enter", "escape"),
         ("enter right", "escape"),
+        ("enter", "tab"),
         ("enter right", "tab"),
     ] {
         let mut desk = Desk::open();
@@ -1976,11 +2062,12 @@ fn an_open_field_gives_back_what_holds_now() {
             assert_eq!(lid(&desk), Lid::Lock, "nobody has changed it");
         }
         desk.keys(leaves);
-        assert_eq!(
-            (lid(&desk), desk.asked()),
-            (Lid::Lock, vec![]),
-            "{moved}, {leaves}"
-        );
+        let asked = desk.asked().len();
+        let after = match (moved, leaves) {
+            ("enter right", "tab") => (Lid::Hibernate, 1),
+            _ => (Lid::Lock, 0),
+        };
+        assert_eq!((lid(&desk), asked), after, "{moved}, {leaves}");
     }
 
     let warn = |desk: &Desk| {

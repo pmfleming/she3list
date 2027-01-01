@@ -246,6 +246,30 @@ impl IdleDraft {
     }
 }
 
+impl Draft {
+    /// The same with the old value. A place that is only read stays.
+    pub fn unmoved(mut self) -> Draft {
+        match &mut self {
+            Draft::Limits(draft) => {
+                draft.resume = Some(draft.before.0);
+                draft.stop = Some(draft.before.1);
+                draft.fresh = true;
+            }
+            Draft::Level(draft) => {
+                draft.at = Some(draft.before);
+                draft.fresh = true;
+            }
+            Draft::Idle(draft) => {
+                draft.pair = draft.before;
+                draft.from = draft.before;
+                draft.digits = None;
+            }
+            Draft::Moment(_) | Draft::App(_) => {}
+        }
+        self
+    }
+}
+
 impl Model {
     /// Takes the point of the history that is now. Without a battery there is no history.
     pub fn hold_moment(&mut self) {
@@ -362,22 +386,8 @@ impl Model {
 
     /// The old value is in the hand again.
     pub fn put_back(&mut self) {
-        match &mut self.draft {
-            Some(Draft::Limits(draft)) => {
-                draft.resume = Some(draft.before.0);
-                draft.stop = Some(draft.before.1);
-                draft.fresh = true;
-            }
-            Some(Draft::Level(draft)) => {
-                draft.at = Some(draft.before);
-                draft.fresh = true;
-            }
-            Some(Draft::Idle(draft)) => {
-                draft.pair = draft.before;
-                draft.from = draft.before;
-                draft.digits = None;
-            }
-            _ => {}
+        if let Some(draft) = &mut self.draft {
+            *draft = draft.unmoved();
         }
     }
 
