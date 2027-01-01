@@ -353,6 +353,7 @@ impl Model {
         self.look_at_errand(turn);
         self.note_told_of_levels(&before);
         self.look_at_levels(turn);
+        self.look_at_hand();
         self.look_at_gate(turn);
         if let Some(name) = stops {
             // What becomes of it is known only from the answer, if at all.

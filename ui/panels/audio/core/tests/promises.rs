@@ -249,8 +249,8 @@ fn a_leap_is_counted_from_what_is_told_after_the_answer() {
         m
     };
     let mut m = lowered();
-    assert_eq!(said(&key(&mut m, up())), Some(&Word::Why(Why::Ahead)));
-    assert_eq!(m.wait(id_of(&m, "Box")).unwrap().level, 80);
+    assert_eq!(key(&mut m, up()), Turn::nothing());
+    assert_eq!((m.hand.unwrap().typed, m.is_leap()), (Some(85), true));
     let mut m = lowered();
     assert_eq!(key(&mut m, LevelKey::Most).asks, vec![]);
     assert!(m.is_leap());
@@ -273,6 +273,65 @@ fn a_leap_is_counted_from_what_is_told_after_the_answer() {
     tell(&mut m, 3, to(15));
     m.drag(at(4), on(70));
     assert_eq!(level_of(&done(&mut m, 5, &turn)), 70);
+}
+
+/// `audio.level.leap`: a level in the hand that somebody else has made much quieter waits as
+/// a jump does, counted from what is heard now.
+#[test]
+fn a_level_that_others_made_much_quieter_waits() {
+    let to = |level| with(room(), "Box", |it| it.level = Some(level));
+    // Set to 80% by the hand, which still has it, and then to something else by another key.
+    // `shown`: a message has shown the 80%, or only the answer said so.
+    let lowered = |shown: bool, level| {
+        let mut m = panel_of(to(85));
+        m.take(at(0));
+        let turn = key(&mut m, down());
+        done(&mut m, 1, &turn);
+        if shown {
+            tell(&mut m, 2, to(80));
+        }
+        assert_eq!(tell(&mut m, 3, to(level)), Turn::nothing());
+        m
+    };
+    let state = |m: &Model| {
+        let hand = m.hand.unwrap();
+        (hand.level, hand.typed, m.is_leap())
+    };
+    for shown in [true, false] {
+        // 30% louder is none: the hand stays where it is.
+        assert_eq!(state(&lowered(shown, 50)), (80, None, false));
+        let mut m = lowered(shown, 20);
+        assert_eq!(state(&m), (20, Some(80), true), "shown: {shown}");
+        // Enter sets it, as it says.
+        assert_eq!(level_of(&keep(&mut m)), 80);
+        // Escape leaves what the other key has set.
+        let mut m = lowered(shown, 20);
+        give_back(&mut m);
+        let id = id_of(&m, "Box");
+        assert_eq!(m.level(id), Some(20));
+        // Step by step it is heard again once it is no jump any more.
+        let mut m = lowered(shown, 20);
+        for waits in [75, 70, 65, 60, 55] {
+            assert_eq!(key(&mut m, down()), Turn::nothing());
+            assert_eq!(state(&m), (20, Some(waits), true));
+        }
+        assert_eq!(level_of(&key(&mut m, down())), 50);
+    }
+    // What is heard goes on as it is told, while the jump waits. It may end by that.
+    let mut m = lowered(true, 20);
+    tell(&mut m, 4, to(45));
+    assert_eq!(state(&m), (45, Some(80), true));
+    tell(&mut m, 5, to(60));
+    assert_eq!(state(&m), (60, Some(80), false));
+    // A level that is on its way is not taken for what is heard.
+    let mut m = panel_of(to(85));
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    tell(&mut m, 1, to(20));
+    assert_eq!(state(&m), (80, None, false));
+    done(&mut m, 2, &turn);
+    tell(&mut m, 3, to(80));
+    assert_eq!(state(&m), (80, None, false));
 }
 
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.
@@ -390,7 +449,7 @@ fn escape_brings_back_what_was_there() {
     done(&mut m, 5, &turn);
     tell(&mut m, 6, with(room(), "Box", |it| it.level = Some(65)));
     tell(&mut m, 7, with(room(), "Box", |it| it.level = Some(20)));
-    assert_eq!(m.level(id_of(&m, "Box")), Some(65), "the hand has it");
+    assert_eq!(m.hand.unwrap().typed, Some(65), "the hand has it");
     assert_eq!(give_back(&mut m), Turn::nothing(), "it is there already");
     assert_eq!(m.level(id_of(&m, "Box")), Some(20));
 

@@ -524,6 +524,42 @@ impl Model {
         if limit > meant { limit } else { meant }
     }
 
+    /// Something was told while a level is in the hand that it has moved. If somebody else has
+    /// made it so much quieter that the level in the hand would be a jump, that waits from now
+    /// on, and what is heard is what was told. While the pointer holds it, nothing changes.
+    pub(crate) fn look_at_hand(&mut self) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        if !hand.moved || hand.beside.is_some() {
+            return;
+        }
+        // What is on its way still counts as heard. What was lowered after the answer is what
+        // Escape leaves as it is.
+        let lowered = self.lowered(hand.id);
+        let heard = match self.wait(hand.id) {
+            Some(_) => lowered,
+            None => self.told_level(hand.id),
+        };
+        let Some(level) = heard else {
+            return;
+        };
+        let hand = Hand {
+            was: lowered.unwrap_or(hand.was),
+            ..hand
+        };
+        if hand.typed.is_some() {
+            self.hand = Some(Hand { level, ..hand });
+        } else if hand.level > self.limit(hand.id) {
+            let typed = Some(settable(hand.level));
+            self.hand = Some(Hand {
+                level,
+                typed,
+                ..hand
+            });
+        }
+    }
+
     /// Does a level in the hand wait because it is much louder?
     pub fn is_leap(&self) -> bool {
         match &self.hand {
@@ -738,6 +774,10 @@ impl Model {
         let mut same = false;
         if let Some(wait) = self.wait(hand.id) {
             same = wait.level == level && (muted.is_none() || wait.muted == muted);
+        }
+        // It was done, and somebody else has changed it since. It waits to be asked for anew.
+        if hand.typed.is_some() && self.lowered(hand.id).is_some() {
+            same = false;
         }
         if same {
             // It is on its way.

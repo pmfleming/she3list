@@ -1055,8 +1055,18 @@ proptest! {
             {
                 let now = m.hand.unwrap();
                 let follows = !hand.moved && now.level == now.was;
-                prop_assert!(now.level == hand.level || follows);
-                prop_assert_eq!(m.hand.unwrap().typed, hand.typed);
+                // While something waits, the level is the one that is heard. What was in the
+                // hand waits itself once it is a jump.
+                let heard = Some(now.level) == m.told_level(now.id) && hand.beside.is_none();
+                let waits = heard && now.typed.is_some();
+                prop_assert!(now.level == hand.level || follows || waits);
+                let jumps = now.typed == Some(hand.level) && m.is_leap();
+                prop_assert!(now.typed == hand.typed || hand.typed.is_none() && waits && jumps);
+                // Nothing in the hand is a jump without a word, but what the pointer holds.
+                let set = now.typed.is_none() && now.moved && m.wait(now.id).is_none();
+                if let Some(told) = m.told_level(now.id).filter(|_| set && now.beside.is_none()) {
+                    prop_assert!(now.level <= told + LEAP, "{told}: {now:?}");
+                }
             }
             // fan.hand.keeps
             if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)

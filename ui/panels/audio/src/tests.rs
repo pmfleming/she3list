@@ -986,6 +986,31 @@ fn a_leap_upwards_waits_for_enter_or_for_the_hand_to_let_go() {
     assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
 }
 
+/// `audio.level.leap`: another key makes it much quieter while the level is in the hand.
+#[test]
+fn a_level_that_others_made_much_quieter_is_marked_as_a_jump() {
+    let lowered = || {
+        let mut desk = Desk::open();
+        desk.keys("right alt-t down").wait(300);
+        assert_eq!(desk.levels(), [80]);
+        desk.change(|it| it.of("speaker").level = Some(20));
+        assert_eq!(desk.says(), "Much louder · Enter sets 80%");
+        let fan = desk.look(|it| {
+            let audio = it.panel();
+            audio.fan(audio.model.this().unwrap(), LEVEL)
+        });
+        assert_eq!((fan.share, fan.typed), (Some(0.2), Some(0.8)));
+        assert_eq!(&fan.value[..], "80%");
+        desk
+    };
+    let mut desk = lowered();
+    desk.keys("enter").wait(300);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![80], Some(80)));
+    let mut desk = lowered();
+    desk.keys("escape").wait(300);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![], Some(20)));
+}
+
 #[test]
 fn a_typed_level_is_asked_for_only_with_enter() {
     let mut desk = Desk::open();

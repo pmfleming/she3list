@@ -278,6 +278,11 @@ waits too. When Escape, or going to another thing, brings back what was there be
 is asked for at once, however loud: it was heard a moment ago. A mute does not count: what is
 muted has the level that it keeps.
 
+What the hand has set stays in it when something else changes the level. But if that made it so
+much quieter that the level in the hand is now more than 30% above it, that one becomes a jump
+that waits: the bright wave goes to what is heard, a dashed one stays where the hand was, and
+the line says "Much louder · Enter sets 80%". Escape then leaves what the other one has set.
+
 A key that is held does not run away from a slow daemon: a step that would lead more than
 30% above what was asked last is not done, and the line says why.
 
@@ -443,9 +448,9 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, the pointer let go, or what was there before is brought back. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, the pointer let go, or what was there before is brought back. A level in the hand that somebody else has made so much quieter waits and is marked like any other jump, unless the pointer holds it. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
-| `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
+| `audio.level.hand` | What the daemon tells does not move a level that the hand has moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
@@ -560,6 +565,9 @@ Four more were found in a review. The owner answered them on 1 January 2027.
 9. **Shall an open microphone in an empty socket have a row, also with the setting off?** "Yes".
    Built: one that is open, or may be, has a row. One that is only empty and shut stays hidden.
    See "An empty socket" in section 1, and `audio.list.empty`.
+10. **Another key makes it much quieter while the level is in the hand. May Enter still set what
+   the hand had?** "Mark it as a jump". Built: the line says "Much louder · Enter sets 80%", and
+   the 30% are counted from what is heard now, not from where the hand was.
 
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
@@ -570,13 +578,6 @@ in the kit.
 These were found in a review. Each is as it was built, and nothing was changed: the owner is
 to say what is wanted.
 
-2. **Enter can make it louder by more than 30% without a word.** The speaker is at 85%. Alt T,
-   then ↓: 80% is asked for, done and told. Now a volume key elsewhere sets 20%. What the
-   daemon tells does not move a level that the hand has moved, so the picture stays at 80%,
-   and the line says "Heard at once · was 20%", which is not so any more. Enter then asks for
-   80%, which is 60% louder than what is heard. Nothing marked it as a jump. Shall Enter do
-   that, since it is the number that is seen; shall the line first say "Much louder · Enter
-   sets 80%"; or shall the hand follow what the other key has set?
 3. **A press far away on the waves is a jump at once.** At 20% a press on the wave of 90%
    waits while the button is down, and the line says "let go to set 90%". But a quick click
    is a press and a letting go in one, so it goes from 20% to 90% as fast as it would without
