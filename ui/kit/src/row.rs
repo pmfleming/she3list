@@ -14,6 +14,7 @@ use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
+use crate::tip::says_why;
 use crate::tokens::{self, Hue, Palette, TextSpec, radius, size, space, text};
 
 /// What stands at the right end of a row.
@@ -97,9 +98,9 @@ pub struct RowData {
     /// A dashed ring in its tile: something about it is not settled. The sign of a
     /// warning takes the colour too.
     pub ring: Option<Tone>,
-    /// It is not in the list yet. Its tile is hollow, and a press on it is this command,
-    /// which adds it.
-    pub adds: Option<Id>,
+    /// It is not in the list yet. Its tile is hollow, and is this button, which adds it. Of
+    /// the button only its name and why it sleeps are seen.
+    pub adds: Option<ButtonData>,
 }
 
 impl RowData {
@@ -211,13 +212,7 @@ impl Component for Row {
             let name = name();
             Described::new(Kind::Tick { name, picked }).reports(Part::Tick(data.id))
         });
-        let adds = data.adds.map(|adds| {
-            let kind = Kind::Button {
-                name: format!("Add {}", data.name).into(),
-                on: None,
-            };
-            Described::new(kind).reports(Part::Command(adds))
-        });
+        let adds = data.adds.as_ref().map(Button::describe);
         let kind = Kind::Row {
             name: name(),
             chosen: row.chosen != Chosen::No,
@@ -276,7 +271,7 @@ impl RenderOnce for Row {
             .mx(px(-4.))
             .size(size::ROW_TILE)
             .rounded_full()
-            .map(|tile| match data.adds {
+            .map(|tile| match &data.adds {
                 None => tile.bg(mix(data.hue.rgba(), share, under)),
                 Some(_) => tile.border(px(1.5)).border_color(if filled {
                     colours.accent_over
@@ -305,7 +300,7 @@ impl RenderOnce for Row {
                         (_, _, true) => 0.62,
                         _ => 1.,
                     })
-                    .child(match (data.adds, data.ring) {
+                    .child(match (&data.adds, data.ring) {
                         (Some(_), _) => data.icon.draw(side, colours.ink_strong),
                         (_, Some(Tone::Warn)) => data.icon.draw(side, colours.warn),
                         _ => data.icon.draw(side, colours.ink),
@@ -360,12 +355,14 @@ impl RenderOnce for Row {
                         said.put_on(shape, Some(&reporter))
                     }),
             );
-        let adds = data.adds.and_then(|adds| said.at(Part::Command(adds)));
+        let adds = data.adds.and_then(|adds| said.at(Part::Command(adds.id)));
         let tile = match adds {
             Some(said) => {
                 let tile = tile
                     .id(("adds", id))
-                    .debug_selector(|| format!("adds-{id}"));
+                    .debug_selector(|| format!("adds-{id}"))
+                    .opacity(if said.asleep.is_some() { 0.45 } else { 1. });
+                let tile = says_why(tile, said.asleep.as_ref());
                 said.put_on(tile, Some(&reporter)).into_any_element()
             }
             None => tile.into_any_element(),

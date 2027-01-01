@@ -591,9 +591,13 @@ impl<P: Looks> PanelView<P> {
         let (words, chosen) = self.engine.search();
         let words = string(words);
         let asleep = self.why_no_search();
+        // A panel without a search still has the box for it, which nobody sees.
+        let shown = self.engine.view().search.is_some();
         fill(&self.search, &words, chosen, cx);
-        self.search
-            .update(cx, |search, cx| search.set_asleep(asleep, cx));
+        self.search.update(cx, |search, cx| {
+            search.set_asleep(asleep, cx);
+            search.set_shown(shown, cx);
+        });
 
         let open = match self.engine.focus() {
             Focus::Field if self.engine.edit().is_some() => self.engine.field_place(),

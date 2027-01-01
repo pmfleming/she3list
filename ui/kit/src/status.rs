@@ -132,10 +132,10 @@ impl Component for Status {
     const SCENES: &'static [&'static str] = &["status"];
 
     fn describe(data: &StatusData) -> Described {
+        // Its name is that of a sign on the keyboard, and what it does comes from the panel.
         let enter = data.enter.iter().map(|enter| {
-            let kind = Kind::Words {
-                name: Some("Enter".into()),
-                text: enter.name.clone(),
+            let kind = Kind::Key {
+                name: format!("Enter: {}", enter.name).into(),
             };
             Described::new(kind).asleep(enter.asleep.clone())
         });

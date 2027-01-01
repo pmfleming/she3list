@@ -451,7 +451,7 @@ impl Garden {
             },
             start_on: (name == "broken" && !self.started).then(|| field("name")),
         };
-        if name == "off" {
+        if name == "off" || self.off {
             v.bar.look.why = Some(self.label("It is off"));
         }
         if name == "down" {

@@ -371,7 +371,15 @@ impl Looks for Vents {
         }
     }
 
-    fn own(&self, engine: &Engine, _: &Field, reporter: &Reporter, cx: &App) -> AnyElement {
+    // Its field always applies.
+    fn own(
+        &self,
+        engine: &Engine,
+        _: &Field,
+        _: Option<Reason>,
+        reporter: &Reporter,
+        cx: &App,
+    ) -> AnyElement {
         curve(&self.words, engine, reporter, cx)
     }
 }

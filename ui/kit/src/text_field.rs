@@ -48,6 +48,8 @@ pub struct TextField {
     spec: TextSpec,
     ink: Option<Hsla>,
     asleep: Option<Reason>,
+    /// It is drawn, so that something can be typed into it.
+    shown: bool,
     centred: bool,
     dragging: bool,
     /// At the last drawing. A field may move to a new window when its panel is
@@ -72,6 +74,7 @@ impl TextField {
             spec: text::TEXT,
             ink: None,
             asleep: None,
+            shown: true,
             centred: false,
             dragging: false,
             layout: None,
@@ -203,6 +206,19 @@ impl TextField {
         }
     }
 
+    /// Whether it is on the screen. Nothing is typed into a text that nobody sees.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown != shown {
+            self.shown = shown;
+            cx.notify();
+        }
+    }
+
+    /// Whether something can be typed now.
+    fn takes_text(&self) -> bool {
+        self.shown && self.asleep.is_none()
+    }
+
     fn moved(&mut self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_selection_changed(&self.focus);
         cx.emit(TextFieldEvent::Moved);
@@ -246,7 +262,7 @@ impl TextField {
                 self.moved(window, cx);
             }
             Edit::Copy => self.copy(cx),
-            _ if self.asleep.is_some() => {}
+            _ if !self.takes_text() => {}
             Edit::Cut => {
                 self.copy(cx);
                 // Nothing of a secret reaches the clipboard, so it stays.
@@ -327,7 +343,7 @@ impl TextField {
 
     fn middle_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
-        if self.asleep.is_some() || !self.focus.is_focused(window) {
+        if !self.takes_text() || !self.focus.is_focused(window) {
             return;
         }
         if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
@@ -414,7 +430,7 @@ impl EntityInputHandler for TextField {
     /// here switches the method off; plain keys still arrive through
     /// [`EntityInputHandler::replace_text_in_range`].
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.asleep.is_none() && !self.buffer.is_secret()
+        self.takes_text() && !self.buffer.is_secret()
     }
 
     fn text_for_range(
@@ -480,7 +496,7 @@ impl EntityInputHandler for TextField {
         if matches!(text, "\t" | "\r" | "\n") {
             return;
         }
-        if self.asleep.is_none() {
+        if self.takes_text() {
             let range = range.map(|range| self.buffer.from_utf16(range));
             self.buffer.insert(range, text);
             self.changed(window, cx);
@@ -496,7 +512,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         // Hyprland passes on what an input method sends after it was switched off.
-        if self.asleep.is_none() && !self.buffer.is_secret() {
+        if self.takes_text() && !self.buffer.is_secret() {
             let range = range.map(|range| self.buffer.from_utf16(range));
             self.buffer.compose(range, text, selected);
             self.changed(window, cx);
@@ -706,7 +722,7 @@ impl Element for Line {
                 point(start + line.x_for_index(selected.end), bounds.bottom()),
             )
         });
-        let caret = (focused && field.asleep.is_none()).then(|| {
+        let caret = (focused && field.takes_text()).then(|| {
             Bounds::new(
                 point(start + caret, bounds.top()),
                 size(CARET, bounds.size.height),

@@ -1,10 +1,10 @@
 //! What sleeps although its panel did not say why.
 //!
 //! The engine holds that something sleeps and why in two places, so a panel can leave the
-//! second one empty. The frame then draws a sentence of the engine, because a component
-//! cannot sleep without one, and keeps here that the panel's is missing. Nothing in a
-//! panel may be found here: the tests of the gallery and of every panel ask after each
-//! step.
+//! second one empty. The frame then draws a sentence that stands in for it, and keeps
+//! here that the reason is missing. Nothing in a panel may be found here: the tests of
+//! the gallery and of every panel ask after each step. In a running shell it goes into
+//! the log, once for each thing.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -16,8 +16,17 @@ use kit_core::desk::words::{Texts, sentence};
 
 use crate::looks::Looks;
 
+/// So many things are remembered as logged, and no more are logged after them.
+const LOGGED: usize = 64;
+
 thread_local! {
     static UNSAID: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    static KNOWN: RefCell<BTreeSet<(&'static str, u32)>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Whether this thing was not in the log yet. Remembers it, as long as there is room.
+fn is_news(thing: (&'static str, u32)) -> bool {
+    KNOWN.with_borrow_mut(|known| known.len() < LOGGED && known.insert(thing))
 }
 
 /// Everything is called `{}`, so that a sentence comes out with its places.
@@ -38,14 +47,29 @@ pub(crate) fn engine_says(say: &Say, names: &[&str]) -> Reason {
     Reason::of_the_engine(&sentence(&Places, say), names)
 }
 
-/// What sleeps: which component it is drawn as, and its name.
-pub(crate) struct Sleeper<'a>(pub &'a str, pub &'a str);
+/// What sleeps: which component it is drawn as, its number there, and its name.
+pub(crate) struct Sleeper<'a>(pub &'static str, pub u32, pub &'a str);
 
 impl Sleeper<'_> {
     fn keep(&self, fault: Fault, drawn: &str) {
-        let Self(kind, name) = self;
-        let what = format!("the {kind} {name:?} sleeps, and {fault}: {drawn:?} is drawn");
-        UNSAID.with_borrow_mut(|all| all.insert(what));
+        let Self(kind, id, name) = self;
+        // No names: they can be anybody's.
+        if is_news((kind, *id)) {
+            log::warn!("the {kind} {id} sleeps, and {fault}");
+            let what = format!("the {kind} {name:?} sleeps, and {fault}: {drawn:?} is drawn");
+            UNSAID.with_borrow_mut(|all| all.insert(what));
+        }
+    }
+
+    /// Why a field sleeps. Without a reason of the panel the engine answers a press in its
+    /// own words, which are drawn. The panel's are missing all the same.
+    pub(crate) fn of_a_field(&self, panel: &impl Looks, why: Option<Label>) -> Reason {
+        if why.is_some() {
+            return self.because(panel, why);
+        }
+        let said = engine_says(&Say::NotAvailable(Label(0)), &[self.2]);
+        self.keep(Fault::Untold, said.text());
+        said
     }
 
     /// Why it sleeps. If the panel has no proper reason, it is kept here that there was
@@ -53,7 +77,7 @@ impl Sleeper<'_> {
     pub(crate) fn because(&self, panel: &impl Looks, why: Option<Label>) -> Reason {
         let given = match why {
             None => {
-                let stand_in = engine_says(&Say::NotAvailable(Label(0)), &[self.1]);
+                let stand_in = engine_says(&Say::NotAvailable(Label(0)), &[self.2]);
                 Reason::missing(stand_in.text().clone(), Fault::Untold)
             }
             Some(why) => (panel.reason(why))
@@ -74,6 +98,7 @@ impl Sleeper<'_> {
 /// What was drawn asleep on this thread without a proper reason, since this was asked
 /// last.
 pub fn unsaid() -> Vec<String> {
+    KNOWN.take();
     UNSAID.take().into_iter().collect()
 }
 
@@ -106,7 +131,7 @@ mod tests {
     use kit_core::desk::Host;
     use kit_core::desk::words::Texts;
 
-    use super::{Sleeper, nothing_unsaid, unsaid};
+    use super::{LOGGED, Sleeper, is_news, nothing_unsaid, unsaid};
     use crate::looks::Looks;
     use crate::words::{Instead, Words};
 
@@ -141,7 +166,7 @@ mod tests {
     fn kept(why: impl FnOnce(&mut Words) -> Option<Label>) -> (String, Vec<String>) {
         let mut words = Words::new(Instead::new());
         let why = why(&mut words);
-        let drawn = Sleeper("button", "Play").because(&Panel(words), why);
+        let drawn = Sleeper("button", 1, "Play").because(&Panel(words), why);
         (drawn.text().to_string(), unsaid())
     }
 
@@ -176,10 +201,21 @@ mod tests {
         assert!(kept[0].contains("has 9 words"), "{kept:?}");
     }
 
+    /// Whatever a panel forgets, and however often it is drawn.
+    #[test]
+    fn what_is_logged_takes_no_more_room_than_it_may() {
+        unsaid();
+        let news = (0..1000)
+            .chain(0..1000)
+            .filter(|id| is_news(("button", *id)));
+        assert_eq!(news.count(), LOGGED);
+        unsaid();
+    }
+
     #[test]
     #[should_panic(expected = "the state \"off\": what sleeps says why")]
     fn what_is_kept_fails_a_test() {
-        Sleeper("button", "Play").because(&Panel(Words::new(Instead::new())), None);
+        Sleeper("button", 1, "Play").because(&Panel(Words::new(Instead::new())), None);
         nothing_unsaid("the state \"off\"");
     }
 }

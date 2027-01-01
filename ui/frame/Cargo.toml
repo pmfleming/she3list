@@ -12,6 +12,7 @@ description = "Joins the keyboard engine to the GPUI kit: input in, drawings out
 gpui.workspace = true
 kit = { path = "../kit" }
 kit-core = { path = "../kit-core" }
+log.workspace = true
 # The engine compares texts letter by letter. Whoever feeds it takes the case and
 # the accents away first.
 unicode-normalization = "0.1"
@@ -19,6 +20,7 @@ unicode-normalization = "0.1"
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"
+serde_json.workspace = true
 
 [lints.rust]
 missing_docs = "warn"

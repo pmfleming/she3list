@@ -2,7 +2,7 @@
 
 use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
 };
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile;
@@ -460,7 +460,14 @@ impl Looks for Media {
         }
     }
 
-    fn own(&self, _: &Engine, field: &Field, reporter: &Reporter, _: &App) -> AnyElement {
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        _: &App,
+    ) -> AnyElement {
         let Some(player) = self.model.here() else {
             return gpui::Empty.into_any_element();
         };
@@ -475,7 +482,7 @@ impl Looks for Media {
         let data = SeekData {
             id: field.id.0,
             name: self.words.show("Place in the piece"),
-            asleep: field.why.and_then(|why| self.words.reason(why)),
+            asleep,
             value: line.now.map_or("—".into(), |now| clock(now / 1000)).into(),
             length: line.length.map(|length| clock(length).into()),
             now: line.now.map(|now| share(now, length * 1000)),
@@ -491,7 +498,7 @@ impl Looks for Media {
         Seek::new(data, reporter).into_any_element()
     }
 
-    fn enter(&self, engine: &Engine) -> Option<SharedString> {
+    fn enter(&self, engine: &Engine) -> EnterLook {
         let word = match self.model.main() {
             _ if engine.state() == NOTHING => "Clear",
             Main::AskAgain => "Ask again",
@@ -502,7 +509,7 @@ impl Looks for Media {
             Main::Play => "Play",
             Main::PlayAgain => "Play again",
         };
-        Some(self.words.show(word))
+        EnterLook::Main(Some(self.words.show(word)))
     }
 
     fn amber(&self) -> bool {

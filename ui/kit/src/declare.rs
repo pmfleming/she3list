@@ -185,6 +185,11 @@ pub enum Kind {
         /// How it sounds.
         tone: Tone,
     },
+    /// A key that stands by itself, and what it does.
+    Key {
+        /// The key and what it does, such as "Enter: Open".
+        name: SharedString,
+    },
     /// The whole panel.
     Panel,
     /// Words to read, which nothing can be done with. Assistive technology is not told
@@ -263,6 +268,7 @@ impl Kind {
             Self::Question { .. } => Role::AlertDialog,
             Self::Message { .. } => Role::Alert,
             Self::Status { .. } => Role::Status,
+            Self::Key { .. } => Role::Note,
             Self::Panel => Role::Group,
             Self::Words { .. } | Self::Holder | Self::Ornament => return None,
         })
@@ -286,6 +292,7 @@ impl Kind {
             | Self::Tick { name, .. }
             | Self::Heading { name }
             | Self::Picture { name, .. }
+            | Self::Key { name }
             | Self::Message { name, .. } => Some(name),
             Self::Question { text } | Self::Status { text, .. } => Some(text),
             Self::Words { name, .. } => name.as_ref(),

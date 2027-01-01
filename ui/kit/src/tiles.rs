@@ -57,6 +57,14 @@ pub struct Tiles {
     pub reporter: Reporter,
 }
 
+impl Tiles {
+    /// A tile fades by itself only while its field applies: else all of the field fades, and
+    /// it would fade twice.
+    fn fades(field: Option<&Reason>, tile: &TileData) -> bool {
+        field.is_none() && tile.asleep.is_some()
+    }
+}
+
 impl Component for Tiles {
     type Data = Self;
     const NAME: &'static str = "tiles";
@@ -87,9 +95,9 @@ impl RenderOnce for Tiles {
         let colours = palette(cx);
         let said = Self::describe(&self);
         let field = self.id;
-        let off = self.asleep.is_some();
         let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
             let on = self.chosen == Some(tile.id);
+            let fades = Self::fades(self.asleep.as_ref(), &tile);
             let (ground, over, ink) = if on {
                 (colours.chosen, colours.chosen, colours.on_chosen)
             } else {
@@ -114,7 +122,6 @@ impl RenderOnce for Tiles {
                     colours.ink_soft,
                 ))
                 .children(buttons);
-            let asleep = tile.asleep;
             let shape = div()
                 .id(("tile", field * 100 + tile.id))
                 .debug_selector(|| format!("option-{field}-{}", tile.id))
@@ -130,7 +137,7 @@ impl RenderOnce for Tiles {
                 .rounded(radius::CORNER)
                 .bg(ground)
                 .hover(|style| style.bg(over))
-                .opacity(if asleep.is_some() || off { 0.45 } else { 1. })
+                .opacity(if fades { 0.45 } else { 1. })
                 .text(text::TEXT)
                 .text_color(ink)
                 .child(bar)
@@ -140,7 +147,7 @@ impl RenderOnce for Tiles {
                     radius::CORNER,
                     colours.accent_over,
                 ));
-            said.put_on(says_why(shape, asleep.as_ref()), Some(&self.reporter))
+            said.put_on(says_why(shape, said.asleep.as_ref()), Some(&self.reporter))
         });
         let group = div()
             .id(("tiles", field))
@@ -150,5 +157,32 @@ impl RenderOnce for Tiles {
             .gap(space::ITEM)
             .children(tiles);
         said.put_on(group, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Strip, TileData, Tiles};
+    use crate::because;
+    use crate::icons::Sign;
+    use crate::picture::Cover;
+
+    #[test]
+    fn a_tile_fades_once() {
+        let tile = |asleep: bool| TileData {
+            id: 1,
+            name: "Tracks".into(),
+            strip: Strip {
+                cover: Cover::Sign(Sign::Note),
+                buttons: Vec::new(),
+            },
+            asleep: asleep.then(|| because!("It has no tracks").into()),
+        };
+        let off = because!("Nothing plays").into();
+        assert!(Tiles::fades(None, &tile(true)));
+        assert!(!Tiles::fades(None, &tile(false)));
+        // The line of the field around them fades, and they with it.
+        assert!(!Tiles::fades(Some(&off), &tile(true)));
+        assert!(!Tiles::fades(Some(&off), &tile(false)));
     }
 }

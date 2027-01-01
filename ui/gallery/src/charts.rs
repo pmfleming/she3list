@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, App, IntoElement as _, ParentElement as _, ScrollHandle, Styled as _, Window, div,
     px,
 };
+use kit::button::ButtonData;
 use kit::chart::{
     Chart, ChartData, Curve, Drawing, From, Letters, Mark, Paint, Pen, Scale, bands, low_high,
     trace, under,
@@ -214,7 +215,11 @@ pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
         },
     ];
     let found = [(5, "Found"), (6, "A long name that was found")].map(|(id, name)| RowData {
-        adds: Some(100 + id),
+        adds: Some(ButtonData::new(
+            100 + id,
+            Sign::Plus,
+            format!("Save {name}"),
+        )),
         note: "Region, Country".into(),
         ..place(id, Sign::Plus, Hue::Steel, name, there(None, "22:20", "−1"))
     });

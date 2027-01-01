@@ -11,6 +11,7 @@ use gpui::{
 use kit::Art;
 use kit::chart::{Drawing, Fitted, scaled, wide};
 use kit::declare::{Described, Kind};
+use kit::reason::Reason;
 use kit::seam::{Id, Reporter};
 use kit::theme::palette;
 
@@ -80,6 +81,8 @@ pub struct Sight {
     pub memory: Memory,
     /// What it says to those who do not see it.
     pub says: SharedString,
+    /// Why its field does not apply now.
+    pub asleep: Option<Reason>,
     /// The field it belongs to and who is told of the hand, if it answers to it.
     pub field: Option<(Id, Reporter)>,
 }
@@ -117,7 +120,8 @@ impl RenderOnce for Sight {
         let said = Described::new(Kind::Picture {
             name: self.says,
             value: None,
-        });
+        })
+        .asleep(self.asleep);
         said.put_on(div().id("sight").size_full().child(picture), None)
     }
 }

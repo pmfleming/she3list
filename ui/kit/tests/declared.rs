@@ -510,7 +510,7 @@ fn a_secret_is_marked_as_one_also_when_it_is_shown(cx: &mut TestAppContext) {
 fn row(reporter: &Reporter) -> Row {
     let data = RowData {
         tick: Some(true),
-        adds: Some(9),
+        adds: Some(ButtonData::new(9, Sign::Plus, "Save Example disk")),
         work: Some(Work::Running),
         quiet: true,
         buttons: vec![ButtonData::new(5, Sign::Play, "Play")],
@@ -539,7 +539,7 @@ fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
         [
             "Heading label=Near by",
             "ListItem label=Example disk selected=true",
-            "  Button label=Add Example disk",
+            "  Button label=Save Example disk",
             "    CheckBox label=Example disk toggled=True",
             "  Button label=Play",
         ]

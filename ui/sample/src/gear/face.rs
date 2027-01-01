@@ -2,7 +2,8 @@
 
 use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook, QuestionLook,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    QuestionLook,
 };
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile;
@@ -484,7 +485,7 @@ impl Looks for Gear {
         Some(TRIAL)
     }
 
-    fn enter(&self, engine: &Engine) -> Option<SharedString> {
+    fn enter(&self, engine: &Engine) -> EnterLook {
         let word = match engine.state() {
             OFF => "Turn on",
             DOWN => "Start",
@@ -492,13 +493,11 @@ impl Looks for Gear {
             NOTHING if self.hidden().is_some() => "Settings",
             NOTHING => "Look",
             _ if self.many => {
-                let view = engine.view();
-                let at = view.command_place(JOIN)?;
-                return Some(self.words.text(view.commands[at].name).into());
+                return EnterLook::Main(None);
             }
             _ => self.enter(self.here).1,
         };
-        Some(self.words.show(word))
+        EnterLook::Main(Some(self.words.show(word)))
     }
 
     fn whole(&self, engine: &Engine, _: &Reporter, cx: &App) -> Option<AnyElement> {

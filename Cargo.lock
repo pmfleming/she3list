@@ -2775,7 +2775,9 @@ dependencies = [
  "gpui",
  "kit",
  "kit-core",
+ "log",
  "proptest",
+ "serde_json",
  "unicode-normalization",
 ]
 

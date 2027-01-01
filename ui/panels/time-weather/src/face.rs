@@ -2,7 +2,8 @@
 
 use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook, QuestionLook,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    QuestionLook,
 };
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile as HeadTile;
@@ -11,7 +12,7 @@ use kit::question::Piece;
 use kit::reason::Reason;
 use kit::row::{Fact as RowFact, RowData, There};
 use kit::seam::{Grip, Reporter};
-use kit::status::Tone;
+use kit::status::{Enter, Tone};
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::{Engine, Focus};
@@ -55,9 +56,6 @@ impl TimeWeather {
         let found = now.tile == Tile::Found;
         if found || model.has_twin(city) {
             row.note = self.voice().whereabouts(&city.told).into();
-        }
-        if found {
-            row.adds = Some(ADD + city.id.0);
         }
         if now.tile == Tile::Here && city.told.home {
             row.marks = vec![Sign::Home];
@@ -296,7 +294,7 @@ impl TimeWeather {
     }
 
     /// The picture of the open tab.
-    fn sight(&self, field: Option<(FieldId, &Reporter)>) -> AnyElement {
+    fn sight(&self, field: Option<(FieldId, &Reporter)>, asleep: Option<Reason>) -> AnyElement {
         let Some(city) = self.model.this() else {
             return gpui::Empty.into_any_element();
         };
@@ -326,6 +324,7 @@ impl TimeWeather {
             view,
             memory: self.memory.clone(),
             says: says.into(),
+            asleep,
             field: field.map(|(id, reporter)| (id.0, reporter.clone())),
         }
         .into_any_element()
@@ -465,29 +464,29 @@ impl TimeWeather {
         }
     }
 
-    /// The word for what Enter does in the list. Empty if it does nothing.
-    fn enter_word(&self) -> &'static str {
+    /// What Enter does in the list, and why it cannot: what `go` answers to it.
+    fn enter_does(&self) -> Option<(&'static str, Option<Reason>)> {
         let seen = self.seen.get();
         let model = &self.model;
         let Some(city) = self.here(self.state) else {
             return match (self.state, model.find.net) {
-                (NOTHING, Net::Looking) => "",
-                (NOTHING, _) => "Clear",
-                _ if self.home() == DOWN => "Ask again",
-                _ => "",
+                (NOTHING, Net::Looking) => None,
+                (NOTHING, _) => Some(("Clear", None)),
+                _ if self.home() == DOWN => Some(("Ask again", None)),
+                _ => None,
             };
         };
         if seen.narrow {
-            return "Open";
+            return Some(("Open", None));
         }
         if model.errand.is_some() {
-            return "";
+            return None;
         }
         match (city.told.saved, model.tab) {
-            (false, _) if seen.focus == Some(Focus::Search) => "Choose",
-            (false, _) => "Save",
-            (true, Tab::Weather) if !model.can_move() => "",
-            (true, _) => "Move time",
+            (false, _) if seen.focus == Some(Focus::Search) => Some(("Choose", None)),
+            (false, _) => Some(("Save", self.why_not_go())),
+            (true, Tab::Weather) if !model.can_move() => None,
+            (true, _) => Some(("Move time", self.why_not_go())),
         }
     }
 }
@@ -572,6 +571,12 @@ impl Looks for TimeWeather {
         }
     }
 
+    fn adds(&self, row: &Row) -> Option<CommandId> {
+        let city = self.model.city(CityId(row.id.0))?;
+        let found = self.model.tile(city) == Tile::Found;
+        found.then(|| CommandId(ADD.saturating_add(city.id.0)))
+    }
+
     fn row(&self, row: &Row) -> RowData {
         match self.model.city(CityId(row.id.0)) {
             Some(city) => self.row_look(city),
@@ -652,23 +657,33 @@ impl Looks for TimeWeather {
         }
     }
 
-    fn own(&self, _: &Engine, field: &Field, reporter: &Reporter, _: &App) -> AnyElement {
-        self.sight(Some((field.id, reporter)))
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        _: &App,
+    ) -> AnyElement {
+        self.sight(Some((field.id, reporter)), asleep)
     }
 
     fn still(&self, _: &Engine, _: &App) -> AnyElement {
-        self.sight(None)
+        self.sight(None, None)
     }
 
     fn over(&mut self, over: Option<(FieldId, Grip)>) -> bool {
         self.points(over)
     }
 
-    fn enter(&self, _: &Engine) -> Option<SharedString> {
-        Some(match self.enter_word() {
-            "" => SharedString::default(),
-            word => self.words.show(word),
-        })
+    fn enter(&self, _: &Engine) -> EnterLook {
+        match self.enter_does() {
+            None => EnterLook::Nothing,
+            Some((word, asleep)) => EnterLook::Own(Enter {
+                name: self.words.show(word),
+                asleep,
+            }),
+        }
     }
 
     fn amber(&self) -> bool {

@@ -15,7 +15,7 @@ use kit::question::Piece;
 use kit::reason::Reason;
 use kit::row::RowData;
 use kit::seam::{Grip, Reporter};
-use kit::status::Tone;
+use kit::status::{Enter, Tone};
 use kit::tiles::Strip;
 use kit::tokens::{Hue, size};
 use kit::{Icon, Sign};
@@ -133,6 +133,19 @@ impl From<Sign> for CommandLook {
             dim: None,
         }
     }
+}
+
+/// What Enter does while the marker is on nothing that takes it. What it does and why it
+/// cannot are one value, so that neither can be that of something else.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnterLook {
+    /// It presses the main button: why it does not is the reason of that button. In another
+    /// word than the name of the button, if there is a shorter one.
+    Main(Option<SharedString>),
+    /// It does this, whatever the main button does.
+    Own(Enter),
+    /// Nothing, and nothing is said of it.
+    Nothing,
 }
 
 /// What stands over a group of rows.
@@ -318,7 +331,14 @@ pub trait Looks: Host + Texts + 'static {
         Sign::Tag
     }
 
-    /// How a row looks. Its buttons are added from the engine's commands.
+    /// The command that the tile of a row is, for a thing that is not in the list yet: a
+    /// press on it adds the thing. Its name and why it sleeps are those of the command.
+    fn adds(&self, _: &Row) -> Option<CommandId> {
+        None
+    }
+
+    /// How a row looks. Its buttons and what its tile does are added from the engine's
+    /// commands.
     fn row(&self, row: &Row) -> RowData {
         RowData::new(row.id.0, Sign::Tag, Hue::Steel, string(&row.name))
     }
@@ -354,8 +374,16 @@ pub trait Looks: Host + Texts + 'static {
     }
 
     /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
-    /// can be dragged on has [`Reporter::track`] laid over it.
-    fn own(&self, _: &Engine, field: &Field, _: &Reporter, _: &App) -> AnyElement {
+    /// can be dragged on has [`Reporter::track`] laid over it. If the field does not apply
+    /// now, the reason is there, and what is drawn says it.
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        _: Option<Reason>,
+        _: &Reporter,
+        _: &App,
+    ) -> AnyElement {
         let value = match &field.control {
             kit_core::core::field::Control::Own { value, .. } => string(value),
             _ => String::new(),
@@ -375,10 +403,9 @@ pub trait Looks: Host + Texts + 'static {
         false
     }
 
-    /// What Enter does, in a word. The name of the command, unless there is a
-    /// shorter one.
-    fn enter(&self, _: &Engine) -> Option<SharedString> {
-        None
+    /// What Enter does, with why it cannot.
+    fn enter(&self, _: &Engine) -> EnterLook {
+        EnterLook::Main(None)
     }
 
     /// A picture that takes the place of the whole page, for a panel that is

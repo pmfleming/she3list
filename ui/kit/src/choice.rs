@@ -214,7 +214,7 @@ impl RenderOnce for Choice {
             }));
             let shape = if pictures {
                 let tip = Tip {
-                    text: match &it.asleep {
+                    text: match &said.asleep {
                         Some(why) => why.text().clone(),
                         None => it.name.clone(),
                     },
@@ -227,7 +227,7 @@ impl RenderOnce for Choice {
                     weight: 500.,
                     ..text::STATUS
                 };
-                says_why(shape, it.asleep.as_ref())
+                says_why(shape, said.asleep.as_ref())
                     .text(spec)
                     .text_color(ink)
                     .whitespace_nowrap()
@@ -350,7 +350,7 @@ impl RenderOnce for Reel {
                 Pick::Wanted => shape.border_2().border_color(colours.error),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };
-            said.put_on(says_why(shape, it.asleep.as_ref()), Some(&reporter))
+            said.put_on(says_why(shape, said.asleep.as_ref()), Some(&reporter))
         });
         let content = div()
             .flex()
