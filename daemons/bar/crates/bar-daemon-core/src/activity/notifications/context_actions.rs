@@ -146,7 +146,10 @@ fn socket<D: Daemon>() -> Result<PathBuf> {
 }
 
 /// What to say about a call that has no result.
-fn failed<E: Debug + Send + Sync + 'static>(why: NoAnswer<E>, nothing: &'static str) -> anyhow::Error {
+fn failed<E: Debug + Send + Sync + 'static>(
+    why: NoAnswer<E>,
+    nothing: &'static str,
+) -> anyhow::Error {
     let may_be = if why.nothing_happened() {
         nothing
     } else {
@@ -290,7 +293,9 @@ mod tests {
         params::ApplicationAction,
     };
     use clip_api::{
-        ClipDaemon, clipboard::PublishSensitive, examples::operation,
+        ClipDaemon,
+        clipboard::PublishSensitive,
+        examples::operation,
         model::{OperationResult, OperationStatus as Published},
     };
     use futures::StreamExt as _;
