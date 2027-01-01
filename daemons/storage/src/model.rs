@@ -132,6 +132,8 @@ pub(crate) fn attended_only(policy: &Policy) -> Policy {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: String,
+    // What it was planned under last. A person's cleanup takes no other plan.
+    pub policy: Policy,
     pub scanned_at: u64,
     pub complete: bool,
     // The filesystem holding home, when the scan started.
@@ -305,6 +307,7 @@ fn budget(kind: Kind) -> Option<usize> {
 // cold units are decided first; the bytes a selected band frees no longer
 // count as its profile's, and a profile selected whole supersedes its bands.
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger, available: u64) {
+    snapshot.policy = policy.clone();
     snapshot
         .candidates
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));

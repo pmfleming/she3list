@@ -270,6 +270,71 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
     assert_eq!(error, "Cleanup finished, but its history was not saved");
 }
 
+#[tokio::test]
+async fn a_preview_that_is_not_in_its_file_any_more_is_refused() {
+    let (_temp, config) = fixture();
+    let profile = profile(&config);
+    let shown = measured(&config, next_month());
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    let changed = Err(Refused::Said(NotCleaned::PreviewChanged));
+    // Another one has taken its place between two looks at it.
+    let other = Snapshot {
+        revision: "other".into(),
+        ..shown.clone()
+    };
+    state::save_snapshot(&config, &other).unwrap();
+    assert_eq!(storage.clean(CleanParams::all(&shown.revision)), changed);
+    settled(&storage).await;
+    assert!(artifact(&profile));
+    // From then on that is what there is to look at.
+    assert_eq!(storage.inventory().unwrap().revision, "other");
+    // And none at all.
+    fs::remove_file(state::file(&config, state::SNAPSHOT)).unwrap();
+    assert_eq!(storage.clean(CleanParams::all("other")), changed);
+    settled(&storage).await;
+    assert!(artifact(&profile) && storage.history().is_empty());
+    assert_eq!(storage.inventory(), None);
+}
+
+#[tokio::test]
+async fn a_preview_holds_only_for_the_policy_it_was_made_under() {
+    let (_temp, config) = fixture();
+    let profile = profile(&config);
+    let shown = measured(&config, next_month());
+    let changed = Err(Refused::Said(NotCleaned::PreviewChanged));
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    let policy = Policy {
+        retention_days: 15,
+        ..Policy::default()
+    };
+    // The policy is saved, and there is no room for the inventory with its new plan.
+    state::FULL.with_borrow_mut(|full| *full = vec![state::SNAPSHOT]);
+    let set = storage.set_policy(policy.clone());
+    state::FULL.with_borrow_mut(Vec::clear);
+    assert_eq!(set, Ok(policy.clone()));
+    let unsaved = storage.inventory().unwrap().revision;
+    for revision in [&shown.revision, &unsaved] {
+        assert_eq!(storage.clean(CleanParams::all(revision)), changed);
+        settled(&storage).await;
+        assert!(artifact(&profile));
+    }
+    // The same with the daemon that comes after it.
+    state::save_snapshot(&config, &shown).unwrap();
+    drop(storage);
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    assert_eq!(storage.state().policy, policy);
+    assert_eq!(storage.clean(CleanParams::all(&shown.revision)), changed);
+    settled(&storage).await;
+    assert!(artifact(&profile) && storage.history().is_empty());
+    // What was measured is still there, with the plan of the policy that holds.
+    let planned = storage.inventory().unwrap();
+    assert_ne!(planned.revision, shown.revision);
+    assert_eq!(saved(&config).unwrap().revision, planned.revision);
+    storage.clean(CleanParams::all(planned.revision)).unwrap();
+    assert_eq!(settled(&storage).await.error, None);
+    assert!(!artifact(&profile));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn it_is_idle_only_when_nothing_goes_on() {
     let (_temp, config) = fixture();
@@ -631,7 +696,7 @@ async fn it_measures_thoroughly_at_the_first_look_and_then_twelve_hours_later() 
             observed,
             ..Default::default()
         };
-        let mut view = super::View::read(&config);
+        let mut view = super::View::read(&config, at);
         view.snapshot = Some(Arc::new(snapshot));
         view.inventory_at = begun;
         view.inventory_due(at)

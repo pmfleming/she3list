@@ -75,16 +75,17 @@ struct Running {
 }
 impl View {
     // Unreadable state is set aside and reads as defaults.
-    fn read(config: &Config) -> Self {
+    fn read(config: &Config, at: u64) -> Self {
         let interrupted = state::interrupted(config).unwrap_or_default();
         // A checkpoint that cannot be recorded yet (full disk) stays for the
         // next attempt; it must not keep the daemon from starting.
         if let Err(error) = state::recover(config) {
             tracing::error!("interrupted cleanup not recovered: {error:#}");
         }
+        let policy = state::policy(config);
         Self {
-            snapshot: state::snapshot(config).map(Arc::new),
-            policy: state::policy(config),
+            snapshot: preview(config, &policy, at),
+            policy,
             history: state::history(config),
             interrupted,
             running: None,
@@ -112,6 +113,23 @@ impl View {
         let holds = |begun: u64| waiting(at, begun.saturating_add(INVENTORY), INVENTORY);
         !(measured.is_some_and(holds) || self.inventory_at.is_some_and(holds))
     }
+}
+
+// The saved inventory with a plan of `policy`. What was planned under another one gets
+// a new plan, and a new revision, so that it is looked at before a cleanup takes it. A
+// cleanup takes only what is in the file: without room for it there, it is shown and
+// refused.
+fn preview(config: &Config, policy: &Policy, at: u64) -> Option<Arc<Snapshot>> {
+    let mut snapshot = state::snapshot(config)?;
+    if snapshot.policy != *policy {
+        snapshot.revision = revision();
+        let available = scan::available(&config.home);
+        plan(&mut snapshot, policy, at, Trigger::Manual, available);
+        if let Err(error) = state::save_snapshot(config, &snapshot) {
+            tracing::warn!("inventory not saved with its new plan: {error:#}");
+        }
+    }
+    Some(Arc::new(snapshot))
 }
 
 pub(crate) struct Storage {
@@ -165,7 +183,7 @@ impl Storage {
         config.validate()?;
         let holder = state::own(config)?;
         Ok(Arc::new(Self {
-            view: Mutex::new(View::read(holder.config())),
+            view: Mutex::new(View::read(holder.config(), clock())),
             holder,
             busy: watch::Sender::new(false),
             clock,
@@ -248,18 +266,20 @@ impl Storage {
         let owners = valid_owners(asked.owners)?;
         let mut view = self.view();
         view.free(NotCleaned::Running)?;
-        let reviewed = view
-            .snapshot
-            .clone()
-            .filter(|it| it.revision == asked.revision)
-            .ok_or(Refused::Said(NotCleaned::PreviewChanged))?;
+        // What is in the files, and not what was there when the daemon read them last:
+        // the plan that was looked at, of the policy that holds.
+        view.policy = state::policy(self.config());
+        let policy = view.policy.clone();
+        let shown = |it: &Snapshot| it.revision == asked.revision && it.policy == policy;
+        let Some(reviewed) = state::snapshot(self.config()).filter(shown) else {
+            view.snapshot = preview(self.config(), &policy, (self.clock)());
+            return Err(Refused::Said(NotCleaned::PreviewChanged));
+        };
         let known = |owner: &PathBuf| reviewed.candidates.iter().any(|c| c.project == *owner);
         if let Some(owner) = owners.iter().flatten().find(|owner| !known(owner)) {
             let owner = owner.clone();
             return Err(Refused::Said(NotCleaned::UnknownOwner { owner }));
         }
-        view.policy = state::policy(self.config());
-        let policy = view.policy.clone();
         let work = Work {
             doing: Doing::Cleanup,
             begun_by: BegunBy::Person,
@@ -295,17 +315,7 @@ impl Storage {
         view.policy = policy.clone();
         // Keep measured identities for the end of the session, but let whoever shows
         // the inventory acknowledge a newly planned revision before a cleanup.
-        if let Some(snapshot) = &mut view.snapshot {
-            let snapshot = Arc::make_mut(snapshot);
-            snapshot.revision = revision();
-            let available = scan::available(&self.config().home);
-            let (at, trigger) = ((self.clock)(), Trigger::Manual);
-            plan(snapshot, &policy, at, trigger, available);
-            // Every cleanup plans anew, so an older plan in the file selects nothing.
-            if let Err(error) = state::save_snapshot(self.config(), snapshot) {
-                tracing::warn!("inventory not saved with its new plan: {error:#}");
-            }
-        }
+        view.snapshot = preview(self.config(), &policy, (self.clock)());
         Ok(policy)
     }
 
@@ -381,7 +391,7 @@ impl Storage {
     fn publish(&self, done: Done, cancelled: bool) {
         // Files that hold a few megabytes are read without the lock: nobody else
         // writes them before the work is over.
-        let mut now = View::read(self.config());
+        let mut now = View::read(self.config(), (self.clock)());
         let mut error = match done.error {
             // Who ended it knows why it did not come to its end.
             Some(_) if cancelled => None,
