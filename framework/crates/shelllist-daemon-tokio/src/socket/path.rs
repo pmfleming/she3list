@@ -9,8 +9,8 @@ use std::{
 use tokio::net::{UnixListener, UnixStream};
 
 pub struct JsonlListener {
-    pub(super) listener: UnixListener,
-    pub(super) uid: u32,
+    pub(crate) listener: UnixListener,
+    pub(crate) uid: u32,
     path: PathBuf,
     identity: (u64, u64),
     // Never unlink the lock: replacing its inode would permit a second binder.
@@ -46,7 +46,7 @@ pub(super) async fn bind(runtime: &Path, name: &str) -> Result<JsonlListener> {
     let lock = lock_name(runtime, name, uid)?;
     let path = runtime.join(format!("{name}.sock"));
     remove_stale_socket(&path, uid).await?;
-    let listener = UnixListener::bind(&path).context("bind JSONL socket")?;
+    let listener = UnixListener::bind(&path).context("bind the socket")?;
     let meta = fs::symlink_metadata(&path)?;
     let owned = JsonlListener {
         listener,
