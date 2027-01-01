@@ -1,78 +1,66 @@
 # Storage ownership and API
 
-`storage-daemon` is the user-owned Rust inventory and cleanup service. QML owns
-presentation and drafts. Cargo uses the current sibling daemon-framework; Nix
-validation uses its `tools/local-build` snapshot graph.
+`storage-daemon` is the user-owned Rust inventory and cleanup service. The shell owns
+presentation and drafts.
 
-The session bus is `org.laufan.StorageDaemon`, path `/org/laufan/StorageDaemon`,
-interface `org.laufan.StorageDaemon1`. `Call(method, paramsJson)` returns the shared
-`storage-api` v1 envelope. The framework JSONL bridge is `storage-daemon client`.
-There are no event streams. The open panel polls cached state; polling never scans
-or deletes. Bus admission limits requests to 1 MiB, replies/state to 16 MiB and
-concurrent callers to 16. Methods reject unknown parameters.
+It serves the socket `$XDG_RUNTIME_DIR/storage-daemon.sock` for the whole session, and
+that is its only door. The messages are the types of the crate `storage-api`
+(`api/storage`); its table `storage_api::storage` names every method with what it takes,
+answers and refuses. There are no event streams. The open panel asks `storage.state` again
+and again; that never scans or deletes. A call is at most 1 MiB and an answer at most
+16 MiB. A message that cannot be read as its type is refused, and so is a parameter that
+breaks a rule, with the name of the field.
 
-| Method | Parameters | Effect |
+| Method | Takes | Effect |
 | --- | --- | --- |
-| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space, advisories, capabilities |
-| storage.scan | `{}` | Accept a bounded background inventory |
-| storage.clean | `{revision, owners?}` | Clean the matching preview, or only the named owners' part of it; revalidate every candidate |
-| storage.cancel | `{}` | Cooperative stop, retaining partial results |
+| storage.state | nothing | What goes on, the last error, policy, live free space, which inventory and history there are, what the end of the session would take, interrupted removals, advisories |
+| storage.inventory | nothing | The inventory measured last, or none |
+| storage.history | nothing | The last 50 cleanups, the newest first |
+| storage.scan | nothing | Accept a bounded background inventory |
+| storage.clean | `revision`, `owners` | Clean the matching preview, or only the named owners' part of it; revalidate every candidate |
+| storage.cancel | nothing | Cooperative stop, retaining partial results |
 | storage.setPolicy | Complete policy | Persist changed policy and replan the measured inventory with a new preview revision |
 
-`storage.clean` parameters:
+The inventory and the history can be large, so `storage.state` has only the `revision` of
+the one and the `id` of the newest entry of the other. Another one means: ask again.
 
-| Parameter | Type | Meaning |
-| --- | --- | --- |
-| `revision` | string, required | The reviewed preview's `snapshot.revision` |
-| `owners` | array of absolute paths, optional | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. Absent (or null) means every owner except agent sessions |
+`storage.clean` takes:
 
-The request is checked before it is accepted, under the operation lock and
-against the persisted preview and policy, not the view the panel last polled
-(an external inventory can replace the preview between polls). Refusals:
-"Preview changed; scan and review again" (the revision is not the persisted
-one), "No owners named" (an empty list), "Too many owners" (more than 8,192),
-"Unknown owner <path>" (no candidate in that preview has this `project`),
-"Storage operation is running" / "Another storage inventory or cleanup is
-running", and unknown parameters.
+| Parameter | Meaning |
+| --- | --- |
+| `revision` | The `revision` of the inventory that was reviewed |
+| `owners` | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. `None` means every owner except agent sessions |
 
-One operation runs at a time. The daemon, scheduled inventory, `tend` and the
-shutdown worker share a nonblocking filesystem lock. Closing the panel does not abandon accepted
-work. Cancellation is an explicit same-user operation; it is not rollback.
+The request is checked before it is accepted. Refusals: `PreviewChanged` (the revision is
+not that of the inventory there is now), `owners` breaks the rule `Empty` (an empty list)
+or `Length` (more than 8,192), `UnknownOwner` with its path (no candidate in that
+inventory has this `project`), and `Running`.
+
+One operation runs at a time. `storage.scan`, `storage.clean` and `storage.setPolicy` are
+refused with `Running` while one does, whoever began it. Closing the panel does not abandon
+accepted work. Cancellation is an explicit same-user operation; it is not rollback.
+An inventory that a person asked for and that is stopped is kept and is not `complete`.
 Interrupted cleanup is recovered into bounded history with a lower-bound warning.
-The session daemon starts while an external operation holds the lock, reports
-external work as busy and defers checkpoint recovery until that lock is free.
-`busy` is empty when idle, `scan` or `cleanup` for the daemon's own operation,
-and for another process holding the lock `external inventory` (the scheduled
-inventory, `storage-daemon scan`, or `tend` measuring) or `external cleanup`
-(shutdown, or `tend` removing). The holder says which in `activity.json` in
-the state directory, written after it takes the lock, rewritten when `tend`
-moves between measuring and removing, and removed before the lock is
-released; the daemon reads it only while the lock is held elsewhere, never
-waits for it and never sets it aside. When it is missing (the moment after
-the lock is taken, a full disk, an older holder) or unreadable, `busy` is
-`external inventory or cleanup`.
+`work` in the state is `None` when idle. Otherwise it says what is done now, `Inventory` or
+`Cleanup` (a cleanup that the daemon began by itself moves between the two), and whether a
+`Person` or the `Schedule` began it. When a person cancels what the schedule began, the
+schedule begins nothing for an hour.
 
-`capabilities` is an array of short names for what this daemon supports, so a
-client never infers a feature from an unrelated key; names are only added,
-and a daemon older than the key has none. `owners`: `storage.clean` takes
-`owners`. `agent-scratch`: agent sessions are candidates. `auto`: the policy
-has `auto_enabled`, `min_free_gib` and `target_free_gib`, and `live` is
-reported. `units`: the policy has `units_enabled` and `unit_retention_days`,
-and Cargo profiles have bands. `advisories`: `advisories` is reported.
-`observed`: usage rows have `measured_at` and `remainder`, and the snapshot
-has `observed` and `filesystem_used`.
-Scheduled inventory yields successfully to existing work. Manual cleanup holds
-one lock through deletion and its refresh scan. Unchanged policy saves are no-ops;
-changed policies retain measurement identities for shutdown and reject old manual
-preview revisions. Temporary scan-time activity is rechecked by unattended cleanup;
+Only the daemon of the session measures and cleans, and it alone opens the state: a lock in
+the state directory is held for its whole life, and a second daemon ends before it has
+touched anything. Nothing measures or cleans when nobody is logged in.
+Manual cleanup is one operation through deletion and its refresh scan. Unchanged policy
+saves are no-ops; changed policies retain measurement identities for shutdown and reject old
+manual preview revisions. Temporary scan-time activity is rechecked by unattended cleanup;
 structural/source protection remains final until a fresh scan.
-State, the operation lock included, lives in `<home>/.local/state/storage-daemon`,
-the only directory the units may write, unless the configuration names an
-absolute `state_directory` (no `..`): an inventory of the real roots can then
-run beside the installed daemon without touching its state.
+State, the operation lock included, lives in `<home>/.local/state/she3list-storage`,
+unless the configuration names an absolute `state_directory` (no `..`): an inventory of the
+real roots can then run beside the installed daemon without touching its state. What an
+older daemon has left in `storage-daemon` beside it is neither read nor touched: this one
+begins without that policy, inventory and history.
 
-Every cleanup has one trigger, recorded as its history row's `trigger`: `manual`,
-`shutdown`, `pressure` or `housekeeping`. Manual cleanup removes only what is
+Every cleanup has one trigger, recorded as its history row's `trigger`: `Manual`,
+`Shutdown`, `Pressure` or `Housekeeping`. Manual cleanup removes only what is
 still selected in the reviewed preview, plus the agent sessions it names. The
 unattended triggers never touch an agent session. The unattended triggers plan from the
 measured candidates themselves, never from a manual selection, and recheck locks
@@ -81,11 +69,11 @@ and tools at removal instead of honoring scan-time activity. Shutdown needs
 limits: manual 300 s, shutdown 45 s, pressure and housekeeping 600 s.
 
 Plans take the live available bytes of the filesystem holding home (a scan's own
-reading for its preview, a fresh one for a policy change or a cleanup), never a
-snapshot's. Under pressure (every pressure run, and the manual preview while live
+reading for its preview, a fresh one for a policy change or a cleanup), never that of
+an older inventory. Under pressure (every pressure run, and the manual preview while live
 available space is below `min_free_gib`) further cold candidates are selected
 after age and budgets, oldest last use first, until available plus selected
-bytes reaches `target_free_gib`, with the reason "Disk space low". Warm, pinned,
+bytes reaches `target_free_gib`, with the reason `DiskSpaceLow`. Warm, pinned,
 protected and in-use candidates and log batches are never selected by space; such
 a selection is refused at removal only when it is warm again. A pressure run
 rechecks actual available space before each candidate, stops once it reaches the
@@ -98,51 +86,46 @@ profile whose band is selected is left to the band). Unknown free space is never
 pressure: nothing is selected by space and a pressure run stops. Shutdown and
 housekeeping never select by space.
 
-`live` is `{total, used, available}` in bytes for the filesystem holding home, read
-at every `storage.getState` (null when it cannot be read). `used` is `blocks −
+`live` is the total, used and available bytes of the filesystem holding home, read
+at every `storage.state` (`None` when it cannot be read). `used` is `blocks −
 bfree`, reserved blocks included; `available` is what the user can still write.
-It sits beside `snapshot`, not in it: the panel caches the snapshot by revision,
-and the snapshot's `filesystem_*` fields are from its scan.
+The `filesystem` of an inventory has the same figures from when its scan began.
 
 `advisories` is read-only advice about storage this daemon measures but never
-deletes, as the cached snapshot's scan found it (every scan computes it and
-saves it with the snapshot; `storage.getState` only shows it, beside
-`snapshot` rather than in it, and is an empty array before the first scan or
+deletes, as the last inventory found it (every scan computes it and
+saves it; `storage.state` only shows it, and has none before the first scan or
 when nothing could be read, never an error). Each advisory is one row with one
-figure: `{kind, subject, count, bytes, details, partial}`, where `kind` says
-what it is about, `subject` which part of it (machine-readable), `count` how
-many, `bytes` how large or null when not measured, `details` at most 8
-`{subject, count, bytes}` parts, most first (ties by subject), and `partial`
+figure: `about` says what it is about and which part of it, `count` how
+many, `bytes` how large or `None` when not measured, `details` at most 8
+parts with a path, a count and bytes, most first (ties by path), and `partial`
 that not everything was read. Later advisories keep this shape.
 
-Kind `nix-gc-roots`: the symlinks in `/nix/var/nix/gcroots/auto`, each naming
+About `NixGcRoots`: the symlinks in `/nix/var/nix/gcroots/auto`, each naming
 a root's location (a `result` link, an `--out-link`). Only those links and an
 `lstat` of each location are read; never the store or a closure, so `bytes`
-is null. At most 100,000 links are read, the rest are left out and every
+is `None`. At most 100,000 links are read, the rest are left out and every
 advisory of the kind is `partial`; anything but a symlink is not a root and is
-not counted. One advisory per group that has roots, in this order, `subject`:
-- `workspace`: under a configured workspace root (the innermost one); details
+not counted. One advisory per group that has roots, in this order:
+- `Workspace`: under a configured workspace root (the innermost one); details
   by the project directory directly beneath that root;
-- `tmp`: under `/tmp`; details by the directory directly beneath it;
-- `home`: elsewhere in home; details by the directory directly beneath home;
-- `elsewhere`: anywhere else; details by the top-level directory;
-- `dangling`: the location no longer exists (or lies below a file); Nix
+- `Tmp`: under `/tmp`; details by the directory directly beneath it;
+- `Home`: elsewhere in home; details by the directory directly beneath home;
+- `Elsewhere`: anywhere else; details by the top-level directory;
+- `Dangling`: the location no longer exists (or lies below a file); Nix
   drops such a root at its next collection; details by where it was, as above;
-- `unreadable`: the link or its location could not be read (`EACCES`);
+- `Unreadable`: the link or its location could not be read (`EACCES`);
   details as above, or the auto directory itself.
 
-`shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
-would select now from the measured candidates, or null when shutdown cleanup is
+`at_shutdown` is the bytes and the number of candidates that the armed shutdown cleanup
+would select now from the measured candidates, or `None` when shutdown cleanup is
 off or nothing is measured. It can exceed the manual preview: ages are current
 and scan-time activity does not hold a candidate back. History runs carry
 `timed_out` (the time limit expired, as opposed to a cancellation) and `error` (an
 unattended attempt that could not run; nothing was deleted). A run's `details`
-are at most 64 notes, the first ones; when it noted more, the last line is
-"N more notes not shown" in place of the N it left out, so no skip goes
-unmentioned. A shutdown attempt
-is recorded when the state directory is reachable and no other operation holds
-the lock, a `tend` attempt when it holds the lock and was not stopped; a
-configuration that cannot be loaded leaves no record. Unattended runs that found
+are at most 64 notes, the first ones; `details_left_out` counts the others, so no
+skip goes unmentioned. A shutdown attempt
+is recorded when the state directory is reachable, an attempt of the schedule when it
+was not stopped; a configuration that cannot be loaded leaves no record. Unattended runs that found
 nothing to do (an idle pressure run notes only "Nothing left to clean") keep one
 history row per trigger among the newest idle rows, with the latest time.
 
@@ -174,20 +157,19 @@ path after the tree is measured. A shared holder (Cargo's `.cargo-lock`) blocks
 cleanup like an exclusive one.
 Ecosystem caches are allowlisted and active tool processes block cleanup.
 Observation-only roots are measured inside the same deduplicated walk, after
-everything else, with limits of their own. The scheduled inventory
-(`storage-daemon inventory`) measures them thoroughly: 20,000,000 entries per
+everything else, with limits of their own. The inventory that the daemon makes by
+itself measures them thoroughly: 20,000,000 entries per
 root and 30 minutes for all of them, each root after the first keeping one
 minute back for every root after it. Every other inventory (`storage.scan`,
-the scan after a manual cleanup, `tend`'s pressure and housekeeping scans and
-`storage-daemon scan`) is quick: when the saved snapshot's observation was
+the scan after a manual cleanup, and those of pressure and housekeeping)
+is quick: when the saved inventory's observation was
 thorough, is of the same roots and was measured under 24 hours before (and
 not after) this inventory's time, its observation rows are reused unchanged,
 with their own `measured_at`, `partial` and `unreadable`; otherwise each root
 is walked with 100,000 entries/five seconds, thirty seconds in total.
-`snapshot.observed` is `{measured_at, thorough, roots}` for the observation
-the rows come from (reusing carries it forward unchanged; null in snapshots of
-older versions), and every usage row has `measured_at`, the time its bytes
-were measured (0 in older snapshots). A reused row was deduplicated against
+`observed` of an inventory has `measured_at`, `thorough` and `roots` of the observation
+the rows come from (reusing carries it forward unchanged), and every usage row has
+`measured_at`, the time its bytes were measured. A reused row was deduplicated against
 the candidates of the inventory that measured it, which every inventory
 measures again first; what changed under a reused root since then shows only
 in "not measured" until the next thorough inventory. In an observation walk a
@@ -202,16 +184,16 @@ observation root inside a root walked before it (a workspace root, the rqlens
 helpers, the agent scratch root or an earlier observation root) is not walked
 again; an observation note says where it is measured.
 
-What no inventory measured. `snapshot.filesystem_used` is the used bytes
+What no inventory measured. `filesystem.used` of an inventory is the used bytes
 (`blocks − bfree`, reserved blocks included) of the filesystem holding home,
-read when the scan started (0 in snapshots of older versions). `usage` holds
-exactly one row with `remainder: true`, category `not measured`, whose `path`
+read when the scan started. `usage` holds
+exactly one row with the category `NotMeasured`, whose `path`
 is that filesystem's mount point (home's highest ancestor on its device) and
-whose `bytes` are `filesystem_used` less every byte the scan counted on that
-device, never below 0; every other row has `remainder: false`. A byte counts
+whose `bytes` are `filesystem.used` less every byte the scan counted on that
+device, never below 0. A byte counts
 once whichever row holds it: hard-linked files by device/inode, trees reached
 again by their root, a band's bytes only in its profile's row, agent sessions
-in the `agent scratch` row. Rows measured on other devices (a candidate root
+in the `AgentScratch` row. Rows measured on other devices (a candidate root
 on another filesystem) are shown but subtract nothing. So the remainder is
 everything no root covers (system and other users' directories, anything
 outside the configured roots), the shortfall of every `partial` row (a lower
@@ -266,10 +248,10 @@ upgrades do not change this encoding.
 Default policy: shutdown cleanup (`shutdown_enabled`), automatic cleanup while
 running (`auto_enabled`) and removing cold units inside Cargo profiles
 (`units_enabled`) are separate opt-ins, all off until the owner enables
-them in the saved `policy.json`. A missing, unreadable or invalid `policy.json`
+them through `storage.setPolicy`. A missing, unreadable or invalid saved policy
 means all off, whatever the configuration file says; the configured policy
 supplies limits only. Units are cold after `unit_retention_days` [7], from 2
-to 365. A `policy.json` written before a field existed reads that
+to 365. A policy saved before a field existed reads that
 field as its default, so an opt-in added later is off. Free-space floor/target
 (`min_free_gib`/`target_free_gib`) 100/150 GiB, target at least the floor;
 project/shared budgets 64/8 GiB; warm artifacts 24 hours; inactive artifacts
@@ -280,8 +262,8 @@ measures last use again before removing a candidate and refuses with "Used since
 scan" when it is inside the warm window, or inside retention when retention was
 the reason for selecting it, judged at the cleanup's own time. Finishing an
 interrupted removal is exempt: its own unlinks moved ctime.
-Unknown fields in a persisted `policy.json` are ignored; `storage.setPolicy`
-still rejects them.
+Unknown fields in a saved policy are ignored; `storage.setPolicy` takes the whole
+policy, and refuses one that breaks a limit with the name of the field.
 Budgets are soft and apply across the candidates this daemon may manage. A
 pinned candidate is the owner's to keep and a protected one cannot be removed
 until a fresh scan, so neither counts towards a budget nor pushes another
@@ -296,18 +278,18 @@ generations keep their existing owners.
 
 Cold units inside Cargo profiles. One build makes a whole profile new, while
 units no build reads any more pile up inside it, so every recognized profile
-(kinds `cargo` and `cargo-shared`) gets at most two aggregate candidates, its
+(kinds `Cargo` and `CargoShared`) gets at most two aggregate candidates, its
 bands, measured by the profile's own inventory walk:
-- `cargo-units` at `<profile>/build`, Cargo 1.100's layout only: each
+- `CargoUnits` at `<profile>/build`, Cargo 1.100's layout only: each
   `build/<pkg>/<16 hex>/` directory is a unit, never one holding `run/` (a
   build-script run, whose output Cargo does not rebuild once removed while its
   fingerprint remains); anything else in `build/` is no unit;
-- `cargo-incremental` at `<profile>/incremental`, either layout: each
+- `CargoIncremental` at `<profile>/incremental`, either layout: each
   `incremental/<name>/` directory is a unit.
 A unit is cold when its last use (as for any candidate) is at least
 `unit_retention_days`, and never less than `warm_hours`, before the scan. A band
 exists only with cold units. Its `project` is the profile's owner, `units` the
-number of cold units (absent on every other candidate), `newest` the newest last
+number of cold units (`None` on every other candidate), `newest` the newest last
 use among them, and `bytes` what removing them frees: directories and files
 without other hard links (a final artifact hard-linked at the profile root keeps
 its blocks). Band bytes are part of their profile's bytes and add to no usage
@@ -315,32 +297,30 @@ row. No band is measured on a filesystem mounted `noatime` (an observation note
 says so), since reads are never recorded there; `relatime` records a read about
 once a day. Bands have their own limit of 4,096, apart from the 4,096 other
 candidates, and all bands together list at most 100,000 units, the coldest
-first (beyond that the inventory is incomplete). `snapshot.unit_scan` is
-`{revision, unit_retention_days, warm_hours}`: what the bands were measured
-against, and the scan whose membership they use. Which units a band holds
-(each unit's place in the band, fingerprint and bytes) is saved privately in
-`units.json` in the state directory before the snapshot it belongs to, keyed by
-that scan, and is never returned by `storage.getState`; a scan without bands
-removes it.
+first (beyond that the inventory is incomplete). Saved with the inventory,
+and told to nobody, is what the bands were measured against (`unit_retention_days` and
+`warm_hours`) and the scan whose membership they use. Which units a band holds
+(each unit's place in the band, fingerprint and bytes) is saved privately
+before the inventory it belongs to, keyed by that scan, and no method answers with
+it; a scan without bands removes it.
 
 Bands are planned before every other candidate, on every trigger (the manual
 preview, per-owner cleanup, shutdown, pressure, housekeeping), and never
 `protected` or `activity_blocked` themselves. A band is `eligible` with the
-reason "Units unused past unit retention" only when `units_enabled` is on, the
-policy still has the `unit_retention_days` and `warm_hours` of `unit_scan`,
+reason `UnitsCold` only when `units_enabled` is on, the
+policy still has the `unit_retention_days` and `warm_hours` of that scan,
 and its profile is neither pinned, protected nor in use; otherwise its `reason`
-is, first that applies: "Profile not measured", "Unit pruning is off", "Unit
-retention changed; scan again" (after `storage.setPolicy` changed either value,
-until the next scan), "Pinned project", "Profile held back: <the profile's
-reason>" (protected or in use; unattended triggers recheck the locks at removal
-instead), "Units used recently" (a clock behind the scan). A profile inside its
+is, first that applies: `ProfileNotMeasured`, `UnitsOff`, `UnitsStale` (after `storage.setPolicy` changed either value,
+until the next scan), `Pinned`, `ProfileHeld` with what holds the profile
+(protected or in use; unattended triggers recheck the locks at removal
+instead), `UnitsRecent` (a clock behind the scan). A profile inside its
 warm window does not hold its bands back: a profile built every day is where
 unused units accumulate, and each unit is judged by its own last use.
 Bands count against no budget and are never selected by free space. The bytes
 a selected band frees no longer count as its profile's, for budgets and the
 pressure projection alike. A profile selected whole (by retention, budget or
-free space) wins: its bands are not selected, with the reason "Whole profile
-selected", so no byte counts twice.
+free space) wins: its bands are not selected, with the reason `WholeProfile`,
+so no byte counts twice.
 
 Removing a band holds the profile's whole Cargo lock set (as for the profile,
 with the same inode recheck before each unit), and refuses the whole band when
@@ -375,19 +355,19 @@ Agent sessions' temporary files are shown and deleted only by hand. Under the
 built-in root `/tmp/claude-<uid>` (the daemon's own uid; the configuration's
 `agent_scratch` can only turn it off with null or name another `claude-<uid>`
 directory, for tests), each `<root>/<project slug>/<session id>` directory is
-one candidate of kind `agent-scratch`, at most 4,096 of them, apart from the
+one candidate of kind `AgentScratch`, at most 4,096 of them, apart from the
 4,096 other candidates. The root, slug and session must be this user's
 directories, never symlinks, and the session id a lowercase canonical UUID;
 everything else under the root (other names, other depths, files, symlinks)
 is only measured, in one usage row for the root with category
-`agent scratch`, where the sessions' bytes count too. A session candidate's
+`AgentScratch`, where the sessions' bytes count too. A session candidate's
 `project` is its own `path`, so a request can name exactly one session, or
 every session not in use in one call. `bytes` and `newest` (last use) are
 measured as for any candidate. It is never `eligible`: no trigger, budget,
 age or free space selects it, it counts against no budget and towards no
 pressure projection, and it never adds to the "reclaimable now" figures
-computed from `eligible`. Its `reason` is "Removed only on request", or, with
-`activity_blocked` true, "In use by an agent session": a process of this user
+computed from `eligible`. Its `reason` is `OnRequest`, or, with
+`activity_blocked` true, `Held(SessionInUse)`: a process of this user
 names the session id on its command line, or has its working directory or an
 open file inside the session directory (read from `/proc/<pid>/cmdline`,
 `cwd` and `fd/*`; a missing proc directory, or anything else unreadable of
@@ -397,8 +377,8 @@ to the daemon, because it holds capabilities the daemon lacks or made itself
 non-dumpable (the user manager, sd-pam, a compositor), is checked by its
 command line alone, as agent sessions run unprivileged; root-owned processes
 are passed over as for tool activity). It is removed only by `storage.clean` naming its
-`project` in `owners`, by the session daemon (the units cannot write `/tmp`),
-and is refused with "In use by an agent session" if in use at that moment;
+`project` in `owners`,
+and is skipped with the note "In use by an agent session" if in use at that moment;
 there is no native lock, and the warm window does not hold an explicit request
 back, while "Artifact changed since scan" still does. Inside a session,
 symlinks, sockets, FIFOs, source manifests, lock files and nested Git
@@ -409,24 +389,26 @@ encloses it). The session directory itself is removed once empty. An
 interrupted session removal is finished only by a request naming it again.
 
 Completed log batches require a producer-owned directory containing only `.log`,
-`.jsonl`, `.storage.lock` and `.storage-completed.json`. The producer must hold the
-lock while writing and atomically publish `{"schema_version":1,"completed_at":UNIX_SECONDS}`
-after completion. Cleanup preserves the marker and lock. Unmarked historical logs,
-reports and review checkouts are measured, never inferred to be disposable.
+`.jsonl`, `.storage.lock` and `.storage-completed`. The producer must hold the
+lock while writing and atomically publish that last file after completion: two lines,
+`1` for this form and the time in seconds since 1970. Cleanup preserves the marker
+and lock. Unmarked historical logs, reports and review checkouts are measured, never inferred to be disposable.
 In particular quality-runs is broken out as preserved evidence: historical
 summaries, source patches and frozen review reports are not completion markers.
 Generated Cargo outputs inside such trees can still qualify independently.
 
-`storage-daemon tend` runs from a system timer (10 minutes after boot, then 5
-minutes after each run finishes), unprivileged and write-scoped like the shutdown
-unit. Without the lock it reads the policy and live free space and exits unless
-`auto_enabled` is on and either available space is below `min_free_gib` while
-pressure is not waiting, or housekeeping has not run for 12 hours. Otherwise it yields if the lock is held,
-and under the lock decides again. One clock serves the whole run: every
+The daemon looks for something to do by itself 5 minutes after it has started and then 5
+minutes after each time that it was idle again. It begins the thorough inventory when the last
+one, whichever session it was made in, is 12 hours old, and one that came to nothing is tried
+again after 12 hours or in the next session. A cleanup it begins at the second look at the
+earliest, and only when `auto_enabled` is on and either available space is below `min_free_gib` while
+pressure is not waiting, or housekeeping has not run for 12 hours. A look that finds
+nothing due reads the policy and live free space, and that is all. While somebody's work
+goes on it begins nothing. One clock serves the whole run: every
 inventory it makes judges last use and is dated (`scanned_at`) by the time the
 run started, so its cleanup is never earlier than a scan it has just made and
 band pruning never refuses that scan as "Clock is behind the scan".
-- pressure (below the floor, and not waiting): clean with trigger `pressure`
+- pressure (below the floor, and not waiting): clean with trigger `Pressure`
   from the saved inventory while it is at most 30 minutes old, else from a
   fresh one. When a reused inventory falls short (time left, free space still
   below the target: candidates changed since it was measured are refused), the
@@ -439,52 +421,45 @@ band pruning never refuses that scan as "Clock is behind the scan".
   the target". The next pressure run waits an hour after one that found
   nothing or failed, 15 minutes after one that reclaimed under 1 GiB from what
   it tried (candidates skipped for locks or changes, or out of time: long
-  enough not to measure the disk at every timer run while a build holds the
+  enough not to measure the disk at every look while a build holds the
   locks), and nothing after one that reclaimed more. An inventory that cannot
   be saved (a full disk) does not stop the run: it cleans from the validated
   inventory in memory, whose band membership it carries, and notes
   "Inventory not saved: <why>; cleaned from the one measured";
 - housekeeping (at most every 12 hours): scan, clean what age and budgets select
-  with trigger `housekeeping`, and scan again if anything was removed. It is
+  with trigger `Housekeeping`, and scan again if anything was removed. It is
   recorded as done once it has run, failed or not.
-When housekeeping last ran and until when pressure waits persist in `tend.json`
-in the state directory; a time further ahead than its interval (the clock went
+When housekeeping last ran and until when pressure waits is kept in the state
+directory, also for the next session; a time further ahead than its interval (the clock went
 back) has expired, and an unreadable or unsaved file means the work runs again.
-The unit conflicts with `shutdown.target`, has a 25-minute start limit (scan,
-600 s of removal, scan) and is stopped before the shutdown unit runs; on SIGTERM
+When the run is cancelled or the daemon ends (SIGTERM),
 it stops at the next file, keeps what it left half-removed for the next cleanup,
-saves no partial inventory and leaves `tend.json` as it was: a stopped run
+saves no partial inventory and leaves those times as they were: a stopped run
 neither makes pressure wait nor counts as housekeeping.
 
-The system inventory timer measures every 12 hours without deleting, observation
-roots thoroughly, with a 40-minute start limit. The shutdown
-unit arms at boot and stops after logind/user sessions and inventory, before home
-unmounts. It runs unprivileged with a 45-second engine budget/60-second hard limit.
-The session, inventory, tend and shutdown units share a 1 GiB memory limit and a
+The shutdown cleanup is the last thing the daemon does when the session ends, if
+`shutdown_enabled` is on: it stops the work under way, answers what it was asked, and
+cleans. It runs unprivileged with a 45-second engine budget, inside the 60 seconds that
+its unit gives it to stop. A daemon that ends with an error does not clean.
+It re-evaluates age/budgets within the existing measured candidates; it does not
+scan the disk at shutdown. Changed artifacts are skipped. No inventory means no shutdown
+deletion until measured.
+The daemon has a 1 GiB memory limit and a
 65,536/524,288 open-file limit: cleanup holds every lock file of a cache open
 during its removal, and a Gradle cache has thousands.
-It re-evaluates age/budgets within the existing measured candidates; it does not
-scan the disk at shutdown. Changed artifacts are skipped. NixOS switches do not
-restart the armed unit. No inventory means no shutdown deletion until measured.
-An inert `build-cache-trim.service` definition retires the previous persistent
-oneshot: it has no ExecStop and no target dependencies. The switch does not stop
-the old definition before daemon-reload clears its Python cleanup command.
+Inert definitions of `build-cache-trim.service` and `storage-shutdown.service` retire two
+persistent oneshots of older versions: they have no ExecStop and no target dependencies. The
+switch does not stop the old definitions before daemon-reload clears their cleanup commands.
 See the systemd [unit lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#StopWhenUnneeded=)
 and [service stop-command](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#ExecStop=) contracts.
 
-Validation: `cargo test` includes isolated temporary filesystem fixtures and a real
-private D-Bus session (admission and unsupported-member error codes, and a clean
-exit on SIGTERM), `capabilities`, and `busy` for another lock holder that
-announces an inventory, a cleanup, or nothing readable (`tend` is shown to
-announce its removal). `cargo clippy --all-targets -- -D warnings`. Shelllist's
-`tst_storage.qml` drives the panel against a recording transport, never this
-daemon: explicit and per-owner cleanup, cancellation, bounded delegates, policy
-save/discard/acknowledgement (unit pruning and its age included), pins, agent
-session deletion through its confirmation, the free-space header with external
-inventory told from external cleanup, bands under their owner counted once,
-the Not measured row, reused rows' measurement age, advisories (an unknown kind
-included), capability gating, history and an older daemon's fallback. Tests
-never clean the user's real artifacts.
+Validation: `cargo test` includes isolated temporary filesystem fixtures, and the real
+daemon over its socket with a made-up home folder: every method with its types, every
+refusal, work that goes on without its caller, the largest answers, a reader that hangs, a
+second daemon, a signal during the start, and a clean exit on SIGTERM with the cleanup at
+the end switched on and off. The schedule is tested with a clock and a pace of the tests.
+`cargo clippy --all-targets -- -D warnings`. The Nix check `storage-module` holds the unit
+to what is said above. Tests never clean the user's real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled
 command lines, working directories and open files, plus a real same-user
 process. Agent session fixtures live under a temporary `claude-<uid>`
@@ -503,13 +478,13 @@ an observation root, a nested and a partial root, a store-like `.links` larger
 than the budget and reused rows (under, at and past a day, a clock behind,
 other roots, a quick observation). GC-root fixtures cover every group,
 dangling and unsearchable locations, non-symlinks, the read limit and a
-missing or unreadable auto directory; `storage.getState` is shown to return the
+missing or unreadable auto directory; the daemon is shown to return the
 saved figures and advice while the disk differs. Cleanup fixtures cover
 budgets beside a pinned cache larger than them, a protected one and one in use;
 a pressure run going past a skipped selection, waiting after nothing, a
 shortfall or running out of time, measuring a reused inventory again, stopped
-by SIGTERM, and cleaning from memory on a full disk (bands included); one clock
-for a tend run's scan and cleanup; a band yielding its locks to a build waiting
+by a cancellation, and cleaning from memory on a full disk (bands included); one clock
+for a run's scan and cleanup; a band yielding its locks to a build waiting
 on them and stopping at the target; the registry's locks probed once and held
 across its crates; a cleaned cache leaving the candidates until written to; and
 the notes limit. Activity, clock, free-space,
