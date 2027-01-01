@@ -1,47 +1,45 @@
 # Device-operation recovery checkpoint
 
-`bluetooth.operation.status {request_id}` is read-only on both supported ingress
-paths. It uses the authenticated transport caller, not a parameter-supplied owner.
-Its `data.operation_status` result is deliberately distinct from the
-`data.operation` admission receipt, so a read cannot register or rebind accepted
-work in the retained client. Active/retained status, the operation section of `bluetooth.requests.snapshot`,
-and `bluetooth.operation` records are caller-owned. Pairing and scan observations
-are **not** made private or authorized by this operation ownership.
+`OperationStatus` is a read. It uses the connection that asks, not an owner named in a
+parameter, and it begins nothing: only the answer of `OperateDevice` is followed by the states
+of the operation, so a read cannot be taken for an admission or register accepted work.
+Active and retained status, the operation section of `GetRequests`, and the stream
+`OperationProgress` are caller-owned. Pairing and scan observations are **not** made private
+or authorized by this operation ownership.
 
-An operation's opaque UUID request ID is never reused. `revision` is an exact,
-positive JavaScript-safe integer scoped to that ID: queued receipt, started,
-accepted progress, and one terminal transition. Revisions are not transport
-sequences; skipped progress is permissible. State, revision, retained terminal,
-and event publication share one mutex. A status read racing completion therefore
-sees active or retained terminal, never a removal/retention hole. Status, aggregate
-operation records and events serialize the same `OperationEvent`; owner identity
-is never serialized. Global broadcast lag is explicit loss, not a sequence after
-owner filtering.
+An operation's opaque UUID request ID is never reused. `revision` is an exact, positive
+integer scoped to that ID: queued receipt, started, accepted progress, and one terminal
+transition. Revisions are not transport sequences; skipped progress is permissible. State,
+revision, retained terminal, and publication share one mutex. A status read racing completion
+therefore sees active or retained terminal, never a removal/retention hole. Status, the
+operation section and the stream all give the same type, `Operation`; owner identity is not in
+it. What a slow reader missed is told as explicit loss (`Event::Missed`), not as a sequence,
+and the whole state follows it.
 
 Up to 64 terminal results survive for five minutes (capacity eviction can be
 earlier). Active work does not expire with terminal history. Missing, foreign,
-evicted, expired and retired-owner IDs produce `request-not-found`, not evidence
+evicted, expired and retired-owner IDs are refused as `NoRequest::NotKnown`, not evidence
 that an effect succeeded, failed, or was never dispatched. There is no durable
 journal and no effect replay. A fresh connection has no authority over an old
 connection's operations.
 
 Cancellation requests that the owned worker stop. An independent reaper retains
 the active entry/admission until its future drops and terminal state is recorded,
-even if the cancellation RPC waiter disappears. A repeated cancellation can
-acknowledge the existing cancellation intent; it is not completion or rollback.
+even if the caller of the cancellation disappears. `CancelOperation` answers with that
+terminal state, and a repeated cancellation waits for the same one; it is not rollback.
 Owner loss uses cancellation, preserving another owner's work and device gates.
-D-Bus operation clients must retain their connection through completion; losing
-it cancels owned work, not already-dispatched effects. The retained D-Bus/stdio
-bridge remains supported; the socket remains opt-in.
+Callers must retain their connection through completion; losing it cancels owned work, not
+already-dispatched effects.
 
-Offline lifecycle witnesses come from the same constructors in
-`src/daemon/operation.rs`, through `debug contract-fixture` / `operation_ordering`.
-Tests in `src/daemon/operation/tests.rs` and
-`src/daemon/tests/socket/operation.rs` use fake pending/completing backends and
-private no-activation buses only.
+Tests in `src/daemon/operation/tests.rs` show the order with fake pending/completing
+backends; `tests/socket/devices.rs` shows it on the real program, with a made-up BlueZ on a
+private no-activation bus only.
 
 This is not pairing, discovery-lease or OBEX outcome recovery. Those coordinators
 still need their own ordering, authority, expiry and quiet-loss contracts.
+
+The checkpoints below are the records of runs that are over. They speak of the messages as
+they were then.
 
 ## Fresh fixture-parity checkpoint (20261026T202406Z)
 
