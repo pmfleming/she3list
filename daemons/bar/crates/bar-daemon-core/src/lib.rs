@@ -41,6 +41,8 @@ mod work_area;
 mod workspace;
 
 #[cfg(test)]
+mod examples;
+#[cfg(test)]
 mod frontend_contract;
 #[cfg(test)]
 mod test_support;
