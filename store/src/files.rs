@@ -192,11 +192,44 @@ pub(crate) fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
     entries.map(|entry| Ok(entry?.path())).collect()
 }
 
+/// Which of the files that were ever in the store's directory has a name. The
+/// number alone does not say that: a file system may give a new file the number
+/// of the one that was just deleted. When a file was made belongs to it for as
+/// long as it exists, whatever is written into it, and nothing can set it.
+///
+/// The device is left out. It can have another number after a restart of the
+/// machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    number: u64,
+    /// In nanoseconds since 1970. 0 where the file system does not know it.
+    made: u64,
+}
+
+impl Identity {
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        fs::symlink_metadata(path).map(|meta| Self::from(&meta))
+    }
+}
+
+impl From<&fs::Metadata> for Identity {
+    fn from(meta: &fs::Metadata) -> Self {
+        let made = meta.created().ok();
+        let made = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok());
+        Self {
+            number: meta.ino(),
+            made: made
+                .and_then(|made| u64::try_from(made.as_nanos()).ok())
+                .unwrap_or(0),
+        }
+    }
+}
+
 /// Which file has a name, and how it looks. Enough to notice that it was
 /// replaced or changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
-    pub(crate) identity: (u64, u64),
+    pub(crate) identity: Identity,
     length: u64,
     modified: (i64, i64),
 }
@@ -205,21 +238,50 @@ impl Mark {
     /// `None` if there is nothing.
     pub(crate) fn of(path: &Path) -> Option<Self> {
         let meta = fs::symlink_metadata(path).ok()?;
-        Some(Self {
-            identity: (meta.dev(), meta.ino()),
+        Some(Self::from(&meta))
+    }
+}
+
+impl From<&fs::Metadata> for Mark {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            identity: meta.into(),
             length: meta.len(),
             modified: (meta.mtime(), meta.mtime_nsec()),
-        })
+        }
+    }
+}
+
+/// The same for a time in which nobody is to touch the file, the store included.
+/// Any change shows, also one that hides itself: nothing can set the time of the
+/// last change, but a new name or the rights of a file change it too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sight {
+    pub(crate) mark: Mark,
+    changed: (i64, i64),
+}
+
+impl Sight {
+    /// `None` if there is nothing.
+    pub(crate) fn of(path: &Path) -> io::Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(Self {
+                mark: (&meta).into(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
 /// As a line of a record has it.
 impl fmt::Display for Mark {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (device, number) = self.identity;
+        let Identity { number, made } = self.identity;
         let (seconds, rest) = self.modified;
         let length = self.length;
-        write!(formatter, "{device} {number} {length} {seconds} {rest}")
+        write!(formatter, "{number} {made} {length} {seconds} {rest}")
     }
 }
 
@@ -230,7 +292,10 @@ impl FromStr for Mark {
         let mut parts = text.split(' ').chain(std::iter::repeat(""));
         let mut next = || parts.next().unwrap_or_default();
         Ok(Self {
-            identity: (next().parse()?, next().parse()?),
+            identity: Identity {
+                number: next().parse()?,
+                made: next().parse()?,
+            },
             length: next().parse()?,
             modified: (next().parse()?, next().parse()?),
         })
@@ -284,8 +349,12 @@ pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
-    check_private(path, &file.metadata()?)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let meta = file.metadata()?;
+    check_private(path, &meta)?;
+    // Only if it is needed: this counts as a change of the file (`Sight`).
+    if meta.mode() & 0o777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     Ok(file)
 }
 
@@ -803,6 +872,28 @@ mod tests {
         symlink(&directory, &linked)?;
         assert!(private_directory(&linked).is_err());
         assert!(private_file(&directory, Create::Never).is_err());
+        Ok(())
+    }
+
+    /// Also where the file system gives it the number of the one before. And what
+    /// is written into a file, or its name, does not make another one of it.
+    #[test]
+    fn a_new_file_is_another_one() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("a.db");
+        let pause = || std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "one")?;
+        let first = Identity::of(&path)?;
+        pause();
+        fs::write(&path, "another length")?;
+        fs::rename(&path, root.path().join("b.db"))?;
+        fs::rename(root.path().join("b.db"), &path)?;
+        assert_eq!(Identity::of(&path)?, first);
+        fs::remove_file(&path)?;
+        fs::write(&path, "one")?;
+        assert_ne!(Identity::of(&path)?, first);
+        let mark = Mark::of(&path).expect("there");
+        assert_eq!(mark.to_string().parse(), Ok(mark));
         Ok(())
     }
 

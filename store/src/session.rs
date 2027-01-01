@@ -11,14 +11,13 @@ use crate::{
     engine::{self, Connection, Database, Mode},
     error::EngineError,
     faults::{Fault, Faults},
-    files::{self, Create, Layout, Lock, Mark, SIDE_FILES, beside},
+    files::{self, Create, Identity, Layout, Lock, Mark, SIDE_FILES, Sight, beside},
     live::{CONNECTIONS, locked},
     snapshots,
 };
 use std::{
     collections::BTreeMap,
     fs, io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -315,7 +314,7 @@ pub(crate) struct Opened {
     // Kept for as long as the connections.
     _database: Database,
     /// Which file this is, to notice when the name points to another one.
-    pub(crate) file: (u64, u64),
+    pub(crate) file: Identity,
     // Dropped after the database. `None` if nobody else may open the file.
     _session: Option<Lock>,
     _only: Only,
@@ -378,13 +377,8 @@ impl Drop for Only {
 impl Opened {
     /// The database was deleted or replaced under this process.
     pub(crate) fn replaced(&self, layout: &Layout) -> bool {
-        identity(&layout.main()).ok() != Some(self.file)
+        Identity::of(&layout.main()).ok() != Some(self.file)
     }
-}
-
-pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    let meta = fs::symlink_metadata(path)?;
-    Ok((meta.dev(), meta.ino()))
 }
 
 pub(crate) struct NotOpened {
@@ -517,6 +511,19 @@ const UNFINISHED: &str = "a writer was killed; waiting until a process that has 
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
 const REPLACED: &str = "another file took the place of the database while it was being opened";
+
+/// The store itself has used the database since it was last looked at, so that
+/// may look different now. It still has to be the same file: nobody knows
+/// anything about another one.
+fn seen_again(main: &Path, before: Option<Sight>) -> Result<Option<Sight>, NotOpened> {
+    let now = Sight::of(main)?;
+    let which = |sight: Option<Sight>| sight.map(|sight| sight.mark.identity);
+    if which(now) == which(before) {
+        Ok(now)
+    } else {
+        Err(NotOpened::new(Waiting::Opening, REPLACED))
+    }
+}
 
 /// Whether there was a database once. Its engine is written down whenever it is
 /// opened, and nothing deletes that.
@@ -652,7 +659,10 @@ pub(crate) fn open(
     } else {
         None
     };
-    let same = wish.about == Mark::of(&main);
+    // The file that all of this is about, as the store has left it. Whatever is
+    // done is done to this one, and to no other that has its name by then.
+    let mut judged = Sight::of(&main)?;
+    let same = wish.about == judged.map(|judged| judged.mark);
     let request = wish
         .request
         .filter(|request| same || *request == Request::TryAgain);
@@ -693,14 +703,13 @@ pub(crate) fn open(
     if let Some(unread) = meet_engine(layout, session, version)? {
         (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
     }
+    judged = seen_again(&main, judged)?;
     let mut refusals = 0;
-    // Which file the check was about. No other one is opened.
-    let mut judged = None;
     let mut damage = on_damage(layout.copies);
-    let ask = |problem, passing, why: String| NotOpened {
+    let ask = |mark, problem, passing, why: String| NotOpened {
         finding: Some(Finding {
             problem,
-            mark: Mark::of(&main),
+            mark,
             last_write_ms: Report::read(layout)
                 .ok()
                 .flatten()
@@ -739,8 +748,10 @@ pub(crate) fn open(
         match action {
             Action::CheckFile => {
                 let started = Instant::now();
-                judged = Some(identity(&main)?);
-                match insist(|| check_main(layout, &config.faults)) {
+                judged = seen_again(&main, judged)?;
+                let checked = insist(|| check_main(layout, &config.faults));
+                judged = seen_again(&main, judged)?;
+                match checked {
                     Ok(()) if distrusted => {
                         (check, problem) = (Check::Unclear, Problem::Unclear);
                         why = DISTRUSTED.into();
@@ -773,21 +784,26 @@ pub(crate) fn open(
                     Some(together) => Some(together.quiet(config, layout, &stopping)?),
                     None => None,
                 };
-                // The others have checked the file, and notice if it goes.
+                config.faults.replace(Fault::ReplaceBeforeOpening, &main)?;
+                // Not even written over since the check. The others may write
+                // into a file that all of them share; they have checked it, and
+                // notice if it goes.
+                if alone && Sight::of(&main)? != judged {
+                    return Err(NotOpened::new(Waiting::Opening, REPLACED));
+                }
                 let expected = match judged {
-                    Some(judged) if alone => judged,
-                    _ => identity(&main)?,
+                    Some(judged) => judged.mark.identity,
+                    None => return Err(NotOpened::new(Waiting::Opening, REPLACED)),
                 };
                 // The name may lead to another file by now. The one that was
                 // opened has gone then, and whatever is written into it too, and
                 // nobody has looked at the other.
-                let still_there = || match identity(&main) {
+                let still_there = || match Identity::of(&main) {
                     Ok(file) if file == expected => Ok(()),
                     _ => Err(EngineError::Other(REPLACED.into())),
                 };
                 let mut attempt = || {
                     engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
-                    config.faults.replace(Fault::ReplaceBeforeOpening, &main)?;
                     let database = open_main(layout)?;
                     only.database = Some(database.trace());
                     still_there()?;
@@ -842,6 +858,7 @@ pub(crate) fn open(
                         // The check has just found the file sound, so this
                         // alone cannot condemn it. Check again, once.
                         (Session::Exclusive, Some(reason)) => {
+                            judged = seen_again(&main, judged)?;
                             refusals += 1;
                             check = if refusals == 1 {
                                 Check::NotDone
@@ -861,7 +878,10 @@ pub(crate) fn open(
                     },
                 }
             }
-            Action::Create => container::create(layout)?,
+            Action::Create => {
+                container::create(layout)?;
+                judged = Sight::of(&main)?;
+            }
             Action::Restore | Action::StartEmpty => {
                 let done = match action {
                     Action::Restore => restore(layout, &why, choice, &config.faults),
@@ -877,9 +897,10 @@ pub(crate) fn open(
                     let why = format!("{why}; the recovery could not be finished: {error}");
                     match chosen {
                         Chosen::Nothing => NotOpened::new(Waiting::Unavailable, why),
-                        _ => ask(problem, true, why),
+                        _ => ask(Mark::of(&main), problem, true, why),
                     }
                 })?;
+                judged = Sight::of(&main)?;
                 // It was for the file that is gone now, and is not repeated. If
                 // the new one is damaged as well, the file is not the problem.
                 (chosen, damage) = (Chosen::Nothing, Damage::Ask);
@@ -889,6 +910,7 @@ pub(crate) fn open(
             }
             Action::AwaitChoice => {
                 return Err(ask(
+                    judged.map(|judged| judged.mark),
                     problem,
                     problem == Problem::Unclear && !distrusted,
                     why,

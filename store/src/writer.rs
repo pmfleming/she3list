@@ -11,7 +11,7 @@ use crate::{
     engine::{self, Connection, Output},
     error::{EngineError, Unavailable, Why, WriteError},
     faults::{Fault, Faults},
-    files::{self, Layout, Lock, Mark},
+    files::{self, Identity, Layout, Lock, Mark},
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
@@ -144,7 +144,7 @@ pub(crate) struct Writer {
     tries: u32,
     /// The file this process last called damaged, and how often that turned
     /// out to be wrong.
-    suspected: Option<(u64, u64)>,
+    suspected: Option<Identity>,
     false_alarms: u32,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
@@ -444,7 +444,7 @@ impl Writer {
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
             // Nobody raises an alarm before the last one has been dealt with.
-            let file = session::identity(&shared.layout.main()).ok();
+            let file = Identity::of(&shared.layout.main()).ok();
             self.false_alarms = if file.is_some() && file == self.suspected {
                 self.false_alarms + 1
             } else {

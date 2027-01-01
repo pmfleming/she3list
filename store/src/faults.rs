@@ -18,6 +18,11 @@ pub enum Fault {
     ReplaceBeforeOpening,
     /// The same as soon as it is open.
     ReplaceAfterOpening,
+    /// Changes how the other file takes the place, in all of these: not by being
+    /// renamed, but the old one is deleted and the other copied to its name.
+    ByDeletingAndCopying,
+    /// The same: the other is copied over the old one, which stays the same file.
+    ByCopyingOver,
     /// Another process has the file while a namespace is being prepared.
     PrepareBusy,
     /// Damage is met while a namespace is being prepared.
@@ -131,10 +136,19 @@ impl Faults {
 
     /// Put the test's other file in the place of this one.
     pub(crate) fn replace(&self, fault: Fault, path: &Path) -> io::Result<()> {
-        if self.strikes(fault) {
-            std::fs::rename(crate::files::beside(path, ".other"), path)?;
+        if !self.strikes(fault) {
+            return Ok(());
         }
-        Ok(())
+        let other = crate::files::beside(path, ".other");
+        let deletes = self.strikes(Fault::ByDeletingAndCopying);
+        if !deletes && !self.strikes(Fault::ByCopyingOver) {
+            return std::fs::rename(other, path);
+        }
+        if deletes {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::copy(&other, path)?;
+        std::fs::remove_file(&other)
     }
 
     /// Overwrite the middle page of a file.

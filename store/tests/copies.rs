@@ -1334,9 +1334,21 @@ async fn nobody_is_asked_before_that_is_written_down() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_is_replaced_during_the_opening_is_not_used() {
     let copies = Copies::AskEachTime;
-    for fault in [Fault::ReplaceBeforeOpening, Fault::ReplaceAfterOpening] {
+    for (fault, way) in [
+        (Fault::ReplaceBeforeOpening, None),
+        (
+            Fault::ReplaceBeforeOpening,
+            Some(Fault::ByDeletingAndCopying),
+        ),
+        (Fault::ReplaceBeforeOpening, Some(Fault::ByCopyingOver)),
+        (Fault::ReplaceAfterOpening, None),
+        (
+            Fault::ReplaceAfterOpening,
+            Some(Fault::ByDeletingAndCopying),
+        ),
+    ] {
         for garbage in [true, false] {
-            let case = format!("{fault:?}, garbage {garbage}");
+            let case = format!("{fault:?} {way:?}, garbage {garbage}");
             let root = tempfile::tempdir().unwrap();
             with_secret(root.path(), Copies::Snapshots).await;
             let store = start(root.path(), alpha(Copies::Snapshots));
@@ -1355,13 +1367,11 @@ async fn a_file_that_is_replaced_during_the_opening_is_not_used() {
             let theirs = std::fs::read(&other).unwrap();
 
             let faults = Faults::default();
+            way.into_iter().for_each(|way| faults.once(way));
             faults.once(fault);
             let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
             let namespace = store.namespace("alpha");
-            until("it is opened or a person is asked", || {
-                namespace.broken().is_some() || namespace.ready().is_ok()
-            })
-            .await;
+            looked_at(&store).await;
             let found = namespace
                 .broken()
                 .unwrap_or_else(|| panic!("{case}: ready"));
@@ -1372,4 +1382,12 @@ async fn a_file_that_is_replaced_during_the_opening_is_not_used() {
             assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
         }
     }
+}
+
+async fn looked_at(store: &Store) {
+    let namespace = store.namespace("alpha");
+    until("it is opened or a person is asked", || {
+        namespace.broken().is_some() || namespace.ready().is_ok()
+    })
+    .await;
 }
