@@ -126,8 +126,10 @@ use crate::{JsonlListener, abandoned::AbandonedWork, socket::accept_until};
 mod connection;
 mod outbox;
 mod places;
+mod refusal;
 
 use places::Places;
+pub use refusal::{refusal, refuse, say};
 
 /// A daemon, as the listener needs it: who it is, what it serves, and how a body becomes a
 /// body. The types are the api's own business; nobody here knows one.
