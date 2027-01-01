@@ -49,7 +49,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | EDIT-6 | An invalid value is not saved. The field stops being edited, keeps showing the value, and the bar names the rule. The last good value is remembered, so opening the field again and pressing Esc restores it. | `commit`, `data-good` |
 | EDIT-7 | While a field's service is busy (`data-wait`), a changed value cannot be saved: Enter and Tab say why and the edit stays open. An unchanged value may be closed. | `save` |
 | EDIT-8 | A mixed field (several things with different values) that was not touched is neither saved nor reported. Esc brings the mixed look back. | `commit`, `photo`, `drop` |
-| EDIT-9 | An open edit survives a question, the settings, the log, a refresh and any redraw of the same thing: value, caret, chosen part and half-typed state. If it waited behind a question, the settings or the log, Esc then gives what its field holds now (section 14). | `grab`, `resume` |
+| EDIT-9 | An open edit survives a question, the settings, the log, a refresh and any redraw of the same thing: value, caret, chosen part and half-typed state. If its field holds another value by now, Esc gives that one, and an edit that waited and in which nothing was typed shows it (section 14). | `grab`, `resume` |
 | EDIT-10 | An open edit is only resumed on the same thing. If the panel now shows another thing, it is not put into that thing's field. | `resume` |
 | EDIT-11 | Inside a question the fields are one form: moving between them keeps what was typed, nothing is saved one by one, and Esc cancels all of it. | `leave`, `press` |
 | EDIT-12 | An edit left waiting behind the settings or the log and then abandoned is told: "Name unchanged". | `lost`, `prefs` |
@@ -187,7 +187,7 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 
 ## 14. Where the engine departs from `kit.js`
 
-Decided by the owner, the first four on 31 December 2026 and the last on 1 January 2027. `kit.js` still does the old thing in all five. `tests/departures.rs` plays each case.
+Decided by the owner, the first four on 31 December 2026 and the last three on 1 January 2027. `kit.js` still does the old thing in all seven. `tests/departures.rs` plays each case.
 
 | Where | `kit.js` | The engine |
 |---|---|---|
@@ -195,17 +195,29 @@ Decided by the owner, the first four on 31 December 2026 and the last on 1 Janua
 | **A search box that falls asleep** (`kit.focus.in_sight`) | A command leads to the same state, which is now drawn with the search box asleep. The marker stays in a search that is not open. | The marker moves to the first thing that can be used: the list if it has rows, or else the first field. |
 | **A countdown after a countdown** (`kit.time.cut`) | The second countdown starts when the clock is next heard, so a late clock gives it more time. | It starts at the moment the first one ran out. |
 | **Escape in the list** (`kit.focus.escape`) | Escape does nothing there. | Escape always leads one step outwards: out of an edit, out of the search, out of the page, out of the panel. In the list it folds an open page away, and with nothing left to fold it goes to the shell, which closes the panel. A command marked for Escape still has it. |
-| **A waiting draft whose field changes** | A draft waits behind the log, the settings or a question. Meanwhile its field gets another value, by news or by a save. The draft comes back, and Escape brings back the value from before all that, which the field no longer holds. | The draft comes back, and Escape gives what the field holds now. |
+| **A waiting draft whose field changes** (`kit.draft.waited`) | A draft waits behind the log, the settings or a question. Meanwhile its field gets another value, by news or by a save. The draft comes back, and Escape brings back the value from before all that, which the field no longer holds. | The draft comes back, and Escape gives what the field holds now. |
+| **An open edit whose field changes** (`kit.draft.news`) | A new drawing comes under an edit that nothing covers. Escape brings back the value from when the edit began. | The text stays as it is, and Escape gives what the field holds now. |
+| **An edit in which nothing was typed** (`kit.draft.untouched`) | It waits behind the log, the settings or a question while its field gets another value. It comes back with the old text, and Enter saves that. | It comes back with what the field holds now. |
 
 Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
 
-**A waiting draft whose field changes.** The draft is kept, and only the value that Escape gives is a new one. What this costs: the older draft is in the field again, and Enter saves it over the newer value. It is in sight before Enter is pressed. The rule holds for the three places where a draft waits under something else: the log, the settings and a question. What a panel sees:
+**News for an open edit.** News are a new value of its field: one that was saved, set by the panel, or drawn. What was typed is kept, and only the value that Escape gives is a new one. What this costs: the older draft is in the field, and Enter saves it over the newer value. It is in sight before Enter is pressed. The contracts are `kit.draft.waited`, `kit.draft.untouched` and `kit.draft.news`.
 
-- When the cover is gone and the state is drawn, the panel hears `Editing` for the field, and `Changed` with the draft if it drew another value. `Engine::edit` then has as `before` the value that the panel has just drawn, or the one that was saved there since, which goes before what is drawn.
-- Escape tells `Changed` with that value, then `Discarded`. Enter tells `Save` with the draft.
-- So draw in a field what the service holds, not what is being typed. If the drawing has the very text that waits, the engine cannot tell news from a panel that draws the draft, and `before` stays what it was.
-- An edit in which nothing was typed comes back in the same way, with the text it was opened with.
-- A new drawing under an edit that nothing covers is another case. There `before` stays the value from when the edit began, as in `kit.js`.
+| | Something was typed | Nothing was typed |
+|---|---|---|
+| The edit waited behind the log, the settings or a question | The text comes back. Escape gives what the field holds now. | The field shows what it holds now. Escape gives the same. |
+| Nothing covered the edit | The text stays. Escape gives what the field holds now. | The text stays, for it never changes beneath the caret. Escape gives what the field holds now. |
+
+- **Typed** means that a key, the text box, the hand or the panel (`Act::Put`) has changed the value since the edit was opened, even if it is the old value again. An edit that was opened on a refused text counts as typed too, for that text was typed earlier. The engine keeps this as one mark, `typed`, and compares no values for it.
+- **A known limit**: if the field has come to hold exactly the text that was typed, Escape gives the older value until the next news. The engine cannot tell news from a panel that draws the draft.
+
+What a panel sees and has to do:
+
+- News reach an open edit by every drawing (`Input::Drawn`), by every drawing that is laid over the panel (`Act::Follow`), and by `Act::Set`. What was saved goes before what is drawn. `Engine::edit` has the new value as `before`.
+- **Draw in a field what the service holds, not what is being typed.** If the drawing does show a value that is being typed or moved, tell the engine of that value first, with `Act::Put`, and only then lay the drawing over the panel. In the other order the engine takes the drawing for news: Escape then gives the moved value, and the edit counts as unchanged.
+- When an edit comes back, the panel hears `Editing` for the field, and `Changed` with what the field then shows if it drew another value. Escape tells `Changed` with the new value, then `Discarded`. Enter tells `Save` with the text in the field.
+- If nothing was typed, news came while the old text stayed in sight, and that text then goes or is what the field holds again, the panel first hears `DraftLost` for the field.
+- Nobody reads that a field was left "unchanged" if nothing was typed in it.
 
 Two things a panel has to be ready for:
 

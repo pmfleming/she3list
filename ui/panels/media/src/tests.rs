@@ -383,6 +383,18 @@ fn escape_brings_back_the_tab_from_which_a_place_was_chosen() {
     assert_eq!(desk.tab(), Some(ON_BAR));
 }
 
+/// The engine hears of a moved mark before the panel draws over what is open. Else it
+/// would take the panel's own drawing for news, and what was typed for what was there.
+#[test]
+fn a_moved_mark_is_a_change_to_the_engine() {
+    let mut desk = Desk::open(&[]);
+    desk.keys("alt-t");
+    for keys in ["1 0", "right", "alt-r", "alt-f"] {
+        desk.keys(keys);
+        assert!(desk.look(|it| it.engine().is_changed()), "after {keys}");
+    }
+}
+
 #[test]
 fn a_place_is_chosen_with_the_hand() {
     let mut desk = Desk::open(&[]);

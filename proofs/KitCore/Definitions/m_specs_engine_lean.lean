@@ -101,9 +101,32 @@ def FirstToSpeak (list : List (Result (Option Sentence))) (s : Sentence) : Prop 
 def Holds (c : core.field.Control) (v : core.field.Value) : Prop :=
   ∃ c', core.field.Control.put c v = ok c' ∧ core.field.Control.value c' = ok v
 
-/-- The value an edit began with: the several values it stood for, or the last good one. An edit that has
-waited behind something begins anew when it comes back, with what its field holds then. -/
+/-- The value Escape gives back: the one shown for several values, or the last good one. When the field
+comes to hold another value under the edit, it is that one. -/
 def Began (edit : core.engine.Edit) : core.field.Value := edit.mixed.getD edit.before
+
+/-- The field at `k` holds the value `v` now: what Escape gives back if it is open, or else the last good
+one. If it stands for several values, `v` is the one it shows. -/
+def HoldsNow (e : core.engine.Engine) (k : Std.Usize) (v : core.field.Value) : Prop :=
+  ∃ f, e.view.fields.val[k.val]? = some f ∧ (f.mixed = true → core.field.Control.value f.control = ok v) ∧
+    ((∃ d, e.edit = some d ∧ e.field = some k ∧ d.before = v) ∨
+      ((e.edit = none ∨ e.field ≠ some k) ∧ core.field.Field.last_good f = ok v))
+
+/-- The field at `k` shows the value `v`. -/
+def Shows (e : core.engine.Engine) (k : Std.Usize) (v : core.field.Value) : Prop :=
+  ∃ f, e.view.fields.val[k.val]? = some f ∧ core.field.Control.value f.control = ok v
+
+/-- The field at `k` can show the value `v`. -/
+def CanShow (e : core.engine.Engine) (k : Std.Usize) (v : core.field.Value) : Prop :=
+  ∃ f, e.view.fields.val[k.val]? = some f ∧ Holds f.control v
+
+/-- The panel is laid over an open panel, and for the field that `n` draws this says that it holds `v` now:
+what was saved for it, or else what is drawn. -/
+def Brings (e : core.engine.Engine) (n : core.field.Field) (v : core.field.Value) : Prop :=
+  ∃ owner settings saved, core.engine.focus.Engine.owner e = ok owner ∧
+    core.engine.focus.Engine.in_settings e = ok settings ∧
+    core.engine.draw.Engine.kept e owner n.id settings = ok saved ∧
+    (saved = some v ∨ (saved = none ∧ core.field.Control.value n.control = ok v))
 
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=

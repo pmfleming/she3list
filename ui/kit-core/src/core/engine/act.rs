@@ -26,7 +26,11 @@ impl Engine {
                     self.put(place, value);
                     if let (Some(value), Some(zone)) = (self.value_at(place), self.zone_at(place)) {
                         let owner = self.owner_of(zone);
-                        self.memory.keep(owner, id, value);
+                        self.memory.keep(owner, id, value.clone());
+                        if is(self.field, place) {
+                            self.mark_typed(false);
+                            self.learn(place, value, false);
+                        }
                     }
                 }
             }
@@ -265,9 +269,11 @@ impl Engine {
 
     /// One field takes over how it is drawn now.
     fn follow_field(&mut self, place: usize, new: &mut Field) {
-        let marked = is(self.field, place);
-        let saved = self.memory.value(self.owner(), new.id).is_some();
-        if marked || saved {
+        if is(self.field, place) {
+            self.follow_edit(place, new);
+            return;
+        }
+        if self.memory.value(self.owner(), new.id).is_some() {
             return;
         }
         let refused = self.shows_refused(place, &new.control.value());
@@ -285,6 +291,15 @@ impl Engine {
         }
         if refused {
             self.tell(Effect::DraftLost(new.id));
+        }
+    }
+
+    /// The field with the marker stays as it is drawn. An edit that is open in it
+    /// learns what the field holds now: what was saved, or else what is drawn.
+    fn follow_edit(&mut self, place: usize, new: &Field) {
+        match self.kept(self.owner(), new.id, self.in_settings()) {
+            Some(value) => self.learn(place, value, false),
+            None => self.learn(place, new.control.value(), new.mixed),
         }
     }
 

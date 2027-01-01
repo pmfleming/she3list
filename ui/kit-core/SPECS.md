@@ -36,6 +36,9 @@ A test can show that a promise is false; it cannot show that it is true. The tes
 | `kit.focus.escape` | `escape_in_the_list_always_leads_out`, `escape_in_the_list_leads_out_of_the_panel` |
 | `kit.draft.not_lost` | `a_draft_is_never_lost_in_silence`, `no_draft_is_lost_in_silence`, `a_draft_behind_the_log_outlives_a_second_log` |
 | `kit.draft.esc` | `esc_brings_the_old_value_back` |
+| `kit.draft.waited` | `a_waiting_draft_comes_back_over_news`, `a_draft_behind_the_log_comes_back_over_what_was_saved` |
+| `kit.draft.untouched` | `an_edit_in_which_nothing_was_typed_comes_back_with_the_news` |
+| `kit.draft.news` | `escape_gives_the_news_that_came_under_an_open_edit`, `news_under_an_open_edit_are_what_escape_gives` |
 | `kit.draft.valid` | `no_wrong_value_is_saved` |
 | `kit.draft.owner` | `what_is_kept_for_one_thing_stays_with_it` |
 | `kit.save.ends` | `every_save_comes_to_an_end` |
@@ -86,7 +89,9 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).
 - **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
-- **That a waiting draft learns the new value of its field.** `kit.draft.not_lost` speaks of the value that was typed, and `kit.draft.esc` of the value that the edit holds for Escape. That a draft which waited comes back with what its field holds now is built and tested (`a_waiting_draft_comes_back_over_news` and the tests beside it), but it is no contract.
+- **That Escape gives the news when they are exactly the text that was typed.** The engine cannot tell them from a panel that draws the draft, so Escape gives the older value until the next news. Accepted by the owner on 1 January 2027; `a_draft_that_its_field_holds_already_keeps_the_older_value` shows it.
+- **That every way back to a waiting edit is the one in the contracts.** `kit.draft.waited`, `kit.draft.untouched` and the first half of `kit.draft.news` speak of the one function that opens a carried edit again. That the log, the settings, a question and a new drawing all use it is for the tests in `tests/departures.rs`.
+- **That Enter never saves an old text that nobody typed.** It cannot after the edit was covered. In an open edit that nothing covered the old text stays in sight when news come, and Enter still saves it.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
@@ -95,7 +100,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 20,924 lines of Lean on 1 January 2027, no errors. On a quiet machine that takes about six minutes.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. The whole core goes through in one run: 21,374 lines of Lean on 1 January 2027, no errors. On a quiet machine that takes about six minutes.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
@@ -116,4 +121,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`. No function of the core reads it, and no promise speaks of it.
+The proofs are in `proofs/KitCore`, at the root of the repository. They were checked again on 1 January 2027, when `Choice` and `SearchBox` had each got a part `why`, which no function of the core reads, and on the same day when an open edit had begun to hear what its field holds now.
