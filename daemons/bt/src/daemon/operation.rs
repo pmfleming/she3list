@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     api::{self, Answer},
     backend::BluetoothBackend,
-    task::Finishing,
+    task::{Finishing, Stopping},
 };
 
 #[cfg(test)]
@@ -108,6 +108,7 @@ pub(super) struct OperationCoordinator {
     state: Mutex<OperationState>,
     events: broadcast::Sender<Update>,
     cancellations: Finishing,
+    stopping: Stopping,
 }
 
 fn unavailable(error: OperationAdmissionError) -> Refusal {
@@ -115,7 +116,7 @@ fn unavailable(error: OperationAdmissionError) -> Refusal {
 }
 
 impl OperationCoordinator {
-    pub(super) fn new(backend: Arc<dyn BluetoothBackend>) -> Arc<Self> {
+    pub(super) fn new(backend: Arc<dyn BluetoothBackend>, stopping: Stopping) -> Arc<Self> {
         let (events, _) = broadcast::channel(32);
         Arc::new(Self {
             backend,
@@ -128,6 +129,7 @@ impl OperationCoordinator {
             }),
             events,
             cancellations: Finishing::default(),
+            stopping,
         })
     }
 
@@ -322,8 +324,11 @@ impl OperationCoordinator {
             "Bluetooth backend device operation",
             self.backend
                 .device_operation(&event.device_key, &operation, progress),
-        )
-        .await;
+        );
+        // Without a word to the caller, and without the next step of the operation.
+        let Some(result) = self.stopping.unless(result).await else {
+            return;
+        };
         log_operation_result(&event.request_id, &result);
         let mut state = self.state.lock().await;
         if let Some(task) = state.active.claim(&event.request_id) {

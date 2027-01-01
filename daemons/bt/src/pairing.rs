@@ -194,10 +194,15 @@ impl PairingBroker {
         }
     }
 
+    /// From now on every prompt is refused.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
     /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts. Those
     /// that still come are refused.
     pub(crate) async fn shutdown(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.close();
         self.cancel_all("bluez-unavailable");
         self.tasks.shutdown().await;
     }

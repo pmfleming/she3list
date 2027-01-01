@@ -650,6 +650,96 @@ fn a_refused_request_does_not_bring_back_what_was_asked_away() {
     );
 }
 
+/// BlueZ has come back, and the daemon gives the first adapter its power again when it is
+/// told to stop. The second one is not touched any more.
+#[test]
+fn a_recovery_does_not_go_on_while_the_daemon_stops() {
+    alone(
+        "a_recovery_does_not_go_on_while_the_daemon_stops",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            let on = SetPowered {
+                adapter_key: Some(daemon.study()),
+                powered: true,
+            };
+            ask::<Power>(&mut daemon.caller, &on).await.unwrap();
+            let remembered = world.remembered();
+            assert_eq!(remembered["adapter_power"].as_object().unwrap().len(), 2);
+            daemon.sends_a_file(&world).await;
+
+            let before = world.done("Powered");
+            world.radio.held.hold("Powered");
+            world.bluez.release_name("org.bluez").await.unwrap();
+            world.bluez.request_name("org.bluez").await.unwrap();
+            world.is_held("Powered").await;
+            daemon
+                .stop_while(&world, async || {
+                    world.radio.held.answer("Powered");
+                    sleep(Duration::from_millis(300)).await;
+                })
+                .await;
+            assert_eq!(world.done("Powered"), before + 1);
+        },
+    );
+}
+
+/// The same with a connection that somebody on the bus has asked for, and that needs the
+/// power of the adapter first.
+#[test]
+fn an_operation_does_not_go_on_while_the_daemon_stops() {
+    alone(
+        "an_operation_does_not_go_on_while_the_daemon_stops",
+        async |world| {
+            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+            let mut daemon = Daemon::start(&world).await;
+            daemon.sends_a_file(&world).await;
+            let off = SetPowered {
+                adapter_key: Some(daemon.study()),
+                powered: false,
+            };
+            ask::<Power>(&mut daemon.caller, &off).await.unwrap();
+
+            world.radio.held.hold("Powered");
+            let asked = world.ask_on_the_bus::<OperateDevice>(&daemon.a_connection());
+            assert!(asked.await.unwrap().unwrap().contains(r#""ok":true"#));
+            world.is_held("Powered").await;
+            daemon
+                .stop_while(&world, async || {
+                    world.radio.held.answer("Powered");
+                    sleep(Duration::from_millis(300)).await;
+                })
+                .await;
+            assert_eq!(world.done("Connect"), 0);
+        },
+    );
+}
+
+/// The same with a connection that the daemon wants back by itself, a second after its
+/// start.
+#[test]
+fn a_connection_does_not_come_back_while_the_daemon_stops() {
+    alone(
+        "a_connection_does_not_come_back_while_the_daemon_stops",
+        async |world| {
+            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+            let mut daemon = Daemon::start(&world).await;
+            daemon.connects_the_lantern(&world).await;
+            daemon.stop(&world).await;
+
+            let mut daemon = Daemon::start(&world).await;
+            daemon.sends_a_file(&world).await;
+            sleep(Duration::from_millis(600)).await;
+            daemon
+                .stop_while(&world, async || {
+                    let before = world.done("Connect");
+                    sleep(Duration::from_millis(700)).await;
+                    assert_eq!(world.done("Connect"), before);
+                })
+                .await;
+        },
+    );
+}
+
 /// A device offers a file, and nobody has answered when the daemon stops. The place that
 /// was kept for the file is free again, and the question has ended by itself.
 #[test]

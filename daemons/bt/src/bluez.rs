@@ -206,10 +206,16 @@ impl BluezBackend {
 
     /// What [`Self::shutdown`] does, without waiting for any of it.
     fn abort(&self) {
-        self.tasks.abort();
         if let Ok(mut discoveries) = self.discovery_tasks.try_lock() {
             discoveries.drain().for_each(|(_, task)| task.abort());
         }
+        self.close();
+    }
+
+    /// Ends what the daemon does without a caller. The searches are those of callers, and
+    /// have their own end.
+    fn close(&self) {
+        self.tasks.abort();
         self.providers.abort();
     }
 

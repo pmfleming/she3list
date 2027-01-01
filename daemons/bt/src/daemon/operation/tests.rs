@@ -2,11 +2,9 @@ use super::*;
 use std::sync::Mutex as StdMutex;
 
 fn coordinator(complete: bool) -> Arc<OperationCoordinator> {
-    OperationCoordinator::new(crate::daemon::tests::test_backend(
-        complete,
-        false,
-        Arc::new(StdMutex::new(Vec::new())),
-    ))
+    let backend =
+        crate::daemon::tests::test_backend(complete, false, Arc::new(StdMutex::new(Vec::new())));
+    OperationCoordinator::new(backend, Default::default())
 }
 
 async fn start(
@@ -192,4 +190,24 @@ async fn a_shutdown_waits_for_the_operations_that_are_being_cancelled() {
     c.shutdown().await;
     let metrics = tokio::runtime::Handle::current().metrics();
     assert_eq!(metrics.num_alive_tasks(), 0);
+}
+
+/// The next step of it would be a word to BlueZ.
+#[tokio::test]
+async fn an_operation_ends_as_soon_as_the_daemon_begins_to_stop() {
+    let c = coordinator(false);
+    start(&c, "device", "owner").await.unwrap();
+    c.stopping.begin();
+    let ended = async || {
+        let state = c.state.lock().await;
+        let (_, task) = state.active.iter().next().unwrap();
+        task.value.handle.as_ref().unwrap().is_finished()
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !ended().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("it goes on");
 }

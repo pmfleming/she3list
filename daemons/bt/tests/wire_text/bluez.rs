@@ -269,6 +269,7 @@ impl Device {
         }
     }
     async fn connects(&self, emitter: &SignalEmitter<'_>) -> Result<(), Error> {
+        self.radio.held.pass("Connect").await;
         let next = *lock(&self.radio.connects);
         match next {
             Connects::Well => {}

@@ -235,22 +235,23 @@ async fn connect(daemon: BluetoothDaemon) -> Result<zbus::Connection> {
 }
 
 /// Export the session service and run until `stop`, which also ends a start that still
-/// waits for others.
+/// waits for others. `stopping` begins then, and with it the end of all work.
 /// Returns an error if service registration or monitor startup fails.
 async fn serve(
     backend: Arc<dyn BluetoothBackend>,
     pairing: Arc<PairingBroker>,
     config: &Config,
     mut stop: run::Stop,
+    stopping: Stopping,
     left: &mut run::Left,
 ) -> Result<()> {
     let mut changes = backend.subscribe_changes();
     let (snapshots, _) = watch::channel(Published::new(SharedSnapshot::Loading));
 
     let (audio_events, _) = broadcast::channel(32);
-    let operations = OperationCoordinator::new(Arc::clone(&backend));
+    let operations = OperationCoordinator::new(Arc::clone(&backend), stopping.clone());
     let scans = ScanCoordinator::new(Arc::clone(&backend));
-    let (stopping, leaving) = (Stopping::default(), Stopping::default());
+    let leaving = Stopping::default();
     let obex = ObexCoordinator::new(Arc::clone(&backend), config, stopping.clone());
 
     let mut audio_changes = audio_events.subscribe();
@@ -334,7 +335,8 @@ async fn serve(
         ended = &mut works => Some(ended),
     };
     // First nobody can ask for more on the bus, and the calls that are still being answered
-    // end. Whoever waits there gets an error, as when the process ends.
+    // end. Whoever waits there gets an error, as when the process ends. The operations end
+    // too, and what the daemon does with BlueZ by itself.
     stopping.begin();
     // Not dropped but closed: what is exported on it holds it too, and with it the name.
     let closed = within(QUICK, "the session bus", connection.clone().close()).await;

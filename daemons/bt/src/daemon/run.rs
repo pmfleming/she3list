@@ -14,7 +14,12 @@ use tokio::{
 };
 
 use super::serve;
-use crate::{Config, bluez::RecoveringBackend, pairing::PairingBroker, task::within};
+use crate::{
+    Config,
+    bluez::RecoveringBackend,
+    pairing::PairingBroker,
+    task::{Stopping, within},
+};
 
 /// How long a stop may take. The daemon gets the first part. The rest is for work that
 /// nobody can break off: files, and what PipeWire was asked. The longest wait for an answer
@@ -126,8 +131,19 @@ async fn whole(config: Config, stop: Stop) -> (Result<()>, Left) {
     left.watch("the backend", &backend);
     left.watch("the pairing broker", &pairing);
     left.watch("the known devices", &backend.identity_registry());
-    backend.start_recovery(pairing.clone());
-    let result = serve(backend.clone(), pairing.clone(), &config, stop, &mut left).await;
+    let stopping = Stopping::default();
+    backend.start_recovery(pairing.clone(), stopping.clone());
+    let served = serve(
+        backend.clone(),
+        pairing.clone(),
+        &config,
+        stop,
+        stopping.clone(),
+        &mut left,
+    );
+    let result = served.await;
+    // It may have ended before anybody could ask for anything.
+    stopping.begin();
     let saved = backend.shutdown(&pairing).await;
     (left.opened, left.given_up) = backend.sessions();
     for generation in backend.generations() {

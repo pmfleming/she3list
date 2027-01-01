@@ -10,7 +10,7 @@ use std::{
 
 use bt_api::{
     API, Call, ClientMessage, ServerMessage,
-    methods::{GetRequests, GetSnapshot, OperateDevice},
+    methods::{GetRequests, GetSnapshot, OperateDevice, SendFile},
     model::Snapshot,
     params::{DeviceOperation, DeviceOperationParams, ObexSend, Param},
     read_result,
@@ -173,6 +173,12 @@ impl World {
     pub fn holders(&self) -> Vec<String> {
         let profiles = self.profiles.registered.lock().unwrap();
         profiles.iter().map(|it| it.owner.clone()).collect()
+    }
+
+    /// How often BlueZ or obexd was asked for `method` and has done it.
+    pub fn done(&self, method: &str) -> usize {
+        let answered = self.radio.held.answered.lock().unwrap();
+        answered.iter().filter(|it| *it == method).count()
     }
 
     pub async fn is_held(&self, method: &str) {
@@ -586,17 +592,21 @@ impl Daemon {
         lantern.unwrap().key.clone()
     }
 
-    /// Returns when it is connected, and the next operation would not wait for this one.
-    pub async fn connects_the_lantern(&mut self, world: &World) {
-        let key = self.lantern();
-        let connection = DeviceOperationParams {
-            key: key.clone(),
+    /// What makes the lantern connect.
+    pub fn a_connection(&self) -> DeviceOperationParams {
+        DeviceOperationParams {
+            key: self.lantern(),
             operation: DeviceOperation::Connect {
                 power_on: Param::default(),
                 trust: Param::default(),
                 wait_for_services: Param::default(),
             },
-        };
+        }
+    }
+
+    /// Returns when it is connected, and the next operation would not wait for this one.
+    pub async fn connects_the_lantern(&mut self, world: &World) {
+        let (key, connection) = (self.lantern(), self.a_connection());
         let caller = &mut self.caller;
         ask::<OperateDevice>(caller, &connection).await.unwrap();
         until("the connection", async || {
@@ -613,11 +623,33 @@ impl Daemon {
         study.unwrap().key.clone()
     }
 
+    /// Returns when the file is on its way.
+    pub async fn sends_a_file(&mut self, world: &World) {
+        let file = self.a_file(world);
+        ask::<SendFile>(&mut self.caller, &file).await.unwrap();
+        until("the file", async || world.asked().contains(&"SendFile")).await;
+    }
+
     pub fn a_file(&self, world: &World) -> ObexSend {
         ObexSend {
             device_key: self.lantern(),
             path: world.home.join("star.txt").to_str().unwrap().into(),
         }
+    }
+
+    /// Does `meanwhile` while the daemon stops, when it has refused all calls. It still
+    /// waits for obexd to cancel the file that its caller on the socket has sent.
+    pub async fn stop_while(self, world: &World, meanwhile: impl AsyncFnOnce()) {
+        world.radio.held.hold("Cancel");
+        self.stop.send(()).unwrap();
+        world.is_held("Cancel").await;
+        let refused = world.ask_on_the_bus::<GetRequests>(&json!({}));
+        assert!(refused.await.unwrap().is_err());
+        meanwhile().await;
+        world.radio.held.answer("Cancel");
+        end_of(self.run).await.unwrap();
+        drop(self.caller);
+        world.nothing_is_left(&self.before).await;
     }
 
     /// Returns when `run` has, and asserts that nothing is left. How long the stop takes is

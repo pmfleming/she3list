@@ -22,7 +22,7 @@ use crate::{
     identity::DeviceIdentityRegistry,
     management::ManagementStore,
     pairing::PairingBroker,
-    task::within,
+    task::{Stopping, within},
 };
 
 use super::BluezBackend;
@@ -133,19 +133,36 @@ impl RecoveringBackend {
         );
     }
 
-    pub fn start_recovery(self: &Arc<Self>, pairing: Arc<PairingBroker>) {
+    /// Until the daemon stops. From then on nothing is written to BlueZ or to a device that
+    /// only the daemon wants.
+    pub(crate) fn start_recovery(
+        self: &Arc<Self>,
+        pairing: Arc<PairingBroker>,
+        stopping: Stopping,
+    ) {
         let backend = Arc::clone(self);
         self.recovery.spawn("bluez-session-recovery", async move {
-            loop {
-                if let Err(error) = backend.monitor_owner(Arc::clone(&pairing)).await {
-                    // Setup/stream failure is not proof that the last backend is live.
-                    backend.invalidate(&pairing);
-                    backend.stop_generation().await;
-                    tracing::warn!(%error, "BlueZ recovery monitor is retrying");
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+            let recovering = backend.recover_until_dropped(&pairing);
+            stopping.unless(recovering).await;
+            pairing.close();
+            // Also one that is being replaced.
+            let current = backend.current.read().unwrap_or_else(|p| p.into_inner());
+            if let Some(current) = current.as_ref() {
+                current.close();
             }
         });
+    }
+
+    async fn recover_until_dropped(&self, pairing: &Arc<PairingBroker>) {
+        loop {
+            if let Err(error) = self.monitor_owner(Arc::clone(pairing)).await {
+                // Setup/stream failure is not proof that the last backend is live.
+                self.invalidate(pairing);
+                self.stop_generation().await;
+                tracing::warn!(%error, "BlueZ recovery monitor is retrying");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// Ends the watch over BlueZ and everything that runs for it.

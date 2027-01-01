@@ -172,7 +172,7 @@ fn daemon(
     broadcast::Receiver<ScanEvent>,
 ) {
     let backend = test_backend(complete, false, Arc::new(StdMutex::new(Vec::new())));
-    let operations = OperationCoordinator::new(Arc::clone(&backend));
+    let operations = OperationCoordinator::new(Arc::clone(&backend), Default::default());
     let receiver = operations.subscribe();
     let scans = ScanCoordinator::new(Arc::clone(&backend));
     let scan_receiver = scans.subscribe();
