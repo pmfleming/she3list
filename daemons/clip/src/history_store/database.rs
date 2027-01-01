@@ -1,5 +1,5 @@
 use super::{
-    ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy,
+    ArtifactRecord, InlineEchoRecord, StorePolicy,
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unreadable, unsigned},
     files::{
@@ -184,9 +184,10 @@ impl Database {
         db.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         db.match_files()?;
         db.current = db.newest()?;
-        // A history that has lost its limits is whole all the same. It gets the default ones,
-        // which remove nothing before something new comes or the settings have others.
-        match db.policy() {
+        // A history that has lost its limits is whole all the same. So is one that has others
+        // than a history can have: nothing could be recorded or set with these. It gets the
+        // default ones, which remove nothing before something new comes.
+        match db.policy().and_then(|policy| policy.check()) {
             Err(error) if error.kind == BackendErrorKind::InvalidData => {
                 tracing::warn!(%error, "The clipboard history gets the default limits");
                 db.transaction(|db| {
@@ -195,7 +196,7 @@ impl Database {
                     db.set_policy(&StorePolicy::default())
                 })?;
             }
-            policy => policy.map(|_| ())?,
+            checked => checked?,
         }
         db.revision()?;
 
@@ -364,14 +365,7 @@ impl Database {
         })
     }
     pub(super) fn apply_policy(&mut self, policy: StorePolicy) -> BackendResult<u64> {
-        if policy.max_entries > 100_000
-            || policy.max_favorites > 10_000
-            || !(1..=MAX_ENTRY_BYTES).contains(&policy.max_entry_bytes)
-            || policy.max_total_bytes == 0
-            || i64::try_from(policy.max_total_bytes).is_err()
-        {
-            return Err(invalid_data("Invalid history retention policy"));
-        }
+        policy.check()?;
         let held = |db: &Self| db.held.regular + db.held.favorites;
         let all = held(self);
         self.transaction(|db| {

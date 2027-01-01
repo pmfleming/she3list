@@ -181,3 +181,45 @@ fn a_panic_fences_the_storage_and_every_refusal_names_it() {
     assert_eq!(s.revision().unwrap(), 2);
     s.shutdown().unwrap();
 }
+
+/// What the file says of its limits is no number that the store would take. That is no reason
+/// to refuse the history, nor to go on with limits that nothing can be done with.
+#[test]
+fn limits_out_of_range_count_as_lost_when_the_history_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    // As the file has them: 5000 entries, 977 favorites, 16 MiB for each.
+    let stored = [0x13, 0x88, 0x03, 0xd1, 1, 0, 0, 0];
+    for [entries, favorites, each] in [[0xff_ff, 977, 1], [5000, 0x7f_ff, 1], [5000, 977, 0x7f]] {
+        let _ = std::fs::remove_file(&path);
+        let s = HistoryStore::open(&path).unwrap();
+        s.apply_policy(StorePolicy {
+            admission: true,
+            max_entries: 5000,
+            max_favorites: 977,
+            ..StorePolicy::default()
+        })
+        .unwrap();
+        s.insert("text/plain", b"made-up").unwrap();
+        s.shutdown().unwrap();
+        drop(s);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(8).position(|it| it == stored).unwrap();
+        let [entries, favorites, each] = [entries, favorites, each].map(u16::to_be_bytes);
+        let wrong = [&entries[..], &favorites[..], &each[1..]].concat();
+        bytes[at..at + 5].copy_from_slice(&wrong);
+        std::fs::write(&path, &bytes).unwrap();
+        let s = HistoryStore::open(&path).unwrap();
+        let limits = s.policy().unwrap();
+        assert_eq!(limits, StorePolicy::default());
+        // They hold, and they can be set.
+        s.apply_policy(StorePolicy {
+            admission: true,
+            ..limits
+        })
+        .unwrap();
+        s.insert("text/plain", b"made-up too").unwrap();
+        assert_eq!(s.held().unwrap(), (2, 0));
+        s.shutdown().unwrap();
+    }
+}

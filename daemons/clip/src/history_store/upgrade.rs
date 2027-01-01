@@ -168,13 +168,20 @@ impl Old {
             "SELECT max_entries,max_favorites,max_entry_bytes,max_total_bytes FROM effective_policy",
             vec![],
         )? {
-            new.set_policy(&StorePolicy {
+            // Limits that are out of range are lost, as in the new layout.
+            let limits = StorePolicy {
                 admission: false,
-                max_entries: in_range(integer(&row[0])?)?,
-                max_favorites: in_range(integer(&row[1])?)?,
-                max_entry_bytes: in_range(integer(&row[2])?)?,
-                max_total_bytes: in_range(integer(&row[3])?)?,
-            })?;
+                max_entries: integer(&row[0])?.try_into().unwrap_or(u32::MAX),
+                max_favorites: integer(&row[1])?.try_into().unwrap_or(u32::MAX),
+                max_entry_bytes: integer(&row[2])?.try_into().unwrap_or(0),
+                max_total_bytes: integer(&row[3])?.try_into().unwrap_or(0),
+            };
+            match limits.check() {
+                Ok(()) => new.set_policy(&limits)?,
+                Err(error) => {
+                    tracing::warn!(%error, "The clipboard history gets the default limits");
+                }
+            }
         }
         for row in self.rows(
             "SELECT path,source_entry_id,image_identity,created_at,device,inode,owner FROM artifacts",
@@ -469,6 +476,22 @@ mod tests {
             assert_eq!(found(&store, "pinned").len(), 1);
             store.shutdown().unwrap();
         }
+    }
+
+    #[test]
+    fn limits_out_of_range_do_not_keep_a_history_from_being_taken_over() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        let mut bytes = unpacked(DATABASE);
+        // 1000 entries, 100 favorites, 16 MiB for each and 256 MiB for all.
+        let stored = [3, 0xe8, 100, 1, 0, 0, 0, 16, 0, 0, 0];
+        let at = find(&bytes, &stored).unwrap();
+        bytes[at + 3] = 0x7f;
+        fs::write(&path, bytes).unwrap();
+        let store = HistoryStore::open(&path).unwrap();
+        assert_eq!(store.policy().unwrap(), StorePolicy::default());
+        assert_eq!(found(&store, "").len(), 5);
+        store.shutdown().unwrap();
     }
 
     #[test]

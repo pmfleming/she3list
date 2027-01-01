@@ -44,6 +44,17 @@ pub struct StorePolicy {
     pub max_entry_bytes: u64,
     pub max_total_bytes: u64,
 }
+impl StorePolicy {
+    /// Whether a history can have these limits. It can hold nothing, but not an unknown much.
+    fn check(&self) -> BackendResult<()> {
+        let fits = self.max_entries <= 100_000
+            && self.max_favorites <= 10_000
+            && (1..=MAX_ENTRY_BYTES).contains(&self.max_entry_bytes)
+            && (1..=i64::MAX as u64).contains(&self.max_total_bytes);
+        fits.then_some(())
+            .ok_or_else(|| crate::backend::invalid_data("Invalid history retention policy"))
+    }
+}
 impl Default for StorePolicy {
     fn default() -> Self {
         Self {
