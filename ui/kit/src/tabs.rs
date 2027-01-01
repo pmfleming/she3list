@@ -106,6 +106,7 @@ impl RenderOnce for Tabs {
             lit,
             reporter,
         } = self;
+        let first = tabs.first().map_or(0, |tab| tab.id);
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
         let tabs = tabs.into_iter().zip(&said.parts).map(|(tab, said)| {
@@ -178,7 +179,7 @@ impl RenderOnce for Tabs {
             said.put_on(place, Some(&reporter))
         });
         let line = div()
-            .id("tabs")
+            .id(("tabs", first))
             .flex()
             .flex_none()
             .items_center()

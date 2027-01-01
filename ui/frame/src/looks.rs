@@ -5,7 +5,11 @@
 //! it. The defaults draw everything the engine shows: rows with their names, one
 //! card with all fields, all commands under the name of the page.
 
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use gpui::{
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    div,
+};
+use kit::declare::{Described, Kind, Reports};
 use kit::head::Tile;
 use kit::lines::{Figures, KeyPart, Known};
 use kit::list::Item;
@@ -14,13 +18,13 @@ use kit::picture::Cover;
 use kit::question::Piece;
 use kit::reason::Reason;
 use kit::row::RowData;
-use kit::seam::{Grip, Reporter};
+use kit::seam::{Grip, Part, Reporter, Spot};
 use kit::status::{Enter, Tone};
 use kit::tiles::Strip;
 use kit::tokens::{Hue, size};
 use kit::{Icon, Sign};
 use kit_core::core::engine::Engine;
-use kit_core::core::field::Field;
+use kit_core::core::field::{Control, Field};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::input::Act;
@@ -374,21 +378,31 @@ pub trait Looks: Host + Texts + 'static {
     }
 
     /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
-    /// can be dragged on has [`Reporter::track`] laid over it. If the field does not apply
-    /// now, the reason is there, and what is drawn says it.
+    /// can be dragged on has [`Described::track`] laid over it. What is drawn is put on with
+    /// its name, also with the reason if the field does not apply now: nothing around it
+    /// says them.
     fn own(
         &self,
         _: &Engine,
         field: &Field,
-        _: Option<Reason>,
-        _: &Reporter,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
         _: &App,
     ) -> AnyElement {
         let value = match &field.control {
-            kit_core::core::field::Control::Own { value, .. } => string(value),
+            Control::Own { value, .. } => string(value),
             _ => String::new(),
         };
-        SharedString::from(value).into_any_element()
+        let value = SharedString::from(value);
+        let kind = Kind::Picture {
+            name: self.text(field.name).into(),
+            value: Some(value.clone()),
+        };
+        let said = Described::new(kind)
+            .asleep(asleep)
+            .reports(Reports::Press(Part::Field(field.id.0, Spot::Whole)));
+        let shape = div().id("own").child(value);
+        said.put_on(shape, Some(reporter)).into_any_element()
     }
 
     /// The picture of a page with [`Block::Still`].

@@ -9,11 +9,11 @@ use gpui::{
     PathBuilder, Pixels, Styled as _, canvas, div, point, px,
 };
 use kit::because;
-use kit::declare::{Described, Kind};
+use kit::declare::{Described, Kind, Reports};
 use kit::head::Tile;
 use kit::page::Gauge;
 use kit::reason::Reason;
-use kit::seam::Reporter;
+use kit::seam::{Part, Reporter, Spot};
 use kit::status::Tone;
 use kit::theme::{TextStyled as _, palette};
 use kit::tokens::{Hue, TextSpec, text};
@@ -385,7 +385,10 @@ impl Looks for Vents {
             name: self.words.text(field.name).into(),
             value: Some(words::value(self, &spoken(field)).into()),
         };
-        let said = Described::new(kind).asleep(asleep).with_picture(CURVE.0);
+        let said = Described::new(kind)
+            .asleep(asleep)
+            .reports(Reports::Press(Part::Field(CURVE.0, Spot::Whole)))
+            .with_picture(CURVE.0);
         curve(&self.words, engine, &said, reporter, cx)
     }
 }
@@ -479,7 +482,7 @@ fn curve(
         .child(picture)
         .children(labels)
         .child(said.track(reporter));
-    said.put_on(shape, None).into_any_element()
+    said.put_on(shape, Some(reporter)).into_any_element()
 }
 
 /// The speed that the curve has at `heat`.

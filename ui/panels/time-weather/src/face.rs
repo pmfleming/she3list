@@ -299,6 +299,10 @@ impl TimeWeather {
             return gpui::Empty.into_any_element();
         };
         let voice = self.voice();
+        let name = match self.model.tab {
+            Tab::Time => "The time there",
+            Tab::Weather => "The weather there",
+        };
         let (view, says) = match (self.model.tab, &city.told.sky) {
             (Tab::Time, _) => (
                 View::Wave(Box::new(self.wave(city)), self.words.say("{} more")),
@@ -323,6 +327,7 @@ impl TimeWeather {
         Sight {
             view,
             memory: self.memory.clone(),
+            name: self.words.show(name),
             says: says.into(),
             asleep,
             field: field.map(|(id, reporter)| (id.0, reporter.clone())),

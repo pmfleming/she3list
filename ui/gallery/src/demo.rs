@@ -260,7 +260,7 @@ pub fn tabs() -> Vec<TabData> {
         tab(1, Sign::Home, "Overview"),
         TabData {
             mark: Some(Mark::Unsaved),
-            ..tab(2, Sign::Tune, "Settings")
+            ..tab(2, Sign::Tune, "Options")
         },
         TabData {
             mark: Some(Mark::Error),
@@ -319,6 +319,7 @@ impl Render for Demo {
                         Marker::None
                     }
                 };
+                let address = "00:00:5E:00:53:01";
                 let field = |id, sign, name: &'static str, shape, marker| FieldData {
                     id,
                     sign,
@@ -327,11 +328,12 @@ impl Render for Demo {
                     trouble: Trouble::None,
                     asleep: None,
                     shape,
+                    words: None,
                 };
-                let switch = |id, on| {
+                let switch = |id, name: &'static str, on| {
                     let data = SwitchData {
                         part: Part::Field(id, Spot::Whole),
-                        name: "Switch".into(),
+                        name: name.into(),
                         position: position(on),
                         asleep: None,
                         key: None,
@@ -355,12 +357,12 @@ impl Render for Demo {
                 let first = Card::default()
                     .child(FieldRow::new(
                         field(1, Sign::Shield, "Trusted", end, rest),
-                        switch(1, self.trusted),
+                        switch(1, "Trusted", self.trusted),
                         &reporter,
                     ))
                     .child(FieldRow::new(
                         field(2, Sign::Vol, "Default output", end, Marker::On),
-                        switch(2, false),
+                        switch(2, "Default output", false),
                         &reporter,
                     ));
                 let second = Card::default()
@@ -387,8 +389,11 @@ impl Render for Demo {
                         &reporter,
                     ))
                     .child(FieldRow::new(
-                        field(5, Sign::Tag, "Address", FieldShape::Bare, rest),
-                        div().child("00:00:5E:00:53:01"),
+                        FieldData {
+                            words: Some(address.into()),
+                            ..field(5, Sign::Tag, "Address", FieldShape::Bare, rest)
+                        },
+                        div().child(address),
                         &reporter,
                     ));
                 let body = PageBody::default().child(first).child(second);

@@ -56,9 +56,9 @@ impl Component for Stepper {
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &StepperData) -> Described {
-        let step = |spot, name: &'static str| {
+        let step = |spot, name| {
             let kind = Kind::Button {
-                name: name.into(),
+                name: format!("{}: {name}", data.name).into(),
                 on: None,
             };
             Described::new(kind)
@@ -73,7 +73,8 @@ impl Component for Stepper {
             .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .is(State::Invalid, data.invalid)
-            .with([step(Spot::Less, "Less"), step(Spot::More, "More")])
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with([step(Spot::Less, "less"), step(Spot::More, "more")])
     }
 }
 
@@ -152,6 +153,6 @@ impl RenderOnce for Stepper {
                     .border_2()
                     .border_color(colour)
             }));
-        said.put_on(shape, None)
+        said.put_on(shape, Some(&reporter))
     }
 }

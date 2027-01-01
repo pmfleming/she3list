@@ -498,18 +498,15 @@ impl TimeWeather {
         let why = self.why_for_long(Wish::Automatic);
         let place = self.model.place;
         let automatic = self.model.is_automatic();
-        let errand = self.model.errand.as_ref().map(|it| it.doing);
-        let switch = match errand {
-            Some(doing) => self.voice().doing(doing).text().to_string(),
-            None if place.paused || place.doubt.is_some() => {
-                self.words.say("Find your place by itself again")
-            }
-            None if !automatic => self.words.say("Find your place by itself"),
-            None => {
-                let here = self.model.here().map(|it| self.voice().name(it));
-                self.words
-                    .fill("Keep {} by hand", &[&here.unwrap_or_default()])
-            }
+        // What is being done at the moment is said by the status line.
+        let switch = if place.paused || place.doubt.is_some() {
+            self.words.say("Find your place by itself again")
+        } else if !automatic {
+            self.words.say("Find your place by itself")
+        } else {
+            let here = self.model.here().map(|it| self.voice().name(it));
+            self.words
+                .fill("Keep {} by hand", &[&here.unwrap_or_default()])
         };
         let down = self.home() == DOWN;
         let old = self.words.why(because!("The service does not answer"));
@@ -698,9 +695,15 @@ impl TimeWeather {
     /// The plus on the row of each found city.
     fn rows_that_add(&mut self, view: &mut View) {
         let found = self.model.found.iter();
-        let found: Vec<_> = found.map(|it| (it.id.0, self.voice().name(it))).collect();
-        for (id, name) in found {
-            let label = self.words.sentence("Save {}", &[&name]);
+        // With its region and country, as on its row: there can be many of one name, and the
+        // button over the page saves one of them too.
+        let whole = |it: &City| {
+            let (name, place) = (string(&it.told.name), self.voice().whereabouts(&it.told));
+            (it.id.0, [name, place])
+        };
+        let found: Vec<_> = found.map(whole).collect();
+        for (id, [name, place]) in found {
+            let label = self.words.sentence("Save {}, {}", &[&name, &place]);
             // Not a command of the row: the engine knows those of the chosen row only.
             let place = Place::Bar;
             let id = CommandId(ADD.saturating_add(id));

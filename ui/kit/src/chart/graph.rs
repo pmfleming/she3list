@@ -10,8 +10,8 @@ use super::drawing::{From, Letters, Mark, Paint, Pen, Spot, Wide, paint, under, 
 use super::label::{Area, Taken};
 use super::line::{Curve, curves};
 use super::scale::{Scale, at_least, extent};
-use crate::declare::{Component, Described, Kind};
-use crate::seam::{Id, Reporter};
+use crate::declare::{Component, Described, Kind, Reports};
+use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::Palette;
 
@@ -300,6 +300,7 @@ impl Component for Chart {
             name: data.name.clone(),
             value: Some(data.value.clone()),
         })
+        .reports(Reports::Press(Part::Field(data.id, On::Whole)))
         .with_picture(data.id)
     }
 }
@@ -326,7 +327,7 @@ impl RenderOnce for Chart {
             .min_h(px(1.))
             .child(picture.absolute().size_full())
             .child(said.track(&reporter));
-        said.put_on(chart, None)
+        said.put_on(chart, Some(&reporter))
     }
 }
 

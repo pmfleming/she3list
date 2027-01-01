@@ -524,6 +524,13 @@ impl<P: Looks> PanelView<P> {
             trouble,
             asleep,
             shape,
+            words: match &field.control {
+                // At rest it is no more than its lines.
+                Control::Words {
+                    text, note: true, ..
+                } if !editing => Some(words::string(text).into()),
+                _ => None,
+            },
         };
         let mut row = FieldRow::new(data, value, reporter);
         let shows = |command: &&Command| command.role == Role::Reveal(field.id);

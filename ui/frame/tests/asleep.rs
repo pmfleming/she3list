@@ -370,7 +370,7 @@ fn still_looking_is_said_while_it_looks(cx: &mut TestAppContext) {
 fn a_field_without_a_reason_says_what_the_engine_says(cx: &mut TestAppContext) {
     let shed = Shed::new(|_, view| view.fields[0].off = true);
     let (_, told) = told(cx, shed, Vec::new());
-    let why = description(&told, "Group", "Tree");
+    let why = description(&told, "RadioGroup", "Tree");
     assert_eq!(why, "Tree is not available");
     assert!(unsaid().iter().any(|it| it.contains("\"Tree\" sleeps")));
 }

@@ -10,12 +10,14 @@
 
 use std::ops::Range;
 
+use gpui::accesskit::ActionData;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, Styled as _, TextAlign, TextRun, UTF16Selection,
+    AccessibleAction, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, ShapedLine, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, div, fill, point, px, relative, size,
 };
 
@@ -584,6 +586,10 @@ impl Component for TextField {
 
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = cx.weak_entity();
+        let pressed = move |_: Option<&ActionData>, _: &mut Window, cx: &mut App| {
+            let _ = field.update(cx, |_, cx| cx.emit(TextFieldEvent::Pressed));
+        };
         let text = div()
             .id("text")
             .track_focus(&self.focus)
@@ -595,6 +601,8 @@ impl Render for TextField {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+            // A press that has no place, so the caret stays where it is.
+            .on_a11y_action(AccessibleAction::Click, pressed)
             .child(Line(cx.entity()));
         Self::describe(self).put_on(text, None)
     }

@@ -47,18 +47,26 @@ fn dot(colour: impl Into<Rgba>) -> gpui::Div {
     div().size(px(34.)).rounded_full().bg(colour.into())
 }
 
-fn button(id: u32, sign: Sign, key: &'static str, place: Place) -> (ButtonData, Place) {
-    (ButtonData::new(id, sign, "").key(key), place)
+/// Most of them show no name.
+fn button(
+    words: &Words,
+    id: u32,
+    name: &str,
+    sign: Sign,
+    key: &'static str,
+    place: Place,
+) -> (ButtonData, Place) {
+    (ButtonData::new(id, sign, words.show(name)).key(key), place)
 }
 
 fn draw((data, place): (ButtonData, Place)) -> Button {
     Button::new(data, place, &Reporter::none())
 }
 
-fn switch(id: u32, on: bool, key: Option<&'static str>) -> Switch {
+fn switch(words: &Words, id: u32, name: &str, on: bool, key: Option<&'static str>) -> Switch {
     let data = SwitchData {
         part: Part::Command(id),
-        name: SharedString::default(),
+        name: words.show(name),
         position: if on { Position::On } else { Position::Off },
         asleep: None,
         key: key.map(SharedString::from),
@@ -163,19 +171,33 @@ fn top(words: &Words, cx: &App) -> Vec<AnyElement> {
                 .text_color(colours.ink_faint)
                 .child(words.show("Find a thing here")),
         )
-        .child(draw(button(1, Sign::Near, "F5", Place::Search)));
+        .child(draw(button(
+            words,
+            1,
+            "Look around",
+            Sign::Near,
+            "F5",
+            Place::Search,
+        )));
     let first = line(10.)
         .mx(px(-4.))
         .mt(px(2.))
         .pr(px(41.))
         .child(search)
-        .child(switch(2, true, Some("W")))
-        .child(draw(button(3, Sign::Gear, "Alt ↵", Place::Head)));
-    let mut held = button(5, Sign::Mic, "I", Place::Seat);
+        .child(switch(words, 2, "The radio", true, Some("W")))
+        .child(draw(button(
+            words,
+            3,
+            "Settings",
+            Sign::Gear,
+            "Alt ↵",
+            Place::Head,
+        )));
+    let mut held = button(words, 5, "Held", Sign::Mic, "I", Place::Seat);
     held.0.on = Some(true);
-    let mut drops = button(6, Sign::Trash, "D", Place::Seat);
+    let mut drops = button(words, 6, "Drops", Sign::Trash, "D", Place::Seat);
     drops.0.danger = true;
-    let mut asleep = button(7, Sign::Ban, "B", Place::Seat);
+    let mut asleep = button(words, 7, "Asleep", Sign::Ban, "B", Place::Seat);
     asleep.0.asleep = Some(words.because(because!("It is not near by"), []));
     let pressed = line(4.)
         .justify_center()
@@ -186,13 +208,21 @@ fn top(words: &Words, cx: &App) -> Vec<AnyElement> {
         .child(sign(Sign::Pin, size::SIGN_BUTTON, colours.ink))
         .child(Chip::new("P", colours.ink));
     let second = line(4.)
-        .children([button(4, Sign::Vol, "O", Place::Seat), held, drops, asleep].map(draw))
+        .children(
+            [
+                button(words, 4, "Idle", Sign::Vol, "O", Place::Seat),
+                held,
+                drops,
+                asleep,
+            ]
+            .map(draw),
+        )
         .child(pressed)
         .child(div().flex_1())
         .child(
             div()
                 .mr(px(8.))
-                .child(draw(button(8, Sign::Bt, "C", Place::Main)).enter(true)),
+                .child(draw(button(words, 8, "Join", Sign::Bt, "C", Place::Main)).enter(true)),
         );
     let row = line(11.)
         .h(px(52.))
@@ -207,8 +237,15 @@ fn top(words: &Words, cx: &App) -> Vec<AnyElement> {
                 .text_size(px(15.))
                 .child(words.show("Up to two deeds on a row")),
         )
-        .child(draw(button(9, Sign::Pin, "P", Place::Flat)))
-        .child(draw(button(10, Sign::Cross, "Del", Place::Flat)));
+        .child(draw(button(words, 9, "Pin", Sign::Pin, "P", Place::Flat)))
+        .child(draw(button(
+            words,
+            10,
+            "Away",
+            Sign::Cross,
+            "Del",
+            Place::Flat,
+        )));
     vec![
         first.into_any_element(),
         second.into_any_element(),
@@ -261,8 +298,18 @@ fn lively(words: &Words, cx: &App) -> Vec<AnyElement> {
             cx,
         ),
         cell(words, share, "so far: a line", cx),
-        cell(words, switch(21, true, None), "on: a large knob", cx),
-        cell(words, switch(22, false, None), "off", cx),
+        cell(
+            words,
+            switch(words, 21, "Switched on", true, None),
+            "on: a large knob",
+            cx,
+        ),
+        cell(
+            words,
+            switch(words, 22, "Switched off", false, None),
+            "off",
+            cx,
+        ),
     ]);
     vec![things.into_any_element()]
 }

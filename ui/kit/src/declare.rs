@@ -15,6 +15,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Toggled, div,
 };
 
+use crate::behind::is_behind;
 use crate::buffer::DOT;
 use crate::drawn;
 use crate::reason::Reason;
@@ -142,16 +143,17 @@ pub enum Kind {
         /// What is typed there.
         value: Typed,
     },
-    /// A line of a page with something that can be set in it.
+    /// A line of a page with something that can be set in it. What stands there is told by
+    /// itself, with the name and the reason of the line. Only words are told here.
     Field {
         /// What it sets.
         name: SharedString,
+        /// The words that stand there, if it is no more than words.
+        words: Option<SharedString>,
     },
-    /// The box that the list is searched with.
-    Search {
-        /// What it is called.
-        name: SharedString,
-    },
+    /// The box that the list is searched with. Assistive technology is told of the text in
+    /// it, which has its name.
+    Search,
     /// The line of tabs under a page. Its parts are the tabs.
     Tabs,
     /// One of the tabs.
@@ -172,7 +174,7 @@ pub enum Kind {
     },
     /// A thing in the list.
     Row {
-        /// What the thing is called.
+        /// What the thing is called, with what tells it from another one of that name.
         name: SharedString,
         /// It is the chosen one.
         chosen: bool,
@@ -313,8 +315,10 @@ impl Kind {
                 Typed::Text(_) => Role::TextInput,
                 Typed::Secret(_) => Role::PasswordInput,
             },
-            Self::Field { .. } => Role::Group,
-            Self::Search { .. } => Role::Search,
+            Self::Field { words, .. } => match words {
+                Some(_) => Role::Group,
+                None => return None,
+            },
             Self::Tabs => Role::TabList,
             Self::Tab { .. } => Role::Tab,
             Self::List { .. } => Role::List,
@@ -327,13 +331,16 @@ impl Kind {
             Self::Status { .. } => Role::Status,
             Self::Key { .. } => Role::Note,
             Self::Panel => Role::Group,
-            Self::Words { .. } | Self::Track | Self::Holder | Self::Ornament => return None,
+            Self::Search | Self::Words { .. } | Self::Track | Self::Holder | Self::Ornament => {
+                return None;
+            }
         })
     }
 
-    /// What it is called. A question and the status line are called what they say.
-    pub fn name(&self) -> Option<&SharedString> {
-        match self {
+    /// What it is called, so that it can be told from all else on the screen. The status
+    /// line is called what it says, and a message whom it is from and what it says.
+    pub fn name(&self) -> Option<SharedString> {
+        Some(match self {
             Self::Button { name, .. }
             | Self::Switch { name, .. }
             | Self::Choice { name }
@@ -342,24 +349,26 @@ impl Kind {
             | Self::Number { name, .. }
             | Self::Address { name, .. }
             | Self::Text { name, .. }
-            | Self::Field { name }
-            | Self::Search { name }
+            | Self::Field { name, .. }
             | Self::Tab { name, .. }
             | Self::Row { name, .. }
-            | Self::Tick { name, .. }
             | Self::Heading { name }
             | Self::Picture { name, .. }
-            | Self::Key { name }
-            | Self::Message { name, .. } => Some(name),
-            Self::Question { text } | Self::Status { text, .. } => Some(text),
-            Self::Words { name, .. } => name.as_ref(),
+            | Self::Key { name } => name.clone(),
+            Self::Tick { name, .. } => format!("Pick {name}").into(),
+            Self::Message { name, text, .. } => format!("{name}: {text}").into(),
+            // The button that does it often has the same words.
+            Self::Question { text } => format!("Question: {text}").into(),
+            Self::Status { text, .. } => text.clone(),
+            Self::Words { name, .. } => return name.clone(),
             Self::Tabs
             | Self::List { .. }
+            | Self::Search
             | Self::Panel
             | Self::Track
             | Self::Holder
-            | Self::Ornament => None,
-        }
+            | Self::Ornament => return None,
+        })
     }
 }
 
@@ -430,8 +439,8 @@ impl Described {
     }
 
     /// What assistive technology is told that it is called.
-    pub fn name(&self) -> Option<&str> {
-        self.kind.name().map(|name| name.as_ref())
+    pub fn name(&self) -> Option<SharedString> {
+        self.kind.name()
     }
 
     fn belongs_to(&mut self, component: &'static str) {
@@ -468,7 +477,7 @@ impl Described {
             self.kind.role().is_none() && self.reports == Reports::Nothing,
             "{self:?} goes on an element with `put_on`"
         );
-        drawn::keep(self, None, true);
+        drawn::keep(self, None, true, false);
         element
     }
 
@@ -480,17 +489,19 @@ impl Described {
             self.reports == Reports::Nothing || reporter.is_some(),
             "{self:?} has nobody to report to"
         );
+        // What lies behind a question reports nothing either: the question is in the way.
+        let role = self.kind.role().filter(|_| !is_behind());
         if drawn::is_watched() {
             let id = element.interactivity().element_id.clone();
-            drawn::keep(self, id.as_ref(), true);
+            drawn::keep(self, id.as_ref(), true, role.is_some());
         }
         let toggled = |on| if on { Toggled::True } else { Toggled::False };
-        let element = match self.kind.role() {
+        let element = match role {
             Some(role) => element.role(role),
             None => element,
         };
         let element = match self.kind.name() {
-            Some(name) => element.aria_label(name.clone()),
+            Some(name) => element.aria_label(name),
             None => element,
         };
         let element = match &self.kind {
@@ -507,6 +518,9 @@ impl Described {
             | Kind::Address { value, .. }
             | Kind::Picture {
                 value: Some(value), ..
+            }
+            | Kind::Field {
+                words: Some(value), ..
             } => element.aria_value(value.clone()),
             Kind::Text { value, .. } => element.aria_value(value.told()),
             Kind::Tab { open, at, of, .. } => element
@@ -517,17 +531,10 @@ impl Described {
             Kind::Row { chosen, .. } => element.aria_selected(*chosen),
             _ => element,
         };
-        // GPUI cannot say that something sleeps, only why. It has one place for that and for
-        // the text of a message.
-        let text = match &self.kind {
-            Kind::Message { text, .. } => Some(text),
-            _ => None,
-        };
-        let why = self.asleep.as_ref().map(Reason::text);
-        let element = match (text, why) {
-            (Some(text), Some(why)) => element.aria_description(format!("{text} · {why}")),
-            (Some(only), None) | (None, Some(only)) => element.aria_description(only.clone()),
-            (None, None) => element,
+        // GPUI cannot say that something sleeps, only why.
+        let element = match &self.asleep {
+            Some(why) => element.aria_description(why.text().clone()),
+            None => element,
         };
         let Some(reporter) = reporter else {
             return element;
@@ -634,6 +641,7 @@ pub fn components() -> Vec<Declared> {
 /// file has at least one.
 pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ("assets.rs", "the font and the pictures, as GPUI loads them"),
+    ("behind.rs", "what lies behind a question"),
     ("buffer.rs", "the text of a text field, without a window"),
     ("chart/label.rs", "room for words on a chart"),
     ("chart/line.rs", "a line through values"),

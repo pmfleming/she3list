@@ -5,9 +5,9 @@ use gpui::{
     RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, point, px, relative,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::reason::Reason;
-use crate::seam::{Id, Reporter};
+use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{Palette, radius, text};
 
@@ -86,6 +86,7 @@ impl Component for Slider {
             .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
             .is(State::Mixed, !data.several.is_empty())
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with_line(data.id)
     }
 }
@@ -152,7 +153,7 @@ impl RenderOnce for Slider {
                     .whitespace_nowrap()
                     .children((!mixed).then_some(data.value)),
             );
-        said.put_on(shape, None)
+        said.put_on(shape, Some(&self.reporter))
     }
 }
 
@@ -220,6 +221,7 @@ impl Component for Pair {
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.held.is_some())
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with_line(data.id)
     }
 }
@@ -346,6 +348,6 @@ impl RenderOnce for Pair {
             .h(PAIR_HEIGHT)
             .rounded(radius::CORNER)
             .child(line);
-        said.put_on(shape, None)
+        said.put_on(shape, Some(&self.reporter))
     }
 }

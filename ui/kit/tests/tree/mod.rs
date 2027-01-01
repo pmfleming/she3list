@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "not every test asks for everything")]
 
+use std::collections::HashMap;
+
 use gpui::VisualTestContext;
 use kit::drawn::{self, Drawn};
 use kit::reason::Reason;
@@ -29,6 +31,29 @@ pub fn things(tree: &Value) -> Vec<Value> {
     things.map(|(_, node)| node["aria"].clone()).collect()
 }
 
+/// The same with the name that each goes by. An option is told inside of what is chosen, so
+/// it goes by both names: "Mode: Quiet".
+pub fn named(tree: &Value) -> Vec<(String, Value)> {
+    let nodes = tree["nodes"].as_object().unwrap();
+    let mut groups = HashMap::new();
+    for node in nodes.values() {
+        for child in node["children"].as_array().into_iter().flatten() {
+            groups.insert(child.as_str().unwrap(), said(&node["aria"], "label"));
+        }
+    }
+    let things = nodes.iter().filter(|(id, _)| tree["root"] != id.as_str());
+    let named = things.map(|(id, node)| {
+        let thing = &node["aria"];
+        let name = said(thing, "label");
+        let name = match said(thing, "role") {
+            "RadioButton" => format!("{}: {name}", groups[id.as_str()]),
+            _ => name.to_owned(),
+        };
+        (name, thing.clone())
+    });
+    named.collect()
+}
+
 /// A word of it. Empty if there is none.
 pub fn said<'a>(thing: &'a Value, key: &str) -> &'a str {
     thing[key].as_str().unwrap_or_default()
@@ -40,14 +65,12 @@ pub fn apart(cx: &mut VisualTestContext) -> Vec<String> {
     drawn::watch();
     drawn::take();
     let things = things(&tree(cx));
-    let put: Vec<Drawn> = (drawn::take().into_iter())
-        .filter(|it| it.seen && it.said.role().is_some())
-        .collect();
+    let put: Vec<Drawn> = (drawn::take().into_iter()).filter(|it| it.told).collect();
     let is = |thing: &Value, drawn: &Drawn| {
         let told = &drawn.said;
         let why = told.asleep.as_ref().map_or("", |why| Reason::text(why));
         format!("{:?}", told.role().unwrap()) == said(thing, "role")
-            && told.name().unwrap_or_default() == said(thing, "label")
+            && told.name().unwrap_or_default().as_ref() == said(thing, "label")
             && said(thing, "description").ends_with(why)
     };
     let mut wrong = Vec::new();

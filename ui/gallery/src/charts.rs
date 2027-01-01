@@ -36,7 +36,7 @@ fn chart(id: u32, cx: &App) -> ChartData {
     let colours = palette(cx);
     ChartData {
         id,
-        name: "Something over a day".into(),
+        name: format!("Something over a day, {id}").into(),
         value: "Between 18 and 90".into(),
         points: day(|_| true),
         across: (0., 24.),

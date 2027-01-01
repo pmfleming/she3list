@@ -196,7 +196,10 @@ impl Media {
                 cover: self.cover(player),
                 hue,
                 faded: player.closed,
-                name: self.voice().name(player).into(),
+                name: self
+                    .words
+                    .fill("Picture of {}", &[&self.voice().name(player)])
+                    .into(),
             },
             self.known(player),
             Line::Field(PLACE),

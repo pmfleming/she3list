@@ -26,10 +26,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window,
-    canvas, div, px,
+    AccessibleAction, App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
+    Point, Stateful, Styled as _, Window, canvas, div, px,
 };
 
 /// The caller's name for a command, a tab, a row, a field or an option.
@@ -151,8 +151,13 @@ impl Reporter {
     /// it: `Described::put_on` does, which also says what the part is.
     pub(crate) fn attach(&self, element: Stateful<Div>, part: Part) -> Stateful<Div> {
         use gpui::StatefulInteractiveElement as _;
-        let (press, point) = (self.clone(), self.clone());
+        let (press, point, told) = (self.clone(), self.clone(), self.clone());
         element
+            // Else GPUI would press the mouse on the middle of it, and on a line or a group
+            // that is one of the values.
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                told.report(Event::Press(part), window, cx);
+            })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 press.report(Event::Press(part), window, cx);

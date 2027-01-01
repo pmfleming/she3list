@@ -927,9 +927,7 @@ impl Gear {
         let w = &mut self.words;
         let at = Place::Page;
         let main = match state {
-            OFF => Some(
-                command(w, TURN_ON, Chord::None, at, "Turn the radio on").to(Goto::State(MAIN)),
-            ),
+            OFF => Some(command(w, TURN_ON, Chord::None, at, "Turn it on").to(Goto::State(MAIN))),
             DOWN => Some(
                 command(w, START, alt('r'), at, "Start the service again").to(Goto::State(LOADING)),
             ),

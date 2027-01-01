@@ -7,6 +7,7 @@ use gpui::{
     Rgba, Styled as _, Window, div, px,
 };
 
+use crate::behind::Behind;
 use crate::declare::{Component, Described, Kind};
 use crate::status::{Status, StatusData};
 use crate::tabs::Tabs;
@@ -83,7 +84,7 @@ impl Frame {
     }
 
     /// Something laid over everything, such as a question. Behind it nothing can
-    /// be pressed. The status line stays in the light: it says what the question
+    /// be pressed, and assistive technology is not told of it. The status line stays in the light: it says what the question
     /// means.
     #[must_use]
     pub fn over(mut self, over: impl IntoElement) -> Self {
@@ -140,8 +141,14 @@ impl RenderOnce for Frame {
         let corner = radius::CORNER - px(1.);
         let mut status = Some(self.status);
         let mut page = self.page;
+        let asks = self.over.is_some();
+        let under = |element: AnyElement| match asks {
+            true => Behind::new(element).into_any_element(),
+            false => element,
+        };
         let list = match self.list {
             Some((head, list)) => {
+                let (head, list) = (under(head), under(list));
                 page = page.filter(|_| has_room(window.viewport_size().width));
                 let status = status.take().map(Status::new);
                 let alone = page.is_none();
@@ -198,9 +205,9 @@ impl RenderOnce for Frame {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(page.content),
+                            .child(under(page.content)),
                     )
-                    .children(page.tabs)
+                    .children(page.tabs.map(|tabs| under(tabs.into_any_element())))
                     .children(status.map(|status| Status::new(status).rounded_right(true)))
             }))
             .children(self.over.map(|over| {

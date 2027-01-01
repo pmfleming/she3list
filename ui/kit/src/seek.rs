@@ -5,9 +5,9 @@ use gpui::{
     Rgba, SharedString, Styled as _, Window, canvas, div, point, px, size as area,
 };
 
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::reason::Reason;
-use crate::seam::{Id, Reporter};
+use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::text;
 
@@ -125,6 +125,7 @@ impl Component for Seek {
             .asleep(data.asleep.clone())
             .is(State::Editing, aims)
             .is(State::Busy, asked)
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with_picture(data.id)
     }
 }
@@ -239,6 +240,6 @@ impl RenderOnce for Seek {
                     .child(length)
             }))
             .child(said.track(&self.reporter));
-        said.put_on(shape, None)
+        said.put_on(shape, Some(&self.reporter))
     }
 }

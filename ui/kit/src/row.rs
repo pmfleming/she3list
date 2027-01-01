@@ -207,7 +207,10 @@ impl Component for Row {
 
     fn describe(row: &Self) -> Described {
         let data = &row.data;
-        let name = || data.name.clone();
+        let name = || match data.note.as_ref() {
+            "" => data.name.clone(),
+            note => format!("{}, {note}", data.name).into(),
+        };
         // Nothing answers on a shade of a row.
         let reports = |part| match row.ghost {
             true => Reports::Nothing,
@@ -710,9 +713,11 @@ impl Component for Heading {
     const SCENES: &'static [&'static str] = &["rows", "picker"];
 
     fn describe(data: &Self) -> Described {
-        let kind = Kind::Heading {
-            name: data.name.clone(),
+        let name = match &data.count {
+            Some(count) => format!("{}, {count}", data.name).into(),
+            None => data.name.clone(),
         };
+        let kind = Kind::Heading { name };
         Described::new(kind).is(State::Busy, data.busy)
     }
 }

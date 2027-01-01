@@ -86,6 +86,7 @@ impl Component for Tiles {
         Described::new(kind)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.editing)
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with(tiles)
     }
 }
@@ -156,7 +157,7 @@ impl RenderOnce for Tiles {
             .my(px(5.))
             .gap(space::ITEM)
             .children(tiles);
-        said.put_on(group, None)
+        said.put_on(group, Some(&self.reporter))
     }
 }
 

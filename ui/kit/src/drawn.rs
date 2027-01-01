@@ -22,6 +22,9 @@ pub struct Drawn {
     pub id: Option<ElementId>,
     /// It was put on an element, and not only added.
     pub seen: bool,
+    /// Assistive technology is told of it: it is of a kind that is told of, and does not lie
+    /// behind a question.
+    pub told: bool,
 }
 
 thread_local! {
@@ -47,16 +50,17 @@ pub fn take() -> Vec<Drawn> {
 
 /// Adds something that is there and is not drawn.
 pub fn add(said: Described) {
-    keep(&said, None, false);
+    keep(&said, None, false, false);
 }
 
-pub(crate) fn keep(said: &Described, id: Option<&ElementId>, seen: bool) {
+pub(crate) fn keep(said: &Described, id: Option<&ElementId>, seen: bool, told: bool) {
     DRAWN.with_borrow_mut(|drawn| {
         if let Some(drawn) = drawn {
             drawn.push(Drawn {
                 said: said.clone(),
                 id: id.cloned(),
                 seen,
+                told,
             });
         }
     });

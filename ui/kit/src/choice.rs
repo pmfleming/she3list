@@ -108,6 +108,7 @@ impl ChoiceData {
         Described::new(kind)
             .asleep(self.asleep.clone())
             .is(State::Editing, self.editing)
+            .reports(Reports::Press(Part::Field(self.id, Spot::Whole)))
             .with(options)
     }
 }
@@ -263,7 +264,7 @@ impl RenderOnce for Choice {
             .bg(colours.control)
             .children(lines)
             .children(ring(data.editing, radius::CORNER, colours.accent_over));
-        let group = said.put_on(group, None);
+        let group = said.put_on(group, Some(&reporter));
         if !pictures {
             return group.flex_1().into_any_element();
         }
@@ -372,6 +373,6 @@ impl RenderOnce for Reel {
             .bg(colours.control)
             .child(ScrollArea::new("lines", &handle, content))
             .children(ring(data.editing, radius::CORNER, colours.accent_over));
-        said.put_on(reel, None)
+        said.put_on(reel, Some(&reporter))
     }
 }

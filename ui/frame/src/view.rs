@@ -182,8 +182,8 @@ impl<P: Looks> PanelView<P> {
         let hint = panel.search_hint();
         let search = cx.new(|cx| {
             TextField::new(cx)
-                .placeholder(hint)
-                .label("Search")
+                .placeholder(hint.clone())
+                .label(hint)
                 .spec(steps::SEARCH)
         });
         cx.subscribe(&search, |view, _, event, cx| view.on_search(*event, cx))

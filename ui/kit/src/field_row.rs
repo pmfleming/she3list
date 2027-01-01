@@ -11,6 +11,7 @@ use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::ring;
 use crate::seam::{Id, Part, Reporter, Spot};
+use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
 
@@ -82,6 +83,8 @@ pub struct FieldData {
     pub asleep: Option<Reason>,
     /// See [`FieldShape`].
     pub shape: FieldShape,
+    /// What stands there, if that is only words. A control or a picture is told by itself.
+    pub words: Option<SharedString>,
 }
 
 /// A line of a page: a sign, a name, and what can be set. Draws a [`FieldData`] around a
@@ -122,6 +125,7 @@ impl Component for FieldRow {
     fn describe(data: &FieldData) -> Described {
         let kind = Kind::Field {
             name: data.name.clone(),
+            words: data.words.clone(),
         };
         Described::new(kind)
             .asleep(data.asleep.clone())
@@ -132,6 +136,7 @@ impl Component for FieldRow {
             .is(State::Saving, data.trouble == Trouble::Saving)
             .is(State::Waiting, data.trouble == Trouble::Waiting)
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with(data.trouble.told(&data.name))
     }
 }
 
@@ -147,6 +152,7 @@ impl RenderOnce for FieldRow {
             trouble,
             asleep,
             shape,
+            words: _,
         } = self.data;
         let asleep = asleep.is_some();
         let at_work = marker != Marker::None;
@@ -315,7 +321,30 @@ impl RenderOnce for FieldRow {
                 .child(seat)
                 .child(label.child(name)),
         };
-        said.put_on(line.child(value), Some(&self.reporter))
+        // Its sign and its ring say it, and here it is in words.
+        let trouble = said.parts.iter().map(|said| {
+            let place = div().id("trouble").absolute().top_0().left_0();
+            said.put_on(place.size(size::SEAT_MARK), None)
+        });
+        let line = line.child(value).children(trouble);
+        said.put_on(line, Some(&self.reporter))
+    }
+}
+
+impl Trouble {
+    /// What is told of it beside the field that is called `name`.
+    fn told(self, name: &str) -> Option<Described> {
+        let (words, tone) = match self {
+            Self::None => return None,
+            Self::Invalid => ("Not valid", Tone::Error),
+            Self::Failed => ("Not saved", Tone::Error),
+            Self::Saving => ("Being saved", Tone::Busy),
+            Self::Waiting => ("Waits to be saved", Tone::Warn),
+        };
+        Some(Described::new(Kind::Status {
+            text: format!("{name}: {words}").into(),
+            tone,
+        }))
     }
 }
 

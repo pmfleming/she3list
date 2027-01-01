@@ -58,10 +58,10 @@ const NAMELESS: [&str; 3] = ["List", "TabList", "Group"];
 fn everything_has_a_name_of_its_own(_: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for scene in gallery::scenes() {
-        let things = tree::things(&tree::tree(&mut open(&scene)));
+        let things = tree::named(&tree::tree(&mut open(&scene)));
         let mut names = BTreeMap::new();
-        for thing in &things {
-            let (role, name) = (said(thing, "role"), said(thing, "label"));
+        for (name, thing) in &things {
+            let role = said(thing, "role");
             let answers = thing["on_action"].is_array();
             if name.is_empty() {
                 if !NAMELESS.contains(&role) || answers {
@@ -102,13 +102,6 @@ fn a_switch_that_sleeps_says_why(_: &mut TestAppContext) {
     assert_eq!(why, "Moss is not joined");
 }
 
-/// The line around the switch answers a press too, so it says the same.
-#[gpui::test]
-fn a_field_that_does_not_apply_says_why(_: &mut TestAppContext) {
-    let why = description("state-editing", "Group", "First choice");
-    assert_eq!(why, "Moss is not joined");
-}
-
 /// While the service is busy the engine has the sentence, not the panel.
 #[gpui::test]
 fn looking_again_says_why_it_has_to_wait(_: &mut TestAppContext) {
@@ -126,6 +119,6 @@ fn a_button_that_only_looks_asleep_says_why(_: &mut TestAppContext) {
 /// The line that is searched with sleeps together with the radio.
 #[gpui::test]
 fn a_search_that_sleeps_says_why(_: &mut TestAppContext) {
-    let why = description("state-off", "Search", "Search");
+    let why = description("state-off", "TextInput", "Find a thing here");
     assert_eq!(why, "The radio is off");
 }

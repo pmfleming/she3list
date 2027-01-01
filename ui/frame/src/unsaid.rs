@@ -11,8 +11,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use gpui::SharedString;
 use kit::button::Button;
-use kit::declare::{Component as _, Described, Kind};
+use kit::declare::{Component as _, Described, Kind, Typed};
 use kit::drawn::{self, Drawn};
 use kit::reason::{Fault, MOST, Origin, Reason};
 use kit_core::core::field::Control;
@@ -109,7 +110,7 @@ impl<P: Looks> PanelView<P> {
         }
         for field in &view.fields {
             let name = self.words(field.name);
-            add(Kind::Field { name }, self.why_off(field));
+            add(Kind::Field { name, words: None }, self.why_off(field));
             let Control::Pick { options, .. } = &field.control else {
                 continue;
             };
@@ -130,8 +131,11 @@ impl<P: Looks> PanelView<P> {
             };
             add(kind, self.why_no_tab(tab));
         }
-        let name = self.panel.search_hint();
-        add(Kind::Search { name }, self.why_no_search());
+        let search = Kind::Text {
+            name: self.panel.search_hint(),
+            value: Typed::Text(SharedString::default()),
+        };
+        add(search, self.why_no_search());
         if let Some(question) = view.question {
             let firm = question.firm;
             let sleeper = ("question", 0, question.says);
@@ -163,7 +167,7 @@ fn fault(drawn: &Drawn) -> Option<String> {
         Origin::Engine if matches!(said.kind, Kind::Button { .. }) => return None,
         Origin::Engine => Fault::Untold,
     };
-    let name = said.kind.name().map_or("", |name| name.as_ref());
+    let name = said.name().unwrap_or_default();
     let text = why.text();
     Some(format!("{name:?} sleeps, and {fault}: {text:?} is said"))
 }

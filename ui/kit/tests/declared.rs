@@ -24,7 +24,7 @@ use kit::question::{Picture, Question};
 use kit::ring::Ring;
 use kit::row::{Chosen, Heading, Row, RowData, Work};
 use kit::scroll::ScrollArea;
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::{Id, Part, Reporter, Spot};
 use kit::seek::{Seek, SeekData, SeekMark};
 use kit::sheet::{Sheet, SheetCard};
 use kit::slider::{End, Pair, PairData, Slider, SliderData};
@@ -419,14 +419,14 @@ fn a_number_and_an_address_name_their_parts(cx: &mut TestAppContext) {
         told,
         [
             "SpinButton label=Sleeps in value=15 min",
-            "  Button label=Less",
-            "  Button label=More",
+            "  Button label=Sleeps in: less",
+            "  Button label=Sleeps in: more",
             "Group label=Its net value=192.0.2.700/24",
-            "  SpinButton label=Number 1 value=192",
-            "  SpinButton label=Number 2 value=0",
-            "  SpinButton label=Number 3 value=2",
-            "  SpinButton label=Number 4 value=700",
-            "  SpinButton label=Length value=24",
+            "  SpinButton label=Its net: number 1 value=192",
+            "  SpinButton label=Its net: number 2 value=0",
+            "  SpinButton label=Its net: number 3 value=2",
+            "  SpinButton label=Its net: number 4 value=700",
+            "  SpinButton label=Its net: length value=24",
         ]
     );
 }
@@ -440,11 +440,12 @@ fn field(trouble: Trouble, marker: Marker) -> FieldData {
         trouble,
         asleep: None,
         shape: FieldShape::Box,
+        words: None,
     }
 }
 
 #[gpui::test]
-fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppContext) {
+fn what_stands_in_a_field_or_the_search_is_told_and_not_what_is_around_it(cx: &mut TestAppContext) {
     let said = FieldRow::describe(&field(Trouble::Failed, Marker::On));
     assert_eq!(said.states, [State::Marked, State::Failed]);
     assert_eq!(said.reports, Reports::Press(Part::Field(6, Spot::Whole)));
@@ -474,22 +475,152 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
         };
         let said = ListHead::describe(&head);
         assert_eq!(said.at(Part::Search).states, [State::Editing]);
-        let field = field(Trouble::None, Marker::None);
+        let failed = field(Trouble::Failed, Marker::None);
+        let only_words = FieldData {
+            id: 7,
+            words: Some("Moss".into()),
+            ..field(Trouble::None, Marker::None)
+        };
         vec![
             head.into_any_element(),
-            FieldRow::new(field, secret, reporter).into_any_element(),
+            FieldRow::new(failed, secret, reporter).into_any_element(),
+            FieldRow::new(only_words, div().child("Moss"), reporter).into_any_element(),
         ]
     });
     assert_eq!(
         told,
         [
-            "Search label=Search",
-            "  TextInput label=Search value=",
-            "  Button label=Look again",
-            "Group label=Its name",
-            "  PasswordInput label=Word value=•••",
+            "TextInput label=Search value=",
+            "Button label=Look again",
+            "PasswordInput label=Word value=•••",
+            "Status label=Its name: Not saved",
+            "Group label=Its name value=Moss",
         ]
     );
+}
+
+/// GPUI takes two things for one if their elements have one id, and panics over it in a test.
+#[gpui::test]
+fn two_of_every_control_stand_side_by_side(cx: &mut TestAppContext) {
+    let told = told(cx, |reporter, cx| {
+        let mut both = |first: Id| -> Vec<AnyElement> {
+            let id = |at| first + at;
+            let named = |name: &str| format!("{name} {first}").into();
+            let text = cx.new(|cx| TextField::new(cx).label(format!("Text {first}")));
+            let of = |at, name: &str, value: AnyElement| {
+                let data = FieldData {
+                    id: id(at),
+                    name: named(name),
+                    ..field(Trouble::Saving, Marker::None)
+                };
+                FieldRow::new(data, value, reporter).into_any_element()
+            };
+            let choice = |at, name: &str| ChoiceData {
+                id: id(at),
+                name: named(name),
+                ..choice()
+            };
+            let slider = SliderData {
+                id: id(1),
+                name: named("Slider"),
+                ..slider()
+            };
+            let pair = PairData {
+                id: id(2),
+                name: named("Pair"),
+                ..pair()
+            };
+            let seek = SeekData {
+                id: id(3),
+                name: named("Seek"),
+                ..seek(SeekMark::Here)
+            };
+            let stepper = StepperData {
+                id: id(4),
+                name: named("Stepper"),
+                ..stepper()
+            };
+            let address = AddressData {
+                id: id(5),
+                name: named("Address"),
+                ..address()
+            };
+            let tiles = Tiles {
+                id: id(8),
+                name: named("Tiles"),
+                ..tiles(reporter)
+            };
+            let reel = Reel::new(choice(7, "Reel"), 3, &ScrollHandle::new(), reporter);
+            vec![
+                of(
+                    1,
+                    "Slider",
+                    Slider::new(slider, reporter).into_any_element(),
+                ),
+                of(2, "Pair", Pair::new(pair, reporter).into_any_element()),
+                of(3, "Seek", Seek::new(seek, reporter).into_any_element()),
+                of(
+                    4,
+                    "Stepper",
+                    Stepper::new(stepper, reporter).into_any_element(),
+                ),
+                of(
+                    5,
+                    "Address",
+                    Address::new(address, reporter).into_any_element(),
+                ),
+                of(
+                    6,
+                    "Choice",
+                    Choice::new(choice(6, "Choice"), reporter).into_any_element(),
+                ),
+                of(7, "Reel", reel.into_any_element()),
+                of(8, "Tiles", tiles.into_any_element()),
+                of(9, "Text", text.into_any_element()),
+            ]
+        };
+        [both(10), both(30)].into_iter().flatten().collect()
+    });
+    let of = |first: &str| {
+        let all = told.iter().filter(|it| it.contains(first));
+        all.count()
+    };
+    // Nine controls, two steps, five numbers, and nine that are being saved.
+    assert_eq!((of(" 10"), of(" 30")), (25, 25), "{told:#?}");
+}
+
+/// Nothing behind a question can be pressed, so it is not offered either.
+#[gpui::test]
+fn what_lies_behind_a_question_is_not_told(cx: &mut TestAppContext) {
+    let frame = |asks| {
+        move |reporter: &Reporter, _: &mut App| {
+            let button = |id, name: &str| {
+                let data = ButtonData::new(id, Sign::Play, name.to_owned());
+                Button::new(data, Place::Seat, reporter)
+            };
+            let status = StatusData {
+                text: "Saved".into(),
+                ..StatusData::default()
+            };
+            let frame = Frame::new(button(1, "Over the list"), button(2, "In it"), status);
+            let frame = frame.page(button(3, "On the page"), Some(tabs(reporter)));
+            let frame = match asks {
+                true => frame.over(button(4, "Yes")),
+                false => frame,
+            };
+            vec![div().h(px(300.)).child(frame).into_any_element()]
+        }
+    };
+    let roles = |told: Vec<String>| {
+        let roles = told.iter().map(|it| it.trim().split(' ').next().unwrap());
+        roles.map(str::to_owned).collect::<Vec<_>>().join(" ")
+    };
+    let plain = roles(told(cx, frame(false)));
+    assert_eq!(
+        plain,
+        "Group Button Button Status Button TabList Tab Tab Tab"
+    );
+    assert_eq!(roles(told(cx, frame(true))), "Group Status Button");
 }
 
 /// Not in the description, not when that is printed, and not in what is told.
@@ -519,6 +650,7 @@ fn row(reporter: &Reporter) -> Row {
         adds: Some(ButtonData::new(9, Sign::Plus, "Save Example disk")),
         work: Some(Work::Running),
         quiet: true,
+        note: "the old one".into(),
         buttons: vec![ButtonData::new(5, Sign::Play, "Play")],
         ..RowData::new(2, Art::Disk, Hue::Sand, "Example disk")
     };
@@ -545,10 +677,10 @@ fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
     assert_eq!(
         told,
         [
-            "Heading label=Near by",
-            "ListItem label=Example disk selected=true",
+            "Heading label=Near by, 2",
+            "ListItem label=Example disk, the old one selected=true",
             "  Button label=Save Example disk",
-            "    CheckBox label=Example disk toggled=True",
+            "    CheckBox label=Pick Example disk, the old one toggled=True",
             "  Button label=Play",
         ]
     );
@@ -611,8 +743,8 @@ fn what_comes_up_says_what_it_is_about(cx: &mut TestAppContext) {
         [
             "Group",
             "  Status label=Saved for all of them",
-            "Alert label=Example disk description=It is full",
-            "AlertDialog label=Drop it?",
+            "Alert label=Example disk: It is full",
+            "AlertDialog label=Question: Drop it?",
         ]
     );
     let plain = Status::describe(&StatusData {
@@ -707,7 +839,7 @@ fn what_is_in_a_field_that_does_not_apply_says_why() {
     }
 }
 
-/// A message has words of its own where the reason would stand.
+/// A message has words of its own beside its reason.
 #[gpui::test]
 fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
     let told = told(cx, |_, _| {
@@ -719,7 +851,7 @@ fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
         let said = Described::new(kind).asleep(Some(because!("Not now").into()));
         vec![said.put_on(div().id("both"), None).into_any_element()]
     });
-    let wanted = "Alert label=Example disk description=It is full · Not now";
+    let wanted = "Alert label=Example disk: It is full description=Not now";
     assert_eq!(told, [wanted]);
 }
 

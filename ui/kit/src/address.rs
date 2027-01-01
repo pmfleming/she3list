@@ -66,11 +66,11 @@ impl Component for Address {
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &AddressData) -> Described {
-        let names = ["Number 1", "Number 2", "Number 3", "Number 4", "Length"];
+        let names = ["number 1", "number 2", "number 3", "number 4", "length"];
         let parts = (0..).zip(names).zip(&data.parts);
         let parts = parts.map(|((at, name), value)| {
             let kind = Kind::Number {
-                name: name.into(),
+                name: format!("{}: {name}", data.name).into(),
                 value: value.clone(),
             };
             Described::new(kind)
@@ -87,6 +87,7 @@ impl Component for Address {
             .asleep(data.asleep.clone())
             .is(State::Editing, data.held.is_some())
             .is(State::Invalid, data.wrong.is_some())
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with(parts)
             .with_line(data.id)
     }
@@ -201,6 +202,6 @@ impl RenderOnce for Address {
                             .child(said.track(&reporter)),
                     ),
             );
-        said.put_on(shape, None)
+        said.put_on(shape, Some(&reporter))
     }
 }

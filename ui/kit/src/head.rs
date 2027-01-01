@@ -48,10 +48,7 @@ impl Component for ListHead {
     const SCENES: &'static [&'static str] = &["frame", "frame-lit", "frame-folded"];
 
     fn describe(data: &Self) -> Described {
-        let kind = Kind::Search {
-            name: "Search".into(),
-        };
-        let search = Described::new(kind)
+        let search = Described::new(Kind::Search)
             .asleep(data.asleep.clone())
             .is(State::Editing, data.searching)
             .reports(Reports::Press(Part::Search));
