@@ -24,7 +24,7 @@
 //! a function from a header to the most bytes, or to `None` if nobody expects it. In a
 //! daemon that is a `match` on the method or the stream. In a caller it is a look at the
 //! table of open numbers. A body over the limit is skipped as it comes, never kept, and the
-//! stream goes on. Room for a body is
+//! stream goes on, so that the daemon can answer [`NotDone::TooLarge`]. Room for a body is
 //! made as its bytes come, not when a header claims them.
 //!
 //! **After a bad frame** there is no next one. [`BadFrame`] ends the reader for good, and the
@@ -34,6 +34,9 @@
 //! **The body** is written by [`Body::write`] and read by [`Body::read`]. Nothing outside
 //! `body.rs` names the encoder. A body that is no value of its type does not end the stream,
 //! because the frame around it was whole. No error of this module has a byte of its input.
+//!
+//! **Refusals** are types, see [`Refused`]. What was "rejected before dispatch" is
+//! [`NotDone`], and what was "outcome unknown" is [`Unknown`].
 //!
 //! **Secrets** are in a [`Secret`].
 //!
@@ -67,19 +70,25 @@
 //!   gets both, one after the other. After a `Stop`, frames that were under way still come,
 //!   and `Ended` is the last. Whether a call can be stopped before its answer is open.
 //! - **How many** numbers, connections and unsent frames there may be, and when a slow reader
-//!   is told that it missed some, and when it is cut off.
+//!   gets [`Event::Missed`] and when it is cut off.
+//! - **An answer over its limit.** The daemon finds that out in [`Body::write`] and sends
+//!   [`Unknown::TooLarge`]. If one arrives all the same, the caller takes it as unknown too.
 mod body;
+mod event;
 mod frame;
 mod opening;
 mod reader;
+mod refused;
 mod secret;
 mod writer;
 
 pub use body::{Body, CannotRead, CannotWrite};
+pub use event::{Ended, Event, Never};
 pub use frame::{BadFrame, FromCaller, FromDaemon, HEADER_BYTES, Header};
 pub use opening::{
     ApiName, FINGERPRINT_BYTES, Fingerprint, MARK, Mismatch, NAME_BYTES, OPENING_BYTES, Opening,
 };
 pub use reader::{Arrived, FrameReader};
+pub use refused::{Answer, FieldName, NotDone, Refused, Rule, Unknown};
 pub use secret::Secret;
 pub use writer::Outgoing;
