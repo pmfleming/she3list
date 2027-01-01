@@ -93,6 +93,9 @@ struct Report {
     /// What the person was told when he chose: the old database is deleted, or
     /// it is kept under another name. `None`: nobody has chosen.
     told: Option<bool>,
+    /// What he was asked about when he chose. `None` also if an earlier version wrote
+    /// the report.
+    answers: Option<Diagnosis>,
     /// The old database is kept because of that, in a namespace that by now may
     /// keep nothing.
     stays: bool,
@@ -104,6 +107,7 @@ struct Report {
 struct Chose {
     request: Request,
     deletes: bool,
+    answers: Option<Diagnosis>,
 }
 
 impl Report {
@@ -114,6 +118,7 @@ impl Report {
         let mut report = Self::read(layout)?.unwrap_or_default();
         report.placing = false;
         report.told = plan.choice.map(|choice| choice.deletes);
+        report.answers = plan.choice.and_then(|choice| choice.answers);
         report.record.chosen = plan.choice.map(|choice| choice.request);
         let another = judged.is_some() && report.about.is_some_and(|about| about != judged);
         if report.about.is_none() || judged.is_some() {
@@ -150,6 +155,8 @@ impl Report {
             .told
             .map(|deletes| if deletes { "deleted" } else { "kept" });
         lines.extend(told.map(|told| ("told", told.into())));
+        let answers = DIAGNOSES.iter().find(|(it, _)| Some(*it) == self.answers);
+        lines.extend(answers.map(|(_, name)| ("answers", (*name).into())));
         if let Some(about) = self.about {
             let mark = about.map_or_else(|| "missing".into(), |mark| mark.to_string());
             lines.push(("about", mark));
@@ -224,7 +231,7 @@ impl Report {
         if self.record.chosen.take().is_none() {
             return Ok(());
         }
-        self.told = None;
+        (self.told, self.answers) = (None, None);
         self.keep(layout)
     }
 
@@ -287,6 +294,10 @@ impl Report {
                 "placing" => report.placing = true,
                 "stays" => report.stays = true,
                 "told" => report.told = Some(value == "deleted"),
+                "answers" => {
+                    let known = DIAGNOSES.iter().find(|(_, name)| *name == value);
+                    report.answers = known.map(|(answers, _)| *answers);
+                }
                 "about" if value == "missing" => report.about = Some(None),
                 "about" => report.about = value.parse().ok().map(Some),
                 "chosen" => {
@@ -395,9 +406,49 @@ pub(crate) struct NotOpened {
     pub(crate) finding: Option<Finding>,
 }
 
+/// What exactly a question is about. An answer is for this one alone: if the last look
+/// before anything is replaced finds another one, nobody has chosen anything for that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Diagnosis {
+    Missing,
+    Damaged,
+    /// The engine fails on the file every time.
+    EngineFails,
+    /// Every check is passed, and this process finds damage all the same.
+    Distrusted,
+    /// The log beside it belongs to another one, or to an earlier state of it.
+    ForeignLog,
+    MissingLog,
+    OtherEngine,
+}
+
+/// How the report of a replacement calls them.
+const DIAGNOSES: [(Diagnosis, &str); 7] = [
+    (Diagnosis::Missing, "missing"),
+    (Diagnosis::Damaged, "damaged"),
+    (Diagnosis::EngineFails, "engine fails"),
+    (Diagnosis::Distrusted, "distrusted"),
+    (Diagnosis::ForeignLog, "foreign log"),
+    (Diagnosis::MissingLog, "missing log"),
+    (Diagnosis::OtherEngine, "other engine"),
+];
+
+impl Diagnosis {
+    /// How a person is told.
+    pub(crate) fn problem(self) -> Problem {
+        match self {
+            Self::Missing => Problem::Missing,
+            Self::Damaged => Problem::Damaged,
+            Self::EngineFails | Self::Distrusted | Self::ForeignLog => Problem::Unclear,
+            Self::MissingLog => Problem::MissingLog,
+            Self::OtherEngine => Problem::OtherEngine,
+        }
+    }
+}
+
 /// Why a database cannot be opened, before anybody has looked at its snapshots.
 pub(crate) struct Finding {
-    pub(crate) problem: Problem,
+    pub(crate) diagnosis: Diagnosis,
     /// The file that was judged.
     pub(crate) mark: Option<Mark>,
     pub(crate) last_write_ms: Option<i64>,
@@ -412,6 +463,9 @@ pub(crate) struct Wish {
     /// The file that the person was asked about, as it was. For another one, or
     /// for other contents, a request to replace it is void.
     pub(crate) about: Option<Mark>,
+    /// What he was asked about it. If that is no longer what is wrong with it, the
+    /// request is void as well.
+    pub(crate) answers: Option<Diagnosis>,
     /// The question is open.
     pub(crate) asked: bool,
     /// Its owner keeps finding damage in this file that no check confirms.
@@ -795,10 +849,12 @@ pub(crate) fn open(
         (Some(request), _) => Some(Chose {
             request,
             deletes: deletes(layout.copies, Some(request)),
+            answers: wish.answers,
         }),
         (None, Some(begun)) => begun.record.chosen.map(|request| Chose {
             request,
             deletes: deletes_now(begun.told, layout.copies, Some(request)),
+            answers: begun.answers,
         }),
         (None, None) => None,
     };
@@ -815,20 +871,22 @@ pub(crate) fn open(
         begun.clone().take_back(layout)?;
     }
     let mut distrusted = wish.distrusted;
-    let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
+    let (mut check, mut diagnosis) = (Check::NotDone, Diagnosis::EngineFails);
     let mut why = String::new();
     let mut strays = Vec::new();
     let log = match judged {
         Some(judged) if alone => log_of(layout, judged.mark)?,
         _ => LogBeside::Fits,
     };
-    // A check does not find that out. Only a person who asks to try again has heard
-    // of it: when the store looks again by itself, it keeps asking.
-    let mut incomplete = matches!(log, LogBeside::Missing) && request != Some(Request::TryAgain);
+    // A check does not find that out. Only who was asked about that, and wants to try again,
+    // has heard of it: whoever was asked about something else hears it now, and when the
+    // store looks again by itself, it keeps asking.
+    let heard = request == Some(Request::TryAgain) && wish.answers == Some(Diagnosis::MissingLog);
+    let mut incomplete = matches!(log, LogBeside::Missing) && !heard;
     if let LogBeside::Strange(strange) = log
         && matches!(chosen, Chosen::Nothing | Chosen::Keep)
     {
-        (check, why) = (Check::Unclear, strange.into());
+        (check, diagnosis, why) = (Check::Unclear, Diagnosis::ForeignLog, strange.into());
     } else {
         if matches!(log, LogBeside::Strange(_)) {
             // Nobody has looked at this database without that log yet. It may be
@@ -836,15 +894,15 @@ pub(crate) fn open(
             strays = files::part(&main)?;
         }
         if let Some(unread) = meet_engine(layout, session, version)? {
-            (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
+            (check, diagnosis, why) = (Check::Unclear, Diagnosis::OtherEngine, unread);
         }
     }
     judged = seen_again(&main, judged)?;
     let mut refusals = 0;
     let mut damage = on_damage(layout.copies);
-    let ask = |mark, problem, passing, why: String| NotOpened {
+    let ask = |mark, diagnosis, passing, why: String| NotOpened {
         finding: Some(Finding {
-            problem,
+            diagnosis,
             mark,
             last_write_ms: Report::read(layout)
                 .ok()
@@ -861,7 +919,7 @@ pub(crate) fn open(
         let file = look(layout)?;
         match file {
             MainFile::Gone => {
-                problem = Problem::Missing;
+                diagnosis = Diagnosis::Missing;
                 why = match &begun {
                     Some(begun) => format!(
                         "{}; it was moved aside, and nothing has taken its place yet",
@@ -871,11 +929,11 @@ pub(crate) fn open(
                 };
             }
             MainFile::Remains if files::present(&main)? => {
-                problem = Problem::Damaged;
+                diagnosis = Diagnosis::Damaged;
                 why = "the database is a file of no bytes".into();
             }
             MainFile::Remains => {
-                problem = Problem::Missing;
+                diagnosis = Diagnosis::Missing;
                 why = "the database is missing, and only its side files are left".into();
             }
             MainFile::Absent | MainFile::Present => {}
@@ -889,16 +947,16 @@ pub(crate) fn open(
                 judged = seen_again(&main, judged)?;
                 match checked {
                     Ok(()) if distrusted => {
-                        (check, problem) = (Check::Unclear, Problem::Unclear);
+                        (check, diagnosis) = (Check::Unclear, Diagnosis::Distrusted);
                         why = DISTRUSTED.into();
                     }
                     Ok(()) if incomplete => {
-                        (check, problem) = (Check::Unclear, Problem::MissingLog);
+                        (check, diagnosis) = (Check::Unclear, Diagnosis::MissingLog);
                         why = MISSING_LOG.into();
                     }
                     Ok(()) => check = Check::Sound,
                     Err(EngineError::Unreadable(message)) => {
-                        (check, problem, why) = (Check::Unreadable, Problem::Damaged, message);
+                        (check, diagnosis, why) = (Check::Unreadable, Diagnosis::Damaged, message);
                     }
                     Err(EngineError::Other(message)) if message == container::NEWER => {
                         check = Check::Newer;
@@ -910,8 +968,8 @@ pub(crate) fn open(
                     ) => return Err(error.into()),
                     // Not provably the file's fault, so only a person may give it up.
                     Err(error) => {
-                        (check, problem, why) =
-                            (Check::Unclear, Problem::Unclear, error.to_string());
+                        (check, diagnosis, why) =
+                            (Check::Unclear, Diagnosis::EngineFails, error.to_string());
                     }
                 }
                 tracing::info!(?check, took = ?started.elapsed(), "database checked");
@@ -1028,7 +1086,7 @@ pub(crate) fn open(
                             } else {
                                 Check::Unclear
                             };
-                            (problem, why) = (Problem::Unclear, reason);
+                            (diagnosis, why) = (Diagnosis::EngineFails, reason);
                         }
                         (Session::Shared, Some(reason)) => {
                             raise_marker(layout, &reason)?;
@@ -1044,6 +1102,19 @@ pub(crate) fn open(
             Action::Create => {
                 container::create(layout)?;
                 judged = Sight::of(&main)?;
+            }
+            // Whatever was chosen was for something else that was wrong with this database. It
+            // is still there, so nothing is lost by asking about what is wrong with it now.
+            Action::Restore | Action::StartEmpty
+                if chosen != Chosen::Nothing
+                    && files::present(&main)?
+                    && choice.and_then(|choice| choice.answers) != Some(diagnosis) =>
+            {
+                tracing::info!(?diagnosis, "what was chosen was for another problem");
+                if let Some(begun) = Report::read(layout)? {
+                    begun.take_back(layout)?;
+                }
+                chosen = Chosen::Keep;
             }
             Action::Restore | Action::StartEmpty => {
                 let faults = &config.faults;
@@ -1073,7 +1144,7 @@ pub(crate) fn open(
                     let why = format!("{why}; the recovery could not be finished: {error}");
                     match chosen {
                         Chosen::Nothing => NotOpened::new(Waiting::Unavailable, why),
-                        _ => ask(Mark::of(&main), problem, true, why),
+                        _ => ask(Mark::of(&main), diagnosis, true, why),
                     }
                 })?;
                 judged = Sight::of(&main)?;
@@ -1086,10 +1157,10 @@ pub(crate) fn open(
                 }
             }
             Action::AwaitChoice => {
-                let passing = matches!(problem, Problem::Unclear | Problem::MissingLog);
+                let passing = matches!(diagnosis.problem(), Problem::Unclear | Problem::MissingLog);
                 return Err(ask(
                     judged.map(|judged| judged.mark),
-                    problem,
+                    diagnosis,
                     passing && !distrusted,
                     why,
                 ));
@@ -1425,6 +1496,7 @@ mod tests {
             },
             about: Some(Mark::of(root.path())),
             told: Some(false),
+            answers: Some(Diagnosis::ForeignLog),
             ..Report::default()
         };
         report.keep(&layout)?;

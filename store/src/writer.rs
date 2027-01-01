@@ -15,7 +15,7 @@ use crate::{
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
-    session::{self, Finding, Wish},
+    session::{self, Diagnosis, Finding, Wish},
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
@@ -135,6 +135,8 @@ struct Offer {
 struct Question {
     /// The file that it is about, if there is one, and how that looked.
     file: Option<Mark>,
+    /// What exactly is wrong with it.
+    diagnosis: Diagnosis,
     broken: Broken,
 }
 
@@ -299,7 +301,7 @@ impl Writer {
         let file = finding.mark;
         let same = self.question.take().filter(|open| {
             open.file == file
-                && open.broken.problem == finding.problem
+                && open.diagnosis == finding.diagnosis
                 && open.broken.snapshot_ms == snapshot_ms
         });
         if same.is_none() {
@@ -307,7 +309,7 @@ impl Writer {
         }
         let broken = Broken {
             found_ms: self.asked_ms,
-            problem: finding.problem,
+            problem: finding.diagnosis.problem(),
             detail,
             last_write_ms: finding.last_write_ms,
             snapshot_ms,
@@ -320,6 +322,7 @@ impl Writer {
         }
         self.question = Some(Question {
             file,
+            diagnosis: finding.diagnosis,
             broken: broken.clone(),
         });
         shared.put_question(broken.clone(), |request| {
@@ -453,6 +456,7 @@ impl Writer {
         let wish = Wish {
             request: request.filter(|request| asked || *request == Request::TryAgain),
             about: self.question.as_ref().and_then(|question| question.file),
+            answers: self.question.as_ref().map(|question| question.diagnosis),
             asked,
             distrusted,
         };

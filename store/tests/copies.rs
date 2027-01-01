@@ -1169,7 +1169,18 @@ async fn a_choice_is_not_carried_out_on_another_file() {
     }
 }
 
-/// The same file is still there, so what was chosen for it is finished.
+/// The next start after that. The engine fails on the old database as before, if that is still
+/// there, and does not fail on a new one.
+fn start_after(root: &Path, copies: Copies, fault: Fault) -> Store {
+    let faults = Faults::default();
+    if fault == Fault::RecoveryPanicsAtTheStart {
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+    }
+    Store::start(config(root).with_faults(&faults), alpha(copies))
+}
+
+/// The same file is still there, and the same is wrong with it, so what was chosen for it is
+/// finished.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_choice_that_has_touched_nothing_is_finished() {
     for copies in NO_SNAPSHOTS {
@@ -1180,7 +1191,7 @@ async fn a_choice_that_has_touched_nothing_is_finished() {
             damage_file(&main_file(root.path())).unwrap();
             let fault = Fault::RecoveryPanicsAtTheStart;
             chosen_and_killed(root.path(), copies, request, fault).await;
-            let store = start(root.path(), alpha(copies));
+            let store = start_after(root.path(), copies, fault);
             let handle = ready(&store, "alpha").await;
             assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
             let record = store.health().last_recovery.unwrap();
@@ -1250,7 +1261,10 @@ async fn what_the_person_was_told_is_what_is_done() {
             chosen_and_killed(root.path(), first, request, fault).await;
             // Not only until the next start.
             for number in 0..2 {
-                let store = start(root.path(), alpha(second));
+                let store = match number {
+                    0 => start_after(root.path(), second, fault),
+                    _ => start(root.path(), alpha(second)),
+                };
                 let handle = ready(&store, "alpha").await;
                 assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
                 let health = store.health();
@@ -1588,8 +1602,13 @@ fn put(way: Option<Fault>, contents: &[u8], place: &Path) {
 
 /// A database whose process was killed, with the secret in the log.
 async fn killed(root: &Path, copies: Copies) {
+    killed_with(root, copies, SECRET).await;
+}
+
+/// The same with another row in the log.
+async fn killed_with(root: &Path, copies: Copies, row: &str) {
     let store = start(root, alpha(copies));
-    add(&ready(&store, "alpha").await, "alpha", SECRET)
+    add(&ready(&store, "alpha").await, "alpha", row)
         .await
         .unwrap();
     end_as_if_killed(store, &main_file(root)).await;
@@ -1838,6 +1857,108 @@ async fn nothing_starts_empty_because_its_log_is_missing() {
         let found = broken(&store, "alpha").await;
         assert_eq!(found.problem, Problem::MissingLog, "{copies:?}");
         assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{copies:?}");
+    }
+}
+
+/// The file beside the database that the engine reads as its log.
+fn log_of(main: &Path) -> PathBuf {
+    PathBuf::from(format!("{}-wal", main.display()))
+}
+
+/// Every way to answer that would replace a database.
+fn answers(copies: Copies) -> Vec<Request> {
+    let mut all = replacements(copies);
+    all.retain(|request| *request != Request::RestoreSnapshot);
+    all
+}
+
+/// The engine fails on the file, and that is what somebody answers. The look before anything
+/// is replaced finds something else: only the log is missing, or the file is damaged. Nobody
+/// has chosen anything for that, so the answer is void and the new question is put.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_only_for_the_problem_it_was_given_to() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        for (answer_with, dies) in answers(copies)
+            .into_iter()
+            .flat_map(|request| [(request, false), (request, true)])
+        {
+            for now in [Problem::MissingLog, Problem::Damaged] {
+                let case = format!("{copies:?} {answer_with:?} {now:?}, dies {dies}");
+                let root = tempfile::tempdir().unwrap();
+                with_secret(root.path(), copies).await;
+                killed_with(root.path(), copies, "last").await;
+                let main = main_file(root.path());
+                if now == Problem::MissingLog {
+                    std::fs::remove_file(log_of(&main)).unwrap();
+                }
+                let before = std::fs::read(&main).unwrap();
+                let faults = Faults::default();
+                let mut slow = config(root.path()).with_faults(&faults);
+                // It does not look again by itself before the answer.
+                slow.retry = Duration::from_secs(60);
+                let again = slow.clone();
+                (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+                let mut store = Store::start(slow, alpha(copies));
+                let found = broken(&store, "alpha").await;
+                assert_eq!(found.problem, Problem::Unclear, "{case}");
+                if dies {
+                    // The choice is written down, and the process that finds it is another.
+                    (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+                    faults.once(Fault::RecoveryPanicsAtTheStart);
+                }
+                if now == Problem::Damaged && !dies {
+                    faults.always(Fault::CheckErrs);
+                }
+                let answered = answer(&store, "alpha", found.found_ms, answer_with).await;
+                assert!(answered.is_err(), "{case}: {answered:?}");
+                if dies {
+                    assert!(store.shutdown(SOON).await);
+                    if now == Problem::Damaged {
+                        faults.always(Fault::CheckErrs);
+                    }
+                    store = Store::start(again, alpha(copies));
+                }
+                looked_at(&store).await;
+                let open = store.namespace("alpha").broken();
+                let open = open.unwrap_or_else(|| panic!("{case}: nobody is asked"));
+                assert_eq!(open.problem, now, "{case}");
+                assert_ne!(open.found_ms, found.found_ms, "{case}");
+                assert!(std::fs::read(&main).unwrap() == before, "{case}");
+                faults.clear();
+                let handle = choose(&store, "alpha", Request::TryAgain).await;
+                let rows = bodies(&handle, "alpha").await;
+                let last = usize::from(now == Problem::Damaged);
+                assert_eq!(rows.len(), 300 + last, "{case}");
+                assert_eq!(store.health().last_recovery, None, "{case}");
+            }
+        }
+    }
+}
+
+/// The engine fails on a file whose log is missing as well, and a person wants to try again.
+/// That it can be opened by then is no reason to open it: nobody has told him yet what is
+/// missing in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_tries_again_hears_that_the_log_is_missing() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        killed_with(root.path(), copies, "last").await;
+        std::fs::remove_file(log_of(&main_file(root.path()))).unwrap();
+        let faults = Faults::default();
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        let mut slow = config(root.path()).with_faults(&faults);
+        slow.retry = Duration::from_secs(60);
+        let store = Store::start(slow, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear, "{copies:?}");
+        let answered = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+        let Err(NotDone::StillBroken(open)) = answered else {
+            panic!("{copies:?}: {answered:?}, and nobody has said what is missing");
+        };
+        assert_eq!(open.problem, Problem::MissingLog, "{copies:?}");
         let handle = choose(&store, "alpha", Request::TryAgain).await;
         assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{copies:?}");
     }

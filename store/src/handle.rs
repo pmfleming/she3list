@@ -120,7 +120,9 @@ impl Namespace {
     /// `Ok`: the namespace can be used again. What was replaced and what was lost
     /// is in [`crate::FileHealth::last_recovery`]. The service must read its data
     /// again. A sound database is never replaced: if a new look finds it sound,
-    /// it is opened as it is, whatever was asked for. When it is open, this also
+    /// it is opened as it is, whatever was asked for. If that look finds another
+    /// problem than the one that was asked about, nothing is done either, and the
+    /// new question is in [`NotDone::StillBroken`]. When it is open, this also
     /// lifts what [`Namespace::reopen`] would.
     ///
     /// [`NotDone::Unavailable`]: something else keeps the namespace from being

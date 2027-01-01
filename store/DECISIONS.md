@@ -204,7 +204,7 @@ answer. The README has the types and an example. How it was decided:
 - **Each question has a name**, `found_ms`, and an answer has to give it back. The question
   gets a new name when the file, what is in it, the problem or the snapshot to go back to is
   another one. So nobody replaces a file by answering a question that was about an earlier
-  one. Whether something else was written into the file is judged by its length and time.
+  one, or about something else that was wrong with this one. Whether something else was written into the file is judged by its length and time.
 - **The same holds after a kill.** The report of a replacement (`.recovering`) says which file
   it is about, by the same signs. If another one is there at the next look, the choice is over
   and the question is put again. That includes the new database, once it is in its place: if
@@ -233,7 +233,13 @@ answer. The README has the types and an example. How it was decided:
   process has a question of its own; the first answer replaces the file, and the others
   find it sound and open it.
 - **It is checked once more before it is replaced**, and opened if nothing is wrong. This
-  holds for an empty start as well: to throw away a sound database is not a recovery.
+  holds for an empty start as well: to throw away a sound database is not a recovery. If that
+  look finds something else than what was asked about, the answer is void and the new question is
+  put: whoever gives a file up because the engine fails on it has not said so of a sound one
+  whose log is missing. The report of a replacement says what the answer was for, so this holds
+  for the process that finishes it after a kill as well. It compares more than the problem: that
+  the engine fails, that this process finds damage which no check confirms, and that the log
+  belongs to another database are all `Unclear`, and three questions.
 - **If a replacement cannot be finished**, because the disk is full for example, the
   question comes back with the reason and is tried again by itself; meanwhile something else
   can be chosen. If nobody was asked in the first place, nobody is asked now: the namespace is
@@ -310,7 +316,9 @@ it checks the file, or while it replaces it. This is what the store does about i
   daemon whose data are worth no question can go on without the changes by itself, and never takes it for
   a file that may be damaged. If the check fails or cannot tell, the problem is that, and not the log.
   `last_write_ms` says since when they are missing. To try again opens the database without them; a
-  snapshot may be newer. If another log with something in it lies beside the same database, neither is
+  snapshot may be newer. That is so only for whoever was asked about the log: after another question,
+  for example because the engine failed on the file, to try again is to look, and the look finds that the
+  log is missing and asks. If another log with something in it lies beside the same database, neither is
   touched, and the store asks as it does about the log of another database.
 - **Who joins others on the shared file** has not checked it himself. He compares it with the
   file that the first of them wrote into `she3list.engine`. If it is another one, he does not

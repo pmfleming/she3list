@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 use store::{
-    Files, Overflow, Problem, Request, Store, Unavailable, Waiting, Why, WriteError, sql,
+    Files, NotDone, Overflow, Problem, Request, Store, Unavailable, Waiting, Why, WriteError, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -838,7 +838,17 @@ async fn a_change_whose_file_is_replaced_during_the_commit_is_uncertain() {
         let namespace = store.namespace("alpha");
         let why = namespace.ready().err().map(|error| error.why);
         assert_eq!(why, Some(Why::Fenced));
-        broken(&store, "alpha").await;
+        // The log of the first file lies beside the other one. What that is worth by itself is
+        // seen only without that log, and is another question.
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear, "{}", found.detail);
+        let answered = answer(&store, "alpha", found.found_ms, Request::StartEmpty).await;
+        assert!(
+            matches!(answered, Err(NotDone::StillBroken(_))),
+            "{answered:?}"
+        );
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Damaged, "{}", found.detail);
         assert_eq!(std::fs::read(&main).unwrap(), garbage);
         let handle = choose(&store, "alpha", Request::StartEmpty).await;
         assert!(bodies(&handle, "alpha").await.is_empty());

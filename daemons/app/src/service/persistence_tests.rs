@@ -20,7 +20,11 @@ use shelllist_daemon_core::{
     socket::{Refused, Unknown},
 };
 use shelllist_daemon_tokio::frames::refusal;
-use std::{future::Future, path::Path, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use store::{Waiting, Why};
 use tempfile::TempDir;
 
@@ -1128,6 +1132,22 @@ async fn a_change_leaves_the_other_field_as_it_is_stored() {
 /// A directory as a killed daemon leaves it, whose log was deleted before the next start: a
 /// point of the history is in its database, and another one was only in the log.
 async fn without_its_log() -> Arc<TempDir> {
+    let directory = with_its_log_away().await;
+    std::fs::remove_file(away(directory.path())).unwrap();
+    directory
+}
+
+/// Where the log of the history is for as long as it is not beside its database.
+fn away(directory: &Path) -> PathBuf {
+    directory.join("away")
+}
+
+fn history_log(directory: &Path) -> PathBuf {
+    directory.join("she3list.apphistory.db-wal")
+}
+
+/// The same, and the log is not deleted but moved away.
+async fn with_its_log_away() -> Arc<TempDir> {
     let daemon = Daemon::start().await;
     daemon.record_ago(10).await;
     let daemon = Daemon::start_on(daemon.stop().await, Faults::default()).await;
@@ -1135,18 +1155,17 @@ async fn without_its_log() -> Arc<TempDir> {
     daemon.record_ago(5).await;
     assert_eq!(daemon.points().await, Ok(2), "and it is stored now");
     let directory = daemon.directory.path().to_owned();
-    let killed = ["db", "engine"].map(|end| {
+    let killed = ["db", "engine", "db-wal"].map(|end| {
         let file = directory.join(format!("she3list.apphistory.{end}"));
         (std::fs::read(&file).unwrap(), file)
     });
-    let log = directory.join("she3list.apphistory.db-wal");
-    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    assert!(!killed[2].0.is_empty(), "nothing would be missing");
     let directory = daemon.stop().await;
     for (contents, file) in killed {
         // The same files, as they were before the end put the log into them.
         std::fs::write(file, contents).unwrap();
     }
-    std::fs::remove_file(log).unwrap();
+    std::fs::rename(history_log(directory.path()), away(directory.path())).unwrap();
     directory
 }
 
@@ -1193,4 +1212,26 @@ async fn a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first() 
     daemon.until_history_went_on().await;
     assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
+}
+
+/// The engine fails on the file until the daemon gives it up, and the store looks at it only
+/// once more before it would delete it. By then the engine works, and only the log is missing.
+/// That is another question, and it has another answer.
+#[tokio::test]
+async fn a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing() {
+    let directory = without_its_log().await;
+    let history = Faults::default();
+    (0..3).for_each(|_| history.once(Fault::CheckPanics));
+    let mut slow = config(directory.path()).with_faults(&history);
+    // No look between the question and the answer.
+    slow.retry = Duration::from_secs(60);
+    let fixture = Fixture::history(slow, directory);
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    fixture.ready().await;
+    let rows = "SELECT timestamp_ms FROM apphistory__resource_points";
+    assert_eq!(fixture.sql(rows).await.len(), 1, "a sound history is gone");
+    let state = fixture.storage.state();
+    assert_eq!(state.last_recovery, None);
+    assert!(state.detail.contains("are lost"), "{state:?}");
+    unasked.abort();
 }
