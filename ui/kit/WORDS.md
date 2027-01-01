@@ -1,8 +1,9 @@
 # The words of the kit
 
 One word and one type for each idea that more than one component has. A new component
-takes its field names from here. The engine's words, such as row, page, marker and
-draft, are in `ui/kit-core/ENGINE.md`, section 1. `tests/rules.rs` reads the tables and holds
+takes its field names from here. What the engine calls a row, a page, the marker and a
+draft is in `ui/kit-core/ENGINE.md`, section 1. Its public fields keep away from the words that
+are not used here, but their types are its own. `tests/rules.rs` reads the tables and holds
 the fields to them; how a component is written is in [WRITING.md](WRITING.md).
 
 ## Words
@@ -123,6 +124,20 @@ thing is often the kind of another.
 | `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
 | `Drawing::new::marks` | The strokes, the discs and the words that a drawing is made of. |
 | `Drawn::told` | Assistive technology was told of a thing that was drawn. |
+
+## Where the engine has a word that is not used
+
+It may have such a word only for something else. These fields are not the kit's, so no component
+takes their names from here.
+
+| Field of the engine | What it says |
+|---|---|
+| `Choice::why`, `Field::why`, `Command::why`, `Look::why`, `SearchBox::why` | The reason, beside an `asleep` or an `off` that is a yes or no and can be so without a reason. The frame makes the kit's `asleep` of the two. |
+| `Gesture::dead` | Esc has ended what the hand was doing, and it does nothing more until it lets go. Nothing is out of reach. |
+| `Grip::picture` | The hand is on a picture, which the panel reads. It is the kit's `Grip::picture`. |
+| `Bar::told` | The sentence of the bar is a countdown, which the panel tells by itself. These are no values. |
+| `View::selected` | Which row of the list the page is about. Every drawing says it. |
+| `Row::heading` | Which heading of the list the row stands under. It is a number, and no name. |
 
 ## Words that are not used for a share
 
