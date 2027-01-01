@@ -407,6 +407,7 @@ impl Storage {
             && !now.history.iter().any(|h| h.id == run.id)
         {
             now.history.insert(0, run);
+            now.history.truncate(state::RUNS);
             error.get_or_insert("Cleanup finished, but its history was not saved".into());
         }
         let mut view = self.view();

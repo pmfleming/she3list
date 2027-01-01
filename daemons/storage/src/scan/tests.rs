@@ -379,3 +379,35 @@ fn a_scan_saves_its_advice_with_the_snapshot() {
         (About::NixGcRoots(RootsIn::Dangling), 1)
     );
 }
+#[test]
+fn an_inventory_that_was_cancelled_is_never_complete() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let observed = home.join("system");
+    std::fs::create_dir(&observed).unwrap();
+    std::fs::write(observed.join("data"), "data").unwrap();
+    // Nothing but what is only observed: the last thing that a scan does.
+    let config = Config {
+        home,
+        workspace_roots: vec![],
+        observation_roots: vec![observed],
+        policy: Policy::default(),
+        agent_scratch: None,
+        state_directory: None,
+    };
+    let scan = |cancelled: bool, how: super::Observation| {
+        let cancel = AtomicBool::new(cancelled);
+        super::scan_probed(&config, &config.policy, &cancel, probes(1000), how).unwrap()
+    };
+    let whole = scan(false, super::Observation::Thorough);
+    assert!(whole.complete, "{:?}", whole.errors);
+    for how in [
+        super::Observation::Thorough,
+        super::Observation::Quick(None),
+        super::Observation::Quick(Some(&whole)),
+    ] {
+        let stopped = scan(true, how);
+        assert!(!stopped.complete);
+        assert_eq!(stopped.errors, ["Inventory stopped before its end"]);
+    }
+}

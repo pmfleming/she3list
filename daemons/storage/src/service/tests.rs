@@ -356,6 +356,36 @@ async fn it_is_idle_only_when_nothing_goes_on() {
     }
 }
 
+#[test]
+fn history_and_what_a_run_says_about_itself_stay_within_their_bounds() {
+    let (_temp, config) = fixture();
+    let run = |id: String| Run {
+        removed: 1,
+        ..Run::begun(id, Trigger::Manual, 1)
+    };
+    for number in 0..60 {
+        state::record(&config, &run(number.to_string())).unwrap();
+    }
+    let storage = Storage::new(config.clone()).unwrap();
+    assert_eq!(storage.history().len(), 50);
+    let unsaved = Done::measured(Some(run("unsaved".into())), Ok(None));
+    storage.publish(unsaved, false);
+    let history = storage.history();
+    assert_eq!((history.len(), history[0].id.as_str()), (50, "unsaved"));
+    drop(storage);
+    // A daemon that died during a cleanup that had much to say.
+    let dead = Run {
+        details: vec!["skipped".into(); 64],
+        ..run("dead".into())
+    };
+    state::save(&state::checkpoint(&config), &dead).unwrap();
+    state::recover(&config).unwrap();
+    let recorded = &state::history(&config)[0];
+    assert_eq!((recorded.id.as_str(), recorded.details.len()), ("dead", 64));
+    assert_eq!(recorded.details_left_out, 1);
+    assert!(recorded.details[63].starts_with("Previous cleanup interrupted"));
+}
+
 // The policy.
 
 #[test]

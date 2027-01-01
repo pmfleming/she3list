@@ -17,6 +17,8 @@ use std::{
 
 pub const SNAPSHOT: &str = "snapshot.json";
 pub const HISTORY: &str = "history.json";
+// How many runs the history has at most.
+pub(crate) const RUNS: usize = 50;
 const POLICY: &str = "policy.json";
 const RUNNING: &str = "running.json";
 const RESUME: &str = "resume.json";
@@ -212,8 +214,7 @@ pub(crate) fn recover(config: &Config) -> Result<()> {
             if run.finished_at == 0 {
                 run.cancelled = true;
                 run.finished_at = now();
-                run.details
-                    .push("Previous cleanup interrupted; recorded bytes are a lower bound".into());
+                run.insist("Previous cleanup interrupted; recorded bytes are a lower bound".into());
             }
             record(config, &run)?;
         }
@@ -285,6 +286,6 @@ pub fn record(config: &Config, run: &Run) -> Result<()> {
         history.remove(previous);
     }
     history.insert(0, run.clone());
-    history.truncate(50);
+    history.truncate(RUNS);
     save(&file(config, HISTORY), &history)
 }

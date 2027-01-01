@@ -206,6 +206,8 @@ pub(crate) trait Report {
     // Bounded details: the first notes explain a run best, and the rest are
     // counted, so no skip goes unmentioned.
     fn note(&mut self, message: String);
+    // What has to be said, in the place of the last note if there is no other.
+    fn insist(&mut self, message: String);
 }
 impl Report for Run {
     fn idle(&self) -> bool {
@@ -225,6 +227,13 @@ impl Report for Run {
         } else {
             self.details_left_out += 1;
         }
+    }
+    fn insist(&mut self, message: String) {
+        if self.details.len() >= MAX_DETAILS {
+            self.details_left_out += self.details.len() + 1 - MAX_DETAILS;
+            self.details.truncate(MAX_DETAILS - 1);
+        }
+        self.details.push(message);
     }
 }
 // A cache whose removal stopped mid-tree. The next cleanup finishes it before

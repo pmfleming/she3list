@@ -234,6 +234,15 @@ fn scan_budgeted(
     });
     let available = result.filesystem.available;
     plan(&mut result, policy, started, Trigger::Manual, available);
+    // Also when only what is observed was left: a walk there that is stopped has notes,
+    // as one that reached its budget has, and that is no fault of the inventory.
+    if cancel.load(Ordering::Relaxed) {
+        result.complete = false;
+        result.errors.truncate(MAX_ERRORS - 1);
+        result
+            .errors
+            .push("Inventory stopped before its end".into());
+    }
     Ok(result)
 }
 
@@ -309,6 +318,7 @@ struct Units<'a> {
 const MAX_CACHES: usize = 4096;
 const MAX_SESSIONS: usize = 4096;
 const MAX_BANDS: usize = 4096;
+const MAX_ERRORS: usize = 64;
 // Every band's units together, keeping the private membership file under a
 // few megabytes (about 80 bytes a unit); the coldest units are kept.
 const MAX_UNITS: usize = 100_000;
@@ -490,7 +500,7 @@ impl Scanner<'_> {
             return;
         }
         self.result.complete = false;
-        if self.result.errors.len() < 64 {
+        if self.result.errors.len() < MAX_ERRORS {
             self.result.errors.push(message);
         }
     }
