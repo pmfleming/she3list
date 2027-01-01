@@ -2402,6 +2402,29 @@ fn a_second_press_within_two_seconds_does_not_undo_the_first() {
     assert_eq!(desk.asked(), [Want::Awake(false)]);
 }
 
+/// A field comes while the settings are open: the battery is put in, or the service goes and
+/// it is not known any more that there is none.
+#[test]
+fn what_the_first_view_is_comes_to_open_settings() {
+    let fields = |desk: &Desk| desk.look(|it| it.engine().view().fields.len());
+    for keys in ["alt-enter", "alt-enter f1"] {
+        let mut desk = Desk::open();
+        desk.keys(keys).change(|it| it.told.battery = None);
+        assert_eq!((desk.state(), fields(&desk)), (PREFS, 0));
+        let battery = Pretend::afternoon().told.battery;
+        let tab = desk.look(|it| it.engine().view().open_tab);
+        desk.change(|it| it.told.battery = battery);
+        assert_eq!((desk.state(), fields(&desk)), (PREFS, 2));
+        assert_eq!(desk.look(|it| it.engine().view().open_tab), tab);
+
+        desk.change(|it| it.told.battery = None).tell(News::Down);
+        desk.wait(GONE_MS + 1_000);
+        assert_eq!((desk.state(), fields(&desk)), (PREFS, 2));
+        desk.keys("escape");
+        assert_eq!(desk.state(), DOWN);
+    }
+}
+
 // ---- At random ----
 
 struct Chance(u64);

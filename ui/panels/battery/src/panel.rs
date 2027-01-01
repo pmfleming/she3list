@@ -1384,8 +1384,7 @@ impl Battery {
         }
         let seen = self.seen.get();
         let marked = seen.marked.filter(|_| !seen.editing);
-        let asks = self.state == CALIBRATE || self.state == RESERVE;
-        if (self.state == home || asks) && drawn.is_other(&self.drawn, marked) {
+        if self.state != NOTHING && drawn.is_other(&self.drawn, marked) {
             acts.push(Act::Go(Goto::State(self.state)));
             // The marker would go back to the list.
             let stays = |id: &FieldId| view.fields.iter().any(|it| it.id == *id && !it.off);
