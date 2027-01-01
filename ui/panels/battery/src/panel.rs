@@ -436,6 +436,12 @@ impl Battery {
         }
     }
 
+    /// Is there anything whose first view can be set? A computer that has no battery has
+    /// neither a history nor an energy by app.
+    pub(crate) fn has_first(&self) -> bool {
+        self.model.battery.is_some() || self.home() != MAIN
+    }
+
     /// The row that a page is about, if there is one.
     pub(crate) fn here(&self, state: StateId) -> Option<Which> {
         (state != NOTHING && self.home() == MAIN).then_some(self.model.row)
@@ -943,6 +949,7 @@ impl Battery {
         let period = place_of(&PERIODS, &self.model.period);
         let mut moment = self.own(MOMENT, "Charge over time", FIRST, String::new(), true);
         moment.does = Some(self.words.label("now"));
+        // Without a sum there is nothing to choose, and neither is drawn or there.
         let sure = match self.model.sums() {
             Sums::Known(sum) => Some(self.voice().sure(sum.sure)),
             _ => None,
@@ -953,18 +960,14 @@ impl Battery {
             .help(w, "Counts only the time it was on");
         look.view_only = true;
         all.extend([look, moment]);
-        // Without a sum there is nothing to choose, and neither is drawn.
-        let none = sure
-            .is_none()
-            .then(|| w.why(because!("Nothing to show yet")));
+        let Some(sure) = sure else {
+            return;
+        };
         let control = pick(w, &PERIODS.map(|it| it.1), period, Layout::Line);
         let mut look = field(w, PERIOD, "Period", Zone::Tab(USED), control);
-        look.help = sure.map(|sure| w.keep(sure));
+        look.help = Some(w.keep(sure));
         look.view_only = true;
-        let look = look.off(none);
-        let mut apps = self
-            .own(APPS, "Energy of each app", USED, String::new(), false)
-            .off(none);
+        let mut apps = self.own(APPS, "Energy of each app", USED, String::new(), false);
         apps.does = Some(self.words.label("done"));
         all.extend([look, apps]);
     }
@@ -1180,6 +1183,10 @@ impl Battery {
             tab(w, MESSAGES, Chord::F(1), "Messages", None),
         ];
         view.open_tab = Some(GENERAL);
+        if !self.has_first() {
+            return;
+        }
+        let w = &mut self.words;
         let on = Zone::Tab(GENERAL);
         let range = place_of(&RANGES, &range);
         let control = pick(w, &RANGES.map(|it| it.1), range, Layout::Line);

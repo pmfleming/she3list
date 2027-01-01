@@ -312,7 +312,7 @@ impl Battery {
 
     fn general(&self) -> Vec<Block> {
         let mut blocks = Vec::new();
-        let battery = self.model.battery.is_some() || self.home() != MAIN;
+        let battery = self.has_first();
         if battery {
             blocks.push(Block::Card(vec![
                 Line::Field(FIRST_RANGE),
