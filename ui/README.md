@@ -424,10 +424,10 @@ It cannot draw, or does not:
 
 | Part | What it is |
 |---|---|
-| `kit::vessel` | A battery that stands upright, with limits and levels at their heights, a thread from each handle to its row, and places for the hand (`Grips`). `unit_in` makes it lower. |
-| `kit::lane` | A stretch of time with up to two handles, on a line that is not even (`Ruler`), as the times are minutes and days. |
+| `kit::vessel` | A battery that stands upright (`Vessel`), with limits and levels at their heights and a thread from each handle to its row, and the places where the hand takes one field of it (`Grips`). `unit_in` makes it lower. |
+| `kit::lane` | A stretch of time (`Lane`) with up to two handles, on a line that is not even (`Ruler`), as the times are minutes and days. |
 
-Both are plain functions from a value to a place and back; the panel has the numbers, the
+Under both are plain functions from a value to a place and back; the panel has the numbers, the
 rules and the keys. Handles never share a place for the hand: those at one height stand beside
 each other. The hand takes a line, not only its knob, keeps its distance to it, and lets go far
 to the side.
@@ -438,7 +438,10 @@ neighbour by itself: that is a rule of the panel's core. A screen reader gets th
 value in words, not each handle.
 
 A drawing has no tips of its own; `Tip::over` lays one over a part of it, for a name that was
-cut.
+cut. Nor is a screen reader told of the words in it. A panel that draws words on a
+`Block::Board` says them with a `Described` of its own (`Kind::Picture`), as Battery does in
+`face.rs`. That is put on in a `RenderOnce`, for a page is also built when the window is too
+narrow to show it.
 
 ## Remove when upstream has …
 

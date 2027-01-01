@@ -745,7 +745,10 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
         "how the hand reaches what reports something",
     ),
     ("drawn.rs", "what was drawn, for tests"),
-    ("icons.rs", "the signs and the pictures of the design"),
+    (
+        "icons.rs",
+        "the signs and the pictures of the design, and the small battery",
+    ),
     ("letters.rs", "letters as they are seen"),
     ("lib.rs", "the names of the kit"),
     ("reason.rs", "why something sleeps"),

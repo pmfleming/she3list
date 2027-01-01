@@ -15,7 +15,8 @@ it, and [COMPONENTS.md](COMPONENTS.md).
 4. Write `describe`, its parts first and itself last. It is a pure function: no window, no
    time, nothing that the data does not say. What it reports is said there too:
    `.reports(Reports::Press(Part::…))`, and `.with_line(id)` or `.with_picture(id)` for what
-   the hand drags on.
+   the hand drags on. If several fields lie on one picture, each place where the hand takes
+   one of them is a `Kind::Track` that reports a `Reports::Piece`.
 5. In `render`, ask `Self::said(&data)` before the data is used up, and put it on the
    element: `said.put_on(element, Some(&self.reporter))`. What is told of or reports something
    needs an element with an id. All else goes through `said.put_plain(element)`. A part is
@@ -40,7 +41,7 @@ A function of a panel that draws the data of a component by itself does step 5 a
 | something that is pressed | `Button` | [button.rs](src/button.rs). For most it is enough to use `Button`. |
 | on or off | `Switch` | [switch.rs](src/switch.rs) |
 | one of several | `Choice`, with an `Option` for each | [choice.rs](src/choice.rs), or [tiles.rs](src/tiles.rs) if each is a picture |
-| a value that is dragged | `Slider` | `Slider` in [slider.rs](src/slider.rs) |
+| a value that is dragged | `Slider` | `Slider` in [slider.rs](src/slider.rs), or `Grips` in [vessel.rs](src/vessel.rs) if its picture has other fields on it too |
 | a number with buttons | `Number` | [stepper.rs](src/stepper.rs) |
 | several fields that are one value | `Address`, with its parts | [address.rs](src/address.rs) |
 | a text that is typed | `Text` | None: use `TextField`. |

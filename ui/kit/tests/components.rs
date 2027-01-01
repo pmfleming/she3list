@@ -361,6 +361,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             .child(line(4, Stepper::new(number, reporter), reporter))
             .child(line(5, Address::new(address, reporter), reporter))
             .child(line(6, reel, reporter))
+            .child(line(7, pick(7, Arrangement::Signs(40)), reporter))
             .into_any_element()
     });
     for part in [
@@ -372,6 +373,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         "shows-4-5",
         "part-5-4",
         "option-6-2",
+        "option-7-4",
     ] {
         press(cx, part);
     }
@@ -386,6 +388,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             Part::Field(4, Spot::Whole),
             Part::Field(5, Spot::Part(4)),
             Part::Field(6, Spot::Option(2)),
+            Part::Field(7, Spot::Option(4)),
         ]
     );
 }
