@@ -116,14 +116,6 @@ async fn real_agenda_api_crud_receipts_conflicts_and_legacy_adapter_share_one_st
         "agenda.receipt",
         "agenda.schedule",
     ] {
-        assert!(crate::protocol::METHODS.contains(&method));
-        assert!(
-            crate::protocol::registry()["methods"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|entry| entry["name"] == method)
-        );
         assert_eq!(
             api.dispatch(method, Value::Null).await["ok"],
             false,

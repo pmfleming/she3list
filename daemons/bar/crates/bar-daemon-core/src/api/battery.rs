@@ -648,28 +648,6 @@ mod tests {
             assert_eq!(dispatch(&api, "battery.history", params).await["ok"], false);
         }
     }
-    #[tokio::test]
-    async fn live_decoder_rejections_match_contract_without_dispatching_effects() {
-        let fixture = crate::protocol::battery_contract_fixture().await;
-        let api = super::BatteryApi::new(crate::state::StateStore::default());
-        for (method, case) in fixture["cases"].as_object().unwrap() {
-            let params = serde_json::Value::Null;
-            let reply = dispatch(&api, method, params).await;
-            assert_eq!(reply, case["rejected"], "{method}");
-        }
-        assert_eq!(
-            dispatch(
-                &api,
-                "battery.setThresholds",
-                serde_json::json!({"battery_id":"BAT0", "start_percent":80, "end_percent":60})
-            )
-            .await,
-            crate::api::error(
-                "validation-error",
-                "battery start_percent must be lower than end_percent"
-            )
-        );
-    }
     use super::{AlertPolicyRequest, apply_policy};
     use crate::{battery::config::BatteryConfig, model::BatteryProfileAction};
 

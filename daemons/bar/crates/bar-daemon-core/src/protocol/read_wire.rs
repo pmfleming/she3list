@@ -124,3 +124,74 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
 pub(crate) fn initial_stream_data(stream: &str, snapshot: &BarSnapshot) -> Value {
     stream::find(stream).map_or(Value::Null, |stream| project(stream, snapshot))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, Value, initial_stream_data, project, snapshot, stream};
+    use crate::{examples, model::BarSnapshot, protocol::STREAMS, state::StateStore};
+    use bar_api::events::{self, Data};
+    use std::collections::BTreeMap;
+
+    const SUBSCRIPTION: &str = "subscription-1";
+
+    /// What is committed, what a new subscriber gets and what a snapshot has are one state,
+    /// also of the streams that have no type yet.
+    #[tokio::test]
+    async fn a_commit_a_subscription_and_a_snapshot_give_the_same_state_of_every_stream() {
+        let state = StateStore::default();
+        let (initial, mut changes) = state.snapshot_and_subscribe().await;
+        examples::publish(&state, examples::snapshot()).await;
+        let mut changed = BTreeMap::new();
+        while let Ok(change) = changes.try_recv() {
+            let event = Event::changed(SUBSCRIPTION, change);
+            changed.insert(event.stream().to_owned(), event.into_value());
+        }
+        assert!(
+            changed.keys().eq(STREAMS
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>())
+        );
+        let now = state.snapshot().await;
+        let all = snapshot(&now);
+        for name in STREAMS {
+            let spec = stream::find(name).unwrap();
+            let state = project(spec, &now);
+            let changed = &changed[*name];
+            assert_eq!(changed["event"], "changed");
+            assert_eq!(changed["stream"], *name);
+            assert_eq!(changed["subscription_id"], SUBSCRIPTION);
+            assert_eq!(changed["data"], state, "{name}");
+            let subscribed = Event::subscribed(name, SUBSCRIPTION, &now).into_value();
+            assert_eq!(subscribed["event"], "subscribed");
+            assert_eq!(subscribed["data"], state, "{name}");
+            assert_eq!(all["data"]["snapshot"][spec.snapshot_key], state, "{name}");
+            let before = initial_stream_data(name, &initial);
+            if *name != stream::THEME {
+                assert_eq!(before["available"], false, "{name}");
+            }
+        }
+        assert_eq!(initial.theme, crate::theme::ThemeRoles::default());
+        // The store counts these itself.
+        assert_eq!((now.workarea.revision, now.compositor.revision), (1, 1));
+    }
+
+    #[test]
+    fn a_gap_says_how_many_states_were_lost() {
+        for name in STREAMS {
+            let event = Event::lagged(name, SUBSCRIPTION, 4).into_value();
+            let event = events::Event::parse(&event.to_string()).unwrap().unwrap();
+            assert_eq!(event.stream, *name);
+            let Data::Gap(gap) = event.data else {
+                panic!("{event:?}");
+            };
+            assert_eq!(gap.dropped_events, "4");
+        }
+    }
+
+    #[test]
+    fn a_stream_that_nobody_has_has_no_state() {
+        let state = initial_stream_data("unknown.changed", &BarSnapshot::default());
+        assert_eq!(state, Value::Null);
+    }
+}

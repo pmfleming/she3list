@@ -330,6 +330,54 @@ mod tests {
         os::{fd::OwnedFd, unix::net::UnixStream},
     };
 
+    /// From the request to the return, and every way in which it can end before.
+    #[test]
+    fn an_operation_tells_how_far_it_came() {
+        const JOB: &str = "/org/freedesktop/systemd1/job/42";
+        for action in ["suspend", "hibernate"] {
+            let unit = super::service(action);
+            let t = Tracker::default();
+            let now = || t.state.borrow().operation.clone();
+            t.begin(action);
+            assert_eq!(
+                (now().action.as_str(), now().phase.as_str()),
+                (action, "requested")
+            );
+            t.dispatching();
+            assert_eq!(now().phase, "dispatching");
+            t.accepted();
+            assert_eq!(now().phase, "accepted");
+            t.job_new(JOB, unit);
+            assert_eq!(now().job.as_deref(), Some(JOB));
+            t.prepared(true);
+            assert_eq!(now().phase, "preparing");
+            t.prepared(false);
+            assert_eq!(now().phase, "returned");
+            t.job_removed(JOB, unit, "done");
+            assert_eq!((now().phase.as_str(), now().error), ("completed", None));
+
+            let before = now().id;
+            t.begin(action);
+            assert_ne!(now().id, before, "another operation");
+            t.finish_preflight_error(&anyhow::anyhow!("Keep awake is enabled"));
+            let failed = now();
+            assert_eq!((failed.phase.as_str(), failed.job), ("failed", None));
+            assert!(failed.error.unwrap().contains("Keep awake is enabled"));
+            t.begin(action);
+            t.dispatching();
+            t.accepted();
+            t.lost_monitor("The monitor ended");
+            let lost = now();
+            assert_eq!(lost.phase, "unknown");
+            assert_eq!(lost.error.as_deref(), Some("The monitor ended"));
+            t.begin(action);
+            t.dispatching();
+            t.failed("The answer was lost".into(), true);
+            assert_eq!(now().phase, "unknown");
+            assert!(now().error.is_some());
+        }
+    }
+
     #[test]
     fn terminal_outcomes_release_the_lease_without_a_running_monitor() {
         for result in ["done", "failed", "unknown", "cancelled", "interrupted"] {

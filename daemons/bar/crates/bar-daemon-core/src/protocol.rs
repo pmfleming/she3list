@@ -722,7 +722,57 @@ pub fn contract_fixture() -> serde_json::Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{contract_fixture, generated_contract_fixture};
+    use super::{
+        ErrorCode, METHODS, STREAMS, contract_fixture, generated_contract_fixture, refuse, registry,
+    };
+    use std::collections::BTreeSet;
+
+    /// What has no type yet, see `api/bar/README.md`.
+    const LATER: &[&str] = &["search.", "updates.", "workspace."];
+
+    #[test]
+    fn every_method_has_a_type_or_is_of_a_family_that_is_still_to_move() {
+        for method in METHODS {
+            let typed = bar_api::methods().any(|it| it == *method);
+            let later = LATER.iter().any(|family| method.starts_with(family));
+            assert_ne!(typed, later, "{method}");
+        }
+        let all: BTreeSet<_> = METHODS.iter().copied().collect();
+        assert_eq!(all.len(), METHODS.len());
+        assert!(bar_api::methods().all(|method| all.contains(method)));
+    }
+
+    #[test]
+    fn the_registry_has_every_method_and_every_stream() {
+        let registry = registry();
+        let names = |key: &str| -> Vec<String> {
+            let entries = registry[key].as_array().unwrap().iter();
+            entries
+                .map(|it| it["name"].as_str().unwrap().into())
+                .collect()
+        };
+        let methods = names("methods");
+        assert_eq!(methods.len(), METHODS.len());
+        assert!(
+            METHODS
+                .iter()
+                .all(|it| methods.iter().any(|name| name == it))
+        );
+        assert_eq!(names("streams"), STREAMS);
+    }
+
+    /// The daemon asks the system bus before it refuses these, so no test sends them.
+    #[test]
+    fn wrong_parameters_of_a_location_are_refused_with_its_code() {
+        for method in bar_api::methods().filter(|it| it.starts_with("location.")) {
+            let Err(error) = bar_api::check_params(method, "text".into()) else {
+                assert_eq!(method, "location.status");
+                continue;
+            };
+            let code = ErrorCode::LocationError.as_str();
+            assert_eq!(refuse(method, error)["error"]["code"], code, "{method}");
+        }
+    }
 
     #[test]
     fn checked_contract_fixture_is_current() -> serde_json::Result<()> {
