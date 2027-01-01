@@ -2,11 +2,12 @@
 
 use gpui::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, point, px, relative,
+    RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, point, px, relative,
 };
 
-use crate::seam::{Id, Reporter};
+use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::reason::Reason;
+use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{Palette, radius, text};
 
@@ -19,24 +20,26 @@ pub const PAIR_HEIGHT: Pixels = px(82.);
 /// See [`PAIR_HEIGHT`].
 pub const PAIR_BAND: Pixels = px(76.);
 
-/// The data of a slider. Places are shares of the line, 0 to 1.
+/// The data of a slider. Every share is one of the line, 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliderData {
     /// The field it belongs to.
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
-    /// Where the value stands.
-    pub at: f32,
-    /// Where the values of several things stand, when they differ.
-    pub several: Vec<f32>,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
+    /// Where the value stands: its share of the line.
+    pub share: f32,
+    /// The shares of several things, when they differ. Then `share` is not drawn.
+    pub shares: Vec<f32>,
     /// The value in words.
     pub value: SharedString,
     /// It is being moved.
     pub editing: bool,
 }
 
-/// Draws a [`SliderData`].
+/// A value on a line. Draws a [`SliderData`].
 #[derive(IntoElement)]
 pub struct Slider {
     data: SliderData,
@@ -54,11 +57,11 @@ impl Slider {
 }
 
 /// A handle with the ground of the card around it. `width` is that of the mark.
-fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette) -> Div {
+fn handle(share: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette) -> Div {
     let whole = (width + gap * 2., height + gap * 2.);
     div()
         .absolute()
-        .left(relative(at.clamp(0., 1.)))
+        .left(relative(share.clamp(0., 1.)))
         .top((LINE - whole.1) / 2.)
         .ml(-whole.0 / 2.)
         .w(whole.0)
@@ -69,11 +72,36 @@ fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette
         .child(div().size_full().rounded(px(2.)).bg(colours.accent_over))
 }
 
+impl Component for Slider {
+    type Data = SliderData;
+    const PURPOSE: &'static str = "A value on a line.";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &SliderData) -> Described {
+        // No value is drawn while there are several.
+        let value = match data.shares[..] {
+            [] => data.value.clone(),
+            _ => SharedString::default(),
+        };
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value,
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.editing)
+            .is(State::Mixed, !data.shares.is_empty())
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with_line(data.id)
+    }
+}
+
 impl RenderOnce for Slider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let data = self.data;
-        let mixed = !data.several.is_empty();
+        let mixed = !data.shares.is_empty();
         let line = div()
             .relative()
             .flex_1()
@@ -81,10 +109,10 @@ impl RenderOnce for Slider {
             .rounded_full()
             .bg(colours.control);
         let line = if mixed {
-            line.children(data.several.iter().map(|at| {
+            line.children(data.shares.iter().map(|share| {
                 div()
                     .absolute()
-                    .left(relative(at.clamp(0., 1.)))
+                    .left(relative(share.clamp(0., 1.)))
                     .top_0()
                     .ml(-LINE / 2.)
                     .size(LINE)
@@ -98,11 +126,11 @@ impl RenderOnce for Slider {
             line.child(
                 div()
                     .h_full()
-                    .w(relative(data.at.clamp(0., 1.)))
+                    .w(relative(data.share.clamp(0., 1.)))
                     .rounded_l_full()
                     .bg(colours.accent),
             )
-            .child(handle(data.at, width, px(32.), px(5.), colours))
+            .child(handle(data.share, width, px(32.), px(5.), colours))
         };
         // The hand may take hold a little above and below the line.
         let hold = div()
@@ -111,17 +139,14 @@ impl RenderOnce for Slider {
             .right_0()
             .top(px(-8.))
             .bottom(px(-8.));
-        div()
+        let shape = div()
             .id(("slider", data.id))
             .debug_selector(|| format!("slider-{}", data.id))
-            .role(Role::Slider)
-            .aria_label(data.name)
-            .aria_value(data.value.clone())
             .flex()
             .flex_1()
             .items_center()
             .px(px(10.))
-            .child(line.child(hold.child(self.reporter.track(data.id, false))))
+            .child(line.child(hold.child(said.track(&self.reporter))))
             .child(
                 div()
                     .debug_selector(|| format!("shows-{}-{}", data.id, data.value))
@@ -132,7 +157,8 @@ impl RenderOnce for Slider {
                     .text_right()
                     .whitespace_nowrap()
                     .children((!mixed).then_some(data.value)),
-            )
+            );
+        said.put_on(shape, Some(&self.reporter))
     }
 }
 
@@ -144,30 +170,32 @@ pub enum End {
     Upper,
 }
 
-/// The data of a linked pair. Places are shares of the line, 0 to 1.
+/// The data of a linked pair. Every share is one of the line, 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairData {
     /// The field it belongs to.
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
-    /// Where the lower mark stands.
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
+    /// Where the lower mark stands: its share of the line.
     pub lower: f32,
-    /// Where the upper mark stands.
+    /// Where the upper mark stands: its share of the line.
     pub upper: f32,
     /// Both values in words.
     pub values: [SharedString; 2],
-    /// How far the least distance reaches, counted from the lower mark.
+    /// The share at which the least distance from the lower mark ends.
     pub least: f32,
-    /// The beginning of the line, up to here, cannot be taken.
+    /// The share at the beginning of the line that cannot be taken.
     pub forbidden: f32,
     /// The mark that the keys move, while it is being edited.
     pub held: Option<End>,
-    /// Places with their words, shown while it is being edited.
+    /// Shares with their words, shown while it is being edited.
     pub ticks: Vec<(f32, SharedString)>,
 }
 
-/// Draws a [`PairData`].
+/// Two values on a line that keep a distance. Draws a [`PairData`].
 #[derive(IntoElement)]
 pub struct Pair {
     data: PairData,
@@ -184,12 +212,33 @@ impl Pair {
     }
 }
 
+impl Component for Pair {
+    type Data = PairData;
+    const PURPOSE: &'static str = "Two values on a line that keep a distance.";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &PairData) -> Described {
+        let [low, high] = &data.values;
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: format!("{low} to {high}").into(),
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.held.is_some())
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with_line(data.id)
+    }
+}
+
 impl RenderOnce for Pair {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let PairData {
             id,
-            name,
+            name: _,
+            asleep: _,
             lower,
             upper,
             values: [low, high],
@@ -207,11 +256,11 @@ impl RenderOnce for Pair {
                 .w(relative((to.min(1.) - from).max(0.)))
                 .bg(colour)
         };
-        let mark = |end, at| {
+        let mark = |end, share| {
             let width = if held == Some(end) { px(2.) } else { px(4.) };
-            handle(at, width, px(28.), px(4.), colours)
+            handle(share, width, px(28.), px(4.), colours)
         };
-        let figure = |end: End, at: f32, words: SharedString| {
+        let figure = |end: End, share: f32, words: SharedString| {
             let ink = match held {
                 Some(other) if other != end => colours.ink_soft,
                 _ => colours.ink,
@@ -220,7 +269,7 @@ impl RenderOnce for Pair {
             let place = div()
                 .absolute()
                 .top(px(-31.))
-                .left(relative(at))
+                .left(relative(share))
                 .w(px(60.))
                 .text(text::HEADING)
                 .text_size(text::STATUS.size)
@@ -273,11 +322,11 @@ impl RenderOnce for Pair {
             .children(
                 (if held.is_some() { ticks } else { Vec::new() })
                     .into_iter()
-                    .map(|(at, words)| {
+                    .map(|(share, words)| {
                         div()
                             .absolute()
                             .top(px(26.))
-                            .left(relative(at))
+                            .left(relative(share))
                             .ml(px(-30.))
                             .w(px(60.))
                             .text_center()
@@ -294,18 +343,16 @@ impl RenderOnce for Pair {
                     .right_0()
                     .top(px(-8.))
                     .bottom(px(-8.))
-                    .child(self.reporter.track(id, false)),
+                    .child(said.track(&self.reporter)),
             );
-        div()
+        let shape = div()
             .id(("pair", id))
             .debug_selector(|| format!("shows-{id}-{low} to {high}"))
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_value(format!("{low} to {high}"))
             .relative()
             .flex_1()
             .h(PAIR_HEIGHT)
             .rounded(radius::CORNER)
-            .child(line)
+            .child(line);
+        said.put_on(shape, Some(&self.reporter))
     }
 }

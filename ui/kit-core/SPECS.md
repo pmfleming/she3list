@@ -98,6 +98,7 @@ engine is changed and the proofs are run again, the three stay unproved.
 - **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **What a sentence looks like.** `desk::words` is outside the core.
+- **That what sleeps has a reason.** `asleep` and `why` are two parts of the data, and no promise joins them. `ui/frame` draws both and holds the panels to it.
 - **That a refusing panel is obeyed.** `Act::Put` and `Act::Set` may put a value into a field that the field itself calls wrong; then the bar says so.
 
 ## What the translator makes of the core
@@ -123,4 +124,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are not here but in the proof repository, in the folder `KitCore`.
+The proofs are not here but in the proof repository, in the folder `KitCore`. Since they were made, `Choice` and `SearchBox` have each got a part `why`. No function reads it, but the types are others now, so the proofs have to be checked again.

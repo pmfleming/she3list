@@ -1,11 +1,13 @@
 //! A number between a minus and a plus.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, text};
@@ -17,6 +19,8 @@ pub struct StepperData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The number, or a word for it. Empty while nothing is typed.
     pub value: SharedString,
     /// What stands after the number.
@@ -29,7 +33,7 @@ pub struct StepperData {
     pub fresh: bool,
 }
 
-/// Draws a [`StepperData`].
+/// A number between a minus and a plus. Draws a [`StepperData`].
 #[derive(IntoElement)]
 pub struct Stepper {
     data: StepperData,
@@ -46,17 +50,44 @@ impl Stepper {
     }
 }
 
+impl Component for Stepper {
+    type Data = StepperData;
+    const PURPOSE: &'static str = "A number between a minus and a plus.";
+    const SCENES: &'static [&'static str] = &["numbers"];
+
+    fn describe(data: &StepperData) -> Described {
+        let step = |spot, name| {
+            let kind = Kind::Button {
+                name: format!("{}: {name}", data.name).into(),
+                on: None,
+            };
+            Described::new(kind)
+                .asleep(data.asleep.clone())
+                .reports(Reports::Press(Part::Field(data.id, spot)))
+        };
+        let kind = Kind::Number {
+            name: data.name.clone(),
+            value: format!("{}{}", data.value, data.unit).into(),
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .is(State::Editing, data.editing)
+            .is(State::Invalid, data.invalid)
+            .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
+            .with([step(Spot::Less, "less"), step(Spot::More, "more")])
+    }
+}
+
 impl RenderOnce for Stepper {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let id = data.id;
         let step = |spot, icon, name: &'static str| {
             let shape = div()
                 .id(name)
                 .debug_selector(|| format!("{name}-{id}"))
-                .role(Role::Button)
-                .aria_label(name)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -64,7 +95,8 @@ impl RenderOnce for Stepper {
                 .h_full()
                 .hover(|style| style.bg(colours.control_over))
                 .child(sign(icon, size::SIGN, colours.ink_soft));
-            reporter.attach(shape, Part::Field(id, spot))
+            let said = said.at(Part::Field(id, spot));
+            said.put_on(shape, Some(&reporter))
         };
         let ring = match () {
             () if data.invalid && data.editing => Some(colours.error),
@@ -85,11 +117,8 @@ impl RenderOnce for Stepper {
         } else {
             number
         };
-        div()
+        let shape = div()
             .id(("stepper", id))
-            .role(Role::SpinButton)
-            .aria_label(data.name)
-            .aria_value(format!("{}{}", data.value, data.unit))
             .relative()
             .flex()
             .flex_none()
@@ -123,6 +152,7 @@ impl RenderOnce for Stepper {
                     .rounded(radius::CORNER)
                     .border_2()
                     .border_color(colour)
-            }))
+            }));
+        said.put_on(shape, Some(&reporter))
     }
 }

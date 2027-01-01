@@ -6,6 +6,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, Styled as _, Window, div,
 };
+use kit::because;
 use kit::button::ButtonData;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -14,7 +15,7 @@ use kit::list::{Item, List, show_row};
 use kit::row::{Fact, RowData, Work};
 use kit::scroll::ScrollArea;
 use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, keys};
-use kit::status::{StatusData, Tone};
+use kit::status::{Enter, StatusData, Tone};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{Mark, TabData, Tabs};
 use kit::text_field::{TextField, TextFieldEvent};
@@ -52,7 +53,7 @@ pub fn rows() -> Vec<RowData> {
     vec![
         RowData {
             fact: Fact::Level(0.43, "43%".into()),
-            actions: vec![
+            buttons: vec![
                 ButtonData::new(40, Sign::Mute, "Mute").key("M"),
                 ButtonData::new(41, Sign::More, "More").key("."),
             ],
@@ -145,7 +146,10 @@ impl Demo {
             lit: false,
             status: StatusData {
                 text: "Ready".into(),
-                enter: Some(("Connect".into(), true)),
+                enter: Some(Enter {
+                    name: "Connect".into(),
+                    asleep: None,
+                }),
                 ..Default::default()
             },
             list: ScrollHandle::new(),
@@ -256,14 +260,14 @@ pub fn tabs() -> Vec<TabData> {
         tab(1, Sign::Home, "Overview"),
         TabData {
             mark: Some(Mark::Unsaved),
-            ..tab(2, Sign::Tune, "Settings")
+            ..tab(2, Sign::Tune, "Options")
         },
         TabData {
             mark: Some(Mark::Error),
             ..tab(3, Sign::Info, "Details")
         },
         TabData {
-            asleep: Some("Nothing was logged".into()),
+            asleep: Some(because!("Nothing was logged").into()),
             ..tab(4, Sign::Lines, "Log")
         },
     ]
@@ -283,13 +287,14 @@ impl Render for Demo {
         let head = ListHead {
             search: self.search.clone(),
             searching: self.search.focus_handle(cx).is_focused(window),
+            asleep: None,
             inside: vec![ButtonData::new(31, Sign::Scan, "Look again").key("F5")],
             switch: Some(SwitchData {
                 part: Part::Command(30),
                 name: "Example radio".into(),
                 position: position(self.power),
-                asleep: false,
-                letter: Some("W".into()),
+                asleep: None,
+                key: Some("W".into()),
                 sign: None,
                 lit: false,
             }),
@@ -314,21 +319,24 @@ impl Render for Demo {
                         Marker::None
                     }
                 };
+                let address = "00:00:5E:00:53:01";
                 let field = |id, sign, name: &'static str, shape, marker| FieldData {
                     id,
                     sign,
                     name: name.into(),
                     marker,
                     trouble: Trouble::None,
+                    asleep: None,
                     shape,
+                    words: None,
                 };
-                let switch = |id, on| {
+                let switch = |id, name: &'static str, on| {
                     let data = SwitchData {
                         part: Part::Field(id, Spot::Whole),
-                        name: "Switch".into(),
+                        name: name.into(),
                         position: position(on),
-                        asleep: false,
-                        letter: None,
+                        asleep: None,
+                        key: None,
                         sign: None,
                         lit: false,
                     };
@@ -349,12 +357,12 @@ impl Render for Demo {
                 let first = Card::default()
                     .child(FieldRow::new(
                         field(1, Sign::Shield, "Trusted", end, rest),
-                        switch(1, self.trusted),
+                        switch(1, "Trusted", self.trusted),
                         &reporter,
                     ))
                     .child(FieldRow::new(
                         field(2, Sign::Vol, "Default output", end, Marker::On),
-                        switch(2, false),
+                        switch(2, "Default output", false),
                         &reporter,
                     ));
                 let second = Card::default()
@@ -381,8 +389,11 @@ impl Render for Demo {
                         &reporter,
                     ))
                     .child(FieldRow::new(
-                        field(5, Sign::Tag, "Address", FieldShape::Bare, rest),
-                        div().child("00:00:5E:00:53:01"),
+                        FieldData {
+                            words: Some(address.into()),
+                            ..field(5, Sign::Tag, "Address", FieldShape::Bare, rest)
+                        },
+                        div().child(address),
                         &reporter,
                     ));
                 let body = PageBody::default().child(first).child(second);
@@ -413,7 +424,7 @@ pub fn seats() -> Vec<ButtonData> {
             ..ButtonData::new(12, Sign::Mic, "Use the microphone").key("I")
         },
         ButtonData {
-            asleep: Some("It is connected".into()),
+            asleep: Some(because!("It is connected").into()),
             ..ButtonData::new(13, Sign::Ban, "Block").key("B")
         },
         ButtonData {

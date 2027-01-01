@@ -5,23 +5,28 @@
 //! it. The defaults draw everything the engine shows: rows with their names, one
 //! card with all fields, all commands under the name of the page.
 
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use gpui::{
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    div,
+};
+use kit::declare::{Described, Kind, Reports};
 use kit::head::Tile;
 use kit::lines::{Figures, KeyPart, Known};
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
 use kit::picture::Cover;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::RowData;
-use kit::seam::{Grip, Reporter};
-use kit::status::Tone;
+use kit::seam::{Grip, Part, Reporter, Spot};
+use kit::status::{Enter, Tone};
 use kit::tiles::Strip;
 use kit::tokens::{Hue, size};
 use kit::{Icon, Sign};
 use kit_core::core::engine::Engine;
-use kit_core::core::field::Field;
+use kit_core::core::field::{Control, Field};
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::input::Act;
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
@@ -89,7 +94,7 @@ impl From<Sign> for FieldLook {
 }
 
 /// How a command looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandLook {
     /// Its sign.
     pub sign: Sign,
@@ -112,9 +117,9 @@ pub struct CommandLook {
     pub accent: bool,
     /// What stands on it in the place of its key.
     pub chip: Option<&'static str>,
-    /// It looks as if it could not be used, although a press on it is taken: the panel
-    /// answers that itself.
-    pub dim: bool,
+    /// Why it looks as if it could not be used, although a press on it is taken: the
+    /// panel answers that itself, with the same sentence.
+    pub dim: Option<Reason>,
 }
 
 impl From<Sign> for CommandLook {
@@ -129,9 +134,22 @@ impl From<Sign> for CommandLook {
             hidden: false,
             accent: false,
             chip: None,
-            dim: false,
+            dim: None,
         }
     }
+}
+
+/// What Enter does while the marker is on nothing that takes it. What it does and why it
+/// cannot are one value, so that neither can be that of something else.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnterLook {
+    /// It presses the main button: why it does not is the reason of that button. In another
+    /// word than the name of the button, if there is a shorter one.
+    Main(Option<SharedString>),
+    /// It does this, whatever the main button does.
+    Own(Enter),
+    /// Nothing, and nothing is said of it.
+    Nothing,
 }
 
 /// What stands over a group of rows.
@@ -280,6 +298,12 @@ pub struct QuestionLook {
 
 /// How a panel looks, beside what the engine asks of it.
 pub trait Looks: Host + Texts + 'static {
+    /// The reason behind a label. A panel answers with [`Words::reason`], which knows the
+    /// sentences that were made to be one.
+    ///
+    /// [`Words::reason`]: crate::words::Words::reason
+    fn reason(&self, why: Label) -> Option<Reason>;
+
     /// Said in the empty search.
     fn search_hint(&self) -> SharedString {
         "Search".into()
@@ -311,7 +335,14 @@ pub trait Looks: Host + Texts + 'static {
         Sign::Tag
     }
 
-    /// How a row looks. Its buttons are added from the engine's commands.
+    /// The command that the tile of a row is, for a thing that is not in the list yet: a
+    /// press on it adds the thing. Its name and why it sleeps are those of the command.
+    fn adds(&self, _: &Row) -> Option<CommandId> {
+        None
+    }
+
+    /// How a row looks. Its buttons and what its tile does are added from the engine's
+    /// commands.
     fn row(&self, row: &Row) -> RowData {
         RowData::new(row.id.0, Sign::Tag, Hue::Steel, string(&row.name))
     }
@@ -347,13 +378,31 @@ pub trait Looks: Host + Texts + 'static {
     }
 
     /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
-    /// can be dragged on has [`Reporter::track`] laid over it.
-    fn own(&self, _: &Engine, field: &Field, _: &Reporter, _: &App) -> AnyElement {
+    /// can be dragged on has [`Described::track`] laid over it. What is drawn is put on with
+    /// its name, also with the reason if the field does not apply now: nothing around it
+    /// says them.
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        _: &App,
+    ) -> AnyElement {
         let value = match &field.control {
-            kit_core::core::field::Control::Own { value, .. } => string(value),
+            Control::Own { value, .. } => string(value),
             _ => String::new(),
         };
-        SharedString::from(value).into_any_element()
+        let value = SharedString::from(value);
+        let kind = Kind::Picture {
+            name: self.text(field.name).into(),
+            value: Some(value.clone()),
+        };
+        let said = Described::new(kind)
+            .asleep(asleep)
+            .reports(Reports::Press(Part::Field(field.id.0, Spot::Whole)));
+        let shape = div().id("own").child(value);
+        said.put_on(shape, Some(reporter)).into_any_element()
     }
 
     /// The picture of a page with [`Block::Still`].
@@ -368,10 +417,9 @@ pub trait Looks: Host + Texts + 'static {
         false
     }
 
-    /// What Enter does, in a word. The name of the command, unless there is a
-    /// shorter one.
-    fn enter(&self, _: &Engine) -> Option<SharedString> {
-        None
+    /// What Enter does, with why it cannot.
+    fn enter(&self, _: &Engine) -> EnterLook {
+        EnterLook::Main(None)
     }
 
     /// A picture that takes the place of the whole page, for a panel that is

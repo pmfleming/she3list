@@ -15,6 +15,8 @@ pub struct Choice {
     pub name: Label,
     /// It is shown but cannot be chosen.
     pub asleep: bool,
+    /// Why not.
+    pub why: Option<Label>,
 }
 
 /// How a choice is laid out. This decides which arrows it answers to.

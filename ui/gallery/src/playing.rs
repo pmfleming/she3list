@@ -1,6 +1,7 @@
 //! Scenes of the parts that show what plays.
 
 use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
@@ -16,7 +17,7 @@ use kit::tiles::{Strip, TileData, Tiles};
 use kit::tokens::{Hue, size};
 use kit::{Art, Sign};
 
-use crate::scenes::{field, line, sheet};
+use crate::scenes::{apart, field, line, sheet};
 
 /// Rings on a slope of colour: something with a middle, edges and corners.
 fn rings(width: u32, height: u32) -> Cover {
@@ -41,37 +42,39 @@ fn rings(width: u32, height: u32) -> Cover {
 }
 
 pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
-    let picture = |cover, faded| {
-        let name = "Example".into();
+    let picture = |at, cover, faded| {
+        let name = format!("Example {at}").into();
         // As wide as in a card.
-        div().w(px(515.)).child(Artwork {
+        apart(at).w(px(515.)).child(Artwork {
             cover,
             hue: Hue::Clay,
             faded,
             name,
         })
     };
-    let column = |all: [gpui::Div; 2]| div().flex().flex_col().gap(px(8.)).children(all);
+    let column =
+        |all: [gpui::Stateful<gpui::Div>; 2]| div().flex().flex_col().gap(px(8.)).children(all);
     let first = column([
-        picture(rings(300, 300), false),
-        picture(rings(320, 180), false),
+        picture(1, rings(300, 300), false),
+        picture(2, rings(320, 180), false),
     ]);
     let second = column([
-        picture(Cover::Sign(Sign::Mic), false),
-        picture(rings(200, 300), true),
+        picture(3, Cover::Sign(Sign::Mic), false),
+        picture(4, rings(200, 300), true),
     ]);
     sheet(cx)
         .child(line().gap(px(16.)).child(first).child(second))
         .into_any_element()
 }
 
-fn seek(id: u32, now: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
+fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
     SeekData {
         id,
-        name: "Place".into(),
+        name: format!("Place {id}").into(),
+        asleep: None,
         value: "1:35".into(),
         length: Some("4:24".into()),
-        now,
+        share,
         mark,
         lit,
         ticks: vec![0.227, 0.455, 0.682, 0.909],
@@ -88,9 +91,9 @@ pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
         };
         FieldRow::new(row, Seek::new(data, &none), &none)
     };
-    let open = |id, now, mark, lit| SeekData {
+    let open = |id, share, mark, lit| SeekData {
         length: None,
-        ..seek(id, now, mark, lit)
+        ..seek(id, share, mark, lit)
     };
     let here = SeekMark::Here;
     let lines = [
@@ -120,15 +123,15 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
         keeps,
     };
     let button = |id, sign, key, accent| {
-        let data = ButtonData::new(id, sign, "Example").key(key);
+        let data = ButtonData::new(id, sign, format!("Example {id}")).key(key);
         let button = Button::new(data, Place::Seat, &none).accent(accent);
         button.into_any_element()
     };
-    let clock = |time: &'static str, figures, note: &'static str, first| ClockLine {
+    let clock = |id, time: &'static str, figures, note: &'static str, first| ClockLine {
         time: time.into(),
         figures,
         note: note.into(),
-        buttons: vec![first, button(9, Sign::SoundTo, "E", false)],
+        buttons: vec![first, button(id, Sign::SoundTo, "E", false)],
     };
     let aim = |id| button(id, Sign::Aim, "T", false);
     let clocks = Card::default()
@@ -150,16 +153,17 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
             ),
             known(Sign::Gauge, "1.2×", true),
         ]))
-        .child(clock("0:58", Figures::Still, "", aim(1)))
-        .child(clock("1:08:20", Figures::Lit, "", aim(2)))
+        .child(clock(21, "0:58", Figures::Still, "", aim(1)))
+        .child(clock(22, "1:08:20", Figures::Lit, "", aim(2)))
         .child(clock(
+            23,
             "2:30",
             Figures::Aimed,
             "+0:55",
             button(3, Sign::Go, "↵", true),
         ))
-        .child(clock("2:30", Figures::Asked, "Asked for", aim(4)))
-        .child(clock("—:—", Figures::Unknown, "", aim(5)));
+        .child(clock(24, "2:30", Figures::Asked, "Asked for", aim(4)))
+        .child(clock(25, "—:—", Figures::Unknown, "", aim(5)));
 
     let key = |key: &'static str| KeyPart::Key(key.into());
     let keys = KeysLine {
@@ -168,11 +172,11 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
         parts: vec![
             key("Super"),
             key("Home"),
-            KeyPart::Does(Sign::Back30, true),
+            KeyPart::Does(Sign::Back30, None),
             key("End"),
-            KeyPart::Does(Sign::Pause, true),
+            KeyPart::Does(Sign::Pause, None),
             key("Insert"),
-            KeyPart::Does(Sign::On30, false),
+            KeyPart::Does(Sign::On30, Some(because!("It is at its end").into())),
         ],
     };
     let cover = rings(300, 300);
@@ -194,31 +198,37 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     let tiles = Tiles {
         id: 1,
         name: "Buttons".into(),
+        asleep: None,
         tiles: vec![
-            tile(0, "Chosen", tracks.clone(), false),
-            tile(1, "Not chosen", seconds, false),
-            tile(2, "Asleep", tracks, true),
+            tile(0, "Chosen", tracks.clone(), None),
+            tile(1, "Not chosen", seconds, None),
+            tile(
+                2,
+                "Asleep",
+                tracks,
+                Some(because!("It has no tracks").into()),
+            ),
         ],
         chosen: Some(0),
         editing: true,
         reporter: none.clone(),
     };
-    let switch = |id, position, sign, letter| {
+    let switch = |id, position, sign, key| {
         let data = SwitchData {
             part: Part::Field(id, Spot::Whole),
-            name: "Example".into(),
+            name: format!("Switch {id}").into(),
             position,
-            asleep: false,
-            letter,
+            asleep: None,
+            key,
             sign,
             lit: false,
         };
         Switch::new(data, &none)
     };
-    let letter = || Some("A".into());
+    let key = || Some("A".into());
     let switches = [
-        switch(10, Position::On, Some(Sign::Bar), letter()),
-        switch(11, Position::Off, Some(Sign::Pin), letter()),
+        switch(10, Position::On, Some(Sign::Bar), key()),
+        switch(11, Position::Off, Some(Sign::Pin), key()),
         switch(12, Position::Off, None, None),
     ];
     let switches = line()
@@ -244,22 +254,22 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let row = |id, art: Art, hue, name: &'static str| RowData::new(id, art, hue, name);
     let told = |sign, at: &'static str, tone| Fact::Told(sign, at.into(), tone);
-    let gone = |id| RowData {
+    let gone = |id, name| RowData {
         gone: true,
         fact: Fact::Text("Closed".into(), Tone::Warn),
-        ..row(id, Art::Music, Hue::Sage, "Closed")
+        ..row(id, Art::Music, Hue::Sage, name)
     };
-    let playing = |id| RowData {
+    let playing = |id, name| RowData {
         live: true,
         lamp: Some(Tone::Ok),
         marks: vec![Sign::Bar],
         fact: told(Sign::Playing, "1:35", Tone::Busy),
         work: Some(Work::Done(0.36)),
-        ..row(id, Art::Music, Hue::Sage, "Plays, and has the bar")
+        ..row(id, Art::Music, Hue::Sage, name)
     };
     let rows = [
-        (playing(1), Chosen::Open),
-        (playing(2), Chosen::No),
+        (playing(1, "Plays, and has the bar"), Chosen::Open),
+        (playing(2, "The same, not chosen"), Chosen::No),
         (
             RowData {
                 marks: vec![Sign::Pin],
@@ -277,8 +287,8 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
             },
             Chosen::No,
         ),
-        (gone(5), Chosen::Open),
-        (gone(6), Chosen::No),
+        (gone(5, "Closed"), Chosen::Open),
+        (gone(6, "Closed, not chosen"), Chosen::No),
         (
             RowData {
                 fact: told(Sign::Check, "0:02", Tone::Plain),
