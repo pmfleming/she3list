@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 use store::{
-    Overflow, Problem, ReadError, ReadOnly, Request, State, Store, Trouble, Waiting, Why, sql,
+    Overflow, Problem, ReadError, ReadOnly, Request, SnapshotRecord, State, Store, Trouble,
+    Waiting, Why, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -45,7 +46,8 @@ async fn snapshots_are_periodic_limited_and_verified() {
         all
     };
     let last = || stores[0].health().last_snapshot;
-    // As if the latest attempt had been made so much earlier.
+    // As if the latest attempt had been made so much earlier. How it reads then, so
+    // that the next one is told from it, also if both have failed.
     let attempt_earlier = |by: i64| {
         let record = root.path().join("snapshots/last-attempt");
         let text = std::fs::read_to_string(&record).unwrap();
@@ -56,8 +58,13 @@ async fn snapshots_are_periodic_limited_and_verified() {
             .parse()
             .unwrap();
         let draft = root.path().join("draft");
+        let ended = last().unwrap();
         std::fs::write(&draft, format!("attempted_ms={}\n{rest}", at_ms - by)).unwrap();
         std::fs::rename(draft, record).unwrap();
+        Some(SnapshotRecord {
+            attempted_ms: at_ms - by,
+            ..ended
+        })
     };
     // The newest one last: until then nothing is due.
     let taken_earlier = |by: i64| {
@@ -66,7 +73,9 @@ async fn snapshots_are_periodic_limited_and_verified() {
             std::fs::rename(&path, path.with_file_name(earlier)).unwrap();
         }
     };
-    let mut before = Vec::new();
+    // The latest attempt that this test knows of. The next one is waited for, whatever
+    // becomes of it: if the first one fails and nobody notices, it takes ten minutes.
+    let mut seen = None;
     for round in 0..5 {
         // One attempt may fail while the other store is in the way. The next one
         // is due after ten minutes.
@@ -74,25 +83,24 @@ async fn snapshots_are_periodic_limited_and_verified() {
             assert!(attempt < 20, "{:?}", last());
             let mut ended = None;
             until("a snapshot is taken", || {
-                ended = last().filter(|last| last.result.as_ref().ok() != before.last());
-                ended.is_some()
+                ended = last();
+                ended != seen
             })
             .await;
             if ended.unwrap().result.is_ok() {
                 break;
             }
-            attempt_earlier(INTERVAL);
+            seen = attempt_earlier(INTERVAL);
         }
         let now = list();
         assert_eq!(now.len(), 2.min(round + 1), "{now:?}");
         // Nine tenths of the interval are not enough, although both stores look
         // every 50 ms and nothing else speaks against it.
-        attempt_earlier(INTERVAL);
+        seen = attempt_earlier(INTERVAL);
         taken_earlier(INTERVAL / 10 * 9);
         let early = list();
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(list(), early, "too early");
-        before = vec![last().unwrap().result.unwrap()];
         taken_earlier(INTERVAL / 10);
     }
 
