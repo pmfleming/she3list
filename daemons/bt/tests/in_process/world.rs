@@ -1,6 +1,7 @@
 //! What the tests of the library run in: a process of their own, a private bus with a
 //! made-up BlueZ and obexd, and somebody who starts the daemon and calls it.
 use std::{
+    collections::BTreeSet,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
@@ -278,15 +279,15 @@ impl World {
         let since = Instant::now();
         loop {
             let (connections, files) = (self.connections().await, files());
-            // Before, one more may have been open for a moment.
-            if connections == baseline.connections && files <= baseline.files {
+            // One from before may be closed: it was open only for a moment.
+            let new: Vec<_> = files.difference(&baseline.files).collect();
+            if connections == baseline.connections && new.is_empty() {
                 return;
             }
             assert!(
                 since.elapsed() < SOON,
-                "on the bus: {connections:?}, before {:?}; {files} files, before {}",
+                "on the bus: {connections:?}, before {:?}; still open: {new:?}",
                 baseline.connections,
-                baseline.files
             );
             sleep(Duration::from_millis(5)).await;
         }
@@ -481,13 +482,23 @@ pub struct Guests {
 
 pub struct Baseline {
     threads: Vec<String>,
-    files: usize,
+    files: BTreeSet<(String, PathBuf)>,
     connections: Vec<String>,
 }
 
-/// How many files and sockets this process has open.
-fn files() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+/// The files and sockets that this process has open: their numbers, and what they are.
+fn files() -> BTreeSet<(String, PathBuf)> {
+    let mut files = BTreeSet::new();
+    for file in std::fs::read_dir("/proc/self/fd").unwrap() {
+        let file = file.unwrap();
+        // Closed since then, or what this reads from.
+        if let Ok(what) = std::fs::read_link(file.path())
+            && !what.ends_with("fd")
+        {
+            files.insert((file.file_name().into_string().unwrap(), what));
+        }
+    }
+    files
 }
 
 /// The names of all threads of this process.
