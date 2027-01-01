@@ -3,6 +3,8 @@ Description=Shelllist clipboard capture, Turso history and policy service
 Documentation=https://github.com/pmfleming/clip-daemon
 After=graphical-session-pre.target
 PartOf=graphical-session.target
+# The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
+StartLimitIntervalSec=0
 
 [Service]
 Type=dbus
@@ -15,7 +17,9 @@ StateDirectoryMode=0700
 CacheDirectory=clip-daemon
 CacheDirectoryMode=0700
 Restart=on-failure
-RestartSec=2s
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
 
 [Install]
 WantedBy=graphical-session.target
