@@ -8,10 +8,10 @@ use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::lines::{ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine};
 use kit::picture::{Artwork, Cover, Picture};
 use kit::row::{Fact, Row, RowData, Work};
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::Reporter;
 use kit::seek::{self, Seek, SeekData, SeekMark};
 use kit::status::Tone;
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::theme::palette;
 use kit::tiles::{Strip, TileData, Tiles};
 use kit::tokens::{Hue, size};
@@ -215,7 +215,8 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let switch = |id, position, sign, key| {
         let data = SwitchData {
-            part: Part::Field(id, Spot::Whole),
+            id,
+            belongs: Belongs::Field,
             name: format!("Switch {id}").into(),
             position,
             asleep: None,

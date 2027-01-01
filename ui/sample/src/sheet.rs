@@ -9,10 +9,10 @@ use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
 use kit::row::wave;
-use kit::seam::{Part, Reporter};
+use kit::seam::Reporter;
 use kit::sheet::{Sheet, SheetCard, said};
 use kit::status::Tone;
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::theme::{TextStyled as _, mix, palette};
 use kit::tokens::{self, Hue, radius, size, space, text};
 use kit::{Art, Sign, art, sign};
@@ -65,7 +65,8 @@ fn draw((data, place): (ButtonData, Place)) -> Button {
 
 fn switch(words: &Words, id: u32, name: &str, on: bool, key: Option<&'static str>) -> Switch {
     let data = SwitchData {
-        part: Part::Command(id),
+        id,
+        belongs: Belongs::Panel,
         name: words.show(name),
         position: if on { Position::On } else { Position::Off },
         asleep: None,

@@ -12,7 +12,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 
 | Word | Type | What it says |
 |---|---|---|
-| `id` | `Id` | The caller's number for the thing. It comes back in the `Part` that is reported. |
+| `id` | `Id` | The caller's number for the thing. It comes back in the `Part` that is reported, which the component makes. |
 | `name` | `SharedString` | What the thing is called, in a few words. It is drawn, or told to assistive technology, or both. |
 | `value` | `SharedString` | How it stands, in words: "50%", "2:30". |
 | `text` | `SharedString` | A sentence, or a few words that are no name. |
@@ -159,12 +159,8 @@ and the reason.
 
 ## Not decided
 
-Here the kit has two words for one idea, or one word for two. They stay as they are
-until the owner has decided. A new component takes the word that is in the list above.
-
-| Idea | Words today |
-|---|---|
-| What a press reports | `id`, and the component makes the `Part`. But `SwitchData` is given the whole `part`. |
+Nothing now. If the kit comes to have two words for one idea, or one word for two, that stands
+here until the owner has decided, and a new component takes the word that is in the list above.
 
 ## Where a word has another type
 

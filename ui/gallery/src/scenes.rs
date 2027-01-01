@@ -15,9 +15,9 @@ use kit::list::List;
 use kit::reason::Because;
 use kit::row::{Ends, Fact, RowData};
 use kit::scroll::ScrollArea;
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::Reporter;
 use kit::status::{Enter, Status, StatusData, Tone};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::theme::{TextStyled as _, palette};
@@ -366,7 +366,8 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
             id += 1;
             let name = format!("Example {id}");
             let data = SwitchData {
-                part: Part::Field(id, Spot::Whole),
+                id,
+                belongs: Belongs::Field,
                 name: name.into(),
                 position,
                 asleep: asleep.map(Into::into),
@@ -517,7 +518,8 @@ impl Render for Fields {
         });
         let switch = |id, name: &'static str, asleep: Option<Because>| {
             let data = SwitchData {
-                part: Part::Field(id, Spot::Whole),
+                id,
+                belongs: Belongs::Field,
                 name: name.into(),
                 position: Position::On,
                 asleep: asleep.map(Into::into),

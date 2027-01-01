@@ -22,11 +22,11 @@ use kit::picture::Artwork;
 use kit::question::{Piece, Question};
 use kit::reason::Reason;
 use kit::scroll::ScrollArea;
-use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
+use kit::seam::{Reporter, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
 use kit::status::{Enter, StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs, Tells};
 use kit::theme::palette;
 use kit::tiles::{TileData, Tiles};
@@ -209,7 +209,8 @@ impl<P: Looks> PanelView<P> {
                 }),
                 _ if self.panel.command(command.id).switch => {
                     head.switch = Some(SwitchData {
-                        part: Part::Command(command.id.0),
+                        id: command.id.0,
+                        belongs: Belongs::Panel,
                         name: data.name,
                         position: data.on.map_or(Position::Unknown, position),
                         asleep: data.asleep,
@@ -676,7 +677,8 @@ impl<P: Looks> PanelView<P> {
         match &field.control {
             Control::Switch { on } => {
                 let data = SwitchData {
-                    part: Part::Field(id, Spot::Whole),
+                    id,
+                    belongs: Belongs::Field,
                     name,
                     position: if field.mixed {
                         Position::Mixed

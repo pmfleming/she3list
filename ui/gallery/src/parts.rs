@@ -18,7 +18,7 @@ use kit::seam::Reporter;
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
 use kit::status::{StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::toast::{Toast, ToastData};
 use kit::tokens::{Hue, size};
 use kit::{Art, Sign};
@@ -334,7 +334,8 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let cancel = |name| ButtonData::new(1, Sign::Cross, name).key("Esc");
     let switch = SwitchData {
-        part: kit::seam::Part::Field(1, kit::seam::Spot::Whole),
+        id: 1,
+        belongs: Belongs::Field,
         name: "Trusted".into(),
         position: Position::On,
         asleep: None,

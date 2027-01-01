@@ -14,9 +14,9 @@ use kit::head::{ListHead, PageBody, PageHead, Tile};
 use kit::list::{Item, List, show_row};
 use kit::row::{Fact, RowData, Work};
 use kit::scroll::ScrollArea;
-use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, keys};
+use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, keys};
 use kit::status::{Enter, StatusData, Tone};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs, Tells};
 use kit::text_field::{TextField, TextFieldEvent};
 use kit::tokens::{Hue, text};
@@ -290,7 +290,8 @@ impl Render for Demo {
             asleep: None,
             inside: vec![ButtonData::new(31, Sign::Scan, "Look again").key("F5")],
             switch: Some(SwitchData {
-                part: Part::Command(30),
+                id: 30,
+                belongs: Belongs::Panel,
                 name: "Example radio".into(),
                 position: position(self.power),
                 asleep: None,
@@ -330,7 +331,8 @@ impl Render for Demo {
                 };
                 let switch = |id, name: &'static str, on| {
                     let data = SwitchData {
-                        part: Part::Field(id, Spot::Whole),
+                        id,
+                        belongs: Belongs::Field,
                         name: name.into(),
                         position: position(on),
                         asleep: None,

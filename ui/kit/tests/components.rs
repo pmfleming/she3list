@@ -30,7 +30,7 @@ use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot,
 use kit::slider::{Slider, SliderData};
 use kit::status::StatusData;
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::tokens::Hue;
@@ -131,9 +131,9 @@ fn a_press_let_go_elsewhere_is_not_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
-        let part = Part::Field(7, Spot::Whole);
         let switch = SwitchData {
-            part,
+            id: 7,
+            belongs: Belongs::Field,
             name: "Example".into(),
             position: Position::Mixed,
             asleep: None,
@@ -651,9 +651,9 @@ fn things_on_a_picture_are_told_and_pressed_one_by_one(cx: &mut TestAppContext) 
 #[gpui::test]
 fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
     let (_, cx) = show(cx, |reporter, _, _| {
-        let part = Part::Field(7, Spot::Whole);
         let switch = SwitchData {
-            part,
+            id: 7,
+            belongs: Belongs::Field,
             name: "Example".into(),
             position: Position::On,
             asleep: None,
