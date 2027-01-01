@@ -22,6 +22,7 @@ pub(crate) const RUNS: usize = 50;
 const POLICY: &str = "policy.json";
 const RUNNING: &str = "running.json";
 const RESUME: &str = "resume.json";
+const QUIET: &str = "quiet.json";
 // Which units each band of the saved snapshot holds; no method answers with it.
 const UNITS: &str = "units.json";
 
@@ -182,6 +183,13 @@ pub(crate) fn membership(config: &Config, revision: &str) -> Option<Membership> 
 }
 pub fn history(config: &Config) -> Vec<Run> {
     read_or_none(&file(config, HISTORY)).unwrap_or_default()
+}
+// Since when the daemon begins nothing by itself, for a while, if it was told so.
+pub(crate) fn quiet_since(config: &Config) -> Option<u64> {
+    read_or_none(&file(config, QUIET))
+}
+pub(crate) fn save_quiet_since(config: &Config, at: u64) -> Result<()> {
+    save(&file(config, QUIET), &at)
 }
 fn quarantine(path: &Path, error: &anyhow::Error) -> Unreadable {
     let shown = path.display();

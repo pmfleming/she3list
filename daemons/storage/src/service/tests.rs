@@ -234,7 +234,7 @@ async fn one_thing_goes_on_at_a_time_until_it_is_told_to_end() {
     }
     assert!(!storage.cancel());
     // A person who ends what a person began wants nothing else to wait.
-    assert_eq!(storage.view().told_off_at, None);
+    assert_eq!(storage.view().quiet_since, None);
 }
 
 #[tokio::test]
@@ -814,10 +814,38 @@ async fn it_begins_nothing_for_an_hour_after_a_person_has_ended_what_it_began() 
     // A person may ask for anything meanwhile.
     storage.scan().unwrap();
     settled(&storage).await;
-    storage.view().told_off_at = Some(now() - QUIET);
+    storage.view().quiet_since = Some(now() - QUIET);
     storage.look(true);
     assert!(storage.view().inventory_at.is_some());
     settled(&storage).await;
+}
+
+#[tokio::test]
+async fn the_hour_after_a_person_has_ended_something_goes_on_in_the_next_session() {
+    let (_temp, config) = fixture();
+    let profile = profile(&config);
+    state::save_policy(&config, &automatic()).unwrap();
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    occupy(&storage, Doing::Cleanup, BegunBy::Schedule);
+    assert!(storage.cancel());
+    settled(&storage).await;
+    drop(storage);
+    let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+    for _ in 0..3 {
+        storage.look(true);
+        settled(&storage).await;
+    }
+    assert!(artifact(&profile) && storage.history().is_empty());
+    assert_eq!(storage.inventory(), None);
+    drop(storage);
+    // And it ends there.
+    let later = || next_month() + QUIET;
+    let storage = Storage::with_clock(config, later).unwrap();
+    for _ in 0..2 {
+        storage.look(true);
+        settled(&storage).await;
+    }
+    assert!(!artifact(&profile));
 }
 
 #[test]

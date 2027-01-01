@@ -64,8 +64,9 @@ struct View {
     error: Option<String>,
     // The daemon is going away and begins nothing new.
     ending: bool,
-    // When a person last ended what the daemon had begun by itself.
-    told_off_at: Option<u64>,
+    // When a person last ended what the daemon had begun by itself, in this session or
+    // in an earlier one.
+    quiet_since: Option<u64>,
     // When a thorough inventory was last begun here, whatever became of it.
     inventory_at: Option<u64>,
 }
@@ -91,7 +92,7 @@ impl View {
             running: None,
             error: None,
             ending: false,
-            told_off_at: None,
+            quiet_since: state::quiet_since(config),
             inventory_at: None,
         }
     }
@@ -296,9 +297,17 @@ impl Storage {
         };
         running.cancel.store(true, Ordering::Relaxed);
         if running.work.begun_by == BegunBy::Schedule {
-            view.told_off_at = Some((self.clock)());
+            self.be_quiet(&mut view);
         }
         true
+    }
+    // Begins nothing by itself for a while, and neither does the next daemon.
+    fn be_quiet(&self, view: &mut View) {
+        let at = (self.clock)();
+        view.quiet_since = Some(at);
+        if let Err(error) = state::save_quiet_since(self.config(), at) {
+            tracing::error!("only this session knows that it was told to be quiet: {error:#}");
+        }
     }
     pub(crate) fn set_policy(&self, policy: Policy) -> Answer<Policy, Busy> {
         policy.check()?;
@@ -442,7 +451,7 @@ impl Storage {
         let at = (self.clock)();
         let mut view = self.view();
         let quiet = |since: u64| waiting(at, since.saturating_add(QUIET), QUIET);
-        if view.free(()).is_err() || view.told_off_at.is_some_and(quiet) {
+        if view.free(()).is_err() || view.quiet_since.is_some_and(quiet) {
             return;
         }
         // It may have been found unreadable, and everything off then.
