@@ -5,7 +5,7 @@
 
 #![allow(dead_code, unused_imports, reason = "each test program uses a part")]
 
-mod outline;
+pub mod outline;
 
 use std::path::{Path, PathBuf};
 

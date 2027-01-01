@@ -32,7 +32,7 @@ pub struct Gauge {
     pub hue: Hue,
 }
 
-/// A line of [`Gauge`]s.
+/// How full several things are, side by side. A line of [`Gauge`]s.
 #[derive(IntoElement)]
 pub struct Gauges(pub Vec<Gauge>);
 

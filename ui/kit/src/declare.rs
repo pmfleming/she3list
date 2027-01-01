@@ -25,8 +25,8 @@ pub trait Component {
     const NAME: &'static str;
     /// The scenes of the gallery that show it. At least one.
     const SCENES: &'static [&'static str];
-    /// What it says of itself. All of it is made here, so that a reader, and the
-    /// documents, find it in one place.
+    /// What it says of itself: its parts first, and itself last. All of it is made here,
+    /// so that a reader, and the documents, find it in one place.
     fn describe(data: &Self::Data) -> Described;
 }
 
