@@ -37,17 +37,24 @@ axiom Bool.Insts.CoreCmpPartialEqBool.ne : Bool → Bool → Result Bool
 def core.ids.StateId := Std.U32
 
 /-- [kit_core::core::view::Homes]
-    Source: 'ui/kit-core/src/core/view.rs', lines 224:0-229:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 226:0-231:1
     Visibility: public -/
 structure core.view.Homes where
   after_settings : Option core.ids.StateId
   after_nothing : Option core.ids.StateId
 
+/-- [kit_core::core::ids::Label]
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
+    Visibility: public -/
+@[reducible]
+def core.ids.Label := Std.U32
+
 /-- [kit_core::core::view::SearchBox]
-    Source: 'ui/kit-core/src/core/view.rs', lines 215:0-220:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 215:0-222:1
     Visibility: public -/
 structure core.view.SearchBox where
   asleep : Bool
+  why : Option core.ids.Label
   text : alloc.vec.Vec Std.U32
 
 /-- [kit_core::core::view::Shape]
@@ -67,12 +74,6 @@ inductive core.view.Shape where
 inductive core.view.Goto where
 | State : core.ids.StateId → core.view.Goto
 | Back : core.view.Goto
-
-/-- [kit_core::core::ids::Label]
-    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
-    Visibility: public -/
-@[reducible]
-def core.ids.Label := Std.U32
 
 /-- [kit_core::core::view::Look]
     Source: 'ui/kit-core/src/core/view.rs', lines 167:0-174:1
@@ -253,7 +254,7 @@ structure core.find.Row where
 def core.ids.OptionId := Std.U32
 
 /-- [kit_core::core::field::Value]
-    Source: 'ui/kit-core/src/core/field.rs', lines 153:0-170:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 155:0-172:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Value where
@@ -267,7 +268,7 @@ inductive core.field.Value where
 | Own : alloc.vec.Vec Std.U32 → core.field.Value
 
 /-- [kit_core::core::field::Failed]
-    Source: 'ui/kit-core/src/core/field.rs', lines 886:0-893:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 888:0-895:1
     Visibility: public -/
 structure core.field.Failed where
   «says» : Option core.ids.Label
@@ -275,7 +276,7 @@ structure core.field.Failed where
   theirs : Option core.field.Value
 
 /-- [kit_core::core::field::Zone]
-    Source: 'ui/kit-core/src/core/field.rs', lines 875:0-882:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 877:0-884:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Zone where
@@ -299,7 +300,7 @@ structure core.ruler.Stop where
   percent : Std.I32
 
 /-- [kit_core::core::field::Mark]
-    Source: 'ui/kit-core/src/core/field.rs', lines 35:0-40:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 37:0-42:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Mark where
@@ -307,7 +308,7 @@ inductive core.field.Mark where
 | Upper : core.field.Mark
 
 /-- [kit_core::core::field::Layout]
-    Source: 'ui/kit-core/src/core/field.rs', lines 23:0-30:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 25:0-32:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Layout where
@@ -316,15 +317,16 @@ inductive core.field.Layout where
 | Reel : core.field.Layout
 
 /-- [kit_core::core::field::Choice]
-    Source: 'ui/kit-core/src/core/field.rs', lines 11:0-18:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 11:0-20:1
     Visibility: public -/
 structure core.field.Choice where
   id : core.ids.OptionId
   «name» : core.ids.Label
   asleep : Bool
+  why : Option core.ids.Label
 
 /-- [kit_core::core::field::Control]
-    Source: 'ui/kit-core/src/core/field.rs', lines 60:0-149:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 62:0-151:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Control where
@@ -376,7 +378,7 @@ inductive core.field.Control where
   core.field.Control
 
 /-- [kit_core::core::field::Wording]
-    Source: 'ui/kit-core/src/core/field.rs', lines 49:0-56:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 51:0-58:1
     Visibility: public -/
 structure core.field.Wording where
   unit : core.ids.Label
@@ -384,7 +386,7 @@ structure core.field.Wording where
   format : Std.U32
 
 /-- [kit_core::core::field::Field]
-    Source: 'ui/kit-core/src/core/field.rs', lines 897:0-948:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 899:0-950:1
     Visibility: public -/
 structure core.field.Field where
   id : core.ids.FieldId
@@ -414,7 +416,7 @@ structure core.field.Field where
   does : Option core.ids.Label
 
 /-- [kit_core::core::view::View]
-    Source: 'ui/kit-core/src/core/view.rs', lines 233:0-266:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 235:0-268:1
     Visibility: public -/
 structure core.view.View where
   shape : core.view.Shape
@@ -442,7 +444,7 @@ def core.ids.TabId.Insts.CoreCmpPartialEqTabId.eq
   ok (self = other)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 409:8-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 411:8-420:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.tab_place_loop.body
@@ -470,7 +472,7 @@ def core.view.View.tab_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 409:8-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 411:8-420:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.tab_place_loop
@@ -482,7 +484,7 @@ def core.view.View.tab_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 407:4-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 409:4-420:5
     Visibility: public -/
 @[reducible]
 def core.view.View.tab_place
@@ -499,7 +501,7 @@ def core.ids.CommandId.Insts.CoreCmpPartialEqCommandId.eq
   ok (self = other)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 395:8-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 397:8-406:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.command_place_loop.body
@@ -527,7 +529,7 @@ def core.view.View.command_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 395:8-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 397:8-406:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.command_place_loop
@@ -539,7 +541,7 @@ def core.view.View.command_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 393:4-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 395:4-406:5
     Visibility: public -/
 @[reducible]
 def core.view.View.command_place
@@ -566,7 +568,7 @@ impl_def core.ids.TabId.Insts.CoreCmpPartialEqTabId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Zone> for kit_core::core::field::Zone}::eq]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:22-875:31
     Visibility: public -/
 def core.field.Zone.Insts.CoreCmpPartialEqZone.eq
   (self : core.field.Zone) (other : core.field.Zone) : Result Bool := do
@@ -586,7 +588,7 @@ def core.field.Zone.Insts.CoreCmpPartialEqZone.eq
   else ok false
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 373:8-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 375:8-384:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.field_place_loop.body
@@ -623,7 +625,7 @@ def core.view.View.field_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 373:8-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 375:8-384:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.field_place_loop
@@ -636,7 +638,7 @@ def core.view.View.field_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 371:4-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 373:4-384:5
     Visibility: public -/
 @[reducible]
 def core.view.View.field_place
@@ -646,7 +648,7 @@ def core.view.View.field_place
   core.view.View.field_place_loop self id in_question 0#usize
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::any_field]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 385:4-390:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 387:4-392:5
     Visibility: public -/
 def core.view.View.any_field
   (self : core.view.View) (id : core.ids.FieldId) :
@@ -658,7 +660,7 @@ def core.view.View.any_field
   | some _ => ok o
 
 /-- [kit_core::core::view::Service]
-    Source: 'ui/kit-core/src/core/view.rs', lines 271:0-278:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 273:0-280:1
     Visibility: public -/
 structure core.view.Service where
   «says» : core.ids.Label
@@ -666,7 +668,7 @@ structure core.view.Service where
   goto : Option core.view.Goto
 
 /-- [kit_core::core::view::StateFacts]
-    Source: 'ui/kit-core/src/core/view.rs', lines 283:0-300:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 285:0-302:1
     Visibility: public -/
 structure core.view.StateFacts where
   id : core.ids.StateId
@@ -679,7 +681,7 @@ structure core.view.StateFacts where
   in_search : Bool
 
 /-- [kit_core::core::view::Panel]
-    Source: 'ui/kit-core/src/core/view.rs', lines 304:0-328:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 306:0-330:1
     Visibility: public -/
 structure core.view.Panel where
   states : alloc.vec.Vec core.view.StateFacts
@@ -1172,7 +1174,7 @@ def core.ids.StateId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.StateId
 }
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::hold]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 638:4-650:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 640:4-652:5
     Visibility: public -/
 def core.field.Control.hold
   (self : core.field.Control) (part : Std.U32) :
@@ -1198,7 +1200,7 @@ def core.field.Control.hold
     ok (core.field.Control.Own v part b b1 o)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 348:8-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 350:8-359:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.Panel.settings_loop.body
@@ -1225,7 +1227,7 @@ def core.view.Panel.settings_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 348:8-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 350:8-359:5
     Visibility: public -/
 @[rust_loop]
 def core.view.Panel.settings_loop
@@ -1237,7 +1239,7 @@ def core.view.Panel.settings_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 346:4-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 348:4-359:5
     Visibility: public -/
 @[reducible]
 def core.view.Panel.settings
@@ -1642,7 +1644,7 @@ def core.engine.focus.Engine.asks
   ok (core.option.Option.is_some self.view.question)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::value]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 482:4-493:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 484:4-495:5
     Visibility: public -/
 def core.field.Control.value
   (self : core.field.Control) : Result core.field.Value := do
@@ -1771,7 +1773,7 @@ def core.ids.OptionId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.OptionId
 }
 
 /-- [kit_core::core::field::part_at]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 788:0-793:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 790:0-795:1 -/
 def core.field.part_at
   (parts : Array (Option Std.U32) 5#usize) («at» : Std.Usize) :
   Result (Option Std.U32)
@@ -1785,7 +1787,7 @@ def core.field.part_at
   | some p => ok p
 
 /-- [kit_core::core::field::same_address]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 175:4-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 177:4-184:1 -/
 @[rust_loop_body]
 def core.field.same_address_loop.body
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize)
@@ -1804,7 +1806,7 @@ def core.field.same_address_loop.body
   else ok (done true)
 
 /-- [kit_core::core::field::same_address]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 175:4-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 177:4-184:1 -/
 @[rust_loop]
 def core.field.same_address_loop
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize)
@@ -1816,7 +1818,7 @@ def core.field.same_address_loop
     i
 
 /-- [kit_core::core::field::same_address]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 173:0-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 175:0-184:1 -/
 @[reducible]
 def core.field.same_address
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize) :
@@ -1825,7 +1827,7 @@ def core.field.same_address
   core.field.same_address_loop a b 0#usize
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Value> for kit_core::core::field::Value}::eq]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 214:4-226:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 216:4-228:5
     Visibility: public -/
 def core.field.Value.Insts.CoreCmpPartialEqValue.eq
   (self : core.field.Value) (other : core.field.Value) : Result Bool := do
@@ -1923,7 +1925,7 @@ def core.field.Value.Insts.CoreCmpPartialEqValue.eq
       core.text.same s s1
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Value> for kit_core::core::field::Value}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 201:0-227:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 203:0-229:1 -/
 @[reducible]
 impl_def core.field.Value.Insts.CoreCmpPartialEqValue : core.cmp.PartialEq
   core.field.Value core.field.Value := {
@@ -2104,7 +2106,7 @@ def core.engine.settings.Engine.focus_first_stop
   core.engine.focus.Engine.focus_field self first
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 334:8-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 336:8-345:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.Panel.facts_loop.body
@@ -2132,7 +2134,7 @@ def core.view.Panel.facts_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 334:8-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 336:8-345:5
     Visibility: public -/
 @[rust_loop]
 def core.view.Panel.facts_loop
@@ -2144,7 +2146,7 @@ def core.view.Panel.facts_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 332:4-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 334:4-345:5
     Visibility: public -/
 @[reducible]
 def core.view.Panel.facts
@@ -2195,7 +2197,7 @@ def core.engine.settings.Engine.settings_tab
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_lost]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 169:4-175:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 170:4-176:5 -/
 def core.engine.draw.Engine.tell_lost
   (self : core.engine.Engine) («open» : Option core.memory.Carried) :
   Result core.engine.Engine
@@ -2310,7 +2312,7 @@ def core.engine.settings.Engine.has_settings_button
   core.engine.settings.Engine.has_settings_button_loop self 0#usize
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::home]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 360:4-365:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 362:4-367:5
     Visibility: public -/
 def core.view.Panel.home
   (self : core.view.Panel) : Result (Option core.ids.StateId) := do
@@ -2387,7 +2389,7 @@ def core.engine.focus.Engine.search_caret
   else ok none
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::held]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 619:4-635:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 621:4-637:5
     Visibility: public -/
 def core.field.Control.held (self : core.field.Control) : Result Std.U32 := do
   match self with
@@ -2407,7 +2409,7 @@ def core.field.Control.held (self : core.field.Control) : Result Std.U32 := do
   | core.field.Control.Own _ held _ _ _ => ok held
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::selection]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 606:4-611:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 608:4-613:5
     Visibility: public -/
 def core.field.Control.selection
   (self : core.field.Control) : Result (Option core.text.Selection) := do
@@ -2480,7 +2482,7 @@ def core.text.copy
   core.text.part text 0#usize i
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Value}::clone]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 187:4-198:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 189:4-200:5
     Visibility: public -/
 def core.field.Value.Insts.CoreCloneClone.clone
   (self : core.field.Value) : Result core.field.Value := do
@@ -2501,7 +2503,7 @@ def core.field.Value.Insts.CoreCloneClone.clone
     ok (core.field.Value.Own v)
 
 /-- [kit_core::core::field::copied]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 232:0-237:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 234:0-239:1
     Visibility: public -/
 def core.field.copied
   (value : Option core.field.Value) : Result (Option core.field.Value) := do
@@ -2614,7 +2616,7 @@ def core.ruler.clamp
   else ok v1
 
 /-- [kit_core::core::field::has_option]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 419:4-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 421:4-430:1 -/
 @[rust_loop_body]
 def core.field.has_option_loop.body
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -2641,7 +2643,7 @@ def core.field.has_option_loop.body
   else ok (done false)
 
 /-- [kit_core::core::field::has_option]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 419:4-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 421:4-430:1 -/
 @[rust_loop]
 def core.field.has_option_loop
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -2653,7 +2655,7 @@ def core.field.has_option_loop
     i
 
 /-- [kit_core::core::field::has_option]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 417:0-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 419:0-430:1 -/
 @[reducible]
 def core.field.has_option
   (options : Slice core.field.Choice) (id : core.ids.OptionId) :
@@ -2662,7 +2664,7 @@ def core.field.has_option
   core.field.has_option_loop options id 0#usize
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::put]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 530:4-568:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 532:4-570:5
     Visibility: public -/
 def core.field.Control.put
   (self : core.field.Control) (new : core.field.Value) :
@@ -2910,7 +2912,7 @@ impl_def core.say.Tone.Insts.CoreCmpPartialEqTone : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::unread]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 444:4-448:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 445:4-449:5 -/
 def core.engine.draw.Engine.unread
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.just_left
@@ -2921,7 +2923,7 @@ def core.engine.draw.Engine.unread
       (core.input.Effect.DraftLost l.field)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say_for]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 457:4-470:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 458:4-471:5 -/
 def core.engine.draw.Engine.say_for
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone)
   (ms : Std.U64) :
@@ -2958,7 +2960,7 @@ def core.engine.draw.Engine.say_for
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 438:4-440:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 439:4-441:5 -/
 def core.engine.draw.Engine.say
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) :
   Result core.engine.Engine
@@ -3216,7 +3218,7 @@ def core.engine.search.Engine.leave_for_search
   else ok self
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]: loop body 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 423:8-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 425:8-434:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.row_place_loop.body
@@ -3244,7 +3246,7 @@ def core.view.View.row_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]: loop 0:
-    Source: 'ui/kit-core/src/core/view.rs', lines 423:8-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 425:8-434:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.row_place_loop
@@ -3256,7 +3258,7 @@ def core.view.View.row_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 421:4-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 423:4-434:5
     Visibility: public -/
 @[reducible]
 def core.view.View.row_place
@@ -5119,7 +5121,7 @@ def core.engine.focus.Engine.owner_of
   | core.field.Zone.Question => ok (core.memory.Owner.Question self.state)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::judges]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 586:4-588:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 588:4-590:5
     Visibility: public -/
 def core.field.Control.judges (self : core.field.Control) : Result Bool := do
   match self with
@@ -5133,7 +5135,7 @@ def core.field.Control.judges (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::field::part_limit]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 277:0-279:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 279:0-281:1
     Visibility: public -/
 def core.field.part_limit (i : Std.Usize) : Result Std.U32 := do
   if i < 4#usize
@@ -5141,7 +5143,7 @@ def core.field.part_limit (i : Std.Usize) : Result Std.U32 := do
   else ok 32#u32
 
 /-- [kit_core::core::field::wrong_part]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 284:4-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 286:4-294:1
     Visibility: public -/
 @[rust_loop_body]
 def core.field.wrong_part_loop.body
@@ -5169,7 +5171,7 @@ def core.field.wrong_part_loop.body
   else ok (done none)
 
 /-- [kit_core::core::field::wrong_part]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 284:4-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 286:4-294:1
     Visibility: public -/
 @[rust_loop]
 def core.field.wrong_part_loop
@@ -5181,7 +5183,7 @@ def core.field.wrong_part_loop
     i
 
 /-- [kit_core::core::field::wrong_part]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 282:0-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 284:0-294:1
     Visibility: public -/
 @[reducible]
 def core.field.wrong_part
@@ -5189,7 +5191,7 @@ def core.field.wrong_part
   core.field.wrong_part_loop parts 0#usize
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::wrong]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 572:4-583:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 574:4-585:5
     Visibility: public -/
 def core.field.Control.wrong (self : core.field.Control) : Result Bool := do
   match self with
@@ -5210,7 +5212,7 @@ def core.field.Control.wrong (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::wrong]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 968:4-974:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 970:4-976:5
     Visibility: public -/
 def core.field.Field.wrong (self : core.field.Field) : Result Bool := do
   let b ← core.field.Control.judges self.control
@@ -5242,7 +5244,7 @@ def core.ids.FieldId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.FieldId
 }
 
 /-- [kit_core::core::engine::edit::shown_kind]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 518:0-523:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 546:0-551:1 -/
 def core.engine.edit.shown_kind
   (value : core.field.Value) : Result (Option core.ids.KindId) := do
   match value with
@@ -5261,7 +5263,7 @@ def core.engine.edit.shown_kind
   | core.field.Value.Own _ => ok none
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::hush]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 451:4-454:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 452:4-455:5 -/
 def core.engine.draw.Engine.hush
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let self1 ← core.engine.draw.Engine.unread self
@@ -5453,7 +5455,7 @@ def core.engine.edit.Engine.zone_at
   | some f => ok (some f.zone)
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::last_good]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 952:4-957:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 954:4-959:5
     Visibility: public -/
 def core.field.Field.last_good
   (self : core.field.Field) : Result core.field.Value := do
@@ -5462,7 +5464,7 @@ def core.field.Field.last_good
   | some good => core.field.Value.Insts.CoreCloneClone.clone good
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_switch]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 591:4-593:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 593:4-595:5
     Visibility: public -/
 def core.field.Control.is_switch
   (self : core.field.Control) : Result Bool := do
@@ -5537,7 +5539,7 @@ def core.memory.Memory.busy_place
   core.memory.Memory.busy_place_loop self owner field 0#usize
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Zone> for kit_core::core::field::Zone}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:22-875:31 -/
 @[reducible]
 impl_def core.field.Zone.Insts.CoreCmpPartialEqZone : core.cmp.PartialEq
   core.field.Zone core.field.Zone := {
@@ -5703,7 +5705,7 @@ def core.view.Shape.Insts.CoreCmpPartialEqShape.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::has_folding_page]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 419:4-421:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 420:4-422:5 -/
 def core.engine.draw.Engine.has_folding_page
   (self : core.engine.Engine) : Result Bool := do
   if self.view.has_page
@@ -5719,7 +5721,7 @@ def core.engine.draw.Engine.has_folding_page
   else ok false
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fold]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 429:4-434:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 430:4-435:5 -/
 def core.engine.draw.Engine.fold
   (self : core.engine.Engine) (shut : Bool) : Result core.engine.Engine := do
   let b ← core.engine.draw.Engine.has_folding_page self
@@ -6726,7 +6728,7 @@ def core.engine.act.Engine.act
   | core.input.Act.Reset => core.engine.act.Engine.reset self
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::lend]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 287:4-298:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 288:4-299:5 -/
 def core.engine.draw.Engine.lend
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_some self.view.countdown
@@ -8568,7 +8570,7 @@ def core.engine.speak.Engine.says_pointed
     ok (some (core.say.Source.Pointed, s, tone))
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::failure]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 960:4-965:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 962:4-967:5
     Visibility: public -/
 def core.field.Field.failure
   (self : core.field.Field) : Result (Option core.ids.Label) := do
@@ -9576,7 +9578,7 @@ def core.engine.focus.Engine.focus_search
   else ok self
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::hold_wrong_part]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 653:4-659:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 655:4-661:5
     Visibility: public -/
 def core.field.Control.hold_wrong_part
   (self : core.field.Control) : Result core.field.Control := do
@@ -10876,6 +10878,51 @@ def core.engine.focus.Engine.focus_search_at
   let s ← core.text.Selection.within chosen i
   ok { self1 with search_chosen := s }
 
+/-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::before_now]:
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 477:4-490:5 -/
+def core.engine.edit.Engine.before_now
+  (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
+  Result core.field.Value
+  := do
+  match self.edit with
+  | none =>
+    let s := alloc.vec.Vec.deref self.view.fields
+    let o ←
+      core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+        core.field.Field) s place
+    match o with
+    | none => core.field.Value.Insts.CoreCloneClone.clone c.before
+    | some f =>
+      let now ← core.field.Field.last_good f
+      let b ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
+      if b
+      then core.field.Value.Insts.CoreCloneClone.clone c.before
+      else ok now
+  | some edit =>
+    let b ←
+      core.plain.is core.cmp.PartialEqUsize core.marker.CopyUsize self.field
+        place
+    if b
+    then
+      let now ← core.field.Value.Insts.CoreCloneClone.clone edit.before
+      let b1 ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
+      if b1
+      then core.field.Value.Insts.CoreCloneClone.clone c.before
+      else ok now
+    else
+      let s := alloc.vec.Vec.deref self.view.fields
+      let o ←
+        core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+          core.field.Field) s place
+      match o with
+      | none => core.field.Value.Insts.CoreCloneClone.clone c.before
+      | some f =>
+        let now ← core.field.Field.last_good f
+        let b1 ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
+        if b1
+        then core.field.Value.Insts.CoreCloneClone.clone c.before
+        else ok now
+
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::has_room]:
     Source: 'ui/kit-core/src/core/engine/edit.rs', lines 470:4-472:5 -/
 def core.engine.edit.Engine.has_room
@@ -10893,15 +10940,19 @@ def core.engine.edit.Engine.has_room
     else ok false
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 475:4-507:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 494:4-535:5 -/
 def core.engine.edit.Engine.resume
-  (self : core.engine.Engine) (c : core.memory.Carried) :
+  (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
   Result (Bool × core.engine.Engine)
   := do
   let o ← core.view.View.any_field self.view c.field
   match o with
   | none => ok (false, self)
   | some place =>
+    let before ←
+      if waited
+      then core.engine.edit.Engine.before_now self c place
+      else core.field.Value.Insts.CoreCloneClone.clone c.before
     let b ← core.engine.edit.Engine.has_room self c place
     if b
     then
@@ -10911,7 +10962,7 @@ def core.engine.edit.Engine.resume
         match self1.edit with
         | none => ok (false, self1)
         | some e =>
-          let v ← core.field.Value.Insts.CoreCloneClone.clone c.before
+          let v ← core.field.Value.Insts.CoreCloneClone.clone before
           let o1 ←
             core.engine.edit.Engine.value_at
               { self1 with edit := (some { e with before := v }) } place
@@ -10951,7 +11002,10 @@ def core.engine.edit.Engine.resume
               if b2
               then
                 do
-                let o3 ← core.field.copied c.good
+                let o3 ←
+                  if waited
+                  then ok (some before)
+                  else core.field.copied c.good
                 ok { f1 with good := o3 }
               else ok f1
             let c1 ← core.field.Control.hold f2.control c.held
@@ -11025,12 +11079,12 @@ def core.engine.edit.Engine.resume
     else ok (false, self)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume_or_tell]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 510:4-514:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 538:4-542:5 -/
 def core.engine.edit.Engine.resume_or_tell
-  (self : core.engine.Engine) (c : core.memory.Carried) :
+  (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
   Result core.engine.Engine
   := do
-  let (b, self1) ← core.engine.edit.Engine.resume self c
+  let (b, self1) ← core.engine.edit.Engine.resume self c waited
   if b
   then ok self1
   else
@@ -11042,7 +11096,7 @@ def core.engine.edit.Engine.resume_or_tell
     else ok self1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn_text]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 473:4-478:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 474:4-479:5 -/
 def core.engine.draw.Engine.drawn_text
   (self : core.engine.Engine) : Result (alloc.vec.Vec Std.U32) := do
   match self.view.search with
@@ -11051,7 +11105,7 @@ def core.engine.draw.Engine.drawn_text
               core.text.copy s1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::finds_nothing]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 400:4-416:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 401:4-417:5 -/
 def core.engine.draw.Engine.finds_nothing
   (self : core.engine.Engine) : Result (Option core.ids.StateId) := do
   let o ← core.engine.focus.Engine.facts self
@@ -11092,7 +11146,7 @@ def core.engine.draw.Engine.finds_nothing
           else ok none
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::begins_in_search]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 392:4-397:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 393:4-398:5 -/
 def core.engine.draw.Engine.begins_in_search
   (self : core.engine.Engine) : Result Bool := do
   let o ← core.engine.focus.Engine.facts self
@@ -11101,7 +11155,7 @@ def core.engine.draw.Engine.begins_in_search
   | some f => ok f.in_search
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 380:8-389:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 381:8-390:5 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.first_of_question_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -11139,7 +11193,7 @@ def core.engine.draw.Engine.first_of_question_loop.body
     ok (done o)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 380:8-389:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 381:8-390:5 -/
 @[rust_loop]
 def core.engine.draw.Engine.first_of_question_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -11148,14 +11202,14 @@ def core.engine.draw.Engine.first_of_question_loop
     i
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 378:4-389:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 379:4-390:5 -/
 @[reducible]
 def core.engine.draw.Engine.first_of_question
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.draw.Engine.first_of_question_loop self 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::is_awake_tab]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 367:4-375:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 368:4-376:5 -/
 def core.engine.draw.Engine.is_awake_tab
   (self : core.engine.Engine) (tab : core.ids.TabId) : Result Bool := do
   let o ← core.view.View.tab_place self.view tab
@@ -11232,7 +11286,7 @@ def core.memory.Memory.is_pressed
   core.memory.Memory.is_pressed_loop self owner command 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_command]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 357:4-364:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 358:4-365:5 -/
 def core.engine.draw.Engine.fill_command
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner) :
   Result core.engine.Engine
@@ -11248,7 +11302,7 @@ def core.engine.draw.Engine.fill_command
     | some on => core.engine.command.Engine.hold_command self place on
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 350:8-353:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 351:8-354:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_commands_loop.body
   (owner : core.memory.Owner) (count : Std.Usize) (self : core.engine.Engine)
@@ -11263,7 +11317,7 @@ def core.engine.draw.Engine.fill_commands_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 350:8-353:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 351:8-354:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_commands_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (count : Std.Usize)
@@ -11276,7 +11330,7 @@ def core.engine.draw.Engine.fill_commands_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 346:4-354:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 347:4-355:5 -/
 def core.engine.draw.Engine.fill_commands
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -11284,7 +11338,7 @@ def core.engine.draw.Engine.fill_commands
   core.engine.draw.Engine.fill_commands_loop self owner count 0#usize
 
 /-- [kit_core::core::engine::edit::kind_value]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 526:0-531:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 554:0-559:1 -/
 def core.engine.edit.kind_value
   («only» : Option core.ids.KindId) : Result core.field.Value := do
   match «only» with
@@ -11292,7 +11346,7 @@ def core.engine.edit.kind_value
   | some ki => ok (core.field.Value.Pick (some ki))
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::kept]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 313:4-318:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 314:4-319:5 -/
 def core.engine.draw.Engine.kept
   (self : core.engine.Engine) (owner : core.memory.Owner)
   (id : core.ids.FieldId) (settings : Bool) :
@@ -11310,7 +11364,7 @@ def core.engine.draw.Engine.kept
   else core.memory.Memory.value self.memory owner id
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_field]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 321:4-343:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 322:4-344:5 -/
 def core.engine.draw.Engine.fill_field
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner)
   (settings : Bool) :
@@ -11377,7 +11431,7 @@ def core.engine.draw.Engine.fill_field
           ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 306:8-309:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 307:8-310:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_fields_loop.body
   (owner : core.memory.Owner) (settings : Bool) (count : Std.Usize)
@@ -11392,7 +11446,7 @@ def core.engine.draw.Engine.fill_fields_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 306:8-309:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 307:8-310:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_fields_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (settings : Bool)
@@ -11405,7 +11459,7 @@ def core.engine.draw.Engine.fill_fields_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 301:4-310:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 302:4-311:5 -/
 def core.engine.draw.Engine.fill_fields
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -11414,7 +11468,7 @@ def core.engine.draw.Engine.fill_fields
   core.engine.draw.Engine.fill_fields_loop self owner settings count 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_service]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 259:4-284:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 260:4-285:5 -/
 def core.engine.draw.Engine.draw_service
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (p, l) ←
@@ -11497,7 +11551,7 @@ def core.engine.draw.Engine.draw_service
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_rows]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 244:4-256:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 245:4-257:5 -/
 def core.engine.draw.Engine.draw_rows
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut self.view.rows)
@@ -11599,7 +11653,7 @@ def core.engine.draw.Engine.draw_rows
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_shape]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 230:4-241:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 231:4-242:5 -/
 def core.engine.draw.Engine.draw_shape
   (self : core.engine.Engine) (asks : Bool) : Result core.engine.Engine := do
   let narrow ←
@@ -11640,7 +11694,7 @@ def core.engine.draw.Engine.draw_shape
     ok { self with shut := narrow, memory := { self.memory with shut := o } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 221:8-226:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 222:8-227:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.tell_refused_loop.body
   (refused : Slice core.ids.FieldId) (self : core.engine.Engine)
@@ -11663,7 +11717,7 @@ def core.engine.draw.Engine.tell_refused_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 221:8-226:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 222:8-227:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.tell_refused_loop
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId)
@@ -11676,7 +11730,7 @@ def core.engine.draw.Engine.tell_refused_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 219:4-227:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 220:4-228:5 -/
 @[reducible]
 def core.engine.draw.Engine.tell_refused
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId) :
@@ -11685,7 +11739,7 @@ def core.engine.draw.Engine.tell_refused
   core.engine.draw.Engine.tell_refused_loop self refused 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop body 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 207:8-214:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 208:8-215:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.refused_values_loop.body
   (self : core.engine.Engine) (along : Option Std.Usize)
@@ -11727,7 +11781,7 @@ def core.engine.draw.Engine.refused_values_loop.body
   else ok (done out)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop 0:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 207:8-214:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 208:8-215:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.refused_values_loop
   (self : core.engine.Engine) (along : Option Std.Usize)
@@ -11740,7 +11794,7 @@ def core.engine.draw.Engine.refused_values_loop
     (out, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 200:4-216:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 201:4-217:5 -/
 def core.engine.draw.Engine.refused_values
   (self : core.engine.Engine) («open» : Option core.memory.Carried) :
   Result (alloc.vec.Vec core.ids.FieldId)
@@ -11762,7 +11816,7 @@ def core.engine.draw.Engine.refused_values
     core.ids.FieldId) 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::put_behind]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 179:4-196:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 180:4-197:5 -/
 def core.engine.draw.Engine.put_behind
   (self : core.engine.Engine) (in_hand : Option core.memory.Carried)
   («open» : Option core.memory.Carried) :
@@ -11793,7 +11847,7 @@ def core.engine.draw.Engine.put_behind
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 55:4-166:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 55:4-167:5 -/
 def core.engine.draw.Engine.drawn
   (self : core.engine.Engine) (state : core.ids.StateId)
   (view : core.view.View) :
@@ -12134,6 +12188,7 @@ def core.engine.draw.Engine.drawn
       | none => ok self13
       | some c =>
         core.engine.edit.Engine.resume_or_tell { self13 with edit := none } c
+          asked
     let s1 := alloc.vec.Vec.deref refused
     let self15 ← core.engine.draw.Engine.tell_refused self14 s1
     core.engine.Engine.tell self15 (core.input.Effect.IsShown state self.state)
@@ -12146,7 +12201,7 @@ def core.engine.draw.Engine.drawn
     core.engine.draw.Engine.show { self15 with todo := t } nothing
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::page_can_fold]:
-    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 424:4-426:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 425:4-427:5 -/
 def core.engine.draw.Engine.page_can_fold
   (self : core.engine.Engine) : Result Bool := do
   let b ← core.engine.draw.Engine.has_folding_page self
@@ -12164,14 +12219,14 @@ def core.engine.edit.Engine.left_name
   | some l => ok (some l.name)
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Zone}::clone]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:9-873:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:9-875:14
     Visibility: public -/
 def core.field.Zone.Insts.CoreCloneClone.clone
   (self : core.field.Zone) : Result core.field.Zone := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Zone}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:9-873:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:9-875:14 -/
 @[reducible]
 def core.field.Zone.Insts.CoreCloneClone : core.clone.Clone core.field.Zone
   := {
@@ -12179,7 +12234,7 @@ def core.field.Zone.Insts.CoreCloneClone : core.clone.Clone core.field.Zone
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Zone}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:16-873:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:16-875:20 -/
 @[reducible]
 def core.field.Zone.Insts.CoreMarkerCopy : core.marker.Copy core.field.Zone
   := {
@@ -12253,7 +12308,7 @@ def core.engine.edit.Engine.queued_for
 @[global_simps, irreducible] def core.engine.SAVE_MS : Std.U64 := 450#u64
 
 /-- [kit_core::core::engine::edit::put_on_its_way]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 551:0-559:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 579:0-587:1 -/
 def core.engine.edit.put_on_its_way
   (busy : alloc.vec.Vec core.memory.OnItsWay) (place : Option Std.Usize)
   (entry : core.memory.OnItsWay) :
@@ -12273,7 +12328,7 @@ def core.engine.edit.put_on_its_way
                 ok (deref_mut_back s1)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_note]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 614:4-616:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 616:4-618:5
     Visibility: public -/
 def core.field.Control.is_note (self : core.field.Control) : Result Bool := do
   match self with
@@ -12289,7 +12344,7 @@ def core.field.Control.is_note (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::engine::edit::says_saved]:
-    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 534:0-547:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 562:0-575:1 -/
 def core.engine.edit.says_saved
   (f : core.field.Field) (after : Option core.ids.Label) :
   Result core.say.Say
@@ -12613,7 +12668,7 @@ def core.plain.times (a : Std.I64) (b : Std.I64) : Result Std.I64 := do
   | some n => ok n
 
 /-- [kit_core::core::field::FieldKey]
-    Source: 'ui/kit-core/src/core/field.rs', lines 242:0-263:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 244:0-265:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.FieldKey where
@@ -12629,7 +12684,7 @@ inductive core.field.FieldKey where
 | Slash : core.field.FieldKey
 
 /-- [kit_core::core::field::first_digits]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 297:4-299:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 299:4-301:5 -/
 @[rust_loop_body]
 def core.field.first_digits_loop.body
   (highest : Std.I64) (n : Std.I64) :
@@ -12643,7 +12698,7 @@ def core.field.first_digits_loop.body
   else ok (done n)
 
 /-- [kit_core::core::field::first_digits]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 297:4-299:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 299:4-301:5 -/
 @[rust_loop]
 def core.field.first_digits_loop
   (highest : Std.I64) (n : Std.I64) : Result Std.I64 := do
@@ -12652,14 +12707,14 @@ def core.field.first_digits_loop
     n
 
 /-- [kit_core::core::field::first_digits]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 295:0-301:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 297:0-303:1 -/
 @[reducible]
 def core.field.first_digits
   (n : Std.I64) (highest : Std.I64) : Result Std.I64 := do
   core.field.first_digits_loop highest n
 
 /-- [kit_core::core::field::typed_part]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 336:0-344:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 338:0-346:1 -/
 def core.field.typed_part
   (old : Option Std.U32) (fresh : Bool) (digit : Std.U32) :
   Result Std.U32
@@ -12681,7 +12736,7 @@ def core.field.typed_part
       else ok digit
 
 /-- [kit_core::core::field::Took]
-    Source: 'ui/kit-core/src/core/field.rs', lines 267:0-274:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 269:0-276:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Took where
@@ -12690,7 +12745,7 @@ inductive core.field.Took where
 | Nothing : core.field.Took
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::FieldKey> for kit_core::core::field::FieldKey}::eq]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:9-242:18
     Visibility: public -/
 def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey.eq
   (self : core.field.FieldKey) (other : core.field.FieldKey) :
@@ -12726,7 +12781,7 @@ def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey.eq
   else ok false
 
 /-- [kit_core::core::field::address_key]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 796:0-870:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 798:0-872:1 -/
 def core.field.address_key
   (parts : Array (Option Std.U32) 5#usize) (held : Std.Usize) (moved_on : Bool)
   (key : core.field.FieldKey) (shift : Bool) (fresh : Bool) :
@@ -12896,7 +12951,7 @@ def core.field.address_key
           ok (core.field.Took.Moved, parts, held1, false, true)
 
 /-- [kit_core::core::field::index_of]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 405:4-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 407:4-416:1 -/
 @[rust_loop_body]
 def core.field.index_of_loop.body
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) (i : Std.Usize) :
@@ -12922,7 +12977,7 @@ def core.field.index_of_loop.body
   else ok (done none)
 
 /-- [kit_core::core::field::index_of]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 405:4-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 407:4-416:1 -/
 @[rust_loop]
 def core.field.index_of_loop
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) (i : Std.Usize) :
@@ -12933,7 +12988,7 @@ def core.field.index_of_loop
     i
 
 /-- [kit_core::core::field::index_of]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 403:0-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 405:0-416:1 -/
 @[reducible]
 def core.field.index_of
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) :
@@ -12942,7 +12997,7 @@ def core.field.index_of
   core.field.index_of_loop list id 0#usize
 
 /-- [kit_core::core::field::awake]: loop body 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 391:4-398:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 393:4-400:5 -/
 @[rust_loop_body]
 def core.field.awake_loop.body
   (options : Slice core.field.Choice) (out : alloc.vec.Vec core.ids.OptionId)
@@ -12967,7 +13022,7 @@ def core.field.awake_loop.body
   else ok (done out)
 
 /-- [kit_core::core::field::awake]: loop 0:
-    Source: 'ui/kit-core/src/core/field.rs', lines 391:4-398:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 393:4-400:5 -/
 @[rust_loop]
 def core.field.awake_loop
   (options : Slice core.field.Choice) (out : alloc.vec.Vec core.ids.OptionId)
@@ -12979,7 +13034,7 @@ def core.field.awake_loop
     (out, i)
 
 /-- [kit_core::core::field::awake]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 388:0-400:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 390:0-402:1 -/
 @[reducible]
 def core.field.awake
   (options : Slice core.field.Choice) :
@@ -12988,7 +13043,7 @@ def core.field.awake
   core.field.awake_loop options (alloc.vec.Vec.new core.ids.OptionId) 0#usize
 
 /-- [kit_core::core::field::next_option]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 431:0-478:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 433:0-480:1 -/
 def core.field.next_option
   (options : Slice core.field.Choice) (chosen : Option core.ids.OptionId)
   (layout : core.field.Layout) (key : core.field.FieldKey) :
@@ -13370,7 +13425,7 @@ def core.field.next_option
     | core.field.FieldKey.Slash => ok none
 
 /-- [kit_core::core::field::moved_pair]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 366:0-385:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 368:0-387:1
     Visibility: public -/
 def core.field.moved_pair
   (p : (Std.I64 × Std.I64)) (mark : core.field.Mark) («to» : Std.I64)
@@ -13396,7 +13451,7 @@ def core.field.moved_pair
     else ok (lower, upper1)
 
 /-- [kit_core::core::field::shorter_number]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 328:0-333:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 330:0-335:1
     Visibility: public -/
 def core.field.shorter_number
   (old : Option Std.I64) : Result (Option Std.I64) := do
@@ -13410,7 +13465,7 @@ def core.field.shorter_number
          else ok none
 
 /-- [kit_core::core::field::typed_number]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 315:0-325:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 317:0-327:1
     Visibility: public -/
 def core.field.typed_number
   (old : Option Std.I64) (fresh : Bool) (digit : Std.U32) :
@@ -13453,7 +13508,7 @@ def core.field.typed_number
           else ok digit1
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::key]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 676:4-784:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 678:4-786:5
     Visibility: public -/
 def core.field.Control.key
   (self : core.field.Control) (key : core.field.FieldKey) (shift : Bool)
@@ -15769,7 +15824,7 @@ def core.engine.keys.Engine.browsing_key
     ok (core.input.Handled.ToShell, self)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_own]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 601:4-603:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 603:4-605:5
     Visibility: public -/
 def core.field.Control.is_own (self : core.field.Control) : Result Bool := do
   match self with
@@ -15783,7 +15838,7 @@ def core.field.Control.is_own (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok true
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_words]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 596:4-598:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 598:4-600:5
     Visibility: public -/
 def core.field.Control.is_words (self : core.field.Control) : Result Bool := do
   match self with
@@ -17102,7 +17157,7 @@ def core.engine.settings.Engine.log_left
               }
         }
     | some c =>
-      let (b1, self1) ← core.engine.edit.Engine.resume self c
+      let (b1, self1) ← core.engine.edit.Engine.resume self c true
       if b1
       then ok self1
       else
@@ -17184,7 +17239,7 @@ def core.engine.settings.Engine.settings_left
                         { self.memory.settings with «open» := o, caret := o1
                         }
                   }
-            } c
+            } c true
         ok (self2, resumed1)
   let self2 ←
     if resumed
@@ -18883,14 +18938,14 @@ def core.engine.speak.Engine.marked_name
   | some f => ok (some f.name)
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Layout}::clone]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 21:9-21:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 23:9-23:14
     Visibility: public -/
 def core.field.Layout.Insts.CoreCloneClone.clone
   (self : core.field.Layout) : Result core.field.Layout := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Layout}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 21:9-21:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 23:9-23:14 -/
 @[reducible]
 def core.field.Layout.Insts.CoreCloneClone : core.clone.Clone core.field.Layout
   := {
@@ -18898,7 +18953,7 @@ def core.field.Layout.Insts.CoreCloneClone : core.clone.Clone core.field.Layout
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Layout}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 21:16-21:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 23:16-23:20 -/
 @[reducible]
 def core.field.Layout.Insts.CoreMarkerCopy : core.marker.Copy core.field.Layout
   := {
@@ -18906,14 +18961,14 @@ def core.field.Layout.Insts.CoreMarkerCopy : core.marker.Copy core.field.Layout
 }
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Mark}::clone]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 33:9-33:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 35:9-35:14
     Visibility: public -/
 def core.field.Mark.Insts.CoreCloneClone.clone
   (self : core.field.Mark) : Result core.field.Mark := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Mark}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 33:9-33:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 35:9-35:14 -/
 @[reducible]
 def core.field.Mark.Insts.CoreCloneClone : core.clone.Clone core.field.Mark
   := {
@@ -18921,7 +18976,7 @@ def core.field.Mark.Insts.CoreCloneClone : core.clone.Clone core.field.Mark
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Mark}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 33:16-33:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 35:16-35:20 -/
 @[reducible]
 def core.field.Mark.Insts.CoreMarkerCopy : core.marker.Copy core.field.Mark
   := {
@@ -18929,14 +18984,14 @@ def core.field.Mark.Insts.CoreMarkerCopy : core.marker.Copy core.field.Mark
 }
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Wording}::clone]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 47:9-47:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 49:9-49:14
     Visibility: public -/
 def core.field.Wording.Insts.CoreCloneClone.clone
   (self : core.field.Wording) : Result core.field.Wording := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Wording}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 47:9-47:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 49:9-49:14 -/
 @[reducible]
 def core.field.Wording.Insts.CoreCloneClone : core.clone.Clone
   core.field.Wording := {
@@ -18944,7 +18999,7 @@ def core.field.Wording.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Wording}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 47:16-47:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 49:16-49:20 -/
 @[reducible]
 def core.field.Wording.Insts.CoreMarkerCopy : core.marker.Copy
   core.field.Wording := {
@@ -18952,7 +19007,7 @@ def core.field.Wording.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Value}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 186:0-199:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 188:0-201:1 -/
 @[reducible]
 def core.field.Value.Insts.CoreCloneClone : core.clone.Clone core.field.Value
   := {
@@ -18960,7 +19015,7 @@ def core.field.Value.Insts.CoreCloneClone : core.clone.Clone core.field.Value
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Value}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 229:0-229:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 231:0-231:20 -/
 @[reducible]
 impl_def core.field.Value.Insts.CoreCmpEq : core.cmp.Eq core.field.Value := {
   partialEqInst := core.field.Value.Insts.CoreCmpPartialEqValue
@@ -18969,7 +19024,7 @@ impl_def core.field.Value.Insts.CoreCmpEq : core.cmp.Eq core.field.Value := {
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::FieldKey> for kit_core::core::field::FieldKey}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:9-242:18 -/
 @[reducible]
 impl_def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey :
   core.cmp.PartialEq core.field.FieldKey core.field.FieldKey := {
@@ -18979,21 +19034,21 @@ impl_def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey :
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::StructuralPartialEq for kit_core::core::field::FieldKey}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:9-242:18 -/
 @[reducible]
 def core.field.FieldKey.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.field.FieldKey := {
 }
 
 /-- [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::FieldKey}::assert_fields_are_eq]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 240:20-240:22
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:20-242:22
     Visibility: public -/
 def core.field.FieldKey.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.field.FieldKey) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::FieldKey}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 240:20-240:22 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:20-242:22 -/
 @[reducible]
 def core.field.FieldKey.Insts.CoreCmpEq : core.cmp.Eq core.field.FieldKey := {
   partialEqInst := core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey
@@ -19002,21 +19057,21 @@ def core.field.FieldKey.Insts.CoreCmpEq : core.cmp.Eq core.field.FieldKey := {
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::StructuralPartialEq for kit_core::core::field::Zone}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:22-875:31 -/
 @[reducible]
 def core.field.Zone.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.field.Zone := {
 }
 
 /-- [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Zone}::assert_fields_are_eq]:
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:33-873:35
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:33-875:35
     Visibility: public -/
 def core.field.Zone.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.field.Zone) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Zone}]
-    Source: 'ui/kit-core/src/core/field.rs', lines 873:33-873:35 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:33-875:35 -/
 @[reducible]
 def core.field.Zone.Insts.CoreCmpEq : core.cmp.Eq core.field.Zone := {
   partialEqInst := core.field.Zone.Insts.CoreCmpPartialEqZone
@@ -20821,14 +20876,14 @@ impl_def core.view.Shape.Insts.CoreCmpEq : core.cmp.Eq core.view.Shape := {
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Service}::clone]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 269:9-269:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 271:9-271:14
     Visibility: public -/
 def core.view.Service.Insts.CoreCloneClone.clone
   (self : core.view.Service) : Result core.view.Service := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Service}]
-    Source: 'ui/kit-core/src/core/view.rs', lines 269:9-269:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 271:9-271:14 -/
 @[reducible]
 def core.view.Service.Insts.CoreCloneClone : core.clone.Clone core.view.Service
   := {
@@ -20836,7 +20891,7 @@ def core.view.Service.Insts.CoreCloneClone : core.clone.Clone core.view.Service
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Service}]
-    Source: 'ui/kit-core/src/core/view.rs', lines 269:16-269:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 271:16-271:20 -/
 @[reducible]
 def core.view.Service.Insts.CoreMarkerCopy : core.marker.Copy core.view.Service
   := {
@@ -20844,14 +20899,14 @@ def core.view.Service.Insts.CoreMarkerCopy : core.marker.Copy core.view.Service
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::StateFacts}::clone]:
-    Source: 'ui/kit-core/src/core/view.rs', lines 281:9-281:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 283:9-283:14
     Visibility: public -/
 def core.view.StateFacts.Insts.CoreCloneClone.clone
   (self : core.view.StateFacts) : Result core.view.StateFacts := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::StateFacts}]
-    Source: 'ui/kit-core/src/core/view.rs', lines 281:9-281:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 283:9-283:14 -/
 @[reducible]
 def core.view.StateFacts.Insts.CoreCloneClone : core.clone.Clone
   core.view.StateFacts := {
@@ -20859,7 +20914,7 @@ def core.view.StateFacts.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::StateFacts}]
-    Source: 'ui/kit-core/src/core/view.rs', lines 281:16-281:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 283:16-283:20 -/
 @[reducible]
 def core.view.StateFacts.Insts.CoreMarkerCopy : core.marker.Copy
   core.view.StateFacts := {

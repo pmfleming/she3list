@@ -101,7 +101,8 @@ def FirstToSpeak (list : List (Result (Option Sentence))) (s : Sentence) : Prop 
 def Holds (c : core.field.Control) (v : core.field.Value) : Prop :=
   ∃ c', core.field.Control.put c v = ok c' ∧ core.field.Control.value c' = ok v
 
-/-- The value an edit began with: the several values it stood for, or the last good one. -/
+/-- The value an edit began with: the several values it stood for, or the last good one. An edit that has
+waited behind something begins anew when it comes back, with what its field holds then. -/
 def Began (edit : core.engine.Edit) : core.field.Value := edit.mixed.getD edit.before
 
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/

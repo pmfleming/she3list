@@ -8552,8 +8552,36 @@ theorem core.engine.edit.Engine.has_room.sp (self : core.engine.Engine) (c : cor
     exact ⟨seen_eq (h1 ▸ hr), hq⟩
   · exact T.ok (by simp)
 
-theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.edit.Engine.resume self c) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2) := by
+/-- What an edit that has waited takes for the old value: not the draft itself, unless that was so before. -/
+theorem core.engine.edit.Engine.before_now.sp (self : core.engine.Engine) (c : core.memory.Carried) (place : Std.Usize) :
+    T False (core.engine.edit.Engine.before_now self c place) (fun r => r ≠ c.draft ∨ r = c.before) := by
+  unfold core.engine.edit.Engine.before_now
+  have old : T False (ok c.before) (fun r => r ≠ c.draft ∨ r = c.before) := T.ok (Or.inr rfl)
+  have fin : ∀ now : core.field.Value, T False (do
+      let b ← core.field.Value.Insts.CoreCmpPartialEqValue.eq now c.draft
+      if b = true then ok c.before else ok now) (fun r => r ≠ c.draft ∨ r = c.before) := by
+    intro now
+    refine T.bind (core.field.Value.Insts.CoreCmpPartialEqValue.eq.sp _ _) ?_
+    intro b _ hb
+    split
+    · exact old
+    · rename_i h
+      exact T.ok (Or.inl (fun he => h (hb.2 he)))
+  sq_simp
+  split
+  · split
+    · exact old
+    · exact T.bind (core.field.Field.last_good.sp _) (fun now _ _ => fin now)
+  · refine T.bind (core.plain.is.sp _ _ _ _ (by eqs)) ?_
+    intro b _ _
+    split
+    · exact fin _
+    · split
+      · exact old
+      · exact T.bind (core.field.Field.last_good.sp _) (fun now _ _ => fin now)
+
+theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) (h : Inv q self) (ht : Tidy self) :
+    T True (core.engine.edit.Engine.resume self c waited) (fun r => Inv q r.2 ∧ Calm True True (some 0) (May NoCommand NoSave) self r.2 ∧ Tidy r.2) := by
   unfold core.engine.edit.Engine.resume
   have k0 : Inv q self ∧ Calm True True (some 0) (May NoCommand NoSave) self self ∧ Tidy self := ⟨h, CalmOf.refl _ _ _ _ _, ht⟩
   refine T.bind (T.of (core.view.View.any_field.sp _ _)) ?_
@@ -8561,6 +8589,11 @@ theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (
   split
   · exact T.ok k0
   rename_i place _ _
+  refine T.bind (Q := fun _ => True) ?_ ?_
+  · split
+    · exact T.mono (T.of (core.engine.edit.Engine.before_now.sp _ _ _)) (fun _ _ _ => trivial)
+    · exact T.mono (T.of (core.field.Value.Insts.CoreCloneClone.clone.sp _)) (fun _ _ _ => trivial)
+  intro bf _ _
   refine T.bind (T.of (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
   intro b1 _ hse
   split
@@ -8620,7 +8653,10 @@ theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (
   intro f1 _ hf1
   refine T.bind (Q := fun g => KeepsField f g) ?_ ?_
   · split
-    · refine T.bind (T.of (core.field.copied.sp _)) ?_
+    · refine T.bind (Q := fun _ => True) ?_ ?_
+      · split
+        · exact T.ok trivial
+        · exact T.mono (T.of (core.field.copied.sp _)) (fun _ _ _ => trivial)
       intro o5 _ _
       exact T.ok (hf1.trans _ _ _ (by keeps_one))
     · exact T.ok hf1
@@ -8640,10 +8676,10 @@ theorem core.engine.edit.Engine.resume.sp (q : Gh) (self : core.engine.Engine) (
     refine T.ok (low _ (set_keeps KeepsField.refl hf (k _ ?_)))
     simp [KeepsControl]
 
-theorem core.engine.edit.Engine.resume_or_tell.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (h : Inv q self) (ht : Tidy self) :
-    T True (core.engine.edit.Engine.resume_or_tell self c) (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) := by
+theorem core.engine.edit.Engine.resume_or_tell.sp (q : Gh) (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) (h : Inv q self) (ht : Tidy self) :
+    T True (core.engine.edit.Engine.resume_or_tell self c waited) (fun r => Inv q r ∧ Calm True True (some 0) (May NoCommand NoSave) self r ∧ Tidy r) := by
   unfold core.engine.edit.Engine.resume_or_tell
-  refine T.bind (core.engine.edit.Engine.resume.sp q self c h ht) ?_
+  refine T.bind (core.engine.edit.Engine.resume.sp q self c waited h ht) ?_
   rintro ⟨b, s1⟩ - ⟨h1, h2, h3⟩
   dsimp only at h1 h2 h3
   simp only [uncurry_any]
@@ -9765,7 +9801,7 @@ theorem core.engine.draw.Engine.drawn.sp (q : Gh) (self : core.engine.Engine) (s
       · exact T.ok k12
       · have k13 := k12.1
         have k14 : Drew q view self { s12 with edit := none } := k12.same (by inv) rfl (fun hn => ⟨(k12.2.2.1 hn).1, rfl⟩)
-        refine T.mono (core.engine.edit.Engine.resume_or_tell.sp q _ _ k14.1 k14.2.2.1) ?_
+        refine T.mono (core.engine.edit.Engine.resume_or_tell.sp q _ _ _ k14.1 k14.2.2.1) ?_
         rintro r - ⟨h1, h2, h3⟩
         exact k14.step h1 h2 h3
     rintro s13 - k13
@@ -11651,7 +11687,7 @@ theorem core.engine.settings.Engine.log_left.sp (q : Gh) (self : core.engine.Eng
   · refine T.bind (there self _ (Quiet.refl h ht)) ?_
     rintro s1 - h1
     exact T.mono (behind_log_quiet q s1 _ h1.1 h1.2.2) (fun _ _ h => h1.trans h)
-  · refine T.bind (core.engine.edit.Engine.resume.sp q self _ h ht) ?_
+  · refine T.bind (core.engine.edit.Engine.resume.sp q self _ _ h ht) ?_
     rintro ⟨b1, s1⟩ - h1
     replace h1 : Quiet q self s1 := h1
     simp only [uncurry_any]
@@ -11679,7 +11715,7 @@ theorem core.engine.settings.Engine.settings_left.sp (q : Gh) (self : core.engin
     · exact T.ok (k0 _)
     split
     · exact T.ok (k0 _)
-    · refine T.bind (core.engine.edit.Engine.resume.sp q _ _ (k0 _).1 (k0 _).2.2) ?_
+    · refine T.bind (core.engine.edit.Engine.resume.sp q _ _ _ (k0 _).1 (k0 _).2.2) ?_
       rintro ⟨b1, s1⟩ - h1
       exact T.ok ((k0 _).trans h1)
   rintro ⟨s1, res⟩ - h1
@@ -15751,8 +15787,8 @@ theorem ne_value (a b : core.field.Value) :
     T False (core.cmp.PartialEq.ne.trait_default core.field.Value.Insts.CoreCmpPartialEqValue a b) (fun r => r = true ↔ a ≠ b) :=
   core.cmp.PartialEq.ne.trait_default.sp _ _ _ (by eqs)
 
-theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.memory.Carried) :
-    K (core.engine.edit.Engine.resume self c) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
+theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
+    K (core.engine.edit.Engine.resume self c waited) (fun r => Kp (hv self) (hv r.2) ∧ Nj self r.2 ∧
       (r.1 = true → r.2.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv r.2))) := by
   unfold core.engine.edit.Engine.resume
   have k0 : Kp (hv self) (hv self) ∧ Nj self self ∧ ((false = true) → self.edit ≠ none ∧ ∀ id label v, IsL id v c → Acc id label v (hv self)) :=
@@ -15762,6 +15798,12 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   split
   · exact K.ok k0
   rename_i place
+  -- the value that Escape will bring back is never the draft
+  refine K.bind (Q := fun bf => bf ≠ c.draft ∨ bf = c.before) ?_ ?_
+  · split
+    · exact T.toK (core.engine.edit.Engine.before_now.sp _ _ _)
+    · exact K.mono (T.toK (core.field.Value.Insts.CoreCloneClone.clone.sp _)) (fun _ _ h => Or.inr h)
+  intro bf _ hbf
   refine K.bind (T.toK (core.engine.edit.Engine.has_room.sp _ _ _)) ?_
   rintro b - hse
   split
@@ -15791,11 +15833,11 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   have hgi : g.id = c.field := hfg.1.trans hxi
   have q1 : s1.view.question = none := n1.1.trans hq
   k_simp
-  have h3 := h1.then (before_kp (o := some { e with before := c.before }) hg hz hp he (hgo e he))
-  have n3 : Nj self { s1 with edit := some { e with before := c.before } } := n1.trans ⟨rfl, id⟩
+  have h3 := h1.then (before_kp (o := some { e with before := bf }) hg hz hp he (hgo e he))
+  have n3 : Nj self { s1 with edit := some { e with before := bf } } := n1.trans ⟨rfl, id⟩
   clear h1 n1 h2 hgo he hfg hf hf' hsee hb1 hse ho k0
-  generalize hs2 : ({ s1 with edit := some { e with before := c.before } } : core.engine.Engine) = s2 at *
-  have e2 : s2.edit = some { e with before := c.before } := by rw [← hs2]
+  generalize hs2 : ({ s1 with edit := some { e with before := bf } } : core.engine.Engine) = s2 at *
+  have e2 : s2.edit = some { e with before := bf } := by rw [← hs2]
   have p2 : s2.field = some place := by rw [← hs2]; exact hp
   have g2 : s2.view.fields.val[place.val]? = some g := by rw [← hs2]; exact hg
   have q2 : s2.view.question = none := by rw [← hs2]; exact q1
@@ -15850,7 +15892,7 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
     · rintro id label v ⟨rfl, rfl, hne, hm⟩
       rcases hh hm with h | ⟨h, h'⟩
       · right; left
-        refine ⟨q3, _, place, x, e3, p3, ?_, x1.trans (i3.trans hgi), trivial, x6 hm, by rw [x7, h], hne⟩
+        refine ⟨q3, _, place, x, e3, p3, ?_, x1.trans (i3.trans hgi), trivial, x6 hm, by rw [x7, h], fun he => hbf.elim (fun hb => hb he.symm) (fun hb => hne (he.trans hb))⟩
         dsimp only; rw [hF]
         simp only [vec_mk_val, slice_set_some, vec_slice_val]
         exact List.getElem?_set_self (lt_got g3)
@@ -15865,9 +15907,12 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
   refine K.bind (Q := fun f2 => ∃ o, f2 = { g' with mixed := m, good := o } ∧ (g'.good ≠ none → o ≠ none)) ?_ ?_
   · split
     · rename_i hcg
-      refine K.bind copied_some ?_
+      refine K.bind (Q := fun o => o ≠ none) ?_ ?_
+      · split
+        · exact K.ok (by simp)
+        · exact K.mono copied_some (fun _ _ ho => ho (is_some_ne hcg))
       intro o _ ho
-      exact K.ok ⟨o, rfl, fun _ => ho (is_some_ne hcg)⟩
+      exact K.ok ⟨o, rfl, fun _ => ho⟩
     · exact K.ok ⟨g'.good, rfl, id⟩
   rintro _ - ⟨o, rfl, o1⟩
   refine K.bind (hold_value _ _) ?_
@@ -15883,11 +15928,11 @@ theorem core.engine.edit.Engine.resume.kp (self : core.engine.Engine) (c : core.
     refine K.ok (low _ _ rfl rfl rfl rfl o1 m1 m2 ?_)
     simpa only [core.field.Control.value] using hc
 
-theorem core.engine.edit.Engine.resume_or_tell.kp (self : core.engine.Engine) (c : core.memory.Carried) :
-    K (core.engine.edit.Engine.resume_or_tell self c) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧
+theorem core.engine.edit.Engine.resume_or_tell.kp (self : core.engine.Engine) (c : core.memory.Carried) (waited : Bool) :
+    K (core.engine.edit.Engine.resume_or_tell self c waited) (fun r => Kp (hv self) (hv r) ∧ Nj self r ∧
       ∀ id label v, IsL id v c → Acc id label v (hv r)) := by
   unfold core.engine.edit.Engine.resume_or_tell
-  refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+  refine K.bind (core.engine.edit.Engine.resume.kp _ _ _) ?_
   rintro ⟨b, s1⟩ - ⟨h1, n1, h2⟩
   dsimp only at h1 n1 h2
   simp only [uncurry_any]
@@ -16801,7 +16846,7 @@ theorem core.engine.draw.Engine.drawn.kt (self : core.engine.Engine) (state : co
         have hq : view.question = none := by
           by_contra h; exact absurd (r10 h) (by simp)
         have m14 := c13 hq
-        refine K.mono (core.engine.edit.Engine.resume_or_tell.kp _ _) ?_
+        refine K.mono (core.engine.edit.Engine.resume_or_tell.kp _ _ _) ?_
         rintro s14 - ⟨h1, n1, h2⟩
         refine ⟨(m14.step h1 n1).out, (m14.step h1 n1).asks, (m14.step h1 n1).jl, (m14.step h1 n1).snd, ?_⟩
         intro id label v h
@@ -16966,7 +17011,7 @@ theorem core.engine.settings.Engine.settings_left.kp (self : core.engine.Engine)
     · have h0 := take_open ho (m := { self.memory with settings := { self.memory.settings with «open» := none, caret := none } }) rfl rfl
       split
       · exact K.ok ⟨h0.mono (fun _ _ _ h => ⟨h, rfl⟩), rfl⟩
-      · refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+      · refine K.bind (core.engine.edit.Engine.resume.kp _ _ _) ?_
         rintro ⟨b, s⟩ - ⟨h1, n1, h2⟩
         try dsimp only at h1 n1 h2
         refine K.ok ⟨?_, n1.1⟩
@@ -17108,7 +17153,7 @@ theorem core.engine.settings.Engine.log_left.kp (self : core.engine.Engine) (beh
     rw [hbo] at this
     exact this
   · rename_i c hbo
-    refine K.bind (core.engine.edit.Engine.resume.kp _ _) ?_
+    refine K.bind (core.engine.edit.Engine.resume.kp _ _ _) ?_
     rintro ⟨b1, s1⟩ - ⟨h1, n1, h2⟩
     try dsimp only at h1 n1 h2
     simp only [uncurry_any]
@@ -20718,8 +20763,13 @@ theorem core.engine.edit.Engine.enter_again.two {P : Two} {e' e : core.engine.En
   cases h
   unfold core.engine.edit.Engine.enter_again
   v_go
-theorem core.engine.edit.Engine.resume.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) :
-    V (Same.r P) (core.engine.edit.Engine.resume e' c) (core.engine.edit.Engine.resume e c) := by
+theorem core.engine.edit.Engine.before_now.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) (place : Std.Usize) :
+    V (fun a b => a = b) (core.engine.edit.Engine.before_now e' c place) (core.engine.edit.Engine.before_now e c place) := by
+  cases h
+  unfold core.engine.edit.Engine.before_now
+  v_go
+theorem core.engine.edit.Engine.resume.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) (waited : Bool) :
+    V (Same.r P) (core.engine.edit.Engine.resume e' c waited) (core.engine.edit.Engine.resume e c waited) := by
   cases h
   unfold core.engine.edit.Engine.resume
   v_go
@@ -20846,8 +20896,8 @@ theorem core.engine.draw.Engine.tell_refused.two {P : Two} {e' e : core.engine.E
   cases h
   unfold core.engine.draw.Engine.tell_refused
   v_go
-theorem core.engine.edit.Engine.resume_or_tell.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) :
-    V (Same.r P) (core.engine.edit.Engine.resume_or_tell e' c) (core.engine.edit.Engine.resume_or_tell e c) := by
+theorem core.engine.edit.Engine.resume_or_tell.two {P : Two} {e' e : core.engine.Engine} (h : Rel P e' e) (c : core.memory.Carried) (waited : Bool) :
+    V (Same.r P) (core.engine.edit.Engine.resume_or_tell e' c waited) (core.engine.edit.Engine.resume_or_tell e c waited) := by
   cases h
   unfold core.engine.edit.Engine.resume_or_tell
   v_go
