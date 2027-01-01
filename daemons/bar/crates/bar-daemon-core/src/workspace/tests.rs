@@ -20,6 +20,21 @@ fn reference_cleanup(request: &str) -> bool {
     request == format!("eval {}", compositor::release_prefix(PIN_PREFIX).unwrap())
 }
 
+/// Nothing is made, closed or placed for a caller that did not say where.
+#[test]
+fn a_request_without_its_parameters_is_refused() {
+    fn refused<P: serde::de::DeserializeOwned>(method: &str) {
+        let read = crate::protocol::decode_request::<P>(json!({}), method);
+        assert!(read.is_err(), "{method}");
+    }
+    refused::<Command>("workspace.command");
+    refused::<Create>("workspace.create");
+    refused::<wire::Close>("workspace.close");
+    refused::<Placement>("workspace.placement.apply");
+    refused::<Lease>("workspace.lease.release");
+    refused::<wire::Lookup>("workspace.operation.get");
+}
+
 #[tokio::test]
 async fn reads_skip_capabilities_and_pin_cleanup_retries_before_admission() {
     let fixture = Fixture::new().await;
