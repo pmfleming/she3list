@@ -101,11 +101,14 @@ fn desktop_application<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a
     Ok(entry)
 }
 
-/// One more in its part for every change. None of them ever goes back, so nobody takes two
-/// changes for none, also if the second one takes back the first.
+/// One more in its part for every change. As long as the daemon runs, no number that is made
+/// of them falls or comes back, so nobody takes two changes for none, also if the second one
+/// takes back the first.
 ///
-/// They begin at the time of the start. A daemon that was started again does not tell the
-/// numbers of the one before it.
+/// This holds within one life of the daemon and not beyond. Whoever watches loses his
+/// connection with it and reads everything again after that, whatever number he finds. They
+/// begin at the time of the start, so that the next daemon hardly ever tells a number of the
+/// one before it. But the clock may be set back, so nobody can rely on that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateRevision {
     catalog: u64,

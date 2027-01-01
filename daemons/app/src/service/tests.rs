@@ -26,10 +26,45 @@ async fn query_waiting_for_settings_does_not_block_resource_publication() {
         .expect("query projection should succeed");
 }
 
+/// Two changes at the same time, again and again, and somebody who watches. He may hear of both
+/// at once, but what he hears only grows, and the last number that he hears counts them both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn whoever_watches_two_changes_at_the_same_time_hears_them_in_order() {
+    use super::{StateRevision, tell};
+    let changes = tokio::sync::watch::channel(StateRevision::beginning(1000)).0;
+    let mut watcher = changes.subscribe();
+    let watching = async {
+        for _ in 0..1000 {
+            let mut heard = watcher.borrow_and_update().applications();
+            let both = heard + 2;
+            let together = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            for part in [
+                (|now| &mut now.catalog) as fn(&mut StateRevision) -> &mut u64,
+                |now| &mut now.runtime,
+            ] {
+                let (changes, together) = (changes.clone(), std::sync::Arc::clone(&together));
+                tokio::spawn(async move {
+                    together.wait().await;
+                    tell(&changes, part);
+                });
+            }
+            while heard != both {
+                watcher.changed().await.unwrap();
+                let now = watcher.borrow_and_update().applications();
+                assert!(now > heard && now <= both, "{now} after {heard}");
+                heard = now;
+            }
+        }
+    };
+    let limit = std::time::Duration::from_secs(30);
+    let watched = tokio::time::timeout(limit, watching).await;
+    watched.expect("every change is heard of");
+}
+
 /// Every change of any part, and every two of them together, make another number in each
 /// stream that is about the part, and in no other. Many at the same time are all counted.
 #[test]
-fn a_number_grows_with_every_change_and_never_comes_back() {
+fn a_number_grows_with_every_change_as_long_as_the_daemon_runs() {
     use super::{StateRevision, tell};
     type Part = fn(&mut StateRevision) -> &mut u64;
     const PARTS: [(Part, [u64; 3]); 4] = [
