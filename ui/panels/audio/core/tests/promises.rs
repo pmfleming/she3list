@@ -235,6 +235,35 @@ fn a_leap_that_is_pulled_back_leaves_the_mute() {
     }
 }
 
+/// `audio.level.leap`: a mute does not count. The first sound after it is counted from the
+/// level that it keeps, and not from silence.
+#[test]
+fn the_first_sound_after_a_mute_is_counted_from_what_it_keeps() {
+    let quiet = |it: &mut Told| (it.level, it.muted) = (Some(50), Some(true));
+    let mut m = panel_of(with(room(), "Box", quiet));
+    m.take(at(0));
+    assert_eq!(key(&mut m, LevelKey::Most), Turn::nothing());
+    for waits in [95, 90, 85] {
+        assert_eq!(key(&mut m, down()), Turn::nothing());
+        assert_eq!((m.hand.unwrap().typed, m.is_leap()), (Some(waits), true));
+    }
+    let sounds = Want::Level {
+        to: 80,
+        muted: Some(false),
+    };
+    assert_eq!(only(&key(&mut m, down())).want, sounds);
+    // The same with the pointer: 80% is no jump, and 81% is one.
+    for (level, wants) in [(80, Some(&sounds)), (81, None)] {
+        let mut m = panel_of(with(room(), "Box", quiet));
+        m.take(at(0));
+        let turn = m.grab(at(1), on(level));
+        assert_eq!(
+            (turn.asks.first().map(|it| &it.want), m.is_leap()),
+            (wants, wants.is_none())
+        );
+    }
+}
+
 /// `audio.level.leap`: what was asked and done, and is told quieter since, was changed by
 /// somebody else. The 30% count from there.
 #[test]

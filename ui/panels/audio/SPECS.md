@@ -275,7 +275,7 @@ itself: only the next move may be within 30% again. Escape forgets it: nothing w
 nothing has to be brought back. A pull away from the waves to a level that was much louder
 waits too. When Escape, or going to another thing, brings back what was there before, that
 is asked for at once, however loud: it was heard a moment ago. A mute does not count: what is
-muted has the level that it keeps.
+muted has the level that it keeps, so the first sound after a mute is counted from that.
 
 **A click is no pull.** The pointer that goes down on a wave far above the level and lets go there
 sets nothing yet: the level stays in the hand, and the line says "Much louder · Enter or click
@@ -578,6 +578,8 @@ Four more were found in a review. The owner answered them on 1 January 2027.
 11. **Shall a quick click that is a jump set it at once?** "It waits". Built: the line says "Much
    louder · Enter or click again sets 90%". A pull works as before. See "The level" in section 1,
    and `audio.level.click`.
+12. **From where is the first sound after a mute counted?** "From the level that it keeps". It was
+   built so. Muted at 50%, it can sound again at 80% at once, and 100% waits.
 
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
