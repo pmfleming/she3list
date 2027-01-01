@@ -6,7 +6,7 @@ Bridge remains default; this contract does not approve deployment or rollout.
 
 `battery.display` is projected by `presentation::battery` at the producer's existing
 battery observation boundary. `percentage`, `power`, `health` and `cycles` are
-unit-bearing labels. `estimate` is a native duration label or null when unavailable
+unit-bearing labels. `estimate` is a native duration label, or absent when unavailable
 or plugged without charging. Missing/invalid power is `— W`, including when
 `power_available` is false; an available true zero remains `0.0 W`. Zero health
 and cycles remain known observations. The raw fields remain available to retained
@@ -19,12 +19,12 @@ calibration, critical policy and operation admission are unchanged.
 
 Audio/brightness availability and native percentage fields already exist. OSD
 consumers require an available finite numeric reading in its native 0–100 range
-before labeling it; missing/null/nonfinite/invalid values are unavailable, not 0%.
-The geometric clamp remains UI-owned. Keyboard-backlight null is not a reading.
+before labeling it; missing/nonfinite/invalid values are unavailable, not 0%.
+The geometric clamp remains UI-owned. An absent keyboard backlight is not a reading.
 
 ## Manual profile cycle
 
-`power_profile.next_manual_profile` is an optional explicit target (null when no
+`power_profile.next_manual_profile` is an optional explicit target (absent when no
 cycle is possible). The native order is power-saver → balanced → performance →
 power-saver, restricted to advertised supported members. At least two distinct
 members and a known, advertised current member are required. Extension names remain
@@ -55,7 +55,7 @@ Source witnesses, not newly executed hardware reproducers:
 
 These pre-existing paths are unchanged in this checkpoint. A follow-up must carry
 native percentage validity (and finite health validity) through acquisition,
-aggregation, display and gauge, with matched serializer/Qt fixtures. It must
+aggregation, display and gauge, with matching tests of both sides. It must
 explicitly preserve conservative warning/critical, calibration and admission
 behavior rather than treating invalid telemetry as healthy or casually changing
 `available`. Required fake-provider cases: missing/zero/negative/nonfinite
@@ -67,7 +67,7 @@ that row passes, this is not complete CQ-10 qualification.
 
 Unit/native point-to-point fake-PowerProfiles tests cover eligibility, removed
 target and hold preservation alongside the existing automation/failure suite.
-Production serializers supply checked frontend protocol/read/control companions.
+The facts are types in `api/bar`, and the tests of both sides use the same examples.
 Actual Qt tests exercise tooltip/gauge/OSD unknown and zero, charge-state marks,
 disabled cycling, one captured command, stale publications and explicit retry.
 These are private correctness checks, not hardware, installed-session, durable

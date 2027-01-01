@@ -134,7 +134,7 @@ Providers implement capability traits so read-only sources never advertise write
 
 ## Verification
 
-- checked bar-api fixture shared with Shelllist;
+- the types of `api/bar`, shared with the shell;
 - parser tests for timed, timezone-aware, all-day, escaped, and folded iCalendar values;
 - range bounds and todo persistence tests;
 - provider contract tests as network providers arrive;

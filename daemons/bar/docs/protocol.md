@@ -1,12 +1,8 @@
-# bar-api v1
+# bar-api, version 2
 
-Every method response is an envelope:
-
-```json
-{"protocol":"bar-api","version":1,"ok":true,"data":{}}
-```
-
-Failures use `ok:false` and an `error` object containing stable `code` and human-readable `message` fields.
+The messages are types in `api/bar`, with their fields and limits; this file has what the
+types do not say. Every method answers with its result or with a refusal. A refusal has a
+stable `code` (`ErrorCode`) and a `message` for a person, whose words may change.
 
 ## JSONL transport
 
@@ -73,7 +69,7 @@ Battery methods operate on the native ThinkPad threshold interface. `battery.set
 
 The `power-sleep.changed` domain exposes systemd-logind suspend/hibernate capability strings, `PrepareForSleep` state, and current inhibitors. `powerSleep.lock`, `powerSleep.suspend`, and `powerSleep.hibernate` target the current logind session; both sleep actions request a session lock first. See [`power-sleep.md`](power-sleep.md).
 
-Run `bar-daemon debug protocol-registry` for canonical parameter examples. `media.operation` accepts `play-pause`, `play`, `pause`, `stop`, `next`, `previous`, `cycle`, `seek`, `select`, `automatic`, and `set-mode`. `cycle` selects the next discovered MPRIS player without invoking playback. `seek` requires a nonzero `offset_seconds` between -86400 and 86400 and calls the MPRIS relative `Seek` method. Playback and seek operations target `player_id` when supplied and otherwise use the daemon's current active-player policy.
+The `example` of every method is in `api/bar`; `bar-daemon debug protocol-registry` prints them. `media.operation` accepts `play-pause`, `play`, `pause`, `stop`, `next`, `previous`, `cycle`, `seek`, `select`, `automatic`, and `set-mode`. `cycle` selects the next discovered MPRIS player without invoking playback. `seek` requires a nonzero `offset_seconds` between -86400 and 86400 and calls the MPRIS relative `Seek` method. Playback and seek operations target `player_id` when supplied and otherwise use the daemon's current active-player policy.
 
 `select` requires a currently discovered `player_id` and pins it without invoking
 playback. `automatic` clears the pin. `set-mode` requires a current `player_id`
@@ -83,7 +79,7 @@ and `mode` of `automatic`, `tracks` or `seek`; it also invokes no playback.
 carry nullable `source: {url, service}` and `content_type_source`
 (`unknown`, `mpris`, `url`). The source URL is validated player-supplied metadata,
 not a fetch/open instruction; service keys are nullable presentation hints.
-These are additive v1 fields/operations. See [media source metadata](media.md)
+See [media source metadata](media.md)
 for recognition rules, URL privacy and compatibility. Unknown mode values and
 disappeared player IDs are rejected.
 
