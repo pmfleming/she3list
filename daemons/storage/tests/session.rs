@@ -23,9 +23,10 @@ use std::{
 use storage_api::{
     StorageDaemon,
     model::{
-        BegunBy, Candidate, Category, Doing, Kind, Policy, Reason, Run, State, Trigger, Usage, Work,
+        BegunBy, Candidate, Category, Doing, Held, Kind, Policy, Reason, Run, State, Trigger,
+        Usage, Work,
     },
-    params::CleanParams,
+    params::{CleanParams, MOST_OWNERS},
     refusals::{Busy, NotCleaned},
     storage::{Cancel, Clean, History, Inventory, Scan, SetPolicy, State as GetState},
 };
@@ -38,6 +39,8 @@ type Peer = peer::Peer<StorageDaemon>;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_storage-daemon");
 const SESSION: &str = "0b5e7c1a-1111-4222-8333-944455556666";
+/// Files that take longer to remove than it takes to see that the first one has gone.
+const MANY: usize = 20_000;
 
 /// Ends with the test, also with one that fails.
 struct Process(Child);
@@ -161,6 +164,38 @@ impl Home {
         Ok(self.command(Some(word)).output()?)
     }
 
+    /// Runs it where no file can become larger than a few kilobytes, as if the disk were
+    /// full for anything more than that.
+    fn spawn_short_of_space(&self) -> Result<Process> {
+        let usual = self.command(None);
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "trap '' XFSZ; ulimit -f 4; exec \"$0\"", PROGRAM])
+            .envs(
+                usual
+                    .get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(Process(command.spawn()?))
+    }
+
+    /// Gives the agent session so many files that removing them takes a while, and says
+    /// which one goes first.
+    fn fill_agent_session(&self) -> Result<PathBuf> {
+        let folder = self.agent_session().join("scratchpad");
+        for number in 0..MANY {
+            fs::write(folder.join(format!("{number:05}")), "")?;
+        }
+        Ok(folder.join("00000"))
+    }
+
+    fn left_in_agent_session(&self) -> Result<usize> {
+        Ok(fs::read_dir(self.agent_session().join("scratchpad"))?.count())
+    }
+
     /// Runs it as the unit does, without a word.
     fn spawn(&self) -> Result<Process> {
         let path = self.path("log");
@@ -217,15 +252,39 @@ impl Home {
 }
 
 async fn settled(peer: &mut Peer) -> Result<State> {
+    settled_within(peer, PATIENCE).await
+}
+
+async fn settled_within(peer: &mut Peer, patience: Duration) -> Result<State> {
     let started = Instant::now();
     loop {
         let state = state_of(peer).await?;
         if state.work.is_none() {
             return Ok(state);
         }
-        ensure!(started.elapsed() < PATIENCE, "{:?} goes on", state.work);
+        ensure!(started.elapsed() < patience, "{:?} goes on", state.work);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+async fn gone(path: &Path) -> Result<()> {
+    let started = Instant::now();
+    while path.exists() {
+        ensure!(started.elapsed() < PATIENCE, "{} stays", path.display());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    Ok(())
+}
+
+/// Measures, and says what a cleanup of the agent session has to name.
+async fn measured(home: &Home, peer: &mut Peer) -> Result<CleanParams> {
+    peer.call::<Scan>(&()).await?.unwrap();
+    let state = settled(peer).await?;
+    ensure!(state.error.is_none(), "{:?}", state.error);
+    Ok(CleanParams {
+        revision: state.inventory.context("no inventory")?,
+        owners: Some(vec![home.agent_session()]),
+    })
 }
 
 async fn state_of(peer: &mut Peer) -> Result<State> {
@@ -316,6 +375,16 @@ async fn what_breaks_a_rule_or_is_not_what_was_shown_is_refused() -> Result<()> 
             },
         ),
         (
+            vec![owner.clone(); MOST_OWNERS + 1],
+            Refused::Invalid {
+                field: field_name!("owners"),
+                rule: Rule::Length {
+                    least: 1,
+                    most: MOST_OWNERS as u32,
+                },
+            },
+        ),
+        (
             vec![owner.clone()],
             Refused::Said(NotCleaned::UnknownOwner { owner }),
         ),
@@ -326,18 +395,57 @@ async fn what_breaks_a_rule_or_is_not_what_was_shown_is_refused() -> Result<()> 
         };
         assert_eq!(peer.call::<Clean>(&asked).await?, Err(expected));
     }
-    let policy = Policy {
+    // A number out of its range, one that does not go with another, a list that is too
+    // long and a path that is none. All of them would switch something on.
+    let armed = Policy {
         auto_enabled: true,
-        target_free_gib: 50,
         ..Policy::default()
     };
-    let refused = Refused::Invalid {
-        field: field_name!("target_free_gib"),
-        rule: Rule::Against {
-            other: field_name!("min_free_gib"),
-        },
-    };
-    assert_eq!(peer.call::<SetPolicy>(&policy).await?, Err(refused));
+    for (policy, field, rule) in [
+        (
+            Policy {
+                warm_hours: 0,
+                ..armed.clone()
+            },
+            field_name!("warm_hours"),
+            Rule::Range {
+                least: 1,
+                most: 720,
+            },
+        ),
+        (
+            Policy {
+                target_free_gib: 50,
+                ..armed.clone()
+            },
+            field_name!("target_free_gib"),
+            Rule::Against {
+                other: field_name!("min_free_gib"),
+            },
+        ),
+        (
+            Policy {
+                excluded_projects: vec!["/kept".into(); 129],
+                ..armed.clone()
+            },
+            field_name!("excluded_projects"),
+            Rule::Length {
+                least: 0,
+                most: 128,
+            },
+        ),
+        (
+            Policy {
+                excluded_projects: vec!["/kept/../other".into()],
+                ..armed
+            },
+            field_name!("excluded_projects"),
+            Rule::Form,
+        ),
+    ] {
+        let refused = Err(Refused::Invalid { field, rule });
+        assert_eq!(peer.call::<SetPolicy>(&policy).await?, refused);
+    }
     let state = state_of(&mut peer).await?;
     assert_eq!(state.policy, Policy::default());
     assert_eq!((state.work, state.inventory), (None, Some(revision)));
@@ -388,6 +496,223 @@ async fn work_goes_on_without_its_caller_until_somebody_cancels_it() -> Result<(
     assert_ne!(complete, state.inventory);
     let inventory = peer.call::<Inventory>(&()).await?.unwrap();
     assert!(inventory.is_some_and(|it| it.complete));
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn a_cleanup_that_is_cancelled_stops_where_it_is_and_is_finished_later() -> Result<()> {
+    let home = Home::new()?;
+    let first = home.fill_agent_session()?;
+    let (daemon, mut peer) = home.start().await?;
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    gone(&first).await?;
+    assert_eq!(peer.call::<Cancel>(&()).await?, Ok(true));
+    let state = settled(&mut peer).await?;
+    let run = peer.call::<History>(&()).await?.unwrap().remove(0);
+    assert!(run.cancelled && !run.timed_out, "{run:?}");
+    let left = home.left_in_agent_session()?;
+    // The notes are one file more.
+    assert!(left > 0 && left + run.removed == MANY + 1, "{left} {run:?}");
+    assert_eq!(run.partial, [home.agent_session()]);
+    assert_eq!(state.interrupted.len(), 1);
+    // Nothing more goes until somebody asks for it, and then the rest does.
+    let asked = measured(&home, &mut peer).await?;
+    assert_eq!(home.left_in_agent_session()?, left);
+    peer.call::<Clean>(&asked).await?.unwrap();
+    let state = settled(&mut peer).await?;
+    let run = peer.call::<History>(&()).await?.unwrap().remove(0);
+    assert_eq!(run.resumed, [home.agent_session()], "{run:?}");
+    assert!(!home.agent_session().exists() && state.interrupted.is_empty());
+    end(daemon).await
+}
+
+#[tokio::test]
+async fn a_stop_during_a_cleanup_ends_it_and_begins_no_other_one() -> Result<()> {
+    let home = Home::new()?;
+    let first = home.fill_agent_session()?;
+    let (daemon, mut peer) = home.start().await?;
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    peer.call::<SetPolicy>(&armed).await?.unwrap();
+    let asked = measured(&home, &mut peer).await?;
+    peer.call::<Clean>(&asked).await?.unwrap();
+    gone(&first).await?;
+    end(daemon).await?;
+    let left = home.left_in_agent_session()?;
+    let history = state::history(&home.config);
+    assert_eq!(history.len(), 1, "{history:?}");
+    let run = &history[0];
+    assert!(run.trigger == Trigger::Manual && run.cancelled, "{run:?}");
+    assert!(left > 0 && left + run.removed == MANY + 1, "{left} {run:?}");
+    // The next daemon knows what was left, and leaves it until somebody asks.
+    let (daemon, mut peer) = home.start().await?;
+    assert_eq!(state_of(&mut peer).await?.interrupted.len(), 1);
+    end(daemon).await?;
+    assert_eq!(home.left_in_agent_session()?, left);
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_room_for_it_a_policy_changes_nothing_and_an_old_plan_is_not_taken() -> Result<()> {
+    let home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    let policy = |retention_days| Policy {
+        retention_days,
+        ..Policy::default()
+    };
+    peer.call::<SetPolicy>(&policy(20)).await?.unwrap();
+    let old = measured(&home, &mut peer).await?;
+    end(daemon).await?;
+    let changed = Err(Refused::Said(NotCleaned::PreviewChanged));
+    // There is no room for a policy with much in it.
+    let daemon = home.spawn_short_of_space()?;
+    let mut peer = home.peer().await?;
+    let kept = PathBuf::from(format!("/{:0>100}", 1));
+    let armed = Policy {
+        shutdown_enabled: true,
+        excluded_projects: vec![kept; 128],
+        ..policy(21)
+    };
+    let refused = peer.call::<SetPolicy>(&armed).await?;
+    assert!(
+        matches!(refused, Err(Refused::Failed { .. })),
+        "{refused:?}"
+    );
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, policy(20));
+    assert_eq!(state.inventory.as_ref(), Some(&old.revision));
+    end(daemon).await?;
+    let (daemon, mut peer) = home.start().await?;
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, policy(20));
+    assert_eq!(state.inventory.as_ref(), Some(&old.revision));
+    end(daemon).await?;
+    // There is room for this one, and none for the inventory with its plan.
+    let daemon = home.spawn_short_of_space()?;
+    let mut peer = home.peer().await?;
+    let saved = peer.call::<SetPolicy>(&policy(21)).await?;
+    assert_eq!(saved, Ok(policy(21)));
+    assert_eq!(peer.call::<Clean>(&old).await?, changed);
+    let shown = state_of(&mut peer).await?.inventory.unwrap();
+    assert_ne!(shown, old.revision);
+    let unsaved = CleanParams {
+        revision: shown,
+        ..old.clone()
+    };
+    assert_eq!(peer.call::<Clean>(&unsaved).await?, changed);
+    end(daemon).await?;
+    // The next daemon has room again. The old plan is still not one of this policy.
+    let (daemon, mut peer) = home.start().await?;
+    let state = state_of(&mut peer).await?;
+    assert_eq!(state.policy, policy(21));
+    assert_eq!(peer.call::<Clean>(&old).await?, changed);
+    assert!(home.agent_session().exists());
+    assert!(peer.call::<History>(&()).await?.unwrap().is_empty());
+    let planned = CleanParams {
+        revision: state.inventory.unwrap(),
+        ..old
+    };
+    peer.call::<Clean>(&planned).await?.unwrap();
+    assert_eq!(settled(&mut peer).await?.error, None);
+    assert!(!home.agent_session().exists());
+    end(daemon).await
+}
+
+/// The most of everything that a scan lists, with paths of this length.
+fn at_the_bounds(length: usize) -> Snapshot {
+    let path = |number: usize| PathBuf::from(format!("/{number:0>0$}", length - 1));
+    let candidate = |number: usize| Candidate {
+        bytes: u64::MAX,
+        newest: u64::MAX,
+        fingerprint: u64::MAX,
+        protected: true,
+        activity_blocked: true,
+        units: (number % 3 == 2).then_some(100_000),
+        reason: Reason::Held(Held::NotMeasured("x".repeat(40))),
+        ..Candidate::of(
+            path(number),
+            path(number),
+            [
+                Kind::CargoRegistry,
+                Kind::AgentScratch,
+                Kind::CargoIncremental,
+            ][number % 3],
+        )
+    };
+    let usage = |number| Usage {
+        path: path(number),
+        category: Category::ManagedElsewhere,
+        bytes: u64::MAX,
+        partial: true,
+        unreadable: usize::MAX,
+        measured_at: u64::MAX,
+    };
+    Snapshot {
+        revision: format!("{}-{}", u128::from(u64::MAX), u32::MAX),
+        scanned_at: u64::MAX,
+        usage: (0..4096).map(usage).collect(),
+        candidates: (0..3 * 4096).map(candidate).collect(),
+        errors: vec!["x".repeat(length + 100); 64],
+        observation_notes: vec!["x".repeat(length + 100); 16],
+        ..Snapshot::default()
+    }
+}
+
+#[tokio::test]
+async fn an_inventory_with_the_most_of_everything_arrives() -> Result<()> {
+    let home = Home::new()?;
+    // Longer than any path of a cache in a real home folder: about 300 letters, twice.
+    let most = at_the_bounds(300);
+    state::save_snapshot(&home.config, &most)?;
+    let (daemon, mut peer) = home.start().await?;
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert!(inventory == Some(most.inventory()), "another inventory");
+    end(daemon).await?;
+    // What no answer could hold is not kept, and leaves what there is.
+    let refused = state::save_snapshot(&home.config, &at_the_bounds(4000));
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("exceeds limit"), "{refused}");
+    let kept = state::snapshot(&home.config).context("no inventory")?;
+    assert!(kept.inventory() == most.inventory(), "another inventory");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_inventory_that_is_too_large_is_an_error_and_the_last_one_stays() -> Result<()> {
+    let mut home = Home::new()?;
+    let (daemon, mut peer) = home.start().await?;
+    let before = measured(&home, &mut peer).await?;
+    end(daemon).await?;
+    // Fewer agent sessions than are listed, each with a path as long as paths can be.
+    let uid = rustix::process::getuid().as_raw();
+    let mut root = home.path("long");
+    while root.as_os_str().len() < 3600 {
+        root.push("x".repeat(250));
+    }
+    root.push(format!("claude-{uid}"));
+    let project = root.join("-p");
+    fs::create_dir_all(&project)?;
+    let enough = 16 * 1024 * 1024 / (2 * project.as_os_str().len());
+    assert!(enough < 4096);
+    for number in 0..enough {
+        let session = format!("{number:08x}-1111-4222-8333-944455556666");
+        fs::create_dir(project.join(session))?;
+    }
+    home.config.agent_scratch = Some(root);
+    home.configure()?;
+    let (daemon, mut peer) = home.start().await?;
+    peer.call::<Scan>(&()).await?.unwrap();
+    // Every one is looked for among all processes of this machine, which takes a while.
+    let state = settled_within(&mut peer, 6 * PATIENCE).await?;
+    let error = state.error.context("it was kept")?;
+    assert!(error.contains("exceeds limit"), "{error}");
+    // Everything else goes on, with what was known before.
+    assert_eq!(state.inventory, Some(before.revision));
+    let inventory = peer.call::<Inventory>(&()).await?.unwrap();
+    assert_eq!(inventory.context("no inventory")?.candidates.len(), 21);
     end(daemon).await
 }
 
