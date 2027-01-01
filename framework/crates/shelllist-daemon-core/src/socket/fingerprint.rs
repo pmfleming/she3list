@@ -28,6 +28,7 @@ const CORE: &[(&str, &str)] = sources![
     "jsonl_request.rs",
     "jsonl_wire.rs",
     "lib.rs",
+    "made_up.rs",
     "operation.rs",
     "protocol.rs",
     "socket/body.rs",

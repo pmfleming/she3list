@@ -15,6 +15,7 @@ mod endpoint;
 mod envelope;
 mod file;
 mod jsonl_wire;
+mod made_up;
 mod operation;
 mod protocol;
 pub mod socket;
