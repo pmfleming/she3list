@@ -85,6 +85,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `selected`, `active`, `current` | `chosen` |
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
 | `loading`, `pending`, `running`, `looking` | `busy` |
+| `part` | `id`. The component makes the `Part`. |
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `held`, `searching` | `editing` |
 | `blocked` | `locked` |
@@ -99,6 +100,18 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `title`, `label`, `caption`, `heading` | `name` |
 | `picture`, `things` | `pieces` |
 | `on_click`, `on_press`, `callback`, `handler` | `reporter` |
+
+## Names that no variant has
+
+The test reads the names of the variants too, but not by the table above: what is a field of one
+thing is often the kind of another.
+
+| Not | But |
+|---|---|
+| `Looking`, `Running` | `Busy` |
+| `Lit` | `Moving`, if it moves on by itself |
+| `Dead` | `Away` |
+| `Blocked` | the field `locked`, with the reason |
 
 ## Where a word that is not used says something else
 
@@ -166,7 +179,7 @@ here until the owner has decided, and a new component takes the word that is in 
 
 | Field | Type | Why |
 |---|---|---|
-| `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. Not decided. |
+| `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. |
 | `Strip::buttons` | `Vec<(Sign, bool)>` | A picture of buttons. Nobody can press them. |
 | `StatusData::enter` | `Option<Enter>` | It also says what Enter does, and why it does nothing now. |
 | `Kind::Option::chosen`, `Kind::Row::chosen`, `Kind::Thing::chosen` | `bool` | Each says of itself whether it is the one. |

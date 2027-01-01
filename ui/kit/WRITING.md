@@ -129,7 +129,7 @@ panel ask after every step. Nothing finds a picture that is no field and comes a
 | Rule | What holds it |
 |---|---|
 | Every component is declared, and every other file says what it holds. | `every_component_is_declared` in `tests/rules.rs` |
-| Fields keep to WORDS.md, with the type that is there. | `fields_keep_to_the_words`, the same file. It reads every public field of every file, and no name of a method. |
+| Fields keep to WORDS.md, with the type that is there. | `fields_keep_to_the_words`, the same file. It reads every public field of every file, the names of variants, and what the methods of a component are called and take. A word with the right type that means something else is found by nothing. |
 | What is in WORDS.md as a word that is no share, or as a `bool` of its own, means what the line says. | Nothing. The test asks for the line, and who reads it has to agree. |
 | Every component has a test that draws it or asks what it says. | `every_component_has_a_test`, the same file. Whether the test asks enough, nothing says. |
 | Only `declare.rs` gives an element a role, a name and a press. | Clippy, with `ui/clippy.toml`, in every crate below `ui`. `tests/closed.rs` tries each path that is closed, and names the files that may open them. What a new GPUI adds is found by nobody: the head of `ui/clippy.toml` says where to look. |
