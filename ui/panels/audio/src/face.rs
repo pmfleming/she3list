@@ -92,6 +92,7 @@ impl Audio {
         let model = &self.model;
         let (art, hue) = portrait_of(thing);
         let mut row = RowData::new(thing.id.0, art, hue, string(&thing.told.name));
+        row.note = self.voice().apart(thing).into();
         let empty = thing.told.empty;
         row.live = model.is_used(thing.id);
         row.quiet = empty && !row.live;
@@ -135,6 +136,20 @@ impl Audio {
 
     // ---- The picture ----
 
+    /// A seat with what tells its thing from another of its name: under the name, where it is
+    /// not cut, or behind it if something else stands there.
+    fn told_apart(&self, mut seat: Seat, id: ThingId) -> Seat {
+        let Some(thing) = self.model.thing(id) else {
+            return seat;
+        };
+        let apart = self.voice().apart(thing);
+        if seat.note.is_empty() {
+            seat.name = string(&thing.told.name).into();
+            seat.note = apart.into();
+        }
+        seat
+    }
+
     /// A program on the picture of a device.
     fn program(&self, id: ThingId, chosen: &Thing) -> Option<Place> {
         let model = &self.model;
@@ -145,7 +160,7 @@ impl Audio {
             icon: art.into(),
             hue,
             live: false,
-            name: string(&thing.told.name).into(),
+            name: self.voice().name(id).into(),
             sign: None,
             note: SharedString::default(),
             tone: Tone::Plain,
@@ -219,6 +234,7 @@ impl Audio {
         if marked {
             seat.stand = Stand::Marked;
         }
+        let seat = self.told_apart(seat, id);
         Some(Place { seat, wire, jack })
     }
 
@@ -320,6 +336,10 @@ impl Audio {
                 () if goal == Goes::Away => Stand::Aside,
                 () => Stand::Plain,
             },
+        };
+        let seat = match goal {
+            Goes::To(id) => self.told_apart(seat, id),
+            _ => seat,
         };
         Place { seat, wire, jack }
     }
@@ -818,7 +838,7 @@ impl Looks for Audio {
         PageLook {
             head: Some(HeadLook {
                 tile: Tile::Icon(art.into(), hue),
-                name: string(&thing.told.name).into(),
+                name: self.voice().name(thing.id).into(),
                 state: Some((says.into(), lamp)),
             }),
             blocks: vec![Block::Stage(StageLook {
@@ -903,8 +923,11 @@ impl Looks for Audio {
     }
 
     fn names(&self) -> Vec<String> {
+        // What tells two of one name apart can be as long as a name.
         let things = self.model.things.iter();
-        things.map(|it| string(&it.told.name)).collect()
+        things
+            .flat_map(|it| [string(&it.told.name), self.voice().apart(it)])
+            .collect()
     }
 
     fn seen(&self, engine: &Engine) {

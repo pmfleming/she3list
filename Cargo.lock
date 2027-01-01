@@ -681,6 +681,7 @@ dependencies = [
  "kit",
  "kit-core",
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

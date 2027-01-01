@@ -19,6 +19,7 @@ use audio_core::news::Turn;
 use audio_core::seam::*;
 use audio_core::seats::{SEATS, window};
 use audio_core::show::{End, Stage, Why, Word};
+use audio_core::twin::{Twin, called};
 use audio_core::wish::{Walk, Wish};
 use common::*;
 use proptest::prelude::*;
@@ -129,8 +130,12 @@ fn a_state() -> impl Strategy<Value = State> {
                 told.plays = does != 0 && (told.plays || plays);
                 told.listens = does < 2 || told.listens;
                 told.hears = key(microphones[hears]).filter(|_| told.listens);
-                if does == 7 {
-                    told.name = Vec::new();
+                match does {
+                    7 => told.name = Vec::new(),
+                    // Two of one name, and perhaps of one title.
+                    6 => told.name = text("Web"),
+                    5 => (told.name, told.full) = (text("Web"), text("Tides")),
+                    _ => {}
                 }
                 told.paused = paused;
                 told.at = key(outputs[at]);
@@ -344,7 +349,28 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
             prop_assert!(a.id != b.id, "two rows have one number");
             prop_assert!(a.told.kind != b.told.kind || a.told.key != b.told.key);
         }
-        prop_assert!(m.service == Service::New || told.things.contains(&a.told));
+        let mut of = told.things.iter().filter(|it| it.key == a.told.key);
+        let is = |it: &Told| {
+            let name = called(it);
+            *it == Told {
+                name: it.name.clone(),
+                ..a.told.clone()
+            } && name == a.told.name
+        };
+        prop_assert!(m.service == Service::New || of.any(is));
+        // audio.name.own
+        prop_assert!(!a.told.name.is_empty());
+        let same = m.things.iter().filter(|it| it.told.name == a.told.name);
+        let mut same: Vec<_> = same.filter(|it| it.id != a.id).collect();
+        prop_assert_eq!(same.is_empty(), a.twin == Twin::Alone);
+        same.retain(|b| match (a.twin, b.twin) {
+            (Twin::Kind, Twin::Kind) => a.told.kind == b.told.kind,
+            (Twin::Link, Twin::Link) => a.told.link == b.told.link,
+            (Twin::Full, Twin::Full) => a.told.full == b.told.full,
+            (Twin::Number(a), Twin::Number(b)) => a == b,
+            _ => true,
+        });
+        prop_assert!(same.is_empty(), "{:?} and {same:?} look the same", a);
     }
     if m.service != Service::New {
         prop_assert_eq!(m.things.len(), told.things.len());

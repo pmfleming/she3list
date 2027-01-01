@@ -363,8 +363,9 @@ What to know about the engine before you begin:
 - A command at a row (`Place::Row`) is seen and works only while the marker is on that row.
   A button that every row has, such as the plus of a found place, is a command of the bar
   with a look that hides it there (`CommandLook`).
-- `Block::Stage` is a page that is one picture with several fields on it, each with its place.
-  `Looks::scene` draws what lies under them, buttons included. It gets smaller as a whole on a
+- `Block::Stage` is a page that is one picture with fields and buttons on it, each with its
+  place. A button there is a command like any other: its name and its reason come from it.
+  `Looks::scene` draws what lies under them, and tells it in words. It gets smaller as a whole on a
   low screen; what the hand reports has to be measured against the size it was drawn for.
 - In the narrow list the letter of a command of the page first opens the page and names
   the command. Only the second press does it.

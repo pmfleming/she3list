@@ -17,6 +17,7 @@ use audio_core::text::Text;
 use frame::Looks as _;
 use frame::PanelView;
 use frame::looks::ListLook;
+use frame::unsaid::{nothing_unsaid, watch};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -37,6 +38,9 @@ use crate::picture;
 use crate::pretend::Pretend;
 use crate::said::Hears;
 use crate::source::Source;
+
+#[path = "../../../kit/tests/tree/mod.rs"]
+mod tree;
 
 /// The made-up daemon, and a list of what it was asked.
 struct Watched {
@@ -117,6 +121,7 @@ impl Desk {
             asked: asked.clone(),
             levels: levels.clone(),
         });
+        watch();
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
             let mut view = crate::audio(source, Instead::new(), cx);
@@ -520,8 +525,27 @@ impl Desk {
         });
     }
 
+    /// `audio.name.own`: no two things that a screen reader is told of go by one name.
+    fn check_names(&mut self, step: &str) {
+        let things = tree::named(&tree::tree(&mut self.cx()));
+        // The line at the bottom is a sentence. It can be one name alone.
+        let things = things
+            .into_iter()
+            .filter(|it| tree::said(&it.1, "role") != "Status");
+        let mut names: Vec<_> = things.map(|it| it.0).collect();
+        names.retain(|it| !it.is_empty());
+        names.sort_unstable();
+        let twice = names.windows(2).find(|it| it[0] == it[1]);
+        assert_eq!(twice, None, "after {step}");
+    }
+
     /// The record, the engine and the screen say the same.
     fn check(&mut self, step: &str) {
+        // What sleeps says why, and what is told is what is there, each by a name of its own.
+        nothing_unsaid(&format!("after {step}"));
+        let apart = tree::apart(&mut self.cx());
+        assert!(apart.is_empty(), "after {step}: {}", apart.join("\n"));
+        self.check_names(step);
         // What is due stays ahead. Otherwise the panel would wake without an end, or say
         // at once that an answer did not come.
         self.app.read(|cx| {
@@ -1155,6 +1179,66 @@ fn what_is_outside_the_panel_says_whether_it_opens() {
     assert_eq!(desk.asked(), []);
 }
 
+// ---- Two of one name ----
+
+/// `audio.name.own`: a program that plays twice, and two monitors of one make.
+#[test]
+fn two_of_one_name_are_told_apart_wherever_they_are_named() {
+    let mut all = Pretend::morning();
+    for key in ["monitor", "monitor-2"] {
+        all.comes(key);
+    }
+    for key in ["burrow", "burrow-2"] {
+        all.plays(key);
+    }
+    let mut desk = Desk::before(all);
+    let notes = desk.look(|it| {
+        let things = it.panel().model.things.iter();
+        let notes = things.map(|thing| it.panel().row_look(thing).note.to_string());
+        notes.collect::<Vec<_>>()
+    });
+    let own = [
+        "",
+        "HDMI or DisplayPort",
+        "USB",
+        "",
+        "A talk about tides",
+        "Weekly round",
+    ];
+    assert_eq!(notes.iter().filter(|it| !it.is_empty()).count(), 4);
+    assert!(own.iter().all(|it| notes.iter().any(|note| note == it)));
+    let both = "Burrow, A talk about tides and Burrow, Weekly round play here";
+    assert_eq!(desk.says(), both);
+
+    let named = |desk: &mut Desk, role: &str| {
+        let things = tree::named(&tree::tree(&mut desk.cx()));
+        let of = things
+            .into_iter()
+            .filter(|it| tree::said(&it.1, "role") == role);
+        of.map(|it| it.0).collect::<Vec<_>>()
+    };
+    let id = desk.look(|it| {
+        let mut things = it.panel().model.things.iter();
+        let usb = things.find(|it| string(&it.told.key) == "monitor-2");
+        usb.unwrap().id.0
+    });
+    desk.click(&format!("row-{id}")).keys("enter");
+    for (role, name) in [
+        ("ListItem", "Desk monitor, USB"),
+        ("ListItem", "Desk monitor, HDMI or DisplayPort"),
+        ("Button", "Play on Desk monitor, USB"),
+        ("Slider", "Level of Desk monitor, USB"),
+        ("Switch", "Sound of Desk monitor, USB"),
+        ("Image", "What plays, beside Desk monitor, USB"),
+    ] {
+        let all = named(&mut desk, role);
+        assert!(all.iter().any(|it| it == name), "no {role} {name}: {all:?}");
+    }
+    // One of them alone needs no more than its name.
+    desk.change(|it| it.goes("monitor"));
+    assert!(named(&mut desk, "ListItem").contains(&"Desk monitor".to_owned()));
+}
+
 // ---- Programs ----
 
 #[test]
@@ -1758,6 +1842,13 @@ fn play(quarter: u64) {
             desk.change(|it| {
                 let programs = it.things.iter_mut().filter(|it| it.kind == Kind::Program);
                 programs.for_each(|it| it.name = letters(""));
+            });
+        }
+        if round % 4 == 2 {
+            // Everybody has the same.
+            desk.change(|it| {
+                let things = it.things.iter_mut();
+                things.for_each(|it| it.name = letters("Plover"));
             });
         }
         for _ in 0..60 {

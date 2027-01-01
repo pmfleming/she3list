@@ -16,4 +16,5 @@ pub mod seam;
 pub mod seats;
 pub mod show;
 pub mod text;
+pub mod twin;
 pub mod wish;

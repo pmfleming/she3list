@@ -21,6 +21,7 @@ use audio_core::seam::*;
 use audio_core::seats::window;
 use audio_core::show::{Bottom, End, Pin, Stage, Why, Word};
 use audio_core::text::LONGEST;
+use audio_core::twin::Twin;
 use audio_core::wish::{Walk, Wish};
 use common::*;
 
@@ -1100,6 +1101,82 @@ fn what_is_not_connected_has_no_row() {
     twice.things.push(output("Box"));
     tell(&mut m, 6, twice);
     assert_eq!(m.things.len(), 7);
+}
+
+/// `audio.name.own`
+#[test]
+fn what_has_the_name_of_another_is_told_apart() {
+    let twins = |state: &State| {
+        let m = panel_of(state.clone());
+        let twins = m.things.iter().map(|it| (string(&it.told.key), it.twin));
+        twins.filter(|it| it.1 != Twin::Alone).collect::<Vec<_>>()
+    };
+    let named = |key: &str, name: &str, told: Told| Told {
+        key: text(key),
+        name: text(name),
+        ..told
+    };
+    assert_eq!(twins(&room()), []);
+    // A headset and its microphone, by what they are.
+    let mut state = with(room(), "Buds ear", |it| it.name = text("Buds"));
+    let of = |all: &[(&str, Twin)]| {
+        let all = all.iter().map(|(key, twin)| ((*key).to_string(), *twin));
+        all.collect::<Vec<_>>()
+    };
+    let both = of(&[("key Buds", Twin::Kind), ("key Buds ear", Twin::Kind)]);
+    assert_eq!(twins(&state), both);
+    // With a second pair neither this nor the cable tells all four.
+    let second = headset("Buds").map(|it| named(&format!("{} 2", string(&it.key)), "Buds", it));
+    state.things.extend(second);
+    let mut numbers: Vec<_> = twins(&state).into_iter().map(|it| it.1).collect();
+    numbers.sort_by_key(|it| format!("{it:?}"));
+    assert_eq!(numbers, [1, 2, 3, 4].map(Twin::Number));
+
+    // Two outputs, by how they are connected.
+    let mut state = room();
+    let usb = Told {
+        link: Link::Usb,
+        ..output("Buds")
+    };
+    state.things.push(named("usb", "Buds", usb));
+    let both = of(&[("key Buds", Twin::Link), ("usb", Twin::Link)]);
+    assert_eq!(twins(&state), both);
+
+    // Two of a program, by what they play. What is not told, or the same, tells nothing.
+    let web = |full: &str| {
+        let mut state = room();
+        let full = text(full);
+        let other = Told {
+            full,
+            ..player("Web", "Box")
+        };
+        state.things.push(named("web 2", "Web", other));
+        twins(&state)
+    };
+    let both = of(&[("key Web", Twin::Full), ("web 2", Twin::Full)]);
+    assert_eq!(web("Tides"), both);
+    let numbers = of(&[("key Web", Twin::Number(1)), ("web 2", Twin::Number(2))]);
+    for full in ["", "Web", "Web, all of its name"] {
+        assert_eq!(web(full), numbers, "{full:?}");
+    }
+}
+
+/// `audio.name.own`: also what was told without a name has one.
+#[test]
+fn everything_has_a_name() {
+    let mut state = with(room(), "Radio", |it| it.name = Vec::new());
+    state = with(state, "Web", |it| {
+        (it.name, it.full) = (Vec::new(), Vec::new());
+        it.goal = Some(Goal {
+            key: text("key Hall"),
+            name: Vec::new(),
+        });
+    });
+    let m = panel_of(state);
+    let all = names(&m);
+    assert_eq!(all[5..], ["Radio, all of its name", "key Web"]);
+    let goal = m.things[6].told.goal.as_ref().unwrap();
+    assert_eq!(string(&goal.name), "key Hall");
 }
 
 /// `audio.list.empty`: an empty socket has a row only if the owner wants that, or while the

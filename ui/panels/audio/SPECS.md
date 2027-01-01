@@ -44,6 +44,7 @@ The gallery has a picture of each, `state-audio-<name>`.
 | `app` | A program is being sent to another output | The marker is on the goals. |
 | `appmuted` | A muted program | |
 | `many` | Long names, eight programs | Seven places on a picture; "1 more ↓". The name in the head is cut after two lines, a tip has all of it. |
+| `twins` | Two monitors of one make, a program that plays twice | What tells them apart stands beside each name, in the list and on the picture. |
 | `sockets` | Empty sockets are listed | Two pale rows, "Nothing plugged in". |
 | `search` | Words are looked for, in the narrow list | |
 | `nomatch` | Nothing has these words | |
@@ -92,6 +93,27 @@ now.
 A level nobody knows is "–". A level that was asked for and not confirmed is amber, with a
 question mark. A group without rows has no heading, but *Outputs* always has one: that
 there is none is worth knowing.
+
+### Two of one name
+
+A headset and its microphone are often called the same, a program can play twice, and two
+monitors can be of one make. Then a few quiet words stand after the name, in the row, on
+the picture, and wherever a sentence, a button or a reason names the thing: "Play on Desk
+monitor, USB". It is the first of these that tells all of that name apart:
+
+1. what it is: "Output", "Microphone", "Program";
+2. how it is connected;
+3. what it plays, or its whole name;
+4. a number, in the order in which they came.
+
+A thing that was told without a name is called by its whole name, or else by its key. What is
+said once, when something was done, came or went, has the name alone: "Sound on Desk
+monitor · 55%".
+
+So everything that a screen reader is told of has a name of its own. The fields say whose
+they are: "Level of …", "Sound of …", "Where … plays", "What plays, beside …".
+Only a device that is called as a heading of the list is, "Microphone", shares its name with
+that heading.
 
 ### An empty socket
 
@@ -177,7 +199,9 @@ These work on every page and have no button of their own, or one elsewhere:
 | Alt K | Reads what was not confirmed | in the line at the bottom |
 | Alt R | Reads again | on the large button, when the daemon does not answer |
 
-Every sleeping command says why.
+Everything that sleeps says why, in at most 8 words, a name counted as one: a command, a
+field, a tab, and the large button when it is only pale. Enter says the same in the line at the
+bottom, where "Enter Send" is pale then. What only has to wait for something else is not pale.
 
 **The picture of an output.** On the left the programs that play, each on a seat. A line
 goes from those that play here into the output; it is as thick as the program is loud, and
@@ -416,6 +440,7 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
 | `audio.mic.again` | A press right after a microphone was shut does not open it. | |
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
+| `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. | P |
 | `audio.list.empty` | An empty socket has a row only if the setting says so, or while it is in use. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
@@ -446,7 +471,7 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 |---|---|---|
 | Programs have the marks of their makers. | A sign for what a program is: a browser, a player, cards. | No company marks in this repository, as in Media. |
 | A seat has a tip under the pointer. | The line at the bottom says it. | The list and the seats say it in one place, and nothing covers the picture. |
-| The full technical name is shown beside the name. | It is found by the search, and not shown. | The page has no room for it that would not be read as a second title. |
+| The full technical name is shown beside the name. | It is found by the search, and shown only where it tells two of one name apart. | The page has no room for it that would not be read as a second title. |
 | Tab keeps a level. | Tab gives it back, as Escape does. | Not for long: the owner wants what the design has. It needs a change in the engine. See section 6, point 7. |
 | A command that has to wait for another one is pale meanwhile. | It stays as it is; a press says what is under way. | It lasts less than a second, and a button that goes pale for that long only flickers. |
 | While a level is in the hand its number is blue. | It keeps its colour until it is let go. | Blue means "asked for"; what is in the hand is what the hand says. |

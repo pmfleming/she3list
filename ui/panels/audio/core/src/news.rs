@@ -11,6 +11,7 @@ use crate::model::{
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
 use crate::show::Word;
 use crate::text::{Text, copy, same, short_copy};
+use crate::twin::{called, called_goal};
 
 /// What follows from something that happened.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
@@ -62,12 +63,12 @@ fn is_key(meant: &Option<Text>, key: &Text) -> bool {
     }
 }
 
-/// A copy of what was told.
+/// A copy of what was told. Everything has a name from here on.
 fn copy_told(told: &Told) -> Told {
     Told {
         kind: told.kind,
         key: copy(&told.key),
-        name: short_copy(&told.name),
+        name: called(told),
         full: short_copy(&told.full),
         shape: told.shape,
         link: told.link,
@@ -87,7 +88,7 @@ fn copy_told(told: &Told) -> Told {
         goal: match &told.goal {
             Some(goal) => Some(crate::seam::Goal {
                 key: cut_key(&goal.key),
-                name: short_copy(&goal.name),
+                name: called_goal(&goal.key, &goal.name),
             }),
             None => None,
         },
@@ -308,6 +309,7 @@ impl Model {
             things: std::mem::take(&mut self.things),
         };
         self.take_in(state, &before);
+        self.find_twins();
         self.output = with_some_key(&self.things, Kind::Output, &state.output);
         self.microphone = with_some_key(&self.things, Kind::Microphone, &state.microphone);
         self.sort();
@@ -384,6 +386,7 @@ impl Model {
                         self.things.push(Thing {
                             id,
                             told: copy_told(told),
+                            twin: crate::twin::Twin::Alone,
                         });
                         kept.count(told);
                     }

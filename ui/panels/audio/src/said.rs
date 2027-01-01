@@ -5,6 +5,7 @@ use audio_core::model::{Doing, Errand, Goes, Model, NOBODY, Thing, Went};
 use audio_core::news::Turn;
 use audio_core::seam::{Kind, Link, Setting, ThingId};
 use audio_core::show::{Bottom, Why, Word};
+use audio_core::twin::Twin;
 use audio_core::wish::Wish;
 use frame::words::Words;
 use kit::because;
@@ -73,14 +74,39 @@ impl Voice<'_> {
         self.words.fill(sentence, parts)
     }
 
-    /// The name of a thing.
+    /// The name of a thing, and what tells it from another one of that name.
     pub fn name(&self, id: ThingId) -> String {
-        string(&self.model.name(id))
+        let Some(thing) = self.model.thing(id) else {
+            return String::new();
+        };
+        let name = string(&thing.told.name);
+        match self.apart(thing) {
+            apart if apart.is_empty() => name,
+            apart => format!("{name}, {apart}"),
+        }
+    }
+
+    /// What tells a thing from others of its name. Empty if there are none.
+    pub fn apart(&self, thing: &Thing) -> String {
+        match thing.twin {
+            Twin::Alone => String::new(),
+            Twin::Kind => self.say(match thing.told.kind {
+                Kind::Output => "Output",
+                Kind::Microphone => "Microphone",
+                Kind::Program => "Program",
+            }),
+            Twin::Link => self.say(link(thing.told.link)),
+            Twin::Full => string(&thing.told.full),
+            Twin::Number(number) => number.to_string(),
+        }
     }
 
     /// The name of the output in use.
     fn output(&self) -> String {
-        string(&self.model.output_name())
+        self.model
+            .output
+            .map(|it| self.name(it))
+            .unwrap_or_default()
     }
 
     /// These programs do something: "A", "A and B", or "3 programs". The sentence is the

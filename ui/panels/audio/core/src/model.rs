@@ -99,6 +99,8 @@ pub struct Thing {
     pub id: ThingId,
     /// What was told of it.
     pub told: Told,
+    /// What tells it from others of its name.
+    pub twin: crate::twin::Twin,
 }
 
 /// The daemon, as far as the panel knows.

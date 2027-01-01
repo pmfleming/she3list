@@ -737,7 +737,8 @@ impl Audio {
         let [level, plays, route] = values;
         let w = &mut self.words;
         let zone = Zone::Tab(SOUND);
-        let mut picture = |id, name: &str, value: String, does: &str, help, along| {
+        let of = [&name[..]];
+        let mut picture = |id, sentence: &str, value: String, does: &str, help, along| {
             let control = Control::Own {
                 value: letters(&value),
                 held: 0,
@@ -745,26 +746,28 @@ impl Audio {
                 left_right: along,
                 said: None,
             };
-            let mut it = field(w, id, name, zone, control);
+            let mut it = field(w, id, "", zone, control);
+            it.name = w.sentence(sentence, &of);
             it.help = Some(help);
             it.does = Some(w.label(does));
             it.acts = true;
             it
         };
-        let mut all = vec![picture(LEVEL, "Level", level, "keep", help_level, true).off(level_off)];
+        let mut all =
+            vec![picture(LEVEL, "Level of {}", level, "keep", help_level, true).off(level_off)];
         if has_column && kind == Kind::Program {
-            let route = picture(ROUTE, "Where it plays", route, "send", help_route, false);
+            let route = picture(ROUTE, "Where {} plays", route, "send", help_route, false);
             all.push(route.off(send_off));
         } else if has_column {
-            let name = match kind {
-                Kind::Microphone => "Who listens",
-                _ => "Programs",
+            let of = match kind {
+                Kind::Microphone => "Who listens, beside {}",
+                _ => "What plays, beside {}",
             };
-            all.push(picture(PLAYS, name, plays, "go there", help_plays, false));
+            all.push(picture(PLAYS, of, plays, "go there", help_plays, false));
         }
-        all[0].name = w.sentence("Level of {}", &[&name]);
         if kind != Kind::Microphone {
-            let mut it = field(w, HEARD, "Sound", zone, switch(heard == Some(true))).off(mute_off);
+            let mut it = field(w, HEARD, "", zone, switch(heard == Some(true))).off(mute_off);
+            it.name = w.sentence("Sound of {}", &of);
             it.mixed = heard.is_none();
             it.acts = true;
             it.help = Some(match (heard, kept) {

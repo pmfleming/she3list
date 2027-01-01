@@ -16,7 +16,7 @@ use crate::panel::{Audio, Note};
 use crate::pretend::Pretend;
 
 /// The states, in the order the design tells them.
-pub const SCENES: [&str; 28] = [
+pub const SCENES: [&str; 29] = [
     "collapsed",
     "main",
     "editing",
@@ -31,6 +31,7 @@ pub const SCENES: [&str; 28] = [
     "app",
     "appmuted",
     "many",
+    "twins",
     "sockets",
     "search",
     "nomatch",
@@ -66,6 +67,7 @@ fn chosen(scene: &str) -> Option<&'static str> {
         "pick" | "many" => "monitor",
         "app" | "none" => "burrow",
         "appmuted" => "tidewater",
+        "twins" => "burrow-2",
         "sockets" => "wired",
         "asked" => "buds",
         _ => return None,
@@ -106,6 +108,15 @@ fn daemon(scene: &str) -> Pretend {
             all.of("tidewater").muted = Some(true);
         }
         "many" => many(&mut all),
+        "twins" => {
+            for key in ["monitor", "monitor-2"] {
+                all.comes(key);
+            }
+            for key in ["burrow", "burrow-2"] {
+                all.plays(key);
+            }
+            all.keeps("burrow-2", "monitor-2");
+        }
         "today" | "todaymic" => all = all.of_today(),
         _ => {}
     }

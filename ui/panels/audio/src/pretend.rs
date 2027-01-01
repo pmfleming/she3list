@@ -143,6 +143,14 @@ fn device(key: &str) -> Told {
             Display,
             40,
         ),
+        // Another one of the same make.
+        "monitor-2" => output(
+            "Desk monitor",
+            "Halden USB Audio",
+            Shape::Monitor,
+            Link::Usb,
+            55,
+        ),
         _ => panic!("no such device: {key}"),
     }
 }
@@ -163,6 +171,8 @@ fn socket((key, name): (&str, &str)) -> Told {
 fn program(key: &str) -> Told {
     let (name, title, shape) = match key {
         "burrow" => ("Burrow", "A talk about tides", Shape::Browser),
+        // It plays twice.
+        "burrow-2" => ("Burrow", "Weekly round", Shape::Browser),
         "tidewater" => ("Tidewater", "The Quiet Hours, episode 12", Shape::Player),
         "lantern" => ("Lantern", "Weekly round", Shape::Browser),
         "skiff" => ("Skiff", "Playback", Shape::Browser),

@@ -3,7 +3,7 @@
 use crate::gate::Gate;
 use crate::model::{Doing, Goes, Model, Service, Thing, is};
 use crate::seam::{Kind, Setting, ThingId};
-use crate::text::{Text, copy};
+use crate::text::Text;
 
 /// Why something cannot be done now.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -456,14 +456,6 @@ impl Model {
         match self.this() {
             Some(thing) => thing.told.kind == Kind::Program || !used || self.is_used(thing.id),
             None => true,
-        }
-    }
-
-    /// A copy of the name of the output in use; nothing without one.
-    pub fn output_name(&self) -> Text {
-        match self.output {
-            Some(id) => self.name(id),
-            None => copy(&Vec::new()),
         }
     }
 }
