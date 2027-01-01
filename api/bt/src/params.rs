@@ -84,7 +84,8 @@ pub enum DeviceOperation {
     Pair {
         power_on: Option<bool>,
         trust_after_pair: Option<bool>,
-        /// In Base64. With it, the device also has to take an account key of Fast Pair.
+        /// In hexadecimal: the two coordinates of the point. With it, the device also has to
+        /// take an account key of Fast Pair.
         fast_pair_anti_spoofing_public_key: Option<String>,
     },
     Connect {
@@ -104,7 +105,7 @@ pub enum DeviceOperation {
     /// Gives the device an account key. It waits for the keyring, as long as the minute after
     /// the pairing lasts.
     ProvisionFastPair {
-        /// In Base64. `None`: the one of the daemon's catalogue.
+        /// In hexadecimal. `None`: the one of the daemon's catalogue.
         anti_spoofing_public_key: Option<String>,
     },
     SetMultipoint(bool),

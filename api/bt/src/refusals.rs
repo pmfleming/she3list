@@ -33,6 +33,8 @@ pub enum Trouble {
     NoControl,
     /// Only within a minute after the device was paired. Pair it again.
     NotJustPaired,
+    /// The device has an account key already.
+    HasKey,
     /// The daemon knows no public key for this model.
     NoMetadata,
     /// There is no keyring, and the key has nowhere to go. Nothing was given to the device.
