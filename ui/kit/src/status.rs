@@ -128,7 +128,7 @@ impl Status {
 
 impl Component for Status {
     type Data = StatusData;
-    const NAME: &'static str = "status line";
+    const PURPOSE: &'static str = "What just happened, what Enter does, and which keys help.";
     const SCENES: &'static [&'static str] = &["status"];
 
     fn describe(data: &StatusData) -> Described {

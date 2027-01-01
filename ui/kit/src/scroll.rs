@@ -57,7 +57,7 @@ impl ScrollArea {
 
 impl Component for ScrollArea {
     type Data = Self;
-    const NAME: &'static str = "scroll area";
+    const PURPOSE: &'static str = "Scrolls its content up and down.";
     const SCENES: &'static [&'static str] = &["scroll"];
 
     fn describe(_: &Self) -> Described {

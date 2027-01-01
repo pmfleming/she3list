@@ -34,7 +34,7 @@ pub struct ReadLine {
 
 impl Component for ReadLine {
     type Data = Self;
-    const NAME: &'static str = "read line";
+    const PURPOSE: &'static str = "A name and what it is, to be read.";
     const SCENES: &'static [&'static str] = &["lines"];
 
     fn describe(data: &Self) -> Described {
@@ -105,7 +105,7 @@ pub struct LogLine {
 
 impl Component for LogLine {
     type Data = Self;
-    const NAME: &'static str = "log line";
+    const PURPOSE: &'static str = "A message of the past.";
     const SCENES: &'static [&'static str] = &["lines"];
 
     fn describe(data: &Self) -> Described {
@@ -163,7 +163,7 @@ pub struct Note {
 
 impl Component for Note {
     type Data = Self;
-    const NAME: &'static str = "note";
+    const PURPOSE: &'static str = "The box of a text of several lines.";
     const SCENES: &'static [&'static str] = &["lines"];
 
     fn describe(data: &Self) -> Described {
@@ -212,7 +212,7 @@ pub struct KnownLine(pub Vec<Known>);
 
 impl Component for KnownLine {
     type Data = Self;
-    const NAME: &'static str = "known line";
+    const PURPOSE: &'static str = "What is known of a thing, side by side on one line.";
     const SCENES: &'static [&'static str] = &["clocks"];
 
     fn describe(data: &Self) -> Described {
@@ -287,7 +287,8 @@ pub struct ClockLine {
 
 impl Component for ClockLine {
     type Data = Self;
-    const NAME: &'static str = "clock line";
+    const PURPOSE: &'static str =
+        "A time in large figures, a few words beside it, and buttons at the end.";
     const SCENES: &'static [&'static str] = &["clocks"];
 
     fn describe(data: &Self) -> Described {
@@ -382,7 +383,7 @@ pub struct KeysLine {
 
 impl Component for KeysLine {
     type Data = Self;
-    const NAME: &'static str = "keys line";
+    const PURPOSE: &'static str = "A name, and keys with the signs of what they do.";
     const SCENES: &'static [&'static str] = &["clocks"];
 
     fn describe(data: &Self) -> Described {

@@ -1,48 +1,185 @@
-//! The rules for what is in the kit, read from its sources. `ui/kit/WRITING.md` says what
-//! each is for.
+//! The rules for what is in the kit that neither the compiler nor Clippy can hold, read
+//! from its sources. `ui/kit/WRITING.md` says what each is for.
 //!
 //! A rule is a function from sources to what is wrong with them, so that it can be tried
 //! on a source that breaks it. Every failure names the file and what to do.
 
-mod source;
-
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use kit::declare::{Declared, NO_COMPONENTS, components};
-use source::{Outline, Token, end_of, files, named, reads, tokens, ui, without_tests};
+use syn::ext::IdentExt as _;
+use syn::visit::{self, Visit};
+use syn::{Attribute, Ident, Type, Visibility};
 
-/// A file of the kit.
+/// What is asked of a file. Its tests are left out.
+#[derive(Default)]
 struct Source {
     /// From `ui/kit/src`.
     file: String,
-    outline: Outline,
+    /// The traits that are implemented in it, with the type.
+    implemented: Vec<(String, String)>,
+    /// The fields that others can name.
+    fields: Vec<Field>,
+    /// The functions that others can call on a type.
+    functions: Vec<Function>,
+}
+
+struct Field {
+    /// `Strip::buttons`, or `Kind::Button::name` for one of an enum.
+    whole: String,
+    name: String,
+    of: Type,
+}
+
+struct Function {
+    on: String,
+    name: String,
+    /// What it takes.
+    takes: Vec<String>,
+}
+
+/// A name without the `r#` that lets it be a word of the language.
+fn plain(name: &Ident) -> String {
+    name.unraw().to_string()
+}
+
+/// The last name of a path: `RenderOnce` of `gpui::RenderOnce`.
+fn last(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map_or_else(String::new, |it| plain(&it.ident))
+}
+
+fn is_public(of: &Visibility) -> bool {
+    matches!(of, Visibility::Public(_))
+}
+
+fn is_for_tests(attributes: &[Attribute]) -> bool {
+    attributes.iter().any(|it| {
+        it.path().is_ident("cfg") && it.parse_args::<Ident>().is_ok_and(|what| what == "test")
+    })
 }
 
 impl Source {
     fn of(file: &str, code: &str) -> Self {
-        Self {
+        let parsed = syn::parse_file(code).unwrap_or_else(|wrong| panic!("{file}: {wrong}"));
+        let mut source = Self {
             file: file.to_owned(),
-            outline: Outline::of(code),
-        }
+            ..Self::default()
+        };
+        source.visit_file(&parsed);
+        source
     }
 
     /// The types in it for which one of these traits is implemented.
     fn with(&self, traits: &[&str]) -> Vec<&str> {
-        let all = self.outline.implemented.iter();
+        let all = self.implemented.iter();
         let found = all.filter(|(by, _)| traits.contains(&by.as_str()));
         found.map(|(_, on)| on.as_str()).collect()
     }
+
+    fn add_fields(&mut self, on: &str, fields: &syn::Fields, all: bool) {
+        for field in fields.iter().filter(|it| all || is_public(&it.vis)) {
+            let Some(name) = field.ident.as_ref().map(plain) else {
+                continue;
+            };
+            self.fields.push(Field {
+                whole: format!("{on}::{name}"),
+                name,
+                of: field.ty.clone(),
+            });
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Source {
+    fn visit_item_mod(&mut self, it: &'a syn::ItemMod) {
+        if !is_for_tests(&it.attrs) {
+            visit::visit_item_mod(self, it);
+        }
+    }
+
+    fn visit_item_struct(&mut self, it: &'a syn::ItemStruct) {
+        if is_public(&it.vis) {
+            self.add_fields(&plain(&it.ident), &it.fields, false);
+        }
+    }
+
+    fn visit_item_enum(&mut self, it: &'a syn::ItemEnum) {
+        for variant in it.variants.iter().filter(|_| is_public(&it.vis)) {
+            let on = format!("{}::{}", plain(&it.ident), plain(&variant.ident));
+            self.add_fields(&on, &variant.fields, true);
+        }
+    }
+
+    fn visit_item_impl(&mut self, it: &'a syn::ItemImpl) {
+        if is_for_tests(&it.attrs) {
+            return;
+        }
+        let Type::Path(on) = &*it.self_ty else {
+            return visit::visit_item_impl(self, it);
+        };
+        let on = last(&on.path);
+        if let Some((_, by, _)) = &it.trait_ {
+            self.implemented.push((last(by), on.clone()));
+        }
+        for item in &it.items {
+            let syn::ImplItem::Fn(function) = item else {
+                continue;
+            };
+            if !is_public(&function.vis) {
+                continue;
+            }
+            let takes = function.sig.inputs.iter().filter_map(|it| match it {
+                syn::FnArg::Typed(it) => match &*it.pat {
+                    syn::Pat::Ident(name) => Some(plain(&name.ident)),
+                    _ => None,
+                },
+                syn::FnArg::Receiver(_) => None,
+            });
+            self.functions.push(Function {
+                on: on.clone(),
+                name: plain(&function.sig.ident),
+                takes: takes.collect(),
+            });
+        }
+        visit::visit_item_impl(self, it);
+    }
+}
+
+/// The folder of the kit.
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every file with code below a folder of the kit, by its name from there.
+fn files(below: &str) -> Vec<(String, String)> {
+    fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|it| it == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let folder = root().join(below);
+    let mut found = Vec::new();
+    walk(&folder, &mut found);
+    found.sort();
+    let files = found.into_iter().map(|path| {
+        let name = path.strip_prefix(&folder).unwrap().display().to_string();
+        (name, std::fs::read_to_string(path).unwrap())
+    });
+    files.collect()
 }
 
 /// The files of the kit.
 fn kit() -> Vec<Source> {
-    let root = ui().join("kit/src");
-    let files = files("kit/src").into_iter();
-    let source = files.map(|(path, code)| {
-        let file = path.strip_prefix(&root).unwrap();
-        Source::of(&file.display().to_string(), &code)
-    });
-    source.collect()
+    let files = files("src").into_iter();
+    files.map(|(file, code)| Source::of(&file, &code)).collect()
 }
 
 /// Fails with everything that is wrong.
@@ -112,15 +249,14 @@ fn undeclared(
     }
     let mut names = BTreeMap::new();
     for it in declared {
-        if let Some(other) = names.insert(it.name, it) {
+        // They are told apart by the name of their type alone.
+        if let Some(other) = names.insert(it.type_name(), it) {
             wrong.push(format!(
-                "ui/kit/src/{}: `{}` and `{}` of ui/kit/src/{} are both called {:?}. Give one of \
-                 them another `NAME`.",
+                "ui/kit/src/{}: there is a `{}` in ui/kit/src/{} too. Call one of them something \
+                 else.",
                 it.file(),
                 it.type_name(),
-                other.type_name(),
                 other.file(),
-                it.name
             ));
         }
     }
@@ -162,101 +298,25 @@ fn a_component_that_is_not_declared_is_found() {
     );
 }
 
-/// Where something else than `declare.rs` says what a thing is, or hears a press.
-fn told_elsewhere(file: &str, code: &[Token]) -> Vec<String> {
-    // The engine's commands have a `.role(…)` too, for their job in a panel.
-    let gpui = (0..code.len()).any(|at| {
-        let uses = reads(code, at, &["use", "gpui", ":", ":"]);
-        let brought = &code[at..end_of(code, at, &[';'])];
-        uses && brought.iter().any(|it| it.is("Role"))
-            || reads(code, at, &["gpui", ":", ":", "Role"])
-    });
-    let may_mean_gpui = gpui || file.starts_with("ui/kit/");
-    let mut wrong = Vec::new();
-    for at in 0..code.len() {
-        let Some(Token::Word(call)) = code.get(at + 1) else {
-            continue;
-        };
-        if !reads(code, at, &[".", call, "("]) {
-            continue;
-        }
-        if call == "role" && may_mean_gpui || call.starts_with("aria_") {
-            wrong.push(format!(
-                "{file}: `.{call}(…)` is called. Only ui/kit/src/declare.rs tells assistive \
-                 technology what a thing is. Say it in `describe`, with a `Kind` and a `State`, \
-                 and draw with `Self::describe(&data).put_on(element, Some(&reporter))`."
-            ));
-        }
-        if call == "attach" || call == "on_click" {
-            wrong.push(format!(
-                "{file}: `.{call}(…)` is called. A press is reported by what says of itself \
-                 what it is. Give it `.reports(Part::…)` in `describe`, and draw with \
-                 `Self::describe(&data).put_on(element, Some(&reporter))`."
-            ));
-        }
-    }
-    wrong
-}
-
-/// The kit, and everything that is built from it.
+/// However it is written, and not what only looks like it.
 #[test]
-fn only_declare_rs_says_what_a_thing_is() {
-    let folders = [
-        "kit/src",
-        "frame/src",
-        "gallery/src",
-        "panels",
-        "sample/src",
-        "shell/src",
-    ];
-    let mut wrong = Vec::new();
-    for (path, code) in folders.iter().flat_map(|it| files(it)) {
-        let file = named(&path);
-        // Here `attach` and `put_on` are made.
-        if !["ui/kit/src/declare.rs", "ui/kit/src/seam.rs"].contains(&file.as_str()) {
-            wrong.extend(told_elsewhere(&file, &without_tests(&tokens(&code))));
-        }
-    }
-    nothing(wrong);
-}
-
-#[test]
-fn a_role_that_is_set_by_hand_is_found() {
-    let by_hand = "fn render() { div().role(Role::Slider).aria_label(name) }";
-    let wrong = told_elsewhere("ui/kit/src/fan.rs", &tokens(by_hand));
-    says(&wrong, &["fan.rs: `.role(…)`", "fan.rs: `.aria_label(…)`"]);
-    let panel = format!("use gpui::{{Role, div}}; {by_hand}");
-    let wrong = told_elsewhere("ui/panels/fan/src/lib.rs", &tokens(&panel));
-    says(&wrong, &["lib.rs: `.role(…)`"]);
-    let wrong = told_elsewhere("ui/kit/src/fan.rs", &tokens("reporter.attach(it, part)"));
-    says(&wrong, &["fan.rs: `.attach(…)`", ".reports(Part::…)"]);
-}
-
-/// Where something is described outside of a `describe`.
-fn described_elsewhere(kit: &[Source]) -> Vec<String> {
-    let mut wrong = Vec::new();
-    for source in kit.iter().filter(|it| it.file != "declare.rs") {
-        for function in &source.outline.functions {
-            let body = source.outline.body(function);
-            let makes = |at: usize| reads(body, at, &["Described", ":", ":", "new"]);
-            if function.name != "describe" && (0..body.len()).any(makes) {
-                wrong.push(format!(
-                    "ui/kit/src/{}: `{}` makes a `Described`. Make it in `describe`, where \
-                     ui/kit/COMPONENTS.md is written from; what is drawn takes it from there.",
-                    source.file, function.name
-                ));
+fn a_source_is_read_as_the_compiler_reads_it() {
+    let written = "
+        /* impl RenderOnce for Gone {} /* nor this */ */
+        mod inner {
+            impl<T: Into<Word>> gpui::RenderOnce for super::Fan<T> where T: Clone {
+                fn render(self) { struct Blade; impl Render for Blade {} }
             }
         }
-    }
-    wrong
-}
-
-#[test]
-fn a_component_says_all_of_itself_in_describe() {
-    nothing(described_elsewhere(&kit()));
-    let render = "fn render() { Described::new(Kind::Ornament).put_on(div(), None) }";
-    let wrong = described_elsewhere(&[Source::of("fan.rs", render)]);
-    says(&wrong, &["ui/kit/src/fan.rs: `render` makes a `Described`"]);
+        const TEXT: &str = \"impl RenderOnce for Text {}\";
+        pub struct Fan<T> { pub r#type: Option<T>, speed: u8 }
+        #[cfg(test)]
+        mod tests { impl RenderOnce for Stage {} }
+    ";
+    let source = Source::of("fan.rs", written);
+    assert_eq!(source.with(&["RenderOnce", "Render"]), ["Fan", "Blade"]);
+    let fields = source.fields.iter().map(|it| it.whole.as_str());
+    assert_eq!(fields.collect::<Vec<_>>(), ["Fan::type"]);
 }
 
 /// What `WORDS.md` lays down.
@@ -272,7 +332,7 @@ struct Words {
 
 impl Words {
     fn read() -> Self {
-        let text = std::fs::read_to_string(ui().join("kit/WORDS.md")).unwrap();
+        let text = std::fs::read_to_string(root().join("WORDS.md")).unwrap();
         let mut words = Self::default();
         let mut section = "";
         for line in text.lines() {
@@ -305,6 +365,11 @@ impl Words {
     }
 }
 
+/// Whether a field has the type that is written so.
+fn is_type(of: &Type, written: &str) -> bool {
+    *of == syn::parse_str::<Type>(written).unwrap_or_else(|_| panic!("{written} is no type"))
+}
+
 /// The fields and the methods that do not keep to the words.
 fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
     let mut wrong = Vec::new();
@@ -312,52 +377,45 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
     for source in kit {
         let file = &source.file;
         let components = source.with(&["Component"]);
-        let types = source.outline.types.iter();
-        for it in types.filter(|it| it.public && !it.is_enum) {
-            for field in it.fields.iter().filter(|it| it.public) {
-                let (name, of) = (&field.name, &field.of);
-                let whole = format!("{}::{name}", it.name);
-                if let Some(instead) = words.instead.get(name) {
-                    wrong.push(format!(
-                        "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
-                         use. Call it {instead}, see ui/kit/WORDS.md."
-                    ));
+        for Field { whole, name, of } in &source.fields {
+            if let Some(instead) = words.instead.get(name) {
+                wrong.push(format!(
+                    "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
+                     use. Call it {instead}, see ui/kit/WORDS.md."
+                ));
+            }
+            // What is no component has types of its own, such as the key of a `KeyPress`.
+            let Some(right) = words.types.get(name).filter(|_| !components.is_empty()) else {
+                continue;
+            };
+            used.insert(name.clone());
+            let fits = is_type(of, right) || is_type(of, &format!("Option<{right}>"));
+            match words.other.get(whole) {
+                Some(other) if is_type(of, other) && !fits => {
+                    used.insert(whole.clone());
                 }
-                // What is no component has types of its own, such as the key of a `KeyPress`.
-                let Some(right) = words.types.get(name).filter(|_| !components.is_empty()) else {
-                    continue;
-                };
-                used.insert(name.clone());
-                let fits = of == right || *of == format!("Option<{right}>");
-                match words.other.get(&whole) {
-                    Some(other) if other == of && !fits => {
-                        used.insert(whole);
-                    }
-                    Some(_) => wrong.push(format!(
-                        "ui/kit/WORDS.md: `{whole}` is now `{of}`. Change or take away its line \
-                         under \"Where a word has another type\"."
-                    )),
-                    None if fits => {}
-                    None => wrong.push(format!(
-                        "ui/kit/src/{file}: `{whole}` is `{of}`, but `{name}` is `{right}` in the \
-                         whole kit. Give it that type, or another name if it says something else, \
-                         see ui/kit/WORDS.md."
-                    )),
-                }
+                Some(_) => wrong.push(format!(
+                    "ui/kit/WORDS.md: `{whole}` has another type now. Change or take away its \
+                     line under \"Where a word has another type\"."
+                )),
+                None if fits => {}
+                None => wrong.push(format!(
+                    "ui/kit/src/{file}: `{whole}` is no `{right}`, as `{name}` is in the whole \
+                     kit. Give it that type, or another name if it says something else, see \
+                     ui/kit/WORDS.md."
+                )),
             }
         }
-        for it in source.outline.functions.iter().filter(|it| it.public) {
-            let on = it.on.as_deref().unwrap_or_default();
-            if !components.contains(&on) {
+        for it in &source.functions {
+            if !components.contains(&it.on.as_str()) {
                 continue;
             }
-            let takes = it.takes.iter().map(|(name, _)| name);
-            for name in takes.chain([&it.name]) {
+            for name in it.takes.iter().chain([&it.name]) {
                 if let Some(instead) = words.instead.get(name) {
                     wrong.push(format!(
-                        "ui/kit/src/{file}: `{on}::{}` says `{name}`, a word that the kit does \
+                        "ui/kit/src/{file}: `{}::{}` says `{name}`, a word that the kit does \
                          not use. Say {instead}, see ui/kit/WORDS.md.",
-                        it.name
+                        it.on, it.name
                     ));
                 }
             }
@@ -386,6 +444,7 @@ fn fields_keep_to_the_words() {
 #[test]
 fn a_word_that_is_not_used_is_found() {
     let fan = "pub struct FanData { pub letter: Option<SharedString>, pub asleep: bool }
+         pub enum Blade { Still { reason: u8 }, Turns { asleep: bool, name: SharedString } }
          impl Component for Fan {}
          impl Fan { pub fn disabled(self, actions: Vec<ButtonData>) -> Self { self } }";
     let wrong = other_words(&[Source::of("fan.rs", fan)], &Words::read());
@@ -394,48 +453,65 @@ fn a_word_that_is_not_used_is_found() {
         &[
             "ui/kit/src/fan.rs: the field `FanData::letter` has a word that the kit does not \
              use. Call it `key`",
-            "`FanData::asleep` is `bool`, but `asleep` is `Reason`",
+            "`FanData::asleep` is no `Reason`",
+            "the field `Blade::Still::reason` has a word",
+            "`Blade::Turns::asleep` is no `Reason`",
             "`Fan::disabled` says `disabled`",
             "`Fan::disabled` says `actions`",
         ],
     );
 }
 
-/// The components that no test draws or asks.
-fn untested(declared: &[Declared], tests: &[Vec<Token>]) -> Vec<String> {
-    let mut wrong = Vec::new();
-    for it in declared {
-        let folder = it.path.split("::").nth(1).unwrap();
-        let is_tested = |code: &Vec<Token>| {
-            let brings = |at: usize| {
-                let end = end_of(code, at, &[';']);
-                let names = &code[at..end];
-                reads(code, at, &["use", "kit", ":", ":", folder, ":", ":"])
-                    && names.iter().any(|name| name.is(it.type_name()))
-            };
-            let times = code.iter().filter(|name| name.is(it.type_name())).count();
-            (0..code.len()).any(brings) && times > 1
-        };
-        if !tests.iter().any(is_tested) {
-            wrong.push(format!(
-                "ui/kit/src/{}: no test has `{}` in it. Add one to ui/kit/tests/declared.rs that \
-                 asks what it says of itself, and one to ui/kit/tests/components.rs if it \
-                 reports something.",
-                it.file(),
-                it.type_name()
-            ));
+/// The names that a test uses, without what it only brings in.
+#[derive(Default)]
+struct Used(BTreeSet<String>);
+
+impl<'a> Visit<'a> for Used {
+    fn visit_path(&mut self, path: &'a syn::Path) {
+        let names = path.segments.iter().map(|it| plain(&it.ident));
+        self.0.extend(names);
+        visit::visit_path(self, path);
+    }
+
+    /// What a macro is given is read as well, if it is made of expressions.
+    fn visit_macro(&mut self, it: &'a syn::Macro) {
+        use syn::punctuated::Punctuated;
+        let given = it.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated);
+        for it in given.into_iter().flatten() {
+            self.visit_expr(&it);
         }
     }
-    wrong
+}
+
+/// The components that no test draws or asks.
+fn untested(declared: &[Declared], tests: &[&str]) -> Vec<String> {
+    let mut used = Used::default();
+    for test in tests {
+        used.visit_file(&syn::parse_file(test).unwrap());
+    }
+    let missing = declared
+        .iter()
+        .filter(|it| !used.0.contains(it.type_name()));
+    let wrong = missing.map(|it| {
+        format!(
+            "ui/kit/src/{}: no test has `{}` in it. Add one to ui/kit/tests/declared.rs that \
+             asks what it says of itself, and one to ui/kit/tests/components.rs if it reports \
+             something.",
+            it.file(),
+            it.type_name()
+        )
+    });
+    wrong.collect()
 }
 
 #[test]
 fn every_component_has_a_test() {
-    let tests = files("kit/tests").into_iter();
-    let tests: Vec<_> = tests.map(|(_, code)| tokens(&code)).collect();
+    let tests = files("tests");
+    let tests: Vec<&str> = tests.iter().map(|(_, code)| code.as_str()).collect();
     nothing(untested(&components(), &tests));
+    let only_brought_in = "use kit::address::Address; fn none() {}";
     says(
-        &untested(&components()[..1], &[]),
+        &untested(&components()[..1], &[only_brought_in]),
         &["ui/kit/src/address.rs: no test has `Address` in it."],
     );
 }

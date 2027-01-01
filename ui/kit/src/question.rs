@@ -51,7 +51,7 @@ pub struct Picture {
 
 impl Component for Picture {
     type Data = Self;
-    const NAME: &'static str = "picture";
+    const PURPOSE: &'static str = "The picture over a question, or in the middle of an empty page.";
     const SCENES: &'static [&'static str] = &["questions", "stand-ins"];
 
     fn describe(_: &Self) -> Described {
@@ -193,7 +193,7 @@ pub struct Question {
 
 impl Component for Question {
     type Data = Self;
-    const NAME: &'static str = "question";
+    const PURPOSE: &'static str = "The card of a question.";
     const SCENES: &'static [&'static str] = &["questions"];
 
     fn describe(data: &Self) -> Described {

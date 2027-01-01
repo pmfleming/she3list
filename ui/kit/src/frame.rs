@@ -119,7 +119,8 @@ fn shade(corner: Pixels, width: Option<Pixels>, colour: Rgba) -> impl IntoElemen
 
 impl Component for Frame {
     type Data = Self;
-    const NAME: &'static str = "frame";
+    const PURPOSE: &'static str =
+        "The shell of a panel: a list with its status line, beside it a page with its tabs.";
     const SCENES: &'static [&'static str] = &[
         "frame",
         "frame-folded",

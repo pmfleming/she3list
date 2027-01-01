@@ -155,7 +155,7 @@ impl Button {
 
 impl Component for Button {
     type Data = ButtonData;
-    const NAME: &'static str = "button";
+    const PURPOSE: &'static str = "Does something when it is pressed.";
     const SCENES: &'static [&'static str] = &["buttons"];
 
     fn describe(data: &ButtonData) -> Described {

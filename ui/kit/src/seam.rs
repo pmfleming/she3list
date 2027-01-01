@@ -26,10 +26,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels,
-    Point, Stateful, Styled as _, Window, canvas, div, px,
+    App, Bounds, DispatchPhase, Div, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Styled as _, Window, canvas, div, px,
 };
 
 /// The caller's name for a command, a tab, a row, a field or an option.
@@ -145,60 +144,6 @@ impl Reporter {
     /// Reports an event.
     pub fn report(&self, event: Event, window: &mut Window, cx: &mut App) {
         (self.0)(event, window, cx);
-    }
-
-    /// Makes `element` report presses and the pointer as `part`. Components do not call
-    /// it: `Described::put_on` does, which also says what the part is.
-    pub(crate) fn attach(&self, element: Stateful<Div>, part: Part) -> Stateful<Div> {
-        use gpui::StatefulInteractiveElement as _;
-        let (press, point, told) = (self.clone(), self.clone(), self.clone());
-        element
-            // Else GPUI would press the mouse on the middle of it, and on a line or a group
-            // that is one of the values.
-            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                told.report(Event::Press(part), window, cx);
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                press.report(Event::Press(part), window, cx);
-            })
-            // Not GPUI's own hover events: those also come when something is drawn
-            // under a pointer that rests, and stay away when a part moves to
-            // another place of the page.
-            .on_mouse_move(move |_, window, cx| {
-                point.report(Event::Point(part), window, cx);
-            })
-    }
-
-    /// Something laid over a line or a picture that lets the hand take hold of it. It is
-    /// attached where [`Reporter::attach`] is.
-    pub(crate) fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
-        let (reporter, over) = (self.clone(), self.clone());
-        let hold = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, _| {
-                let track = Track { bounds, picture };
-                let over_box = hitbox.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
-                    {
-                        reporter.report(Event::Grab(id, track, event.position), window, cx);
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && picture && over_box.is_hovered(window) {
-                        over.report(Event::Over(id, track, event.position), window, cx);
-                    }
-                });
-            },
-        );
-        div()
-            .debug_selector(|| format!("track-{id}"))
-            .absolute()
-            .inset_0()
-            .child(hold.size_full())
     }
 }
 

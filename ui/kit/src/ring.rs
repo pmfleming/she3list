@@ -43,7 +43,7 @@ impl Ring {
 
 impl Component for Ring {
     type Data = Self;
-    const NAME: &'static str = "ring";
+    const PURPOSE: &'static str = "A ring that is filled clockwise from the top.";
     const SCENES: &'static [&'static str] = &["lines", "toasts"];
 
     fn describe(_: &Self) -> Described {

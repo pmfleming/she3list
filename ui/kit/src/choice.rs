@@ -161,7 +161,7 @@ impl Choice {
 
 impl Component for Choice {
     type Data = ChoiceData;
-    const NAME: &'static str = "choice";
+    const PURPOSE: &'static str = "One of a few: words side by side, words in lines, or pictures.";
     const SCENES: &'static [&'static str] = &["choices"];
 
     fn describe(data: &ChoiceData) -> Described {
@@ -311,7 +311,7 @@ impl Reel {
 
 impl Component for Reel {
     type Data = ChoiceData;
-    const NAME: &'static str = "reel";
+    const PURPOSE: &'static str = "One of many: a long list in a window of a few lines.";
     const SCENES: &'static [&'static str] = &["choices"];
 
     fn describe(data: &ChoiceData) -> Described {

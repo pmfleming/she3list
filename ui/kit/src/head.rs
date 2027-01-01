@@ -44,7 +44,8 @@ pub struct ListHead {
 
 impl Component for ListHead {
     type Data = Self;
-    const NAME: &'static str = "list head";
+    const PURPOSE: &'static str =
+        "The line over the list: search, the switch of the panel, the settings.";
     const SCENES: &'static [&'static str] = &["frame", "frame-lit", "frame-folded"];
 
     fn describe(data: &Self) -> Described {
@@ -191,7 +192,8 @@ fn name_fits(
 
 impl Component for PageHead {
     type Data = Self;
-    const NAME: &'static str = "page head";
+    const PURPOSE: &'static str =
+        "The name over a page, what it is doing, and what can be done with it.";
     const SCENES: &'static [&'static str] = &["frame", "frame-lit"];
 
     fn describe(data: &Self) -> Described {
@@ -356,7 +358,7 @@ impl gpui::ParentElement for PageBody {
 
 impl Component for PageBody {
     type Data = Self;
-    const NAME: &'static str = "page body";
+    const PURPOSE: &'static str = "What a page shows under its head: cards, one under the other.";
     const SCENES: &'static [&'static str] = &["frame", "stand-ins"];
 
     fn describe(_: &Self) -> Described {

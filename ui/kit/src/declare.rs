@@ -10,9 +10,11 @@
 //! only place in the kit that attaches them. What it puts on, the tests read from
 //! [`crate::drawn`].
 
+mod attach;
+
 use gpui::{
-    Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
 };
 
 use crate::behind::is_behind;
@@ -28,18 +30,18 @@ pub trait Component {
     /// What it is described from: its plain data, or the component itself where the data
     /// alone does not say how it stands.
     type Data;
-    /// What it is called in the documents.
-    const NAME: &'static str;
+    /// What it is for, in a sentence. `COMPONENTS.md` has it from here.
+    const PURPOSE: &'static str;
     /// The scenes of the gallery that show it. At least one.
     const SCENES: &'static [&'static str];
     /// What it says of itself: its parts first, and itself last. All of it is made here,
-    /// so that a reader, and the documents, find it in one place.
+    /// so that a reader finds it in one place.
     fn describe(data: &Self::Data) -> Described;
     /// The same with the name of the component, to be drawn with. Whoever draws this data
     /// calls this, also a function of a panel that is no component.
     fn said(data: &Self::Data) -> Described {
         let mut said = Self::describe(data);
-        said.belongs_to(type_name(std::any::type_name::<Self>()));
+        said.belongs_to(type_name(std::any::type_name::<Self>()), false);
         said
     }
 }
@@ -57,6 +59,8 @@ fn type_name(path: &'static str) -> &'static str {
 pub struct Described {
     /// See [`Described::component`].
     component: &'static str,
+    /// See [`Described::is_part`].
+    part: bool,
     /// What kind of thing it is, with what that kind needs.
     pub kind: Kind,
     /// Why it cannot be used now, if it cannot. It still reports presses: the engine
@@ -400,6 +404,7 @@ impl Described {
     pub fn new(kind: Kind) -> Self {
         Self {
             component: "",
+            part: false,
             kind,
             asleep: None,
             states: Vec::new(),
@@ -485,10 +490,15 @@ impl Described {
         (!all.is_empty()).then(|| all.join(" · ").into())
     }
 
-    fn belongs_to(&mut self, component: &'static str) {
-        self.component = component;
+    /// Whether it is a part of that component, and not all of it.
+    pub fn is_part(&self) -> bool {
+        self.part
+    }
+
+    fn belongs_to(&mut self, component: &'static str, part: bool) {
+        (self.component, self.part) = (component, part);
         for part in &mut self.parts {
-            part.belongs_to(component);
+            part.belongs_to(component, true);
         }
     }
 
@@ -582,18 +592,29 @@ impl Described {
         };
         match self.reports {
             Reports::Nothing => element,
-            Reports::Press(part) => reporter.attach(element, part),
-            Reports::Line(id) => element.child(reporter.track(id, false)),
-            Reports::Picture(id) => element.child(reporter.track(id, true)),
+            Reports::Press(part) => attach::press(reporter, element, part),
+            Reports::Line(id) => element.child(attach::track(reporter, id, false)),
+            Reports::Picture(id) => element.child(attach::track(reporter, id, true)),
         }
+    }
+
+    /// The same for a text that is typed. It hears the mouse by itself, because it has to
+    /// know between which letters that is, and tells its owner. So what assistive technology
+    /// presses goes to it too.
+    pub(crate) fn put_on_text(
+        &self,
+        element: Stateful<Div>,
+        pressed: impl Fn(&mut App) + 'static,
+    ) -> Stateful<Div> {
+        attach::told_press(self.put_on(element, None), move |_, cx| pressed(cx))
     }
 }
 
 /// A component that is declared, without its data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Declared {
-    /// See [`Component::NAME`].
-    pub name: &'static str,
+    /// See [`Component::PURPOSE`].
+    pub purpose: &'static str,
     /// See [`Component::SCENES`].
     pub scenes: &'static [&'static str],
     /// The type with its path, such as `kit::chart::graph::Chart`.
@@ -603,7 +624,7 @@ pub struct Declared {
 impl Declared {
     fn of<C: Component>() -> Self {
         Self {
-            name: C::NAME,
+            purpose: C::PURPOSE,
             scenes: C::SCENES,
             path: std::any::type_name::<C>(),
         }
@@ -689,6 +710,10 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ("chart/mod.rs", "the names of the charts"),
     ("chart/scale.rs", "values as places"),
     ("declare.rs", "what a component says of itself"),
+    (
+        "declare/attach.rs",
+        "how the hand reaches what reports something",
+    ),
     ("drawn.rs", "what was drawn, for tests"),
     ("icons.rs", "the signs and the pictures of the design"),
     ("lib.rs", "the names of the kit"),

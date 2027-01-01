@@ -292,7 +292,8 @@ impl Chart {
 
 impl Component for Chart {
     type Data = ChartData;
-    const NAME: &'static str = "chart";
+    const PURPOSE: &'static str =
+        "One kind of value over time, or over anything else that goes on to the right.";
     const SCENES: &'static [&'static str] = &["charts"];
 
     fn describe(data: &ChartData) -> Described {

@@ -63,7 +63,8 @@ impl Toast {
 
 impl Component for Toast {
     type Data = ToastData;
-    const NAME: &'static str = "toast";
+    const PURPOSE: &'static str =
+        "A card that comes up by itself: who, when, what, and at most two buttons.";
     const SCENES: &'static [&'static str] = &["toasts"];
 
     fn describe(data: &ToastData) -> Described {

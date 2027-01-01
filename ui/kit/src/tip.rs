@@ -21,7 +21,7 @@ pub struct Tip {
 
 impl Component for Tip {
     type Data = Self;
-    const NAME: &'static str = "tip";
+    const PURPOSE: &'static str = "A tooltip: what a sign means, its key, or why it sleeps.";
     const SCENES: &'static [&'static str] = &["colours"];
 
     fn describe(data: &Self) -> Described {

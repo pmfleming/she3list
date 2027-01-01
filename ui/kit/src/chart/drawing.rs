@@ -444,7 +444,7 @@ impl Drawing {
 
 impl Component for Drawing {
     type Data = Self;
-    const NAME: &'static str = "drawing";
+    const PURPOSE: &'static str = "Draws marks on a ground of a fixed size.";
     const SCENES: &'static [&'static str] = &["marks"];
 
     fn describe(_: &Self) -> Described {

@@ -21,6 +21,7 @@ const BEYOND: Pixels = px(200.);
 
 /// An entry of the list.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "nearly all of them are rows")]
 pub enum Item {
     /// A heading: its name and how many follow.
     Heading(SharedString, Option<SharedString>),
@@ -152,7 +153,7 @@ impl List {
 
 impl Component for List {
     type Data = Self;
-    const NAME: &'static str = "list";
+    const PURPOSE: &'static str = "The headings and rows of a panel.";
     const SCENES: &'static [&'static str] = &["rows", "picker", "frame"];
 
     fn describe(data: &Self) -> Described {

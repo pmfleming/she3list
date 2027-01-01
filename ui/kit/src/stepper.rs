@@ -52,7 +52,7 @@ impl Stepper {
 
 impl Component for Stepper {
     type Data = StepperData;
-    const NAME: &'static str = "stepper";
+    const PURPOSE: &'static str = "A number between a minus and a plus.";
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &StepperData) -> Described {

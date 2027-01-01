@@ -927,7 +927,7 @@ fn words<C: Component>(data: &C::Data) -> String {
             Some(name) => format!("{name}: {text}"),
             None => text.to_string(),
         },
-        kind => panic!("{} is {kind:?}", C::NAME),
+        kind => panic!("{} is {kind:?}", C::describe(data).component()),
     }
 }
 
@@ -1084,8 +1084,7 @@ fn what_says_nothing_itself_says_so() {
 #[test]
 fn a_declared_component_knows_its_file() {
     let all = components();
-    let of = |name| all.iter().find(|it| it.name == name).unwrap();
-    assert_eq!(of("switch").file(), "switch.rs");
-    assert_eq!(of("chart").file(), "chart/graph.rs");
-    assert_eq!(of("chart").type_name(), "Chart");
+    let of = |name| all.iter().find(|it| it.type_name() == name).unwrap();
+    assert_eq!(of("Switch").file(), "switch.rs");
+    assert_eq!(of("Chart").file(), "chart/graph.rs");
 }

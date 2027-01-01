@@ -165,7 +165,7 @@ pub struct Artwork {
 
 impl Component for Artwork {
     type Data = Self;
-    const NAME: &'static str = "artwork";
+    const PURPOSE: &'static str = "The picture of a piece over the whole width, never cut.";
     const SCENES: &'static [&'static str] = &["artwork"];
 
     fn describe(data: &Self) -> Described {

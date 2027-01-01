@@ -67,7 +67,7 @@ impl Tiles {
 
 impl Component for Tiles {
     type Data = Self;
-    const NAME: &'static str = "tiles";
+    const PURPOSE: &'static str = "One of several, each drawn as it would look.";
     const SCENES: &'static [&'static str] = &["clocks"];
 
     fn describe(data: &Self) -> Described {

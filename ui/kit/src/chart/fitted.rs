@@ -100,7 +100,8 @@ impl Fitted {
 
 impl Component for Fitted {
     type Data = Self;
-    const NAME: &'static str = "fitted";
+    const PURPOSE: &'static str =
+        "Shows something of a size in the middle of the room there is, smaller if it has to be.";
     const SCENES: &'static [&'static str] = &["state-time-main"];
 
     fn describe(_: &Self) -> Described {

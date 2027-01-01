@@ -41,7 +41,7 @@ impl Chip {
 
 impl Component for Chip {
     type Data = Self;
-    const NAME: &'static str = "chip";
+    const PURPOSE: &'static str = "The key that presses the button it stands in, such as `Alt D`.";
     const SCENES: &'static [&'static str] = &["buttons"];
 
     fn describe(_: &Self) -> Described {
@@ -92,7 +92,7 @@ pub struct Badge(pub SharedString);
 
 impl Component for Badge {
     type Data = Self;
-    const NAME: &'static str = "badge";
+    const PURPOSE: &'static str = "A count or a short mark in a filled circle.";
     const SCENES: &'static [&'static str] = &["buttons"];
 
     fn describe(_: &Self) -> Described {

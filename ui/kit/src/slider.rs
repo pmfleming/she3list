@@ -74,7 +74,7 @@ fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette
 
 impl Component for Slider {
     type Data = SliderData;
-    const NAME: &'static str = "slider";
+    const PURPOSE: &'static str = "A value on a line.";
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &SliderData) -> Described {
@@ -214,7 +214,7 @@ impl Pair {
 
 impl Component for Pair {
     type Data = PairData;
-    const NAME: &'static str = "pair";
+    const PURPOSE: &'static str = "Two values on a line that keep a distance.";
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &PairData) -> Described {

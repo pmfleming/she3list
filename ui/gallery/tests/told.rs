@@ -1,38 +1,15 @@
 //! What is told of every scene, and why what sleeps in it does.
 
+mod open;
 #[path = "../../kit/tests/tree/mod.rs"]
 mod tree;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use frame::unsaid::{nothing_unsaid, watch};
-use gallery::Scene;
-use gpui::{AnyView, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
-use kit::declare::components;
-use kit::drawn;
+use frame::unsaid::nothing_unsaid;
+use gpui::TestAppContext;
+use open::open;
 use tree::said;
-
-struct Root(AnyView);
-
-impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.0.clone()
-    }
-}
-
-/// Opens the scene in an application of its own, with somebody who listens.
-fn open(scene: &Scene) -> VisualTestContext {
-    watch();
-    let mut app = TestAppContext::single();
-    app.update(|cx| {
-        kit::init(cx).expect("the font");
-        cx.set_reduce_motion(true);
-    });
-    let build = scene.build.clone();
-    let window = app.open_window(scene.size, |window, cx| Root(build(window, cx)));
-    app.run_until_parked();
-    VisualTestContext::from_window(window.into(), &app)
-}
 
 /// The reason is that of the panel, and not one that the frame puts in its place. Also of
 /// what the panel has and does not show.
@@ -51,32 +28,6 @@ fn what_is_told_is_what_was_put_on(_: &mut TestAppContext) {
         let wrong = tree::apart(&mut open(&scene));
         assert!(wrong.is_empty(), "{}: {}", scene.name, wrong.join("\n"));
     }
-}
-
-/// Who looks for an example of a component finds it in the scenes that it names.
-#[gpui::test]
-fn a_component_is_in_each_scene_that_it_names(_: &mut TestAppContext) {
-    let mut seen = BTreeMap::new();
-    for scene in gallery::scenes() {
-        open(&scene);
-        let drawn = drawn::take().into_iter().filter(|it| it.seen);
-        let names: BTreeSet<_> = drawn.map(|it| it.said.component()).collect();
-        seen.insert(scene.name.to_string(), names);
-    }
-    let mut wrong = Vec::new();
-    for it in components() {
-        for scene in it.scenes.iter().filter(|scene| seen.contains_key(**scene)) {
-            if !seen[*scene].contains(it.type_name()) {
-                wrong.push(format!(
-                    "ui/kit/src/{}: `{}` names the scene {scene:?}, and is not in it. Name one \
-                     that shows it.",
-                    it.file(),
-                    it.type_name()
-                ));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
 /// Roles that hold others and need no name.

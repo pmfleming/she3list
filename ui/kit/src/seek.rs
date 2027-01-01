@@ -111,7 +111,7 @@ fn bar(at: Pixels, middle: Pixels, more: Pixels, ink: Rgba, window: &mut Window)
 
 impl Component for Seek {
     type Data = SeekData;
-    const NAME: &'static str = "seek";
+    const PURPOSE: &'static str = "A piece from its start to its end, and where it is in it.";
     const SCENES: &'static [&'static str] = &["seeks"];
 
     fn describe(data: &SeekData) -> Described {

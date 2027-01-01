@@ -24,7 +24,7 @@ pub struct SheetCard {
 
 impl Component for SheetCard {
     type Data = Self;
-    const NAME: &'static str = "sheet card";
+    const PURPOSE: &'static str = "A card with a title.";
     const SCENES: &'static [&'static str] = &["state-sheet"];
 
     fn describe(data: &Self) -> Described {
@@ -101,7 +101,7 @@ pub struct Sheet {
 
 impl Component for Sheet {
     type Data = Self;
-    const NAME: &'static str = "sheet";
+    const PURPOSE: &'static str = "A panel without a list: a title over columns of cards.";
     const SCENES: &'static [&'static str] = &["state-sheet"];
 
     fn describe(data: &Self) -> Described {

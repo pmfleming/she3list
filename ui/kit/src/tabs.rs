@@ -73,7 +73,7 @@ impl Tabs {
 
 impl Component for Tabs {
     type Data = Self;
-    const NAME: &'static str = "tabs";
+    const PURPOSE: &'static str = "The line of tabs under a page.";
     const SCENES: &'static [&'static str] = &["tabs"];
 
     fn describe(data: &Self) -> Described {

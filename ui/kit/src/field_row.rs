@@ -119,7 +119,7 @@ impl FieldRow {
 
 impl Component for FieldRow {
     type Data = FieldData;
-    const NAME: &'static str = "field row";
+    const PURPOSE: &'static str = "A line of a page: a sign, a name, and what can be set.";
     const SCENES: &'static [&'static str] = &["fields", "numbers", "choices"];
 
     fn describe(data: &FieldData) -> Described {
@@ -391,7 +391,7 @@ impl gpui::ParentElement for Card {
 
 impl Component for Card {
     type Data = Self;
-    const NAME: &'static str = "card";
+    const PURPOSE: &'static str = "A card that holds the fields that belong together.";
     const SCENES: &'static [&'static str] = &["fields", "numbers"];
 
     fn describe(_: &Self) -> Described {

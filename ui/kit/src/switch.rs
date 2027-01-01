@@ -63,7 +63,7 @@ impl Switch {
 
 impl Component for Switch {
     type Data = SwitchData;
-    const NAME: &'static str = "switch";
+    const PURPOSE: &'static str = "Turns one thing on or off.";
     const SCENES: &'static [&'static str] = &["switches"];
 
     fn describe(data: &SwitchData) -> Described {

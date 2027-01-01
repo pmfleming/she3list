@@ -38,7 +38,7 @@ pub struct Gauges(pub Vec<Gauge>);
 
 impl Component for Gauges {
     type Data = Self;
-    const NAME: &'static str = "gauges";
+    const PURPOSE: &'static str = "How full several things are, side by side.";
     const SCENES: &'static [&'static str] = &["lines"];
 
     fn describe(data: &Self) -> Described {
@@ -118,7 +118,7 @@ pub struct Picked {
 
 impl Component for Picked {
     type Data = Self;
-    const NAME: &'static str = "picked";
+    const PURPOSE: &'static str = "The things that are picked, and buttons to pick all or none.";
     const SCENES: &'static [&'static str] = &["stand-ins"];
 
     fn describe(_: &Self) -> Described {
@@ -175,7 +175,7 @@ pub struct Shelf {
 
 impl Component for Shelf {
     type Data = Self;
-    const NAME: &'static str = "shelf";
+    const PURPOSE: &'static str = "Buttons at the right end under the cards of a page.";
     const SCENES: &'static [&'static str] = &["stand-ins"];
 
     fn describe(_: &Self) -> Described {
@@ -212,7 +212,8 @@ pub struct Nothing {
 
 impl Component for Nothing {
     type Data = Self;
-    const NAME: &'static str = "nothing";
+    const PURPOSE: &'static str =
+        "A page with nothing on it: a picture in the middle, perhaps words under it.";
     const SCENES: &'static [&'static str] = &["stand-ins"];
 
     fn describe(data: &Self) -> Described {
@@ -249,7 +250,8 @@ pub struct PagePicture(pub AnyElement);
 
 impl Component for PagePicture {
     type Data = Self;
-    const NAME: &'static str = "page picture";
+    const PURPOSE: &'static str =
+        "A picture that is all there is on a page: it has all the room under the head.";
     const SCENES: &'static [&'static str] = &["state-time-main"];
 
     fn describe(_: &Self) -> Described {
@@ -288,7 +290,7 @@ pub struct StandIn(pub Stand);
 
 impl Component for StandIn {
     type Data = Self;
-    const NAME: &'static str = "stand-in";
+    const PURPOSE: &'static str = "What stands in for a list while there is none.";
     const SCENES: &'static [&'static str] = &["stand-ins"];
 
     fn describe(_: &Self) -> Described {
@@ -352,7 +354,7 @@ pub struct PageBones;
 
 impl Component for PageBones {
     type Data = Self;
-    const NAME: &'static str = "page bones";
+    const PURPOSE: &'static str = "The grey shape of a whole page.";
     const SCENES: &'static [&'static str] = &["stand-ins"];
 
     fn describe(_: &Self) -> Described {

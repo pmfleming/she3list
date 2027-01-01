@@ -62,7 +62,8 @@ impl Address {
 
 impl Component for Address {
     type Data = AddressData;
-    const NAME: &'static str = "address";
+    const PURPOSE: &'static str =
+        "A network address with the length of its prefix, and its bits under it.";
     const SCENES: &'static [&'static str] = &["numbers"];
 
     fn describe(data: &AddressData) -> Described {

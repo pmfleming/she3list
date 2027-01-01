@@ -202,7 +202,7 @@ impl Row {
 
 impl Component for Row {
     type Data = Self;
-    const NAME: &'static str = "row";
+    const PURPOSE: &'static str = "A thing in the list.";
     const SCENES: &'static [&'static str] = &["rows", "players", "picker"];
 
     fn describe(row: &Self) -> Described {
@@ -709,7 +709,7 @@ pub struct Heading {
 
 impl Component for Heading {
     type Data = Self;
-    const NAME: &'static str = "heading";
+    const PURPOSE: &'static str = "The heading over a group of rows.";
     const SCENES: &'static [&'static str] = &["rows", "picker"];
 
     fn describe(data: &Self) -> Described {
