@@ -109,3 +109,9 @@ fn an_untyped_value_cannot_be_read() {
     let written = Body::write(&serde_json::json!("text"), 100).unwrap();
     assert_eq!(written.read::<serde_json::Value>(), Err(CannotRead::Type));
 }
+
+#[test]
+fn a_list_of_nothing_claims_any_length_in_a_few_bytes() {
+    let read = crate::body(&[0xff, 0xff, 0x03]).read::<Vec<()>>();
+    assert_eq!(read.map(|list| list.len()), Ok(65_535));
+}
