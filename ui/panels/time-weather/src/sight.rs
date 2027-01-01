@@ -5,11 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 use kit::Art;
 use kit::chart::{Drawing, Fitted, scaled, wide};
+use kit::declare::{Described, Kind};
 use kit::seam::{Id, Reporter};
 use kit::theme::palette;
 
@@ -113,11 +114,10 @@ impl RenderOnce for Sight {
                 .children(hand)
                 .into_any_element()
         });
-        div()
-            .id("sight")
-            .role(Role::Image)
-            .aria_label(self.says)
-            .size_full()
-            .child(picture)
+        let said = Described::new(Kind::Picture {
+            name: self.says,
+            value: None,
+        });
+        said.put_on(div().id("sight").size_full().child(picture), None)
     }
 }
