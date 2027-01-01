@@ -160,8 +160,12 @@ Behind it "≈ 42 min", "estimating" or "9 min ago".
 | Alt X | everywhere | Stops what counts or calibrates | |
 | Alt R, Alt Z | while something has failed or has no answer | Tries again, leaves it | |
 
-A sleeping button says why when it is pressed. While the battery is being set all commands
-that set it sleep.
+All that sleeps says why: a button, a tab, a field, an option and the search. It says so when
+it is pressed, when the pointer rests on it, and to a screen reader, in at most 8 words. A
+name that is filled in counts as one, however long it is. So a button that sleeps because an
+application wants the computer awake names the application, "Lantern blocks it", and not what
+the application says of it: that stands on the page *Sleep*, and in the line while the row
+only rests. While the battery is being set all commands that set it sleep.
 
 ### The tabs
 

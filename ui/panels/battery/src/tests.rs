@@ -1239,7 +1239,7 @@ fn a_press_on_what_sleeps_says_why() {
         });
     });
     desk.keys("alt-u");
-    assert_eq!(desk.says(), "Lantern blocks it · playing a film");
+    assert_eq!(desk.says(), "Lantern blocks it");
     assert_eq!(desk.asked(), []);
 }
 
