@@ -12,6 +12,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1.2.3"
 rustix = { version = "1", features = ["fs"] }
+postcard = { version = "=1.2.0", default-features = false, features = ["use-std"] }
+zeroize = "1"
 
 [dev-dependencies]
 proptest = "1"
