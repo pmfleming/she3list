@@ -64,6 +64,8 @@ struct View {
     error: Option<String>,
     // The daemon is going away and begins nothing new.
     ending: bool,
+    // That has stopped a cleanup. It was the last one of this daemon.
+    cut_short: bool,
     // When a person last ended what the daemon had begun by itself, in this session or
     // in an earlier one.
     quiet_since: Option<u64>,
@@ -72,6 +74,8 @@ struct View {
 }
 struct Running {
     work: Work,
+    // Whether it has come to removing anything.
+    cleans: bool,
     cancel: Arc<AtomicBool>,
 }
 impl View {
@@ -92,6 +96,7 @@ impl View {
             running: None,
             error: None,
             ending: false,
+            cut_short: false,
             quiet_since: state::quiet_since(config),
             inventory_at: None,
         }
@@ -339,6 +344,7 @@ impl Storage {
         let cancel = Arc::new(AtomicBool::new(false));
         view.running = Some(Running {
             work,
+            cleans: work.doing == Doing::Cleanup,
             cancel: Arc::clone(&cancel),
         });
         view.error = None;
@@ -355,6 +361,7 @@ impl Storage {
         let mut view = self.view();
         if let Some(running) = &mut view.running {
             running.work.doing = doing;
+            running.cleans |= doing == Doing::Cleanup;
         }
     }
     // An inventory someone waits for.
@@ -483,16 +490,23 @@ impl Storage {
     pub(crate) fn end(&self) {
         let mut view = self.view();
         view.ending = true;
-        if let Some(running) = &view.running {
-            running.cancel.store(true, Ordering::Relaxed);
-        }
+        let Some(running) = &view.running else {
+            return;
+        };
+        running.cancel.store(true, Ordering::Relaxed);
+        view.cut_short |= running.cleans;
     }
     pub(crate) async fn idle(&self) {
         // It fails when the sender is gone, which is `self`.
         let _ = self.busy.subscribe().wait_for(|busy| !busy).await;
     }
-    // The last thing of a session, if the owner wants it.
+    // The last thing of a session, if the owner wants it. Not after a cleanup that the
+    // end has just stopped: another one would go on with what was to end.
     pub(crate) fn clean_at_the_end(&self) {
+        if self.view().cut_short {
+            tracing::info!("not cleaned at the end of the session: a cleanup was under way");
+            return;
+        }
         let limit = seconds(Trigger::Shutdown);
         match crate::clean::shutdown(&self.holder, limit, (self.clock)()) {
             Ok(Some(run)) => tracing::info!(

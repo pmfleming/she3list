@@ -908,6 +908,30 @@ async fn a_daemon_that_ends_stops_its_work_and_begins_nothing_more() {
     assert_eq!(storage.view().inventory_at, None);
 }
 
+#[tokio::test]
+async fn a_cleanup_that_the_end_has_stopped_is_the_last_one() {
+    for (doing, cleans) in [(Doing::Cleanup, false), (Doing::Inventory, true)] {
+        let (_temp, config) = fixture();
+        let profile = profile(&config);
+        measured(&config, next_month());
+        let storage = Storage::with_clock(config.clone(), next_month).unwrap();
+        let armed = Policy {
+            shutdown_enabled: true,
+            ..Policy::default()
+        };
+        storage.set_policy(armed).unwrap();
+        occupy(&storage, doing, BegunBy::Person);
+        // Twice, as the daemon does it.
+        storage.end();
+        storage.end();
+        settled(&storage).await;
+        storage.end();
+        storage.clean_at_the_end();
+        assert_eq!(!artifact(&profile), cleans, "{doing:?}");
+        assert_eq!(state::history(&config).len(), usize::from(cleans));
+    }
+}
+
 #[test]
 fn the_end_of_the_session_cleans_only_when_switched_on() {
     let (_temp, config) = fixture();
