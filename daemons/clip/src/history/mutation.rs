@@ -269,10 +269,15 @@ impl HistoryBackend {
     /// At the start: what a wipe had still to do when the daemon was killed.
     pub(super) fn finish_wipe(&self) -> BackendResult<()> {
         let store = self.store()?;
-        match store.unfinished()? {
-            None => {}
-            Some(Unfinished::Skip) => self.uncleared.store(true, Ordering::SeqCst),
-            Some(Unfinished::Clear) => {
+        match store.unfinished() {
+            Ok(None) => {}
+            Ok(Some(Unfinished::Skip)) => self.uncleared.store(true, Ordering::SeqCst),
+            // It is not known, so what is there is not recorded either.
+            Err(error) => {
+                self.uncleared.store(true, Ordering::SeqCst);
+                return Err(error);
+            }
+            Ok(Some(Unfinished::Clear)) => {
                 let (left, unfinished) = self.after_wipe(&store, Vec::new(), None);
                 if let Some(error) = unfinished {
                     return Err(error);
@@ -341,7 +346,8 @@ impl HistoryBackend {
         }
         // The new history had the records of the pictures, to know which ones to remove. What
         // was in them is in its file still, so that one is replaced too.
-        if removed && unfinished.is_none() {
+        let empty = || store.held().is_ok_and(|held| held == (0, 0));
+        if removed && unfinished.is_none() && empty() {
             match store.wipe() {
                 Ok(left) => history = left,
                 Err(error) if error.is_uncertain() => unfinished = Some(error),
@@ -1081,6 +1087,29 @@ mod tests {
         assert!(!image.exists());
         backend.store().unwrap().shutdown().unwrap();
         assert!(!id.is_match(&std::fs::read(&file).unwrap()));
+    }
+
+    /// Whatever a mark says: what is in the history by then is not from before the wipe.
+    #[test]
+    fn to_finish_a_wipe_removes_no_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let png = picture(5);
+        let entry = store.insert("image/png", &png).unwrap();
+        let content = super::resolved_content("image/png", &png, 1 << 20);
+        let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+        let registry = backend.artifact_registry().unwrap();
+        registry
+            .register(&image, &entry.id, "image/png", &png)
+            .unwrap();
+        store.wipe().unwrap();
+        let since = store.insert("text/plain", b"made-up").unwrap();
+        backend.finish_wipe().unwrap();
+        assert!(!image.exists());
+        assert_eq!(store.unfinished().unwrap(), None);
+        assert_eq!(store.get(&since.id, None).unwrap().bytes, b"made-up");
+        store.shutdown().unwrap();
     }
 
     /// Until it is decided that the history goes, nothing goes.

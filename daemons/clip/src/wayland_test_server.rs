@@ -112,7 +112,7 @@ impl Server {
             source.cancelled();
         }
         self.devices.retain(Resource::is_alive);
-        for device in self.devices.iter().filter(|it| seat_of(*it) == 0) {
+        for device in self.devices.iter().filter(|it| seat_of(it) == 0) {
             self.tell(handle, device);
         }
     }

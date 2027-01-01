@@ -214,6 +214,7 @@ fn favorites_revisions_and_retention_limits_are_transactional() {
         max_favorites: 1,
         max_entry_bytes: 8,
         max_total_bytes: 12,
+        collapse_self_echoes: true,
     })
     .unwrap();
     let a = s.insert("text/plain", b"aaaa").unwrap();
@@ -245,6 +246,7 @@ fn favorites_revisions_and_retention_limits_are_transactional() {
         max_favorites: 0,
         max_entry_bytes: 1,
         max_total_bytes: 1,
+        collapse_self_echoes: true,
     })
     .unwrap();
     assert!(s.query(query("", 0, 100)).unwrap().entries.is_empty());
