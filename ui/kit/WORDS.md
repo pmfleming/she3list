@@ -30,6 +30,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
+| `moving` | `bool` | The place on its line moves on by itself now. Large figures that do so are `Figures::Moving`. |
 | `enter` | `bool` | Enter presses it now. |
 | `editing` | `bool` | The keys go to it, or the hand has it. Where it has several parts, it holds which one of them. |
 | `invalid` | `bool` | What it says cannot be so, or was not saved. Where it has several parts, it holds which one is invalid. |
@@ -144,7 +145,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
 | It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |

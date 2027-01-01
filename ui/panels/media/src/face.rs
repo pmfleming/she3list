@@ -171,7 +171,7 @@ impl Media {
     fn clock_line(&self, player: &Player) -> Line {
         let (time, figures, note) = match self.model.figures(player) {
             Figures::Unknown => ("—:—".into(), Large::Unknown, String::new()),
-            Figures::Now(at, true) => (clock(at), Large::Lit, String::new()),
+            Figures::Now(at, true) => (clock(at), Large::Moving, String::new()),
             Figures::Now(at, false) => (clock(at), Large::Still, String::new()),
             Figures::Asked(at) => (clock(at), Large::Asked, self.words.say("Asked for")),
             Figures::Aimed(at, far) => {
@@ -523,7 +523,7 @@ impl Looks for Media {
                 Mark::Aim(to) => SeekMark::Aim(share(to, length)),
                 Mark::Asked(to) => SeekMark::Asked(share(to, length)),
             },
-            lit: line.lit,
+            moving: line.lit,
             ticks,
         };
         Pictured::component(Seek::new(data, reporter))

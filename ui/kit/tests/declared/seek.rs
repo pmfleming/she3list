@@ -9,7 +9,7 @@ pub fn seek(mark: SeekMark) -> SeekData {
         length: Some("4:00".into()),
         share: Some(0.3),
         mark,
-        lit: true,
+        moving: true,
         ticks: Vec::new(),
     }
 }

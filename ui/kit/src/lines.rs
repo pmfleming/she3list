@@ -269,8 +269,8 @@ impl RenderOnce for KnownLine {
 /// How large figures stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Figures {
-    /// They run.
-    Lit,
+    /// They move on.
+    Moving,
     /// They stand still.
     #[default]
     Still,
@@ -319,7 +319,7 @@ impl RenderOnce for ClockLine {
         let said = Self::said(&self);
         let colours = palette(cx);
         let ink = match self.figures {
-            Figures::Lit => colours.ink,
+            Figures::Moving => colours.ink,
             Figures::Still => colours.ink_soft,
             Figures::Unknown => colours.ink_faint,
             Figures::Aimed => colours.accent_over,

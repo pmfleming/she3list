@@ -67,7 +67,7 @@ pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
+fn seek(id: u32, share: Option<f32>, mark: SeekMark, moving: bool) -> SeekData {
     SeekData {
         id,
         name: format!("Place {id}").into(),
@@ -76,7 +76,7 @@ fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
         length: Some("4:24".into()),
         share,
         mark,
-        lit,
+        moving,
         ticks: vec![0.227, 0.455, 0.682, 0.909],
     }
 }
@@ -92,9 +92,9 @@ pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
         };
         FieldRow::new(row, Seek::new(data, &none), &none)
     };
-    let open = |id, share, mark, lit| SeekData {
+    let open = |id, share, mark, moving| SeekData {
         length: None,
-        ..seek(id, share, mark, lit)
+        ..seek(id, share, mark, moving)
     };
     let here = SeekMark::Here;
     // Whether the marker is on it, and whether it is being edited.
@@ -154,7 +154,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
             known(Sign::Gauge, "1.2×", true),
         ]))
         .child(clock(21, "0:58", Figures::Still, "", aim(1)))
-        .child(clock(22, "1:08:20", Figures::Lit, "", aim(2)))
+        .child(clock(22, "1:08:20", Figures::Moving, "", aim(2)))
         .child(clock(
             23,
             "2:30",
