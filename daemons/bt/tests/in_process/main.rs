@@ -650,6 +650,47 @@ fn a_refused_request_does_not_bring_back_what_was_asked_away() {
     );
 }
 
+/// BlueZ refuses to switch an adapter off, and then does not say what it has. The caller
+/// was told that it did not happen, and the next daemon does not do it either.
+#[test]
+fn a_refused_request_is_not_carried_out_by_the_next_start() {
+    alone(
+        "a_refused_request_is_not_carried_out_by_the_next_start",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            let study = daemon.study();
+            let switch = |powered| SetPowered {
+                adapter_key: Some(study.clone()),
+                powered,
+            };
+            ask::<Power>(&mut daemon.caller, &switch(true))
+                .await
+                .unwrap();
+            let remembered = world.remembered();
+            assert_eq!(remembered["adapter_power"][&study], true);
+
+            world.radio.held.refuse("Powered");
+            world.radio.held.hold("before Powered");
+            let off = world.ask_on_the_bus::<Power>(&switch(false));
+            world.is_held("before Powered").await;
+            world.radio.held.hold("Modalias");
+            world.radio.held.answer("before Powered");
+            let refused = timeout(SOON, off).await.expect("no answer");
+            let refused = refused.unwrap().unwrap();
+            assert!(refused.contains(r#""ok":false"#), "{refused}");
+            world.radio.held.refuse_nothing();
+            world.radio.held.release();
+            daemon.stop(&world).await;
+
+            assert_eq!(world.remembered(), remembered);
+            let next = Daemon::start(&world).await;
+            let adapters = &mut next.snapshot.adapters.iter();
+            assert!(adapters.find(|it| it.key == study).unwrap().powered);
+            next.stop(&world).await;
+        },
+    );
+}
+
 /// BlueZ has come back, and the daemon gives the first adapter its power again when it is
 /// told to stop. The second one is not touched any more.
 #[test]
