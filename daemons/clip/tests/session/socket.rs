@@ -5,9 +5,9 @@ use anyhow::{Context as _, Result};
 use clip_api::{
     ClipDaemon, LEFT_AFTER_DELETING, WIPE,
     clipboard::{
-        Action, CancelOperation, CaptureChanged, EditBegin, EditCancel, EditCommit, HistoryChanged, Interactive,
-        Operation, OperationStatus, SessionBegin, SessionHidden, SessionWait, SetPaused,
-        WipeCommit, WipePrepare,
+        Action, CancelOperation, CaptureChanged, EditBegin, EditCancel, EditCommit, HistoryChanged,
+        Interactive, Operation, OperationStatus, SessionBegin, SessionHidden, SessionWait,
+        SetPaused, WipeCommit, WipePrepare,
     },
     model::{EntrySummary, HistoryState, OperationStatus as Status, SessionState},
     params::{
@@ -227,7 +227,10 @@ async fn whoever_watches_hears_that_the_daemon_goes() -> Result<()> {
     assert_eq!(histories.end().await?, Ended::Closing);
     assert_eq!(captures.end().await?, Ended::Closing);
     let ended = steps.end().await?;
-    assert!(matches!(ended, Ended::Closing | Ended::Finished), "{ended:?}");
+    assert!(
+        matches!(ended, Ended::Closing | Ended::Finished),
+        "{ended:?}"
+    );
     session.ended().await
 }
 

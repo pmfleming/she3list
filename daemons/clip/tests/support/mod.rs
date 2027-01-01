@@ -248,7 +248,10 @@ fn script(root: &Path, name: &str, text: &str) -> Result<()> {
     let path = root.join("bin").join(name);
     let shell = tool("bash")?;
     fs::write(&path, format!("#!{}\n{text}", shell.display()))?;
-    Ok(fs::set_permissions(path, fs::Permissions::from_mode(0o700))?)
+    Ok(fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(0o700),
+    )?)
 }
 
 /// One pixel.

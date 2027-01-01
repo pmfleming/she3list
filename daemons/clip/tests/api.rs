@@ -20,10 +20,7 @@ use clip_api::{
     },
 };
 use clip_daemon::{
-    api::ApiService,
-    backend::ClipboardBackend,
-    capture::CaptureControl,
-    fake::FakeBackend,
+    api::ApiService, backend::ClipboardBackend, capture::CaptureControl, fake::FakeBackend,
     model::EntryDetails,
 };
 use shelllist_daemon_core::socket::{Answer, Refused, Rule, Secret};
@@ -115,7 +112,11 @@ async fn a_wipe_needs_recording_to_stop_before_anything_is_deleted() {
 
 #[tokio::test]
 async fn recording_that_does_not_follow_is_told_from_settings_that_are_not_saved() {
-    let api = ApiService::with_capture(Arc::new(FakeBackend::default()), None, Arc::new(FailedFence));
+    let api = ApiService::with_capture(
+        Arc::new(FakeBackend::default()),
+        None,
+        Arc::new(FailedFence),
+    );
     let pause = clip_api::params::PauseParams {
         paused: true,
         private_mode: true,
@@ -155,9 +156,8 @@ async fn pages_are_bound_to_a_revision_and_to_their_caller() {
         limit: 2,
     };
     let first = api.history_query(ask(Page::First), ME).await.unwrap();
-    let ids = |page: &History| -> Vec<String> {
-        page.entries.iter().map(|it| it.id.clone()).collect()
-    };
+    let ids =
+        |page: &History| -> Vec<String> { page.entries.iter().map(|it| it.id.clone()).collect() };
     assert_eq!((first.total, first.generation), (3, 9));
     assert_eq!(ids(&first), ["three", "one"]);
     let next = first.next.unwrap();
@@ -186,7 +186,11 @@ async fn bulk_delete_looks_at_the_whole_selection_before_it_removes_anything() {
     for (entries, field, rule) in [
         (vec![], "entries", length.clone()),
         (vec![target("two", 1); 2], "entries", Rule::Repeated),
-        (vec![target("two", 1); MAX_DELETE_ENTRIES + 1], "entries", length),
+        (
+            vec![target("two", 1); MAX_DELETE_ENTRIES + 1],
+            "entries",
+            length,
+        ),
         (vec![target("", 1)], "entries.opaque_id", Rule::Empty),
     ] {
         assert_eq!(invalid(delete(entries).await), (field.into(), rule));
@@ -313,7 +317,10 @@ async fn a_secret_is_never_published_like_anything_else() {
     };
     // This backend cannot do it, and nothing else is done instead.
     let refused = api.publish_sensitive(secret("001234", 0)).await;
-    assert!(matches!(refused, Err(Refused::Failed { .. })), "{refused:?}");
+    assert!(
+        matches!(refused, Err(Refused::Failed { .. })),
+        "{refused:?}"
+    );
     for (params, field) in [
         (secret("001234", 5), "expiry_seconds"),
         (secret("001234", 301), "expiry_seconds"),

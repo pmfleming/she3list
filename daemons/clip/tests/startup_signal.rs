@@ -69,7 +69,11 @@ impl Held {
         let flags = OFlags::NONBLOCK.bits() as i32;
         let pipe = until("the daemon reads what was chosen", || {
             let mut options = OpenOptions::new();
-            options.write(true).custom_flags(flags).open(&recording).ok()
+            options
+                .write(true)
+                .custom_flags(flags)
+                .open(&recording)
+                .ok()
         });
         Self { daemon, pipe, root }
     }

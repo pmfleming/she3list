@@ -53,14 +53,20 @@ async fn every_declared_method_and_stream_reaches_its_handler() -> Result<()> {
         revision: None,
     };
     let page = ask!(HistoryQuery, QueryParams::default());
-    assert_eq!((page.total, page.current.unwrap().id), (2, image.id.clone()));
+    assert_eq!(
+        (page.total, page.current.unwrap().id),
+        (2, image.id.clone())
+    );
     let search = SearchParams {
         query: "MADE".into(),
         ..SearchParams::default()
     };
     assert_eq!(ask!(HistorySearch, search).entries[0].id, text.id);
     let revision = ask!(HistoryRevision, ());
-    assert_eq!((revision.revision, revision.seal), (page.revision, page.seal));
+    assert_eq!(
+        (revision.revision, revision.seal),
+        (page.revision, page.seal)
+    );
     let details = ask!(Details, of(&text.id));
     assert_eq!(details.text.unwrap().reveal_secret(), "made-up text");
     let thumbnail = ThumbnailParams {
@@ -124,7 +130,10 @@ async fn every_declared_method_and_stream_reaches_its_handler() -> Result<()> {
 
     for (published, kind) in [
         (ask!(Publish, Publish::example()), OperationKind::Publish),
-        (ask!(PublishText, PublishText::example()), OperationKind::Publish),
+        (
+            ask!(PublishText, PublishText::example()),
+            OperationKind::Publish,
+        ),
         (
             ask!(PublishSensitive, PublishSensitive::example()),
             OperationKind::PublishSensitive,
@@ -134,7 +143,10 @@ async fn every_declared_method_and_stream_reaches_its_handler() -> Result<()> {
             OperationKind::PublishFiles,
         ),
     ] {
-        assert_eq!((published.kind, published.status), (kind, Status::Completed));
+        assert_eq!(
+            (published.kind, published.status),
+            (kind, Status::Completed)
+        );
     }
     until("the files can be pasted", async || {
         let types = session.screen.pastable().unwrap_or_default();

@@ -111,7 +111,11 @@ async fn start_ask_stop() -> Result<()> {
         assert_eq!(settings.capture.paused, Some(true));
         assert_eq!(settings.history.unwrap().max_entries, 1000);
         let page = QueryParams::default();
-        let page = running.peer.call::<HistoryQuery>(&page).await?.map_err(no)?;
+        let page = running
+            .peer
+            .call::<HistoryQuery>(&page)
+            .await?
+            .map_err(no)?;
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].preview, "Something from before");
         running.stop().await?;

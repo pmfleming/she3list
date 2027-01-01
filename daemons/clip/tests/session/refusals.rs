@@ -9,20 +9,18 @@ use clip_api::{
     clipboard::{
         Action, CancelOperation, CaptureChanged, DeleteEntries, Details, EditBegin, EditCommit,
         HistoryQuery, HistorySearch, Interactive, Operation, OperationStatus, PublishText,
-        SessionBegin, SessionHidden, SessionWait, SetPaused, Thumbnail, UpdateSettings,
-        WipeCommit, WipePrepare,
+        SessionBegin, SessionHidden, SessionWait, SetPaused, Thumbnail, UpdateSettings, WipeCommit,
+        WipePrepare,
     },
     model::{Edit, EntrySummary, OperationStatus as Status},
     params::{
-        ActionParams, DeleteEntriesParams, EditCommitParams, EntryAction, EntryParams,
-        EntryTarget, InteractiveScreenshot, OperationParams, Page, PauseParams, PublishTextParams,
-        QueryParams, ScreenshotMode, SearchParams, SessionParams, SettingsUpdate, ThumbnailParams,
-        WipeParams,
+        ActionParams, DeleteEntriesParams, EditCommitParams, EntryAction, EntryParams, EntryTarget,
+        InteractiveScreenshot, OperationParams, Page, PauseParams, PublishTextParams, QueryParams,
+        ScreenshotMode, SearchParams, SessionParams, SettingsUpdate, ThumbnailParams, WipeParams,
     },
     refusals::{
-        NoEntry, NoOperation, NoPage, NoScreenshot, NoSession, NoThumbnail, NotActed,
-        NotCancelled, NotDeleted, NotEditable, NotPublished, NotSaved, NotSwitched, NotUpdated,
-        NotWiped,
+        NoEntry, NoOperation, NoPage, NoScreenshot, NoSession, NoThumbnail, NotActed, NotCancelled,
+        NotDeleted, NotEditable, NotPublished, NotSaved, NotSwitched, NotUpdated, NotWiped,
     },
 };
 use shelllist_daemon_core::{
@@ -110,7 +108,9 @@ async fn an_entry_that_is_gone_changed_or_of_another_kind_is_said_to_be_so() -> 
     let refused = peer.call::<EditBegin>(&of(&image)).await?.unwrap_err();
     assert_eq!(refused, Refused::Said(NotEditable::NotForThis));
     let act = |entry: &EntrySummary, action| ActionParams::of(&entry.id, entry.revision, action);
-    let refused = peer.call::<Action>(&act(&text, EntryAction::OpenUrl)).await?;
+    let refused = peer
+        .call::<Action>(&act(&text, EntryAction::OpenUrl))
+        .await?;
     assert_eq!(refused, Err(Refused::Said(NotActed::NotForThis)));
     let nowhere = ActionParams {
         session_id: Some("nobody's".into()),
@@ -126,7 +126,9 @@ async fn an_entry_that_is_gone_changed_or_of_another_kind_is_said_to_be_so() -> 
 
     let uri: &[u8] = b"file:///nonexistent/made-up.txt\r\n";
     let files = copied(&session, &mut peer, "text/uri-list", uri).await?;
-    let refused = peer.call::<Action>(&act(&files, EntryAction::OpenFile)).await?;
+    let refused = peer
+        .call::<Action>(&act(&files, EntryAction::OpenFile))
+        .await?;
     assert_eq!(refused, Err(Refused::Said(NotActed::FileGone)));
     assert!(session.effects().is_empty());
     session.shutdown().await
@@ -147,7 +149,10 @@ async fn what_is_too_large_is_refused_with_the_most_there_is() -> Result<()> {
     let refused = peer.call::<Action>(&copy).await?;
     // The limit holds for what there is, and what is there too long ago may be gone.
     if history(&mut peer).await?.total == 2 {
-        assert_eq!(refused, Err(Refused::Said(NotActed::TooLarge { most: LIMIT })));
+        assert_eq!(
+            refused,
+            Err(Refused::Said(NotActed::TooLarge { most: LIMIT }))
+        );
     } else {
         assert_eq!(refused, Err(Refused::Said(NotActed::Entry(NoEntry::Gone))));
     }
@@ -156,9 +161,14 @@ async fn what_is_too_large_is_refused_with_the_most_there_is() -> Result<()> {
         text: Secret::new(value.clone()),
     };
     let refused = peer.call::<PublishText>(&publish).await?;
-    assert_eq!(refused, Err(Refused::Said(NotPublished::TooLarge { most: LIMIT })));
+    assert_eq!(
+        refused,
+        Err(Refused::Said(NotPublished::TooLarge { most: LIMIT }))
+    );
     let edit = edit(&mut peer, &small).await?;
-    let refused = peer.call::<EditCommit>(&commit(&edit, &value, None)).await?;
+    let refused = peer
+        .call::<EditCommit>(&commit(&edit, &value, None))
+        .await?;
     let most = Refused::Said(NotSaved::TooLarge { most: LIMIT });
     assert_eq!(refused.unwrap_err(), most);
     session.shutdown().await
@@ -174,14 +184,18 @@ async fn an_edit_says_why_it_is_not_saved() -> Result<()> {
     let refused = peer.call::<EditCommit>(&nowhere).await?.unwrap_err();
     assert_eq!(refused, Refused::Said(NotSaved::NoSession));
     // It is still open.
-    let saved = peer.call::<EditCommit>(&commit(&first, "new", None)).await?;
+    let saved = peer
+        .call::<EditCommit>(&commit(&first, "new", None))
+        .await?;
     saved.map_err(no)?;
     for (edit, why) in [
         (&first, NotSaved::NoEdit),
         (&second, NotSaved::Entry(NoEntry::Changed)),
         (&second, NotSaved::NoEdit),
     ] {
-        let refused = peer.call::<EditCommit>(&commit(edit, "newer", None)).await?;
+        let refused = peer
+            .call::<EditCommit>(&commit(edit, "newer", None))
+            .await?;
         assert_eq!(refused.unwrap_err(), Refused::Said(why));
     }
     session.shutdown().await

@@ -7,32 +7,24 @@ mod rehearsal;
 
 use std::{fs, path::Path};
 
+const UNIT: &str = "share/systemd/user/clip-daemon.service";
+
 fn package(root: &Path) {
-    for dir in ["bin", "share/systemd/user", "share/dbus-1/services"] {
+    for dir in ["bin", "share/systemd/user"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
     fs::write(root.join("bin/clip-daemon"), "inert; must never execute").unwrap();
-    for (source, destination) in [
-        (
-            "packaging/systemd/clip-daemon.service",
-            "share/systemd/user/clip-daemon.service",
-        ),
-        (
-            "packaging/dbus/org.laufan.ClipDaemon.service",
-            "share/dbus-1/services/org.laufan.ClipDaemon.service",
-        ),
-    ] {
-        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(source)).unwrap();
-        fs::write(
-            root.join(destination),
-            text.replace("@out@", root.to_str().unwrap()),
-        )
-        .unwrap();
-    }
+    let unit = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/systemd/clip-daemon.service");
+    let unit = fs::read_to_string(unit).unwrap();
+    fs::write(
+        root.join(UNIT),
+        unit.replace("@out@", root.to_str().unwrap()),
+    )
+    .unwrap();
 }
 
 #[test]
-fn package_has_one_collector_and_correct_installed_activation() {
+fn package_has_one_collector_and_starts_the_installed_daemon() {
     let root = tempfile::tempdir().unwrap();
     package(root.path());
     assert_eq!(
@@ -51,16 +43,15 @@ fn package_has_one_collector_and_correct_installed_activation() {
 fn package_rejects_wrong_binary_and_extra_collectors() {
     let root = tempfile::tempdir().unwrap();
     package(root.path());
-    let activation = root
-        .path()
-        .join("share/dbus-1/services/org.laufan.ClipDaemon.service");
-    fs::write(
-        &activation,
-        "[D-BUS Service]\nName=org.laufan.ClipDaemon\nExec=/wrong/bin/clip-daemon daemon\n",
-    )
-    .unwrap();
+    let unit = fs::read_to_string(root.path().join(UNIT)).unwrap();
+    let other = unit.replace(root.path().to_str().unwrap(), "/wrong");
+    fs::write(root.path().join(UNIT), other).unwrap();
     assert!(rehearsal::inspect_package(root.path()).is_err());
     package(root.path());
+    let named = root.path().join("share/dbus-1/services");
+    fs::create_dir_all(&named).unwrap();
+    assert!(rehearsal::inspect_package(root.path()).is_err());
+    fs::remove_dir_all(root.path().join("share/dbus-1")).unwrap();
     fs::write(
         root.path().join("share/systemd/user/extra.service"),
         "[Service]",

@@ -1,13 +1,33 @@
-//! Disposable real-daemon rehearsal (never connects to the user's session bus).
+//! Disposable real-daemon rehearsal: a compositor, a runtime directory and a history of its own.
 //! Build: cargo build --bin clip-daemon --example turso_acceptance --example acceptance-offer
 //! Run: cargo run --example turso_acceptance -- --binary target/debug/clip-daemon --nested
-//! Omit --nested for a headless compositor; --package OUT checks installed wiring and
-//! activates the installed daemon through a private bus. Failed runs retain private logs.
-use anyhow::{Context, Result, bail, ensure};
+//! Omit --nested for a headless compositor; --package OUT checks the installed files and
+//! rehearses with the installed daemon. Failed runs retain private logs.
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Parser;
-use serde_json::{Value, json};
+use clip_api::{
+    ClipDaemon,
+    clipboard::{
+        Action, CancelOperation, EditBegin, EditCommit, GetSettings, HistoryQuery,
+        OperationStatus as StatusOf, PublishFiles, PublishSensitive, Screenshot, SessionBegin,
+        SessionEnd, SessionHidden, SessionWait, SetPaused, UpdateSettings, WipeCommit, WipePrepare,
+    },
+    model::{EntryKind, EntrySummary, History, OperationResult, OperationStatus},
+    params::{
+        ActionParams, EditCommitParams, EntryAction, EntryParams, FileSelection,
+        FileSelectionOperation, OperationParams, PauseParams, QueryParams, ScreenshotRegion,
+        SensitiveTextParams, SessionParams, SettingsUpdate, WipeParams,
+    },
+    refusals::NoPage,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use shelllist_daemon_core::{
+    api::{CallTo, Daemon as _},
+    socket::{Refused, Secret},
+};
 use std::{
     collections::BTreeMap,
+    fmt::Debug,
     fs::{self, File},
     io::Write,
     os::unix::{
@@ -19,9 +39,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BUS: &str = "org.laufan.ClipDaemon";
-const OBJECT: &str = "/org/laufan/ClipDaemon";
-const INTERFACE: &str = "org.laufan.ClipDaemon2";
+#[allow(dead_code, reason = "the session tests use all of it")]
+#[path = "../../../framework/crates/shelllist-daemon-tokio/tests/support/peer.rs"]
+mod peer;
+
 const DEADLINE: Duration = Duration::from_secs(20);
 
 #[derive(Parser)]
@@ -30,7 +51,7 @@ struct Args {
     binary: PathBuf,
     #[arg(long, default_value = "target/debug/examples/acceptance-offer")]
     offer: PathBuf,
-    /// Installed package prefix: also exercise its real D-Bus activation file.
+    /// Installed package prefix: checks its files too, and takes its daemon for `--binary`.
     #[arg(long)]
     package: Option<PathBuf>,
     /// Nest only the test compositor on the current Wayland display.
@@ -52,41 +73,29 @@ pub fn inspect_package(root: &Path) -> Result<PathBuf> {
         "package must install exactly one unit: {names:?}"
     );
     let unit = fs::read_to_string(units.join("clip-daemon.service"))?;
-    let services = root.join("share/dbus-1/services");
-    let names = fs::read_dir(&services)?
-        .map(|e| e.map(|e| e.file_name()))
-        .collect::<std::io::Result<Vec<_>>>()?;
+    // A file there would start a second daemon by a name that nobody owns any more.
     ensure!(
-        names == ["org.laufan.ClipDaemon.service"],
-        "unexpected activation services"
+        !root.join("share/dbus-1").exists(),
+        "the daemon has no name on the bus"
     );
-    let activation = fs::read_to_string(services.join("org.laufan.ClipDaemon.service"))?;
-    for text in [&unit, &activation] {
-        // The Ringboard cutover is complete: no unit line may name it any more.
-        ensure!(
-            !text.to_lowercase().contains("ringboard"),
-            "obsolete Ringboard reference"
-        );
-        ensure!(!text.contains("@out@"), "unrendered package");
-        ensure!(
-            !text.contains("[DEFAULT]"),
-            "unit commands cannot inherit defaults"
-        );
-    }
+    // The Ringboard cutover is complete: no unit line may name it any more.
+    ensure!(
+        !unit.to_lowercase().contains("ringboard"),
+        "obsolete Ringboard reference"
+    );
+    ensure!(!unit.contains("@out@"), "unrendered package");
+    ensure!(
+        !unit.contains("[DEFAULT]"),
+        "unit commands cannot inherit defaults"
+    );
     ensure!(
         unit.lines()
             .any(|line| line == format!("ExecStart={} daemon", binary.display())),
         "unit selects wrong binary"
     );
     ensure!(
-        activation
-            .lines()
-            .any(|line| line == format!("Exec={} daemon", binary.display())),
-        "activation selects wrong binary"
-    );
-    ensure!(
-        unit.lines().any(|line| line == format!("BusName={BUS}")),
-        "wrong unit bus name"
+        unit.lines().any(|line| line == "Type=simple") && !unit.contains("BusName"),
+        "the unit waits for a name on the bus"
     );
     // An end without a failure stays an end. After one with a failure the unit never gives up,
     // and waits longer each time.
@@ -108,10 +117,6 @@ pub fn inspect_package(root: &Path) -> Result<PathBuf> {
                 "RestartMaxDelaySec=30"
             ],
         "the unit does not wait longer each time"
-    );
-    ensure!(
-        activation.lines().any(|line| line == format!("Name={BUS}")),
-        "wrong activation bus name"
     );
     Ok(binary)
 }
@@ -283,124 +288,99 @@ async fn wait_socket(path: &Path) -> Result<()> {
     Ok(())
 }
 
-struct Api {
-    connection: zbus::Connection,
-    owner: String,
-}
+/// A connection to the daemon of this sandbox. Nothing else can have made its socket.
+struct Api(peer::Peer<ClipDaemon>);
 impl Api {
-    async fn connect(sandbox: &Sandbox, expected: Option<u32>) -> Result<Self> {
-        let connection =
-            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())
-                .build()
-                .await?;
-        let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+    async fn connect(sandbox: &Sandbox) -> Result<Self> {
+        let socket = sandbox.root.join("r").join(ClipDaemon::SOCKET);
+        let socket = socket.with_extension("sock");
         let end = Instant::now() + DEADLINE;
-        let name = zbus::names::BusName::try_from(BUS)?;
         loop {
-            if let Ok(owner) = bus.get_name_owner(name.clone()).await {
-                let pid = bus
-                    .get_connection_unix_process_id(owner.clone().into())
-                    .await?;
-                if let Some(expected) = expected {
-                    ensure!(pid == expected, "unexpected daemon owner");
-                }
-                let environ = fs::read(format!("/proc/{pid}/environ"))?;
-                let home = format!("HOME={}", sandbox.env["HOME"]);
-                ensure!(
-                    environ.split(|b| *b == 0).any(|v| v == home.as_bytes()),
-                    "daemon escaped private HOME"
-                );
-                return Ok(Self {
-                    connection,
-                    owner: owner.to_string(),
-                });
+            match peer::Peer::open(ClipDaemon, &socket).await {
+                Ok(peer) => return Ok(Self(peer)),
+                Err(error) => ensure!(Instant::now() < end, "daemon does not listen: {error:#}"),
             }
-            ensure!(
-                Instant::now() < end,
-                "daemon did not acquire private bus name"
-            );
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
-    async fn response(&self, method: &str, params: Value) -> Result<Value> {
-        let proxy =
-            zbus::Proxy::new(&self.connection, self.owner.as_str(), OBJECT, INTERFACE).await?;
-        let wire: String = tokio::time::timeout(
-            DEADLINE,
-            proxy.call("Call", &(format!("clipboard.{method}"), params.to_string())),
-        )
-        .await??;
-        Ok(serde_json::from_str(&wire)?)
+    async fn call<C: CallTo<ClipDaemon>>(&mut self, params: &C::Params) -> Result<C::Result>
+    where
+        C::Refused: Debug,
+    {
+        let answer = self.0.call::<C>(params).await?;
+        answer.map_err(|refused| anyhow!("{} failed: {refused:?}", C::NAME))
     }
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let mut response = self.response(method, params).await?;
-        ensure!(response["ok"] == true, "{method} failed: {response}");
-        Ok(response["data"].take())
-    }
-    async fn history(&self, query: &str) -> Result<Value> {
+    async fn history(&mut self, query: &str) -> Result<History> {
+        let params = QueryParams {
+            query: query.into(),
+            limit: 200,
+            ..QueryParams::default()
+        };
         let end = Instant::now() + DEADLINE;
         loop {
-            let mut response = self
-                .response("history.query", json!({"query":query,"limit":200}))
-                .await?;
-            if response["ok"] == true {
-                return Ok(response["data"]["history"].take());
+            match self.0.call::<HistoryQuery>(&params).await? {
+                Ok(history) => return Ok(history),
+                // Capture can invalidate a read snapshot. Retry only this side-effect-free
+                // query, never a mutation/publication whose commit may already have won.
+                Err(Refused::Said(NoPage::CursorOver)) if Instant::now() < end => {}
+                Err(refused) => bail!("history query failed: {refused:?}"),
             }
-            // Capture can invalidate a read snapshot. Retry only this side-effect-free
-            // query, never a mutation/publication whose commit may already have won.
-            ensure!(
-                response["error"]["code"] == "stale-history" && Instant::now() < end,
-                "history.query failed: {response}"
-            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
-    async fn entry(&self, preview: &str) -> Result<Value> {
+    async fn entries(&mut self) -> Result<Vec<EntrySummary>> {
+        Ok(self.history("").await?.entries)
+    }
+    async fn entry(&mut self, preview: &str) -> Result<EntrySummary> {
+        self.found("synthetic capture", |entry| entry.preview == preview)
+            .await
+    }
+    /// Waits for an entry that fits.
+    async fn found(
+        &mut self,
+        what: &str,
+        fits: impl Fn(&EntrySummary) -> bool,
+    ) -> Result<EntrySummary> {
         let end = Instant::now() + DEADLINE;
         loop {
-            let history = self.history("").await?;
-            if let Some(entry) = history["entries"]
-                .as_array()
-                .context("entries")?
-                .iter()
-                .find(|e| e["preview"] == preview)
-            {
-                return Ok(entry.clone());
+            if let Some(entry) = self.entries().await?.into_iter().find(&fits) {
+                return Ok(entry);
             }
-            ensure!(Instant::now() < end, "synthetic capture not visible");
+            ensure!(Instant::now() < end, "{what} not visible");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
-    async fn unchanged(&self, before: &Value) -> Result<()> {
+    async fn unchanged(&mut self, before: &[EntrySummary]) -> Result<()> {
         // Multiple samples, rather than an immediate read that could miss a late write.
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             ensure!(
-                self.history("").await?["entries"] == *before,
+                self.entries().await? == before,
                 "excluded selection changed history"
             );
         }
         Ok(())
     }
-    async fn pause(&self, paused: bool, private: bool) -> Result<()> {
-        self.call(
-            "capture.setPaused",
-            json!({"paused":paused,"private_mode":private}),
-        )
+    async fn pause(&mut self, paused: bool, private_mode: bool) -> Result<()> {
+        self.call::<SetPaused>(&PauseParams {
+            paused,
+            private_mode,
+        })
         .await?;
-        let state = self.call("settings.get", json!({})).await?;
+        let capture = self.call::<GetSettings>(&()).await?.capture;
         ensure!(
-            state["capture"]["verified"] == true && state["capture"]["paused"] == paused,
-            "unverified capture barrier: {state}"
+            capture.verified && capture.paused == Some(paused),
+            "unverified capture barrier: {capture:?}"
         );
         Ok(())
     }
-    async fn action(&self, entry: &Value, action: &str) -> Result<Value> {
-        self.call(
-            "entry.action",
-            json!({"entry_id":entry["id"],"revision":entry["revision"],"action":action}),
-        )
-        .await
+    async fn action(
+        &mut self,
+        entry: &EntrySummary,
+        action: EntryAction,
+    ) -> Result<OperationResult> {
+        self.call::<Action>(&ActionParams::of(&entry.id, entry.revision, action))
+            .await
     }
 }
 
@@ -427,12 +407,38 @@ async fn connect_hyprland(sandbox: &mut Sandbox) -> Result<()> {
     }
 }
 
-fn hypr_json(sandbox: &Sandbox, query: &str) -> Result<Value> {
-    Ok(serde_json::from_slice(&sandbox.run(
-        &tool("hyprctl")?,
-        &["-j", query],
-        &[],
-    )?)?)
+#[derive(Deserialize)]
+struct Monitor {
+    name: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    scale: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Window {
+    address: String,
+    class: String,
+    title: String,
+    mapped: bool,
+    visible: bool,
+    monitor: i64,
+}
+
+/// The window with the keyboard. Without one the answer is an empty object.
+#[derive(Deserialize)]
+struct ActiveWindow {
+    address: Option<String>,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
+fn hyprland<T: DeserializeOwned>(sandbox: &Sandbox, query: &str) -> Result<T> {
+    let answer = sandbox.run(&tool("hyprctl")?, &["-j", query], &[])?;
+    Ok(serde_json::from_slice(&answer)?)
 }
 
 async fn prepare_output(sandbox: &Sandbox) -> Result<()> {
@@ -451,22 +457,18 @@ async fn prepare_output(sandbox: &Sandbox) -> Result<()> {
     );
     let end = Instant::now() + DEADLINE;
     loop {
-        let monitors = hypr_json(sandbox, "monitors")?;
+        let monitors: Vec<Monitor> = hyprland(sandbox, "monitors")?;
         if monitors
-            .as_array()
-            .context("monitors")?
             .iter()
-            .any(|m| m["name"] == "CLIP-ACCEPTANCE" && m["width"].as_u64().is_some_and(|n| n > 0))
+            .any(|m| m.name == "CLIP-ACCEPTANCE" && m.width > 0)
         {
             // Parent-backed outputs can asynchronously resize or steal the
             // private seat's focus. Keep only the deterministic virtual output.
-            for monitor in monitors.as_array().unwrap() {
-                if let Some(name) = monitor["name"].as_str()
-                    && name != "CLIP-ACCEPTANCE"
-                {
+            for monitor in &monitors {
+                if monitor.name != "CLIP-ACCEPTANCE" {
                     let response = sandbox.run(
                         &tool("hyprctl")?,
-                        &["keyword", "monitor", &format!("{name},disable")],
+                        &["keyword", "monitor", &format!("{},disable", monitor.name)],
                         &[],
                     )?;
                     ensure!(
@@ -477,8 +479,8 @@ async fn prepare_output(sandbox: &Sandbox) -> Result<()> {
             }
             dispatch(sandbox, "focusmonitor", "CLIP-ACCEPTANCE")?;
             fs::write(
-                sandbox.root.join("monitors.json"),
-                serde_json::to_vec_pretty(&hypr_json(sandbox, "monitors")?)?,
+                sandbox.root.join("monitors.txt"),
+                sandbox.run(&tool("hyprctl")?, &["monitors"], &[])?,
             )?;
             return Ok(());
         }
@@ -500,29 +502,21 @@ fn dispatch(sandbox: &Sandbox, dispatcher: &str, argument: &str) -> Result<()> {
     Ok(())
 }
 
-async fn window(sandbox: &Sandbox, title: Option<&str>) -> Result<Value> {
+async fn window(sandbox: &Sandbox, title: Option<&str>) -> Result<Window> {
     let end = Instant::now() + DEADLINE;
     loop {
-        let clients = hypr_json(sandbox, "clients")?;
-        if let Some(client) = clients
-            .as_array()
-            .context("Hyprland clients")?
-            .iter()
-            .find(|c| {
-                c["mapped"] == true
-                    && c["visible"] == true
-                    && c["monitor"].as_i64().is_some_and(|m| m >= 0)
-                    && title.map_or_else(
-                        || {
-                            c["class"]
-                                .as_str()
-                                .is_some_and(|s| s.to_lowercase().contains("satty"))
-                        },
-                        |title| c["title"] == title,
-                    )
-            })
-        {
-            return Ok(client.clone());
+        let windows: Vec<Window> = hyprland(sandbox, "clients")?;
+        let wanted = windows.into_iter().find(|window| {
+            window.mapped
+                && window.visible
+                && window.monitor >= 0
+                && title.map_or_else(
+                    || window.class.to_lowercase().contains("satty"),
+                    |title| window.title == title,
+                )
+        });
+        if let Some(window) = wanted {
+            return Ok(window);
         }
         ensure!(
             Instant::now() < end,
@@ -532,18 +526,22 @@ async fn window(sandbox: &Sandbox, title: Option<&str>) -> Result<Value> {
     }
 }
 
-async fn focus(sandbox: &Sandbox, client: &Value) -> Result<()> {
-    let address = client["address"].as_str().context("window address")?;
+async fn focus(sandbox: &Sandbox, window: &Window) -> Result<()> {
+    let address = &window.address;
     dispatch(sandbox, "focuswindow", &format!("address:{address}"))?;
     let end = Instant::now() + DEADLINE;
-    while hypr_json(sandbox, "activewindow")?["address"] != address {
+    while hyprland::<ActiveWindow>(sandbox, "activewindow")?
+        .address
+        .as_ref()
+        != Some(address)
+    {
         ensure!(Instant::now() < end, "fixture window did not acquire focus");
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     Ok(())
 }
 
-async fn targeted_paste(sandbox: &mut Sandbox, api: &Api, entry: &Value) -> Result<()> {
+async fn targeted_paste(sandbox: &mut Sandbox, api: &mut Api, entry: &EntrySummary) -> Result<()> {
     let quickshell = tool("quickshell")?;
     let spawn_target = |sandbox: &mut Sandbox, name: &str| -> Result<Process> {
         let fixture = sandbox.root.join(format!("{name}.qml"));
@@ -565,35 +563,27 @@ async fn targeted_paste(sandbox: &mut Sandbox, api: &Api, entry: &Value) -> Resu
     let target = spawn_target(sandbox, "paste-target")?;
     let recipient = window(sandbox, Some("paste-target")).await?;
     focus(sandbox, &recipient).await?;
-    let session = api.call("session.begin", json!({})).await?["session"].take();
+    let session = api.call::<SessionBegin>(&()).await?;
     ensure!(
-        session["target_available"] == true,
-        "no private paste target: {session}"
+        session.target_available,
+        "no private paste target: {session:?}"
     );
     let decoy = spawn_target(sandbox, "paste-decoy")?;
     let other = window(sandbox, Some("paste-decoy")).await?;
     focus(sandbox, &other).await?;
     // Refresh after publication echoes/window setup, before the one-shot mutation.
     // Never retry an action whose clipboard/session side effects may have won.
-    let refreshed = api
-        .entry(entry["preview"].as_str().context("text preview")?)
-        .await?;
-    ensure!(
-        refreshed["id"] == entry["id"],
-        "paste entry identity changed"
-    );
+    let refreshed = api.entry(&entry.preview).await?;
+    ensure!(refreshed.id == entry.id, "paste entry identity changed");
     let prepared = api
-        .call(
-            "entry.action",
-            json!({
-                "entry_id":refreshed["id"], "revision":refreshed["revision"],
-                "action":"paste", "session_id":session["id"]
-            }),
-        )
+        .call::<Action>(&ActionParams {
+            session_id: Some(session.id.clone()),
+            ..ActionParams::of(&refreshed.id, refreshed.revision, EntryAction::Paste)
+        })
         .await?;
     ensure!(
-        prepared["operation"]["status"] == "paste-prepared",
-        "paste not armed: {prepared}"
+        prepared.status == OperationStatus::PastePrepared,
+        "paste not armed: {prepared:?}"
     );
     tokio::time::sleep(Duration::from_millis(800)).await;
     for name in ["paste-target", "paste-decoy"] {
@@ -604,21 +594,19 @@ async fn targeted_paste(sandbox: &mut Sandbox, api: &Api, entry: &Value) -> Resu
             "paste injected before hidden handshake"
         );
     }
-    let params = json!({"session_id":session["id"]});
-    let hidden = api.call("session.hidden", params.clone()).await?;
-    let finished = api.call("session.wait", params.clone()).await?;
+    let params = SessionParams {
+        session_id: session.id.clone(),
+    };
+    let hidden = api.call::<SessionHidden>(&params).await?;
+    let finished = api.call::<SessionWait>(&params).await?;
     fs::write(
-        sandbox.root.join("paste-receipt.json"),
-        serde_json::to_vec_pretty(&json!({
-            "session":session, "prepared":prepared, "hidden":hidden,
-            "finished":finished, "target":recipient, "decoy":other
-        }))?,
+        sandbox.root.join("paste-receipt.txt"),
+        format!(
+            "{session:#?}\n{prepared:#?}\n{hidden:#?}\n{finished:#?}\n{recipient:#?}\n{other:#?}\n"
+        ),
     )?;
     let end = Instant::now() + DEADLINE;
-    let expected = entry["preview"]
-        .as_str()
-        .context("text preview")?
-        .as_bytes();
+    let expected = entry.preview.as_bytes();
     while fs::read(sandbox.root.join("paste-target")).unwrap_or_default() != expected {
         ensure!(
             Instant::now() < end,
@@ -627,10 +615,10 @@ async fn targeted_paste(sandbox: &mut Sandbox, api: &Api, entry: &Value) -> Resu
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     ensure!(
-        api.response("session.hidden", params.clone()).await?["ok"] == false,
+        api.0.call::<SessionHidden>(&params).await?.is_err(),
         "hidden handshake replay accepted"
     );
-    api.call("session.end", params).await?;
+    api.call::<SessionEnd>(&params).await?;
     tokio::time::sleep(Duration::from_millis(800)).await;
     ensure!(
         fs::read(sandbox.root.join("paste-target"))? == expected,
@@ -652,33 +640,27 @@ async fn targeted_paste(sandbox: &mut Sandbox, api: &Api, entry: &Value) -> Resu
     Ok(())
 }
 
-async fn annotation(sandbox: &Sandbox, api: &Api, paste: &Path, original: &[u8]) -> Result<()> {
+async fn annotation(sandbox: &Sandbox, api: &mut Api, paste: &Path, original: &[u8]) -> Result<()> {
     tool("satty")?;
-    let mut selected = api.history("").await?["entries"]
-        .as_array()
-        .context("entries")?
-        .iter()
-        .find(|e| e["kind"] == "image")
-        .context("image entry")?
-        .clone();
+    let mut selected = api
+        .found("image entry", |entry| entry.kind == EntryKind::Image)
+        .await?;
     for mode in ["save", "escape", "cancel"] {
-        let before = api.history("").await?["entries"].take();
+        let before = api.entries().await?;
         selected = before
-            .as_array()
-            .context("entries")?
             .iter()
-            .find(|e| e["id"] == selected["id"])
+            .find(|entry| entry.id == selected.id)
             .context("annotation entry disappeared")?
             .clone();
         let clipboard = sandbox.run(paste, &["--type", "image/png"], &[])?;
-        let started = api.action(&selected, "annotate").await?;
+        let started = api.action(&selected, EntryAction::Annotate).await?;
         ensure!(
-            started["operation"]["status"] == "started",
-            "annotation did not start: {started}"
+            started.status == OperationStatus::Started,
+            "annotation did not start: {started:?}"
         );
-        let id = started["operation"]["id"]
-            .as_str()
-            .context("operation id")?;
+        let operation = OperationParams {
+            operation_id: started.id,
+        };
         let editor = window(sandbox, None).await?;
         focus(sandbox, &editor).await?;
         // Mapping precedes GTK's first rendered frame/input readiness. Allow the
@@ -687,66 +669,51 @@ async fn annotation(sandbox: &Sandbox, api: &Api, paste: &Path, original: &[u8])
         tokio::time::sleep(Duration::from_millis(1500)).await;
         focus(sandbox, &editor).await?;
         if mode == "cancel" {
-            let proxy =
-                zbus::Proxy::new(&api.connection, api.owner.as_str(), OBJECT, INTERFACE).await?;
-            let wire: String =
-                tokio::time::timeout(DEADLINE, proxy.call("Cancel", &(id))).await??;
-            let response: Value = serde_json::from_str(&wire)?;
-            ensure!(
-                response["ok"] == true,
-                "active editor cancellation failed: {response}"
-            );
+            // An editor that is over already would be refused.
+            api.call::<CancelOperation>(&operation).await?;
         } else {
             let key = if mode == "save" { "Return" } else { "Escape" };
             dispatch(
                 sandbox,
                 "sendshortcut",
-                &format!(",{key},address:{}", editor["address"].as_str().unwrap()),
+                &format!(",{key},address:{}", editor.address),
             )?;
         }
         let end = Instant::now() + DEADLINE;
         let terminal = loop {
-            let status = api
-                .call("operation.status", json!({"operation_id":id}))
-                .await?;
-            if status["operation"]["status"] != "started" {
-                break status;
+            let now = api.call::<StatusOf>(&operation).await?;
+            if now.status.is_over() {
+                break now;
             }
             ensure!(
                 Instant::now() < end,
-                "Satty {mode} did not terminate: {status}"
+                "Satty {mode} did not terminate: {now:?}"
             );
             tokio::time::sleep(Duration::from_millis(40)).await;
         };
         fs::write(
-            sandbox.root.join(format!("satty-{mode}-receipt.json")),
-            serde_json::to_vec_pretty(&terminal)?,
+            sandbox.root.join(format!("satty-{mode}-receipt.txt")),
+            format!("{terminal:#?}\n"),
         )?;
-        while hypr_json(sandbox, "clients")?
-            .as_array()
-            .context("clients")?
+        while hyprland::<Vec<Window>>(sandbox, "clients")?
             .iter()
-            .any(|c| c["address"] == editor["address"])
+            .any(|window| window.address == editor.address)
         {
             ensure!(Instant::now() < end, "Satty {mode} left its window running");
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let result = &terminal["operation"];
         if mode == "save" {
             ensure!(
-                result["status"] == "completed" && result["warning"].is_null(),
-                "Satty save failed: {terminal}"
+                terminal.status == OperationStatus::Completed && terminal.warning.is_none(),
+                "Satty save failed: {terminal:?}"
             );
-            let history = api.history("").await?;
-            let saved = history["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|e| e["id"] == selected["id"])
-                .context("annotation lost stable identity")?
-                .clone();
+            let saved = api.entries().await?;
+            let saved = saved
+                .into_iter()
+                .find(|entry| entry.id == selected.id)
+                .context("annotation lost stable identity")?;
             ensure!(
-                saved["revision"] != selected["revision"],
+                saved.revision != selected.revision,
                 "annotation did not advance revision"
             );
             let bytes = sandbox.run(paste, &["--type", "image/png"], &[])?;
@@ -756,7 +723,7 @@ async fn annotation(sandbox: &Sandbox, api: &Api, paste: &Path, original: &[u8])
                 "Satty save changed unedited pixels"
             );
             fs::write(sandbox.root.join("satty-saved.png"), &bytes)?;
-            api.action(&saved, "copy").await?;
+            api.action(&saved, EntryAction::Copy).await?;
             ensure!(
                 sandbox.run(paste, &["--type", "image/png"], &[])? == bytes,
                 "stored annotation differs from published bytes"
@@ -764,16 +731,13 @@ async fn annotation(sandbox: &Sandbox, api: &Api, paste: &Path, original: &[u8])
             selected = saved;
         } else {
             let expected = if mode == "cancel" {
-                "cancelled"
+                OperationStatus::Cancelled
             } else {
-                "failed"
+                OperationStatus::Failed
             };
             ensure!(
-                result["status"] == expected
-                    && result["message"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("cancelled")),
-                "unexpected cancellation receipt: {terminal}"
+                terminal.status == expected && terminal.message.contains("cancelled"),
+                "unexpected cancellation receipt: {terminal:?}"
             );
             api.unchanged(&before).await?;
             ensure!(
@@ -863,23 +827,15 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     sandbox.env.insert("GSK_RENDERER".into(), "cairo".into());
     sandbox.env.insert("GTK_A11Y".into(), "none".into());
 
-    let services = sandbox.root.join("services");
-    fs::create_dir(&services)?;
-    if let Some(package) = &args.package {
-        fs::copy(
-            package.join("share/dbus-1/services/org.laufan.ClipDaemon.service"),
-            services.join("org.laufan.ClipDaemon.service"),
-        )?;
-    }
+    // What GTK asks for on a bus is asked for on one without any service, and never on the
+    // host's. The daemon itself has no name there.
     let bus_path = sandbox.root.join("r/bus");
     let bus_config = sandbox.root.join("bus.conf");
-    // No standard service directories, systemd activation or host configuration.
     fs::write(
         &bus_config,
         format!(
-            "<busconfig><type>session</type><listen>unix:path={}</listen><servicedir>{}</servicedir><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>",
+            "<busconfig><type>session</type><listen>unix:path={}</listen><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>",
             bus_path.display(),
-            services.display()
         ),
     )?;
     sandbox.env.insert(
@@ -893,34 +849,23 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         None,
     )?;
     wait_socket(&bus_path).await?;
-    let mut daemon = if args.package.is_none() {
-        Some(sandbox.spawn("daemon", &binary, &["daemon"], None)?)
-    } else {
-        let connection =
-            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())
-                .build()
-                .await?;
-        let proxy = zbus::fdo::DBusProxy::new(&connection).await?;
-        tokio::time::timeout(
-            DEADLINE,
-            proxy.start_service_by_name(zbus::names::WellKnownName::try_from(BUS)?, 0),
-        )
-        .await??;
-        None
-    };
-    let mut api = Api::connect(sandbox, daemon.as_ref().map(|d| d.child.id())).await?;
+    let mut daemon = sandbox.spawn("daemon", &binary, &["daemon"], None)?;
+    let mut api = Api::connect(sandbox).await?;
     ensure!(
-        api.history("").await?["entries"] == json!([]),
+        api.entries().await?.is_empty(),
         "refusing nonempty initial history"
     );
-    let initial = api.call("settings.get", json!({})).await?;
+    let initial = api.call::<GetSettings>(&()).await?;
     ensure!(
-        initial["capture"]["desired_paused"] == true,
+        initial.capture.desired_paused,
         "missing intent must start paused"
     );
     api.pause(false, false).await?;
-    api.call("settings.update", json!({"max_entry_bytes":65536}))
-        .await?;
+    api.call::<UpdateSettings>(&SettingsUpdate {
+        max_entry_bytes: Some(65536),
+        ..SettingsUpdate::default()
+    })
+    .await?;
     println!("PASS isolated empty store, fail-closed defaults and direct policy update");
 
     let started = Instant::now();
@@ -936,40 +881,39 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         started.elapsed().as_millis()
     );
     ensure!(
-        api.history("orchard").await?["total"] == 1,
+        api.history("orchard").await?.total == 1,
         "the search missed captured text"
     );
-    api.action(&entry, "favorite").await?;
+    api.action(&entry, EntryAction::Favorite).await?;
     let favorite = api.entry("acceptance orchard").await?;
-    ensure!(favorite["favorite"] == true, "favorite did not persist");
+    ensure!(favorite.favorite, "favorite did not persist");
     let lease = api
-        .call(
-            "entry.edit.begin",
-            json!({"entry_id":favorite["id"],"revision":favorite["revision"]}),
-        )
+        .call::<EditBegin>(&EntryParams {
+            entry_id: favorite.id.clone(),
+            revision: Some(favorite.revision),
+        })
         .await?;
-    api.call(
-        "entry.edit.commit",
-        json!({"edit_id":lease["edit"]["id"],"value":"acceptance edited orchard"}),
-    )
+    api.call::<EditCommit>(&EditCommitParams {
+        edit_id: lease.id,
+        value: Secret::new("acceptance edited orchard".into()),
+        paste_session_id: None,
+    })
     .await?;
     let edited = api.entry("acceptance edited orchard").await?;
     ensure!(
-        edited["id"] == entry["id"]
-            && edited["favorite"] == true
-            && edited["revision"] != favorite["revision"],
+        edited.id == entry.id && edited.favorite && edited.revision != favorite.revision,
         "edit lost identity/favorite/revision"
     );
-    api.action(&edited, "copy").await?;
+    api.action(&edited, EntryAction::Copy).await?;
     ensure!(
         sandbox.run(&paste, &["--no-newline", "--type", "text/plain"], &[])?
             == b"acceptance edited orchard",
         "copy bytes changed"
     );
-    let before = api.history("").await?["entries"].take();
+    let before = api.entries().await?;
     api.unchanged(&before).await?;
     println!("PASS query, favorite, edit, exact copy and echo exclusion");
-    targeted_paste(sandbox, &api, &edited).await?;
+    targeted_paste(sandbox, &mut api, &edited).await?;
 
     sandbox.run(
         &binary,
@@ -977,18 +921,9 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         b"acceptance cli publication",
     )?;
     api.entry("acceptance cli publication").await?;
-    let request = json!({"op":"call","id":"acceptance","method":"clipboard.history.query","params":{"query":"orchard"}});
-    let wire = sandbox.run(&binary, &["client"], format!("{request}\n").as_bytes())?;
-    ensure!(
-        String::from_utf8(wire)?
-            .lines()
-            .filter_map(|s| serde_json::from_str::<Value>(s).ok())
-            .any(|r| r["id"] == "acceptance" && r["response"]["ok"] == true),
-        "JSONL CLI did not return success"
-    );
-    println!("PASS binary publish and JSONL client");
+    println!("PASS binary publish");
 
-    let before = api.history("").await?["entries"].take();
+    let before = api.entries().await?;
     api.pause(true, false).await?;
     let _paused = sandbox.spawn(
         "paused-copy",
@@ -1008,20 +943,16 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     )?;
     api.unchanged(&before).await?;
     // Persist private intent across a graceful checkpoint/restart with selection held.
-    if let Some(old) = daemon.take() {
-        drop(api);
-        old.graceful()?;
-        daemon = Some(sandbox.spawn("daemon-restarted", &binary, &["daemon"], None)?);
-        api = Api::connect(sandbox, daemon.as_ref().map(|d| d.child.id())).await?;
-        ensure!(
-            api.call("settings.get", json!({})).await?["capture"]["private_mode"] == true,
-            "private intent lost on restart"
-        );
-        api.unchanged(&before).await?;
-        println!("PASS graceful restart durability and persisted private startup");
-    } else {
-        println!("NOT RUN restart: installed activation mode (run --binary for restart rehearsal)");
-    }
+    drop(api);
+    daemon.graceful()?;
+    daemon = sandbox.spawn("daemon-restarted", &binary, &["daemon"], None)?;
+    api = Api::connect(sandbox).await?;
+    ensure!(
+        api.call::<GetSettings>(&()).await?.capture.private_mode,
+        "private intent lost on restart"
+    );
+    api.unchanged(&before).await?;
+    println!("PASS graceful restart durability and persisted private startup");
     api.pause(false, false).await?;
     api.unchanged(&before).await?;
     let _secret = sandbox.spawn(
@@ -1038,10 +969,10 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     api.unchanged(&before).await?;
-    api.call(
-        "selection.publishSensitive",
-        json!({"text":"excluded sensitive API","expiry_seconds":30}),
-    )
+    api.call::<PublishSensitive>(&SensitiveTextParams {
+        text: Secret::new("excluded sensitive API".into()),
+        expiry_seconds: 30,
+    })
     .await?;
     ensure!(
         sandbox.run(&paste, &["--no-newline", "--type", "text/plain"], &[])?
@@ -1053,10 +984,10 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
 
     let path = sandbox.root.join("fixture.txt");
     fs::write(&path, "synthetic fixture")?;
-    api.call(
-        "selection.publishFiles",
-        json!({"operation":"cut","paths":[path]}),
-    )
+    api.call::<PublishFiles>(&FileSelection {
+        operation: FileSelectionOperation::Cut,
+        paths: vec![path.clone()],
+    })
     .await?;
     let uri = format!("{}\r\n", url::Url::from_file_path(&path).unwrap());
     ensure!(
@@ -1081,16 +1012,8 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         sandbox.run(&paste, &["--type", "image/png"], &[])? == png,
         "image publication bytes changed"
     );
-    ensure!(
-        api.history("").await?["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["kind"] == "image"),
-        "image history missing"
-    );
-    annotation(sandbox, &api, &paste, &png).await?;
-    let before = api.history("").await?["entries"].take();
+    annotation(sandbox, &mut api, &paste, &png).await?;
+    let before = api.entries().await?;
     let _primary = sandbox.spawn(
         "primary-copy",
         &copy,
@@ -1111,44 +1034,33 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         &["--foreground", "--type", "application/octet-stream"],
         Some(&vec![42; 65536]),
     )?;
-    let end = Instant::now() + DEADLINE;
-    loop {
-        if api.history("").await?["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["byte_size"] == 65536)
-        {
-            break;
-        }
-        ensure!(Instant::now() < end, "exact policy limit was not captured");
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
+    api.found("an entry of exactly the policy limit", |entry| {
+        entry.byte_size == 65536
+    })
+    .await?;
     println!("PASS image bytes, primary exclusion and exact capture size boundary");
 
-    let monitors = hypr_json(sandbox, "monitors")?;
+    let monitors: Vec<Monitor> = hyprland(sandbox, "monitors")?;
     let monitor = monitors
-        .as_array()
-        .context("screenshot monitors")?
         .iter()
-        .find(|m| m["name"] == "CLIP-ACCEPTANCE")
+        .find(|monitor| monitor.name == "CLIP-ACCEPTANCE")
         .context("private screenshot output")?;
     let capture = api
-        .call(
-            "capture.screenshot",
-            json!({"x":monitor["x"],"y":monitor["y"],"width":64,"height":64}),
-        )
+        .call::<Screenshot>(&ScreenshotRegion {
+            x: monitor.x,
+            y: monitor.y,
+            width: 64,
+            height: 64,
+        })
         .await?;
-    ensure!(capture["operation"]["status"] == "completed", "{capture}");
+    ensure!(capture.status == OperationStatus::Completed, "{capture:?}");
     let screenshot = sandbox.run(&paste, &["--type", "image/png"], &[])?;
     let decoded = image::load_from_memory(&screenshot)?;
     // Region coordinates are logical pixels; grim defaults to the largest
     // output scale (the isolated compositor may inherit a HiDPI default).
     let scale = monitors
-        .as_array()
-        .unwrap()
         .iter()
-        .filter_map(|m| m["scale"].as_f64())
+        .map(|monitor| monitor.scale)
         .fold(1.0_f64, f64::max);
     let edge = (64.0 * scale).round() as u32;
     ensure!(
@@ -1157,14 +1069,12 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         decoded.width(),
         decoded.height()
     );
-    let page = api.history("").await?;
-    let captured = page["entries"]
-        .as_array()
-        .context("screenshot history")?
+    let captured = api.entries().await?;
+    let captured = captured
         .iter()
-        .find(|e| e["current"] == true && e["kind"] == "image")
+        .find(|entry| entry.current && entry.kind == EntryKind::Image)
         .context("screenshot not stored as current image")?;
-    api.action(captured, "copy").await?;
+    api.action(captured, EntryAction::Copy).await?;
     ensure!(
         sandbox.run(&paste, &["--type", "image/png"], &[])? == screenshot,
         "stored screenshot differs from publication"
@@ -1172,27 +1082,25 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     println!("PASS real grim screenshot, dimensions and exact SQL restoration");
 
     let selected = api.entry("acceptance edited orchard").await?;
-    api.action(&selected, "delete").await?;
+    api.action(&selected, EntryAction::Delete).await?;
     ensure!(
-        api.history("orchard").await?["total"] == 0,
+        api.history("orchard").await?.total == 0,
         "a deleted entry is still found"
     );
-    if let Some(old) = daemon.take() {
-        drop(api);
-        old.graceful()?;
-        daemon = Some(sandbox.spawn("daemon-delete-restarted", &binary, &["daemon"], None)?);
-        api = Api::connect(sandbox, daemon.as_ref().map(|d| d.child.id())).await?;
-        ensure!(
-            api.history("orchard").await?["total"] == 0,
-            "deleted entry returned after restart"
-        );
-        api.entry("acceptance cli publication").await?;
-        println!("PASS durable deletion and surviving new history");
-    }
+    drop(api);
+    daemon.graceful()?;
+    daemon = sandbox.spawn("daemon-delete-restarted", &binary, &["daemon"], None)?;
+    api = Api::connect(sandbox).await?;
+    ensure!(
+        api.history("orchard").await?.total == 0,
+        "deleted entry returned after restart"
+    );
+    api.entry("acceptance cli publication").await?;
+    println!("PASS durable deletion and surviving new history");
 
     drop(compositor);
     let end = Instant::now() + DEADLINE;
-    while api.call("settings.get", json!({})).await?["capture"]["verified"] == true {
+    while api.call::<GetSettings>(&()).await?.capture.verified {
         ensure!(
             Instant::now() < end,
             "compositor loss not reflected in health"
@@ -1215,7 +1123,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     wait_socket(&socket).await?;
     sandbox.env.insert("WAYLAND_DISPLAY".into(), display);
     let end = Instant::now() + DEADLINE;
-    while api.call("settings.get", json!({})).await?["capture"]["verified"] != true {
+    while !api.call::<GetSettings>(&()).await?.capture.verified {
         ensure!(
             Instant::now() < end,
             "capture did not recover after compositor reconnect"
@@ -1232,32 +1140,30 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     println!("PASS compositor health and reconnect capture");
     let selected = api.entry("acceptance reconnected").await?;
     let edit = api
-        .call(
-            "entry.edit.begin",
-            json!({"entry_id":selected["id"],"revision":selected["revision"]}),
-        )
+        .call::<EditBegin>(&EntryParams {
+            entry_id: selected.id,
+            revision: Some(selected.revision),
+        })
         .await?;
-    let challenge = api.call("history.wipe.prepare", json!({})).await?;
-    api.call(
-        "history.wipe.commit",
-        json!({"challenge_id":challenge["challenge"]["id"],"response":"WIPE"}),
-    )
+    let challenge = api.call::<WipePrepare>(&()).await?;
+    api.call::<WipeCommit>(&WipeParams {
+        challenge_id: challenge.id,
+        response: challenge.confirmation,
+    })
     .await?;
+    let late = EditCommitParams {
+        edit_id: edit.id,
+        value: Secret::new("must not resurrect wiped entry".into()),
+        paste_session_id: None,
+    };
     ensure!(
-        api.response(
-            "entry.edit.commit",
-            json!({"edit_id":edit["edit"]["id"],"value":"must not resurrect wiped entry"})
-        )
-        .await?["ok"]
-            == false,
+        api.0.call::<EditCommit>(&late).await?.is_err(),
         "wipe did not fence editor lease"
     );
-    api.unchanged(&json!([])).await?;
+    api.unchanged(&[]).await?;
     ensure!(path.is_file(), "wipe deleted a user-owned copied file");
     println!("PASS wipe, editor fence, no selection replay and user file preservation");
-    if let Some(daemon) = daemon {
-        daemon.graceful()?;
-    }
+    daemon.graceful()?;
     Ok(())
 }
 

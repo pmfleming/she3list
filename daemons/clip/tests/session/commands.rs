@@ -44,7 +44,11 @@ async fn publish_puts_its_input_on_the_clipboard_whole() -> Result<()> {
 
     let output = with_input(&session, &mime, b"").await?;
     assert!(!output.status.success());
-    assert!(words(&output).contains("nothing was done"), "{}", words(&output));
+    assert!(
+        words(&output).contains("nothing was done"),
+        "{}",
+        words(&output)
+    );
     // More than there can be. It is not sent.
     let large = vec![b'x'; clip_api::MAX_CONTENT_BYTES + 1];
     let output = with_input(&session, &mime, &large).await?;
@@ -55,7 +59,11 @@ async fn publish_puts_its_input_on_the_clipboard_whole() -> Result<()> {
     session.shutdown().await?;
     let output = with_input(&session, &mime, b"made up").await?;
     assert!(!output.status.success());
-    assert!(words(&output).contains("no clip-daemon"), "{}", words(&output));
+    assert!(
+        words(&output).contains("no clip-daemon"),
+        "{}",
+        words(&output)
+    );
     Ok(())
 }
 
@@ -107,10 +115,16 @@ async fn a_screenshot_ends_well_only_with_a_picture() -> Result<()> {
     assert!(words(&output).contains("cancelled"), "{}", words(&output));
     assert_eq!(session.screen.published(), 0);
     session.choose(true)?;
-    let output = session.command(&["screenshot", "--annotate"]).output().await?;
+    let output = session
+        .command(&["screenshot", "--annotate"])
+        .output()
+        .await?;
     assert!(output.status.success(), "{}", words(&output));
     assert_eq!(session.screen.pastable().unwrap(), ["image/png"]);
-    let output = session.command(&["screenshot", "--screen"]).output().await?;
+    let output = session
+        .command(&["screenshot", "--screen"])
+        .output()
+        .await?;
     assert!(output.status.success(), "{}", words(&output));
     let effects = ["choose", "choose", "shoot", "edit", "shoot"];
     assert_eq!(session.effects(), effects);
