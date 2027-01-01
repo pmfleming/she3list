@@ -36,6 +36,10 @@ does. All others need work that is not done unless a document says so.
 
 ## The store
 
+The store's own part of all of these is built
+([store/DECISIONS.md](../store/DECISIONS.md)), and `app` is the first daemon that uses it
+([how](../daemons/app/docs/move-to-the-project-store.md)).
+
 | Decided | Date |
 |---|---|
 | One database file for each daemon, "with the hope to combine them if Turso becomes reliable on many writers and many readers". The usage figures of applications are the one exception: they have a second file. The shared-file layout and the canary tests for Turso's faults stay, so a later release can be judged. | 31 Dec 2026 |
@@ -72,7 +76,7 @@ does. All others need work that is not done unless a document says so.
 |---|---|
 | The list of all installed programs is no longer stored. The daemon keeps only what a scan cannot find again: the preferences and the usage history. | 31 Dec 2026 |
 | The usage figures (24 hours of processor and memory, 7 days of energy) are stored, so that the graphs are not empty after a restart. They get a database file of their own, without snapshots. If that file is damaged, the graphs start empty and nothing else is lost. The preferences keep their small snapshots. | 31 Dec 2026 |
-| "the application resource data may be being recorded too often - reduce it in the background & increase it when the panel is visible". The Applications panel tells the daemon when it is visible. When this was decided, the daemon recorded one point every 15 seconds for each running application. The two new rates were not named. | 31 Dec 2026 |
+| "the application resource data may be being recorded too often - reduce it in the background & increase it when the panel is visible". The Applications panel tells the daemon when it is visible. When this was decided, the daemon recorded one point every 15 seconds for each running application. The two new rates were not named. Built: one point a minute, and one every 15 seconds while a panel watches ([how](../daemons/app/docs/history-storage.md#how-often)). | 31 Dec 2026 |
 
 ## The network and Bluetooth daemons
 

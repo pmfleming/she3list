@@ -16,6 +16,7 @@ mod envelope;
 mod file;
 mod jsonl_wire;
 mod operation;
+pub mod persistence;
 mod protocol;
 pub mod socket;
 pub mod watch;

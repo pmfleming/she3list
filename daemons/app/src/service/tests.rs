@@ -4,7 +4,7 @@ use super::{ApplicationAction, ApplicationService, ExecuteParams};
 async fn query_waiting_for_settings_does_not_block_resource_publication() {
     use futures::{pin_mut, poll};
 
-    let service = ApplicationService::build(false);
+    let service = ApplicationService::build();
     let settings_update = service.settings.write().await;
     let query = service.query(serde_json::from_str("{}").unwrap());
     pin_mut!(query);
@@ -46,7 +46,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
         .build()
         .unwrap()
         .block_on(async {
-            let service = ApplicationService::build(false);
+            let service = ApplicationService::build();
             let (release, gate) = gated_blocking_worker().await;
             let mut query = Box::pin(service.query(serde_json::from_str("{}").unwrap()));
             assert!(
@@ -218,29 +218,20 @@ pub(super) fn close_missing(expected_revision: Option<u64>) -> ExecuteParams {
 
 #[test]
 fn resource_sampling_is_active_only_after_recent_demand() {
-    use super::{
-        ACTIVE_RESOURCE_SAMPLE_INTERVAL, BACKGROUND_RESOURCE_SAMPLE_INTERVAL,
-        RESOURCE_DEMAND_WINDOW, ResourceSamplingPolicy,
-    };
+    use super::{ACTIVE_READING, BACKGROUND_READING, DEMAND, ResourceSamplingPolicy};
     let now = std::time::Instant::now();
     let mut policy = ResourceSamplingPolicy::default();
     // Without any client demand the daemon samples once per minute: once per
-    // energy bucket, splitting each interval across the 15 s history buckets.
-    assert_eq!(policy.interval(now), BACKGROUND_RESOURCE_SAMPLE_INTERVAL);
-    assert_eq!(
-        BACKGROUND_RESOURCE_SAMPLE_INTERVAL,
-        std::time::Duration::from_secs(60)
-    );
+    // energy bucket and once per point of the history.
+    assert_eq!(policy.interval(now), BACKGROUND_READING);
+    assert_eq!(BACKGROUND_READING, std::time::Duration::from_secs(60));
     policy.mark_demand(now);
-    assert_eq!(policy.interval(now), ACTIVE_RESOURCE_SAMPLE_INTERVAL);
+    assert_eq!(policy.interval(now), ACTIVE_READING);
     assert_eq!(
-        policy.interval(now + RESOURCE_DEMAND_WINDOW - std::time::Duration::from_millis(1)),
-        ACTIVE_RESOURCE_SAMPLE_INTERVAL
+        policy.interval(now + DEMAND - std::time::Duration::from_millis(1)),
+        ACTIVE_READING
     );
-    assert_eq!(
-        policy.interval(now + RESOURCE_DEMAND_WINDOW),
-        BACKGROUND_RESOURCE_SAMPLE_INTERVAL
-    );
+    assert_eq!(policy.interval(now + DEMAND), BACKGROUND_READING);
 }
 
 #[tokio::test]
@@ -248,7 +239,7 @@ async fn demand_and_resume_interrupt_a_background_sampling_wait() {
     use futures::{pin_mut, poll};
     use std::time::{Duration, Instant};
 
-    let service = ApplicationService::build(false);
+    let service = ApplicationService::build();
     let (resume, mut resumes) = tokio::sync::watch::channel(0_u64);
     resumes.borrow_and_update();
     // Sampled three seconds ago: due at the active rate, not the background one.
@@ -283,5 +274,42 @@ async fn demand_and_resume_interrupt_a_background_sampling_wait() {
                 .unwrap()
         );
     }
+    service.shutdown().await;
+}
+
+/// To watch is to hold something: nobody has to say that they have stopped.
+#[tokio::test]
+async fn whoever_watches_is_read_for_and_recorded_for_until_they_are_gone() {
+    use crate::rates::{ACTIVE_READING, BACKGROUND_READING, Rate};
+    use futures::{pin_mut, poll};
+    use std::time::{Duration, Instant};
+
+    let service = ApplicationService::build();
+    let now = Instant::now();
+    assert_eq!(service.recording_rate(), Rate::Background);
+    // A question is no watching: the launcher asks too.
+    service.mark_resource_demand();
+    assert_eq!(service.recording_rate(), Rate::Background);
+    *service.resource_sampling.lock().unwrap() = super::ResourceSamplingPolicy::default();
+    assert_eq!(service.resource_sample_interval(now), BACKGROUND_READING);
+
+    let mut resumes = service.resumes.subscribe();
+    service.resource_demand_changed.notified().await;
+    let last = Some(now - Duration::from_secs(3));
+    let waiting = super::resource_sample_due(&service, last, &mut resumes);
+    let (first, second) = {
+        pin_mut!(waiting);
+        assert!(poll!(&mut waiting).is_pending());
+        let first = service.watch_resources();
+        assert!(!waiting.await, "whoever comes does not wait for a minute");
+        (first, service.watch_resources())
+    };
+    assert_eq!(service.recording_rate(), Rate::Watched);
+    assert_eq!(service.resource_sample_interval(now), ACTIVE_READING);
+    drop(first);
+    assert_eq!(service.recording_rate(), Rate::Watched);
+    drop(second);
+    assert_eq!(service.recording_rate(), Rate::Background);
+    assert_eq!(service.resource_sample_interval(now), BACKGROUND_READING);
     service.shutdown().await;
 }

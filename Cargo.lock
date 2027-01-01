@@ -346,6 +346,7 @@ dependencies = [
  "shelllist-daemon-core",
  "shelllist-daemon-tokio",
  "shelllist-hyprland",
+ "store",
  "tempfile",
  "tokio",
  "tracing",

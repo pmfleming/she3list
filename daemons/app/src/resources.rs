@@ -7,6 +7,7 @@ use std::{
 use shelllist_daemon_tokio::ResumeDetector;
 
 use crate::{
+    history::now_milliseconds,
     metrics::{add_counter, available_label, finite_nonnegative, rate, rounded},
     model::{Acquisition, EnergyUsage, NetworkUsage, NormalizeCpu, ResourceUsage, WithRates},
     process::{Identity as ProcessIdentity, descendants},
@@ -76,6 +77,8 @@ pub struct ResourceSnapshot {
     logical_cpus: usize,
     total_process_cpu_percent: f64,
     interval_seconds: f64,
+    /// The end of the interval by the clock on the wall, in Unix milliseconds.
+    ended_ms: u64,
     system_energy_mwh: f64,
     battery_full_mwh: f64,
     energy_source: String,
@@ -452,6 +455,10 @@ impl ResourceSnapshot {
     pub fn interval_seconds(&self) -> f64 {
         self.interval_seconds
     }
+
+    pub fn ended_ms(&self) -> u64 {
+        self.ended_ms
+    }
 }
 
 fn attribution_method(complete_cgroup: bool, attribution: &ResourceAttribution) -> String {
@@ -636,7 +643,8 @@ impl ResourceSampler {
         if self.resume_clock.resumed() {
             self.reset_after_resume();
         }
-        let now = Instant::now();
+        // Both clocks at the same moment: the history puts the interval before this time.
+        let (now, ended_ms) = (Instant::now(), now_milliseconds());
         let interval_seconds = self
             .previous_sample
             .map(|previous| now.duration_since(previous).as_secs_f64())
@@ -651,6 +659,7 @@ impl ResourceSampler {
         let (sample, mut snapshot) = discover(provider.as_ref(), &mut self.known_roots);
         snapshot.logical_cpus = logical_cpus;
         snapshot.interval_seconds = interval_seconds;
+        snapshot.ended_ms = ended_ms;
         let current_cgroups = snapshot
             .cgroup_path_by_root
             .values()

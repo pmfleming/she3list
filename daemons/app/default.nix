@@ -14,6 +14,13 @@
     members = [
       "daemons/app"
       "api/app"
+      # Not `store`: that would take the stub of the member `store/stress` away.
+      "store/src"
+      "store/logic"
+      # The store's contracts are attributes: the macro, and what it is made of.
+      "lenses/tv/crates/tv-contract"
+      "lenses/tv/crates/tv-contract-syntax"
+      "lenses/tv/crates/tv-policy"
     ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
@@ -21,6 +28,14 @@
       ./tests
       ./benches
       ../../api/app
+      ../../store/Cargo.toml
+      ../../store/README.md
+      ../../store/src
+      ../../store/logic/Cargo.toml
+      ../../store/logic/src
+      ../../lenses/tv/crates/tv-contract
+      ../../lenses/tv/crates/tv-contract-syntax
+      ../../lenses/tv/crates/tv-policy
     ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
     nativeCheckInputs = [

@@ -10,6 +10,7 @@
 //! | A call and its parameters | the unit structs of [`methods`], with [`params`] |
 //! | A reply | [`replies`], with [`model`] and [`software`] |
 //! | An event | [`events::Event`] |
+//! | Whether the daemon can keep its data | [`persistence`], the same for all daemons |
 //! | A line around these | [`ClientMessage`] and [`ServerMessage`], the same for all daemons |
 //!
 //! # Calling
@@ -56,13 +57,14 @@
 //! [`software::ReleaseState`] and [`replies::RequestKind`], because an older caller
 //! cannot read the whole reply then. The version is one number for all daemons,
 //! `shelllist_daemon_core::CONTRACT_VERSION`. It is not negotiated: a caller refuses
-//! another version, and all parts are updated together.
+//! another version, and all parts are updated together. The same holds for the enums of
+//! [`persistence`], except that they are declared once for every daemon.
 //!
 //! Any of these changes `test_support/app-api-v1.json`, the frozen description of the
 //! contract. That file is changed by hand and on purpose, never to make a test pass.
 //!
-//! Some of these types are also stored. The daemon keeps [`software::Record`],
-//! [`software::Snapshot`] and [`model::HistoricalResourceUsage`] as JSON in its database,
+//! Some of these types are also stored. The daemon keeps [`software::Record`] and
+//! [`model::HistoricalResourceUsage`] as JSON in its database,
 //! so they must go on reading what an older version of themselves wrote.
 //!
 //! # The order of the keys
@@ -98,7 +100,7 @@ pub mod software;
 pub use methods::METHODS;
 pub use shelllist_daemon_core::{
     ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
-    Target, WireError, read_body, read_result,
+    Target, WireError, persistence, read_body, read_result,
 };
 
 use serde_json::{Value, json};
@@ -117,6 +119,9 @@ pub const INTERFACE: &str = "org.laufan.AppDaemon2";
 pub const ENDPOINT: DaemonEndpoint =
     DaemonEndpoint::new("app-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
+/// The name of the usage history in [`persistence::Persistence::parts`].
+pub const PERSISTENCE_HISTORY: &str = "history";
+
 /// The daemon as a type: a connection to it takes its own methods and no others.
 #[derive(Debug, Clone, Copy)]
 pub struct AppDaemon;
@@ -131,13 +136,21 @@ pub mod stream {
     pub const WINDOWS: &str = "windows.changed";
     pub const OPERATION: &str = "applications.operation";
     pub const CATALOG: &str = "applications.catalog.changed";
+    pub const PERSISTENCE: &str = "applications.persistence.changed";
+    /// The usage of the applications was read again. Whoever is subscribed to this one
+    /// **watches**: the daemon reads every two seconds and keeps the history finely for
+    /// as long as at least one subscription lives. So subscribe when the usage becomes
+    /// visible, and cancel when it no longer is. The end of the connection cancels too.
+    pub const RESOURCES: &str = "applications.resources.changed";
 }
 
 pub const STREAMS: &[&str] = &[
     stream::APPLICATIONS,
     stream::WINDOWS,
     stream::OPERATION,
+    stream::PERSISTENCE,
     stream::CATALOG,
+    stream::RESOURCES,
 ];
 
 /// Opaque revisions cross JSON into JavaScript; retain exact integer round trips.

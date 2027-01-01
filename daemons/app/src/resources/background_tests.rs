@@ -1,8 +1,9 @@
 use super::{ResourceSampler, provider::ProcessStat, test_provider::TestProvider};
 use crate::{
     catalog::Catalog,
-    history::{HistoryStore, now_milliseconds},
+    history::{History, now_milliseconds},
     hyprland::Snapshot,
+    persistence::testing::Fixture,
     service::query::{QueryParams, page},
     settings::SettingsStore,
 };
@@ -65,8 +66,8 @@ fn catalog() -> anyhow::Result<(tempfile::TempDir, Catalog)> {
     Ok((dir, catalog))
 }
 
-#[test]
-fn windowless_apps_are_discovered_published_and_added_to_history() -> anyhow::Result<()> {
+#[tokio::test]
+async fn windowless_apps_are_discovered_published_and_added_to_history() -> anyhow::Result<()> {
     let (_dir, catalog) = catalog()?;
     let (provider, mut sampler) = fixture(
         &[
@@ -145,17 +146,21 @@ fn windowless_apps_are_discovered_published_and_added_to_history() -> anyhow::Re
     assert!(app.runtime.running);
     assert_eq!(app.runtime.running_count, 0);
     assert_eq!(app.runtime.resources.compute.process_count, 2);
-    let mut history = HistoryStore::load(None);
+    let database = Fixture::new().await;
+    let mut history = History::new(Arc::clone(&database.storage));
     for (id, roots) in snapshot.target_roots() {
-        history.record(
-            id,
-            now_milliseconds() - 30_000,
-            snapshot.interval_seconds(),
-            &snapshot.usage_for_target(id, roots.iter().copied()),
-        )?;
+        history
+            .record(
+                id,
+                now_milliseconds() - 30_000,
+                snapshot.interval_seconds(),
+                &snapshot.usage_for_target(id, roots.iter().copied()),
+            )
+            .await?;
     }
     let points = history
-        .query_window("org.example.App.desktop", None, None, None, 100)?
+        .query_window("org.example.App.desktop", None, None, None, 100)
+        .await?
         .points;
     // A sample can straddle a history bucket boundary. Verify the complete
     // recorded interval and attribution rather than a wall-clock-dependent count.
