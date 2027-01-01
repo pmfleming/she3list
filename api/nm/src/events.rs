@@ -82,12 +82,18 @@ pub enum ConnectStep {
     },
     Connected(Box<ConnectResult>),
     Failed(Box<ConnectFailed>),
-    Cancelled,
+    Cancelled {
+        /// It took longer than a connect may, and the daemon ended it.
+        timed_out: bool,
+    },
 }
 
 impl ConnectStep {
     pub const fn is_over(&self) -> bool {
-        matches!(self, Self::Connected(_) | Self::Failed(_) | Self::Cancelled)
+        matches!(
+            self,
+            Self::Connected(_) | Self::Failed(_) | Self::Cancelled { .. }
+        )
     }
 }
 

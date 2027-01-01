@@ -172,7 +172,9 @@ fn a_connect_that_failed_says_what_to_ask() {
     assert!(matches!(failed.attempt, Attempt::NotTried { .. }));
     let prompt = failed.recovery_prompt().unwrap();
     assert!(prompt.required_fields.iter().any(|it| it == "password"));
-    assert!(ConnectStep::Cancelled.is_over() && !ConnectStep::Accepted.is_over());
+    assert!(
+        ConnectStep::Cancelled { timed_out: false }.is_over() && !ConnectStep::Accepted.is_over()
+    );
 }
 
 /// No Wi-Fi is not the same as not knowing.
