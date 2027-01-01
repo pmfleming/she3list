@@ -1,14 +1,15 @@
 //! Where the engine departs from the original `kit.js` because the owner
-//! decided so; `ENGINE.md` names the four places. Each test plays the shortest
+//! decided so; `ENGINE.md` names the places. Each test plays the shortest
 //! case, on a panel made up for it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Value, Wording, Zone};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
-use kit_core::core::input::{Act, Awaits, Effect, Handled, Input, Key, Press, Spot, Target};
+use kit_core::core::input::{Act, Awaits, Effect, Grip, Handled, Input, Key, Press, Spot, Target};
+use kit_core::core::ruler::Point;
 use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
 use kit_core::core::view::{
@@ -511,6 +512,19 @@ fn text(letter: u32) -> Value {
     Value::Words(vec![letter])
 }
 
+/// This letter takes the place of the text.
+fn typing(letter: u32) -> Input {
+    Input::Typed {
+        text: vec![letter],
+        chosen: END,
+    }
+}
+
+/// The only field is pressed.
+fn press() -> Input {
+    Input::Press(Target::Field(FIELD, Spot::Whole))
+}
+
 /// B waits behind the log. Another way leads to its field, where C is saved.
 /// When the log is left, B is back, and Escape gives C. The original gives A,
 /// which the field no longer holds.
@@ -591,8 +605,7 @@ fn news_behind(typed: bool, news: u32, seen: impl Fn(&mut Engine, &dyn Fn(StateI
         if typed {
             type_b(&mut e, 1, &draw);
         } else {
-            let press = Input::Press(Target::Field(FIELD, Spot::Whole));
-            turn(&mut e, 1, press, &draw);
+            turn(&mut e, 1, press(), &draw);
         }
         turn(&mut e, 2, there, &draw);
         assert_eq!(e.state(), StateId(2), "cover {at}");
@@ -624,16 +637,54 @@ fn a_draft_that_waited_can_be_saved_over_news() {
     });
 }
 
-/// It is the same if nothing was typed: what stood in the edit comes back, and
-/// Escape gives the news. The engine cannot tell it from a draft in a field that
-/// was opened twice, whose old value is the draft (question 14).
+/// If nothing was typed, the news show, chosen as a whole like a text that was just
+/// opened. So Enter cannot save an old value that nobody typed.
 #[test]
-fn an_edit_without_a_draft_comes_back_over_news_too() {
+fn an_edit_in_which_nothing_was_typed_comes_back_with_the_news() {
     news_behind(false, 67, |e, draw| {
-        assert_eq!(shown_and_before(e), (Some(text(65)), Some(text(67))));
-        turn(e, 4, key(Key::Escape), draw);
-        assert_eq!((shown(e), e.edit()), (Some(text(67)), None));
+        assert_eq!(shown_and_before(e), (Some(text(67)), Some(text(67))));
+        let field = e.view().fields.first().unwrap();
+        assert_eq!(field.control.selection(), Some(Selection::all(1)));
+        let told = turn(e, 4, key(Key::Enter), draw);
+        assert!(told.contains(&Effect::Save(FIELD, text(67))));
+        assert!(!told.contains(&Effect::Save(FIELD, text(65))));
     });
+}
+
+/// B was typed and then the old A again. That counts as typed: the text stays, and
+/// Escape gives the news.
+#[test]
+fn what_was_typed_and_taken_back_counts_as_typed() {
+    let now = Cell::new(65);
+    let draw = |state| covered_by(state, holding(now.get()));
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 1, typing(65), &draw);
+    assert!(!e.is_changed());
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    now.set(67);
+    turn(&mut e, 3, key(Key::Escape), &draw);
+    assert_eq!(shown_and_before(&e), (Some(text(65)), Some(text(67))));
+}
+
+/// B was refused, and its field is opened again. Nothing was typed since, but B was
+/// typed before that, so it is not thrown away.
+#[test]
+fn a_refused_text_that_was_opened_again_counts_as_typed() {
+    let now = Cell::new(65);
+    let draw = |state: StateId| {
+        let mut field = holding(now.get());
+        field.marked_wrong = now.get() == 65;
+        covered_by(state, field)
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::Enter), &draw);
+    turn(&mut e, 3, press(), &draw);
+    turn(&mut e, 4, key(Key::F(1)), &draw);
+    now.set(67);
+    turn(&mut e, 5, key(Key::Escape), &draw);
+    assert_eq!(shown_and_before(&e), (Some(text(66)), Some(text(67))));
 }
 
 /// A refused text that waited is still refused, and Escape gives the news.
@@ -660,30 +711,163 @@ fn a_refused_draft_comes_back_over_news() {
     assert_eq!((shown(&e), e.edit()), (Some(text(67)), None));
 }
 
-/// The field is drawn with the very text that waits. That may be news, or a
-/// panel that draws what is being typed; the engine cannot tell. The draft
-/// stays a draft, and Escape gives what it gave before.
+/// A known limit. The field is drawn with the very text that waits. That may be news,
+/// or a panel that draws what is being typed; the engine cannot tell. Escape gives the
+/// older value, until the next news.
 #[test]
-fn a_draft_that_its_field_holds_already_stays_a_draft() {
-    news_behind(true, 66, |e, _| {
+fn a_draft_that_its_field_holds_already_keeps_the_older_value() {
+    news_behind(true, 66, |e, draw| {
         assert_eq!(shown_and_before(e), (Some(text(66)), Some(text(65))));
+        turn(e, 4, follow(holding(67)), draw);
+        assert_eq!(shown_and_before(e), (Some(text(66)), Some(text(67))));
     });
 }
 
-/// A drawing under an open edit is not a wait: nothing covers the field. Escape
-/// gives the value from when the edit began, as in the original.
+// ---- news under an open edit that nothing covers ----
+
+/// The panel lays a new drawing of its only field over what is open.
+fn follow(field: Field) -> Input {
+    let view = covered_by(StateId(1), field);
+    Input::Act(Act::Follow(Box::new(view), false))
+}
+
+/// The two ways in which news reach an open edit that nothing covers: a whole new
+/// drawing, and one that is laid over what is open. B was typed if `typed`; then the
+/// field comes to hold what `news` says.
+fn news_under(typed: bool, news: Field, seen: impl Fn(&mut Engine, &dyn Fn(StateId) -> View)) {
+    for whole in [true, false] {
+        let now = RefCell::new(holding(65));
+        let draw = |state| covered_by(state, now.borrow().clone());
+        let mut e = start(panel(true, false), &draw);
+        if typed {
+            type_b(&mut e, 1, &draw);
+        } else {
+            turn(&mut e, 1, press(), &draw);
+        }
+        now.replace(news.clone());
+        let input = if whole {
+            Input::Act(Act::Show(StateId(1)))
+        } else {
+            follow(news.clone())
+        };
+        turn(&mut e, 2, input, &draw);
+        seen(&mut e, &draw);
+    }
+}
+
+/// The draft stays, and Escape gives what the field holds now. The original gives the
+/// value from when the edit began, over the newer one.
 #[test]
-fn news_under_an_open_edit_does_not_change_what_escape_gives() {
-    let now = Cell::new(65);
-    let draw = |_| View {
-        fields: vec![holding(now.get())],
-        ..empty()
-    };
-    let mut e = start(panel(false, false), &draw);
+fn escape_gives_the_news_that_came_under_an_open_edit() {
+    news_under(true, holding(67), |e, draw| {
+        assert_eq!(shown_and_before(e), (Some(text(66)), Some(text(67))));
+        let told = turn(e, 3, key(Key::Escape), draw);
+        assert_eq!((shown(e), e.edit()), (Some(text(67)), None));
+        assert!(told.contains(&Effect::Changed(FIELD, text(67))));
+    });
+}
+
+/// What was saved goes before what is drawn, here as in every field.
+#[test]
+fn escape_gives_what_was_saved_and_not_what_is_drawn() {
+    let draw = |state| covered_by(state, holding(65));
+    let mut e = start(panel(true, false), &draw);
     type_b(&mut e, 1, &draw);
-    now.set(67);
-    turn(&mut e, 2, Input::Act(Act::Show(StateId(1))), &draw);
-    assert_eq!(shown_and_before(&e), (Some(text(66)), Some(text(65))));
+    turn(&mut e, 2, key(Key::Enter), &draw);
+    turn(&mut e, 5000, press(), &draw);
+    turn(&mut e, 5000, typing(68), &draw);
+    turn(&mut e, 5001, follow(holding(67)), &draw);
+    assert_eq!(shown_and_before(&e), (Some(text(68)), Some(text(66))));
+}
+
+/// The text never changes beneath the caret, also if nothing was typed. Only Escape
+/// gives the news. Whoever leaves the field is not told that it was left unchanged:
+/// there was nothing of his in it.
+#[test]
+fn a_text_that_is_looked_at_stays_when_news_come() {
+    news_under(false, holding(67), |e, draw| {
+        assert_eq!(shown_and_before(e), (Some(text(65)), Some(text(67))));
+        let mut left = e.clone();
+        turn(&mut left, 3, key(Key::Escape), draw);
+        assert_eq!((shown(&left), left.edit()), (Some(text(67)), None));
+        let way = Input::Press(Target::Elsewhere);
+        turn(&mut left, 3, press(), draw);
+        turn(&mut left, 3, way, draw);
+        assert!(left.message().is_none());
+    });
+}
+
+/// But once it has been out of sight it shows the news, as nothing was typed.
+#[test]
+fn what_nobody_typed_is_not_kept_for_having_seen_news() {
+    news_under(false, holding(67), |e, draw| {
+        turn(e, 3, key(Key::F(1)), draw);
+        let told = turn(e, 4, key(Key::Escape), draw);
+        assert_eq!(shown_and_before(e), (Some(text(67)), Some(text(67))));
+        // The panel has heard last that the field shows A.
+        assert!(told.contains(&Effect::Changed(FIELD, text(67))));
+    });
+}
+
+/// The news are that the field stands for several values, and then for one again.
+#[test]
+fn escape_gives_several_values_if_the_field_has_come_to_stand_for_them() {
+    let several = Field {
+        mixed: true,
+        ..holding(67)
+    };
+    news_under(true, several, |e, draw| {
+        let mut one = e.clone();
+        turn(e, 3, key(Key::Escape), draw);
+        let mixed = |e: &Engine| e.view().fields.first().map(|f| f.mixed);
+        assert_eq!((shown(e), mixed(e)), (Some(text(67)), Some(true)));
+        turn(&mut one, 3, follow(holding(68)), draw);
+        turn(&mut one, 4, key(Key::Escape), draw);
+        assert_eq!((shown(&one), mixed(&one)), (Some(text(68)), Some(false)));
+    });
+}
+
+/// A value that the panel sets and remembers as saved is what the field holds.
+#[test]
+fn escape_gives_what_the_panel_has_set() {
+    let draw = |state| covered_by(state, holding(65));
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, Input::Act(Act::Set(FIELD, text(67))), &draw);
+    turn(&mut e, 3, typing(68), &draw);
+    assert_eq!(shown_and_before(&e), (Some(text(68)), Some(text(67))));
+}
+
+/// The hand rests on a panel's own picture, news come, and it lets go. Nothing was
+/// changed, so nothing is saved, and the picture shows the news.
+#[test]
+fn a_touch_without_a_change_saves_nothing_over_news() {
+    let own = |letter| Field {
+        control: Control::Own {
+            value: vec![letter],
+            held: 0,
+            up_down: false,
+            left_right: false,
+            said: None,
+        },
+        ..words()
+    };
+    let draw = |state| covered_by(state, own(65));
+    let mut e = start(panel(true, false), &draw);
+    let grip = Grip {
+        point: Point {
+            x: 1,
+            width: 100,
+        },
+        y: 0,
+        beyond: 0,
+        picture: true,
+    };
+    turn(&mut e, 1, Input::DragStart(FIELD, grip), &draw);
+    turn(&mut e, 2, follow(own(67)), &draw);
+    let told = turn(&mut e, 3, Input::DragEnd, &draw);
+    assert!(!told.iter().any(|t| matches!(t, Effect::Save(..))));
+    assert_eq!((shown(&e), e.edit()), (Some(Value::Own(vec![67])), None));
 }
 
 // ---- where nobody else keeps a draft, the panel hears of it ----

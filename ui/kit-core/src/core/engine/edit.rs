@@ -30,8 +30,26 @@ impl Engine {
         }
     }
 
+    /// Has anything been typed into the open edit?
+    pub(super) fn is_typed(&self) -> bool {
+        match &self.edit {
+            Some(e) => e.typed,
+            None => false,
+        }
+    }
+
+    /// Remembers whether anything was typed into the open edit.
+    pub(super) fn mark_typed(&mut self, typed: bool) {
+        if let Some(e) = &mut self.edit {
+            e.typed = typed;
+        }
+    }
+
     /// Gives a field a value, as if it had been typed.
     pub(super) fn put(&mut self, place: usize, value: Value) {
+        if is(self.field, place) {
+            self.mark_typed(true);
+        }
         if let Some(f) = self.view.fields.get_mut(place) {
             f.control.put(value);
             f.mixed = false;
@@ -49,6 +67,7 @@ impl Engine {
         if self.edit.is_some() && !is(self.field, place) {
             self.leave();
         }
+        let typed = self.is_typed();
         self.focus = Focus::Field;
         self.field = Some(place);
         self.clear_word();
@@ -65,9 +84,14 @@ impl Engine {
         } else {
             None
         };
+        let typed = typed || f.good.is_some();
         f.fresh = true;
         let effect = Effect::Editing(f.id);
-        self.edit = Some(Edit { before, mixed });
+        self.edit = Some(Edit {
+            before,
+            mixed,
+            typed,
+        });
         self.out.push(effect);
         true
     }
@@ -139,8 +163,8 @@ impl Engine {
         }
     }
 
-    /// Leaves an open edit: the old value comes back, and if it had been
-    /// changed the bar says so. In a question everything stays as typed.
+    /// Leaves an open edit: the old value comes back, and if something else had
+    /// been typed the bar says so. In a question everything stays as typed.
     pub(super) fn leave(&mut self) {
         if self.edit.is_none() {
             return;
@@ -149,7 +173,7 @@ impl Engine {
             self.edit = None;
             return;
         }
-        let changed = self.is_changed();
+        let changed = self.is_changed() && self.is_typed();
         self.drop_edit();
         if changed {
             if let (Some(field), Some(name)) = (self.field_id(), self.field_name(self.field)) {
@@ -373,6 +397,7 @@ impl Engine {
                 f.mixed = false;
                 let effect = Effect::Changed(f.id, f.control.value());
                 self.out.push(effect);
+                self.mark_typed(true);
                 true
             }
             Took::Moved => true,
@@ -397,6 +422,7 @@ impl Engine {
             f.fresh = false;
             let effect = Effect::Changed(f.id, f.control.value());
             self.out.push(effect);
+            self.mark_typed(true);
         }
     }
 
@@ -461,6 +487,7 @@ impl Engine {
             held: f.control.held(),
             fresh: f.fresh && chosen.is_none(),
             mixed: f.mixed,
+            typed: edit.typed,
             chosen,
         })
     }
@@ -471,9 +498,9 @@ impl Engine {
         !self.asks() && self.owner() == c.owner && self.field_seen(place)
     }
 
-    /// What Escape shall give when an edit comes back that has waited: what its
-    /// field holds now. If that is the draft itself, nobody can tell news from a
-    /// panel that draws what is being typed, and the draft keeps the old value.
+    /// What Escape shall give when a carried edit is opened again: what its field
+    /// holds now. If that is the very text that was typed, nobody can tell news from
+    /// a panel that draws what is being typed, and the edit keeps the old value.
     fn before_now(&self, c: &Carried, place: usize) -> Value {
         let now = match &self.edit {
             Some(edit) if is(self.field, place) => edit.before.clone(),
@@ -482,24 +509,21 @@ impl Engine {
                 None => return c.before.clone(),
             },
         };
-        if now == c.draft {
+        if c.typed && now == c.draft {
             c.before.clone()
         } else {
             now
         }
     }
 
-    /// Opens a carried edit again. If it has `waited` behind something, its
-    /// field may hold another value by now, and Escape gives that one.
+    /// Opens a carried edit again. What was typed comes back. If nothing was, and
+    /// the edit has `waited` out of sight, the field shows what it holds now. A text
+    /// in sight never changes by itself. Escape gives what the field holds now.
     pub(super) fn resume(&mut self, c: &Carried, waited: bool) -> bool {
         let Some(place) = self.view.any_field(c.field) else {
             return false;
         };
-        let before = if waited {
-            self.before_now(c, place)
-        } else {
-            c.before.clone()
-        };
+        let before = self.before_now(c, place);
         if !self.has_room(c, place) || !self.enter_again(place) {
             return false;
         }
@@ -507,31 +531,68 @@ impl Engine {
             return false;
         };
         e.before = before.clone();
-        let differs = match self.value_at(place) {
-            Some(v) => v != c.draft,
-            None => false,
-        };
-        if differs && !c.mixed {
-            self.put(place, c.draft.clone());
-        }
-        if let Some(f) = self.view.fields.get_mut(place) {
-            if !c.mixed {
-                f.mixed = false;
+        if !c.mixed {
+            if c.typed || !waited {
+                self.show_draft(c, place);
+            } else {
+                self.show_news(c, place, &before);
             }
+        }
+        self.mark_typed(c.typed);
+        let same = self.holds(place, &c.draft);
+        if let Some(f) = self.view.fields.get_mut(place) {
             if c.good.is_some() {
-                f.good = if waited {
-                    Some(before)
-                } else {
-                    copied(&c.good)
-                };
+                f.good = Some(before);
             }
             f.control.hold(c.held);
-            f.fresh = c.fresh;
-            if let (Control::Words { text, chosen, .. }, Some(at)) = (&mut f.control, c.chosen) {
-                *chosen = at.within(text.len());
+            if same {
+                f.fresh = c.fresh;
+                if let (Control::Words { text, chosen, .. }, Some(at)) = (&mut f.control, c.chosen)
+                {
+                    *chosen = at.within(text.len());
+                }
             }
         }
         true
+    }
+
+    /// What was in a carried edit is in its field again.
+    fn show_draft(&mut self, c: &Carried, place: usize) {
+        if !self.holds(place, &c.draft) {
+            self.put(place, c.draft.clone());
+        }
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.mixed = false;
+        }
+    }
+
+    /// Nothing was typed into a carried edit, so its field shows what it holds now.
+    fn show_news(&mut self, c: &Carried, place: usize, now: &Value) {
+        if !self.holds(place, now) {
+            self.put(place, now.clone());
+        } else if c.draft != c.before {
+            // News have come before, and the panel heard that the old text stays.
+            self.tell(Effect::Changed(c.field, now.clone()));
+        }
+    }
+
+    /// The field of the open edit holds this now. The text stays as it is, and
+    /// Escape gives the new value. The very text that was typed is no news, as in
+    /// `before_now`.
+    pub(super) fn learn(&mut self, place: usize, now: Value, mixed: bool) {
+        if self.is_typed() && !mixed && self.holds(place, &now) {
+            return;
+        }
+        let Some(e) = &mut self.edit else {
+            return;
+        };
+        e.mixed = if mixed { Some(now.clone()) } else { None };
+        e.before = now.clone();
+        if let Some(f) = self.view.fields.get_mut(place) {
+            if f.good.is_some() {
+                f.good = Some(now);
+            }
+        }
     }
 
     /// Resumes a carried edit, or tells the panel that it is gone.

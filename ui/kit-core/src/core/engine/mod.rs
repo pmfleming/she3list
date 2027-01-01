@@ -57,11 +57,14 @@ pub enum Focus {
 /// An open edit. The draft itself is in the field.
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Edit {
-    /// What Esc gives back.
+    /// What Esc gives back: what the field holds now.
     pub before: Value,
-    /// The field showed several different values when it was opened; this one
-    /// stood there.
+    /// The field stands for several different values; this one is shown for them.
     pub mixed: Option<Value>,
+    /// A key, the hand or the panel has changed the value since the edit was
+    /// opened, even if it is the old one again. Also if it was opened on a value
+    /// that had been refused.
+    pub typed: bool,
 }
 
 /// A gesture of the hand on one field.
