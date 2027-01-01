@@ -11,6 +11,7 @@ use crate::chart::{Mark, Pen, paint};
 use crate::chip::{Badge, Chip};
 use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
@@ -121,8 +122,8 @@ fn in_words(says: &SharedString) -> SharedString {
 /// What a row does right now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Work {
-    /// It is busy and nobody knows for how long.
-    Running,
+    /// It is at work, and nobody knows for how long.
+    Busy,
     /// So much is done: the share of it, 0 to 1.
     Done(f32),
     /// The same share, but it does not go on now.
@@ -143,9 +144,9 @@ pub struct RowData {
     /// It is in use now, and its name is heavier.
     pub live: bool,
     /// It is out of reach, and fades.
-    pub quiet: bool,
-    /// It may not be used, and its picture fades more.
-    pub blocked: bool,
+    pub away: bool,
+    /// Why it may not be used at all, if that is so. Its picture fades more.
+    pub locked: Option<Reason>,
     /// It is gone. It is only here because it is the chosen one: a broken ring is
     /// around its picture.
     pub gone: bool,
@@ -154,7 +155,7 @@ pub struct RowData {
     pub says: SharedString,
     /// Signs before the right end that say what else it is, each with what it says and in
     /// the colour of its tone.
-    pub marks: Vec<(Sign, SharedString, Tone)>,
+    pub signs: Vec<(Sign, SharedString, Tone)>,
     /// A light at the corner of the tile, and what it says.
     pub lamp: Option<(SharedString, Tone)>,
     /// Whether it is picked, while several rows are being picked.
@@ -184,11 +185,11 @@ impl RowData {
             hue,
             name: name.into(),
             live: false,
-            quiet: false,
-            blocked: false,
+            away: false,
+            locked: None,
             gone: false,
             says: SharedString::default(),
-            marks: Vec::new(),
+            signs: Vec::new(),
             lamp: None,
             tick: None,
             fact: Fact::None,
@@ -304,16 +305,16 @@ impl Component for Row {
             name: name(),
             chosen: row.chosen != Chosen::No,
         };
-        let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
+        let busy = matches!(data.work, Some(Work::Busy | Work::Done(_)));
         let lights = [&data.lamp, &data.ring].into_iter().flatten();
         let signs = lights.map(|it| &it.0);
-        let signs = signs.chain(data.marks.iter().map(|it| &it.1));
+        let signs = signs.chain(data.signs.iter().map(|it| &it.1));
         let said = Described::new(kind)
+            .locked(data.locked.clone())
             .is(State::Marked, row.marked)
             .is(State::Busy, busy)
             .is(State::Live, data.live)
-            .is(State::Quiet, data.quiet)
-            .is(State::Blocked, data.blocked)
+            .is(State::Away, data.away)
             .is(State::Gone, data.gone)
             .says(data.says.clone());
         let said = signs.fold(said, |said, says| said.says(in_words(says)));
@@ -384,7 +385,7 @@ impl RenderOnce for Row {
             }))
             .child(
                 div()
-                    .opacity(match (data.blocked, data.gone, data.quiet) {
+                    .opacity(match (data.locked.is_some(), data.gone, data.away) {
                         (true, _, _) => 0.35,
                         (_, true, _) => 0.55,
                         (_, _, true) => 0.62,
@@ -600,7 +601,7 @@ impl RenderOnce for Row {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .opacity(if data.quiet { 0.62 } else { 1. })
+                    .opacity(if data.away { 0.62 } else { 1. })
                     .text(if data.live { text::ROW_LIVE } else { text::ROW })
                     .text_color(if data.gone {
                         colours.ink_soft
@@ -628,9 +629,9 @@ impl RenderOnce for Row {
                             .child(note.text_color(ink).child(data.note))
                     }),
             )
-            .children((!data.marks.is_empty()).then(|| {
-                let marks = data.marks.into_iter();
-                let marks = marks.map(|(name, _, tone)| {
+            .children((!data.signs.is_empty()).then(|| {
+                let signs = data.signs.into_iter();
+                let signs = signs.map(|(name, _, tone)| {
                     let ink = match tone {
                         Tone::Plain if filled => colours.on_chosen,
                         Tone::Plain => colours.ink,
@@ -638,7 +639,7 @@ impl RenderOnce for Row {
                     };
                     sign(name, px(22.), ink)
                 });
-                div().flex().flex_none().gap(space::SMALL).children(marks)
+                div().flex().flex_none().gap(space::SMALL).children(signs)
             }))
             .children(fact)
             .children(
@@ -669,10 +670,14 @@ impl RenderOnce for Row {
                                     }),
                             ),
                     ),
-                    Work::Running => line.child(wave(id, colours.accent)),
+                    Work::Busy => line.child(wave(id, colours.accent)),
                 }
             }));
-        let shape = if ghost { shape.opacity(0.4) } else { shape };
+        // What lies on it and has a tip of its own shows that.
+        let shape = match ghost {
+            true => shape.opacity(0.4),
+            false => says_why(shape, said.locked.as_ref()),
+        };
         said.put_on(shape, Some(&reporter))
     }
 }

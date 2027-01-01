@@ -4,7 +4,7 @@
 //! |---|---|
 //! | [`Scale`], [`Curve`], [`Taken`] and their neighbours | Geometry: values to pixels and back, round steps, a smooth line that makes nothing up, places for numbers. Plain functions that need no window. |
 //! | [`Mark`] and [`Drawing`] | A picture as a list of areas, lines, words and signs in pixels. The list is made by plain functions too, so a test can read what is drawn. |
-//! | [`Chart`] | One value over time, ready to use: line, filled ground, colours by height, gaps, guides, numbers, a marker; and beside them bars of a second measure, what comes after now, and a place somebody looks at. |
+//! | [`Chart`] | One value over time, ready to use: line, filled ground, colours by height, gaps, guides, numbers, a mark on the line; and beside them bars of a second measure, what comes after now, and a place somebody looks at. |
 //!
 //! A panel that needs a picture of its own, such as the hours of the weather, makes its
 //! own list of marks from the same geometry. [`Fitted`] shows one that is made for one

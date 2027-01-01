@@ -874,14 +874,14 @@ fn an_open_microphone_in_an_empty_socket_is_in_the_list() {
         assert!(desk.rows().contains(&line.into()), "{end}");
         assert_eq!(described(&mut desk, line), end);
         let id = desk.id(line);
-        let quiet = desk.look(|it| {
+        let away = desk.look(|it| {
             let audio = it.panel();
             let mut things = audio.model.things.iter();
             audio
                 .row_look(things.find(|it| it.id.0 == id).unwrap())
-                .quiet
+                .away
         });
-        assert!(!quiet, "it is not pale");
+        assert!(!away, "it is not pale");
     }
     desk.change(|it| it.of("line").muted = Some(false));
     desk.keys("m i c r o p h o n e space s o c k");

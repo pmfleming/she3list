@@ -104,12 +104,12 @@ impl Battery {
                     ends.value = format!("{}%", battery.percent).into();
                     if battery.plugged {
                         let says = self.words.show("Plugged in");
-                        row.marks.push((Sign::Plug, says, Tone::Plain));
+                        row.signs.push((Sign::Plug, says, Tone::Plain));
                     }
                 }
                 if model.is_protected() {
                     let says = self.words.show("Protected");
-                    row.marks.push((Sign::Shield, says, Tone::Plain));
+                    row.signs.push((Sign::Shield, says, Tone::Plain));
                 }
                 model.is_busy(Kind::Battery)
             }
@@ -140,7 +140,7 @@ impl Battery {
             }
         };
         row.fact = Fact::Ends(ends);
-        row.work = runs.then_some(Work::Running);
+        row.work = runs.then_some(Work::Busy);
         row
     }
 
@@ -178,7 +178,8 @@ impl Battery {
         HeadLook {
             tile: HeadTile::Icon(icon, hue),
             name: name.into(),
-            state: Some((voice.now_of(which).into(), lamp)),
+            state: Some(voice.now_of(which).into()),
+            lamp,
         }
     }
 
@@ -404,7 +405,8 @@ impl Battery {
             head: Some(HeadLook {
                 tile: HeadTile::Icon(Sign::Bolt.into(), hue),
                 name: self.words.show("Battery"),
-                state: Some((self.words.show(says), lamp)),
+                state: Some(self.words.show(says)),
+                lamp,
             }),
             blocks,
         }
@@ -614,7 +616,8 @@ impl Looks for Battery {
                 head: Some(HeadLook {
                     tile: HeadTile::Icon(Sign::Gear.into(), Hue::Sage),
                     name: self.words.show(if bare { "Power" } else { "Battery" }),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: match engine.view().open_tab {
                     Some(MESSAGES) => self.messages(),
@@ -650,7 +653,7 @@ impl Looks for Battery {
         let now = model.battery.as_ref().map_or(0, |it| it.percent);
         if self.state == CALIBRATE {
             return QuestionLook {
-                picture: vec![
+                pieces: vec![
                     cell(now, Fill::Good),
                     Piece::Into,
                     cell(1, Fill::Critical),
@@ -666,7 +669,7 @@ impl Looks for Battery {
         let (at, warn) = reserve.map_or((0, 0), |it| (it.at, it.warn));
         let after = voice.fill("{} s", &[&warn.to_string()]);
         QuestionLook {
-            picture: vec![
+            pieces: vec![
                 cell(at, Fill::Critical),
                 Piece::Into,
                 Piece::Named(Art::Hibernate.into(), after.into()),

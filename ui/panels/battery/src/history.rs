@@ -176,14 +176,13 @@ pub fn chart(
         looked,
         ..ChartData::default()
     };
-    let (ticks, below) = marked(voice, &data.plan(size(voice)));
-    (data.ticks, data.below) = (ticks, below);
+    data.ticks = marked(voice, &data.plan(size(voice)));
     data
 }
 
 /// Which moments have a line at the axis: the days first, and none too near to another
 /// or to an end. Only the first has its time.
-fn marked(voice: Voice, plan: &Plan) -> (Vec<f64>, Vec<(f64, SharedString)>) {
+fn marked(voice: Voice, plan: &Plan) -> Vec<(f64, SharedString)> {
     let mut kept: Vec<(f32, Tick)> = Vec::new();
     for tick in voice.model.ticks() {
         let x = plan.along.at(hours(tick.ago));
@@ -193,19 +192,16 @@ fn marked(voice: Voice, plan: &Plan) -> (Vec<f64>, Vec<(f64, SharedString)>) {
             kept.push((x, tick));
         }
     }
-    let first = kept.iter().min_by(|a, b| a.0.total_cmp(&b.0));
-    let below = first.map(|(x, tick)| {
-        let name = if tick.day {
-            voice.weekday(tick.at)
-        } else {
-            voice.when(tick.at)
+    let first = kept.iter().map(|(x, _)| *x).min_by(f32::total_cmp);
+    let kept = kept.into_iter().map(|(x, tick)| {
+        let name = match tick.day {
+            _ if Some(x) != first => String::new(),
+            true => voice.weekday(tick.at),
+            false => voice.when(tick.at),
         };
-        // A day and a time need more room at the edge.
-        let least = plan.ground.left + if name.chars().count() > 5 { 30. } else { 0. };
-        (plan.along.value(x.max(least)), name.into())
+        (hours(tick.ago), name.into())
     });
-    let ticks = kept.iter().map(|(_, tick)| hours(tick.ago)).collect();
-    (ticks, below.into_iter().collect())
+    kept.collect()
 }
 
 /// The place that the hand points at, on the picture.

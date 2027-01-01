@@ -3,7 +3,7 @@ use super::*;
 /// Not in the description, not when that is printed, and not in what is told.
 #[gpui::test]
 fn nobody_learns_a_secret_from_what_is_told(cx: &mut TestAppContext) {
-    let field = cx.new(|cx| TextField::new(cx).label("Word").secret());
+    let field = cx.new(|cx| TextField::new(cx).name("Word").secret());
     field.update(cx, |field, cx| field.set_text("Moss7", cx));
     for shown in [false, true] {
         field.update(cx, |field, cx| {

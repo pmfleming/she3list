@@ -34,7 +34,7 @@ enum What {
     /// It says it by itself.
     Told(AnyElement),
     Own {
-        described: Described,
+        described: Box<Described>,
         reporter: Option<Reporter>,
         draw: Box<Draw>,
     },
@@ -53,7 +53,7 @@ impl Pictured {
         draw: impl FnOnce(&Own, &mut Window, &mut App) -> Div + 'static,
     ) -> Self {
         Self(What::Own {
-            described,
+            described: Box::new(described),
             reporter: reporter.cloned(),
             draw: Box::new(draw),
         })

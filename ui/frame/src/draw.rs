@@ -12,7 +12,7 @@ use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::Typed;
 use kit::drawn;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
 use kit::lines::{ClockLine, KeysLine, KnownLine, LogLine, Note, ReadLine};
@@ -22,12 +22,12 @@ use kit::picture::Artwork;
 use kit::question::{Piece, Question};
 use kit::reason::Reason;
 use kit::scroll::ScrollArea;
-use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
+use kit::seam::{Reporter, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
 use kit::status::{Enter, StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::{Mark, TabData, Tabs};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
+use kit::tabs::{TabData, Tabs, Tells};
 use kit::theme::palette;
 use kit::tiles::{TileData, Tiles};
 use kit::tokens::{FAMILY, TextSpec, size, space};
@@ -175,7 +175,7 @@ impl<P: Looks> PanelView<P> {
         let look = self.engine.look();
         let mut head = ListHead {
             search: self.search.clone(),
-            searching: self.engine.focus() == Focus::Search,
+            editing: self.engine.focus() == Focus::Search,
             asleep: self.why_no_search(),
             inside: Vec::new(),
             switch: None,
@@ -209,7 +209,8 @@ impl<P: Looks> PanelView<P> {
                 }),
                 _ if self.panel.command(command.id).switch => {
                     head.switch = Some(SwitchData {
-                        part: Part::Command(command.id.0),
+                        id: command.id.0,
+                        belongs: Belongs::Panel,
                         name: data.name,
                         position: match data.on {
                             Some(on) => position(on),
@@ -261,7 +262,7 @@ impl<P: Looks> PanelView<P> {
             // Rows that need no heading have none.
             if !look.name.is_empty() {
                 items.push(match look.busy {
-                    true => Item::Looking(look.name.clone()),
+                    true => Item::Busy(look.name.clone()),
                     false => Item::Heading(look.name.clone(), count),
                 });
             }
@@ -319,6 +320,7 @@ impl<P: Looks> PanelView<P> {
             tile: head.tile,
             name: head.name,
             state: head.state,
+            lamp: head.lamp,
             main: main.first().map(|main| self.button(main)),
             enter: self.enter().is_some(),
             seats: seats.into_iter().map(|seat| self.button(seat)).collect(),
@@ -365,8 +367,8 @@ impl<P: Looks> PanelView<P> {
                 }
                 Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
-                Block::Picked(things, ids) => Picked {
-                    things,
+                Block::Picked(pieces, ids) => Picked {
+                    pieces,
                     buttons: pick(ids).collect(),
                     lit,
                     reporter: reporter.clone(),
@@ -438,10 +440,10 @@ impl<P: Looks> PanelView<P> {
             sign: self.panel.tab(tab.id),
             name: self.words(tab.name),
             key: chip(tab.key),
-            mark: if self.engine.tab_is_marked(tab.id) {
-                Some(Mark::Error)
+            tells: if self.engine.tab_is_marked(tab.id) {
+                Some(Tells::Error)
             } else {
-                tab.marked.then_some(Mark::Unsaved)
+                tab.marked.then_some(Tells::Unsaved)
             },
             asleep: self.why_no_tab(tab),
         });
@@ -462,7 +464,7 @@ impl<P: Looks> PanelView<P> {
                 sign,
                 name,
                 value,
-                among_fields,
+                locked,
                 copy,
             } => {
                 let lit = self.engine.keys_are_lit();
@@ -472,8 +474,12 @@ impl<P: Looks> PanelView<P> {
                     sign,
                     name,
                     value,
-                    name_width: if among_fields { FIELD_NAME } else { READ_NAME },
-                    locked: among_fields,
+                    name_width: if locked.is_some() {
+                        FIELD_NAME
+                    } else {
+                        READ_NAME
+                    },
+                    locked,
                     end: button.map(IntoElement::into_any_element),
                 }
                 .into_any_element()
@@ -493,12 +499,12 @@ impl<P: Looks> PanelView<P> {
             Line::Artwork {
                 cover,
                 hue,
-                faded,
+                gone,
                 name,
             } => Artwork {
                 cover,
                 hue,
-                faded,
+                gone,
                 name,
             }
             .into_any_element(),
@@ -523,7 +529,7 @@ impl<P: Looks> PanelView<P> {
                 }
                 .into_any_element()
             }
-            Line::Keys { sign, name, parts } => KeysLine { sign, name, parts }.into_any_element(),
+            Line::Keys { sign, name, keys } => KeysLine { sign, name, keys }.into_any_element(),
         })
     }
 
@@ -612,11 +618,8 @@ impl<P: Looks> PanelView<P> {
             id: field.id.0,
             sign: look.sign,
             name: self.words(field.name),
-            marker: match (on, editing) {
-                (true, true) => Marker::Open,
-                (true, false) => Marker::On,
-                _ => Marker::None,
-            },
+            marked: on && !editing,
+            editing,
             trouble,
             asleep,
             shape,
@@ -678,7 +681,8 @@ impl<P: Looks> PanelView<P> {
         match &field.control {
             Control::Switch { on } => {
                 let data = SwitchData {
-                    part: Part::Field(id, Spot::Whole),
+                    id,
+                    belongs: Belongs::Field,
                     name,
                     position: if field.mixed {
                         Position::Mixed
@@ -849,7 +853,7 @@ impl<P: Looks> PanelView<P> {
                     values: [said(*lower).into(), said(*upper).into()],
                     least: share(lower + gap),
                     forbidden: look.forbidden.map_or(0., share),
-                    held: editing.then_some(match held {
+                    editing: editing.then_some(match held {
                         Which::Lower => End::Lower,
                         Which::Upper => End::Upper,
                     }),
@@ -873,8 +877,8 @@ impl<P: Looks> PanelView<P> {
                     asleep,
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
-                    held: editing.then_some(*held),
-                    wrong: if field.wrong() {
+                    editing: editing.then_some(*held),
+                    invalid: if field.wrong() {
                         field::wrong_part(parts)
                     } else {
                         None
@@ -947,7 +951,7 @@ impl<P: Looks> PanelView<P> {
         }
         let mut look = self.panel.question(&self.engine);
         let left = self.engine.seconds_left();
-        for piece in &mut look.picture {
+        for piece in &mut look.pieces {
             if let (Piece::Left(seconds, share), Some(left)) = (piece, left) {
                 (*seconds, *share) = (left, self.share_left().unwrap_or(0.));
             }
@@ -963,7 +967,7 @@ impl<P: Looks> PanelView<P> {
             }
         }
         Some(Question {
-            picture: look.picture,
+            pieces: look.pieces,
             text: look.text,
             fields: fields.map(|at| self.field(at, reporter, cx)).collect(),
             cancel,

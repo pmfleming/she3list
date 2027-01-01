@@ -98,7 +98,7 @@ impl Audio {
         row.note = self.voice().apart(thing).into();
         let empty = thing.told.empty;
         row.live = model.is_used(thing.id);
-        row.quiet = empty && !row.live && !model.may_hear(thing);
+        row.away = empty && !row.live && !model.may_hear(thing);
         let word = |word: &'static str| self.words.show(word);
         row.lamp = row.live.then(|| match empty {
             true => (word("Nothing plugged in"), Tone::Warn),
@@ -121,7 +121,7 @@ impl Audio {
             };
             (Sign::Ear, says, Tone::Plain)
         });
-        row.marks = [call, pin, ear].into_iter().flatten().collect();
+        row.signs = [call, pin, ear].into_iter().flatten().collect();
         let doing = model.errand.as_ref().map(|it| it.doing);
         let about = match doing {
             Some(
@@ -130,7 +130,7 @@ impl Audio {
             _ => false,
         };
         let turns = model.turning.is_some_and(|it| it.id == thing.id);
-        row.work = (about || turns).then_some(Work::Running);
+        row.work = (about || turns).then_some(Work::Busy);
         row.says = match model.end(thing) {
             End::Level(None) => word("Level not known"),
             End::Asked(_) => word("Asked for"),
@@ -179,7 +179,7 @@ impl Audio {
         if chosen.told.kind == Kind::Microphone {
             here = model.hears(thing) == Some(chosen.id);
             let flow = match self.voice().hears(Some(chosen.id)) {
-                Hears::You => Flow::Lit(Hue::Rose),
+                Hears::You => Flow::Moving(Hue::Rose),
                 Hears::Maybe => Flow::Unsure,
                 Hears::Nothing => Flow::Still,
             };
@@ -200,7 +200,7 @@ impl Audio {
                 false => seat.says = does.into(),
             }
             // Only those that hear you stand out.
-            if !here || flow != Flow::Lit(Hue::Rose) {
+            if !here || flow != Flow::Moving(Hue::Rose) {
                 seat.stand = Stand::Aside;
             }
         } else {
@@ -209,7 +209,7 @@ impl Audio {
             let level = model.level(id);
             let moves = model.would_move(chosen.id).contains(&id);
             let flow = if here && model.sounds(thing) {
-                Flow::Lit(hue)
+                Flow::Moving(hue)
             } else {
                 Flow::Still
             };
@@ -286,10 +286,14 @@ impl Audio {
         let (wire, jack) = if moves && goal == aim {
             (Some((0.3, Flow::Meant)), Flow::Meant)
         } else if (is || meanwhile) && sounds && !moves {
-            (Some((loud, Flow::Lit(hue))), Flow::Lit(hue))
+            (Some((loud, Flow::Moving(hue))), Flow::Moving(hue))
         } else if is || meanwhile {
             // Where it is now keeps its colour while the marker looks elsewhere.
-            let end = if sounds { Flow::Lit(hue) } else { Flow::Still };
+            let end = if sounds {
+                Flow::Moving(hue)
+            } else {
+                Flow::Still
+            };
             (Some((0.1, Flow::Still)), end)
         } else {
             (None, Flow::Still)
@@ -680,7 +684,8 @@ impl Audio {
             head: Some(HeadLook {
                 tile: Tile::Icon(sign.into(), hue),
                 name: self.words.show(name),
-                state: Some((self.words.show(says), lamp)),
+                state: Some(self.words.show(says)),
+                lamp,
             }),
             blocks: vec![Block::Nothing(vec![Piece::Large(large, hue)], words)],
         }
@@ -870,7 +875,8 @@ impl Looks for Audio {
                 head: Some(HeadLook {
                     tile: Tile::Icon(Sign::Gear.into(), Hue::Steel),
                     name: self.words.show("Audio"),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: if Self::shows_messages(engine.view().open_tab) {
                     self.messages()
@@ -893,7 +899,8 @@ impl Looks for Audio {
             head: Some(HeadLook {
                 tile: Tile::Icon(art.into(), hue),
                 name: self.voice().name(thing.id).into(),
-                state: Some((says.into(), lamp)),
+                state: Some(says.into()),
+                lamp,
             }),
             blocks: vec![Block::Stage(StageLook {
                 size: (picture::WIDTH, picture::HEIGHT),

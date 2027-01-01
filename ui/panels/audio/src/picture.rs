@@ -271,7 +271,7 @@ pub fn marks(scene: &Scene, colours: &Palette, wide: Wide) -> Vec<Mark> {
 pub fn through(gate: &Gate) -> Flow {
     match gate.open {
         None => Flow::Unsure,
-        Some(true) if !gate.silent => Flow::Lit(Hue::Rose),
+        Some(true) if !gate.silent => Flow::Moving(Hue::Rose),
         Some(_) => Flow::Still,
     }
 }

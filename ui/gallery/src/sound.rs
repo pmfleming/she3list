@@ -10,9 +10,9 @@ use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
 use kit::flow::{self, Column, ColumnData, Flow, Seat, Stand, jack, seat, wire};
 use kit::list::{Item, List};
 use kit::row::{Fact, RowData};
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::Reporter;
 use kit::status::Tone;
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::theme::palette;
 use kit::tokens::Hue;
 use kit::{Art, Sign};
@@ -142,13 +142,13 @@ pub fn seats(_: &mut Window, cx: &mut App) -> AnyElement {
         (None, ""),
     );
     let all = [
-        (loud, Some((0.4, Flow::Lit(Hue::Sand)))),
+        (loud, Some((0.4, Flow::Moving(Hue::Sand)))),
         (still, Some((0.1, Flow::Still))),
-        (used, Some((1., Flow::Lit(Hue::Steel)))),
+        (used, Some((1., Flow::Moving(Hue::Steel)))),
         (marked, Some((0.3, Flow::Meant))),
         (aside, None),
         (unsure, Some((0.6, Flow::Unsure))),
-        (long, Some((0., Flow::Lit(Hue::Clay)))),
+        (long, Some((0., Flow::Moving(Hue::Clay)))),
     ];
     let middle = flow::MIDDLE;
     let mut marks: Vec<Mark> = Vec::new();
@@ -189,7 +189,8 @@ pub fn doubts(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let switch = |id, name: &'static str, position, letter: bool| {
         let data = SwitchData {
-            part: Part::Field(id, Spot::Whole),
+            id,
+            belongs: Belongs::Field,
             name: name.into(),
             position,
             asleep: None,
@@ -211,13 +212,13 @@ pub fn doubts(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let rows = [
         RowData {
-            marks: vec![(Sign::Call, "Call quality".into(), Tone::Warn)],
+            signs: vec![(Sign::Call, "Call quality".into(), Tone::Warn)],
             live: true,
             lamp: Some(("In use".into(), Tone::Ok)),
             ..row(1, Art::Buds, "Worse than it could be", Fact::None)
         },
         RowData {
-            marks: vec![
+            signs: vec![
                 (Sign::Call, "Call quality".into(), Tone::Warn),
                 (Sign::Ear, "Somebody listens".into(), Tone::Plain),
             ],

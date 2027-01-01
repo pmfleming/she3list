@@ -8,16 +8,16 @@ use gpui::{
 };
 use kit::because;
 use kit::button::ButtonData;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
 use kit::list::{Item, List, show_row};
 use kit::row::{Fact, RowData, Work};
 use kit::scroll::ScrollArea;
-use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, keys};
+use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, keys};
 use kit::status::{Enter, StatusData, Tone};
-use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::{Mark, TabData, Tabs};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
+use kit::tabs::{TabData, Tabs, Tells};
 use kit::text_field::{TextField, TextFieldEvent};
 use kit::tokens::{Hue, text};
 use kit::{Art, Sign};
@@ -65,7 +65,7 @@ pub fn rows() -> Vec<RowData> {
             ..row(2, Art::Headphones, Hue::Lilac, "Sample headphones")
         },
         RowData {
-            quiet: true,
+            away: true,
             fact: Fact::Level(0.08, "8%".into()),
             ..row(3, Art::Mouse, Hue::Sage, "Test mouse")
         },
@@ -80,7 +80,7 @@ pub fn rows() -> Vec<RowData> {
         },
         RowData {
             fact: Fact::Text("Pairing".into(), Tone::Busy),
-            work: Some(Work::Running),
+            work: Some(Work::Busy),
             ..row(
                 6,
                 Art::Keyboard,
@@ -89,8 +89,8 @@ pub fn rows() -> Vec<RowData> {
             )
         },
         RowData {
-            blocked: true,
-            quiet: true,
+            locked: Some(because!("You blocked it").into()),
+            away: true,
             fact: Fact::Sign(Sign::Ban, "Blocked".into(), Tone::Error),
             ..row(7, Art::Unknown, Hue::Rose, "Blocked thing")
         },
@@ -122,15 +122,15 @@ impl Demo {
         let search = cx.new(|cx| {
             TextField::new(cx)
                 .placeholder("Search examples")
-                .label("Search")
+                .name("Search")
                 .spec(text::SEARCH)
         });
-        let name = cx.new(|cx| TextField::new(cx).label("Name"));
+        let name = cx.new(|cx| TextField::new(cx).name("Name"));
         let code = cx.new(|cx| {
             TextField::new(cx)
                 .secret()
                 .placeholder("Six digits")
-                .label("Code")
+                .name("Code")
         });
         let demo = Self {
             focus: cx.focus_handle(),
@@ -253,17 +253,17 @@ pub fn tabs() -> Vec<TabData> {
         sign,
         name: name.into(),
         key: None,
-        mark: None,
+        tells: None,
         asleep: None,
     };
     vec![
         tab(1, Sign::Home, "Overview"),
         TabData {
-            mark: Some(Mark::Unsaved),
+            tells: Some(Tells::Unsaved),
             ..tab(2, Sign::Tune, "Options")
         },
         TabData {
-            mark: Some(Mark::Error),
+            tells: Some(Tells::Error),
             ..tab(3, Sign::Info, "Details")
         },
         TabData {
@@ -286,11 +286,12 @@ impl Render for Demo {
         let position = |on| if on { Position::On } else { Position::Off };
         let head = ListHead {
             search: self.search.clone(),
-            searching: self.search.focus_handle(cx).is_focused(window),
+            editing: self.search.focus_handle(cx).is_focused(window),
             asleep: None,
             inside: vec![ButtonData::new(31, Sign::Scan, "Look again").key("F5")],
             switch: Some(SwitchData {
-                part: Part::Command(30),
+                id: 30,
+                belongs: Belongs::Panel,
                 name: "Example radio".into(),
                 position: position(self.power),
                 asleep: None,
@@ -313,18 +314,16 @@ impl Render for Demo {
             None => frame,
             Some(row) => {
                 let editing = |field: &Entity<TextField>| {
-                    if field.focus_handle(cx).is_focused(window) {
-                        Marker::Open
-                    } else {
-                        Marker::None
-                    }
+                    let editing = field.focus_handle(cx).is_focused(window);
+                    (false, editing)
                 };
                 let address = "00:00:5E:00:53:01";
-                let field = |id, sign, name: &'static str, shape, marker| FieldData {
+                let field = |id, sign, name: &'static str, shape, (marked, editing)| FieldData {
                     id,
                     sign,
                     name: name.into(),
-                    marker,
+                    marked,
+                    editing,
                     trouble: Trouble::None,
                     asleep: None,
                     shape,
@@ -332,7 +331,8 @@ impl Render for Demo {
                 };
                 let switch = |id, name: &'static str, on| {
                     let data = SwitchData {
-                        part: Part::Field(id, Spot::Whole),
+                        id,
+                        belongs: Belongs::Field,
                         name: name.into(),
                         position: position(on),
                         asleep: None,
@@ -342,11 +342,12 @@ impl Render for Demo {
                     };
                     Switch::new(data, &reporter)
                 };
-                let (rest, end) = (Marker::None, FieldShape::End);
+                let (rest, end) = ((false, false), FieldShape::End);
                 let head = PageHead {
                     tile: Tile::Icon(row.icon, row.hue),
                     name: row.name.clone(),
-                    state: Some(("Paired".into(), Some(Tone::Plain))),
+                    state: Some("Paired".into()),
+                    lamp: Some(Tone::Plain),
                     main: Some(ButtonData::new(10, Sign::Bt, "Connect").key("C")),
                     enter: true,
                     seats: seats(),
@@ -361,7 +362,7 @@ impl Render for Demo {
                         &reporter,
                     ))
                     .child(FieldRow::new(
-                        field(2, Sign::Vol, "Default output", end, Marker::On),
+                        field(2, Sign::Vol, "Default output", end, (true, false)),
                         switch(2, "Default output", false),
                         &reporter,
                     ));

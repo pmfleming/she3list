@@ -4,7 +4,7 @@ use super::*;
 fn a_question_is_called_what_it_asks(cx: &mut TestAppContext) {
     let told = told(cx, |reporter, _| {
         let question = Question {
-            picture: Vec::new(),
+            pieces: Vec::new(),
             text: "Drop it?".into(),
             fields: Vec::new(),
             cancel: None,

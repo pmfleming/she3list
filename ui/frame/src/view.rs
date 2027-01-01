@@ -189,7 +189,7 @@ impl<P: Looks> PanelView<P> {
         let search = cx.new(|cx| {
             TextField::new(cx)
                 .placeholder(hint.clone())
-                .label(hint)
+                .name(hint)
                 .spec(steps::SEARCH)
         });
         cx.subscribe(&search, |view, _, event, cx| view.on_search(*event, cx))
@@ -673,7 +673,7 @@ impl<P: Looks> PanelView<P> {
                 let look = self.panel.field(field.id);
                 let name = self.panel.text(field.name);
                 let made = cx.new(|cx| {
-                    let made = TextField::new(cx).label(name).placeholder(look.placeholder);
+                    let made = TextField::new(cx).name(name).placeholder(look.placeholder);
                     let made = if *note {
                         made.spec(steps::STATUS)
                     } else {

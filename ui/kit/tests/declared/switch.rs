@@ -2,7 +2,8 @@ use super::*;
 
 pub fn switch(id: u32, position: Position) -> SwitchData {
     SwitchData {
-        part: Part::Field(id, Spot::Whole),
+        id,
+        belongs: Belongs::Field,
         name: "Wi-Fi".into(),
         position,
         asleep: None,
@@ -21,6 +22,12 @@ fn a_switch_says_how_it_stands_and_what_it_reports() {
     };
     let part = Part::Field(7, Spot::Whole);
     assert_eq!(said, Described::new(kind).reports(Reports::Press(part)));
+    let of_the_panel = SwitchData {
+        belongs: Belongs::Panel,
+        ..switch(7, Position::On)
+    };
+    let said = Switch::describe(&of_the_panel);
+    assert_eq!(said.reports, Reports::Press(Part::Command(7)));
 }
 
 #[gpui::test]

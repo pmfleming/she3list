@@ -7,7 +7,7 @@ pub fn address() -> AddressData {
         asleep: None,
         parts: ["192", "0", "2", "700", "24"].map(Into::into),
         network: 24,
-        held: Some(2),
-        wrong: Some(3),
+        editing: Some(2),
+        invalid: Some(3),
     }
 }

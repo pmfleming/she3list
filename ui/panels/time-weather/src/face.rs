@@ -6,6 +6,7 @@ use frame::looks::{
 };
 use frame::{Looks, Pictured};
 use gpui::{App, SharedString};
+use kit::because;
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
@@ -63,7 +64,7 @@ impl TimeWeather {
             row.says = stands();
         }
         if now.tile == Tile::Here && city.told.home {
-            row.marks = vec![(Sign::Home, stands(), Tone::Plain)];
+            row.signs = vec![(Sign::Home, stands(), Tone::Plain)];
         }
         row.ring = match now.ring {
             Ring::None => None,
@@ -351,11 +352,11 @@ impl TimeWeather {
         let model = &self.model;
         let voice = self.voice();
         let place = model.place;
-        let read = |sign, name: SharedString, value: String| Line::Read {
+        let read = |sign, name: SharedString, value: String, why| Line::Read {
             sign,
             name,
             value: value.into(),
-            among_fields: true,
+            locked: Some(self.words.because(why, [])),
             copy: None,
         };
         let known = model.here().filter(|_| self.home() == MAIN);
@@ -388,11 +389,13 @@ impl TimeWeather {
                 Sign::Target,
                 self.words.show(in_name),
                 known.map_or_else(not_known, how),
+                because!("Alt C on a city sets it"),
             ),
             read(
                 Sign::Info,
                 self.words.show("Sources"),
                 known.map_or_else(not_known, |_| self.words.say(sources)),
+                because!("Only says whether GeoClue and IP agree"),
             ),
         ]);
         if known.is_none() {
@@ -402,7 +405,8 @@ impl TimeWeather {
             let (sign, _) = tile(model.tile(city));
             let zone = string(&city.told.zone).replace('_', " ");
             let value = format!("{zone} · {}", voice.utc(&city.told));
-            read(sign, voice.name(city).into(), value)
+            let why = because!("The zone comes with the city");
+            read(sign, voice.name(city).into(), value, why)
         });
         vec![first, Block::Card(cities.collect())]
     }
@@ -473,7 +477,8 @@ impl TimeWeather {
             head: Some(HeadLook {
                 tile: HeadTile::Icon(sign.into(), hue),
                 name: self.words.show(name),
-                state: (!says.is_empty()).then(|| (self.words.show(says), lamp)),
+                state: (!says.is_empty()).then(|| self.words.show(says)),
+                lamp,
             }),
             blocks: vec![Block::Nothing(vec![Piece::Large(large, hue)], state)],
         }
@@ -619,7 +624,8 @@ impl Looks for TimeWeather {
                 head: Some(HeadLook {
                     tile: HeadTile::Icon(Sign::Gear.into(), Hue::Sage),
                     name: self.words.show("Time and weather"),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: match engine.view().open_tab {
                     Some(MESSAGES) => self.messages(),
@@ -648,7 +654,8 @@ impl Looks for TimeWeather {
             head: Some(HeadLook {
                 tile: HeadTile::Icon(sign.into(), hue),
                 name: voice.name(city).into(),
-                state: Some((voice.under(city).into(), None)),
+                state: Some(voice.under(city).into()),
+                lamp: None,
             }),
             blocks: vec![if has {
                 Block::Picture(field)
@@ -663,7 +670,7 @@ impl Looks for TimeWeather {
         let hue = city.map_or(Hue::Steel, |it| tile(self.model.tile(it)).1);
         let name = city.map_or_else(String::new, |it| self.voice().name(it));
         QuestionLook {
-            picture: vec![
+            pieces: vec![
                 Piece::Tile(Sign::Map.into(), hue),
                 Piece::Into,
                 Piece::Plain(Art::Bin.into()),

@@ -6,16 +6,16 @@ pub fn tabs(reporter: &Reporter) -> Tabs {
         sign: Sign::Tag,
         name: name.into(),
         key: None,
-        mark: None,
+        tells: None,
         asleep: None,
     };
     let second = TabData {
-        mark: Some(Mark::Unsaved),
+        tells: Some(Tells::Unsaved),
         ..tab(2, "Settings")
     };
     let third = TabData {
         asleep: Some(because!("Pick one first").into()),
-        mark: Some(Mark::Error),
+        tells: Some(Tells::Error),
         ..tab(3, "About")
     };
     Tabs::new(vec![tab(1, "Main"), second, third], Some(1), reporter)

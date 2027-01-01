@@ -364,6 +364,8 @@ What to know about the engine before you begin:
   sleeps, nor that of an option or of the search box. Those are told by the kit, in a tip and
   to assistive technology. Whether the button of the settings sleeps it does not ask: it opens
   them.
+- What may not be used at all, such as a row that was shut out, or can only be read has `locked`
+  with a reason of the same kind. The engine knows nothing of it. The kit says it in a tip.
 - A reason is kept with `Words::why` or `Words::why_of`. One that is kept with `Words::label`
   compiles and is drawn, and it is a missing one. That is found only once the scenes of the
   panel are in the gallery, and its own tests ask `nothing_unsaid` after each step. So look at
@@ -433,8 +435,8 @@ plain functions that are tested without a window.
 
 `Chart` can draw: one value along one axis, as a line or as a ground; a smooth line that
 never goes beyond the values on either side of it; gaps where nothing is known; colours by
-height; guides across and names below; the numbers at the points you name, left out where they would touch;
-one marker. It has a name and a value for a screen reader and reports the hand and the pointer;
+height; guides across and ticks below; the numbers at the points you name, left out where they would touch;
+one mark. It has a name and a value for a screen reader and reports the hand and the pointer;
 `ChartData::plan` says which value is under them.
 
 For Battery it learned: a second measure as bars that go up and down from the middle, with a

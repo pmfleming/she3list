@@ -192,6 +192,8 @@ came of it. Nothing on the page changes before the daemon says so.
 | Sources | To read: whether the two ways of finding it agree |
 | the cities | To read: each with its zone and how far it is from UTC |
 
+What is only to be read has a lock, and a tip says why it cannot be set there.
+
 The second tab, F1, has the messages of the panel since it started.
 
 ### The line at the bottom

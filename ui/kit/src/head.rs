@@ -31,8 +31,8 @@ pub(crate) const COMPONENTS: &[fn() -> Declared] = &[
 pub struct ListHead {
     /// The text of the search. Give it [`text::SEARCH`] as its style.
     pub search: Entity<TextField>,
-    /// Whether typing goes there now.
-    pub searching: bool,
+    /// The search takes the keys.
+    pub editing: bool,
     /// Why nothing can be searched for now. The box still reports presses.
     pub asleep: Option<Reason>,
     /// Buttons inside the search box, such as looking again.
@@ -58,7 +58,7 @@ impl Component for ListHead {
     fn describe(data: &Self) -> Described {
         let search = Described::new(Kind::Search)
             .asleep(data.asleep.clone())
-            .is(State::Editing, data.searching)
+            .is(State::Editing, data.editing)
             .reports(Reports::Press(Part::Search));
         Described::new(Kind::Holder)
             .is(State::Busy, data.busy)
@@ -72,7 +72,7 @@ impl RenderOnce for ListHead {
         let said = Self::said(&self);
         let Self {
             search,
-            searching,
+            editing,
             asleep,
             inside,
             switch,
@@ -99,7 +99,7 @@ impl RenderOnce for ListHead {
             .rounded_full()
             .bg(colours.control)
             .border_2()
-            .border_color(if searching {
+            .border_color(if editing {
                 colours.accent_over
             } else {
                 colours.control
@@ -142,8 +142,11 @@ pub struct PageHead {
     pub tile: Tile,
     /// Its name.
     pub name: SharedString,
-    /// Its state in a few words, with a dot in the colour of the tone, if any.
-    pub state: Option<(SharedString, Option<Tone>)>,
+    /// Its state in a few words.
+    pub state: Option<SharedString>,
+    /// A light before its state, in the colour of this tone. Without a state there is none:
+    /// nobody could say what it means.
+    pub lamp: Option<Tone>,
     /// The main button.
     pub main: Option<ButtonData>,
     /// Whether Enter presses it now.
@@ -204,10 +207,9 @@ impl Component for PageHead {
     const SCENES: &'static [&'static str] = &["frame", "frame-lit"];
 
     fn describe(data: &Self) -> Described {
-        let state = data.state.as_ref().map(|(state, _)| state.clone());
         Described::new(Kind::Words {
             name: Some(data.name.clone()),
-            text: state.unwrap_or_default(),
+            text: data.state.clone().unwrap_or_default(),
         })
     }
 }
@@ -260,7 +262,7 @@ impl RenderOnce for PageHead {
                     .text_ellipsis()
                     .child(self.name),
             )
-            .children(self.state.map(|(state, tone)| {
+            .children(self.state.map(|state| {
                 div()
                     .flex()
                     .items_center()
@@ -269,7 +271,7 @@ impl RenderOnce for PageHead {
                     .mt(px(1.))
                     .line_height(px(22.))
                     .text_color(colours.ink_soft)
-                    .children(tone.map(|tone| {
+                    .children(self.lamp.map(|tone| {
                         div()
                             .flex_none()
                             .size(px(8.))

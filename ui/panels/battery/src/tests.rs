@@ -1741,7 +1741,7 @@ fn a_refused_time_is_red_where_it_was_set() {
         let red = |on| {
             desk.look(|it| {
                 let handles = sleep::handles(it.panel().voice(), on, &DARK).unwrap();
-                (handles.first.wrong, handles.first.name.to_string())
+                (handles.first.invalid, handles.first.name.to_string())
             })
         };
         assert_eq!(red(plugged), (true, "45 min".into()));

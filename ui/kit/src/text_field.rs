@@ -49,7 +49,7 @@ pub struct TextField {
     focus: FocusHandle,
     buffer: Buffer,
     placeholder: SharedString,
-    label: SharedString,
+    name: SharedString,
     spec: TextSpec,
     ink: Option<Hsla>,
     asleep: Option<Reason>,
@@ -75,7 +75,7 @@ impl TextField {
             was_focused: false,
             buffer: Buffer::default(),
             placeholder: SharedString::default(),
-            label: SharedString::default(),
+            name: SharedString::default(),
             spec: text::TEXT,
             ink: None,
             asleep: None,
@@ -104,8 +104,8 @@ impl TextField {
 
     /// The name assistive technology reads out.
     #[must_use]
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = label.into();
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = name.into();
         self
     }
 
@@ -580,7 +580,7 @@ impl Component for TextField {
 
     fn describe(data: &Self) -> Described {
         let kind = Kind::Text {
-            name: data.label.clone(),
+            name: data.name.clone(),
             value: data.buffer.typed(),
         };
         Described::new(kind).asleep(data.asleep.clone())

@@ -6,7 +6,7 @@ fn a_picture_says_what_it_shows(cx: &mut TestAppContext) {
         let artwork = Artwork {
             cover: Cover::Sign(Sign::Play),
             hue: Hue::Sand,
-            faded: true,
+            gone: true,
             name: "Example song".into(),
         };
         assert_eq!(Artwork::describe(&artwork).states, [State::Gone]);

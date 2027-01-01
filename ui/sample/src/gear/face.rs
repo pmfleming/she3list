@@ -6,6 +6,7 @@ use frame::looks::{
 };
 use frame::{Looks, Pictured};
 use gpui::{App, SharedString};
+use kit::because;
 use kit::head::Tile;
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
@@ -61,8 +62,9 @@ impl Gear {
         let mut row = RowData::new(at as u32, self.art(at), it.hue, it.name.clone());
         let percent = |level: i64| SharedString::from(format!("{level}%"));
         row.live = it.joined && !plain;
-        row.quiet = it.away;
-        row.blocked = it.shut_out;
+        row.away = it.away;
+        let why = || self.words.because(because!("You shut it out"), []);
+        row.locked = it.shut_out.then(why);
         row.lamp = row.live.then(|| (self.words.show("Joined"), Tone::Ok));
         row.tick = (self.many && !plain).then(|| self.picks.contains(&at));
         row.fact = match it.level {
@@ -82,7 +84,7 @@ impl Gear {
             },
         };
         row.work = match it.step {
-            _ if it.turning.is_some() => Some(Bar::Running),
+            _ if it.turning.is_some() => Some(Bar::Busy),
             Some(step) if !it.known && !plain => Some(Bar::Done(step as f32 / 3.)),
             _ => None,
         };
@@ -110,7 +112,10 @@ impl Gear {
             sign: Sign::Bt,
             name: self.words.show("Number"),
             value: it.number.clone().into(),
-            among_fields: true,
+            locked: Some(
+                self.words
+                    .because(because!("The thing brings its own number"), []),
+            ),
             copy: Some(COPY),
         });
         vec![
@@ -132,7 +137,7 @@ impl Gear {
             sign,
             name: self.words.show(name),
             value: self.words.show(value),
-            among_fields: false,
+            locked: None,
             copy,
         };
         Block::Card(vec![
@@ -160,11 +165,12 @@ impl Gear {
         vec![Block::Card(lines.into()), Block::Shelf(vec![LOG_ALL])]
     }
 
-    fn head(&self, tile: Tile, name: &str, state: &str, dot: Option<Tone>) -> Option<HeadLook> {
+    fn head(&self, tile: Tile, name: &str, state: &str, lamp: Option<Tone>) -> Option<HeadLook> {
         Some(HeadLook {
             tile,
             name: self.words.show(name),
-            state: Some((self.words.show(state), dot)),
+            state: Some(self.words.show(state)),
+            lamp,
         })
     }
 }
@@ -359,13 +365,13 @@ impl Looks for Gear {
             DOWN => (
                 self.head(radio(), "Radio", "Broken off", Some(Tone::Error)),
                 nothing(
-                    vec![laptop(), Piece::Cut, Piece::Dead(Art::Bt.into())],
+                    vec![laptop(), Piece::Cut, Piece::Away(Art::Bt.into())],
                     None,
                 ),
             ),
             OFF => (
                 self.head(radio(), "Radio", "Not on", None),
-                nothing(vec![Piece::Dead(Art::Bt.into())], None),
+                nothing(vec![Piece::Away(Art::Bt.into())], None),
             ),
             PREFS => {
                 let gear = Tile::Icon(Sign::Gear.into(), Hue::Sage);
@@ -407,7 +413,8 @@ impl Looks for Gear {
                     Some(HeadLook {
                         tile: Tile::Number(count.to_string().into()),
                         name: self.words.show(name),
-                        state: Some((state.into(), None)),
+                        state: Some(state.into()),
+                        lamp: None,
                     }),
                     vec![
                         Block::Picked(pieces, vec![ALL, NONE]),
@@ -418,14 +425,14 @@ impl Looks for Gear {
             }
             _ => {
                 let it = self.it();
-                let dot = match it {
+                let lamp = match it {
                     _ if it.shut_out => Tone::Error,
                     _ if it.turning.is_some() => Tone::Busy,
                     _ if it.joined => Tone::Ok,
                     _ => Tone::Plain,
                 };
                 let tile = Tile::Icon(self.art(self.here).into(), it.hue);
-                let head = self.head(tile, &it.name, self.word(self.here), Some(dot));
+                let head = self.head(tile, &it.name, self.word(self.here), Some(lamp));
                 let blocks = match engine.view().open_tab {
                     Some(SET) => {
                         let card = |ids: &[FieldId]| {
@@ -448,19 +455,16 @@ impl Looks for Gear {
 
     fn question(&self, engine: &Engine) -> QuestionLook {
         let laptop = Piece::Plain(Art::Laptop.into());
-        let (picture, text) = match engine.state() {
+        let (pieces, text) = match engine.state() {
             CONFIRM => {
                 let of = self.dropped();
-                let mut picture = vec![laptop, Piece::Cut];
+                let mut pieces = vec![laptop, Piece::Cut];
                 let shown = if of.len() == 3 { 3 } else { 2 };
-                picture.extend(of.iter().take(shown).map(|at| self.tile(*at)));
+                pieces.extend(of.iter().take(shown).map(|at| self.tile(*at)));
                 if of.len() > 3 {
-                    picture.push(Piece::More(format!("+{}", of.len() - 2).into()));
+                    pieces.push(Piece::More(format!("+{}", of.len() - 2).into()));
                 }
-                (
-                    picture,
-                    self.words.fill("Drop {}?", &[&self.dropped_name()]),
-                )
+                (pieces, self.words.fill("Drop {}?", &[&self.dropped_name()]))
             }
             FORM => (
                 vec![laptop, Piece::Link(Hue::Sage), self.tile(self.here)],
@@ -480,7 +484,7 @@ impl Looks for Gear {
             }
         };
         QuestionLook {
-            picture,
+            pieces,
             text: text.into(),
         }
     }

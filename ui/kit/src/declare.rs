@@ -74,6 +74,8 @@ pub struct Described {
     /// Why it cannot be used now, if it cannot. What reports presses does so while it
     /// sleeps: what one does then is for the engine to say.
     pub asleep: Option<Reason>,
+    /// Why it may not be used at all, or only be read, if that is so.
+    pub locked: Option<Reason>,
     /// What else is true of it now.
     pub states: Vec<State>,
     /// What it reports.
@@ -333,13 +335,9 @@ pub enum State {
     /// The thing is in use now.
     Live,
     /// The thing is out of reach.
-    Quiet,
-    /// The thing may not be used.
-    Blocked,
+    Away,
     /// The thing is gone.
     Gone,
-    /// It can only be read, among things that can be set.
-    Locked,
     /// What its panel says of it, in the words of the panel. It may not be empty: see
     /// [`Described::says`].
     Said(SharedString),
@@ -360,10 +358,8 @@ impl State {
             Self::Unsaved => "Not saved",
             Self::Wanted => "Asked for, not saved",
             Self::Live => "In use",
-            Self::Quiet => "Out of reach",
-            Self::Blocked => "Not allowed",
+            Self::Away => "Out of reach",
             Self::Gone => "Gone",
-            Self::Locked => "Only to read",
             Self::Said(words) => words,
         })
     }
@@ -545,6 +541,7 @@ impl Described {
             part: false,
             kind,
             asleep: None,
+            locked: None,
             states: Vec::new(),
             reports: Reports::Nothing,
             parts: Vec::new(),
@@ -555,6 +552,14 @@ impl Described {
     #[must_use]
     pub fn asleep(mut self, asleep: Option<Reason>) -> Self {
         self.asleep = asleep;
+        self
+    }
+
+    /// Why it may not be used at all, or only be read, if that is so. That does not pass by
+    /// itself, as what keeps it asleep can.
+    #[must_use]
+    pub fn locked(mut self, locked: Option<Reason>) -> Self {
+        self.locked = locked;
         self
     }
 
@@ -644,12 +649,12 @@ impl Described {
     }
 
     /// What assistive technology is told of it beside its name and its value: how it stands,
-    /// and last why it sleeps. What two of them say is told once. GPUI cannot say by itself
+    /// and last why it sleeps or is locked. What two of them say is told once. GPUI cannot say by itself
     /// that something sleeps, that it is at work or that it is wrong.
     pub fn description(&self) -> Option<SharedString> {
         let position = self.kind.stand().words;
         let states = self.states.iter().filter_map(|state| state.told());
-        let why = self.asleep.as_ref().map(|why| why.text().as_ref());
+        let why = self.reasons().map(|why| why.text().as_ref());
         let mut all: Vec<&str> = Vec::new();
         for words in position.into_iter().chain(states).chain(why) {
             if !all.contains(&words) {
@@ -657,6 +662,11 @@ impl Described {
             }
         }
         (!all.is_empty()).then(|| all.join(" · ").into())
+    }
+
+    /// Why it cannot be used now, and why it may not be used at all, if either is so.
+    pub fn reasons(&self) -> impl Iterator<Item = &Reason> {
+        self.asleep.iter().chain(&self.locked)
     }
 
     /// What assistive technology can do with it. A text that is typed tells its owner of a

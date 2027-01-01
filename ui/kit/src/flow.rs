@@ -57,7 +57,7 @@ pub enum Flow {
     /// Nothing flows.
     Still,
     /// It flows, in this colour.
-    Lit(Hue),
+    Moving(Hue),
     /// It would flow here.
     Meant,
     /// Nobody knows.
@@ -68,7 +68,7 @@ impl Flow {
     fn ink(self, colours: &Palette) -> Rgba {
         match self {
             Self::Still => colours.outline,
-            Self::Lit(hue) => hue.rgba(),
+            Self::Moving(hue) => hue.rgba(),
             Self::Meant => colours.accent_over,
             Self::Unsure => colours.warn,
         }
@@ -101,7 +101,7 @@ pub fn bend((x0, y0): Spot, (x1, y1): Spot) -> Vec<Spot> {
 pub fn wire(from: Spot, to: Spot, share: f32, flow: Flow, colours: &Palette) -> Mark {
     let (width, ink) = (thick(share), flow.ink(colours));
     let pen = match flow {
-        Flow::Still | Flow::Lit(_) => Pen::new(width, ink),
+        Flow::Still | Flow::Moving(_) => Pen::new(width, ink),
         // The ends of the pieces are round and reach into the gaps.
         Flow::Meant | Flow::Unsure => {
             let reach = width.min(5.);
@@ -115,7 +115,7 @@ pub fn wire(from: Spot, to: Spot, share: f32, flow: Flow, colours: &Palette) -> 
 pub fn jack(at: Spot, flow: Flow, colours: &Palette) -> Vec<Mark> {
     let ink = flow.ink(colours);
     let ground = match flow {
-        Flow::Lit(_) | Flow::Meant => ink,
+        Flow::Moving(_) | Flow::Meant => ink,
         Flow::Still | Flow::Unsure => colours.view,
     };
     vec![

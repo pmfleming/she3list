@@ -77,8 +77,9 @@ fn history(id: u32, cx: &App) -> ChartData {
             names: ("+60 W".into(), "−60".into()),
             share: 0.62,
         }),
-        ticks: vec![-5.5, -4.5, -3.5, -1.5],
-        below: vec![(-5.5, "09:00".into())],
+        ticks: [(-5.5, "09:00"), (-4.5, ""), (-3.5, ""), (-1.5, "")]
+            .map(|(at, name)| (at, name.into()))
+            .to_vec(),
         present: Some(Present {
             name: "Now".into(),
             last: (0., 38.),
@@ -147,7 +148,7 @@ fn level(charge: u32, row: f32, ink: gpui::Rgba) -> Level {
         ink,
         on: true,
         asked: false,
-        held: false,
+        editing: false,
     }
 }
 
@@ -176,7 +177,7 @@ pub fn levels(_: &mut Window, cx: &mut App) -> AnyElement {
         alarms: vec![
             level(22, 326., sand),
             Level {
-                held: true,
+                editing: true,
                 ..level(10, 424., CRITICAL)
             },
             level(8, 524., steel),
@@ -266,8 +267,8 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
     let handle = |at, name: &'static str| Handle {
         at,
         name: name.into(),
-        wrong: false,
-        held: false,
+        invalid: false,
+        editing: false,
     };
     let both = Handles {
         ruler: RULER,
@@ -278,14 +279,14 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         ],
         first: handle(30, "30 min"),
         second: Some(Handle {
-            held: true,
+            editing: true,
             ..handle(120, "2 h")
         }),
         aside: None,
     };
     let near = Handles {
         first: Handle {
-            wrong: true,
+            invalid: true,
             ..handle(690, "11:30 h")
         },
         second: Some(handle(0, "Never")),
@@ -297,7 +298,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         aside: Some(Aside {
             signs: vec![Sign::Laptop, Sign::Flake],
             text: "1:30 h".into(),
-            wrong: false,
+            invalid: false,
         }),
         ..both.clone()
     };
