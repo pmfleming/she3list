@@ -92,7 +92,12 @@ fn ahead(voice: Voice, colours: &Palette) -> Option<Ahead> {
 }
 
 /// The picture with this place looked at.
-pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData {
+pub fn chart(
+    voice: Voice,
+    name: SharedString,
+    place: Option<usize>,
+    colours: &Palette,
+) -> ChartData {
     let model = voice.model;
     let line = model.line();
     let points = line.iter();
@@ -135,7 +140,7 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
     });
     let mut data = ChartData {
         id: MOMENT.0,
-        name: voice.say("Charge over time").into(),
+        name,
         value: value.into(),
         points,
         across: (hours(model.width()), 0.),

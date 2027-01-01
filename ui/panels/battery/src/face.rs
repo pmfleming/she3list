@@ -689,14 +689,14 @@ impl Looks for Battery {
         let wide = measured(cx);
         let voice = self.voice();
         let id = field.id;
-        let name = self.words.text(field.name).into();
+        let name = self.told_as(field);
         let value: SharedString = match &field.control {
             Control::Own { value, .. } => string(value).into(),
             _ => SharedString::default(),
         };
         match id {
             MOMENT => {
-                let data = history::chart(voice, self.moment(), colours);
+                let data = history::chart(voice, name, self.moment(), colours);
                 let [_, _, w, h] = history::chart_at(voice.high);
                 let place = div().flex_none().w(px(w)).h(px(h));
                 Pictured::component(Chart::new(data, reporter)).within(|it| place.child(it))
