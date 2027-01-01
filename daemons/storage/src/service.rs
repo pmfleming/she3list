@@ -151,7 +151,7 @@ impl Drop for UntilDone<'_> {
             view.error = Some("The work broke off; the journal says where".into());
         }
         view.running = None;
-        drop(view);
+        // Before another thread can have the view, and begin something else with it.
         self.0.busy.send_replace(false);
     }
 }

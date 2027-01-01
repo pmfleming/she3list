@@ -270,6 +270,27 @@ fn a_cleanup_whose_history_could_not_be_saved_is_shown_and_not_lost() {
     assert_eq!(error, "Cleanup finished, but its history was not saved");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_is_idle_only_when_nothing_goes_on() {
+    let (_temp, config) = fixture();
+    let storage = Storage::new(config).unwrap();
+    let work = Work {
+        doing: Doing::Cleanup,
+        begun_by: BegunBy::Person,
+    };
+    let differs = || {
+        let view = storage.view();
+        let running = view.running.is_some();
+        assert_eq!(*storage.busy.borrow(), running);
+        running
+    };
+    for _ in 0..500 {
+        let nothing = |_: &Storage, _: &AtomicBool| Done::measured(None, Ok(None));
+        storage.begin(&mut storage.view(), work, nothing);
+        while differs() {}
+    }
+}
+
 // The policy.
 
 #[test]
