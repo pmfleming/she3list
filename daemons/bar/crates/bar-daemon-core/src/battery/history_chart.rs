@@ -1,5 +1,5 @@
 //! Observed-time windowing and measurement validity belong to the battery domain.
-//! QML paints these segments and hit-tests them; it never decides which readings exist.
+//! The shell paints these segments and hit-tests them; it never decides which readings exist.
 use crate::model::{BatteryHistoryPoint, BatteryHistoryState};
 use bar_api::power::battery::{Break, Chart, Point, Series};
 

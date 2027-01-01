@@ -1,4 +1,4 @@
-//! Serialized workspace lifecycle. QML consumes the projection, never this policy.
+//! Serialized workspace lifecycle. Callers get the projection, never this policy.
 mod handoff;
 mod journal;
 mod presentation;

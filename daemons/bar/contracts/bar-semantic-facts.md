@@ -6,7 +6,7 @@ Bridge remains default; this contract does not approve deployment or rollout.
 
 `battery.display` is projected by `presentation::battery` at the producer's existing
 battery observation boundary. `percentage`, `power`, `health` and `cycles` are
-unit-bearing labels. `estimate` is a native duration label, or absent when unavailable
+unit-bearing labels. `estimate` is a native duration label, or `None` when unavailable
 or plugged without charging. Missing/invalid power is `— W`, including when
 `power_available` is false; an available true zero remains `0.0 W`. Zero health
 and cycles remain known observations. The raw fields remain available to retained
@@ -24,7 +24,7 @@ The geometric clamp remains UI-owned. An absent keyboard backlight is not a read
 
 ## Manual profile cycle
 
-`power_profile.next_manual_profile` is an optional explicit target (absent when no
+`power_profile.next_manual_profile` is an optional explicit target (`None` when no
 cycle is possible). The native order is power-saver → balanced → performance →
 power-saver, restricted to advertised supported members. At least two distinct
 members and a known, advertised current member are required. Extension names remain

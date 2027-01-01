@@ -1,4 +1,4 @@
-//! Authoritative aggregate-battery energy/forecast semantics, independent of QML.
+//! Authoritative aggregate-battery energy/forecast semantics, independent of the shell.
 use crate::model::{BatteryHistoryPoint, BatteryState, ChargeForecast, EnergyBin, EnergyHistory};
 use std::collections::BTreeMap;
 
