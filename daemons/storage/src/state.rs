@@ -25,9 +25,14 @@ const RESUME: &str = "resume.json";
 // Which units each band of the saved snapshot holds; no method answers with it.
 const UNITS: &str = "units.json";
 
+// An empty file that tells the folder of this daemon from one of the daemon before the
+// socket, which had files of the same names.
+const MARK: &str = "generation-2";
+const LOCK: &str = "operation.lock";
+
 // Not the `storage-daemon` beside it, which is from before the socket. That one
 // stays as it is, and nothing reads it: no deletion may rest on a switch that was
-// turned on for the older daemon.
+// turned on for the older daemon. It is refused too where the configuration names it.
 pub fn directory(config: &Config) -> PathBuf {
     match &config.state_directory {
         Some(path) => path.clone(),
@@ -80,9 +85,9 @@ impl Owner {
 }
 pub(crate) fn own(config: Config) -> Result<Owner> {
     let path = directory(&config);
-    private_directory(&path)?;
+    claim(&path)?;
     let file = File::from(rustix::fs::open(
-        path.join("operation.lock"),
+        path.join(LOCK),
         OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )?);
@@ -92,6 +97,31 @@ pub(crate) fn own(config: Config) -> Result<Owner> {
         config,
         _lock: file,
     })
+}
+// Takes a folder that has the mark or has nothing in it. Any other one is left as it is.
+fn claim(path: &Path) -> Result<()> {
+    let strange = match fs::read_dir(path) {
+        Ok(entries) => {
+            let names = entries.map(|entry| entry.map(|it| it.file_name()));
+            let names = names.collect::<std::io::Result<Vec<_>>>()?;
+            !names.iter().any(|name| name == MARK) && names.iter().any(|name| name != LOCK)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error).with_context(|| path.display().to_string()),
+    };
+    ensure!(
+        !strange,
+        "{} is not of this daemon: it has files and no `{MARK}`. Nothing of it was read or \
+         changed. Name another `state_directory`, or none",
+        path.display()
+    );
+    private_directory(path)?;
+    mark(path)
+}
+fn mark(path: &Path) -> Result<()> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::open(path.join(MARK), flags, Mode::RUSR | Mode::WUSR)?;
+    Ok(())
 }
 pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     read_bytes_bounded(path, 16 * 1024 * 1024)?
@@ -175,11 +205,12 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 fn private_directory(path: &Path) -> Result<()> {
+    let new = fs::symlink_metadata(path).is_err();
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700).create(path)?;
     ensure!(fs::canonicalize(path)? == path, "Symlinked state directory");
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    Ok(())
+    if new { mark(path) } else { Ok(()) }
 }
 pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     #[cfg(test)]

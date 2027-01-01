@@ -12,6 +12,7 @@ use shelllist_daemon_core::{
 };
 use std::{
     fs,
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -624,7 +625,8 @@ fn state_that_cannot_be_read_is_set_aside_and_everything_is_off() {
         ("running.json", "nope"),
         ("resume.json", "{\"path\":"),
     ];
-    fs::create_dir_all(state::directory(&config)).unwrap();
+    // The folder is one of this daemon.
+    state::save_policy(&config, &Policy::default()).unwrap();
     for (name, contents) in files {
         fs::write(state::file(&config, name), contents).unwrap();
     }
@@ -682,6 +684,31 @@ fn what_an_older_daemon_has_left_is_neither_read_nor_touched() {
         assert_eq!(fs::read_to_string(older.join(name)).unwrap(), *contents);
     }
     assert_eq!(fs::read_dir(&older).unwrap().count(), files.len());
+}
+
+#[test]
+fn a_folder_of_an_older_daemon_is_refused_wherever_it_is_named() {
+    let armed = r#"{"shutdown_enabled":true,"auto_enabled":true,"units_enabled":true}"#;
+    for place in [".local/state/storage-daemon", "elsewhere"] {
+        let (_temp, mut config) = fixture();
+        let older = config.home.join(place);
+        fs::create_dir_all(&older).unwrap();
+        fs::write(older.join("policy.json"), armed).unwrap();
+        fs::write(older.join("operation.lock"), "").unwrap();
+        fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+        config.state_directory = Some(older.clone());
+        let refused = Storage::new(config).err().expect("it was taken");
+        let said = format!("{refused:#}");
+        assert!(said.contains("is not of this daemon"), "{said}");
+        // As it was, and nothing beside it.
+        assert_eq!(
+            fs::read_to_string(older.join("policy.json")).unwrap(),
+            armed
+        );
+        assert_eq!(fs::read_dir(&older).unwrap().count(), 2);
+        let mode = fs::metadata(&older).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
 }
 
 #[test]
