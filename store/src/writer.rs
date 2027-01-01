@@ -145,6 +145,8 @@ pub(crate) struct Writer {
     /// The file this process last called damaged, and how often that turned
     /// out to be wrong.
     suspected: Option<Identity>,
+    /// The file that this process had open last.
+    last: Option<Identity>,
     false_alarms: u32,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
@@ -172,6 +174,7 @@ impl Writer {
             asked_ms: 0,
             tries: 0,
             suspected: None,
+            last: None,
             false_alarms: 0,
             patience: DYING,
         }
@@ -465,6 +468,13 @@ impl Writer {
             } else {
                 0
             };
+        }
+        // However short the file was closed: what a service remembers, and what
+        // it has queued, was about the one before.
+        let before = self.last.replace(opened.file);
+        if before.is_some_and(|before| before != opened.file) {
+            let detail = "another file has taken the place of the database";
+            shared.file_closed(Waiting::Opening, detail);
         }
         let connection = {
             let stopping = || shared.stopping();

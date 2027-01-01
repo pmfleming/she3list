@@ -2,10 +2,14 @@
 //! one database.
 mod common;
 use common::*;
-use std::{os::unix::fs::MetadataExt, time::Duration};
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use store::{
     Overflow, ReadError, ReadOnly, State, Store, Trouble, Waiting, Why, sql,
-    testing::{Fault, Faults},
+    testing::{Fault, Faults, damage_file},
 };
 
 fn alpha() -> Vec<store::Registration> {
@@ -358,4 +362,70 @@ async fn one_process_has_one_store_on_the_shared_file() {
     assert!(first.shutdown(SOON).await);
     let beta = ready(&second, "beta").await;
     add(&beta, "beta", "two").await.unwrap();
+}
+
+const THEIRS: &str = "of the file that came in between";
+
+fn both() -> Vec<store::Registration> {
+    vec![
+        notes("alpha", Overflow::Refuse),
+        notes("beta", Overflow::Refuse),
+    ]
+}
+
+/// Another database for both namespaces, in one file beside the store's.
+/// Damaged, it is one that the engine opens without complaint.
+async fn another(root: &Path, damaged: bool) -> PathBuf {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let store = start(elsewhere.path(), both());
+    let handle = ready(&store, "beta").await;
+    let rows = (0..300).map(|index| {
+        let text = format!("{THEIRS} {index} {}", "x".repeat(300));
+        sql!("INSERT INTO beta__notes(body) VALUES (?1)", text)
+    });
+    handle.write(rows.collect()).await.unwrap();
+    ready(&store, "alpha").await;
+    assert!(store.shutdown(SOON).await);
+    let main = main_file(elsewhere.path(), "alpha");
+    fold(&main);
+    if damaged {
+        damage_file(&main).unwrap();
+    }
+    let other = root.join("she3list.db.other");
+    std::fs::copy(main, &other).unwrap();
+    other
+}
+
+/// The shared file is replaced while it is in use. Before the store has looked,
+/// an uncertain write in one namespace makes it close and open the file. What a
+/// service of another namespace remembers is not about this database, so its
+/// handle ends, and so does what it has queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_ends_when_another_file_is_opened() {
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let mut config = config(root.path()).with_faults(&faults);
+    config.poll = Duration::from_secs(60);
+    let store = Store::start(config, both());
+    let alpha = ready(&store, "alpha").await;
+    let beta = ready(&store, "beta").await;
+    add(&beta, "beta", "the old one").await.unwrap();
+    let main = main_file(root.path(), "alpha");
+    let other = another(root.path(), false).await;
+    let _ = std::fs::remove_file(format!("{}-wal", main.display()));
+    std::fs::rename(other, &main).unwrap();
+    faults.once(Fault::CommitUnheard);
+    assert!(add(&alpha, "alpha", "unheard").await.is_err());
+    let namespace = store.namespace("beta");
+    until("it is open again", || {
+        namespace
+            .ready()
+            .is_ok_and(|now| now.opening() != beta.opening())
+    })
+    .await;
+    assert!(add(&beta, "beta", "from memory").await.is_err());
+    let now = namespace.ready().unwrap();
+    let rows = bodies(&now, "beta").await;
+    assert_eq!(rows.len(), 300);
+    assert!(rows.iter().all(|row| row.starts_with(THEIRS)));
 }
