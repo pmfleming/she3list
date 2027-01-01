@@ -89,6 +89,7 @@ pub mod activity;
 pub mod component;
 pub mod displays;
 pub mod events;
+pub mod examples;
 pub mod fixtures;
 pub mod notifications;
 pub mod params;
