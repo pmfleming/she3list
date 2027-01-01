@@ -265,6 +265,22 @@ pub mod of_the_macro {
         }
     }
 
+    /// Stops the build when two tables of a crate have the same number.
+    pub const fn one_number_each(tables: &[u8]) {
+        let mut at = 0;
+        while at < tables.len() {
+            let mut other = at + 1;
+            while other < tables.len() {
+                assert!(
+                    tables[at] != tables[other],
+                    "two tables have the same number"
+                );
+                other += 1;
+            }
+            at += 1;
+        }
+    }
+
     /// What holds for a method that says nothing.
     const DEFAULT: MethodPolicy =
         MethodPolicy::new(ExecutionMode::Read, Sensitivity::SensitiveRead, "");
@@ -740,5 +756,53 @@ macro_rules! socket_policy {
     };
     ($policy:expr) => {
         $policy
+    };
+}
+
+/// Says that a crate is on the socket. Once, at the top of an api crate:
+///
+/// ```ignore
+/// shelllist_daemon_core::on_socket! {
+///     tables: [methods, power::battery];
+///     sources: ["src"];
+/// }
+/// ```
+///
+/// It makes `OPENING`, for the [`Daemon`](crate::api::Daemon)s of the crate: its name, and its
+/// fingerprint from the build script, which is one line, see
+/// [`build_script`](crate::socket::build_script).
+///
+/// `tables` names the module of every table. Two with the same number do not compile, so that
+/// a daemon that answers both can tell their methods apart.
+///
+/// `sources` are the files and folders of the crate that are on the socket already. A test
+/// that this writes holds them to the rules of `src/rules.rs`, for which the crate has this among
+/// its `dev-dependencies`, with the right path:
+///
+/// ```toml
+/// shelllist-daemon-core = { path = "…", features = ["rules"] }
+/// ```
+#[macro_export]
+macro_rules! on_socket {
+    (
+        tables: [$($($table:ident)::+),+ $(,)?];
+        sources: [$($source:literal),+ $(,)?];
+    ) => {
+        /// This api as this build has it. Both ends of a connection must have the same.
+        pub const OPENING: $crate::socket::Opening = $crate::socket::Opening::of(
+            env!("CARGO_PKG_NAME"),
+            env!(
+                "API_FINGERPRINT",
+                "build.rs calls `shelllist_daemon_core::socket::build_script()`",
+            ),
+        );
+        const _: () = $crate::api::of_the_macro::one_number_each(&[$($($table)::+::TABLE),+]);
+        #[cfg(test)]
+        mod is_on_the_socket {
+            #[test]
+            fn the_sources_keep_the_rules() {
+                $crate::rules::assert_kept(env!("CARGO_MANIFEST_DIR"), &[$($source),+]);
+            }
+        }
     };
 }
