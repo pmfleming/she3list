@@ -47,7 +47,9 @@ JSON goes in the same step. `app` was moved first. To copy from:
 9. **Port the session tests** to `Peer`, and add those that are listed below.
 10. **Close the crate to new JSON**: copy `clippy.toml` from `daemons/app`. Every module that
     still has it gets an `#[expect]` with the program or file that dictates it. If nothing is
-    left, `serde_json` leaves `Cargo.toml` and the file is not needed.
+    left, `serde_json` leaves `Cargo.toml` and the file is not needed. What is our own and has to
+    wait is a leftover: the `#[expect]` and the README name the job that it goes with.
+    [`app`](../../daemons/app/README.md#the-socket) has four.
 11. **Add it to Nix**: the api crate of a daemon that is called belongs to `members` and
     `files` in the `default.nix` of the caller too.
 12. **Write the documents again** where they show JSON, name a code or say how to subscribe.

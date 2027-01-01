@@ -53,20 +53,21 @@ Launch operations with workspace context have a `placement`: `workspace_id`, `st
 
 The daemon listens on `$XDG_RUNTIME_DIR/app-daemon.sock` and speaks the frames of the framework, see [how both sides behave](../../framework/contracts/socket-connection.md). The folder and the socket must be private (`0700`), and a caller must have the same user id. If it cannot listen, the daemon ends. A second daemon ends too, before it has touched anything.
 
-Both ends are the same build. Another one is turned away at the opening, before anything is asked. The daemon does not start by being called: who finds nobody there is told so, and its service starts it.
+Both ends are the same build. Another one is turned away at the opening, before anything is asked. The daemon does not start by being called, also not over D-Bus: who finds nobody there is told so. `graphical-session.target` starts `app-daemon.service`, and nothing else does, apart from a person and the restart after an update.
 
 When a connection ends, its watches end and its unfinished operations are cancelled. Completed launches are not undone. After a crash in the middle of a handoff nobody knows what became of it, and the state says so (`unknown`). Nothing is ever launched again by itself, and a new connection does not see the operations of an old one, except through the `request_id` of a launch.
 
 Every state of an operation has a `revision` of its own, given together with the state. It goes up through the phases, cancelling included, and the `id` is never used twice. The numbers of `applications.changed` and its like only name a content: another number means that something has changed, and not what comes first.
 
-What the daemon still reads and writes as JSON is not said between its callers and itself, and `clippy.toml` closes the crate to more of it:
+What the daemon still reads and writes as JSON is not said between its callers and itself, and `clippy.toml` closes the crate to more of it. Only the first is the format of a foreign program. The others are leftovers of our own, each with the job it goes with:
 
-| What | Why |
-|---|---|
-| The answers of Hyprland | Hyprland gives them so |
-| What `update-worker application-status --json` prints | the update daemon has not left JSON yet |
-| The workspaces that `bar-compositor` lends, over D-Bus | the bar's daemons have not left JSON yet |
-| The journal of the launches, and the text of a stored point | the daemon's own state; only it reads them |
+| What | Where | Goes with |
+|---|---|---|
+| The answers of Hyprland | `hyprland.rs` | stays: Hyprland gives them so |
+| What `update-worker application-status --json` prints | `software.rs` | job 10, when `update` moves |
+| The workspaces that `bar-compositor` lends, over D-Bus | `service/workspaces.rs`, `service/action.rs` | job 7, when `bar` moves |
+| The journal of the launches, a file | `service/workspaces.rs`, `service/operations.rs`, `service/action.rs` | job 12, state into the store |
+| The text of a stored point | `history/payload.rs` | job 12, state into the store |
 
 ## Validation
 
