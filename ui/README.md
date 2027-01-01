@@ -251,6 +251,9 @@ SHE3LIST_APP_DAEMON=$PWD/target/store/app-daemon \
 nix build .#checks.x86_64-linux.ui-client-real-daemon    # the same in the build sandbox
 ```
 
+The daemon of the package has a wrapper, which puts the real launchers before the one that the
+test plays. So give the test the program from `target`, as above.
+
 A test without a daemon plays one on a thread: `ui/client/tests/frames.rs` and
 `ui/client-gpui/tests/frames.rs` with frames, `ui/client/tests/fake.rs` and
 `ui/client-gpui/tests/source.rs` with lines of JSON. For the next

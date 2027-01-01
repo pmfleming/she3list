@@ -142,10 +142,11 @@ in
           "bus"
         ];
     # The client against the real daemon, in a session that the test makes. Two builds,
-    # because the two must never share one.
+    # because the two must never share one. The program of the package without its wrapper: that
+    # puts the real launchers before the one that the test plays.
     ui-client-real-daemon =
       (tested "she3list-ui-client-real-daemon" [ "client" ] [ "--test" "real_daemon" ]).overrideAttrs
-        { SHE3LIST_APP_DAEMON = lib.getExe appDaemon; };
+        { SHE3LIST_APP_DAEMON = "${appDaemon}/bin/.app-daemon-wrapped"; };
     ui-clippy = craneLib.cargoClippy {
       pname = "she3list-ui";
       version = "0.1.0";
