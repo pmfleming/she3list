@@ -157,7 +157,7 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: self.asleep(command.asleep || look.dim, command.why, name),
+            asleep: self.asleep(command.asleep, command.why, name).or(look.dim),
             on,
             danger: look.danger,
             busy: look.busy,
@@ -886,7 +886,7 @@ impl<P: Looks> PanelView<P> {
         let main = self.commands().find(|command| command.primary)?;
         let word = self.panel.enter(&self.engine);
         let word = word.unwrap_or_else(|| self.words(main.name));
-        let dim = self.panel.command(main.id).dim;
+        let dim = self.panel.command(main.id).dim.is_some();
         (!word.is_empty()).then_some((word, !main.asleep && !dim))
     }
 

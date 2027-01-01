@@ -548,7 +548,7 @@ impl Looks for TimeWeather {
                     (_, true) => "A",
                     _ => "T",
                 });
-                look.dim = !bare && self.why_not_go().is_some();
+                look.dim = self.why_not_go().filter(|_| !bare);
             }
             DROP | YES => look.danger = true,
             _ => {}

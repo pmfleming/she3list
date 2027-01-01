@@ -90,7 +90,7 @@ impl From<Sign> for FieldLook {
 }
 
 /// How a command looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandLook {
     /// Its sign.
     pub sign: Sign,
@@ -113,9 +113,9 @@ pub struct CommandLook {
     pub accent: bool,
     /// What stands on it in the place of its key.
     pub chip: Option<&'static str>,
-    /// It looks as if it could not be used, although a press on it is taken: the panel
-    /// answers that itself.
-    pub dim: bool,
+    /// Why it looks as if it could not be used, although a press on it is taken: the
+    /// panel answers that itself, with the same sentence.
+    pub dim: Option<Reason>,
 }
 
 impl From<Sign> for CommandLook {
@@ -130,7 +130,7 @@ impl From<Sign> for CommandLook {
             hidden: false,
             accent: false,
             chip: None,
-            dim: false,
+            dim: None,
         }
     }
 }

@@ -91,3 +91,10 @@ fn looking_again_says_why_it_has_to_wait(cx: &mut TestAppContext) {
     let why = description(cx, "state-refreshing", "Button", "Look around");
     assert_eq!(why, "Still looking");
 }
+
+/// Enter opens the page in any case, so the button takes a press and the panel answers it.
+#[gpui::test]
+fn a_button_that_only_looks_asleep_says_why(cx: &mut TestAppContext) {
+    let why = description(cx, "state-time-noforecast", "Button", "Move the time");
+    assert_eq!(why, "No hours known to move along");
+}
