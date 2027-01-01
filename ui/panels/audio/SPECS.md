@@ -298,6 +298,23 @@ so much quieter that the level in the hand is now more than 30% above it, that o
 that waits: the bright wave goes to what is heard, a dashed one stays where the hand was, and
 the line says "Much louder · Enter sets 80%". Escape then leaves what the other one has set.
 
+**Something else mutes it while its level is in the hand.** Going on would let it sound again, for
+moving a level ends its mute. So the hand is empty from then on, and the line says "Laptop speaker
+muted elsewhere · take hold again to change it". It stays muted:
+
+- The pointer holds nothing. Moving it and letting go ask for nothing, whether it had moved before or
+  not.
+- What the keys have moved or typed, and a jump that waits for Enter or for a second click, is
+  dropped. Enter does not let it sound again, and neither do keys that were on their way: until two
+  seconds after the last of them they only make the line say the sentence once more.
+- A level that the keys have only taken, and not moved, stays in the hand: nothing is asked for before
+  another key moves it.
+
+A mute that the hand itself has asked for, or Alt M here, ends nothing: it is its own, also if the
+daemon tells it late. A request that was on its way when the hand lost the level may still be done,
+and moving a level lets it sound; it is then told like any other change. With a microphone the hand
+keeps its level, for moving that never opens it. The line says "shut elsewhere" then.
+
 A key that is held does not run away from a slow daemon: a step that would lead more than
 30% above what was asked last is not done, and the line says why.
 
@@ -333,6 +350,24 @@ switched off. The panel follows.
   works always.
 - For 700 ms after a microphone was shut, the first Alt W does not open it. The same for
   the sound of something that was muted elsewhere.
+- **A press with the pointer is for what the button did.** When such a change makes a button ask
+  the daemon for something else, the first press on it within two seconds does nothing, and the line
+  says "This button has just changed · nothing done", or more of it if more is known: "Muted
+  elsewhere just now · press again". The second press acts. The frame does that for every panel
+  (`ui/frame/src/buttons.rs`); this panel says what its buttons ask for (`Looks::asks`):
+
+  | Button | A press asks |
+  |---|---|
+  | The large one | to use this device; nothing if it is in use |
+  | *Mute* | to mute this one, or to let it sound |
+  | *Quieter*, *louder* | to move the level of this one, and to let it sound if it is muted |
+  | The switch over the list | to open the microphone in use. To shut them counts as nothing, so such a press is never kept. |
+  | *Music quality* | to use the other microphone |
+
+  A change that the owner has asked for keeps no press back when it is done. If the use of a device
+  or the opening of a microphone is refused, the same button may be pressed again at once. Only a
+  microphone that was just shut is not opened by the very next press, whoever shut it. A press that
+  was kept does nothing else either: a click on the waves that waits for a second one waits on.
 
 ### The settings
 
@@ -431,6 +466,7 @@ goes up, `utc` is the clock on the wall and is only used for the times in *Messa
 | An answer is waited for | the request | 5 s (`ANSWER_MS`), reading everything 10 s (`READ_MS`) |
 | A message is waited for that shows what was done | the answer | 2 s (`SHOW_MS`) |
 | Keys do nothing after a change by others | the message | 700 ms (`GUARD_MS`) |
+| The first press on a button that it has changed does nothing | the same | 2 s (`STILL_MS` of the frame) |
 | A microphone that was shut is not opened by the next press | the same | 700 ms |
 | The last data stays when the daemon goes | `News::Down` | 1 s (`LOST_MS`), then the panel says so. Until then nothing can be asked. A daemon that only starts again is not noticed. |
 | What is heard is shown | the last `News::Heard` | 1.5 s (`HEARD_MS`), then the line is empty |
@@ -443,7 +479,8 @@ than one level of one thing to do, however fast the hand is.
 What the daemon tells while the keys have a level in the hand does not move it. If it is not an
 answer to the hand, somebody else has set it: then Escape brings back that one. A level that
 was taken and not moved yet follows: the volume keys have it until the hand does something. What
-the pointer holds it loses then: see "The level" in section 1.
+the pointer holds it loses then, and a mute from elsewhere takes it out of the hand of the keys
+too: see "The level" in section 1.
 
 ## 4. What the panel promises
 
@@ -469,6 +506,7 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the keys have moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.hold` | A level that the pointer holds is let go when something else sets another one, and the line says so. Nothing is asked for then, until the pointer takes hold again. What the hold itself has asked for does not end it. | P |
+| `audio.level.muted` | When something else mutes an output or a program whose level is in the hand, and the hand has moved it or typed one, or the pointer holds it, the hand is empty and the line says so. Nothing that it did before lets it sound again. A mute that was asked for here ends nothing. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
@@ -578,7 +616,7 @@ Eight questions were asked here. The owner answered them on 31 December 2026.
    send `Want::Level` with the level and the mute in one request, or with today's daemon
    `audio.adjust {delta_percent}` with 5, -5, 1 or -1, which it does already.
 
-Five more were found in a review. The owner answered them on 1 January 2027.
+Six more were found in reviews. The owner answered them on 1 January 2027.
 
 9. **Shall an open microphone in an empty socket have a row, also with the setting off?** "Yes".
    Built: one that is open, or may be, has a row. One that is only empty and shut stays hidden.
@@ -594,18 +632,10 @@ Five more were found in a review. The owner answered them on 1 January 2027.
 13. **The pointer holds the bright wave, and something else sets another level. Does the hold go
    on?** "It ends, and the panel says why". Built: see "The level" in section 1, and
    `audio.level.hold`.
+14. **Something else mutes it while its level is in the hand. Does that end the hold too?** "Yes".
+   Built, for the pointer and for what the keys have waiting: see "The level" in section 1, and
+   `audio.level.muted`.
 
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
 in the kit.
-
-### Waiting for the owner
-
-It is as it was built, and nothing was changed: the owner is to say what is wanted.
-
-**Something else mutes a speaker while the pointer holds its level.** The hold goes on, unlike when
-something else sets the level. The waves turn grey, and nothing is said of it at that moment. If the
-pointer has not pulled, letting go asks for nothing, and the speaker stays muted. But the next pull
-ends the mute, because moving a level does; and if the pointer had pulled before, already letting
-go ends it. The same is so with the keys, and Enter. Shall a mute end the hold as another level
-does?
