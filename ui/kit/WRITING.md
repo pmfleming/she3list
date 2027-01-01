@@ -136,7 +136,7 @@ panel ask after every step. Nothing finds a picture that is no field and comes a
 | A component draws only parts that it described. | `Described::part` and `Described::at` stop a debug build. What it drew without saying so at all is found by no test. |
 | A component names scenes that are there and show it. | `every_component_has_a_scene` and `a_component_is_in_each_scene_that_it_names` in `ui/gallery/tests/components.rs` |
 | COMPONENTS.md is what the components say. | `the_index_says_what_the_components_say`, the same file |
-| Nothing sleeps without a reason. | The compiler for `asleep`, which is an `Option<Reason>`. A `bool` beside it that means the same is found by `fields_keep_to_the_words`, unless it has a line in WORDS.md. |
+| Nothing sleeps or is locked without a reason. | The compiler for `asleep` and `locked`, which are an `Option<Reason>`. A `bool` beside it that means the same is found by `fields_keep_to_the_words`, unless it has a line in WORDS.md. |
 | A reason has at most 8 words. A name that is filled in counts as one, and a word with a hyphen as two. | The compiler: `because!` in [reason.rs](src/reason.rs) takes no longer one. What is put together while the program runs, `nothing_unsaid` finds in a test that has it on the screen. A sentence that is filled in as a name is found by nothing. |
 | A reason is made with `because!`. | The compiler, and Clippy for what the macro and the frame call. |
 | The reason is the panel's own, and a proper one. | `what_sleeps_in_a_scene_says_why` in `ui/gallery/tests/told.rs`. The tests of each panel ask the same after every step, with `frame::unsaid::nothing_unsaid`. |
@@ -167,7 +167,8 @@ the tests read from [drawn.rs](src/drawn.rs). Nothing is kept there unless a tes
   that says nothing. Whoever puts a thing to sleep knows why:
   `asleep: Some(because!("Nothing is chosen").into())`, or
   `Reason::new(because!("{} is not joined"), [&name])`. A panel gives the engine a label
-  instead, made with `Words::why` or `Words::why_of`.
+  instead, made with `Words::why` or `Words::why_of`. What may not be used at all, or is only
+  to be read, has its reason in `locked`, and it is told and shown in the same way.
 - **What is in a field sleeps with it.** A value that is drawn in a field takes the reason of
   the field, also if a part of it has one of its own.
 - **A name is told even if it is not drawn.** A button that is only a sign has one.

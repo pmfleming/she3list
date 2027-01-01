@@ -6,6 +6,7 @@ use frame::looks::{
 };
 use frame::{Looks, Pictured};
 use gpui::{App, SharedString};
+use kit::because;
 use kit::head::Tile;
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
@@ -62,7 +63,8 @@ impl Gear {
         let percent = |level: i64| SharedString::from(format!("{level}%"));
         row.live = it.joined && !plain;
         row.away = it.away;
-        row.blocked = it.shut_out;
+        let why = || self.words.because(because!("You shut it out"), []);
+        row.locked = it.shut_out.then(why);
         row.lamp = row.live.then(|| (self.words.show("Joined"), Tone::Ok));
         row.tick = (self.many && !plain).then(|| self.picks.contains(&at));
         row.fact = match it.level {
@@ -110,7 +112,10 @@ impl Gear {
             sign: Sign::Bt,
             name: self.words.show("Number"),
             value: it.number.clone().into(),
-            among_fields: true,
+            locked: Some(
+                self.words
+                    .because(because!("The thing brings its own number"), []),
+            ),
             copy: Some(COPY),
         });
         vec![
@@ -132,7 +137,7 @@ impl Gear {
             sign,
             name: self.words.show(name),
             value: self.words.show(value),
-            among_fields: false,
+            locked: None,
             copy,
         };
         Block::Card(vec![

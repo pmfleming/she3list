@@ -89,7 +89,7 @@ pub fn rows() -> Vec<RowData> {
             )
         },
         RowData {
-            blocked: true,
+            locked: Some(because!("You blocked it").into()),
             away: true,
             fact: Fact::Sign(Sign::Ban, "Blocked".into(), Tone::Error),
             ..row(7, Art::Unknown, Hue::Rose, "Blocked thing")

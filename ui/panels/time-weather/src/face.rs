@@ -6,6 +6,7 @@ use frame::looks::{
 };
 use frame::{Looks, Pictured};
 use gpui::{App, SharedString};
+use kit::because;
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
@@ -351,11 +352,11 @@ impl TimeWeather {
         let model = &self.model;
         let voice = self.voice();
         let place = model.place;
-        let read = |sign, name: SharedString, value: String| Line::Read {
+        let read = |sign, name: SharedString, value: String, why| Line::Read {
             sign,
             name,
             value: value.into(),
-            among_fields: true,
+            locked: Some(self.words.because(why, [])),
             copy: None,
         };
         let known = model.here().filter(|_| self.home() == MAIN);
@@ -388,11 +389,13 @@ impl TimeWeather {
                 Sign::Target,
                 self.words.show(in_name),
                 known.map_or_else(not_known, how),
+                because!("Alt C on a city sets it"),
             ),
             read(
                 Sign::Info,
                 self.words.show("Sources"),
                 known.map_or_else(not_known, |_| self.words.say(sources)),
+                because!("Only says whether GeoClue and IP agree"),
             ),
         ]);
         if known.is_none() {
@@ -402,7 +405,8 @@ impl TimeWeather {
             let (sign, _) = tile(model.tile(city));
             let zone = string(&city.told.zone).replace('_', " ");
             let value = format!("{zone} · {}", voice.utc(&city.told));
-            read(sign, voice.name(city).into(), value)
+            let why = because!("The zone comes with the city");
+            read(sign, voice.name(city).into(), value, why)
         });
         vec![first, Block::Card(cities.collect())]
     }

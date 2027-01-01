@@ -11,6 +11,7 @@ use crate::chart::{Mark, Pen, paint};
 use crate::chip::{Badge, Chip};
 use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
@@ -144,8 +145,8 @@ pub struct RowData {
     pub live: bool,
     /// It is out of reach, and fades.
     pub away: bool,
-    /// It may not be used, and its picture fades more.
-    pub blocked: bool,
+    /// Why it may not be used at all, if that is so. Its picture fades more.
+    pub locked: Option<Reason>,
     /// It is gone. It is only here because it is the chosen one: a broken ring is
     /// around its picture.
     pub gone: bool,
@@ -185,7 +186,7 @@ impl RowData {
             name: name.into(),
             live: false,
             away: false,
-            blocked: false,
+            locked: None,
             gone: false,
             says: SharedString::default(),
             marks: Vec::new(),
@@ -309,11 +310,11 @@ impl Component for Row {
         let signs = lights.map(|it| &it.0);
         let signs = signs.chain(data.marks.iter().map(|it| &it.1));
         let said = Described::new(kind)
+            .locked(data.locked.clone())
             .is(State::Marked, row.marked)
             .is(State::Busy, busy)
             .is(State::Live, data.live)
             .is(State::Away, data.away)
-            .is(State::Blocked, data.blocked)
             .is(State::Gone, data.gone)
             .says(data.says.clone());
         let said = signs.fold(said, |said, says| said.says(in_words(says)));
@@ -384,7 +385,7 @@ impl RenderOnce for Row {
             }))
             .child(
                 div()
-                    .opacity(match (data.blocked, data.gone, data.away) {
+                    .opacity(match (data.locked.is_some(), data.gone, data.away) {
                         (true, _, _) => 0.35,
                         (_, true, _) => 0.55,
                         (_, _, true) => 0.62,
@@ -672,7 +673,11 @@ impl RenderOnce for Row {
                     Work::Busy => line.child(wave(id, colours.accent)),
                 }
             }));
-        let shape = if ghost { shape.opacity(0.4) } else { shape };
+        // What lies on it and has a tip of its own shows that.
+        let shape = match ghost {
+            true => shape.opacity(0.4),
+            false => says_why(shape, said.locked.as_ref()),
+        };
         said.put_on(shape, Some(&reporter))
     }
 }

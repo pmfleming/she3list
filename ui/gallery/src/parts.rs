@@ -274,7 +274,7 @@ pub fn lines(_: &mut Window, cx: &mut App) -> AnyElement {
         name: name.into(),
         value: value.into(),
         name_width: size::FIELD_NAME,
-        locked: true,
+        locked: Some(because!("It comes with the thing").into()),
         end: None,
     };
     let log = |sign, tone, time: &'static str, text: &'static str| LogLine {

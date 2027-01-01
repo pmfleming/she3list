@@ -194,10 +194,17 @@ pub fn watch() {
     drawn::watch();
 }
 
-/// What is wrong with the reason of something that sleeps, if anything is.
-fn fault(drawn: &Drawn) -> Option<String> {
+/// What is wrong with the reasons of something that sleeps or is locked, if anything is.
+fn faults(drawn: &Drawn) -> impl Iterator<Item = String> + '_ {
     let said = &drawn.said;
-    let why = said.asleep.as_ref()?;
+    let is = [(&said.asleep, "sleeps"), (&said.locked, "is locked")];
+    let is = is
+        .into_iter()
+        .filter_map(|(why, is)| Some((why.as_ref()?, is)));
+    is.filter_map(|(why, is)| fault(said, why, is))
+}
+
+fn fault(said: &Described, why: &Reason, is: &str) -> Option<String> {
     let fault = match why.origin() {
         Origin::Missing(fault) => fault,
         Origin::Given if why.words() > MOST => Fault::Long(why.words()),
@@ -209,7 +216,7 @@ fn fault(drawn: &Drawn) -> Option<String> {
     };
     let name = said.name().unwrap_or_default();
     let text = why.text();
-    Some(format!("{name:?} sleeps, and {fault}: {text:?} is said"))
+    Some(format!("{name:?} {is}, and {fault}: {text:?} is said"))
 }
 
 /// Whether something of this kind can be what stands for a field. A tab or a heading can have
@@ -273,7 +280,7 @@ fn silent(drawing: &[Drawn]) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-/// What sleeps without a proper reason, and which fields are on the screen without a word, of
+/// What sleeps or is locked without a proper reason, and which fields are on the screen without a word, of
 /// all that was drawn on this thread, or was there, since this was asked last.
 ///
 /// # Panics
@@ -288,11 +295,11 @@ pub fn unsaid() -> Vec<String> {
     let drawn = drawn::take();
     let begins = |it: &Drawn| !it.seen && it.said.kind == Kind::Panel;
     let silent = drawn.split(begins).flat_map(silent);
-    let all: BTreeSet<String> = drawn.iter().filter_map(fault).chain(silent).collect();
+    let all: BTreeSet<String> = drawn.iter().flat_map(faults).chain(silent).collect();
     all.into_iter().collect()
 }
 
-/// Fails if something sleeps without a proper reason, or if a field is on the screen and no one
+/// Fails if something sleeps or is locked without a proper reason, or if a field is on the screen and no one
 /// is told of it with its name and its reason, or if so since this was asked last.
 /// `place` says where.
 ///
@@ -395,6 +402,18 @@ mod tests {
         let (drawn, kept) = kept(|words| Some(words.label("Not now")));
         assert_eq!(drawn, "Not now");
         assert!(kept[0].contains("not made with `because!`"), "{kept:?}");
+    }
+
+    /// What is locked needs one as much as what sleeps, and can be both.
+    #[test]
+    fn the_reason_of_what_is_locked_is_looked_at_too() {
+        let missing = || Some(Reason::missing("Not now", Fault::Untold));
+        watch();
+        let given = Some(because!("Somebody shut it out").into());
+        add(button(because!("It is off").into()).locked(given));
+        nothing_unsaid("here");
+        add(button(because!("It is off").into()).locked(missing()));
+        assert!(unsaid()[0].starts_with("\"Play\" is locked, and it has no reason"));
     }
 
     /// Two short sentences can be a long one together.

@@ -27,6 +27,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
 | `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. What reports presses does so also while it sleeps. |
+| `locked` | `Reason` | Why it may not be used at all, or can only be read among things that can be set. If there is no reason, it is not locked. |
 | `away` | `bool` | The thing is out of reach, and fades. A picture that says so of a thing is `Piece::Away`. |
 | `gone` | `bool` | The thing, or whose it is, is gone. It is only here because it is the chosen one. |
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
@@ -40,8 +41,8 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `chosen` | `Id` | Which one of a set it is. There is at most one. |
 | `reporter` | `Reporter` | Who hears of presses. |
 
-`asleep` is the only word for what cannot be used now, and it always holds the reason. A
-reason has at most 8 words; a name that is filled in counts as one, and there is no lower
+`asleep` is the only word for what cannot be used *now*, and `locked` the only one for what may
+not be used at all. Each always holds the reason. A reason has at most 8 words; a name that is filled in counts as one, and there is no lower
 limit. A hyphen joins no words: "far-off" is two. `because!` makes it, and counts its sentence while
 the program is compiled. What only the running program puts together, which is a reason inside
 another one and a sentence in other words, is counted when it is made, and found by
@@ -74,6 +75,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `loading`, `pending`, `running`, `looking` | `busy` |
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `held`, `searching` | `editing` |
+| `blocked` | `locked` |
 | `wrong` | `invalid` |
 | `quiet`, `dead` | `away` |
 | `faded` | `gone` |
@@ -120,10 +122,8 @@ and the reason.
 | `ButtonData::on`, `Kind::Button::on` | It stays down when it is pressed, and is down. |
 | `ButtonData::danger` | It removes something. |
 | `RowData::live` | The thing is in use. |
-| `RowData::blocked` | The thing may not be used at all. |
 | `RowData::tick`, `Kind::Tick::picked` | The row is picked, while several are being picked. |
 | `PageHead::brief` | A very long name is cut, and does not get smaller. |
-| `ReadLine::locked` | It can only be read, among things that can be set. |
 | `Known::keeps` | It is never cut short. |
 | `StatusData::amber` | The words of a warning are amber too. |
 | `StepperData::fresh` | The next digit takes the place of the number. |
@@ -146,7 +146,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |
 | Words at places along a line | `ticks` in `PairData` and `SeekData`, `guides`, `below` and `told` in `ChartData`. `tick` in `RowData` is another idea. |
 | `mark` has four meanings | What a tab tells in `TabData`, the mark on the line in `SeekData`, a number before the title in `SheetCard`, and signs in `RowData::marks`. |

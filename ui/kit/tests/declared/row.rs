@@ -56,7 +56,7 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
                 ..plain(2, "Fern")
             },
             RowData {
-                blocked: true,
+                locked: Some(because!("You shut it out").into()),
                 ..plain(3, "Reed")
             },
             RowData {
@@ -72,7 +72,7 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
         [
             "ListItem label=Moss description=In use selected=false",
             "ListItem label=Fern description=Out of reach selected=false",
-            "ListItem label=Reed description=Not allowed selected=false",
+            "ListItem label=Reed description=You shut it out selected=false",
             "ListItem label=Slate description=Gone selected=false",
         ]
     );

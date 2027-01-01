@@ -7,11 +7,12 @@ fn a_line_to_read_gives_its_words() {
         name: "Number".into(),
         value: "12".into(),
         name_width: px(100.),
-        locked: true,
+        locked: Some(because!("The thing brings it").into()),
         end: None,
     };
     assert_eq!(words::<ReadLine>(&read), "Number: 12");
-    assert_eq!(ReadLine::describe(&read).states, [State::Locked]);
+    let said = ReadLine::describe(&read);
+    assert_eq!(said.description().unwrap(), "The thing brings it");
 }
 
 #[test]

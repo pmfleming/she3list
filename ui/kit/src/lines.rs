@@ -13,6 +13,7 @@ use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
+use crate::tip::says_why;
 use crate::tokens::{radius, size, space, text};
 
 /// The components of this file.
@@ -36,8 +37,8 @@ pub struct ReadLine {
     pub value: SharedString,
     /// How wide the name's place is, [`size::FIELD_NAME`] beside fields.
     pub name_width: Pixels,
-    /// It stands among things that can be set, so a lock says that it cannot.
-    pub locked: bool,
+    /// Why it can only be read, if it stands among things that can be set. A lock says so.
+    pub locked: Option<Reason>,
     /// Something at the right end, such as a button that copies it.
     pub end: Option<AnyElement>,
 }
@@ -52,7 +53,7 @@ impl Component for ReadLine {
             name: Some(data.name.clone()),
             text: data.value.clone(),
         })
-        .is(State::Locked, data.locked)
+        .locked(data.locked.clone())
     }
 }
 
@@ -60,8 +61,11 @@ impl RenderOnce for ReadLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let said = Self::said(&self);
         let colours = palette(cx);
-        said.put_plain(
+        // Two lines on a page can have the same name.
+        let id = SharedString::from(format!("read-{}-{}", self.name, self.value));
+        let line = said.put_plain(
             div()
+                .id(id)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -93,10 +97,12 @@ impl RenderOnce for ReadLine {
                 )
                 .children(
                     self.locked
+                        .is_some()
                         .then(|| sign(Sign::Lock, size::SIGN_SMALL, colours.ink_soft)),
                 )
                 .children(self.end),
-        )
+        );
+        says_why(line, said.locked.as_ref())
     }
 }
 

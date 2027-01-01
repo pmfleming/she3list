@@ -458,7 +458,7 @@ impl<P: Looks> PanelView<P> {
                 sign,
                 name,
                 value,
-                among_fields,
+                locked,
                 copy,
             } => {
                 let lit = self.engine.keys_are_lit();
@@ -468,8 +468,12 @@ impl<P: Looks> PanelView<P> {
                     sign,
                     name,
                     value,
-                    name_width: if among_fields { FIELD_NAME } else { READ_NAME },
-                    locked: among_fields,
+                    name_width: if locked.is_some() {
+                        FIELD_NAME
+                    } else {
+                        READ_NAME
+                    },
+                    locked,
                     end: button.map(IntoElement::into_any_element),
                 }
                 .into_any_element()

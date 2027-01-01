@@ -215,8 +215,9 @@ pub enum Line {
         name: SharedString,
         /// What it is.
         value: SharedString,
-        /// It stands among fields, so it is as wide as they are and has a lock.
-        among_fields: bool,
+        /// Why it can only be read, if it stands among fields that can be set: then it is as
+        /// wide as they are and has a lock.
+        locked: Option<Reason>,
         /// The command that copies it.
         copy: Option<CommandId>,
     },
