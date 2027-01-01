@@ -94,9 +94,3 @@ until the owner has decided. A new component takes the word that is in the list 
 | `ClockLine::buttons` | `Vec<AnyElement>` | They are made outside. Not decided. |
 | `Strip::buttons` | `Vec<(Sign, bool)>` | A picture of buttons. Nobody can press them. |
 | `StatusData::enter` | `Option<(SharedString, bool)>` | It also says what Enter does. Not decided. |
-
-## Still under the old word
-
-The owner has decided these, and the code follows one after the other.
-
-- `asleep` of `SwitchData` gets its reason.

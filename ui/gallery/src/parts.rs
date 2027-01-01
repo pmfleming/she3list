@@ -319,7 +319,7 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         part: kit::seam::Part::Field(1, kit::seam::Spot::Whole),
         name: "Trusted".into(),
         position: Position::On,
-        asleep: false,
+        asleep: None,
         key: None,
         sign: None,
         lit: false,

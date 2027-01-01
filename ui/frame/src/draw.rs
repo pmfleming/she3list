@@ -77,6 +77,16 @@ impl<P: Looks> PanelView<P> {
         self.panel.text(label).into()
     }
 
+    /// Why something sleeps, for a component. Without words if it sleeps and nobody says
+    /// why.
+    fn asleep(
+        &self,
+        asleep: bool,
+        why: Option<kit_core::core::ids::Label>,
+    ) -> Option<SharedString> {
+        asleep.then(|| why.map_or_else(SharedString::default, |why| self.words(why)))
+    }
+
     /// A command as a button.
     fn button(&self, command: &Command) -> ButtonData {
         let look = self.panel.command(command.id);
@@ -93,10 +103,7 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: (command.asleep || look.dim).then(|| match command.why {
-                Some(why) => self.words(why),
-                None => SharedString::default(),
-            }),
+            asleep: self.asleep(command.asleep || look.dim, command.why),
             on,
             danger: look.danger,
             busy: look.busy,
@@ -130,10 +137,7 @@ impl<P: Looks> PanelView<P> {
             let data = self.button(command);
             match command.role {
                 Role::Look => head.inside.push(ButtonData {
-                    asleep: look.asleep.then(|| {
-                        let why = self.engine.view().bar.look.why;
-                        why.map_or_else(SharedString::default, |why| self.words(why))
-                    }),
+                    asleep: self.asleep(look.asleep, self.engine.view().bar.look.why),
                     busy: look.turning,
                     tone: if look.old {
                         KitTone::Warn
@@ -158,7 +162,7 @@ impl<P: Looks> PanelView<P> {
                         part: Part::Command(command.id.0),
                         name: data.name,
                         position: data.on.map_or(Position::Unknown, position),
-                        asleep: command.asleep,
+                        asleep: self.asleep(command.asleep, command.why),
                         key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
@@ -538,7 +542,7 @@ impl<P: Looks> PanelView<P> {
                     } else {
                         position(*on)
                     },
-                    asleep: field.off,
+                    asleep: self.asleep(field.off, field.why),
                     key: None,
                     sign: None,
                     lit: false,

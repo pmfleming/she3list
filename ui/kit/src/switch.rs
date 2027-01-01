@@ -33,8 +33,8 @@ pub struct SwitchData {
     pub name: SharedString,
     /// How it stands.
     pub position: Position,
-    /// It cannot be used now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be used now. It still reports presses.
+    pub asleep: Option<SharedString>,
     /// The key that flips it, drawn in the knob.
     pub key: Option<SharedString>,
     /// What it is about, drawn beside the knob.
@@ -70,7 +70,9 @@ impl Component for Switch {
             name: data.name.clone(),
             position: data.position,
         };
-        Described::new(kind).asleep(data.asleep).reports(data.part)
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .reports(data.part)
     }
 }
 
@@ -81,8 +83,9 @@ impl RenderOnce for Switch {
         let said = Self::describe(&self.data);
         let data = self.data;
         let on = data.position == Position::On;
+        let asleep = data.asleep.is_some();
         let (ground, ring, knob, ink) = match data.position {
-            _ if data.asleep => (
+            _ if asleep => (
                 gpui::rgba(0),
                 colours.outline,
                 colours.outline,
@@ -107,7 +110,7 @@ impl RenderOnce for Switch {
                 colours.view,
             ),
         };
-        let (knob, ink) = if data.lit && data.key.is_some() && !data.asleep {
+        let (knob, ink) = if data.lit && data.key.is_some() && !asleep {
             (colours.accent_over, colours.on_accent)
         } else {
             (knob, ink)
@@ -115,7 +118,7 @@ impl RenderOnce for Switch {
         let sided = data.position != Position::Unknown;
         let beside = data.sign.filter(|_| sided).map(|name| {
             let ink = match data.position {
-                _ if data.asleep => colours.ink_faint,
+                _ if asleep => colours.ink_faint,
                 Position::On => colours.on_accent,
                 _ => colours.ink,
             };
@@ -181,7 +184,7 @@ impl RenderOnce for Switch {
                     ),
             );
         // One with a key stands over the list, where nothing is dashed.
-        let shape = if data.asleep && matches!(data.part, Part::Field(..)) {
+        let shape = if asleep && matches!(data.part, Part::Field(..)) {
             shape.border_dashed()
         } else {
             shape

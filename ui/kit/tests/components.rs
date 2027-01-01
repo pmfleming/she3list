@@ -125,7 +125,7 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             part,
             name: "Example".into(),
             position: Position::Mixed,
-            asleep: false,
+            asleep: None,
             key: None,
             sign: None,
             lit: false,

@@ -59,7 +59,7 @@ fn switch(id: u32, on: bool, key: Option<&'static str>) -> Switch {
         part: Part::Command(id),
         name: SharedString::default(),
         position: if on { Position::On } else { Position::Off },
-        asleep: false,
+        asleep: None,
         key: key.map(SharedString::from),
         sign: None,
         lit: false,

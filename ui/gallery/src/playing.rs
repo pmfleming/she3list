@@ -208,7 +208,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
             part: Part::Field(id, Spot::Whole),
             name: "Example".into(),
             position,
-            asleep: false,
+            asleep: None,
             key,
             sign,
             lit: false,

@@ -292,7 +292,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
 fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let mut id = 0;
-    let mut switches = |asleep, key: Option<&'static str>| {
+    let mut switches = |asleep: Option<&'static str>, key: Option<&'static str>| {
         let positions = [Position::Off, Position::On, Position::Mixed];
         line().children(positions.map(|position| {
             id += 1;
@@ -300,7 +300,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
                 part: Part::Field(id, Spot::Whole),
                 name: "Example".into(),
                 position,
-                asleep,
+                asleep: asleep.map(Into::into),
                 key: key.map(Into::into),
                 sign: None,
                 lit: false,
@@ -309,9 +309,9 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
         }))
     };
     sheet(cx)
-        .child(switches(false, None))
-        .child(switches(false, Some("W")))
-        .child(switches(true, None))
+        .child(switches(None, None))
+        .child(switches(None, Some("W")))
+        .child(switches(Some("Not now"), None))
         .into_any_element()
 }
 
@@ -422,12 +422,12 @@ impl Render for Fields {
             let data = data(at as u32, name, marker, trouble, FieldShape::Box);
             FieldRow::new(data, field.clone(), &none)
         });
-        let switch = |id, asleep| {
+        let switch = |id, asleep: Option<&'static str>| {
             let data = SwitchData {
                 part: Part::Field(id, Spot::Whole),
                 name: "Example".into(),
                 position: Position::On,
-                asleep,
+                asleep: asleep.map(Into::into),
                 key: None,
                 sign: None,
                 lit: false,
@@ -448,7 +448,7 @@ impl Render for Fields {
                     Trouble::None,
                     FieldShape::End,
                 ),
-                switch(1, false),
+                switch(1, None),
                 &none,
             ),
             FieldRow::new(
@@ -459,7 +459,7 @@ impl Render for Fields {
                     Trouble::Absent,
                     FieldShape::End,
                 ),
-                switch(2, true),
+                switch(2, Some("It is not there")),
                 &none,
             ),
         ];

@@ -94,7 +94,7 @@ fn switch(id: u32, position: Position) -> SwitchData {
         part: Part::Field(id, Spot::Whole),
         name: "Wi-Fi".into(),
         position,
-        asleep: false,
+        asleep: None,
         key: None,
         sign: None,
         lit: false,
@@ -134,6 +134,19 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
             "Switch label=Wi-Fi toggled=Mixed",
         ]
     );
+}
+
+#[gpui::test]
+fn a_switch_that_sleeps_is_told_with_its_reason(cx: &mut TestAppContext) {
+    let told = told(cx, |reporter, _| {
+        let asleep = SwitchData {
+            asleep: Some("No city found".into()),
+            ..switch(1, Position::Off)
+        };
+        vec![Switch::new(asleep, reporter).into_any_element()]
+    });
+    let wanted = "Switch label=Wi-Fi description=No city found toggled=False";
+    assert_eq!(told, [wanted]);
 }
 
 #[test]
