@@ -28,8 +28,14 @@
 //!
 //! # Calls
 //!
-//! - **A call gets one `Answer` and nothing else.** Work that goes on after its answer is
-//!   watched as a stream; the answer says by which part.
+//! - **A call gets one `Answer`, and that is its last frame**, with one exception:
+//! - **Work that goes on after its answer.** A method with `then:` in its declaration is
+//!   followed, after a *result*, by that stream under the same number: the whole state, the
+//!   events, and `Ended` as the last frame. The daemon says which part of the stream it is
+//!   ([`Asker::follow`]), and from then on the number is a watch like any other: the same
+//!   rules for slow readers, for `Stop` and for how many there may be. If the daemon says no
+//!   part, `Ended::Finished` comes at once. After a *refusal* nothing follows, whoever
+//!   refused.
 //! - **A call can be stopped before its answer.** Its last frame is then `Ended::Stopped`, and
 //!   no answer comes. What becomes of the work is the rule of its
 //!   [`ExecutionMode`], the same as when the caller goes away or the time is up: a `Read` is
@@ -44,6 +50,8 @@
 //!   runs out of places, not the daemon out of memory.
 //! - After the time of its method the answer is [`Unknown::Late`]. If the method panics it is
 //!   [`Unknown::Broke`] with a ticket, and the journal has the same ticket.
+//! - A method that is declared without a policy has the limits of [`MethodPolicy::new`], and
+//!   counts as an effect: nobody has said that it may be dropped.
 //!
 //! # Watches
 //!
@@ -60,7 +68,7 @@
 //!   ([`FrameLimits::write`]). After that the connection is closed: a reader that is this slow is
 //!   cut off, and must connect again.
 //! - There may be 64 watches on a connection ([`FrameLimits::watches`]). One more ends with
-//!   [`NotDone::Busy`].
+//!   [`NotDone::Busy`], also one that follows an answer.
 //! - If the service panics, the watch ends with [`Refused::Failed`] and a ticket.
 //!
 //! # The end of a connection
@@ -86,7 +94,7 @@ use std::{
     future::{self, Future},
     path::Path,
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -94,14 +102,17 @@ use std::{
 
 use anyhow::{Result, ensure};
 use futures::{Stream, StreamExt, stream::BoxStream};
-use serde::Serialize;
 use shelllist_daemon_core::{
-    MethodPolicy,
-    socket::{Answer, Body, CannotWrite, Event, Opening, Refused, Unknown},
+    ExecutionMode, MethodPolicy, Sensitivity,
+    api::{CallThen, Watch},
+    socket::{Body, CannotWrite, Opening},
 };
 // Named in the documentation.
 #[allow(unused_imports)]
-use shelllist_daemon_core::{ExecutionMode, socket::NotDone};
+use shelllist_daemon_core::{
+    api,
+    socket::{NotDone, Refused, Unknown},
+};
 use tokio::{
     net::UnixStream,
     sync::{Semaphore, broadcast, watch},
@@ -118,6 +129,9 @@ use places::Places;
 
 /// A daemon, as the listener needs it: who it is, what it serves, and how a body becomes a
 /// body. The types are the api's own business; nobody here knows one.
+///
+/// What [`declare_api!`](shelllist_daemon_core::declare_api) makes has all of it, and
+/// `tests/sample_daemon.rs` is a whole daemon to copy from.
 pub trait FrameService: Send + Sync + 'static {
     /// The same constant that the callers have.
     const OPENING: Opening;
@@ -128,12 +142,13 @@ pub trait FrameService: Send + Sync + 'static {
     /// What is behind the number of a stream. `None`: this daemon does not serve it.
     fn stream(&self, stream: u16) -> Option<ServedStream>;
 
-    /// Does what was asked. The body it gives is an `Answer`, see [`answer_body`].
+    /// Does what was asked. The body it gives is an `Answer`; one that cannot be written is
+    /// [`api::lost`], and for what the framework refuses there is [`api::refusal`].
     ///
     /// It is called only for a method that is served, with a body within its limit.
     fn call(
         &self,
-        caller: &Caller,
+        asker: Asker,
         method: u16,
         parameters: Body,
     ) -> impl Future<Output = Body> + Send;
@@ -162,6 +177,22 @@ pub struct ServedMethod {
     pub name: &'static str,
     /// Its limits. The one for the result is for whoever writes the answer.
     pub policy: MethodPolicy,
+    /// The stream that follows a result under the number of the call.
+    pub then: Option<u16>,
+}
+
+impl ServedMethod {
+    /// From what the declaration has: `Method::name`, `Method::policy`, and the number of
+    /// `Method::then`.
+    #[must_use]
+    pub fn new(name: &'static str, policy: Option<MethodPolicy>, then: Option<u16>) -> Self {
+        let unsaid = MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, "");
+        Self {
+            name,
+            policy: policy.unwrap_or(unsaid),
+            then,
+        }
+    }
 }
 
 /// A stream that a daemon serves.
@@ -201,6 +232,44 @@ impl Caller {
     }
 }
 
+/// Who asks for one call, and what follows its answer. It fits as the `Caller` of a
+/// `Handler`.
+#[derive(Debug, Clone)]
+pub struct Asker {
+    caller: Caller,
+    then: Arc<Mutex<Option<Then>>>,
+}
+
+/// A stream, and the body of the part of it.
+type Then = (u16, Result<Body, CannotWrite>);
+
+impl Asker {
+    fn new(caller: Caller) -> Self {
+        Self {
+            caller,
+            then: Arc::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn caller(&self) -> &Caller {
+        &self.caller
+    }
+
+    /// Says which part of the stream `C::Then` follows the result of this call of `C`. The
+    /// listener begins to watch it when the result is on its way, with
+    /// [`FrameService::watch`]. So what can be over by then must still have a state to give.
+    pub fn follow<C: CallThen>(&self, part: &<C::Then as Watch>::Part) {
+        let then = (C::Then::NUMBER, C::Then::write_part(part));
+        *self.then.lock().unwrap_or_else(PoisonError::into_inner) = Some(then);
+    }
+
+    fn take(&self) -> Option<Then> {
+        let mut then = self.then.lock().unwrap_or_else(PoisonError::into_inner);
+        then.take()
+    }
+}
+
 /// What a watch gives: the whole state now, and what comes after it.
 ///
 /// Nothing may be lost between the two, so begin to listen for changes *before* reading the
@@ -213,7 +282,7 @@ pub struct Watched {
 /// What follows the state.
 #[derive(Debug)]
 pub enum Change {
-    /// The body of an event, see [`event_body`]. Give every watcher the same one.
+    /// The body of an event, see [`Watch::write_state`]. Give every watcher the same one.
     Event(Arc<Body>),
     /// The service itself has lost so many events. The reader gets `Missed` and then the
     /// whole state, as if it had been too slow.
@@ -247,22 +316,6 @@ impl Watched {
         });
         Self::new(state, changes)
     }
-}
-
-/// The body of an answer. One over `most`, and one that cannot be written, becomes an
-/// [`Unknown`]: the method was called, and only its result is lost.
-pub fn answer_body<R: Serialize, E: Serialize>(answer: &Answer<R, E>, most: u32) -> Body {
-    Body::write(answer, most).unwrap_or_else(|error| {
-        outbox::refusal(Refused::Unknown(match error {
-            CannotWrite::TooLarge => Unknown::TooLarge,
-            CannotWrite::Type => Unknown::Unwritable,
-        }))
-    })
-}
-
-/// The body of an event, for all who watch.
-pub fn event_body<T: Serialize>(state: &T, most: u32) -> Result<Arc<Body>, CannotWrite> {
-    Body::write(&Event::State(state), most).map(Arc::new)
 }
 
 /// A number to find a line in the journal by, for [`Refused::Failed`]: write it there and give

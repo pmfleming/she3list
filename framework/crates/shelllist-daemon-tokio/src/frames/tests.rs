@@ -7,12 +7,14 @@ use std::{
     sync::{Mutex, atomic::AtomicUsize},
 };
 
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use shelllist_daemon_core::{
-    BlockingCaller, CallShape, CannotConnect, NoAnswer, Sensitivity, WatchShape,
+    BlockingCaller, CannotConnect, NoAnswer,
+    api::{Call as _, Daemon as Api, StreamPolicy},
+    declare_api,
     socket::{
-        ApiName, Arrived, Ended, Fingerprint, FrameReader, FromDaemon, HEADER_BYTES, Header as _,
-        Mismatch, Never, OPENING_BYTES, Outgoing, Secret,
+        Answer, ApiName, Arrived, Ended, Event, Fingerprint, FrameReader, FromDaemon, HEADER_BYTES,
+        Header as _, Mismatch, Never, OPENING_BYTES, Outgoing, Secret,
     },
 };
 use tokio::{
@@ -37,27 +39,85 @@ const fn opening(name: &str, build: u8) -> Opening {
     }
 }
 
-// The api of the tests, written by hand: two methods and a stream.
-
+/// The api of the tests. Its service has other policies than are said here.
 const OURS: Opening = opening("test-api", 1);
-const UNLOCK: u16 = 1;
-const WORK: u16 = 2;
-const COUNT: u16 = 1;
+const UNLOCK: u16 = test_api::Unlock::NUMBER;
+const WORK: u16 = test_api::Work::NUMBER;
+const START: u16 = test_api::Start::NUMBER;
+const COUNT: u16 = test_api::Count::NUMBER;
 const MOST: u32 = 256;
 
+#[derive(Debug, Clone, Copy)]
+pub struct TestDaemon;
+impl Api for TestDaemon {
+    const OPENING: Opening = OURS;
+    const SOCKET: &'static str = "test";
+}
+
+mod test_api {
+    use super::*;
+    const SMALL: MethodPolicy = MethodPolicy {
+        request_bytes: MOST as usize,
+        result_bytes: MOST as usize,
+        ..MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, "test")
+    };
+    declare_api! {
+        on: socket;
+        daemons: [TestDaemon];
+        table: 4;
+        methods {
+            Unlock {
+                name: "unlock", params: super::Unlock, result: (), refuses: NotUnlocked,
+                handler: unlock, policy: SMALL,
+                example: super::Unlock { passphrase: Secret::new("made up".into()) },
+            }
+            /// The slow one.
+            Work {
+                name: "work", params: super::Work, result: Vec<u8>, handler: work, policy: SMALL,
+                example: super::Work::Finish,
+            }
+            /// Goes on after its answer.
+            Start {
+                name: "start", params: super::Start, result: u8, refuses: NotUnlocked,
+                then: Count, handler: start, policy: SMALL,
+                example: super::Start::Go(Part::Numbers),
+            }
+        }
+        streams {
+            Count {
+                name: "count", part: Part, part_example: Part::Numbers, state: (u64, Vec<u8>),
+                refuses: NotWatched,
+                policy: StreamPolicy { part_bytes: MOST, event_bytes: MOST },
+                example: (1, vec![]),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
-struct Unlock {
-    passphrase: Secret<String>,
+pub struct Unlock {
+    pub passphrase: Secret<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum NotUnlocked {
+pub enum NotUnlocked {
     Wrong,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Start {
+    Go(Part),
+    /// It says what follows, and then refuses.
+    Refuse,
+    /// It says nothing of what follows.
+    Forget,
+    /// What follows cannot be written.
+    Large,
 }
 
 /// What the slow method does when it is let on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum Work {
+pub enum Work {
     Finish,
     Panic,
     /// More than an answer may have.
@@ -65,7 +125,7 @@ enum Work {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum Part {
+pub enum Part {
     Numbers,
     /// Ends by itself after one event.
     Done,
@@ -77,7 +137,7 @@ enum Part {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-enum NotWatched {
+pub enum NotWatched {
     NoSuchPart,
 }
 
@@ -115,7 +175,8 @@ impl Service {
     /// One event, encoded once. Its content is as long as asked for.
     fn count(&self, filling: usize) -> Arc<Body> {
         let number = self.number.fetch_add(1, Ordering::SeqCst) + 1;
-        let event = event_body(&(number, vec![0_u8; filling]), u32::MAX).unwrap();
+        let event = Event::State((number, vec![0_u8; filling]));
+        let event = Arc::new(body(&event));
         let _ = self.numbers.send(event.clone());
         event
     }
@@ -148,6 +209,7 @@ impl FrameService for Service {
         let (name, execution) = match method {
             UNLOCK => ("unlock", ExecutionMode::Effect),
             WORK => ("work", self.execution),
+            START => ("start", ExecutionMode::Operation),
             _ => return None,
         };
         let policy = MethodPolicy {
@@ -156,7 +218,8 @@ impl FrameService for Service {
             max_owner_in_flight: self.at_once,
             ..MethodPolicy::new(execution, Sensitivity::Effect, "test")
         };
-        Some(ServedMethod { name, policy })
+        let then = (method == START).then_some(COUNT);
+        Some(ServedMethod::new(name, Some(policy), then))
     }
 
     fn stream(&self, stream: u16) -> Option<ServedStream> {
@@ -167,33 +230,12 @@ impl FrameService for Service {
         (stream == COUNT).then_some(served)
     }
 
-    async fn call(&self, _caller: &Caller, method: u16, parameters: Body) -> Body {
-        if method == UNLOCK {
-            let answer = match parameters.read::<Unlock>() {
-                Ok(it) if it.passphrase.reveal_secret() == PASSPHRASE => Ok(()),
-                Ok(it) if it.passphrase.reveal_secret().is_empty() => {
-                    panic!("what was sent: {PASSPHRASE}")
-                }
-                Ok(_) => Err(Refused::Said(NotUnlocked::Wrong)),
-                Err(_) => Err(Refused::NotDone(NotDone::Unreadable)),
-            };
-            return answer_body(&answer, MOST);
+    async fn call(&self, asker: Asker, method: u16, parameters: Body) -> Body {
+        let method = test_api::Method::from_number(method).unwrap();
+        match test_api::Request::read(method, &parameters) {
+            Ok(request) => request.answer(self, asker).await.unwrap_or_else(api::lost),
+            Err(_) => api::refusal(&Refused::NotDone(NotDone::Unreadable)),
         }
-        struct Ends<'a>(&'a AtomicUsize);
-        impl Drop for Ends<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let _ends = Ends(&self.ended);
-        self.begun.fetch_add(1, Ordering::SeqCst);
-        self.go.notified().await;
-        let size = match parameters.read::<Work>().unwrap() {
-            Work::Finish => 3,
-            Work::Large => MOST as usize,
-            Work::Panic => panic!("in the middle"),
-        };
-        answer_body::<_, Never>(&Ok(vec![7_u8; size]), MOST)
     }
 
     async fn watch(&self, _caller: &Caller, _stream: u16, part: &Body) -> Result<Watched, Body> {
@@ -201,17 +243,16 @@ impl FrameService for Service {
         // Before the state is read, so that nothing falls between the two.
         let changes = self.numbers.subscribe();
         let now = || {
-            event_body(
-                &(self.number.load(Ordering::SeqCst), Vec::<u8>::new()),
-                MOST,
-            )
+            let number = self.number.load(Ordering::SeqCst);
+            test_api::Count::write_state(&(number, Vec::new())).unwrap()
         };
-        let refused = |refused| Body::write(&Ended::Refused(refused), MOST).unwrap();
+        let refused = |refused| test_api::Count::write_ended(&Ended::Refused(refused)).unwrap();
         match part.read::<Part>() {
-            Ok(Part::Numbers) => Ok(Watched::following(now().unwrap(), changes)),
+            Ok(Part::Numbers) => Ok(Watched::following(now(), changes)),
             Ok(Part::Done) => {
-                let last = Change::Event(event_body(&(99_u64, vec![0_u8]), MOST).unwrap());
-                Ok(Watched::new(now().unwrap(), futures::stream::iter([last])))
+                let last = test_api::Count::write_state(&(99, vec![0])).unwrap();
+                let last = Change::Event(Arc::new(last));
+                Ok(Watched::new(now(), futures::stream::iter([last])))
             }
             Ok(Part::Refuse) => Err(refused(Refused::Said(NotWatched::NoSuchPart))),
             Ok(Part::Panic(text)) => panic!("{text}"),
@@ -223,6 +264,50 @@ impl FrameService for Service {
     async fn gone(&self, caller: &Caller) {
         assert!(caller.is_gone());
         self.gone.lock().unwrap().push(caller.id().to_owned());
+    }
+}
+
+impl test_api::Handler for Service {
+    type Caller = Asker;
+
+    async fn unlock(&self, asked: Unlock, _: Asker) -> Answer<(), NotUnlocked> {
+        match asked.passphrase.reveal_secret().as_str() {
+            PASSPHRASE => Ok(()),
+            "" => panic!("what was sent: {PASSPHRASE}"),
+            _ => Err(Refused::Said(NotUnlocked::Wrong)),
+        }
+    }
+
+    async fn work(&self, work: Work, _: Asker) -> Answer<Vec<u8>, Never> {
+        struct Ends<'a>(&'a AtomicUsize);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let _ends = Ends(&self.ended);
+        self.begun.fetch_add(1, Ordering::SeqCst);
+        self.go.notified().await;
+        let size = match work {
+            Work::Finish => 3,
+            Work::Large => MOST as usize,
+            Work::Panic => panic!("in the middle"),
+        };
+        Ok(vec![7_u8; size])
+    }
+
+    async fn start(&self, start: Start, asker: Asker) -> Answer<u8, NotUnlocked> {
+        let then = match &start {
+            Start::Go(part) => part,
+            Start::Refuse => &Part::Numbers,
+            Start::Forget => return Ok(5),
+            Start::Large => &Part::Panic("x".repeat(MOST as usize)),
+        };
+        asker.follow::<test_api::Start>(then);
+        match start {
+            Start::Refuse => Err(Refused::Said(NotUnlocked::Wrong)),
+            _ => Ok(5),
+        }
     }
 }
 
@@ -329,6 +414,10 @@ impl Peer {
         self.send(Outgoing::call(number, WORK, body(&work))).await;
     }
 
+    async fn start(&mut self, number: u64, start: &Start) {
+        self.send(Outgoing::call(number, START, body(start))).await;
+    }
+
     async fn watch(&mut self, number: u64, part: &Part) {
         self.send(Outgoing::watch(number, COUNT, body(part))).await;
     }
@@ -412,5 +501,6 @@ async fn all(stream: &mut UnixStream) -> Vec<u8> {
 
 mod calls;
 mod ends;
+mod goes_on;
 mod opening;
 mod watches;

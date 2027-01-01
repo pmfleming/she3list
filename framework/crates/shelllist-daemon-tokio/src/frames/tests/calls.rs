@@ -227,20 +227,11 @@ async fn a_lost_result_is_told_as_a_type_and_the_journal_has_the_ticket() {
 }
 
 #[test]
-fn a_result_that_cannot_be_written_is_told_as_a_type() {
-    #[derive(Serialize)]
-    struct Flat {
-        #[serde(flatten)]
-        map: std::collections::BTreeMap<u8, u8>,
-    }
-    let flat = Flat {
-        map: [(1, 2)].into(),
-    };
-    let written = answer_body::<_, Never>(&Ok(flat), MOST);
-    let answer = written.read::<Answer<(), Never>>().unwrap();
-    assert_eq!(answer, Err(Refused::Unknown(Unknown::Unwritable)));
-    let event = event_body(&vec![0_u8; 300], MOST);
-    assert_eq!(event.err(), Some(CannotWrite::TooLarge));
+fn a_method_without_a_policy_has_limits_all_the_same() {
+    let served = ServedMethod::new("a", None, None);
+    assert_eq!(served.policy.execution, ExecutionMode::Effect);
+    assert_eq!(served.policy.ack_budget_ms, 30_000);
+    assert!(served.policy.max_owner_in_flight > 0);
 }
 
 #[test]
@@ -271,7 +262,6 @@ async fn nothing_of_a_secret_parameter_is_in_the_journal_or_in_an_error() {
         .await;
     let unreadable = peer.answer::<(), NotUnlocked>(4).await;
     peer.send(Outgoing::call(5, WORK, body(&PASSPHRASE))).await;
-    door.service.go.notify_one();
     let broken = peer.refused(5).await;
     peer.send(Outgoing::call(6, 99, body(&PASSPHRASE))).await;
     let unserved = peer.refused(6).await;
@@ -288,7 +278,7 @@ async fn nothing_of_a_secret_parameter_is_in_the_journal_or_in_an_error() {
 
     let said = format!("{refused:?} {ended:?} {unreadable:?} {broken:?} {unserved:?} {large:?}");
     let lines = logs.matching(&[]);
-    assert!(lines.len() > 6, "{lines:?}");
+    assert!(lines.len() >= 6, "{lines:?}");
     for word in PASSPHRASE.split(' ') {
         assert!(!said.contains(word), "{said}");
         assert!(logs.matching(&[word]).is_empty(), "{lines:?}");

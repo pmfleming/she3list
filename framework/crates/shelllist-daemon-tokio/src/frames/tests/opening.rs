@@ -130,33 +130,47 @@ async fn a_daemon_has_one_door() {
 /// The blocking caller of the framework is the other side here.
 #[tokio::test]
 async fn the_two_sides_of_the_framework_understand_each_other() {
-    const TYPED_UNLOCK: CallShape<Unlock, (), NotUnlocked> = CallShape::new(UNLOCK, MOST, MOST);
-    const TYPED_COUNT: WatchShape<Part, (u64, Vec<u8>), NotWatched> =
-        WatchShape::new(COUNT, MOST, MOST);
+    use test_api::{Count, Start as Started, Unlock as Unlocked};
+    #[derive(Debug, Clone, Copy)]
+    struct AnotherBuild;
+    impl Api for AnotherBuild {
+        const OPENING: Opening = super::opening("test-api", 2);
+        const SOCKET: &'static str = "test";
+    }
     let mut door = Door::usual().await;
     let path = door.path.clone();
     let service = door.service.clone();
     let calling = tokio::task::spawn_blocking(move || {
-        let other = BlockingCaller::connect(&path, &super::opening("test-api", 2), LONG);
+        let other = BlockingCaller::connect(AnotherBuild, &path, LONG);
         assert_eq!(
             other.err(),
             Some(CannotConnect::Mismatch(Mismatch::OtherBuild))
         );
 
-        let mut daemon = BlockingCaller::connect(&path, &OURS, LONG).unwrap();
+        let mut daemon = BlockingCaller::connect(TestDaemon, &path, LONG).unwrap();
         let unlock = |passphrase: &str| Unlock {
             passphrase: Secret::new(passphrase.to_owned()),
         };
-        assert_eq!(daemon.call(TYPED_UNLOCK, &unlock(PASSPHRASE), LONG), Ok(()));
+        assert_eq!(daemon.call::<Unlocked>(&unlock(PASSPHRASE), LONG), Ok(()));
         let wrong = NoAnswer::Refused(Refused::Said(NotUnlocked::Wrong));
-        assert_eq!(daemon.call(TYPED_UNLOCK, &unlock("x"), LONG), Err(wrong));
-        let refused = daemon.watch(TYPED_COUNT, &Part::Refuse, LONG, |_| ControlFlow::Break(()));
+        assert_eq!(daemon.call::<Unlocked>(&unlock("x"), LONG), Err(wrong));
+        let refused = daemon.watch::<Count>(&Part::Refuse, LONG, |_| ControlFlow::Break(()));
         let said = Refused::Said(NotWatched::NoSuchPart);
         assert_eq!(refused, Ok(Ended::Refused(said)));
 
+        let (result, rest) = daemon
+            .call_then::<Started>(&Start::Go(Part::Done), LONG)
+            .unwrap();
+        let mut events = 0;
+        let end = rest.watch(|_| {
+            events += 1;
+            ControlFlow::Continue(())
+        });
+        assert_eq!((result, end, events), (5, Ok(Ended::Finished), 2));
+
         let mut seen = Vec::new();
         let mut watch = |enough: usize| {
-            daemon.watch(TYPED_COUNT, &Part::Numbers, LONG, |event| {
+            daemon.watch::<Count>(&Part::Numbers, LONG, |event| {
                 let Event::State((count, _)) = event else {
                     panic!("{event:?}");
                 };

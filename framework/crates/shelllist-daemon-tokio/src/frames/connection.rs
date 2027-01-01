@@ -8,7 +8,7 @@ use std::{
 
 use futures::{FutureExt as _, StreamExt as _};
 use shelllist_daemon_core::{
-    ExecutionMode, ReadBuffer,
+    ExecutionMode, ReadBuffer, api,
     socket::{
         Arrived, BadFrame, Body, Ended, FrameReader, FromCaller, Mismatch, NotDone, OPENING_BYTES,
         Opening, Outgoing, Refused, Unknown,
@@ -26,8 +26,8 @@ use tokio::{
 };
 
 use super::{
-    Caller, Change, Daemon, FrameService, ServedMethod, Watched, new_ticket,
-    outbox::{self, Misused, Outbox, Over},
+    Asker, Caller, Change, Daemon, FrameService, ServedMethod, Watched, new_ticket,
+    outbox::{Misused, Outbox, Over},
     places::Place,
 };
 use crate::{
@@ -344,11 +344,14 @@ impl<S: FrameService> Connection<S> {
             self.caller.id.clone(),
             Some(self.daemon.abandoned.clone()),
         );
+        let asker = Asker::new(self.caller.clone());
         let working = {
             let (this, ticket, place) = (self.clone(), ticket.clone(), place.clone());
+            let asker = asker.clone();
             async move {
                 let _place = place;
-                this.work(method, served.name, parameters, &ticket).await
+                this.work(asker, method, served.name, parameters, &ticket)
+                    .await
             }
         };
         let mut work = tokio::spawn(working);
@@ -387,20 +390,43 @@ impl<S: FrameService> Connection<S> {
             // It ended just now.
             Err(_) => (&mut work).await.ok(),
         };
-        let late = || outbox::refusal(Refused::Unknown(Unknown::Late));
-        self.outbox
-            .answer(number, answer.unwrap_or_else(late), Some(place));
+        let late = || api::refusal(&Refused::Unknown(Unknown::Late));
+        let answer = answer.unwrap_or_else(late);
+        let Some(stream) = served.then.filter(|_| answer.is_result()) else {
+            return self.outbox.answer(number, answer, Some(place));
+        };
+        let Some(caught_up) = self.outbox.answer_and_go_on(number, answer, Some(place)) else {
+            return;
+        };
+        match asker.take() {
+            None => self.outbox.end(number, api::ended(&Ended::Finished)),
+            Some((which, Ok(part))) if which == stream => {
+                self.watch(number, stream, part, over, caught_up).await;
+            }
+            Some(_) => {
+                let ticket = new_ticket();
+                let operation = served.name;
+                tracing::error!(
+                    ticket,
+                    operation,
+                    "what follows a result is not as declared"
+                );
+                let ended = Ended::Refused(Refused::Failed { ticket });
+                self.outbox.end(number, api::ended(&ended));
+            }
+        }
     }
 
     async fn work(
         self: Arc<Self>,
+        asker: Asker,
         method: u16,
         name: &'static str,
         parameters: Body,
         ticket: &WorkTicket,
     ) -> Body {
         let service = &self.daemon.service;
-        let call = async { service.call(&self.caller, method, parameters).await };
+        let call = async { service.call(asker, method, parameters).await };
         let (answer, settled) = match AssertUnwindSafe(call).catch_unwind().await {
             Ok(answer) => (answer, ticket.finish(WorkOutcome::Succeeded)),
             Err(_) => {
@@ -408,7 +434,7 @@ impl<S: FrameService> Connection<S> {
                     ticket: self.broke(name),
                 };
                 let settled = ticket.finish(WorkOutcome::Panicked(PANICKED));
-                (outbox::refusal(Refused::Unknown(broke)), settled)
+                (api::refusal(&Refused::Unknown(broke)), settled)
             }
         };
         drop(settled);
@@ -449,7 +475,7 @@ impl<S: FrameService> Connection<S> {
         let ended = ended.unwrap_or_else(|_| {
             let name = self.daemon.service.stream(stream);
             let ticket = self.broke(name.map_or("a stream", |it| it.name));
-            outbox::end(&Ended::Refused(Refused::Failed { ticket }))
+            api::ended(&Ended::Refused(Refused::Failed { ticket }))
         });
         self.outbox.end(number, ended);
     }
@@ -465,7 +491,7 @@ impl<S: FrameService> Connection<S> {
         loop {
             let behind = self.outbox.is_behind(number);
             if finished && !behind {
-                return outbox::end(&Ended::Finished);
+                return api::ended(&Ended::Finished);
             }
             tokio::select! {
                 biased;
@@ -498,9 +524,7 @@ impl<S: FrameService> Connection<S> {
                     stream,
                     "a watch had no state in time"
                 );
-                Err(outbox::end(&Ended::Refused(Refused::Unknown(
-                    Unknown::Late,
-                ))))
+                Err(api::ended(&Ended::Refused(Refused::Unknown(Unknown::Late))))
             }
         }
     }

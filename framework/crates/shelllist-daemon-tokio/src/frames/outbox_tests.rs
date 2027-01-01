@@ -18,6 +18,10 @@ fn outbox() -> Outbox {
     })
 }
 
+fn busy() -> Body {
+    api::refusal(&Refused::NotDone(NotDone::Busy))
+}
+
 fn event(content: &[u8]) -> Arc<Body> {
     Arc::new(Body::write(&Event::State(content), 1_000).unwrap())
 }
@@ -67,7 +71,7 @@ fn a_number_has_one_last_frame_whoever_comes_first() {
     );
     outbox.stop(1).unwrap();
     assert!(over.now_or_never().is_some(), "its worker is told");
-    outbox.answer(1, refusal(Refused::NotDone(NotDone::Busy)), None);
+    outbox.answer(1, busy(), None);
     outbox.stop(1).unwrap();
     let (header, body) = sent(&outbox).unwrap();
     assert_eq!(header, FromDaemon::Ended { number: 1 });
@@ -76,7 +80,7 @@ fn a_number_has_one_last_frame_whoever_comes_first() {
 
     outbox.begin(2).unwrap();
     let _over = outbox.open_call(2);
-    outbox.answer(2, refusal(Refused::NotDone(NotDone::Busy)), None);
+    outbox.answer(2, busy(), None);
     outbox.stop(2).unwrap();
     assert_eq!(sent(&outbox).unwrap().0, FromDaemon::Answer { number: 2 });
     assert!(sent(&outbox).is_none(), "one only");
@@ -92,7 +96,7 @@ fn what_was_under_way_comes_before_the_end_and_nothing_after_it() {
     outbox.event(1, event(b"c"));
     outbox.lost(1, 1);
     outbox.state(1, event(b"d"));
-    outbox.end(1, end(&Ended::Finished));
+    outbox.end(1, api::ended(&Ended::Finished));
     assert_eq!(sent_event(&outbox), Event::State(b"a".to_vec()));
     assert_eq!(sent_event(&outbox), Event::State(b"b".to_vec()));
     let (_, body) = sent(&outbox).unwrap();
@@ -189,7 +193,7 @@ fn going_away_ends_watches_at_once_and_waits_for_answers() {
     let (_, body) = sent(&outbox).unwrap();
     assert_eq!(body.read::<Said>(), Ok(Ended::Closing));
     assert!(outbox.next().now_or_never().is_none(), "one is open");
-    outbox.answer(2, refusal(Refused::NotDone(NotDone::Busy)), None);
+    outbox.answer(2, busy(), None);
     assert!(sent(&outbox).is_some());
     assert!(
         outbox.next().now_or_never().unwrap().is_none(),
@@ -197,29 +201,54 @@ fn going_away_ends_watches_at_once_and_waits_for_answers() {
     );
 }
 
-/// What the listener writes without knowing the types is what an api would have written.
 #[test]
-fn the_words_of_the_listener_are_right_for_every_type() {
-    type Answered = Answer<Vec<String>, Vec<String>>;
-    type Ends = Ended<Vec<String>>;
-    for refused in [
-        Refused::NotDone(NotDone::TooLarge { most: u32::MAX }),
-        Refused::Unknown(shelllist_daemon_core::socket::Unknown::Broke { ticket: u64::MAX }),
-        Refused::Failed { ticket: u64::MAX },
-    ] {
-        let typed = match &refused {
-            Refused::NotDone(it) => Refused::NotDone(*it),
-            Refused::Unknown(it) => Refused::Unknown(*it),
-            Refused::Failed { ticket } => Refused::Failed { ticket: *ticket },
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            refusal(refused.clone()).read::<Answered>(),
-            Ok(Err(typed.clone()))
-        );
-        let ended = end(&Ended::Refused(refused));
-        assert_eq!(ended.read::<Ends>(), Ok(Ended::Refused(typed)));
+fn a_result_whose_work_goes_on_makes_its_number_a_watch() {
+    let outbox = outbox();
+    outbox.begin(1).unwrap();
+    let over = outbox.open_call(1);
+    let caught_up = outbox.answer_and_go_on(1, busy(), None).unwrap();
+    outbox.state(1, event(b"a"));
+    for _ in 0..4 {
+        outbox.event(1, event(b"x"));
     }
-    let missed = Body::write(&Event::<Never>::Missed(7), 64).unwrap();
-    assert_eq!(missed.read::<Event<Vec<String>>>(), Ok(Event::Missed(7)));
+    assert_eq!(sent(&outbox).unwrap().0, FromDaemon::Answer { number: 1 });
+    assert_eq!(sent_event(&outbox), Event::State(b"a".to_vec()));
+    assert_eq!(sent_event(&outbox), Event::Missed(4));
+    assert!(caught_up.notified().now_or_never().is_some());
+    outbox.stop(1).unwrap();
+    assert!(over.now_or_never().is_some(), "its worker is told");
+    assert_eq!(sent(&outbox).unwrap().0, FromDaemon::Ended { number: 1 });
+    assert!(sent(&outbox).is_none());
+    assert_eq!(outbox.lock().watches, 0);
+}
+
+#[test]
+fn what_cannot_go_on_as_a_watch_still_has_its_answer_and_an_end() {
+    let outbox = outbox();
+    outbox.begin(1).unwrap();
+    let _over = outbox.open_call(1);
+    outbox.stop(1).unwrap();
+    assert!(outbox.answer_and_go_on(1, busy(), None).is_none());
+    assert_eq!(sent(&outbox).unwrap().0, FromDaemon::Ended { number: 1 });
+    assert!(sent(&outbox).is_none(), "it was stopped before its answer");
+
+    let _watches = [open_watch(&outbox, 2), open_watch(&outbox, 3)];
+    let calls = [4, 5].map(|number| {
+        outbox.begin(number).unwrap();
+        outbox.open_call(number)
+    });
+    let ended = |number| {
+        assert_eq!(sent(&outbox).unwrap().0, FromDaemon::Answer { number });
+        let (header, body) = sent(&outbox).unwrap();
+        assert_eq!(header, FromDaemon::Ended { number });
+        body.read::<Said>().unwrap()
+    };
+    assert!(outbox.answer_and_go_on(4, busy(), None).is_none());
+    assert_eq!(ended(4), Ended::Refused(Refused::NotDone(NotDone::Busy)));
+    outbox.close();
+    sent(&outbox).unwrap();
+    sent(&outbox).unwrap();
+    assert!(outbox.answer_and_go_on(5, busy(), None).is_none());
+    assert_eq!(ended(5), Ended::Closing);
+    drop(calls);
 }

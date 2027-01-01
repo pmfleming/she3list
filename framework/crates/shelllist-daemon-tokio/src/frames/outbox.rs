@@ -7,27 +7,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use shelllist_daemon_core::socket::{
-    Answer, Body, Ended, Event, Never, NotDone, Outgoing, Refused,
+use shelllist_daemon_core::{
+    api,
+    socket::{Body, Ended, NotDone, Outgoing, Refused},
 };
 use tokio::sync::{Notify, oneshot};
 
 use super::{FrameLimits, places::Place};
-
-/// Room for what the listener says itself, which has no content of a service in it.
-const OWN_WORDS: u32 = 64;
-
-/// What the listener answers itself. `E` and the result are not in it, so these bytes are
-/// right for every method.
-pub(super) fn refusal(refused: Refused<Never>) -> Body {
-    let answer: Answer<(), Never> = Err(refused);
-    Body::write(&answer, OWN_WORDS).expect("a refusal of the listener is a few bytes")
-}
-
-/// The end that the listener says itself, for every stream.
-pub(super) fn end(ended: &Ended<Never>) -> Body {
-    Body::write(ended, OWN_WORDS).expect("an end of the listener is a few bytes")
-}
 
 /// A caller that does not keep to the numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +37,19 @@ struct Watching {
     caught_up: Arc<Notify>,
 }
 
+impl Watching {
+    fn new() -> (Self, Arc<Notify>) {
+        let caught_up = Arc::new(Notify::new());
+        let watching = Self {
+            unsent: 0,
+            bytes: 0,
+            missed: None,
+            caught_up: caught_up.clone(),
+        };
+        (watching, caught_up)
+    }
+}
+
 struct Open {
     /// Dropped with this, and that tells the one who works for the number.
     _over: oneshot::Sender<()>,
@@ -58,7 +57,7 @@ struct Open {
 }
 
 enum Waiting {
-    /// The last frame of a number.
+    /// An answer or an end.
     Last(Outgoing, Option<Arc<Place>>),
     /// The whole state. It is never left out: what a watch begins with must come.
     State(Outgoing),
@@ -78,7 +77,7 @@ struct State {
     /// The highest number that the caller has used.
     used: Option<u64>,
     watches: usize,
-    /// How many last frames are in the queue.
+    /// How many answers and ends are in the queue.
     lasts: usize,
     closing: bool,
 }
@@ -194,19 +193,13 @@ impl Outbox {
         if state.watches >= self.most_watches {
             return None;
         }
-        let caught_up = Arc::new(Notify::new());
-        let watching = Watching {
-            unsent: 0,
-            bytes: 0,
-            missed: None,
-            caught_up: caught_up.clone(),
-        };
+        let (watching, caught_up) = Watching::new();
         Some((Self::open(&mut state, number, Some(watching)), caught_up))
     }
 
     /// What was turned away gets its last frame without ever being open.
     pub(super) fn turn_away_call(&self, number: u64, why: NotDone) {
-        let frame = Outgoing::answer(number, refusal(Refused::NotDone(why)));
+        let frame = Outgoing::answer(number, api::refusal(&Refused::NotDone(why)));
         self.lock().last(frame, None);
         self.filled.notify_one();
     }
@@ -216,7 +209,7 @@ impl Outbox {
             NotDone::Stopping => Ended::Closing,
             why => Ended::Refused(Refused::NotDone(why)),
         };
-        let frame = Outgoing::ended(number, end(&ended));
+        let frame = Outgoing::ended(number, api::ended(&ended));
         self.lock().last(frame, None);
         self.filled.notify_one();
     }
@@ -228,7 +221,7 @@ impl Outbox {
             return Err(Misused::Stop);
         }
         if state.close(number).is_some() {
-            let frame = Outgoing::ended(number, end(&Ended::Stopped));
+            let frame = Outgoing::ended(number, api::ended(&Ended::Stopped));
             state.last(frame, None);
             drop(state);
             self.filled.notify_one();
@@ -255,7 +248,7 @@ impl Outbox {
         let watches = open.filter_map(|(number, it)| it.watching.as_ref().map(|_| *number));
         for number in watches.collect::<Vec<_>>() {
             state.close(number);
-            let frame = Outgoing::ended(number, end(&Ended::Closing));
+            let frame = Outgoing::ended(number, api::ended(&Ended::Closing));
             state.last(frame, None);
         }
         drop(state);
@@ -271,6 +264,41 @@ impl Outbox {
             drop(state);
             self.filled.notify_one();
         }
+    }
+
+    /// The result of a call whose work goes on: from here on its number is a watch. `None`
+    /// when it is over, because it was stopped before or cannot be watched now.
+    pub(super) fn answer_and_go_on(
+        &self,
+        number: u64,
+        answer: Body,
+        place: Option<Arc<Place>>,
+    ) -> Option<Arc<Notify>> {
+        let mut state = self.lock();
+        if !state.open.contains_key(&number) {
+            return None;
+        }
+        state.last(Outgoing::answer(number, answer), place);
+        let ended = if state.closing {
+            Some(Ended::Closing)
+        } else if state.watches >= self.most_watches {
+            Some(Ended::Refused(Refused::NotDone(NotDone::Busy)))
+        } else {
+            None
+        };
+        let caught_up = if let Some(ended) = ended {
+            state.close(number);
+            state.last(Outgoing::ended(number, api::ended(&ended)), None);
+            None
+        } else {
+            let (watching, caught_up) = Watching::new();
+            state.watches += 1;
+            state.open.get_mut(&number)?.watching = Some(watching);
+            Some(caught_up)
+        };
+        drop(state);
+        self.filled.notify_one();
+        caught_up
     }
 
     pub(super) fn end(&self, number: u64, ended: Body) {
@@ -370,9 +398,7 @@ impl Outbox {
                     };
                     let missed = watching.missed.unwrap_or_default();
                     watching.caught_up.notify_one();
-                    let event = Body::write(&Event::<Never>::Missed(missed), OWN_WORDS)
-                        .expect("a number is a few bytes");
-                    (Outgoing::event(number, event), None)
+                    (Outgoing::event(number, api::missed(missed)), None)
                 }
             };
             return Next::Write(Leaving {
