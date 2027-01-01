@@ -8,7 +8,8 @@ accepted effects are not treated as rolled back when a reply is lost.
 D-Bus and `bt-daemon client` remain supported. The Shelllist socket prototype is
 opt-in (`SHELLLIST_BT_SOCKET=1`); wider rollout is gated on real Quickshell,
 restart/backpressure, large-record and comparative performance evidence. See
-`../shelllist/contracts/unix-jsonl-stream-recovery.md` and the framework's `docs/unix-jsonl.md`.
+[the framework's document](../../framework/docs/unix-jsonl.md) and
+`contracts/unix-jsonl-stream-recovery.md` in the repository of the older QML shell, which is not part of this one.
 
 The explicit ignored `unix_socket_acceptance_probe` test uses a private bus and
 in-memory backend, real Quickshell, and a matching `bt-daemon client` binary. It
@@ -36,6 +37,29 @@ coalescing, rollover, errors and real socket/D-Bus watermark parity; the offline
 fixture uses the live state/event constructors (only epochs normalized).
 
 Rust Bluetooth policy and API daemon for Shelllist.
+
+Everything said on the socket and on D-Bus is a type in [`api/bt`](../../api/bt/src/lib.rs),
+which also says what a caller sees of a pairing, which events only D-Bus has, and how a message
+may change. `bt_daemon::run(config, stop)` is the whole daemon, and `stop` ends it at any time,
+also while it waits for the bus or for obexd to start; `src/main.rs` is the program
+around it, and `src/config.rs` says which folders it uses. Bugs that callers can see and that
+are left for now have a test each, whose name begins with `bug_`: `grep -rn "fn bug_"`.
+
+From a stop on nobody is answered any more, on D-Bus or on the socket, and the daemon gives
+BlueZ and the devices no new orders by itself: no power after BlueZ came back, no connection
+again, no next step of an operation. It only ends what it has begun. What a caller has asked
+for and BlueZ has not answered is saved as it was asked, so that the next start does not undo
+it. A stop has an end:
+every wait has a limit, all of them together 30 seconds, and `TimeoutStopSec` of the unit is
+40. What did not end in time is in the log. When the connection to the session bus is lost,
+the daemon ends with an error and the unit starts it again. `.bt-daemon.sock.lock` stays in
+the runtime folder after a stop: without it, two daemons that start at that moment could both
+take the socket.
+
+| Process | Runs as | What is in it |
+|---|---|---|
+| `bt-daemon daemon` | the user, in the session | everything: BlueZ over D-Bus, the pairing agent, PipeWire (a thread), files over obexd, the headphone protocols, the socket and D-Bus |
+| `bt-rssi-helper` | the system user `bt-rssi-helper`, with `CAP_NET_ADMIN` and nothing else | the signal strength of connected devices, on the system bus. The daemon asks it and does without if it is not there |
 
 The project uses BlueZ (`bluetoothd`) as its system backend. It uses the official [`bluer`](https://github.com/bluez/bluer) Rust bindings and keeps `zbus` available for the session D-Bus API and BlueZ interfaces not covered by BlueR.
 
@@ -195,7 +219,7 @@ journalctl --user -u bt-daemon.service -f
 RUST_LOG=bt_daemon=trace bt-daemon daemon
 ```
 
-Request parameters, pairing PINs/passkeys, and full transfer paths are not logged. Errors at D-Bus, BlueZ, OBEX, Fast Pair, PipeWire, task, and client boundaries include their operation context and available error chain for later review.
+Request parameters, pairing PINs/passkeys, and the names and paths of files are not logged. Neither are the names and addresses of devices: a device is its opaque `device_key`, or a `peer-…` that stands for its address and means something else after the next start of the daemon. An address in an error of BlueZ, obexd or PipeWire is replaced in the same way. Errors at D-Bus, BlueZ, OBEX, Fast Pair, PipeWire, task, and client boundaries include their operation context and available error chain for later review.
 
 Inspect the canonical protocol metadata and checked fixture with the commands below, or call `bluetooth.protocol.describe` at runtime. Introspection includes JSON parameter schemas, operation-specific parameters, capability requirements, streams, cancellation behavior, compatibility rules, and stable error metadata:
 
@@ -211,4 +235,4 @@ bt-daemon debug audio-probe
 
 Object-push transfers use typed `org.bluez.obex` D-Bus calls. The daemon validates canonical outgoing files, creates/removes OPP sessions, and owns an incoming authorization agent for paired, unblocked devices. Incoming names are sanitized, collision-safe, and confined to the configured download directory. Both directions expose only opaque request/device IDs plus sanitized metadata, stream byte progress, and support cancellation.
 
-Device identities are random opaque IDs persisted in a private, versioned state registry and shared by snapshots, pairing prompts, and operations. They survive daemon and machine restarts for identities resolved by BlueZ; the same private registry retains non-secret icon and battery presentation state for known devices. Truly unknown, unpaired devices that rotate private addresses cannot be safely correlated and remain separate until BlueZ resolves them. Audio and OBEX hardware/restart coverage remain staged work. See the [review remediation status](docs/review-remediation.md) for implemented fixes, validation evidence, and remaining Fast Pair limitations.
+Device identities are random opaque IDs persisted in a private, versioned state registry and shared by snapshots, pairing prompts, and operations. They survive daemon and machine restarts for identities resolved by BlueZ; the same private registry retains non-secret icon and battery presentation state for known devices. Truly unknown, unpaired devices that rotate private addresses cannot be safely correlated and remain separate until BlueZ resolves them. Audio and OBEX hardware/restart coverage remain staged work.

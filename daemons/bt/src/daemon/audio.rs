@@ -1,38 +1,83 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use bt_api::{
+    audio::{DefaultRouteOutcome, Device, Endpoint, Profile},
+    replies::{AudioChangeReply, ErrorCode, ProfileOutcome, Refusal},
+};
 use tokio::sync::broadcast;
 
-use crate::{api, audio, backend::Params, pairing::PairingBroker};
+use super::subscription::SharedAudio;
+use crate::{api::Answer, audio, pairing::PairingBroker};
 
-pub(super) fn start_monitor(events: broadcast::Sender<()>) -> Result<()> {
+/// The thread that watches PipeWire. Dropping it asks the thread to end.
+pub(super) struct Monitor {
+    stop: Arc<audio::MonitorStop>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub(super) fn start(events: broadcast::Sender<()>) -> Result<Self> {
+        let stop = Arc::<audio::MonitorStop>::default();
+        let thread = watch(events, Arc::clone(&stop))?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Returns when the thread has ended.
+    pub(super) async fn stop(mut self) {
+        self.stop.request();
+        if let Some(thread) = self.thread.take() {
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.stop.request();
+    }
+}
+
+fn watch(
+    events: broadcast::Sender<()>,
+    stop: Arc<audio::MonitorStop>,
+) -> Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("bt-pipewire-monitor".into())
         .spawn(move || {
             loop {
                 let sender = events.clone();
                 let notify = Arc::new(move || drop(sender.send(())));
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audio::monitor(notify))) {
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    audio::monitor(notify, &stop)
+                }));
+                if stop.requested_within(std::time::Duration::ZERO) {
+                    return;
+                }
+                match ended {
                     Ok(Err(error)) => tracing::warn!(error = %error, error_chain = %format!("{error:#}"), "PipeWire audio monitor is retrying"),
                     Err(_) => tracing::error!("PipeWire audio monitor panicked; rebuilding connection"),
                     Ok(Ok(())) => {}
                 }
                 // Force a probe/unavailable event even if no globals were removed.
                 let _ = events.send(());
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                if stop.requested_within(std::time::Duration::from_secs(1)) {
+                    return;
+                }
             }
         })
-        .context("start PipeWire audio monitor thread")?;
-    Ok(())
+        .context("start PipeWire audio monitor thread")
 }
 
-async fn devices() -> Result<Vec<audio::AudioDevice>, Value> {
+async fn devices() -> Result<Vec<audio::AudioDevice>, bt_api::ApiError> {
     tokio::task::spawn_blocking(audio::probe)
         .await
         .context("PipeWire audio probe task failed")
         .and_then(std::convert::identity)
-        .map_err(|error| api::error("audio-unavailable", format!("{error:#}")))
+        .map_err(|error| ErrorCode::AudioUnavailable.error(format!("{error:#}")))
 }
 
 fn resolved_device_key(pairing: &PairingBroker, device: &audio::AudioDevice) -> Option<String> {
@@ -40,14 +85,17 @@ fn resolved_device_key(pairing: &PairingBroker, device: &audio::AudioDevice) -> 
         Ok(address) => {
             (!device.adapter.is_empty()).then(|| pairing.device_key(&device.adapter, address))
         }
-        Err(error) => {
-            tracing::warn!(pipewire_id = device.pipewire_id, %error, "PipeWire Bluetooth device has an invalid address");
+        Err(_) => {
+            tracing::warn!(
+                pipewire_id = device.pipewire_id,
+                "PipeWire Bluetooth device has an invalid address"
+            );
             None
         }
     }
 }
 
-type AudioOperation = Box<dyn FnOnce() -> Result<Option<audio::DefaultRouteOutcome>> + Send>;
+type AudioOperation = Box<dyn FnOnce() -> Result<Option<DefaultRouteOutcome>> + Send>;
 type SelectOperation = fn(&str, &str, audio::AudioDevice) -> Option<AudioOperation>;
 
 fn select_default(
@@ -90,36 +138,24 @@ fn select_profile(
 }
 
 pub(super) struct Change {
-    parameter: &'static str,
-    unavailable_code: &'static str,
-    unavailable_message: &'static str,
+    pub(super) unavailable: (ErrorCode, &'static str),
     select: SelectOperation,
 }
 
 pub(super) const DEFAULT: Change = Change {
-    parameter: "endpoint_key",
-    unavailable_code: "audio-endpoint-unavailable",
-    unavailable_message: "Bluetooth audio endpoint is not available",
+    unavailable: (
+        ErrorCode::AudioEndpointUnavailable,
+        "Bluetooth audio endpoint is not available",
+    ),
     select: select_default,
 };
 pub(super) const PROFILE: Change = Change {
-    parameter: "profile_key",
-    unavailable_code: "audio-profile-unavailable",
-    unavailable_message: "Bluetooth audio profile is not available",
+    unavailable: (
+        ErrorCode::AudioProfileUnavailable,
+        "Bluetooth audio profile is not available",
+    ),
     select: select_profile,
 };
-
-impl Change {
-    fn request<'a>(&self, params: &'a Value) -> Result<(&'a str, &'a str, bool)> {
-        let remember = match params.get("remember") {
-            None => false,
-            Some(Value::Bool(value)) if self.parameter == "profile_key" => *value,
-            _ => anyhow::bail!("remember must be a boolean on setProfile"),
-        };
-        let (device, requested) = params.require_strings("device_key", self.parameter)?;
-        Ok((device, requested, remember))
-    }
-}
 
 // An apply failure never persists; a persistence failure never claims that the
 // already-applied hardware change was rolled back.
@@ -131,89 +167,70 @@ fn apply_then_remember<T>(
     Ok((outcome, remember().err().map(|error| format!("{error:#}"))))
 }
 
+/// `persist` is what keeps the choice, if the caller wants it kept.
 pub(super) async fn apply_change(
     pairing: &PairingBroker,
-    params: &Value,
+    device_key: &str,
+    requested_key: &str,
     change: Change,
-    persist: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
-) -> Value {
-    let (device_key, requested_key, remember) = match change.request(params) {
-        Ok(params) => params,
-        Err(error) => return api::error("validation-error", error.to_string()),
-    };
+    persist: Option<impl FnOnce() -> Result<()> + Send + 'static>,
+) -> Answer<AudioChangeReply> {
     let gate = crate::task::device_gate(device_key);
     let exclusive = gate.lock_owned().await;
-    let devices = match devices().await {
-        Ok(devices) => devices,
-        Err(error) => return error,
-    };
-    let operation = devices
+    let operation = devices()
+        .await?
         .into_iter()
         .filter(|device| resolved_device_key(pairing, device).as_deref() == Some(device_key))
         .find_map(|device| (change.select)(device_key, requested_key, device));
-    let Some(operation) = operation else {
-        return api::error(
-            change.unavailable_code,
-            change.unavailable_message.to_string(),
-        );
-    };
-    let policy = remember.then(|| (device_key.to_owned(), requested_key.to_owned()));
+    let (code, message) = change.unavailable;
+    let operation = operation.ok_or_else(|| Refusal::new(code, message))?;
+    let remember = persist.is_some();
+    let failed = |message| Refusal::new(ErrorCode::AudioOperationFailed, message);
     // Keep both effects and the gate inside a non-abortable worker: disconnecting
     // a caller cannot release serialization while PipeWire is still mutating.
-    match tokio::task::spawn_blocking(move || {
+    let (route, persistence_error) = tokio::task::spawn_blocking(move || {
         let _exclusive = exclusive;
-        apply_then_remember(operation, || {
-            policy.map_or(Ok(()), |(device, profile)| persist(&device, &profile))
-        })
+        apply_then_remember(operation, || persist.map_or(Ok(()), |persist| persist()))
     })
     .await
-    {
-        Ok(Ok((route, persistence_error))) => {
-            applied_response(snapshot(pairing).await, remember, persistence_error, route)
-        }
-        Ok(Err(error)) => api::error("audio-operation-failed", format!("{error:#}")),
-        Err(error) => api::error("audio-operation-failed", error.to_string()),
-    }
+    .map_err(|error| failed(error.to_string()))?
+    .map_err(|error| failed(format!("{error:#}")))?;
+    let seen = snapshot(pairing).await;
+    Ok(applied(seen, remember, persistence_error, route))
 }
 
-// Refresh failure must not hide a successfully applied profile or a failed policy save.
-fn applied_response(
-    mut response: Value,
+// The change was made: whatever fails after it is told, but is not the answer.
+pub(super) fn applied(
+    seen: SharedAudio,
     remember: bool,
     persistence_error: Option<String>,
-    route: Option<audio::DefaultRouteOutcome>,
-) -> Value {
-    if !remember && route.is_none() {
-        return response;
-    }
-    if response["ok"] != true {
-        response = api::success(json!({"refresh_error": response["error"]}));
-    }
-    if remember {
-        response["data"]["profile_outcome"] = json!({
-            "applied": true, "remembered": persistence_error.is_none(),
-            "persistence_error": persistence_error
-        });
-    }
-    if let Some(route) = route {
-        response["data"]["default_route_outcome"] = json!(route);
-    }
-    response
-}
-
-pub(super) async fn snapshot(pairing: &PairingBroker) -> Value {
-    let devices = match devices().await {
-        Ok(devices) => devices,
-        Err(error) => return error,
+    default_route_outcome: Option<DefaultRouteOutcome>,
+) -> AudioChangeReply {
+    let (audio_devices, refresh_error) = match seen {
+        Ok(devices) => (Some(devices), None),
+        Err(error) => (None, Some(error)),
     };
-    let devices = devices
-        .into_iter()
-        .filter_map(|device| device_snapshot(pairing, device))
-        .collect::<Vec<_>>();
-    api::success(json!({ "audio_devices": devices }))
+    let profile_outcome = remember.then(|| ProfileOutcome {
+        applied: true,
+        remembered: persistence_error.is_none(),
+        persistence_error,
+    });
+    AudioChangeReply {
+        audio_devices,
+        refresh_error,
+        profile_outcome,
+        default_route_outcome,
+    }
 }
 
-fn device_snapshot(pairing: &PairingBroker, device: audio::AudioDevice) -> Option<Value> {
+pub(super) async fn snapshot(pairing: &PairingBroker) -> SharedAudio {
+    let devices = devices().await?.into_iter();
+    Ok(devices
+        .filter_map(|device| device_snapshot(pairing, device))
+        .collect())
+}
+
+fn device_snapshot(pairing: &PairingBroker, device: audio::AudioDevice) -> Option<Device> {
     let device_key = resolved_device_key(pairing, &device)?;
     let active_profile_key = device
         .active_profile
@@ -227,7 +244,7 @@ fn device_snapshot(pairing: &PairingBroker, device: audio::AudioDevice) -> Optio
     let profiles = device
         .profiles
         .into_iter()
-        .map(|profile| crate::model::audio_wire::Profile {
+        .map(|profile| Profile {
             key: audio::profile_key(&device_key, &profile.name),
             label: profile.description,
             mode: profile.mode,
@@ -236,7 +253,7 @@ fn device_snapshot(pairing: &PairingBroker, device: audio::AudioDevice) -> Optio
             priority: profile.priority,
         })
         .collect::<Vec<_>>();
-    Some(json!(crate::model::audio_wire::Device {
+    Some(Device {
         endpoints: device
             .endpoints
             .into_iter()
@@ -250,22 +267,19 @@ fn device_snapshot(pairing: &PairingBroker, device: audio::AudioDevice) -> Optio
         device_key,
         active_profile_key,
         profiles,
-    }))
+    })
 }
 
 fn endpoint_snapshot(
     device_key: &str,
     kind: &str,
     endpoint: Option<audio::AudioEndpoint>,
-) -> Option<crate::model::audio_wire::Endpoint> {
+) -> Option<Endpoint> {
     endpoint.map(|endpoint| node_snapshot(endpoint, audio::endpoint_key(device_key, kind)))
 }
 
-fn node_snapshot(
-    endpoint: audio::AudioEndpoint,
-    key: String,
-) -> crate::model::audio_wire::Endpoint {
-    crate::model::audio_wire::Endpoint {
+fn node_snapshot(endpoint: audio::AudioEndpoint, key: String) -> Endpoint {
+    Endpoint {
         key,
         kind: endpoint.kind,
         codec: endpoint.codec,

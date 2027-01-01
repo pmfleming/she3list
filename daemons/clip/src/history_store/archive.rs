@@ -6,7 +6,7 @@
 //! within each group (ordinary history, then favorites), so importing in file
 //! order preserves display order. Payloads are base64. Archives hold full
 //! clipboard content and are written private (0600), never over a file.
-use super::{HistoryStore, StorePolicy};
+use super::{HistoryStore, StorePolicy, contents::INLINE_BYTES};
 use crate::{
     backend::{BackendError, BackendResult, MAX_QUERY_LIMIT, invalid_data, operation_error},
     model::HistoryQuery,
@@ -46,7 +46,8 @@ pub struct ImportReport {
 }
 
 impl HistoryStore {
-    /// Write every entry to a new private archive at `path`.
+    /// Write every entry to a new private archive at `path`, but those that have lost their
+    /// content. Says how many it wrote.
     pub fn export(&self, path: &Path) -> BackendResult<usize> {
         let mut summaries = Vec::new();
         loop {
@@ -77,8 +78,18 @@ impl HistoryStore {
             },
         )?;
         // Pages list favorites first, newest first; write oldest first per group.
+        let mut lost = 0;
         for summary in summaries.iter().rev() {
-            let stored = self.get(&summary.id, None)?;
+            let stored = match self.get(&summary.id, None) {
+                // Without its file there is nothing to write. That is no reason to leave the
+                // others behind.
+                Err(error) if summary.byte_size > INLINE_BYTES as u64 && !self.is_closed() => {
+                    tracing::warn!(%error, "An entry without its content is not in the archive");
+                    lost += 1;
+                    continue;
+                }
+                stored => stored?,
+            };
             write_line(
                 &mut out,
                 &Entry {
@@ -90,7 +101,7 @@ impl HistoryStore {
         }
         out.flush().map_err(operation_error)?;
         out.get_ref().sync_all().map_err(operation_error)?;
-        Ok(summaries.len())
+        Ok(summaries.len() - lost)
     }
 
     /// Insert every archived entry under the store's own retention policy.
@@ -174,6 +185,23 @@ mod tests {
             })
             .unwrap();
         store
+    }
+
+    /// Without its content an entry is of no use, but the others are.
+    #[test]
+    fn an_entry_that_lost_its_content_file_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = store(dir.path());
+        source.insert("text/plain", &[b'a'; 70_000]).unwrap();
+        source.insert("text/plain", b"whole").unwrap();
+        let contents = std::fs::read_dir(dir.path().join("history.db-contents"));
+        let content = contents.unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_file(content).unwrap();
+        let archive = dir.path().join("history.jsonl");
+        assert_eq!(source.export(&archive).unwrap(), 1);
+        let written = std::fs::read_to_string(archive).unwrap();
+        assert!(written.contains(&STANDARD.encode(b"whole")));
+        source.shutdown().unwrap();
     }
 
     #[test]

@@ -11,9 +11,9 @@ the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 | `../framework` | `daemon-framework` | `shelllist-protocol-js`, `local-build` (tools) |
 | `app` | `app-daemon` | `app-daemon` |
 | `bar` | `bar-daemon` | five session daemons, `bar-battery-helper`, `bar-location-daemon` |
-| `bt` | `bt-daemon` | `bt-daemon`, including its RSSI helper |
+| `bt` | `bt-daemon` | `bt-daemon`; `bt-rssi-helper`, a process of its own with `CAP_NET_ADMIN` |
 | `clip` | `clip-daemon` | `clip-daemon` |
-| `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy` |
+| `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy`, `nm-portal-launch`, `nm-credential-migrate` |
 | `storage` | `storage-daemon` | `storage-daemon` |
 | `update` | `update-daemon` | `update-worker`, `ai-tools`, `shelllist-update-session` |
 
@@ -52,6 +52,10 @@ store allows it.
 Run nm's tests from `daemons/nm`, or pass `-- --test-threads=1`. They must run
 serially, and Cargo reads the setting in `daemons/nm/.cargo/config.toml` only
 when it starts in that directory.
+
+For bar, write `-p 'bar-[!a]*' -p 'bar-a[!p]*'`. The shorter `bar-*` also takes `bar-api`,
+whose tests change the order of the keys in every package of the same call, see
+[its README](../api/README.md).
 
 Do not run `cargo test --workspace -- --include-ignored`. Some ignored tests use
 the real user systemd manager, a compositor or hardware. The Nix builds run each

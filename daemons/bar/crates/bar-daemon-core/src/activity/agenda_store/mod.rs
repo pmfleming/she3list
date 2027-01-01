@@ -124,7 +124,7 @@ impl Store {
     }
     pub async fn create(&self, request_id: String, item: NewItem) -> Result<MutationResult> {
         model::identifier(&request_id)?;
-        item.validate_bounds()?;
+        model::validate_new(&item)?;
         self.call(move |db| {
             futures::executor::block_on(db.mutate(database::Mutation::Create { request_id, item }))
         })
@@ -139,7 +139,7 @@ impl Store {
     ) -> Result<MutationResult> {
         model::identifier(&request_id)?;
         model::identifier(&id)?;
-        patch.validate_bounds()?;
+        model::validate_patch(&patch)?;
         self.call(move |db| {
             futures::executor::block_on(db.mutate(database::Mutation::Patch {
                 request_id,

@@ -1,3 +1,4 @@
+use crate::model::HealthSubject;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -27,24 +28,6 @@ pub(crate) enum NetworkChange {
     /// Only this access point's properties. They reach the Wi-Fi status only
     /// while it is the access point the status shows.
     AccessPoint(String),
-}
-
-/// Which NetworkManager object reported a transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum HealthSubject {
-    Device,
-    ActiveConnection,
-    Vpn,
-}
-
-impl HealthSubject {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Device => "device",
-            Self::ActiveConnection => "connection",
-            Self::Vpn => "vpn",
-        }
-    }
 }
 
 /// One NetworkManager state transition, carried with the reason NetworkManager
@@ -272,7 +255,7 @@ fn health_signal(message: &zbus::Message) -> Option<HealthSignal> {
     let header = message.header();
     let subject = match (header.interface()?.as_str(), header.member()?.as_str()) {
         (DEVICE_IFACE, "StateChanged") => HealthSubject::Device,
-        (ACTIVE_CONNECTION_IFACE, "StateChanged") => HealthSubject::ActiveConnection,
+        (ACTIVE_CONNECTION_IFACE, "StateChanged") => HealthSubject::Connection,
         (VPN_CONNECTION_IFACE, "VpnStateChanged") => HealthSubject::Vpn,
         _ => return None,
     };
@@ -405,7 +388,7 @@ mod tests {
             (
                 ACTIVE_CONNECTION_IFACE,
                 "StateChanged",
-                HealthSubject::ActiveConnection,
+                HealthSubject::Connection,
                 None,
             ),
             (

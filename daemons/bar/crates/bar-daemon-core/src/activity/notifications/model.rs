@@ -1,56 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct NotificationActiveState {
-    pub available: bool,
-    pub revision: u64,
-    pub notifications: Vec<ActiveNotification>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub toast_decks: Vec<super::decks::ToastDeck>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct NotificationState {
-    pub available: bool,
-    pub count: u32,
-    pub dnd: bool,
-    pub dnd_until_unix_ms: Option<u64>,
-    pub inhibited: bool,
-    pub text: String,
-    pub tooltip: String,
-    pub alt: String,
-    pub class_name: String,
-    pub backend: String,
-    pub history_revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings: Option<super::settings::Settings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sharing: Option<super::sharing::Sharing>,
-    #[serde(default)]
-    pub app_policies: std::collections::BTreeMap<String, super::policy::AppPolicy>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NotificationAction {
-    pub key: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NotificationHints {
-    pub urgency: u8,
-    pub category: String,
-    pub desktop_entry: String,
-    pub image_path: String,
-    pub sound_name: String,
-    pub sound_file: String,
-    pub resident: bool,
-    pub transient: bool,
-    pub suppress_sound: bool,
-    pub image_data_present: bool,
-}
+pub(crate) use bar_api::notifications::{
+    DeleteConfirmation,
+    active::{ActiveNotification, NotificationAction, NotificationActiveState, NotificationHints},
+    history::HistoryNotification,
+    settings::NotificationState,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IncomingNotification {
@@ -76,56 +31,6 @@ pub(super) fn incoming(app: &str, summary: &str, body: &str) -> IncomingNotifica
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ActiveNotification {
-    pub id: u32,
-    #[serde(default)]
-    pub identity_icon: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub context_actions: Vec<super::context_actions::ContextAction>,
-    /// Frozen reading placeholder for a replaced card; never actionable.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub interaction_blocked: bool,
-    pub app_name: String,
-    pub app_icon: String,
-    pub summary: String,
-    pub body: String,
-    pub actions: Vec<NotificationAction>,
-    pub hints: NotificationHints,
-    pub created_unix_ms: u64,
-    pub updated_unix_ms: u64,
-    /// Protocol lifetime; None keeps the notification actionable in the center.
-    pub expires_unix_ms: Option<u64>,
-    #[serde(default = "default_toast_visible")]
-    pub toast_visible: bool,
-    #[serde(default)]
-    pub dnd_bypass: bool,
-    #[serde(default)]
-    pub toast_expires_unix_ms: Option<u64>,
-    pub group_key: String,
-    #[serde(default)]
-    pub source_monitor: String,
-    #[serde(default)]
-    pub snoozed_until_unix_ms: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct DeleteConfirmation {
-    pub token: String,
-    pub count: usize,
-    pub app_key: Option<String>,
-    pub selected: Option<super::history::Position>,
-    pub expires_unix_ms: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct HistoryNotification {
-    pub history_id: i64,
-    pub notification: ActiveNotification,
-    pub closed_unix_ms: Option<u64>,
-    pub close_reason: Option<u32>,
-}
-
 // Consume only due one-shot deadlines; absent/future deadlines remain intact.
 pub(super) fn take_due(deadline: &mut Option<u64>, now: u64) -> bool {
     deadline.take_if(|until| *until <= now).is_some()
@@ -137,8 +42,19 @@ pub(super) fn expire_flag(enabled: &mut bool, deadline: &mut Option<u64>, now: u
     expired
 }
 
-impl ActiveNotification {
-    pub(super) fn next_deadline(&self) -> Option<u64> {
+/// What the daemon does with a notification.
+pub(crate) trait Record: Sized {
+    fn next_deadline(&self) -> Option<u64>;
+    /// Return (woke, expired). Waking and protocol expiry can happen together;
+    /// a future snooze defers both protocol and popup expiry.
+    fn advance(&mut self, now: u64) -> (bool, bool);
+    fn app_key(&self) -> String;
+    fn from_incoming(id: u32, incoming: IncomingNotification, now: u64) -> Self;
+    fn replace_from(&mut self, incoming: IncomingNotification, now: u64);
+}
+
+impl Record for ActiveNotification {
+    fn next_deadline(&self) -> Option<u64> {
         self.snoozed_until_unix_ms.or_else(|| {
             self.expires_unix_ms
                 .into_iter()
@@ -147,9 +63,7 @@ impl ActiveNotification {
         })
     }
 
-    /// Return (woke, expired). Waking and protocol expiry can happen together;
-    /// a future snooze defers both protocol and popup expiry.
-    pub(super) fn advance(&mut self, now: u64) -> (bool, bool) {
+    fn advance(&mut self, now: u64) -> (bool, bool) {
         let woke = take_due(&mut self.snoozed_until_unix_ms, now);
         if self.snoozed_until_unix_ms.is_some() {
             return (false, false);
@@ -158,7 +72,7 @@ impl ActiveNotification {
         (woke, self.expires_unix_ms.is_some_and(|until| until <= now))
     }
 
-    pub(super) fn app_key(&self) -> String {
+    fn app_key(&self) -> String {
         super::identity::app_key(
             &self.hints.desktop_entry,
             &self.app_name,
@@ -167,7 +81,7 @@ impl ActiveNotification {
         )
     }
 
-    pub(crate) fn from_incoming(id: u32, incoming: IncomingNotification, now: u64) -> Self {
+    fn from_incoming(id: u32, incoming: IncomingNotification, now: u64) -> Self {
         let toast_timeout = effective_timeout_ms(incoming.expire_timeout, incoming.hints.urgency);
         // Default, non-transient notifications persist in the center. Explicit
         // client expiry and transient notifications still close on timeout.
@@ -212,7 +126,7 @@ impl ActiveNotification {
         record
     }
 
-    pub(crate) fn replace_from(&mut self, incoming: IncomingNotification, now: u64) {
+    fn replace_from(&mut self, incoming: IncomingNotification, now: u64) {
         let created = self.created_unix_ms;
         // Also an action-version fence: two replacements in one clock tick must
         // not let an old card execute a newly extracted target.
@@ -222,14 +136,6 @@ impl ActiveNotification {
         self.created_unix_ms = created;
         self.source_monitor = source_monitor;
     }
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
-}
-
-fn default_toast_visible() -> bool {
-    true
 }
 
 fn effective_timeout_ms(requested: i32, urgency: u8) -> Option<u64> {

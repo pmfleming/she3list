@@ -1,28 +1,44 @@
 //! Offline fixtures: real tracker transitions, store commits and v1 serializers.
-use super::{
-    read_wire,
-    sleep_wire::{self, Action, Failure, IdleRequest, KeepAwakeRequest},
-};
+use super::{answer, read_wire, sleep_wire};
 use crate::{
     model::PowerSleepState,
     sleep,
-    sleep_policy::{SleepPolicy, SleepPolicyState, critical},
+    sleep_policy::{SleepPolicyState, critical},
     state::StateStore,
 };
-use serde::{Serialize, de::DeserializeOwned};
+use bar_api::{
+    power::sleep::{
+        Action, CancelCritical, IdleRequest, KeepAwakeRequest, Reply, Request, SetPolicy,
+    },
+    replies::ErrorCode,
+};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-fn rejection<T: DeserializeOwned>(method: &str) -> Value {
-    super::decode_request::<T>(json!({"unexpected": true}), method)
-        .err()
-        .expect("unknown fields are rejected")
+fn rejection(method: &str) -> Value {
+    let error = Request::decode(method, json!({"unexpected": true}))
+        .expect_err("unknown fields are rejected");
+    super::refuse(method, error)
 }
 fn case(params: impl Serialize, success: Value, failed: Value, rejected: Option<Value>) -> Value {
     json!({"params": params, "success": success, "failed": failed, "rejected": rejected,
         "invalid_params": rejected.as_ref().map(|_| json!({"unexpected": true}))})
 }
-fn unavailable(failure: Failure) -> Value {
-    failure.reply(&anyhow::anyhow!("service unavailable").context("Sleep control rejected"))
+fn refused(code: ErrorCode, error: anyhow::Error) -> Value {
+    answer(Err::<Reply, _>(sleep_wire::failed(code)(error)))
+}
+fn unavailable(code: ErrorCode) -> Value {
+    refused(
+        code,
+        anyhow::anyhow!("service unavailable").context("Sleep control rejected"),
+    )
+}
+async fn publish(store: &StateStore, state: PowerSleepState, action: Option<Action>) -> Value {
+    let accepted = sleep_wire::publish(store, state, action).await;
+    answer(Ok(Reply::Accepted(accepted)))
+}
+fn policy_reply(state: SleepPolicyState) -> Value {
+    answer(Ok(SetPolicy::reply(state)))
 }
 fn initial_state() -> PowerSleepState {
     PowerSleepState {
@@ -77,8 +93,7 @@ pub(super) async fn fixture() -> Value {
                     .into_value(),
                 );
                 if name == "accepted" {
-                    acknowledged =
-                        Some(sleep_wire::publish(&store, initial_state(), Some(action)).await);
+                    acknowledged = Some(publish(&store, initial_state(), Some(action)).await);
                 }
             }
             recovery.insert(
@@ -88,15 +103,23 @@ pub(super) async fn fixture() -> Value {
         }
         let success = match acknowledged {
             Some(reply) => reply,
-            None => sleep_wire::publish(&store, initial_state(), Some(action)).await,
+            None => publish(&store, initial_state(), Some(action)).await,
         };
-        let mut example = case(json!({}), success, unavailable(Failure::Operation), None);
+        let mut example = case(
+            json!({}),
+            success,
+            unavailable(ErrorCode::PowerSleepOperationFailed),
+            None,
+        );
         if !lifecycle.is_empty() {
             let message = store
                 .read(|s| s.power_sleep.operation.error.clone())
                 .await
                 .unwrap();
-            example["uncertain"] = Failure::Operation.reply(&anyhow::anyhow!(message));
+            example["uncertain"] = refused(
+                ErrorCode::PowerSleepOperationFailed,
+                anyhow::anyhow!(message),
+            );
             events.insert(action.as_str().into(), Value::Object(lifecycle));
         }
         replies.insert(format!("powerSleep.{}", action.as_str()), example);
@@ -108,9 +131,9 @@ pub(super) async fn fixture() -> Value {
         "powerSleep.setKeepAwake".into(),
         case(
             KeepAwakeRequest { enabled: true },
-            sleep_wire::publish(&store, awake, None).await,
-            unavailable(Failure::KeepAwake),
-            Some(rejection::<KeepAwakeRequest>("powerSleep.setKeepAwake")),
+            publish(&store, awake, None).await,
+            unavailable(ErrorCode::KeepAwakeFailed),
+            Some(rejection("powerSleep.setKeepAwake")),
         ),
     );
     let accepted = sleep::contract_operations("suspend")
@@ -127,9 +150,9 @@ pub(super) async fn fixture() -> Value {
                 generation: "generation-example".into(),
                 episode: 1,
             },
-            sleep_wire::publish(&store, initial_state(), None).await,
-            unavailable(Failure::Automatic),
-            Some(rejection::<IdleRequest>("powerSleep.idle")),
+            publish(&store, initial_state(), None).await,
+            unavailable(ErrorCode::AutomaticSleepFailed),
+            Some(rejection("powerSleep.idle")),
         ),
     );
 
@@ -141,9 +164,9 @@ pub(super) async fn fixture() -> Value {
         "powerSleep.setPolicy".into(),
         case(
             requested,
-            sleep_wire::policy_result(Ok(updated), Failure::Policy),
-            unavailable(Failure::Policy),
-            Some(rejection::<SleepPolicy>("powerSleep.setPolicy")),
+            policy_reply(updated),
+            unavailable(ErrorCode::SleepPolicyFailed),
+            Some(rejection("powerSleep.setPolicy")),
         ),
     );
     let mut updated = policy.clone();
@@ -152,11 +175,9 @@ pub(super) async fn fixture() -> Value {
         "powerSleep.setCriticalPolicy".into(),
         case(
             updated.policy.critical_battery,
-            sleep_wire::policy_result(Ok(updated), Failure::CriticalPolicy),
-            unavailable(Failure::CriticalPolicy),
-            Some(rejection::<critical::Policy>(
-                "powerSleep.setCriticalPolicy",
-            )),
+            policy_reply(updated),
+            unavailable(ErrorCode::CriticalBatteryPolicyFailed),
+            Some(rejection("powerSleep.setCriticalPolicy")),
         ),
     );
 
@@ -174,14 +195,16 @@ pub(super) async fn fixture() -> Value {
     let cancelled_event =
         read_wire::Event::changed("subscription-example", changes.recv().await.unwrap())
             .into_value();
-    let cancelled = initial.read(|s| sleep_wire::policy(&s.sleep_policy)).await;
+    let cancelled = answer(Ok(CancelCritical::reply(
+        initial.read(|s| s.sleep_policy.clone()).await,
+    )));
     let no_countdown = critical::cancellation_state("armed").unwrap_err();
     replies.insert(
         "powerSleep.cancelCritical".into(),
         case(
             json!({}),
             cancelled,
-            Failure::CriticalCancel.reply(&no_countdown),
+            refused(ErrorCode::CriticalBatteryCancelFailed, no_countdown),
             None,
         ),
     );

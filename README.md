@@ -6,13 +6,27 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | Folder | What it is | Read first |
 |---|---|---|
 | `framework/` | What the daemons share: protocol, D-Bus transport, Hyprland client, search. | |
-| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app` and `clip`. | [api/README.md](api/README.md) |
+| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app`, `bt`, `clip`, `nm` and most of `bar`. | [api/README.md](api/README.md) |
 | `daemons/` | One folder for each daemon: `app`, `bar`, `bt`, `clip`, `nm`, `storage`, `update`. | [daemons/README.md](daemons/README.md) |
 | `store/` | The project database as a crate: a Turso file for each daemon, or one file that several processes share. | [store/README.md](store/README.md) |
 | `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
 | `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
+| `proofs/` | The Lean proofs of the contracts, and the owner's signed approvals. | [proofs/README.md](proofs/README.md) |
 | `docs/` | What the owner decided, and when. It outranks the other documents. | [docs/decisions.md](docs/decisions.md) |
+
+## Where it stands
+
+The daemons run today under an older shell written in QML; this one replaces it panel
+by panel. The panels in `ui/` run on made-up daemons and do not talk to the real ones
+yet. Only `x86_64-linux` is built, and you need Nix with flakes. The tests in
+`ui/nested` start the Hyprland that the host has installed.
+
+There is no hosted CI. `nix flake check`, run by hand, builds and tests the framework,
+the daemons, `api/` and the user interface. It leaves out `store/`, `lenses/` and the
+nested desktop, and holds only `ui/` to Clippy and `cargo fmt`. The flake also has
+`nixosModules` and `homeManagerModules`; [daemons/README.md](daemons/README.md#nix-outputs)
+says how they are named.
 
 ## Two rules
 
@@ -41,10 +55,10 @@ nix develop -c cargo test --profile store --locked -p app-daemon    # keeps its 
 nix develop -c sh -c 'cd daemons/nm && cargo test --locked'    # one test at a time
 nix develop -c cargo test --locked -p update-worker -p shelllist-update-session \
     -p shelllist-update-status -p shelllist-update-store
-nix develop -c cargo test --locked -p 'bar-*'
+nix develop -c cargo test --locked -p 'bar-[!a]*' -p 'bar-a[!p]*'    # all of bar, but not bar-api
 
 # Socket messages: a call of its own, never together with the daemon
-nix develop -c cargo test --locked -p app-api           # or clip-api
+nix develop -c cargo test --locked -p app-api           # or bar-api, bt-api, clip-api, nm-api
 
 # Store: a profile that optimises the engine, which is too slow otherwise
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
@@ -68,7 +82,7 @@ As packages, with tests in a sandbox:
 nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
-nix build .#checks.x86_64-linux.{app,clip}-api
+nix build .#checks.x86_64-linux.{app,bar,bt,clip,nm}-api
 nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
@@ -78,16 +92,17 @@ nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-re
 
 The proof tools (Lean, Aeneas, Kani) are a flake of their own in
 `lenses/tv/toolchain`, because they are large and have their own pins; `tv` builds
-them when it needs them. The proofs live in a repository of their own.
+them when it needs them. The proofs are in `proofs/`, where `tv` finds them.
 
 ```sh
-export TV_LEDGER=… TV_PROOFS=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
+export TV_LEDGER=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
 nix develop -c target/release/tv scan
 nix develop -c target/release/tv prove
 nix develop .#everything -c target/release/tv gate
 ```
 
-`tv prove` also writes the generated Lean files into the proof repository. `tv test`
+`tv prove` also writes the generated Lean files into `proofs/`. They are committed with
+the code they were made from. Only the owner approves or retires a contract. `tv test`
 and `tv gate` run the tests of every package, one after the other. They need
 the shell called `everything`, which has the libraries of the daemons and of GPUI. The
 first run compiles everything, which takes a while and tens of gigabytes.
@@ -101,7 +116,10 @@ Cargo reads these from the root `Cargo.toml` only.
   which `app` uses too. `kit-core`, `store-logic` and the cores of the
   panels stop at a number that overflows, in every profile: the proofs of the first two
   assume it, and the cores are written to be proved.
-- **Turso** is pinned there once, for everybody, with two patched crates from
-  `daemons/clip/vendor`.
-- **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that
-  the lens checks as workspaces of their own.
+- **Turso** is pinned there once, for everybody, as it is published.
+- **Outside the workspace** is `lenses/tv/examples`, samples that the lens checks as
+  workspaces of their own.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Other people's parts and their terms: [THIRD-PARTY.md](THIRD-PARTY.md).

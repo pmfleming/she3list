@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashMap, fs::File, io::Read, os::unix::fs::PermissionsExt, path::Path};
 
+use crate::Config;
+
 #[derive(Default)]
 pub(super) struct Catalog(HashMap<[u8; 3], Model>);
 #[derive(Deserialize)]
@@ -18,11 +20,11 @@ pub(super) struct Model {
 }
 
 impl Catalog {
-    pub fn load_default() -> Result<Self> {
-        let path = std::env::var_os("BT_DAEMON_FAST_PAIR_METADATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/etc/bluetooth/fast-pair-models.json".into());
-        Self::load(&path)
+    pub fn configured(config: &Config) -> Result<Self> {
+        match &config.fast_pair_models {
+            Some(path) => Self::load(path),
+            None => Ok(Self::default()),
+        }
     }
     fn load(path: &Path) -> Result<Self> {
         let file = match File::open(path) {
@@ -79,7 +81,7 @@ impl Catalog {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Advertisement {
     pub model_id: [u8; 3],
-    pub capabilities: Option<crate::model::FastPairAdvertisementCapabilities>,
+    pub capabilities: Option<bt_api::model::FastPairAdvertisementCapabilities>,
 }
 
 /// Parse legacy Model ID data or GFPS 3.3.1 LE Audio Sharing data.
@@ -110,7 +112,7 @@ pub(super) fn advertisement(data: &[u8]) -> Option<Advertisement> {
             0 | 2 => return None,
             7 => model_id.replace(value.try_into().ok()?).is_some(),
             8 => capabilities
-                .replace(crate::model::FastPairAdvertisementCapabilities {
+                .replace(bt_api::model::FastPairAdvertisementCapabilities {
                     le_audio_sharing: value[0] & 2 != 0,
                     factory_new: value[0] & 1 != 0,
                 })

@@ -3,6 +3,7 @@ use super::{
     agenda_projection::{Projection, date},
     agenda_store::model::*,
 };
+use bar_api::activity::agenda::{ListRequest, MarkersRequest, SourceDiagnostics};
 use serde_json::json;
 fn record(id: &str, kind: ItemKind, completed: bool, schedule: Schedule) -> Record {
     Record {

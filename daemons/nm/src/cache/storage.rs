@@ -6,12 +6,10 @@ use std::sync::atomic::AtomicU64;
 
 use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
-use shelllist_daemon_core::{XdgRoot, resolve_xdg_root};
 
 use super::CacheRead;
 use crate::generated::{CACHE_MAX_BYTES, HISTORY_MAX_BYTES, HISTORY_ROTATIONS};
 
-const CACHE_DIR_NAME: &str = "nm-daemon";
 const LOCK_FILE_NAME: &str = ".storage.lock";
 
 #[cfg(test)]
@@ -23,12 +21,8 @@ pub(super) struct Repository {
 }
 
 impl Repository {
-    pub(super) fn runtime() -> Self {
-        Self { root: cache_dir() }
-    }
-
-    pub(super) fn state() -> Self {
-        Self { root: state_dir() }
+    pub(super) fn new(root: PathBuf) -> Self {
+        Self { root }
     }
 
     pub(super) fn path(&self, name: &str) -> PathBuf {
@@ -357,36 +351,6 @@ fn set_private_file_permissions(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_private_file_permissions(_: &Path) -> Result<()> {
     Ok(())
-}
-
-pub(crate) fn log_path() -> PathBuf {
-    cache_dir().join("nm-daemon.log")
-}
-
-pub(crate) fn log_database_path() -> PathBuf {
-    state_dir().join("logs-turso-v1.db")
-}
-
-fn cache_dir() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(runtime_dir) => PathBuf::from(runtime_dir).join(CACHE_DIR_NAME),
-        None => std::env::temp_dir().join(format!("{CACHE_DIR_NAME}-{}", current_user_id())),
-    }
-}
-
-fn state_dir() -> PathBuf {
-    resolve_xdg_root(XdgRoot::State).map_or_else(cache_dir, |root| root.join(CACHE_DIR_NAME))
-}
-
-fn current_user_id() -> u32 {
-    #[cfg(unix)]
-    {
-        current_euid()
-    }
-    #[cfg(not(unix))]
-    {
-        0
-    }
 }
 
 #[cfg(test)]

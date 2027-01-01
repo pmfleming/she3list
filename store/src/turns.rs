@@ -139,6 +139,19 @@ fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<
     }
 }
 
+/// Leave no log behind when the store ends, if nobody is reading: whoever then
+/// puts a backup in the place of the database has no log of the old one beside
+/// it. Only for a file that no other process has open.
+pub(crate) fn leave_no_log(connection: &Connection, layout: &Layout) -> Result<(), EngineError> {
+    if layout.only.is_none() || files::length(&layout.log()) == 0 {
+        return Ok(());
+    }
+    match Lock::exclusive_within(&layout.readers(), Duration::from_millis(100), || false)? {
+        Some(_alone) => engine::empty_log(connection),
+        None => Ok(()),
+    }
+}
+
 /// Move the log into the database if it has grown. If somebody is reading, it
 /// may just grow on until the next write.
 pub(crate) fn tidy(

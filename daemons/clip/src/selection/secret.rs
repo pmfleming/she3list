@@ -31,7 +31,7 @@ const MIMES: &[&str] = &[
     "x-kde-passwordManagerHint",
     "application/x-shelllist-sensitive",
 ];
-static OWNERS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static OWNERS: AtomicUsize = AtomicUsize::new(0);
 struct Admission;
 impl Drop for Admission {
     fn drop(&mut self) {

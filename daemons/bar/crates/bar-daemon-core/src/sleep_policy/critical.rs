@@ -9,42 +9,19 @@ use crate::{
     state::StateStore,
 };
 use anyhow::{Context, Result, bail};
+pub(crate) use bar_api::power::sleep::{CriticalPolicy as Policy, CriticalState as State};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct Policy {
-    pub enabled: bool,
-    pub percent: u8,
-    pub grace_seconds: u32,
-}
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            percent: 5,
-            grace_seconds: 60,
-        }
-    }
-}
-impl Policy {
-    pub(super) fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            (1..=20).contains(&self.percent) && (30..=300).contains(&self.grace_seconds),
-            "critical battery requires 1–20 percent and a 30–300 second grace period"
-        );
-        Ok(())
-    }
-}
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct State {
-    pub phase: String,
-    pub remaining_seconds: u32,
-    pub error: Option<String>,
+pub(super) fn validate_policy(policy: &Policy) -> Result<()> {
+    anyhow::ensure!(
+        (1..=20).contains(&policy.percent) && (30..=300).contains(&policy.grace_seconds),
+        "critical battery requires 1–20 percent and a 30–300 second grace period"
+    );
+    Ok(())
 }
 static CANCELLATION: AtomicU64 = AtomicU64::new(0);
 static RECOVERY_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -289,7 +266,7 @@ pub(crate) async fn set_policy(
     policy: Policy,
     store: &StateStore,
 ) -> Result<super::SleepPolicyState> {
-    policy.validate()?;
+    validate_policy(&policy)?;
     let _guard = tokio::time::timeout(Duration::from_secs(3), super::POLICY_WRITE.lock())
         .await
         .map_err(|_| anyhow::anyhow!("sleep policy is busy"))?;
@@ -712,7 +689,7 @@ mod tests {
                 ..policy()
             },
         ] {
-            assert!(p.validate().is_err());
+            assert!(super::validate_policy(&p).is_err());
         }
         let mut e = Engine::default();
         e.observe(&policy(), low(), 0, 0);

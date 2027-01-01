@@ -45,8 +45,7 @@ fn enable(store: &HistoryStore) {
 }
 
 fn large_payload() -> Vec<u8> {
-    // Invalid UTF-8 avoids duplicating 16 MiB into the textual search index, but
-    // still exercises real BLOB overflow pages and WAL transaction framing.
+    // Not a text, so that no search finds anything in it.
     (0..LARGE_BYTES)
         .map(|n| ((n * 31 + 255) % 256) as u8)
         .collect()
@@ -201,6 +200,13 @@ fn number(root: &Path, name: &str) -> u64 {
         .parse()
         .unwrap()
 }
+/// The sizes of the content files.
+fn contents(root: &Path) -> Vec<u64> {
+    fs::read_dir(root.join("history.db-contents"))
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .collect()
+}
 fn file_len(path: &Path) -> u64 {
     fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
@@ -254,19 +260,16 @@ fn uncommitted_sql_transaction_is_discarded_after_process_exit() {
 }
 
 #[test]
-fn sigkill_during_large_wal_write_recovers_one_whole_transaction() {
+fn sigkill_during_a_large_write_leaves_the_whole_content_or_the_old_one() {
     let fixture = Fixture::new();
     let root = fixture.dir.path();
     let mut child = FaultChild::spawn("large-write", root);
     child.wait_for(|| root.join("ready-revision").exists());
     let before = number(root, "ready-revision");
-    let wal = root.join("history.db-wal");
-    let old_len = file_len(&wal);
     marker(root, "go", "go");
-    // Synchronize on actual database IO, not a sleep pretending to hit COMMIT.
-    // Public APIs cannot expose the exact commit instruction: this kills during
-    // a large transaction's WAL write, possibly just after its commit record.
-    child.wait_for(|| file_len(&wal) > old_len + 64 * 1024);
+    // Synchronize on the actual write, not on a sleep: the content goes to its file
+    // before the row names it, so this kills in the middle of the file.
+    child.wait_for(|| contents(root).iter().any(|size| *size > 64 * 1024));
     child.child.kill().unwrap();
     assert_eq!(child.wait().signal(), Some(9));
     let acknowledged = root.join("large-ack").exists();
@@ -303,6 +306,8 @@ fn sigkill_during_large_wal_write_recovers_one_whole_transaction() {
             assert_eq!(number(root, "large-ack"), before + 1);
         }
     }
+    let kept = u64::from(recovered.bytes != OLD) * LARGE_BYTES as u64;
+    assert_eq!(contents(root).iter().sum::<u64>(), kept, "no file is left");
     store.shutdown().unwrap();
 }
 
@@ -348,20 +353,24 @@ fn corrupt_database_is_refused_without_deleting_or_replacing_evidence() {
 
 #[test]
 fn file_size_write_failure_is_not_acknowledged_and_preserves_last_commit() {
-    let fixture = Fixture::new();
-    FaultChild::spawn("file-size-limit", fixture.dir.path()).abrupt_exit();
-    let root = fixture.dir.path();
-    assert!(
-        root.join("efbig-observed").exists(),
-        "must reach a real kernel EFBIG"
-    );
-    assert!(
-        root.join("write-rejected").exists(),
-        "storage API must report failure"
-    );
-    let store = HistoryStore::open(&fixture.path()).unwrap();
-    fixture.assert_old(&store, number(root, "ready-revision"));
-    store.shutdown().unwrap();
+    // A content in a file, and the largest one in a row.
+    for mode in ["file-size-limit", "file-size-limit-row"] {
+        let fixture = Fixture::new();
+        FaultChild::spawn(mode, fixture.dir.path()).abrupt_exit();
+        let root = fixture.dir.path();
+        assert!(
+            root.join("efbig-observed").exists(),
+            "must reach a real kernel EFBIG"
+        );
+        assert!(
+            root.join("write-rejected").exists(),
+            "storage API must report failure"
+        );
+        let store = HistoryStore::open(&fixture.path()).unwrap();
+        fixture.assert_old(&store, number(root, "ready-revision"));
+        assert!(contents(root).is_empty());
+        store.shutdown().unwrap();
+    }
 }
 
 /// Invoked as the sole test in a subprocess. A normal suite run does nothing;
@@ -390,7 +399,6 @@ fn fault_subprocess() {
         "uncommitted" => block_on(async {
             let database = turso::Builder::new_local(path.to_str().unwrap())
                 .with_io(turso::IoBackend::Syscall)
-                .experimental_index_method(true)
                 .build()
                 .await
                 .unwrap();
@@ -401,18 +409,17 @@ fn fault_subprocess() {
             let id = fs::read_to_string(root.join("entry-id")).unwrap();
             let sibling = fs::read_to_string(root.join("sibling-id")).unwrap();
             conn.execute(
-                "UPDATE payloads SET bytes=?1 WHERE entry_id=?2",
-                turso::params![large_payload(), id.clone()],
+                "UPDATE payloads SET bytes=?1 WHERE n=(SELECT n FROM entries WHERE id=?2)",
+                turso::params![&b"uncommittedmarker"[..], id.clone()],
             )
             .await
             .unwrap();
             conn.execute(
                 "UPDATE entries SET byte_size=?1,revision=revision+100 WHERE id=?2",
-                turso::params![LARGE_BYTES as i64, id.clone()],
+                turso::params![17, id],
             )
             .await
             .unwrap();
-            conn.execute("UPDATE search_content SET content='uncommittedmarker',indexed_content='uncommittedmarker' WHERE entry_id=?1", [id]).await.unwrap();
             conn.execute("DELETE FROM entries WHERE id=?1", [sibling])
                 .await
                 .unwrap();
@@ -434,12 +441,15 @@ fn fault_subprocess() {
             );
             std::process::exit(ABRUPT_EXIT); // No implicit rollback on Drop.
         }),
-        "large-write" | "file-size-limit" => {
+        "large-write" | "file-size-limit" | "file-size-limit-row" => {
             let store = HistoryStore::open(&path).unwrap();
             enable(&store);
             let id = fs::read_to_string(root.join("entry-id")).unwrap();
             let revision = store.get(&id, None).unwrap().summary.revision;
-            let bytes = large_payload();
+            let mut bytes = large_payload();
+            if mode == "file-size-limit-row" {
+                bytes.truncate(64 * 1024);
+            }
             marker(&root, "ready-revision", store.revision().unwrap());
             if mode == "large-write" {
                 let deadline = Instant::now() + TIMEOUT;
@@ -486,12 +496,10 @@ fn file_size_failure(store: &HistoryStore, root: &Path, id: &str, revision: u64,
         Signal::XFSZ.as_raw(),
     ))
     .unwrap();
-    let limit =
-        file_len(&root.join("history.db")).max(file_len(&root.join("history.db-wal"))) + 128 * 1024;
-    assert!(
-        limit < bytes.len() as u64 / 2,
-        "limit must make this BLOB commit impossible"
-    );
+    // Either a new file or the end of the log gets the bytes, and neither has the room.
+    let room = 16 * 1024;
+    assert!(bytes.len() > room, "limit must make this write impossible");
+    let limit = file_len(&root.join("history.db-wal")) + room as u64;
     let original = getrlimit(Resource::Fsize);
     setrlimit(
         Resource::Fsize,

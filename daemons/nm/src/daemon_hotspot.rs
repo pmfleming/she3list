@@ -2,45 +2,37 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use nm_api::events::{HotspotEvent, Phase};
+use nm_api::params::HotspotStartParams;
+use nm_api::registry::Stream;
+use nm_api::replies::Started;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
 use crate::application::Application;
-use crate::daemon_event::{OperationEvents, started_response};
+use crate::daemon_event::{Endings, OperationEvents, started};
 use crate::daemon_runtime::{DaemonRuntime, TaskKind};
 use crate::error::ErrorOperation;
 use crate::model::{HotspotSecurity, WifiBand};
 use crate::nm::HotspotRequest;
-use crate::protocol::{Method, Stream};
 
-const STREAM: Stream = Stream::Hotspot;
+const ENDINGS: Endings<HotspotEvent> = Endings {
+    operation: ErrorOperation::HotspotOperation,
+    failed: HotspotEvent::Failed,
+    cancelled: HotspotEvent::Cancelled,
+    cancellation_message: "Hotspot start was cancelled",
+};
 
-/// Hotspot start parameters. `passphrase` only ever arrives over the protected
-/// D-Bus/JSON transport and is never logged or echoed into events.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct HotspotStartParams {
-    ssid: Option<String>,
-    passphrase: Option<String>,
-    security: Option<HotspotSecurity>,
-    band: Option<WifiBand>,
-    channel: Option<u32>,
-    hidden: bool,
-    device: Option<String>,
-}
-
-impl From<HotspotStartParams> for HotspotRequest {
-    fn from(params: HotspotStartParams) -> Self {
-        Self {
-            ssid: params.ssid.filter(|ssid| !ssid.is_empty()),
-            passphrase: params.passphrase.filter(|value| !value.is_empty()),
-            security: params.security.unwrap_or(HotspotSecurity::WpaPsk),
-            band: params.band.unwrap_or(WifiBand::Auto),
-            channel: params.channel.filter(|channel| *channel > 0),
-            hidden: params.hidden,
-            device: params.device.filter(|device| !device.is_empty()),
-        }
+/// The passphrase only ever arrives over the protected D-Bus/JSON transport and is never
+/// logged.
+fn hotspot_request(params: HotspotStartParams) -> HotspotRequest {
+    HotspotRequest {
+        ssid: params.ssid.filter(|ssid| !ssid.is_empty()),
+        passphrase: params.passphrase.filter(|value| !value.is_empty()),
+        security: params.security.unwrap_or(HotspotSecurity::WpaPsk),
+        band: params.band.unwrap_or(WifiBand::Auto),
+        channel: params.channel.filter(|channel| *channel > 0),
+        hidden: params.hidden,
+        device: params.device.filter(|device| !device.is_empty()),
     }
 }
 
@@ -49,8 +41,8 @@ pub(crate) fn start(
     params: HotspotStartParams,
     owner: Option<String>,
     emitter: SignalEmitter<'static>,
-) -> Result<Value> {
-    let request = HotspotRequest::from(params);
+) -> Result<Started> {
+    let request = hotspot_request(params);
     let request_id = runtime.start_cancellable(
         "hotspot",
         TaskKind::Hotspot,
@@ -60,13 +52,11 @@ pub(crate) fn start(
             run_hotspot_worker(nm, request_id, &request, cancellation, &emitter);
         },
     )?;
-    started_response(
-        Method::HotspotStart,
-        STREAM,
-        &request_id,
+    Ok(started(
+        Stream::Hotspot,
+        request_id,
         "Hotspot start requested; listen for Event('hotspot', event_json) signals",
-        json!({}),
-    )
+    ))
 }
 
 fn run_hotspot_worker(
@@ -76,9 +66,13 @@ fn run_hotspot_worker(
     cancellation: &AtomicBool,
     emitter: &SignalEmitter<'static>,
 ) {
-    let events = OperationEvents::new(emitter, STREAM, request_id);
-    events.phase("started", "preparing");
-    events.phase("progress", "activating");
+    let events = OperationEvents::new(emitter, request_id);
+    events.event(HotspotEvent::Started {
+        phase: Phase::Preparing,
+    });
+    events.event(HotspotEvent::Progress {
+        phase: Phase::Activating,
+    });
 
     let result = Application::new(nm)
         .start_hotspot(request, Some(cancellation))
@@ -97,15 +91,16 @@ fn run_hotspot_worker(
         result,
         cancellation,
         stop,
-        ErrorOperation::HotspotOperation,
-        "Hotspot start was cancelled",
+        |result| HotspotEvent::Succeeded {
+            phase: Phase::Complete,
+            result: Box::new(result),
+        },
+        &ENDINGS,
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::HotspotStartParams;
-
     #[test]
     fn late_cancellation_stops_the_hotspot_and_emits_only_cancelled() -> anyhow::Result<()> {
         use crate::test_support::workflows::{ACTIVE, FakeNm, Outcome, isolated};
@@ -117,10 +112,9 @@ mod tests {
             || {
                 let fake = FakeNm::new([Outcome::CancelOnSuccess], false)?;
                 let cancellation = fake.cancellation();
-                let request = serde_json::from_str::<HotspotStartParams>(
+                let request = super::hotspot_request(serde_json::from_str(
                     r#"{"ssid":"Test","passphrase":"test password"}"#,
-                )?
-                .into();
+                )?);
                 let event = fake.terminal_event(|emitter| {
                     super::run_hotspot_worker(
                         &fake.nm,

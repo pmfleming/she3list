@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use bt_api::audio::EndpointKind;
 use pipewire as pw;
 use pw::{
     device::Device,
@@ -25,7 +26,7 @@ mod route;
 mod wait;
 use profile::parse_profile;
 pub use profile::set_profile;
-pub use route::{DefaultRouteOutcome, set_default_node};
+pub use route::set_default_node;
 use wait::Completion;
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -273,9 +274,54 @@ fn bind_monitor_object(
     Ok(())
 }
 
-/// Run the blocking PipeWire change monitor until its connection ends.
-/// Invoke on a dedicated thread; callbacks should return promptly.
-pub fn monitor(on_change: ChangeCallback) -> Result<()> {
+/// Ends [`monitor`] from another thread.
+#[derive(Default)]
+pub struct MonitorStop {
+    state: std::sync::Mutex<Stopping>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Stopping {
+    requested: bool,
+    /// Wakes the loop that runs now.
+    running: Option<pw::channel::Sender<()>>,
+}
+
+impl MonitorStop {
+    fn state(&self) -> std::sync::MutexGuard<'_, Stopping> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn request(&self) {
+        let mut state = self.state();
+        state.requested = true;
+        if let Some(running) = state.running.take() {
+            let _ = running.send(());
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits for the request, but no longer than `limit`, and says whether it was made.
+    pub fn requested_within(&self, limit: Duration) -> bool {
+        self.changed
+            .wait_timeout_while(self.state(), limit, |state| !state.requested)
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .requested
+    }
+
+    /// False if the request was made already.
+    fn wakes(&self, running: pw::channel::Sender<()>) -> bool {
+        let mut state = self.state();
+        state.running = Some(running);
+        !state.requested
+    }
+}
+
+/// Run the blocking PipeWire change monitor until its connection ends or `stop` is
+/// requested. Invoke on a dedicated thread; callbacks should return promptly.
+pub fn monitor(on_change: ChangeCallback, stop: &MonitorStop) -> Result<()> {
     let PipewireSession {
         main_loop,
         core,
@@ -334,6 +380,12 @@ pub fn monitor(on_change: ChangeCallback) -> Result<()> {
             }
         })
         .register();
+    let (sender, receiver) = pw::channel::channel();
+    let stopped_loop = main_loop.clone();
+    let _stop = receiver.attach(main_loop.loop_(), move |()| stopped_loop.quit());
+    if !stop.wakes(sender) {
+        return Ok(());
+    }
     main_loop.run();
     anyhow::bail!(
         failed
@@ -630,6 +682,12 @@ fn object_matches(global: &Global<'_>, id: u32, serial: Option<u64>) -> bool {
             == serial
 }
 
+/// The properties that an `info` event brings. A device that changed in another way sends an
+/// empty list of them, which says nothing of which device it is.
+fn told(properties: Option<&DictRef>) -> Option<&DictRef> {
+    properties.filter(|properties| properties.iter().next().is_some())
+}
+
 fn device_properties_match(adapter: &str, address: &str, properties: &DictRef) -> bool {
     properties
         .get("api.bluez5.address")
@@ -754,25 +812,6 @@ fn common_codec(endpoints: &[AudioEndpoint]) -> Option<&str> {
     let mut codecs = endpoints.iter().filter_map(|node| node.codec.as_deref());
     let first = codecs.next()?;
     codecs.all(|codec| codec == first).then_some(first)
-}
-
-/// Logical input/output direction; internal transport nodes are not selectable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub enum EndpointKind {
-    Sink,
-    Source,
-}
-
-impl EndpointKind {
-    /// Stable API name for endpoint keys and snapshots.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sink => "sink",
-            Self::Source => "source",
-        }
-    }
 }
 
 fn endpoint_kind(media_class: Option<&str>) -> Option<EndpointKind> {

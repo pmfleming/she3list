@@ -2,36 +2,15 @@
 //! The FD is released on disconnect, task cancellation, inactive session, or
 //! System policy, restoring the administrator's logind policy automatically.
 use anyhow::{Context, Result, bail};
+use bar_api::power::sleep::{LidAction, LidState};
 use futures::StreamExt;
-use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, sleep_until};
 
-use super::{POLICY_WRITE, SleepPolicy, base_config, load, perform_profile, plugged};
+use super::{POLICY_WRITE, PolicyRules, SleepPolicy, base_config, load, perform_profile, plugged};
 use crate::{model::PowerSleepState, sleep as power_sleep, state::StateStore};
 
 type ActionResult = Result<Option<PowerSleepState>>;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum LidAction {
-    #[default]
-    System,
-    Ignore,
-    Lock,
-    Suspend,
-    Hibernate,
-    Profile,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct LidState {
-    #[serde(default)]
-    pub closed: Option<bool>,
-    pub available: bool,
-    pub managed: bool,
-    pub error: Option<String>,
-}
 
 #[derive(Default)]
 struct LidEdge {

@@ -256,6 +256,7 @@ fn control(names: &mut Names, kind: &str, d: &[String]) -> Control {
                         id: OptionId(names.id(p[0])),
                         name: Label(names.id(p[1])),
                         asleep: p[2] == "1",
+                        why: None,
                     }
                 })
                 .collect(),
@@ -352,6 +353,7 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
         } else {
             Some(SearchBox {
                 asleep: search[0] == "1",
+                why: None,
                 text: text(&search[1]),
             })
         },

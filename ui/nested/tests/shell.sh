@@ -48,17 +48,19 @@ expect "it kept the keyboard" grabbing true
 send key Right; sleep 0.4
 same "and wide again" "$(panel_size)" 1040x656
 
-# The engine passes Escape on from an empty search, and from a panel without rows.
-# In the list the key is its own: it folds the page, and after that does nothing.
+# Escape leads one step outwards: out of the page, then out of the panel.
 send key Escape; sleep 0.4
 same "Escape in the list folds the page" "$(panel_size)" 453x656
-send key Escape; sleep 0.4
-expect "canary: a second Escape there does nothing, the engine keeps it" panel true
+expect "and leaves the panel open" panel true
+send key Escape
+expect "a second Escape closes the panel" closed Asked
+expect "which is gone" panel false
+send key super+F10
+expect "the shortcut opens it" grabbing true
 send key Up
 expect "the search is over the first row" at search
 send key Escape
-expect "Escape closes the panel" closed Asked
-expect "which is gone" panel false
+expect "Escape in the empty search closes it too" panel false
 send type a
 send key super+F10
 expect "it opens again" grabbing true

@@ -13,7 +13,7 @@ use tv::approval::{self, Signers};
 use tv::evidence::Approvals;
 use tv::kani::KaniBounded;
 use tv::lean::LeanKernel;
-use tv::prove::Prover;
+use tv::prove::{Named, PROOFS_VARIABLE, Prover};
 use tv::scan::{Scan, SpecNow};
 use tv::status::{self, View};
 use tv::tools::Tools;
@@ -67,9 +67,9 @@ enum Command {
     Prove {
         /// Only these specifications
         ids: Vec<String>,
-        /// The repository with the proofs
-        /// [default: she3list-proofs beside a folder above the workspace]
-        #[arg(long, env = "TV_PROOFS", value_name = "DIRECTORY")]
+        /// The folder with the proofs [env: TV_PROOFS]
+        /// [default: proofs in the workspace, or above it in the same repository]
+        #[arg(long, value_name = "DIRECTORY")]
         proofs: Option<PathBuf>,
     },
     /// Check everything again; fail unless every specification passes
@@ -409,6 +409,18 @@ async fn prove(places: &Places, ids: &[String], proofs: Option<&Path>) -> Result
     let workspace = places.workspace()?;
     let ledger = places.ledger().await?;
     let tools = places.tools();
+    let variable = std::env::var_os(PROOFS_VARIABLE).filter(|folder| !folder.is_empty());
+    let named = match (proofs, variable) {
+        (Some(folder), _) => Some(Named {
+            folder: folder.to_owned(),
+            by: "--proofs",
+        }),
+        (None, Some(folder)) => Some(Named {
+            folder: folder.into(),
+            by: PROOFS_VARIABLE,
+        }),
+        (None, None) => None,
+    };
     let prover = Prover {
         workspace: &workspace,
         ledger: &ledger,
@@ -416,7 +428,7 @@ async fn prove(places: &Places, ids: &[String], proofs: Option<&Path>) -> Result
             tools: Rc::clone(&tools),
         },
         kani: KaniBounded { tools },
-        proofs: proofs.map(Path::to_owned),
+        proofs: named,
     };
     let summary = prover.run(ids).await?;
     for (id, harness, result) in &summary.results {

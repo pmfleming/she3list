@@ -201,6 +201,7 @@ impl Garden {
             id: OptionId(i),
             name: self.label(n),
             asleep: false,
+            why: None,
         });
         Control::Pick {
             options: options.collect(),
@@ -404,6 +405,7 @@ impl Garden {
             has_page: !self.solo,
             search: (!self.solo).then(|| SearchBox {
                 asleep: matches!(name, "off" | "down"),
+                why: None,
                 text: vec![],
             }),
             rows: if self.solo || stopped {
@@ -449,11 +451,14 @@ impl Garden {
             },
             start_on: (name == "broken" && !self.started).then(|| field("name")),
         };
-        if name == "off" {
+        if name == "off" || self.off {
             v.bar.look.why = Some(self.label("It is off"));
         }
         if name == "down" {
             v.bar.look.why = Some(self.label("The service has stopped"));
+        }
+        if let Some(search) = &mut v.search {
+            search.why = v.bar.look.why;
         }
         if self.solo {
             if name == "solo" {

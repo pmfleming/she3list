@@ -1,7 +1,5 @@
-use crate::{
-    daemon,
-    model::{Snapshot, audio_wire::Device as AudioDevice},
-};
+use crate::daemon;
+use bt_api::{audio::Device as AudioDevice, model::Snapshot};
 use serde_json::json;
 #[test]
 fn frontend_contract_owned_snapshot_audio_and_adapter_outcomes() {

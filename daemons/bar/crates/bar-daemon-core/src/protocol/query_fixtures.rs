@@ -1,22 +1,25 @@
 //! Offline query examples execute native normalization, projection and pagination.
-use super::{
-    query_wire::{self, HistoryRequest},
-    read_wire,
-};
+use super::{Refusal, answer, notification_wire::*, read_wire};
 use crate::{
     activity::notifications::{
         center::{self, CenterQuery},
         history::{self, HistoryError, HistoryQuery},
         model::*,
+        rules::*,
     },
     state::StateStore,
+};
+use bar_api::{
+    notifications::{Reply, history::HistoryRequest},
+    replies::ErrorCode,
 };
 use serde_json::{Map, Value, json};
 const EPOCH: &str = "contract-epoch";
 const REVISION: u64 = 7;
 const NOW: u64 = 1_700_001_000_000;
-fn envelope(result: Result<Value, Value>) -> Value {
-    result.map_or_else(std::convert::identity, super::success)
+fn refused<T>(result: Result<T, Refusal>) -> Value {
+    let refusal = result.err().expect("a refusal");
+    refusal.reply()
 }
 
 pub(super) async fn fixture() -> Value {
@@ -47,7 +50,9 @@ pub(super) async fn fixture() -> Value {
             record
         })
         .collect();
-    let app_key = center::Preview::from_active(&records[0], "").app_key;
+    let app_key = center::Candidate::from_active(&records[0], "")
+        .preview
+        .app_key;
     let store = StateStore::default();
     store
         .update_notifications(NotificationState {
@@ -115,7 +120,7 @@ pub(super) async fn fixture() -> Value {
         let page = center::project_at(
             records
                 .iter()
-                .map(|n| center::Preview::from_active(n, &query.query))
+                .map(|n| center::Candidate::from_active(n, &query.query))
                 .collect(),
             &query,
             EPOCH,
@@ -130,7 +135,7 @@ pub(super) async fn fixture() -> Value {
                     .into())
             },
         );
-        cases.insert(key.into(), json!({"method":"notifications.queryCenter", "params":params, "success":envelope(query_wire::center(page))}));
+        cases.insert(key.into(), json!({"method":"notifications.queryCenter", "params":params, "success":answer(page.map(|notification_center| Reply::Center { notification_center }).map_err(unread))}));
     }
     let mut cursor = None;
     for key in ["history", "history-next"] {
@@ -150,7 +155,7 @@ pub(super) async fn fixture() -> Value {
         )
         .unwrap();
         cursor.clone_from(&page.next_cursor);
-        cases.insert(key.into(), json!({"method":"notifications.queryHistory", "params":params, "success":envelope(query_wire::page(Ok(page)))}));
+        cases.insert(key.into(), json!({"method":"notifications.queryHistory", "params":params, "success":answer(Ok(Reply::Page { notification_page: page }))}));
     }
     let legacy = vec![HistoryNotification {
         history_id: 1,
@@ -158,21 +163,21 @@ pub(super) async fn fixture() -> Value {
         closed_unix_ms: Some(NOW),
         close_reason: Some(2),
     }];
-    cases.insert("list".into(), json!({"method":"notifications.list", "params":HistoryRequest { before_history_id:None, limit:50 }, "success":envelope(query_wire::list(Ok(legacy)))}));
+    cases.insert("list".into(), json!({"method":"notifications.list", "params":HistoryRequest { before_history_id:None, limit:50 }, "success":answer(Ok(Reply::List { notification_history: legacy }))}));
     let invalid: CenterQuery = serde_json::from_value(json!({"view":"unknown"})).unwrap();
     let mut invalid = invalid;
     let stale: CenterQuery =
         serde_json::from_value(json!({"view":"apps", "offset":50, "epoch":"old", "revision":"0"}))
             .unwrap();
     json!({"snapshot":snapshot, "cases":cases, "errors":{
-        "invalid":query_wire::history_error(invalid.normalize().unwrap_err()),
-        "stale":query_wire::history_error(stale.validate_revision(EPOCH, REVISION).unwrap_err()),
-        "busy":query_wire::history_error(HistoryError::Busy),
-        "unavailable":query_wire::history_error(HistoryError::Unavailable(anyhow::anyhow!("History read unavailable"))),
+        "invalid":unread(invalid.normalize().unwrap_err()).reply(),
+        "stale":unread(stale.validate_revision(EPOCH, REVISION).unwrap_err()).reply(),
+        "busy":unread(HistoryError::Busy).reply(),
+        "unavailable":unread(HistoryError::Unavailable(anyhow::anyhow!("History read unavailable"))).reply(),
         "centerRejected":super::decode_request::<CenterQuery>(Value::Null, "notifications.queryCenter").err().unwrap(),
         "historyRejected":super::decode_request::<HistoryQuery>(Value::Null, "notifications.queryHistory").err().unwrap(),
         "listRejected":super::decode_request::<HistoryRequest>(Value::Null, "notifications.list").err().unwrap(),
-        "listInvalid":HistoryRequest { before_history_id:Some(0), limit:50 }.bounded_limit().unwrap_err(),
-        "listFailed":query_wire::list(Err(anyhow::anyhow!("History read unavailable"))).unwrap_err()
+        "listInvalid":refused(bounded_limit(&HistoryRequest { before_history_id:Some(0), limit:50 })),
+        "listFailed":failed(ErrorCode::NotificationHistoryFailed)(anyhow::anyhow!("History read unavailable")).reply()
     }})
 }

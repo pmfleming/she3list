@@ -4,9 +4,11 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    Rgba, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Rgba, Styled as _, Window, div, px,
 };
 
+use crate::behind::Behind;
+use crate::declare::{Component, Described, Kind};
 use crate::status::{Status, StatusData};
 use crate::tabs::Tabs;
 use crate::theme::{TextStyled as _, palette};
@@ -35,7 +37,8 @@ struct Page {
     tabs: Option<Tabs>,
 }
 
-/// The shell. It fills the window it is in.
+/// The shell of a panel: a list with its status line, beside it a page with its tabs. It
+/// fills the window it is in.
 #[derive(IntoElement)]
 pub struct Frame {
     list: Option<(AnyElement, AnyElement)>,
@@ -81,7 +84,7 @@ impl Frame {
     }
 
     /// Something laid over everything, such as a question. Behind it nothing can
-    /// be pressed. The status line stays in the light: it says what the question
+    /// be pressed, and assistive technology is not told of it. The status line stays in the light: it says what the question
     /// means.
     #[must_use]
     pub fn over(mut self, over: impl IntoElement) -> Self {
@@ -114,14 +117,39 @@ fn shade(corner: Pixels, width: Option<Pixels>, colour: Rgba) -> impl IntoElemen
     div().absolute().inset_0().child(above).children(beside)
 }
 
+impl Component for Frame {
+    type Data = Self;
+    const PURPOSE: &'static str =
+        "The shell of a panel: a list with its status line, beside it a page with its tabs.";
+    const SCENES: &'static [&'static str] = &[
+        "frame",
+        "frame-folded",
+        "frame-narrow",
+        "frame-lit",
+        "frame-over",
+        "frame-empty",
+    ];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Panel)
+    }
+}
+
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let corner = radius::CORNER - px(1.);
         let mut status = Some(self.status);
         let mut page = self.page;
+        let asks = self.over.is_some();
+        let under = |element: AnyElement| match asks {
+            true => Behind::new(element).into_any_element(),
+            false => element,
+        };
         let list = match self.list {
             Some((head, list)) => {
+                let (head, list) = (under(head), under(list));
                 page = page.filter(|_| has_room(window.viewport_size().width));
                 let status = status.take().map(Status::new);
                 let alone = page.is_none();
@@ -145,9 +173,8 @@ impl RenderOnce for Frame {
         } else {
             None
         };
-        div()
+        let shell = div()
             .id("frame")
-            .role(Role::Group)
             .relative()
             .flex()
             .size_full()
@@ -179,9 +206,9 @@ impl RenderOnce for Frame {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(page.content),
+                            .child(under(page.content)),
                     )
-                    .children(page.tabs)
+                    .children(page.tabs.map(|tabs| under(tabs.into_any_element())))
                     .children(status.map(|status| Status::new(status).rounded_right(true)))
             }))
             .children(self.over.map(|over| {
@@ -195,6 +222,7 @@ impl RenderOnce for Frame {
                     .justify_center()
                     .child(shade(corner, status_width, colours.scrim))
                     .child(over)
-            }))
+            }));
+        said.put_on(shell, None)
     }
 }

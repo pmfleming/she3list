@@ -20,7 +20,7 @@ use super::{
     location_store::{Failure, Outcome},
     model::{
         ActivityEvent, ActivityRange, ActivitySourceState, ActivityState, WeatherState,
-        WorldClockState,
+        chronological, clock as clock_now,
     },
     provider::ProviderRegistry,
     weather,
@@ -58,7 +58,7 @@ impl ActivityData {
             .context("Agenda store unavailable; no accepted snapshot")
     }
 
-    fn source_diagnostics(&self) -> super::agenda::SourceDiagnostics {
+    fn source_diagnostics(&self) -> bar_api::activity::agenda::SourceDiagnostics {
         super::agenda::source_diagnostics(self.config.calendar_sources.iter().filter_map(
             |source| {
                 let error = self.source_states.get(&source.id)?.error.as_deref()?;
@@ -684,7 +684,7 @@ impl ActivityService {
                 }
             })
             .collect::<Vec<_>>();
-        events.sort_by(ActivityEvent::chronological_cmp);
+        events.sort_by(chronological);
         let todos = items
             .iter()
             .filter(|i| ids.contains(&i.id))
@@ -741,11 +741,11 @@ impl ActivityService {
                 })
                 .filter_map(|item| super::agenda_adapter::legacy_event(item, &p))
                 .filter(|event| event.end_unix_ms >= now)
-                .min_by(ActivityEvent::chronological_cmp);
+                .min_by(chronological);
             next_event = next_event
                 .into_iter()
                 .chain(local_next)
-                .min_by(ActivityEvent::chronological_cmp);
+                .min_by(chronological);
         }
         let sources: Vec<ActivitySourceState> = data
             .config
@@ -767,7 +767,7 @@ impl ActivityService {
             .config
             .world_clocks
             .iter()
-            .filter_map(|clock| WorldClockState::new(&clock.timezone, &clock.label).ok())
+            .filter_map(|clock| clock_now(&clock.timezone, &clock.label).ok())
             .collect();
         let catalog = data.catalog.clone();
         let last_logged = data.last_known.clone();
@@ -787,11 +787,13 @@ impl ActivityService {
             sources,
             world_clocks,
             locations: Vec::new(),
-            location_catalog: catalog.as_ref().map(|c| super::catalog::CatalogInfo {
-                revision: c.revision,
-                writable: !cities_unavailable,
-                status: cities_unavailable.then(|| CITIES_UNAVAILABLE.into()),
-            }),
+            location_catalog: catalog
+                .as_ref()
+                .map(|c| bar_api::activity::location::CatalogInfo {
+                    revision: c.revision,
+                    writable: !cities_unavailable,
+                    status: cities_unavailable.then(|| CITIES_UNAVAILABLE.into()),
+                }),
             lunar: super::astronomy::lunar(now),
             subsolar: None,
             // Presentation projects astronomy and labels once, in place, after routing.
@@ -971,7 +973,10 @@ mod tests {
                 .find(|l| l.home)
                 .unwrap()
                 .clock
-                .clock_display["time"],
+                .clock_display
+                .as_ref()
+                .unwrap()
+                .time,
             "03:00"
         );
     }
@@ -1071,10 +1076,7 @@ mod tests {
                 .is_empty()
         );
         let receipt = service.agenda_receipt("unpublished".into()).await.unwrap();
-        assert_eq!(
-            receipt["receipt"],
-            serde_json::to_value(&committed).unwrap()
-        );
+        assert_eq!(receipt.as_ref(), Some(&committed));
         assert_eq!(
             service
                 .data
@@ -1134,10 +1136,7 @@ mod tests {
         );
         let accepted = service.data.read().await.agenda_snapshot.clone().unwrap();
         let historical = service.agenda_receipt("unpublished".into()).await.unwrap();
-        assert_eq!(
-            historical["receipt"],
-            serde_json::to_value(&committed).unwrap()
-        );
+        assert_eq!(historical.as_ref(), Some(&committed));
         let current = service.data.read().await.agenda_snapshot.clone().unwrap();
         assert_eq!(
             current.items, accepted.items,
@@ -1894,7 +1893,7 @@ mod store_recovery_tests {
     use super::{ActivityService, CITIES_UNAVAILABLE};
     use crate::{
         activity::{
-            catalog::{CatalogInfo, HOME},
+            catalog::HOME,
             location_store::{
                 LocationStore, Outcome,
                 faults::{self, Disk, Fault, Wal},
@@ -1904,6 +1903,7 @@ mod store_recovery_tests {
         location_place::Place,
         state::StateStore,
     };
+    use bar_api::activity::location::CatalogInfo;
     use std::{path::PathBuf, sync::Arc};
     use tempfile::{TempDir, tempdir};
 

@@ -18,6 +18,7 @@ use crate::{
 pub enum Reply {
     Session { session: Session },
     History(HistoryReply),
+    Search(SearchReply),
     Revision(RevisionReply),
     Entry { entry: EntryDetails },
     Thumbnail { thumbnail: EntryThumbnail },
@@ -27,7 +28,7 @@ pub enum Reply {
     Committed(CommitReply),
     Paused(PauseReply),
     Settings(SettingsReply),
-    SettingsUpdated { settings: ClipboardSettings },
+    SettingsUpdated { settings: UpdatedSettings },
     Challenge { challenge: Challenge },
     Subscribed(Subscribed),
     Cancelled(Cancelled),
@@ -83,6 +84,35 @@ pub enum Next {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchReply {
+    pub search: Search,
+    #[serde(rename = "_history")]
+    pub seal: Seal,
+}
+
+/// A page of a search that may still run. It comes as soon as the page is full, or the
+/// search is over, or after a moment with what is there. What a search has found keeps its
+/// place while the history stays the same: only further entries come after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Search {
+    pub generation: u64,
+    pub revision: u64,
+    /// `revision` as text. Give it back with the request for the next page.
+    pub snapshot_revision: String,
+    pub offset: usize,
+    /// At most 200, and none of them has its content.
+    pub entries: Vec<EntrySummary>,
+    pub current: Option<EntrySummary>,
+    /// All that match so far, not only this page.
+    pub found: usize,
+    /// How many entries were searched, and how many there are.
+    pub searched: usize,
+    pub entries_total: usize,
+    /// Nothing more will be found: `found` is the total.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RevisionReply {
     pub revision: u64,
     pub snapshot_revision: String,
@@ -134,7 +164,6 @@ pub struct Paste {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PauseReply {
     pub capture: Capture,
-    pub settings: ClipboardSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -145,40 +174,44 @@ pub struct Capture {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsReply {
-    pub settings: ClipboardSettings,
+    /// None while there is no history that can be read: they are stored in it.
+    pub settings: Option<HistorySettings>,
+    /// How many entries there are above the limits. That is only so when a history has lost
+    /// its limits and got the default ones. What is recorded next removes them, the oldest
+    /// first, so a caller can set higher limits before.
+    pub excess: u64,
+    /// Why there are no settings, if there are none.
+    pub error: Option<String>,
     pub capture: CaptureState,
-    pub retention: RetentionState,
-    /// Why the saved settings were not used, if they were not.
+    /// Why the saved choice whether to record was not used, if it was not. Recording is
+    /// paused then, until it is switched on or off again.
     pub load_error: Option<String>,
 }
 
-/// The settings, which the daemon also keeps as a file. Unless capture is verified,
-/// `capture_paused` and `private_mode` are false here: they never promise privacy that
-/// was not checked. [`CaptureState`] has what is wanted and what is known.
+/// How much the history keeps, and how it is listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct ClipboardSettings {
+pub struct HistorySettings {
     pub max_entries: u32,
     pub max_favorites: u32,
     pub max_entry_bytes: u64,
-    pub capture_paused: bool,
-    pub private_mode: bool,
+    /// For all entries together. It cannot be changed.
+    pub max_total_bytes: u64,
     pub collapse_self_echoes: bool,
 }
 
-impl Default for ClipboardSettings {
-    fn default() -> Self {
-        Self {
-            max_entries: 1000,
-            max_favorites: 100,
-            max_entry_bytes: 16 * 1024 * 1024,
-            capture_paused: true,
-            private_mode: false,
-            collapse_self_echoes: true,
-        }
-    }
+/// The settings as they are after a change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdatedSettings {
+    #[serde(flatten)]
+    pub settings: HistorySettings,
+    /// How many entries the new limits removed, and what that does not do. Only if there
+    /// were any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
+/// What is wanted, and what is known to be so. Unless `verified`, nothing here promises that
+/// recording is paused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptureState {
     pub desired_paused: bool,
@@ -190,25 +223,6 @@ pub struct CaptureState {
     /// A capture dropped after a definite storage failure while capture kept
     /// running; cleared by the next stored capture.
     pub last_dropped: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RetentionState {
-    pub desired_max_entries: u32,
-    pub desired_max_favorites: u32,
-    pub desired_max_entry_bytes: u64,
-    pub desired_max_total_bytes: u64,
-    pub effective: Option<RetentionLimits>,
-    pub synchronized: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RetentionLimits {
-    pub max_entries: u32,
-    pub max_favorites: u32,
-    pub max_entry_bytes: u64,
-    pub max_total_bytes: u64,
 }
 
 /// Send `confirmation` back with `id` to wipe the history.
@@ -267,8 +281,13 @@ pub enum ErrorCode {
     StaleTarget,
     StaleEntry,
     StaleCursor,
+    /// Too much is going on at once, and nothing was begun. Ask again in a moment.
     Busy,
+    /// The caller asked for another text meanwhile, so nobody waits for this answer.
+    Superseded,
     SearchFailed,
+    /// There is no history to ask, and the message says why. If it is damaged, nothing is
+    /// recorded, and it stays as it is until the person has decided about it.
     HistoryUnavailable,
     OperationUnknown,
     SettingsError,
@@ -293,6 +312,7 @@ impl ErrorCode {
         Self::StaleEntry,
         Self::StaleCursor,
         Self::Busy,
+        Self::Superseded,
         Self::SearchFailed,
         Self::HistoryUnavailable,
         Self::OperationUnknown,
@@ -318,6 +338,7 @@ impl ErrorCode {
             Self::StaleEntry => "stale-entry",
             Self::StaleCursor => "stale-cursor",
             Self::Busy => "busy",
+            Self::Superseded => "superseded",
             Self::SearchFailed => "search-failed",
             Self::HistoryUnavailable => "history-unavailable",
             Self::OperationUnknown => "operation-unknown",

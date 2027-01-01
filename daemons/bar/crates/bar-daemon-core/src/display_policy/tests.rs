@@ -3,6 +3,7 @@ use std::{
     collections::VecDeque,
 };
 
+use super::rules::*;
 use super::{Backend, DisplayPolicy, Output, Planner, observed_outputs, reconcile};
 use crate::state::StateStore;
 use anyhow::{Result, bail};

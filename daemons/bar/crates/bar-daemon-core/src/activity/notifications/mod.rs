@@ -27,3 +27,12 @@ mod sharing;
 mod storage;
 mod swaync;
 mod timeline;
+
+/// What the daemon does with the types of `bar-api`.
+pub(crate) mod rules {
+    pub(super) use super::sharing::SharingRules;
+    pub(crate) use super::{
+        center::CenterRules, history::HistoryRules, model::Record, policy::AppRules,
+        settings::SettingsRules,
+    };
+}

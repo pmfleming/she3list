@@ -11,7 +11,7 @@ use crate::{
     engine::{self, Connection, Output},
     error::{EngineError, Unavailable, Why, WriteError},
     faults::{Fault, Faults},
-    files::{self, Layout, Lock, Mark},
+    files::{self, Identity, Layout, Lock, Mark},
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
@@ -144,7 +144,9 @@ pub(crate) struct Writer {
     tries: u32,
     /// The file this process last called damaged, and how often that turned
     /// out to be wrong.
-    suspected: Option<(u64, u64)>,
+    suspected: Option<Identity>,
+    /// The file that this process had open last.
+    last: Option<Identity>,
     false_alarms: u32,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
@@ -172,6 +174,7 @@ impl Writer {
             asked_ms: 0,
             tries: 0,
             suspected: None,
+            last: None,
             false_alarms: 0,
             patience: DYING,
         }
@@ -195,10 +198,18 @@ impl Writer {
                     };
                     (pause, waiting, detail.to_owned())
                 }
-                Err(failure) => {
-                    if let Some(finding) = failure.finding {
-                        self.await_choice(&finding, failure.detail);
-                        continue;
+                Err(mut failure) => {
+                    if let Some(finding) = failure.finding.take() {
+                        let Err(error) = self.note_question(finding.mark) else {
+                            self.await_choice(&finding, failure.detail);
+                            continue;
+                        };
+                        failure.waiting = Waiting::Unavailable;
+                        failure.detail.push_str(
+                            "; nobody is asked what to do yet, because that cannot be written \
+                             down: ",
+                        );
+                        failure.detail.push_str(&error.to_string());
                     }
                     (config.retry, failure.waiting, failure.detail)
                 }
@@ -245,6 +256,24 @@ impl Writer {
         }
     }
 
+    /// Nobody is asked before that is on disk. Otherwise the next start, which
+    /// may come before the answer, would know nothing of the question, and
+    /// replace the database if that is what was laid down. If the question is
+    /// open already, it stays.
+    fn note_question(&self, about: Option<Mark>) -> Result<(), EngineError> {
+        let shared = &self.shared;
+        let faults = &shared.config.faults;
+        let noted = faults.fail(Fault::Question);
+        let noted = noted.and_then(|()| Ok(session::note_question(&shared.layout, about)?));
+        match noted {
+            Err(error) if self.question.is_some() => {
+                tracing::error!(%error, "a restart may replace the database without an answer");
+                Ok(())
+            }
+            noted => noted,
+        }
+    }
+
     /// The database cannot be opened. Say why and what can be done, and go on
     /// without it until somebody has chosen, the file has changed or, if that
     /// may help, some time has passed.
@@ -276,9 +305,6 @@ impl Writer {
         };
         if same.is_none_or(|open| open.broken != broken) {
             tracing::error!(?broken, "the database waits for a choice");
-        }
-        if let Err(error) = session::note_question(&shared.layout) {
-            tracing::error!(%error, "a restart may replace the database without an answer");
         }
         self.question = Some(Question {
             file,
@@ -421,7 +447,7 @@ impl Writer {
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
             // Nobody raises an alarm before the last one has been dealt with.
-            let file = session::identity(&shared.layout.main()).ok();
+            let file = Identity::of(&shared.layout.main()).ok();
             self.false_alarms = if file.is_some() && file == self.suspected {
                 self.false_alarms + 1
             } else {
@@ -442,6 +468,13 @@ impl Writer {
             } else {
                 0
             };
+        }
+        // However short the file was closed: what a service remembers, and what
+        // it has queued, was about the one before.
+        let before = self.last.replace(opened.file);
+        if before.is_some_and(|before| before != opened.file) {
+            let detail = "another file has taken the place of the database";
+            shared.file_closed(Waiting::Opening, detail);
         }
         let connection = {
             let stopping = || shared.stopping();
@@ -476,6 +509,14 @@ impl Writer {
         });
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
+        // If the file has been replaced, its last writes are in the log only,
+        // and the next start asks about that.
+        if matches!(leave, Leave::Stop)
+            && !live.opened.replaced(&shared.layout)
+            && let Err(error) = turns::leave_no_log(&connection, &shared.layout)
+        {
+            tracing::warn!(%error, "the log stays beside the database");
+        }
         shared.set_live(None);
         drop(connection);
         live.close();

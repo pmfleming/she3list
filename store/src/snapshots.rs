@@ -9,6 +9,7 @@ use crate::{
     error::EngineError,
     faults::{Fault, Faults},
     files::{self, Create, Layout, Lock, SIDE_FILES, beside},
+    session,
 };
 use std::{
     fs, io,
@@ -38,20 +39,12 @@ pub(crate) struct Found {
 /// Finished snapshots, in no particular order. Everything here was verified
 /// before it got its name.
 pub(crate) fn list(layout: &Layout) -> io::Result<Vec<Found>> {
-    let entries = match fs::read_dir(layout.snapshots()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let prefix = layout.snapshot_prefix();
     let mut found = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        let stem = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".db"));
-        let Some(stem) = stem else { continue };
+    for path in files::entries(&layout.snapshots())? {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let Some(stem) = name.and_then(|name| layout.snapshot_named(name)) else {
+            continue;
+        };
         let (stamp, before_upgrade) = match stem.split_once(BEFORE_UPGRADE) {
             Some((stamp, _)) => (stamp, true),
             None => (stem, false),
@@ -276,7 +269,8 @@ pub(crate) fn discard(copy: &Path) -> io::Result<()> {
 
 /// The namespace takes no snapshots. Delete those from before that was laid
 /// down, the one that a new engine began with, and, if nothing at all may be
-/// kept, the databases that were set aside.
+/// kept, the databases that were set aside. Only what the latest recovery kept
+/// under this very rule, because a person had been told so before, stays.
 pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
     if layout.copies == Copies::Snapshots {
         return Ok(());
@@ -287,8 +281,13 @@ pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
     discard(&layout.partial_snapshot())?;
     files::remove(&layout.last_snapshot())?;
     if layout.copies == Copies::Never {
-        for path in files::all_set_aside(layout) {
-            files::remove_member(&path)?;
+        let promised = session::kept_as_told(layout)?;
+        for place in [layout.directory.clone(), layout.snapshots()] {
+            let mut found = files::set_aside_in(layout, &place)?;
+            found.retain(|path| !promised.contains(path));
+            for path in found {
+                files::remove_member(&path)?;
+            }
         }
     }
     Ok(())

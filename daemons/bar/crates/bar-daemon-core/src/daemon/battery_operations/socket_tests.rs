@@ -3,6 +3,8 @@
 use super::*;
 mod process;
 use super::super::test_socket::{TestSocket, call};
+use crate::api;
+use serde_json::json;
 use shelllist_daemon_tokio::{LocalJsonlService, SocketSession};
 use tokio::{
     sync::{Notify, Semaphore},

@@ -87,6 +87,18 @@ pub fn fold(path: &Path) {
     );
 }
 
+/// End a store and leave its database as it is after a kill: with the log that an
+/// orderly end would have emptied. Both are still the same files.
+pub async fn end_as_if_killed(store: Store, main: &Path) {
+    let files = [main.to_owned(), format!("{}-wal", main.display()).into()];
+    let left = files.each_ref().map(|path| std::fs::read(path).unwrap());
+    assert!(!left[1].is_empty(), "there is something in the log");
+    assert!(store.shutdown(SOON).await);
+    for (path, contents) in files.iter().zip(left) {
+        std::fs::write(path, contents).unwrap();
+    }
+}
+
 pub const SOON: Duration = Duration::from_secs(20);
 
 /// A table that keeps everything it is given, up to a large limit.

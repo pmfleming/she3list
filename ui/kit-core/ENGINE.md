@@ -1,6 +1,6 @@
 # The keyboard and field engine, in plain language
 
-What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
+What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the four places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
 Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
@@ -15,6 +15,8 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | Field | One editable setting on the page or in a question. |
 | Question | A dialog over the panel. It traps the keyboard. |
 | Command | A button: a sign and a key, never a word. A command that cannot be used *sleeps* and says why. |
+| Option | One value of a choice. An option that cannot be chosen sleeps. |
+| Reason | Why a command, a field, a tab, an option or the search box cannot be used. The panel gives it with the thing. The engine says the reason of a command, a field and a tab. That of an option and of the search box it only holds, for whoever draws them. |
 | Marker | Where the keyboard is: in the search, on a row, or on a field. |
 | Browsing, editing | On a field, the marker either rests (browsing) or the field takes the keys (editing). |
 | Draft | The value of a field while it is being edited and before it is saved. |
@@ -28,10 +30,10 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | FOCUS-2 | Tab and Shift+Tab visit only fields that are drawn, on the open tab, and not off limits. They go round. A field that is being saved is stepped over. Commands and tabs are never stops. | `fields`, `step`; DESIGN "Key model" |
 | FOCUS-3 | While a question is open only the question's fields and commands exist for the keyboard. | `scope`, `press` |
 | FOCUS-4 | ↓ in the search goes to the first row found. ↑ on the first row returns to the search. ↑ ↓ stop at the ends of the list. | `press` |
-| FOCUS-5 | → opens the page, ← closes it; the marker stays in the list. ← or Esc on a field first returns to the list. | `press`, `fold` |
+| FOCUS-5 | → opens the page, ← closes it; the marker stays in the list. ← or Esc on a field first returns to the list. Esc in the list folds the page away, and with nothing left to fold it goes to the shell, which closes the panel (section 14). | `press`, `fold` |
 | FOCUS-6 | Typing a character on a row, or on a field that is only browsed, goes to the search. | `press`, last lines |
 | FOCUS-7 | A new drawing puts the marker in the list if it has rows, otherwise on the first field. The settings and a question start on a field; a question's first field is opened for editing. | `show` |
-| FOCUS-8 | A command never moves the caret out of the search. | `go`; check "Ctrl A leaves the caret in the search" |
+| FOCUS-8 | A command never moves the caret out of the search, unless the search box now sleeps (section 14). | `go`; check "Ctrl A leaves the caret in the search" |
 | FOCUS-9 | After a question, the settings or the log, the marker, the open edit, the caret with its direction, and the width come back as they were. | `came`, `grab`, `resume`, `prefs` |
 | FOCUS-10 | Tab in the narrow list does not move. It says "Open the page first: →". | `press` |
 
@@ -47,7 +49,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | EDIT-6 | An invalid value is not saved. The field stops being edited, keeps showing the value, and the bar names the rule. The last good value is remembered, so opening the field again and pressing Esc restores it. | `commit`, `data-good` |
 | EDIT-7 | While a field's service is busy (`data-wait`), a changed value cannot be saved: Enter and Tab say why and the edit stays open. An unchanged value may be closed. | `save` |
 | EDIT-8 | A mixed field (several things with different values) that was not touched is neither saved nor reported. Esc brings the mixed look back. | `commit`, `photo`, `drop` |
-| EDIT-9 | An open edit survives a question, the settings, the log, a refresh and any redraw of the same thing: value, caret, chosen part and half-typed state. | `grab`, `resume` |
+| EDIT-9 | An open edit survives a question, the settings, the log, a refresh and any redraw of the same thing: value, caret, chosen part and half-typed state. If it waited behind a question, the settings or the log, Esc then gives what its field holds now (section 14). | `grab`, `resume` |
 | EDIT-10 | An open edit is only resumed on the same thing. If the panel now shows another thing, it is not put into that thing's field. | `resume` |
 | EDIT-11 | Inside a question the fields are one form: moving between them keeps what was typed, nothing is saved one by one, and Esc cancels all of it. | `leave`, `press` |
 | EDIT-12 | An edit left waiting behind the settings or the log and then abandoned is told: "Name unchanged". | `lost`, `prefs` |
@@ -90,7 +92,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | ASK-5 | A question can hold Enter back with a reason (`data-firm`). | `press` |
 | ASK-6 | For 400 ms after Enter answered a question, another Enter does nothing. Any other key ends that pause. | `calm` |
 | ASK-7 | A question opened from the narrow list opens the page and folds it again afterwards. | `show`, `mem.shut` |
-| ASK-8 | A countdown goes by itself to where Esc would go. | `count` |
+| ASK-8 | A countdown goes by itself to where Esc would go. If a countdown stands there too, it starts at the moment the first ran out (section 14). | `count` |
 
 ## 7. Commands and the two-press rule
 
@@ -176,14 +178,41 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 - **Drawing**: marks, rails, gliding selection, tips, icons. The engine says what is so; the view draws it.
 - **The text box**: caret movement and character input. The engine is told the new text and the chosen part.
 - **Replacing a name in old sentences** (`renamed`). The engine keeps references, not finished sentences, so every sentence is made when it is shown. DESIGN asks for this under "For the QML build".
-- **Timers**: the engine is told the time. It never asks for it. Time passes only by `Input::Tick`; before any other input at a later moment the caller sends a tick (`desk::drive` does). `Engine::next_due` says when the next tick matters.
+- **Timers**: the engine is told the time. It never asks for it. Time passes only by `Input::Tick`; before any other input at a later moment the caller sends a tick (`desk::drive` does). `Engine::next_due` says when the next tick matters. While the engine waits for a drawing or an answer its clock stands still: what it does then belongs to the moment of the input it is still busy with.
 - **Answers**: after an effect for which `Effect::needs_answer` is true, the engine waits for `Input::Answered`. Until then the panel may send `Input::Act`s of its own. In `kit.js` this is a function call that returns.
 - **Drawings**: after `Effect::Show` the engine waits for `Input::Drawn` with the new `View`.
 - **Texts**: the core knows sentences as facts (`Say`) and names as numbers (`Label`). `desk::words` makes English of them. Only a search, the names it is compared with, and the text in a text box are real texts in the core, as lists of code points. The caller folds case and accents before it hands them over.
 - **A setting that hides rows** (`Act::Rows`), and what each row leads to after the record has changed (`Act::Homes`): the panel says so, the engine cannot see the record.
 - **Measuring**: `fit::ways` gives the ways to write a sentence, best first; the caller takes the first that fits.
 
-## 14. Questions
+## 14. Where the engine departs from `kit.js`
+
+Decided by the owner, the first four on 31 December 2026 and the last on 1 January 2027. `kit.js` still does the old thing in all five. `tests/departures.rs` plays each case.
+
+| Where | `kit.js` | The engine |
+|---|---|---|
+| **A draft behind the log** (`kit.draft.not_lost`) | A draft waits behind the log, a command leads from the log to a third state, and F1 there opens the log again. What waited is overwritten, and nobody hears of it. | The draft goes on waiting, and comes back when the log is left for a drawing that has its field. An edit that is open at the second F1 is left with a word, as at any other place (EDIT-4). |
+| **A search box that falls asleep** (`kit.focus.in_sight`) | A command leads to the same state, which is now drawn with the search box asleep. The marker stays in a search that is not open. | The marker moves to the first thing that can be used: the list if it has rows, or else the first field. |
+| **A countdown after a countdown** (`kit.time.cut`) | The second countdown starts when the clock is next heard, so a late clock gives it more time. | It starts at the moment the first one ran out. |
+| **Escape in the list** (`kit.focus.escape`) | Escape does nothing there. | Escape always leads one step outwards: out of an edit, out of the search, out of the page, out of the panel. In the list it folds an open page away, and with nothing left to fold it goes to the shell, which closes the panel. A command marked for Escape still has it. |
+| **A waiting draft whose field changes** | A draft waits behind the log, the settings or a question. Meanwhile its field gets another value, by news or by a save. The draft comes back, and Escape brings back the value from before all that, which the field no longer holds. | The draft comes back, and Escape gives what the field holds now. |
+
+Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
+
+**A waiting draft whose field changes.** The draft is kept, and only the value that Escape gives is a new one. What this costs: the older draft is in the field again, and Enter saves it over the newer value. It is in sight before Enter is pressed. The rule holds for the three places where a draft waits under something else: the log, the settings and a question. What a panel sees:
+
+- When the cover is gone and the state is drawn, the panel hears `Editing` for the field, and `Changed` with the draft if it drew another value. `Engine::edit` then has as `before` the value that the panel has just drawn, or the one that was saved there since, which goes before what is drawn.
+- Escape tells `Changed` with that value, then `Discarded`. Enter tells `Save` with the draft.
+- So draw in a field what the service holds, not what is being typed. If the drawing has the very text that waits, the engine cannot tell news from a panel that draws the draft, and `before` stays what it was.
+- An edit in which nothing was typed comes back in the same way, with the text it was opened with.
+- A new drawing under an edit that nothing covers is another case. There `before` stays the value from when the edit began, as in `kit.js`.
+
+Two things a panel has to be ready for:
+
+- **One Escape can tell two things about one field: first `DraftLost`, then `Discarded`.** This happens when what was typed stays in the field although the edit is over: the field may not be able to hold the old value any more, or the edit began with a value that had been refused. So what a panel does at each of the two must be safe to do twice, and it must not take for granted that the field shows the old value again. What the field holds now is in `Engine::view`.
+- **A build with debug assertions, as every test is, stops at a drawing that gives two fields or two commands the same name.** `desk::drive` looks at every drawing. A build for use does not look, and there the engine takes one for the other.
+
+## 15. Questions
 
 Disagreements between the engine and the written design, and places where the engine does something the design forbids. "Run" means I tried it on the original engine. No scripted check covers a case unless it says so.
 
@@ -192,7 +221,7 @@ Disagreements between the engine and the written design, and places where the en
 | Q1 | **A changed draft can be lost without a word.** Edit a number, then click a switch: the draft is gone and "Name unchanged" is never seen, because `flip` clears the message `leave` has just made. DESIGN: "Never throw a draft away without a word." Run: confirmed. | Follows `kit.js` on screen, and reports `DraftLost` to the panel. |
 | Q2 | **A refused value disappears.** Type 99 where 60 is the most, press Enter (refused, the 99 stays), go to another row and back: the old value stands there and nothing was said. Run: confirmed. | As Q1. |
 | Q3 | An open edit that cannot be resumed because the panel now shows another thing is dropped silently when the panel itself caused the change (`show`). | As Q1. |
-| Q4 | Esc with the caret in an empty search is passed on to the shell. STATE records a wish for the real build: close the page first, then the panel. The drawings do not do it. Run: confirmed. | Follows `kit.js`: the key is handed to the shell. |
+| Q4 | Esc with the caret in an empty search is passed on to the shell. STATE records a wish for the real build: close the page first, then the panel. The drawings do not do it. Run: confirmed. | In the search it follows `kit.js`: the key is handed to the shell. In the list it is decided; see section 14. |
 | Q5 | Shift on a number field. DESIGN says `data-big` sets it "on a slider or number"; `native` reads it only for sliders. One drawn number field sets it (to 60) and has no effect. | Follows `kit.js`. |
 | Q6 | A number field takes four characters at most, whatever its limit. A field going above 9999 cannot be typed into fully. | Follows `kit.js`. |
 | Q7 | Backspace on a one-digit negative number leaves "-", which the engine takes for valid, because it compares "not a number" with the limits. No drawn field has a negative limit. | The field is empty and therefore invalid. |
@@ -204,24 +233,15 @@ Disagreements between the engine and the written design, and places where the en
 | Q13 | A settings change that hides the selected row while the marker is on a field leaves `kit.js` with its marker on "field" and no field. | The marker goes to the list. |
 | Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Follows `kit.js`, and reports `DraftLost`. |
 | Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
-| Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | Follows `kit.js`. |
+| Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | It never does. This follows from the decision about the search box (section 14). |
 | Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
 | Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. |
 | Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
 | Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
 
-In Q7, Q12, Q13, Q15, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same.
+In Q7, Q12, Q13, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
 
-### Decided by the owner (31 December 2026)
-
-- **Q4, Escape.** Escape in a panel's list, with nothing open, closes the panel. Escape
-  always leads one step outwards: out of an edit, out of the search, out of the page,
-  out of the panel. This differs from `kit.js`, which does nothing there.
-- **Three contracts the engine broke** (`kit.draft.not_lost`, `kit.focus.in_sight`,
-  `kit.time.cut`): the engine changes in all three. See `SPECS.md`, "Three promises the
-  code does not keep".
-- The other questions of this table are still with the owner. Most can be judged by
-  trying the gallery.
+The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16). The other questions are still with the owner. Most can be judged by trying the gallery.
 
 ### Small differences without a rule behind them
 

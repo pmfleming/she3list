@@ -3,6 +3,7 @@ use crate::{
     daemon::{self as api_daemon, socket::Service},
     test_bus::Bus,
 };
+use bt_api::stream;
 use serde_json::{Value, json};
 use shelllist_daemon_tokio::{JsonlListener, JsonlSocketConfig};
 use std::{sync::Arc, time::Duration};
@@ -12,6 +13,7 @@ use tokio::{
     sync::oneshot,
 };
 
+mod known_bugs;
 mod late_owner;
 mod operation;
 mod probe;
@@ -29,8 +31,8 @@ impl Rig {
         let (daemon, _, _) = daemon(false);
         let connection = bus
             .builder()
-            .name(api_daemon::BUS_NAME)
-            .serve_at(api_daemon::OBJECT_PATH, daemon)
+            .name(bt_api::BUS_NAME)
+            .serve_at(bt_api::OBJECT_PATH, daemon)
             .build()
             .await
             .unwrap();
@@ -83,9 +85,9 @@ impl Rig {
     async fn proxy(&self) -> zbus::Result<zbus::Proxy<'static>> {
         zbus::Proxy::new_owned(
             self.bus.connection().await,
-            api_daemon::BUS_NAME,
-            api_daemon::OBJECT_PATH,
-            api_daemon::INTERFACE,
+            bt_api::BUS_NAME,
+            bt_api::OBJECT_PATH,
+            bt_api::INTERFACE,
         )
         .await
     }
@@ -153,8 +155,8 @@ async fn snapshot_reads_and_events_share_atomic_state_on_both_transports() -> an
     let mut rig = Rig::new().await;
     let proxy = rig.proxy().await?;
     for (stream, method) in [
-        (api_daemon::CHANGED_STREAM, "bluetooth.snapshot"),
-        (api_daemon::AUDIO_STREAM, "bluetooth.audio.snapshot"),
+        (stream::CHANGED, "bluetooth.snapshot"),
+        (stream::AUDIO, "bluetooth.audio.snapshot"),
     ] {
         let mut peer = rig.client().await;
         send(
@@ -172,12 +174,12 @@ async fn snapshot_reads_and_events_share_atomic_state_on_both_transports() -> an
         let interface = rig
             .connection
             .object_server()
-            .interface::<_, api_daemon::BluetoothDaemon>(api_daemon::OBJECT_PATH)
+            .interface::<_, api_daemon::BluetoothDaemon>(bt_api::OBJECT_PATH)
             .await
             .unwrap();
         {
             let daemon = interface.get().await;
-            if stream == api_daemon::CHANGED_STREAM {
+            if stream == stream::CHANGED {
                 api_daemon::Published::update(
                     &daemon.snapshots,
                     api_daemon::SharedSnapshot::Unavailable(Arc::new("test-unavailable".into())),
@@ -185,7 +187,7 @@ async fn snapshot_reads_and_events_share_atomic_state_on_both_transports() -> an
             } else {
                 api_daemon::Published::update(
                     &daemon.audio_snapshots,
-                    crate::api::error("audio-unavailable", "test-unavailable".into()),
+                    Err(bt_api::replies::ErrorCode::AudioUnavailable.error("test-unavailable")),
                 );
             }
         }

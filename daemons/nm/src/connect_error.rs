@@ -1,4 +1,4 @@
-use crate::error::{DomainError, ErrorOperation, ErrorReport};
+use crate::error::{DomainError, ErrorCodeExt, ErrorOperation, ErrorReport};
 use crate::model::{ConnectFailureReason, Security, WifiConnectTarget};
 
 pub(crate) fn connect_failure_reason(err: &anyhow::Error) -> ConnectFailureReason {

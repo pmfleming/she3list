@@ -38,7 +38,9 @@ tv explain <id>      one contract, its evidence and its history
 | `store.recovery.trying_again_leaves_the_file` | `recovery::choice_now`, `open_action` | new, **not proved yet** |
 | `store.recovery.asked_is_waited_for` | `recovery::choice_now`, `open_action` | new, **not proved yet** |
 | `store.recovery.each_time_means_each_time` | `recovery::choice_now`, `on_damage`, `open_action` | new, **not proved yet** |
+| `store.recovery.a_choice_is_for_one_database` | `recovery::is_over` | new, **not proved yet** |
 | `store.recovery.deleted_as_laid_down` | `recovery::deletes` | new, **not proved yet** |
+| `store.recovery.done_as_told` | `recovery::deletes_now` | new, **not proved yet** |
 | `store.recovery.alarms_are_bounded` | `recovery::suspect` | STORE-RECOVERY-5 |
 | `store.engine.same_or_out` | `recovery::engine_rule` | STORE-ENGINE-1 |
 | `store.engine.copy_before_upgrade` | `recovery::engine_rule` | STORE-ENGINE-2 |
@@ -88,18 +90,27 @@ arguments, what was `Chosen` and what the owner of the data laid down for `Damag
 - **New, and later on the same day**: `trying_again_replaces_nothing`. To try again was the same
   as to choose nothing, and in a namespace without snapshots that means to start empty. It is a
   choice of its own now, `Chosen::Keep`. The statements above did not change with it. It is
-  about what the request means; that a replacement which has already removed the database is
-  finished all the same, is now in its words.
+  about what the request means by itself. For a while its words also promised something about a
+  replacement that had begun before, which the statement does not say; they no longer do.
 - **Changed for the owner's "Ask me each time"**, with a fourth kind of `Copies` and a fourth
   `Request`, `DeleteAndStartEmpty`: `asks_if_there_are_copies` names the two kinds that start
   empty, because taking no snapshots is no longer the same (its name is older than that), and
   `only_the_open_question` accepts the deletion only where it is left to the person.
 - **New with it**: `each_time_means_each_time` is that decision itself, and
   `deleted_as_laid_down` says when a database is deleted and not kept under another name.
+- **New, about what the next process does with a choice**: `a_choice_is_for_one_database`, that
+  it is over once another database is there, and `done_as_told`, that the old database is
+  deleted or kept as the person was told, whatever is laid down by then. `deleted_as_laid_down`
+  has the same statement and says in its words that it is about what is laid down and told.
 - **New for all kinds**: `asked_is_waited_for`, once a person was asked nothing is replaced
-  before the answer, and `trying_again_leaves_the_file`, which holds whatever was begun
+  before the answer, whatever was begun without him, and `trying_again_leaves_the_file`, which holds whatever was begun
   before. Both are about `choice_now`, which decides what holds when a request, an open
   question and a replacement that was begun come together. That was code outside the core.
+- **Changed again on 1 January 2027**: `asked_is_waited_for` held for an empty start that had
+  begun unasked only while the file was there. If somebody deleted it meanwhile, that start was
+  finished without an answer. Now the statement has no such condition (`b = .No ∨ b = .Unasked`),
+  and `choice_now` has the arm for it. The other two contracts on `choice_now` keep their
+  statements, and have to be proved about the changed function.
 - **New for the owner's "State it for many turns"**: `store.queue.nobody_is_passed_twice`. The
   statement of `turns_go_round` is about one turn. The new one takes any run of turns, in
   which everybody else's work may come and go: if somebody is served twice, whoever had work
@@ -118,6 +129,7 @@ What has to be proved or checked again:
 | `open_action`, `replaces_file`; the types `MainFile` (`Gone`), `Check` (`Unclear`), `Action` | `recovery.rs` | the six on `open_action` |
 | `replacement`, `on_damage`, `consider`, `offers`, `chosen_by`; the types `Chosen`, `Damage`, `Copies`, `Request`, `Answer` | `recovery.rs`, new | `asks_if_there_are_copies`, `only_the_open_question`, `trying_again_replaces_nothing` |
 | `choice_now`, `deletes`; the type `Begun` | `recovery.rs`, new | `trying_again_leaves_the_file`, `asked_is_waited_for`, `each_time_means_each_time`, `deleted_as_laid_down` |
+| `is_over`, `deletes_now`; the type `About` | `recovery.rs`, new | `a_choice_is_for_one_database`, `done_as_told` |
 | nothing in `next_turn`, only one more contract on it | `queue.rs` | `store.queue.nobody_is_passed_twice`; the proofs of the others stand |
 | `engine_rule`: one more case for `MainFile` | `recovery.rs` | `store.engine.same_or_out`, `store.engine.copy_before_upgrade`, same statements |
 | the type `Waiting` (`Choice`) | `lifecycle.rs` | the five `store.life` contracts, same statements and functions |

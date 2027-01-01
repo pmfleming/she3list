@@ -1,22 +1,15 @@
 //! Validated place identities shared by the catalog and privileged authority.
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+pub use bar_api::activity::location::Place;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Place {
-    pub name: String,
-    #[serde(default)]
-    pub country: String,
-    #[serde(default)]
-    pub region: String,
-    pub timezone: String,
-    pub latitude: f64,
-    pub longitude: f64,
+/// What a place has to be before a daemon keeps it or passes it on.
+pub trait Validate {
+    fn validate(&self) -> Result<()>;
 }
-impl Place {
-    pub fn validate(&self) -> Result<()> {
+
+impl Validate for Place {
+    fn validate(&self) -> Result<()> {
         for text in [&self.name, &self.country, &self.region] {
             ensure!(
                 text.len() <= 240 && !text.chars().any(char::is_control),

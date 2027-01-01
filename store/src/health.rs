@@ -109,7 +109,12 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
     };
     let mut set_aside: Vec<PathBuf> = parts
         .iter()
-        .flat_map(|part| files::all_set_aside(&part.layout))
+        .map(|part| &part.layout)
+        .flat_map(|layout| {
+            [layout.directory.clone(), layout.snapshots()]
+                .map(|place| files::set_aside_in(layout, &place).unwrap_or_default())
+        })
+        .flatten()
         .collect();
     set_aside.sort();
     set_aside.dedup();

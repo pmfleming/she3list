@@ -82,8 +82,8 @@ async fn exact_result_limit_and_one_byte_over_on_socket_bridge_and_dbus() -> Res
         .await;
     applications.shutdown().await;
     let limit = app_api::methods::Method::parse("applications.query")
+        .and_then(|method| method.policy())
         .context("query method")?
-        .policy()
         .result_bytes;
     let bytes = limit - serde_json::to_vec(&baseline)?.len() - 10;
     let comment = "é🦀".repeat(bytes / 6) + &"x".repeat(bytes % 6);

@@ -26,7 +26,7 @@ fn frontend_contract_network_status_profiles_and_results_use_owned_types() {
     assert_eq!(typed.connect_success.path, Some(ConnectEnginePath::Dbus));
     let failed = typed.connect_error;
     assert_eq!(failed.reason, Some(ConnectFailureReason::SecretRequired));
-    assert_eq!(failed.status, "error");
+    assert_eq!(failed.status, crate::model::ConnectStatus::Error);
     for name in [
         "wifi-networks.saved",
         "wifi-networks.password-required",

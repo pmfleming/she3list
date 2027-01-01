@@ -13,7 +13,7 @@ use p256::PublicKey;
 use sha2::{Digest, Sha256};
 
 use super::{HEARABLE_CONTROLS_GROUP, MAX_FRAME_PAYLOAD, SET_ANC_STATE_CODE};
-use crate::model::{Battery, FastPairMultipoint, FastPairNoiseControl};
+use bt_api::model::{Battery, FastPairMultipoint, FastPairNoiseControl};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BatteryReport {

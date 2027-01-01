@@ -7,6 +7,7 @@ use super::{
     database::{Fault, NotificationStore},
     model::ActiveNotification,
     persistence::Mutation,
+    rules::*,
 };
 
 fn notification(id: u32) -> ActiveNotification {

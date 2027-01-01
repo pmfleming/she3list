@@ -17,6 +17,8 @@
 
 #[path = "../../../kit-core/tests/garden/mod.rs"]
 mod garden;
+#[path = "../../../kit/tests/tree/mod.rs"]
+mod tree;
 
 mod chance;
 mod desk;

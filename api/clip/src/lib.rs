@@ -37,9 +37,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Five replies say more beside the field of their response key: `history.query`,
-//! `history.revision`, `entry.edit.commit`, `capture.setPaused` and `settings.get`. The
-//! result of these methods is the whole body ([`Call::WHOLE_BODY`]).
+//! Six replies say more beside the field of their response key: `history.query`,
+//! `history.search`, `history.revision`, `entry.edit.commit`, `capture.setPaused` and
+//! `settings.get`. The result of these methods is the whole body ([`Call::WHOLE_BODY`]).
 //!
 //! # Large messages
 //!
@@ -47,7 +47,7 @@
 //!
 //! | Reply | At most |
 //! |---|---|
-//! | `history.query` | 200 entries with a preview of 256 bytes: under 256 KiB |
+//! | `history.query`, `history.search` | 200 entries with a preview of 256 bytes: under 256 KiB |
 //! | `entry.details`, `entry.edit.commit` | the first 256 KiB of a text, and 100 files |
 //! | `entry.edit.begin` | 256 KiB, the most that can be edited |
 //! | `entry.thumbnail`, image as file, screenshot | the path of a file |
@@ -69,6 +69,27 @@
 //! carries only the MIME type, the size and the digest. Then nobody holds the text more than
 //! once, and the limit of a request can fall from 128 MiB to that of ordinary messages.
 //! For the same reason `entry.edit.commit` need not send back the text it was just given.
+//!
+//! # What a deletion does
+//!
+//! `entries.delete` and the action `delete` take entries out of the history and remove the
+//! files and thumbnails made of their contents. They do **not** clean the database file: the text of
+//! a deleted entry may stay in there until something else is written over it, and so may
+//! what an entry said before `entry.edit.commit`. Only a wipe leaves nothing, as it makes
+//! a new file. The message of a deletion ends with [`LEFT_AFTER_DELETING`], and a window
+//! that asks before it deletes can say the same. That of an edit has [`LEFT_AFTER_EDITING`],
+//! and `settings.update` answers with a [message](replies::UpdatedSettings::message) when the
+//! new limits removed entries.
+//!
+//! A wipe clears the clipboard too. It is `ok` once the history is wiped; if something of it is
+//! left, or the clipboard is not empty after it, `warning` of the operation says what and why.
+//!
+//! # Settings
+//!
+//! [`HistorySettings`](replies::HistorySettings) belong to the history and are stored in it:
+//! `settings.get` has none, and an `error` that says why, while there is no history that can
+//! be read. Whether to record is the person's choice and known without one; it is in
+//! [`CaptureState`](replies::CaptureState), and only there.
 //!
 //! # Changing a message
 //!
@@ -94,13 +115,11 @@
 //! value of [`model::EntryKind`] or [`replies::RequestKind`], because an older caller
 //! cannot read the whole reply then. The version is one number for all daemons,
 //! `shelllist_daemon_core::CONTRACT_VERSION`. It is not negotiated: a caller refuses
-//! another version, and all parts are updated together.
+//! another version, and all parts are updated together. The project has not been released
+//! yet, so until then a message may also change without one.
 //!
 //! `test_support/clip-api-v1.json` is the frozen description of the contract. It is
 //! changed by hand and on purpose, never to make a test pass.
-//!
-//! [`replies::ClipboardSettings`] is also stored: the daemon keeps it as `settings.json`,
-//! so it must go on reading what an older version of itself wrote.
 //!
 //! # The order of the keys
 //!
@@ -128,8 +147,8 @@ pub mod replies;
 
 pub use methods::METHODS;
 pub use shelllist_daemon_core::{
-    ApiError, Call, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage, WireError,
-    read_body, read_result,
+    ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
+    Target, WireError, read_body, read_result,
 };
 
 use serde_json::{Value, json};
@@ -148,6 +167,15 @@ pub const INTERFACE: &str = "org.laufan.ClipDaemon2";
 pub const ENDPOINT: DaemonEndpoint =
     DaemonEndpoint::new("clip-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
+/// The daemon as a type: a connection to it takes its own methods and no others.
+#[derive(Debug, Clone, Copy)]
+pub struct ClipDaemon;
+
+impl Target for ClipDaemon {
+    const API: ApiIdentity = API;
+    const SOCKET: &'static str = SOCKET;
+}
+
 pub const MAX_QUERY_LIMIT: usize = 200;
 pub const MAX_QUERY_BYTES: usize = 4096;
 pub const MAX_FILES: usize = 100;
@@ -157,6 +185,12 @@ pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// So many operations are remembered, and for so long.
 pub const MAX_OPERATIONS: usize = 256;
 pub const OPERATION_RETENTION_SECONDS: u64 = 300;
+/// What whoever deletes some entries should know. A wipe leaves nothing.
+pub const LEFT_AFTER_DELETING: &str = "Deleted text may stay in the database file until \
+    something overwrites it; only a wipe of the whole history leaves nothing.";
+/// The same for whoever edits an entry.
+pub const LEFT_AFTER_EDITING: &str = "What the entry was before may stay in the database file \
+    until something overwrites it; only a wipe of the whole history leaves nothing.";
 /// What confirms that the history is to be wiped.
 pub const WIPE: &str = "WIPE";
 
@@ -199,7 +233,7 @@ pub fn registry() -> Value {
     let mut registry = json!({
         "protocol": NAME,
         "version": VERSION,
-        "methods": methods::Method::ALL.iter().map(|method| methods::registry_entry(*method)).collect::<Vec<_>>(),
+        "methods": methods::Method::ALL.iter().map(|method| method.registry_entry()).collect::<Vec<_>>(),
         "streams": STREAMS.iter().map(|name| events::registry(name)).collect::<Vec<_>>(),
     });
     registry.sort_all_objects();

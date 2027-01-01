@@ -82,8 +82,8 @@ match namespace.ready() {
 
 ## What a daemon does to use the store
 
-**1. Open.** One `Store` in the whole process, with every namespace it writes; normally
-one. All daemons use the same directory and leave `files` as it is. `Store::start` returns
+**1. Open.** Normally one `Store` in the whole process, with every namespace it writes. [Two
+are possible](#two-stores-in-one-process), if each has its own namespaces. All daemons use the same directory and leave `files` as it is. `Store::start` returns
 at once. Start serving without waiting for it, and keep the live state in memory: the
 daemon has to work without a store, for minutes or for ever.
 
@@ -111,12 +111,13 @@ Store::start(StoreConfig::new(directory), vec![clip])
 
 **3. Use it, and expect it to be gone.** Call `namespace.ready()` before each piece of
 work. An error of the kind `Waiting(..)` means: go on from memory, do not store, and do not
-queue writes for later without a limit. After it comes back, **read everything again**: the
-database may be an older one or empty. It can go and come back between two looks, so do not
-rely on having seen it gone: `ready.opening()` is a number that goes up by one at every
-opening. Keep it with what you have read, and read again when `ready()` shows another one.
-It is also in `health().namespaces[..].openings`. `namespace.changes()` wakes a task at every
-change.
+queue writes for later without a limit. A `Ready` that was kept from before the database was
+gone stays refused, so what the daemon remembers cannot get into another database by
+accident. After it comes back, **read everything again**: the database may be an older one or
+empty. It can go and come back between two looks, so do not rely on having seen it gone:
+`ready.opening()` is a number that goes up by one at every opening. Keep it with what you have
+read, and read again when `ready()` shows another one. It is also in
+`health().namespaces[..].openings`. `namespace.changes()` wakes a task at every change.
 
 **4. Pass the choice to the person.** If the database is missing or damaged the store
 changes nothing. `namespace.broken()` then says what is wrong and what can be done, and
@@ -158,11 +159,22 @@ match namespace.recover(found_ms, request).await {
   itself in two cases: the file has changed, or it is `Unclear` and may work the next
   time, with pauses that grow to 32 times `retry`, about a minute.
 - **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
-  whose damage otherwise starts empty, and also after a restart.
+  whose damage otherwise starts empty, and also after a restart, even if the next version of
+  the daemon registers other `copies`. If the store cannot write down that it asks, it does not
+  ask yet, and `ready()` says why.
 - **`TryAgain` never replaces a database that is there.** It is the button for "I have put the
   file back". Only a replacement that has already removed the database is finished.
+- **A file is put back with its own log or with none.** The log is the file with the same name
+  and the ending `-wal`. Whoever puts a backup in the place of the database removes the old log
+  first, or puts the backup's own one there. A log that is left over from the old database would
+  be read into the backup, and its rows would take the place of the backup's. The store notices
+  that in the usual cases, reads neither and asks (`Unclear`, and `detail` says it is the log).
+  Then remove the log, or choose anything but `TryAgain`: the store sets the log aside, checks
+  the file by itself and opens it if it is sound. What it cannot notice is in
+  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
 - **A sound database is never replaced**, whatever was asked: it is checked once more
-  first, and opened if nothing is wrong with it.
+  first, and opened if nothing is wrong with it. If somebody puts another file there after that
+  check, that one is neither deleted nor set aside, and looked at from the beginning.
 - `Ok` means that the namespace can be used. `Unavailable` can also come after the database
   was replaced: a migration may fail on the restored data, or another process may have the
   namespace. A fenced or disabled namespace comes back with an `Ok`, and with nothing less.
@@ -170,7 +182,8 @@ match namespace.recover(found_ms, request).await {
   old dialog does nothing. Of two at the same time, one is carried out.
 - `recover` can take as long as copying the database, and in the shared file up to
   `open_wait` longer, until the others have closed it. If the process is killed, the next
-  one finishes what was chosen and does not ask again.
+  one finishes what was chosen, as the person was told, and does not ask again. It does ask
+  again if another file is there by then.
 - Show the loss afterwards: `health().files[..].last_recovery` has the time of the snapshot,
   of the last write, and the new name of the old file.
 
@@ -205,6 +218,66 @@ or for good if the database is deleted. The store never looks inside, so the dae
 - an `Uncertain` write (`Fault::CommitUnheard`, `Fault::CommitLost`) is neither repeated
   nor assumed;
 - the largest batch it can produce stays inside its limits.
+
+## Two stores in one process
+
+One `Store` with several namespaces is enough to keep them apart on disk: each has its own
+file, writer thread, snapshots and question. A daemon may still start a `Store` for each, for
+example so that nothing in its code can mix up two kinds of data. Then, with a file for each
+namespace:
+
+- Both get the same directory. Each registers only its own namespaces.
+- `health()`, `snapshot()`, `request_check()` and `shutdown()` are about one store. So the
+  daemon asks both, shows both, and shuts both down before it ends, at the same time and not
+  one after the other, because each may take the whole limit.
+- Neither knows the other's namespaces: `namespace()` of the wrong store answers
+  `NotRegistered`.
+- The same namespace in both does not work: the second waits as `OwnedElsewhere`, as it would
+  in another process, until the first store has ended. A daemon that starts its store anew
+  first waits for `shutdown()` of the old one.
+
+In the shared file there is one `Store` for a process, and a second one on the same directory
+is refused as long as the first has the file open. That includes one that only reads.
+
+## What changed for a daemon in the last week of 2026
+
+For a daemon that was written against an earlier state of this crate. The compiler finds the
+first group; the second it does not.
+
+What no longer compiles:
+
+- **`Request` has `DeleteAndStartEmpty`, `Copies` has `AskEachTime`.** A `match` on either
+  needs an arm more. In the daemon's own API too: the shell has to be able to send the new
+  request, if the daemon registers `Copies::AskEachTime`.
+- **`NotDone` has `NotOffered`**: the request is not one of `choices()`, and nothing was
+  touched. Treat it like `Outdated`: show what `broken()` says now. It comes from a shell that
+  shows fixed buttons.
+- **`Broken` has `copies`, and `NamespaceHealth` has `openings`.** Only code that builds one of
+  them itself has to change, for example a test: take the value from the store instead
+  (`TestStore::break_database`).
+- **Two names are gone** that the store had before there was a choice: `request_recovery` is
+  `Store::request_check` now, and `cache_kib` is `StoreConfig::read_cache_kib` and
+  `Registration::write_cache_kib`.
+
+What compiles and is different:
+
+- **`Broken::offers` can be false for more than a restore.** `DeleteAndStartEmpty` is offered
+  with `Copies::AskEachTime` only. Show the buttons that `choices()` returns and no others.
+- **A kept `Ready` ends with its opening.** Once the database was gone and is back, everything
+  that is done with the old handle is refused with `Why::Waiting(Waiting::Reopening)`, also
+  after a fence or a restore. Call `ready()` for each piece of work, compare `opening()` with
+  the number that was kept with the rows in memory, and read them again if it is another one.
+  After a short closing that has nothing to do with this namespace, the handle goes on working,
+  but only if the store then opens the same file again.
+- **An empty start that fails, and that nobody was asked about, is not in `broken()`.** With
+  `Copies::OnlyDamaged` and `Copies::Never` the store starts empty by itself. If it cannot, for
+  example on a full disk, `ready()` fails with `Waiting(Unavailable)` and the reason, and
+  `broken()` stays `None`, because there is nothing to choose. It goes on by itself. So a panel
+  that says why nothing is stored needs the error of `ready()`, and not only `broken()`.
+  `ready()` is also the only place that says it when a question cannot be asked yet.
+- **`last_recovery.deleted` is true only if the old database was deleted.** A panel may say so
+  to the person. If something was still there when he chose to keep it after all,
+  `moved_aside` lists that.
 
 ## Two layouts
 

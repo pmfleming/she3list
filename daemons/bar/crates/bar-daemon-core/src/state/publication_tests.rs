@@ -71,7 +71,7 @@ async fn rollover_lineage_survives_coalescing_and_new_stores_have_new_epochs() {
         .publications
         .get_mut(stream::AUDIO)
         .unwrap()
-        .revision = publication::MAX_REVISION;
+        .revision = bar_api::publication::MAX_REVISION;
     let mut events = store.subscribe_domains(&[stream::AUDIO]);
     for percent in [1, 2] {
         store

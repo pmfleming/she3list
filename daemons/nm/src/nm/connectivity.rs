@@ -1,3 +1,4 @@
+use crate::model::{ConnectivityStatus, ConnectivityStatusExt, PrimaryConnectionIdentity};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -5,7 +6,6 @@ use anyhow::{Context, Result};
 use zbus::OwnedObjectPath;
 
 use super::{ACTIVE_CONNECTION_IFACE, DEVICE_IFACE, Nm};
-use crate::model::{ConnectivityStatus, PrimaryConnectionIdentity};
 
 impl Nm {
     /// Read a current verdict, fenced against primary changes and NM restarts.
@@ -67,7 +67,7 @@ impl Nm {
         let status = self.with_portal_context(ConnectivityStatus::from_nm_code(code));
         tracing::debug!(
             connectivity_code = status.code,
-            connectivity_state = status.state,
+            connectivity_state = status.state.as_str(),
             captive_portal = status.captive_portal,
             full = status.full,
             elapsed_ms = started.elapsed().as_millis(),

@@ -10,6 +10,7 @@ use gpui::{
     px, size,
 };
 use kit::address::{Address, AddressData};
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
@@ -78,7 +79,7 @@ fn presses(heard: &Heard) -> Vec<Part> {
 fn a_button_reports_presses_and_the_pointer_even_asleep(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
         let asleep = ButtonData {
-            asleep: Some("Not now".into()),
+            asleep: Some(because!("Not now").into()),
             ..ButtonData::new(2, Sign::Play, "Play")
         };
         let ready = ButtonData::new(1, Sign::Play, "Play");
@@ -125,8 +126,8 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             part,
             name: "Example".into(),
             position: Position::Mixed,
-            asleep: false,
-            letter: None,
+            asleep: None,
+            key: None,
             sign: None,
             lit: false,
         };
@@ -136,7 +137,9 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             name: "Example".into(),
             marker: Marker::None,
             trouble: Trouble::None,
+            asleep: None,
             shape: FieldShape::End,
+            words: None,
         };
         let line = FieldRow::new(field, Switch::new(switch, reporter), reporter);
         div().size_full().child(line).into_any_element()
@@ -156,7 +159,7 @@ fn tabs_report_which(cx: &mut TestAppContext) {
             name: "Tab".into(),
             key: None,
             mark: None,
-            asleep: asleep.then(|| "Empty".into()),
+            asleep: asleep.then(|| because!("Empty").into()),
         };
         Tabs::new(
             vec![tab(1, false), tab(2, false), tab(3, true)],
@@ -221,12 +224,12 @@ fn the_tick_and_the_buttons_of_a_row_are_not_the_row(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
         let row = RowData {
             tick: Some(false),
-            actions: vec![ButtonData::new(9, Sign::Mute, "Mute")],
+            buttons: vec![ButtonData::new(9, Sign::Mute, "Mute")],
             ..RowData::new(1, Art::Disk, Hue::Sand, "Row")
         };
         let other = RowData {
             id: 2,
-            actions: vec![ButtonData::new(8, Sign::Mute, "Mute")],
+            buttons: vec![ButtonData::new(8, Sign::Mute, "Mute")],
             ..row.clone()
         };
         let items = vec![Item::Row(row), Item::Row(other)];
@@ -288,7 +291,9 @@ fn line(id: Id, value: impl IntoElement, reporter: &Reporter) -> AnyElement {
         name: "Example".into(),
         marker: Marker::None,
         trouble: Trouble::None,
+        asleep: None,
         shape: FieldShape::Bare,
+        words: None,
     };
     FieldRow::new(field, value, reporter).into_any_element()
 }
@@ -298,11 +303,12 @@ fn choice(id: Id, arrangement: Arrangement) -> ChoiceData {
         id,
         icon: Some(Art::Disk.into()),
         name: format!("Option {id}").into(),
-        asleep: id == 3,
+        asleep: (id == 3).then(|| because!("Not now").into()),
     };
     ChoiceData {
         id,
         name: "Example".into(),
+        asleep: None,
         options: (0..6).map(option).collect(),
         chosen: Some(1),
         wanted: None,
@@ -319,6 +325,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         let number = StepperData {
             id: 4,
             name: "Example".into(),
+            asleep: None,
             value: "5".into(),
             unit: "".into(),
             invalid: false,
@@ -328,6 +335,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         let address = AddressData {
             id: 5,
             name: "Example".into(),
+            asleep: None,
             parts: ["198", "51", "100", "7", "24"].map(Into::into),
             network: 24,
             held: None,
@@ -388,8 +396,9 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
         let slider = SliderData {
             id: 7,
             name: "Example".into(),
-            at: 0.5,
-            several: Vec::new(),
+            asleep: None,
+            share: 0.5,
+            shares: Vec::new(),
             value: "50%".into(),
             editing: false,
         };

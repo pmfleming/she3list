@@ -4,8 +4,10 @@ use crate::activity::{
     agenda, agenda_adapter, agenda_projection::Projection, agenda_store::model::*, model::TodoItem,
 };
 use anyhow::{Context, Result, ensure};
+use bar_api::activity::agenda::{
+    CatalogInfo, Item, ListRequest, ListResult, MarkersRequest, MarkersResult, SourceDiagnostics,
+};
 use chrono::Utc;
-use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 
 impl ActivityService {
@@ -57,16 +59,13 @@ impl ActivityService {
             zone.name().into(),
         ))
     }
-    pub(crate) async fn agenda_info(&self) -> Option<agenda::CatalogInfo> {
+    pub(crate) async fn agenda_info(&self) -> Option<CatalogInfo> {
         self.agenda_info_at(Utc::now()).await
     }
-    pub(super) async fn agenda_info_at(
-        &self,
-        now: chrono::DateTime<Utc>,
-    ) -> Option<agenda::CatalogInfo> {
+    pub(super) async fn agenda_info_at(&self, now: chrono::DateTime<Utc>) -> Option<CatalogInfo> {
         let (p, timezone) = self.agenda_context_at(now).await.ok()?;
         let data = self.data.read().await;
-        Some(agenda::CatalogInfo {
+        Some(CatalogInfo {
             catalog_revision: data.agenda_snapshot.as_ref()?.catalog_revision,
             import_revision: data.import_revision,
             today: p.today.to_string(),
@@ -81,7 +80,7 @@ impl ActivityService {
         std::sync::Arc<agenda::Catalog>,
         u64,
         String,
-        agenda::SourceDiagnostics,
+        SourceDiagnostics,
     )> {
         let mut data = self.data.write().await;
         let diagnostics = data.source_diagnostics();
@@ -190,27 +189,21 @@ impl ActivityService {
         data.import_revision += 1;
         Ok(())
     }
-    pub(crate) async fn agenda_list(
-        &self,
-        request: agenda::ListRequest,
-    ) -> Result<agenda::ListResult> {
+    pub(crate) async fn agenda_list(&self, request: ListRequest) -> Result<ListResult> {
         let (p, zone) = self.agenda_context().await?;
         let (catalog, revision, imports, diagnostics) = self.cached_catalog(&p, &zone).await?;
         let mut result = agenda::list(&catalog, revision, &imports, &p, &zone, request)?;
         result.diagnostics = diagnostics;
         Ok(result)
     }
-    pub(crate) async fn agenda_markers(
-        &self,
-        request: agenda::MarkersRequest,
-    ) -> Result<agenda::MarkersResult> {
+    pub(crate) async fn agenda_markers(&self, request: MarkersRequest) -> Result<MarkersResult> {
         let (p, zone) = self.agenda_context().await?;
         let (catalog, revision, _, diagnostics) = self.cached_catalog(&p, &zone).await?;
         let mut result = agenda::markers(&catalog, revision, &p, &zone, request)?;
         result.diagnostics = diagnostics;
         Ok(result)
     }
-    pub(crate) async fn agenda_get(&self, id: &str) -> Result<Value> {
+    pub(crate) async fn agenda_get(&self, id: &str) -> Result<Item> {
         ensure!(
             !id.trim().is_empty() && id.len() <= 512,
             "invalid agenda id"
@@ -218,7 +211,10 @@ impl ActivityService {
         let (p, zone) = self.agenda_context().await?;
         let (catalog, revision, _, _) = self.cached_catalog(&p, &zone).await?;
         let item = catalog.get(id).context("agenda item not found")?;
-        Ok(json!({"item":item,"catalog_revision":revision}))
+        Ok(Item {
+            item: item.clone(),
+            catalog_revision: revision,
+        })
     }
     // Caller holds todo_guard. Recovery has one accepted-snapshot/publication
     // boundary shared by receipt reconciliation and missed-delta catchup.
@@ -231,7 +227,7 @@ impl ActivityService {
         self.publish_state(None).await;
         Ok(())
     }
-    pub(crate) async fn agenda_receipt(&self, id: String) -> Result<Value> {
+    pub(crate) async fn agenda_receipt(&self, id: String) -> Result<Option<MutationResult>> {
         ensure!(
             !id.trim().is_empty() && id.len() <= 512,
             "invalid request id"
@@ -260,7 +256,7 @@ impl ActivityService {
             // reads too. Never replay the write or alter its historical receipt.
             self.reload_agenda_snapshot(&store).await?;
         }
-        Ok(json!({"receipt":receipt}))
+        Ok(receipt)
     }
     fn legacy_request(&self) -> String {
         format!(

@@ -99,8 +99,8 @@ pub mod software;
 
 pub use methods::METHODS;
 pub use shelllist_daemon_core::{
-    ApiError, Call, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage, WireError,
-    persistence, read_body, read_result,
+    ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
+    Target, WireError, persistence, read_body, read_result,
 };
 
 use serde_json::{Value, json};
@@ -121,6 +121,15 @@ pub const ENDPOINT: DaemonEndpoint =
 
 /// The name of the usage history in [`persistence::Persistence::parts`].
 pub const PERSISTENCE_HISTORY: &str = "history";
+
+/// The daemon as a type: a connection to it takes its own methods and no others.
+#[derive(Debug, Clone, Copy)]
+pub struct AppDaemon;
+
+impl Target for AppDaemon {
+    const API: ApiIdentity = API;
+    const SOCKET: &'static str = SOCKET;
+}
 
 pub mod stream {
     pub const APPLICATIONS: &str = "applications.changed";

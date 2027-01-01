@@ -2,18 +2,13 @@ use serde_json::{Value, json};
 
 mod activity_fixtures;
 pub(crate) mod activity_wire;
-pub(crate) mod agenda_wire;
-pub(crate) mod audio_wire;
 mod battery_fixtures;
 pub(crate) mod battery_wire;
 mod control_fixtures;
-pub(crate) mod control_wire;
 mod display_fixtures;
-pub(crate) mod display_wire;
 mod notification_fixtures;
 pub(crate) mod notification_wire;
 mod query_fixtures;
-pub(crate) mod query_wire;
 mod read_fixtures;
 pub(crate) mod read_wire;
 mod session_control_fixtures;
@@ -68,16 +63,68 @@ pub async fn query_contract_fixture() -> Value {
     crate::state::publication::normalize(query_fixtures::fixture().await)
 }
 
-/// Stable protocol family name.
-pub const NAME: &str = "bar-api";
-/// Current protocol contract version.
-pub const VERSION: u8 = shelllist_daemon_core::CONTRACT_VERSION as u8;
-
-const API: shelllist_daemon_core::ApiIdentity =
-    shelllist_daemon_core::ApiIdentity::new(NAME, VERSION as u32);
+use bar_api::{API, CallError, method_entry, replies::ErrorCode};
+pub use bar_api::{NAME, STREAMS, VERSION, stream};
 
 pub(crate) fn success(data: Value) -> Value {
     shelllist_daemon_core::success(API, data)
+}
+
+/// Why a method was refused.
+pub(crate) struct Refusal {
+    code: ErrorCode,
+    message: String,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn reply(self) -> Value {
+        bar_api::replies::error(self.code, self.message)
+    }
+}
+
+/// The answer to a method that `bar-api` declares.
+pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
+    match result {
+        Ok(reply) => bar_api::replies::success(reply),
+        Err(refusal) => refusal.reply(),
+    }
+}
+
+/// The answer to a call that is no request of `bar-api`.
+pub(crate) fn refuse(method: &str, error: CallError) -> Value {
+    match error {
+        CallError::UnknownMethod => unsupported_method(method),
+        CallError::Params(error) if method.starts_with("location") => {
+            bar_api::replies::error(ErrorCode::LocationError, error.to_string())
+        }
+        CallError::Params(error)
+            if method.starts_with("displayLayout.") || method.starts_with("displayProfiles.") =>
+        {
+            bar_api::replies::error(ErrorCode::DisplayLayoutFailed, error.to_string())
+        }
+        CallError::Params(error) if method.starts_with("displayFocus.") => {
+            bar_api::replies::error(ErrorCode::DisplayFocusFailed, error.to_string())
+        }
+        CallError::Params(error) if method.starts_with("agenda.") => {
+            bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
+        }
+        CallError::Params(error)
+            if method.starts_with("audio.") || method.starts_with("battery.operation.") =>
+        {
+            bar_api::replies::error(ErrorCode::ValidationError, error.to_string())
+        }
+        CallError::Params(error) => bar_api::replies::error(
+            ErrorCode::ValidationError,
+            format!("{method} parameters are invalid: {error}"),
+        ),
+    }
 }
 
 /// Serialize typed wire DTOs at the protocol boundary, not in transport handlers.
@@ -132,45 +179,6 @@ pub(crate) fn unsupported_method(method: &str) -> Value {
     )
 }
 
-/// Event stream names accepted by subscriptions.
-pub mod stream {
-    /// Complete Material Tonal Spot role-to-hex map changed.
-    pub const THEME: &str = "theme.changed";
-    /// Activity summary changed.
-    pub const ACTIVITY: &str = "activity.changed";
-    /// Workspace state changed.
-    pub const WORKSPACES: &str = "workspaces.changed";
-    pub const WORKAREA: &str = "workarea.changed";
-    /// Observed compositor preferences or their availability changed.
-    pub const COMPOSITOR: &str = "compositor.changed";
-    /// Media player state changed.
-    pub const MEDIA: &str = "media.changed";
-    /// Audio state changed.
-    pub const AUDIO: &str = "audio.changed";
-    /// Backlight state changed.
-    pub const BRIGHTNESS: &str = "brightness.changed";
-    /// Battery state changed.
-    pub const BATTERY: &str = "battery.changed";
-    /// Power profile state changed.
-    pub const POWER_PROFILE: &str = "power-profile.changed";
-    /// Sleep capability or inhibitor state changed.
-    pub const POWER_SLEEP: &str = "power-sleep.changed";
-    /// Automatic sleep profiles or their runtime status changed.
-    pub const SLEEP_POLICY: &str = "sleep-policy.changed";
-    /// Laptop display preference or docking recovery status changed.
-    pub const DISPLAY_POLICY: &str = "display-policy.changed";
-    /// Keyboard LED, keyboard backlight, or privacy hardware state changed.
-    pub const OSD_HARDWARE: &str = "osd-hardware.changed";
-    /// Notification summary changed.
-    pub const NOTIFICATIONS: &str = "notifications.changed";
-    /// Active notification collection changed.
-    pub const NOTIFICATION_ACTIVE: &str = "notifications.active.changed";
-    /// Update readiness changed.
-    pub const UPDATES: &str = "updates.changed";
-    /// System timezone changed.
-    pub const TIMEZONE: &str = "timezone.changed";
-}
-
 /// Complete ordered method registry for protocol version 1.
 pub const METHODS: &[&str] = &[
     "search.catalog",
@@ -209,9 +217,9 @@ pub const METHODS: &[&str] = &[
     "workspace.lease.release",
     "workspace.operation.get",
     "media.operation",
-    audio_wire::Method::Adjust.name(),
-    audio_wire::Method::SetMuted.name(),
-    audio_wire::Method::SetInputMuted.name(),
+    "audio.adjust",
+    "audio.setMuted",
+    "audio.setInputMuted",
     "brightness.adjust",
     "brightness.set",
     "battery.history",
@@ -273,8 +281,6 @@ pub const METHODS: &[&str] = &[
     "updates.readLog",
     "updates.runAction",
 ];
-/// Complete ordered event-stream registry for protocol version 1.
-pub const STREAMS: &[&str] = &read_wire::STREAM_NAMES;
 
 /// Only declared policies participate in deadline enforcement during migration.
 pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodPolicy> {
@@ -285,8 +291,8 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         policy.request_bytes = 32 * 1024 * 1024;
         return Some(policy);
     }
-    if let Some(method) = audio_wire::Method::parse(name) {
-        return Some(method.policy());
+    if let Some(policy) = bar_api::method_policy(name) {
+        return Some(policy);
     }
     match name {
         "workspace.context"
@@ -296,11 +302,6 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         | "workspace.placement.apply"
         | "workspace.lease.release"
         | "workspace.operation.get" => Some(crate::workspace::policy(name)),
-        "brightness.adjust" | "brightness.set" => Some(control_wire::policy("brightness")),
-        "powerProfile.set"
-        | "powerProfile.resumeAutomatic"
-        | "powerProfile.setBatteryAware"
-        | "powerProfile.setActionEnabled" => Some(control_wire::policy("power_profile")),
         _ => None,
     }
 }
@@ -314,30 +315,30 @@ pub fn registry() -> Value {
             { "name": "search.catalog", "params": {"owner":"result-store-1", "revision":1, "items":[]}, "result":"owner,revision", "ownership":"transport-scoped; cleared on disconnect", "limits":{"catalogs_per_client":128,"items_per_catalog":20000,"bytes_per_client":4194304} },
             { "name": "search.query", "params": {"owner":"result-store-1", "revision":1,"generation":1,"query":""}, "result":"owner,revision,generation,keys" },
             { "name": "search.release", "params": {"owner":"result-store-1"}, "result":"owner" },
-            control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.configure", "theme", json!({"seed":"#6750a4", "dark":false})),
-            control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.resolve", "theme", json!({"seed":"#6750a4", "dark":false})),
-            { "name": "bar.snapshot", "params": {}, "optional_params": { "streams": "registered stream names; omitted means full snapshot" }, "result": "snapshot" },
-            { "name": "activity.queryRange", "params": { "from_unix_ms": 1767225600000_i64, "to_unix_ms": 1769904000000_i64 }, "result": "activity_range" },
-            { "name": "activity.refresh", "params": {}, "result": "activity" },
-            { "name": "agenda.list", "params": {"query":"", "day":null, "cursor":null, "limit":100}, "result":"items,next_cursor,catalog_revision,today,timezone" },
-            { "name": "agenda.get", "params": {"id":"local-1"}, "result":"item,catalog_revision" },
-            { "name": "agenda.create", "params": {"request_id":"create-1", "item":{"kind":"event","title":"Plan release"}}, "result":"item,catalog_revision,request_id" },
-            { "name": "agenda.patch", "params": {"request_id":"patch-1", "id":"local-1", "expected_revision":1, "patch":{"title":"Release"}}, "result":"item,catalog_revision,request_id" },
-            { "name": "agenda.delete", "params": {"request_id":"delete-1", "id":"local-1", "expected_revision":1}, "result":"item,deleted_id,catalog_revision,request_id" },
-            { "name": "agenda.markers", "params": {"from_date":"2026-10-01","to_date":"2026-10-31"}, "result":"days,catalog_revision,today,timezone" },
-            { "name": "agenda.receipt", "params": {"request_id":"create-1"}, "result":"receipt" },
-            { "name": "agenda.schedule", "params": {"mode":"timed","start_text":"2026-10-27T10:00:00+01:00","end_text":"","timezone":"Europe/Berlin"}, "result":"schedule" },
-            { "name": "locations.search", "params": {"query":"string"}, "result": "places" },
-            { "name": "locations.add", "params": {"place":"object", "revision":"integer"}, "result": "activity" },
-            { "name": "locations.remove", "params": {"id":"string", "revision":"integer"}, "result": "activity" },
-            { "name": "location.status", "params": {}, "result": "location_control" },
-            { "name": "location.setManual", "params": {"place":"object", "revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.returnToAutomatic", "params": {"place":"null", "revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.detect", "params": {"revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.resume", "params": {"revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "todos.create", "params": { "title": "Plan release", "due_unix_ms": null, "due_date": "2026-01-20", "priority": 3 }, "result": "todo" },
-            { "name": "todos.complete", "params": { "id": "local-1", "completed": true }, "result": "todo" },
-            { "name": "todos.delete", "params": { "id": "local-1" }, "result": "deleted" },
+            method_entry("theme.configure"),
+            method_entry("theme.resolve"),
+            method_entry("bar.snapshot"),
+            method_entry("activity.queryRange"),
+            method_entry("activity.refresh"),
+            method_entry("agenda.list"),
+            method_entry("agenda.get"),
+            method_entry("agenda.create"),
+            method_entry("agenda.patch"),
+            method_entry("agenda.delete"),
+            method_entry("agenda.markers"),
+            method_entry("agenda.receipt"),
+            method_entry("agenda.schedule"),
+            method_entry("locations.search"),
+            method_entry("locations.add"),
+            method_entry("locations.remove"),
+            method_entry("location.status"),
+            method_entry("location.setManual"),
+            method_entry("location.returnToAutomatic"),
+            method_entry("location.detect"),
+            method_entry("location.resume"),
+            method_entry("todos.create"),
+            method_entry("todos.complete"),
+            method_entry("todos.delete"),
             { "name": "workspace.focus", "params": { "workspace_id": 1, "on_current_monitor": false }, "result": "operation" },
             crate::workspace::contract::<Value>("workspace.context"),
             crate::workspace::contract::<crate::workspace::Command>("workspace.command"),
@@ -346,61 +347,61 @@ pub fn registry() -> Value {
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Placement>("workspace.placement.apply"),
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lease>("workspace.lease.release"),
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lookup>("workspace.operation.get"),
-            { "name": "media.operation", "params": { "operation": "play-pause", "player_id": null, "offset_seconds": null, "mode": null }, "result": "operation" },
-            audio_wire::Method::Adjust.registry_entry(),
-            audio_wire::Method::SetMuted.registry_entry(),
-            audio_wire::Method::SetInputMuted.registry_entry(),
-            control_wire::contract::<control_wire::DeltaRequest, crate::model::BrightnessState>("brightness.adjust", "brightness", json!({"delta_percent": 5})),
-            control_wire::contract::<control_wire::PercentRequest, crate::model::BrightnessState>("brightness.set", "brightness", json!({"percent": 50})),
-            { "name": "battery.history", "params": {}, "optional_params": {"hours": "6, 24 or 168 observed hours; default 6"}, "result": "history" },
-            { "name": "battery.operation.start", "params": { "method": "battery.setProtection", "params": { "battery_id": "BAT0", "enabled": true } }, "result": "operation", "execution": { "mode": "operation", "ack_budget_ms": 1000, "budget_ms": 300000, "owner_scoped": true, "replay": "never" } },
-            { "name": "battery.operation.status", "params": { "operation_id": "battery-operation-1" }, "result": "operation" },
-            { "name": "battery.operation.cancel", "params": { "operation_id": "battery-operation-1" }, "result": "operation", "cancellation": "intent-not-rollback" },
-            { "name": "battery.setThresholds", "params": { "battery_id": "BAT0", "start_percent": 75, "end_percent": 80 }, "result": "battery" },
-            { "name": "battery.setProtection", "params": { "battery_id": "BAT0", "enabled": true, "start_percent": 75, "end_percent": 80 }, "result": "battery" },
-            { "name": "battery.chargeOnce", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.setChargingInhibited", "params": { "battery_id": "BAT0", "enabled": true }, "result": "battery" },
-            { "name": "battery.startCalibration", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.cancelCalibration", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.setAlertPolicy", "params": { "warning_percent": 25, "critical_percent": 12, "notify_when_full": true, "notify_warning": true, "notify_critical": true, "warning_profile": "power-saver", "critical_profile": "power-saver" }, "result": "battery" },
-            control_wire::contract::<control_wire::ProfileRequest, crate::model::PowerProfileState>("powerProfile.set", "power_profile", json!({"profile": "balanced"})),
-            control_wire::contract::<Value, crate::model::PowerProfileState>("powerProfile.resumeAutomatic", "power_profile", json!({})),
-            control_wire::contract::<control_wire::EnabledRequest, crate::model::PowerProfileState>("powerProfile.setBatteryAware", "power_profile", json!({"enabled": true})),
-            control_wire::contract::<control_wire::ProfileActionRequest, crate::model::PowerProfileState>("powerProfile.setActionEnabled", "power_profile", json!({"action": "amdgpu_panel_power", "enabled": true})),
-            { "name": "powerSleep.lock", "params": {}, "result": "power_sleep" },
-            { "name": "powerSleep.suspend", "params": {}, "result": "power_sleep" },
-            { "name": "powerSleep.hibernate", "params": {}, "result": "power_sleep" },
-            { "name": "powerSleep.setKeepAwake", "params": { "enabled": true }, "result": "power_sleep" },
-            { "name": "powerSleep.setPolicy", "params": { "lid_action": "profile", "same_profile": true, "battery": { "sleep_minutes": 30, "hibernate_minutes": 120 }, "plugged": { "sleep_minutes": 60, "hibernate_minutes": 180 } }, "result": "sleep_policy" },
-            { "name": "powerSleep.idle", "params": { "sleep_minutes": 30, "generation": "1234-5678", "episode": 1 }, "result": "power_sleep" },
-            { "name": "powerSleep.cancelCritical", "params": {}, "result": "sleep_policy" },
-            { "name": "powerSleep.setCriticalPolicy", "params": { "enabled": false, "percent": 5, "grace_seconds": 60 }, "result": "sleep_policy" },
-            { "name": "displayProfiles.set", "params": { "operation": "capture", "name": "Home" }, "result": "display_policy" },
-            { "name": "displayPolicy.set", "params": { "prefer_external": true }, "result": "display_policy" },
-            { "name": "displayFocus.set", "params": { "values": { "misc:mouse_move_focuses_monitor": false } }, "result": "display_policy" },
-            { "name": "displayFocus.reset", "params": {}, "result": "display_policy" },
-            { "name": "displayLayout.preview", "params": { "baseline": "snapshot-baseline-token", "outputs": [{ "name": "eDP-1", "mode": "1920x1200@60", "x": 0, "y": 0, "scale": 1.25, "transform": 0, "enabled": true, "mirror_of": "" }] }, "result": "display_policy" },
-            { "name": "displayLayout.confirm", "params": { "id": "preview-id" }, "result": "display_policy" },
-            { "name": "displayLayout.revert", "params": { "id": "preview-id" }, "result": "display_policy" },
-            { "name": "notifications.togglePanel", "params": {}, "result": "operation" },
-            { "name": "notifications.toggleDnd", "params": {}, "result": "operation" },
-            { "name": "notifications.setDnd", "params": { "enabled": true, "until_unix_ms": 1768467500000_u64 }, "result": "notifications" },
-            { "name": "notifications.setAppPolicy", "params": { "app_key": "desktop:org.signal.Signal", "policy": { "silent": true, "until_unix_ms": null, "group_similar": true, "bypass_dnd": false } }, "result": "notifications" },
-            { "name": "notifications.prepareDelete", "params": { "app_key": "desktop:org.signal.Signal", "selected": null }, "result": "delete_confirmation" },
-            { "name": "notifications.delete", "params": { "token": "confirmation-token", "cancel": false }, "result": "deleted" },
-            { "name": "notifications.list", "params": { "before_history_id": null, "limit": 50 }, "result": "notification_history" },
-            { "name": "notifications.queryCenter", "params": { "view": "apps", "query": "", "offset": 0, "epoch": null, "revision": null, "app_anchor": null, "app_key": null, "page": 1, "page_anchor": null, "selected": null, "group_key": null, "period_groups": false, "period_day": null }, "result": "notification_center" },
-            { "name": "notifications.queryHistory", "params": { "query": "", "cursor": null, "anchor": null, "limit": 50 }, "result": "notification_page" },
-            { "name": "notifications.dismiss", "params": { "id": 1 }, "result": "operation" },
-            { "name": "notifications.snoozeSharing", "params": { "generation": 1, "minutes": 15 }, "result": "notifications (0 minutes means until sharing ends)" },
-            { "name": "notifications.contextAction", "params": { "id": 1, "created_unix_ms": 1, "updated_unix_ms": 1, "key": "copy-code" }, "result": "copied (true only after clipboard ownership acknowledgement)" },
-            { "name": "notifications.setSettings", "params": { "countdown": true, "code_expiry_seconds": 0, "history_days": 30 }, "result": "notifications (optional field patch; persisted before acknowledgement)" },
-            { "name": "notifications.setReading", "params": { "monitor": "DP-1", "reading": true }, "result": "reading (renewable 3-second lease)" },
-            { "name": "notifications.clear", "params": {}, "result": "operation" },
-            { "name": "notifications.clearGroup", "params": { "group_key": "calendar" }, "result": "operation" },
-            { "name": "notifications.snooze", "params": { "id": 1, "until_unix_ms": 1768467500000_u64 }, "result": "operation" },
-            { "name": "notifications.invokeAction", "params": { "id": 1, "action_key": "default", "activation_token": null }, "result": "operation" },
-            { "name": "notifications.reply", "params": { "id": 1, "text": "Reply" }, "result": "operation" },
+            method_entry("media.operation"),
+            method_entry("audio.adjust"),
+            method_entry("audio.setMuted"),
+            method_entry("audio.setInputMuted"),
+            method_entry("brightness.adjust"),
+            method_entry("brightness.set"),
+            method_entry("battery.history"),
+            method_entry("battery.operation.start"),
+            method_entry("battery.operation.status"),
+            method_entry("battery.operation.cancel"),
+            method_entry("battery.setThresholds"),
+            method_entry("battery.setProtection"),
+            method_entry("battery.chargeOnce"),
+            method_entry("battery.setChargingInhibited"),
+            method_entry("battery.startCalibration"),
+            method_entry("battery.cancelCalibration"),
+            method_entry("battery.setAlertPolicy"),
+            method_entry("powerProfile.set"),
+            method_entry("powerProfile.resumeAutomatic"),
+            method_entry("powerProfile.setBatteryAware"),
+            method_entry("powerProfile.setActionEnabled"),
+            method_entry("powerSleep.lock"),
+            method_entry("powerSleep.suspend"),
+            method_entry("powerSleep.hibernate"),
+            method_entry("powerSleep.setKeepAwake"),
+            method_entry("powerSleep.setPolicy"),
+            method_entry("powerSleep.idle"),
+            method_entry("powerSleep.cancelCritical"),
+            method_entry("powerSleep.setCriticalPolicy"),
+            method_entry("displayProfiles.set"),
+            method_entry("displayPolicy.set"),
+            method_entry("displayFocus.set"),
+            method_entry("displayFocus.reset"),
+            method_entry("displayLayout.preview"),
+            method_entry("displayLayout.confirm"),
+            method_entry("displayLayout.revert"),
+            method_entry("notifications.togglePanel"),
+            method_entry("notifications.toggleDnd"),
+            method_entry("notifications.setDnd"),
+            method_entry("notifications.setAppPolicy"),
+            method_entry("notifications.prepareDelete"),
+            method_entry("notifications.delete"),
+            method_entry("notifications.list"),
+            method_entry("notifications.queryCenter"),
+            method_entry("notifications.queryHistory"),
+            method_entry("notifications.dismiss"),
+            method_entry("notifications.snoozeSharing"),
+            method_entry("notifications.contextAction"),
+            method_entry("notifications.setSettings"),
+            method_entry("notifications.setReading"),
+            method_entry("notifications.clear"),
+            method_entry("notifications.clearGroup"),
+            method_entry("notifications.snooze"),
+            method_entry("notifications.invokeAction"),
+            method_entry("notifications.reply"),
             { "name": "updates.refresh", "params": {}, "result": "updates" },
             { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
             { "name": "updates.getOverview", "params": {}, "result": "overview" },
@@ -416,51 +417,7 @@ pub fn registry() -> Value {
 }
 
 fn stream_metadata(name: &str) -> Value {
-    let schema = match name {
-        stream::THEME => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::theme::ThemeRoles,
-        >()),
-        stream::AUDIO => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::AudioState,
-        >()),
-        stream::BRIGHTNESS => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::BrightnessState,
-        >()),
-        stream::POWER_PROFILE => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::PowerProfileState,
-        >()),
-        _ => None,
-    };
-    let mut projection = schema.map_or_else(
-        || json!({"type":"object", "properties":{"available":{"type":"boolean"}}, "required":["available"]}),
-        |schema| schema["result_schema"].clone(),
-    );
-    projection["properties"]["_publication"] = shelllist_daemon_core::method_schemas::<
-        Value,
-        crate::state::publication::Publication,
-    >()["result_schema"]
-        .clone();
-    projection["required"]
-        .as_array_mut()
-        .expect("projection required fields")
-        .push(json!("_publication"));
-    let gap = shelllist_daemon_core::method_schemas::<Value, shelllist_daemon_core::wire::Gap>();
-    let events = json!([
-        {"name":"subscribed", "data_schema":projection},
-        {"name":"changed", "data_schema":projection},
-        {"name":"gap", "data_schema":gap["result_schema"]}
-    ]);
-    json!({
-        "name": name,
-        "events": events,
-        "delivery": crate::state::StateStore::stream_semantics(name),
-        "initial": "snapshot-under-commit-lock",
-        "recovery": {"method": "bar.snapshot", "params": {"streams": [name]}}
-    })
+    bar_api::events::registry(stream::find(name).expect("registered stream"))
 }
 
 #[cfg(test)]
@@ -629,11 +586,11 @@ fn generated_contract_fixture() -> Value {
                 "preparing_for_sleep": false, "resume_generation": 0, "lock_before_sleep": true,
                 "operation": { "id": 0, "action": "", "phase": "", "job": null, "error": null },
                 "keep_awake": false,
-                "diagnostics": crate::sleep::diagnostics::SleepDiagnostics::default(),
+                "diagnostics": bar_api::power::sleep::SleepDiagnostics::default(),
                 "inhibitors": [{ "what": "sleep", "who": "Backup", "why": "Writing snapshot", "mode": "delay", "uid": 1000, "pid": 4242 }],
                 "error": null
             },
-            "display_policy": displays,
+            "display_policy": crate::display_policy::published(displays),
             "sleep_policy": {
                 "available": true, "active_profile": "shared",
                 "hibernate_available": true, "hibernate_ready": true, "hibernate_error": null, "last_error": null,
@@ -723,7 +680,7 @@ fn generated_contract_fixture() -> Value {
             page.records
                 .iter()
                 .map(|r| {
-                    crate::activity::notifications::center::Preview::from_active(
+                    crate::activity::notifications::center::Candidate::from_active(
                         &r.notification,
                         "",
                     )

@@ -137,6 +137,13 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     Ok(())
 }
 
+/// The table and the crate name the same socket.
+#[test]
+fn the_methods_are_tied_to_the_app_daemon() {
+    assert_eq!(methods::SOCKETS, [app_api::SOCKET]);
+    assert_eq!(app_api::SOCKET, "app-daemon");
+}
+
 /// What a caller writes is what the daemon reads.
 #[test]
 fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
@@ -188,4 +195,16 @@ fn the_registry_is_the_frozen_one_and_sorted() -> serde_json::Result<()> {
     sorted.sort_all_objects();
     assert_eq!(registry.to_string(), sorted.to_string());
     Ok(())
+}
+
+/// There is one entry of a method, whoever asks for it.
+#[test]
+fn a_method_gives_the_entry_that_the_registry_has() {
+    let registry = app_api::registry();
+    let published = registry["methods"].as_array().unwrap();
+    assert_eq!(published.len(), Method::ALL.len());
+    for (method, published) in Method::ALL.iter().zip(published) {
+        let entry = method.registry_entry().to_string();
+        assert_eq!(entry, published.to_string(), "{}", method.name());
+    }
 }

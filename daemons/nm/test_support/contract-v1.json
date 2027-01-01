@@ -1278,7 +1278,7 @@
         "eap": [
           "peap"
         ],
-        "identity": "laufan",
+        "identity": "user",
         "pac_file": null,
         "password_flags": {
           "agent_owned": true,
@@ -1327,7 +1327,7 @@
         "addresses": [],
         "dad_timeout": -1,
         "dhcp_client_id": "mac",
-        "dhcp_hostname": "laufan",
+        "dhcp_hostname": "lantern",
         "dns": [
           "1.1.1.1"
         ],
@@ -1366,7 +1366,7 @@
       "mtu": 1500,
       "path": "/org/freedesktop/NetworkManager/Settings/1",
       "permissions": [
-        "user:laufan:"
+        "user:user:"
       ],
       "secondaries": [
         "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22"
@@ -1698,7 +1698,8 @@
       },
       {
         "data": {
-          "message": "Wi-Fi scan cancelled"
+          "message": "Wi-Fi scan cancelled",
+          "phase": "cancelled"
         },
         "event": "cancelled",
         "protocol": "nm-api",
@@ -1710,7 +1711,8 @@
         "data": {
           "code": "internal-error",
           "details": {},
-          "message": "Scan failed"
+          "message": "Scan failed",
+          "phase": "failed"
         },
         "error": {
           "code": "internal-error",
@@ -1778,12 +1780,21 @@
       {
         "data": {
           "connection_path": "/org/freedesktop/NetworkManager/Settings/1",
+          "flag_details": {
+            "allow_interaction": false,
+            "no_errors": false,
+            "only_system": false,
+            "request_new": false,
+            "user_requested": false,
+            "wps_pbc": false
+          },
           "flags": 0,
           "hints": [
             "password",
             "private-key-password"
           ],
           "migration_required": false,
+          "plugin_defined_secret_names": false,
           "primary_secret_key": "password",
           "save_required": true,
           "save_supported": true,

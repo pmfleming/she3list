@@ -1,25 +1,34 @@
 //! The daemon's own log database: an embedded Turso file, no remote service.
 //!
-//! One running daemon owns the file and is its only writer. Readers open it
-//! read-only beside it. Nothing here repairs, resets or deletes an unknown file.
+//! One running daemon owns the file. Nobody else opens it, also not to read: who wants
+//! to see the log asks the daemon with `daemon.logs`. Nothing here repairs, resets or
+//! deletes an unknown file.
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use futures::executor::block_on;
+use nm_api::params::{LogLevel, LogsParams, MAX_LOG_RECORDS};
+use nm_api::replies::{LogPage, LogRecord};
 use turso::{Connection, Value, params_from_iter};
+
+use crate::error::ErrorOperation;
 
 /// "nmlg"
 const APPLICATION_ID: i64 = 0x6e6d_6c67;
 const SCHEMA_VERSION: i64 = 1;
 const RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-const MAX_ROWS: i64 = 200_000;
+pub(crate) const MAX_ROWS: i64 = 200_000;
 const PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1000;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const FOLLOW_INTERVAL: Duration = Duration::from_secs(1);
+/// A page is one line on the socket. These count its JSON text.
+const MAX_PAGE_BYTES: usize = 900 * 1024;
+const MAX_RECORD_BYTES: usize = 64 * 1024;
+/// How many ids one step of a reading covers. In between, new records are written.
+const STEP: i64 = 10_000;
+/// JSON writes a control character as six bytes.
+const CUT_MESSAGE_BYTES: usize = 8 * 1024;
 const COLUMNS: &str = "timestamp_ms,run_ms,level,target,message,fields";
 
 /// One log event. `fields` is a JSON object, so values stay queryable.
@@ -37,10 +46,160 @@ pub(crate) struct Record {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Query {
-    pub(crate) since_ms: i64,
-    pub(crate) max_level: i64,
-    pub(crate) contains: Option<String>,
-    pub(crate) limit: u32,
+    since_ms: i64,
+    max_level: i64,
+    contains: String,
+    from: From,
+    limit: u32,
+}
+
+impl Query {
+    fn matches(&self, record: &Record) -> bool {
+        if self.contains.is_empty() {
+            return true;
+        }
+        let Record {
+            target,
+            message,
+            fields,
+            ..
+        } = record;
+        fold(&format!("{target} {message} {fields}")).contains(&self.contains)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum From {
+    /// The newest before this row.
+    Before(i64),
+    /// The oldest after this row.
+    After(i64),
+}
+
+/// A page in the making: see [`LogStore::read_on`].
+#[derive(Debug)]
+pub(crate) struct Reading {
+    query: Query,
+    page: LogPage,
+    bytes: usize,
+    started: bool,
+    done: bool,
+}
+
+impl Reading {
+    pub(crate) fn new(query: Query) -> Self {
+        Self {
+            query,
+            page: LogPage {
+                records: Vec::new(),
+                more: false,
+                newest: 0,
+            },
+            bytes: 0,
+            started: false,
+            done: false,
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Oldest record first.
+    pub(crate) fn into_page(mut self) -> LogPage {
+        if matches!(self.query.from, From::Before(_)) {
+            self.page.records.reverse();
+        }
+        self.page
+    }
+
+    /// False when the page is full, and the record is one of the next page.
+    fn add(&mut self, record: LogRecord, bytes: usize) -> bool {
+        self.bytes += bytes;
+        self.page.more =
+            self.page.records.len() == self.query.limit as usize || self.bytes > MAX_PAGE_BYTES;
+        if !self.page.more {
+            self.page.records.push(record);
+        }
+        !self.page.more
+    }
+}
+
+impl TryFrom<LogsParams> for Query {
+    type Error = crate::error::DomainError;
+
+    fn try_from(params: LogsParams) -> std::result::Result<Self, Self::Error> {
+        let refuse = |message: String| Self::Error::validation(ErrorOperation::Logs, message);
+        if !(1..=MAX_LOG_RECORDS).contains(&params.limit) {
+            let message = format!("limit must be between 1 and {MAX_LOG_RECORDS}");
+            return Err(refuse(message).with_detail("field", "limit"));
+        }
+        let from = match (params.after, params.before) {
+            (None, before) => From::Before(before.unwrap_or(i64::MAX)),
+            (Some(after), None) => From::After(after),
+            (Some(_), Some(_)) => {
+                let message = "after and before exclude each other".to_owned();
+                return Err(refuse(message).with_detail("field", "before"));
+            }
+        };
+        Ok(Self {
+            since_ms: params.since_ms.unwrap_or(0),
+            max_level: number(params.level),
+            contains: fold(&params.contains.unwrap_or_default()),
+            from,
+            limit: params.limit,
+        })
+    }
+}
+
+/// For a comparison that ignores case, in every alphabet: `lower()` of the engine knows
+/// ASCII only. Character by character, so that a text folds the same inside a longer one.
+fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// As the database keeps it.
+pub(crate) fn number(level: LogLevel) -> i64 {
+    match level {
+        LogLevel::Error => 1,
+        LogLevel::Warn => 2,
+        LogLevel::Info => 3,
+        LogLevel::Debug => 4,
+        LogLevel::Trace => 5,
+    }
+}
+
+fn level(number: i64) -> LogLevel {
+    match number {
+        ..=1 => LogLevel::Error,
+        2 => LogLevel::Warn,
+        3 => LogLevel::Info,
+        4 => LogLevel::Debug,
+        5.. => LogLevel::Trace,
+    }
+}
+
+/// The record for a page, and the length of its JSON.
+fn for_page(id: i64, record: Record) -> Result<(LogRecord, usize)> {
+    let mut record = LogRecord {
+        id,
+        timestamp_ms: record.timestamp_ms,
+        run_ms: record.run_ms,
+        level: level(record.level),
+        target: record.target,
+        message: record.message,
+        fields: serde_json::from_str(&record.fields).unwrap_or(serde_json::Value::Null),
+        cut: false,
+    };
+    let mut bytes = serde_json::to_string(&record)?.len();
+    if bytes > MAX_RECORD_BYTES {
+        record.cut = true;
+        record.fields = serde_json::json!({});
+        let end = record.message.floor_char_boundary(CUT_MESSAGE_BYTES);
+        record.message.truncate(end);
+        bytes = serde_json::to_string(&record)?.len();
+    }
+    Ok((record, bytes))
 }
 
 pub(crate) struct LogStore {
@@ -81,11 +240,10 @@ fn private_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-async fn connect(path: &Path, read_only: bool) -> Result<(turso::Database, Connection)> {
+async fn connect(path: &Path) -> Result<(turso::Database, Connection)> {
     let database = turso::Builder::new_local(path.to_str().context("non-UTF-8 log database path")?)
         .with_io(turso::IoBackend::Syscall)
         .experimental_multiprocess_wal(true)
-        .read_only(read_only)
         .build()
         .await?;
     let connection = database.connect()?;
@@ -120,7 +278,7 @@ impl LogStore {
             .try_lock()
             .context("another nm-daemon owns the log database")?;
         private_file(path)?;
-        let (database, connection) = connect(path, false).await?;
+        let (database, connection) = connect(path).await?;
         let store = Self {
             connection,
             _database: database,
@@ -215,6 +373,89 @@ impl LogStore {
         self.protect_sidecars()
     }
 
+    /// The first id in this order, found by the key and not by a look at every row; 0 for
+    /// an empty log.
+    async fn end(&self, order: &str) -> Result<i64> {
+        let sql = format!("SELECT id FROM logs ORDER BY id {order} LIMIT 1");
+        let mut rows = self.connection.query(sql, ()).await?;
+        Ok(match rows.next().await? {
+            Some(row) => row.get(0)?,
+            None => 0,
+        })
+    }
+
+    /// Looks at the next [`STEP`] ids for the page, matching or not, so that a filter
+    /// without a match does not keep the writer from its work.
+    pub(crate) async fn read_on(&self, reading: &mut Reading) -> Result<()> {
+        let (first, last) = (self.end("ASC").await?, self.end("DESC").await?);
+        let query = &reading.query;
+        let (lowest, highest, order) = match query.from {
+            From::After(row) => {
+                let row = row.max(first - 1);
+                let highest = last.min(row.saturating_add(STEP));
+                (row.saturating_add(1), highest, "ASC")
+            }
+            From::Before(row) => {
+                let row = row.min(last + 1);
+                let lowest = first.max(row.saturating_sub(STEP));
+                (lowest, row.saturating_sub(1), "DESC")
+            }
+        };
+        let mut rows = self
+            .connection
+            .query(
+                format!(
+                    "SELECT id,{COLUMNS} FROM logs \
+                     WHERE id BETWEEN ?1 AND ?2 AND timestamp_ms >= ?3 AND level <= ?4 \
+                     ORDER BY id {order}"
+                ),
+                params_from_iter([
+                    Value::Integer(lowest),
+                    Value::Integer(highest),
+                    Value::Integer(query.since_ms),
+                    Value::Integer(query.max_level),
+                ]),
+            )
+            .await?;
+        let mut full = false;
+        while let Some(row) = rows.next().await? {
+            let record = Record {
+                timestamp_ms: row.get(1)?,
+                run_ms: row.get(2)?,
+                level: row.get(3)?,
+                target: row.get(4)?,
+                message: row.get(5)?,
+                fields: row.get(6)?,
+            };
+            if !reading.query.matches(&record) {
+                continue;
+            }
+            let (record, bytes) = for_page(row.get(0)?, record)?;
+            if !reading.add(record, bytes) {
+                full = true;
+                break;
+            }
+        }
+        match &mut reading.query.from {
+            From::After(row) => {
+                *row = highest;
+                reading.done = full || highest >= last;
+                // The rest of a full page is looked at with the next one.
+                let shown = reading.page.records.last().filter(|_| full);
+                reading.page.newest = shown.map_or(highest, |it| it.id);
+            }
+            From::Before(row) => {
+                *row = lowest;
+                reading.done = full || lowest <= first;
+                if !reading.started && lowest <= highest {
+                    reading.page.newest = highest;
+                }
+            }
+        }
+        reading.started = true;
+        Ok(())
+    }
+
     /// Fold the WAL into the database on a clean exit.
     pub(crate) async fn checkpoint(&self) -> Result<()> {
         let mut rows = self
@@ -236,119 +477,14 @@ impl LogStore {
     }
 }
 
-/// Reads beside a running daemon, or after it has gone.
-pub(crate) struct LogReader {
-    connection: Connection,
-    _database: turso::Database,
-}
-
-impl LogReader {
-    pub(crate) async fn open(path: &Path) -> Result<Self> {
-        ensure!(
-            path.is_file(),
-            "no log database at {}; the daemon creates it when it starts",
-            path.display()
-        );
-        let (database, connection) = connect(path, true).await?;
-        check_identity(&connection).await?;
-        Ok(Self {
-            connection,
-            _database: database,
-        })
-    }
-
-    /// The newest matching records after row `after`, oldest first, with their rows.
-    pub(crate) async fn read(&self, query: &Query, after: i64) -> Result<Vec<(i64, Record)>> {
-        // instr() takes the text literally: no wildcard surprises.
-        let mut rows = self
-            .connection
-            .query(
-                format!(
-                    "SELECT id,{COLUMNS} FROM logs \
-                     WHERE id > ?1 AND timestamp_ms >= ?2 AND level <= ?3 \
-                       AND (?4 = '' OR instr(lower(target || ' ' || message || ' ' || fields), ?4) > 0) \
-                     ORDER BY id DESC LIMIT ?5"
-                ),
-                params_from_iter([
-                    Value::Integer(after),
-                    Value::Integer(query.since_ms),
-                    Value::Integer(query.max_level),
-                    Value::Text(query.contains.as_deref().unwrap_or("").to_lowercase()),
-                    Value::Integer(query.limit.into()),
-                ]),
-            )
-            .await?;
-        let mut records = Vec::new();
-        while let Some(row) = rows.next().await? {
-            records.push((
-                row.get(0)?,
-                Record {
-                    timestamp_ms: row.get(1)?,
-                    run_ms: row.get(2)?,
-                    level: row.get(3)?,
-                    target: row.get(4)?,
-                    message: row.get(5)?,
-                    fields: row.get(6)?,
-                },
-            ));
-        }
-        records.reverse();
-        Ok(records)
-    }
-}
-
-/// `debug logs`
-pub(crate) fn print(options: &crate::cli::LogsOptions) -> Result<()> {
-    let since_ms = options.since.map_or(0, |minutes| {
-        i64::try_from(crate::cache::now_ms()).unwrap_or(i64::MAX) - i64::from(minutes) * 60_000
-    });
-    let mut query = Query {
-        since_ms,
-        max_level: options.level as i64,
-        contains: options.grep.clone(),
-        limit: options.limit,
-    };
-    let reader = block_on(LogReader::open(&crate::cache::log_database_path()))?;
-    let mut last = 0;
-    loop {
-        let records = block_on(reader.read(&query, last))?;
-        if let Some((id, _)) = records.last() {
-            last = *id;
-        }
-        match write_records(&records, options.json) {
-            // The other end of the pipe, such as `head`, has seen enough.
-            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
-            result => result?,
-        }
-        if !options.follow {
-            return Ok(());
-        }
-        query.limit = u32::MAX;
-        std::thread::sleep(FOLLOW_INTERVAL);
-    }
-}
-
-fn write_records(records: &[(i64, Record)], json: bool) -> std::io::Result<()> {
-    let mut output = std::io::stdout().lock();
-    for (_, record) in records {
-        if json {
-            let mut value = serde_json::json!(record);
-            if let Ok(fields) = serde_json::from_str(&record.fields) {
-                value["fields"] = fields;
-            }
-            writeln!(output, "{value}")?;
-        } else {
-            writeln!(output, "{}", crate::logging::format_record(record))?;
-        }
-    }
-    output.flush()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{LogReader, LogStore, MAX_ROWS, Query, RETENTION_MS, Record, sidecar};
+    use super::{LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, sidecar};
+    use nm_api::params::{LogLevel, LogsParams};
+    use nm_api::replies::LogPage;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     pub(crate) struct Directory(pub(crate) PathBuf);
     impl Directory {
@@ -379,92 +515,209 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn everything() -> Query {
-        Query {
-            since_ms: 0,
-            max_level: 5,
-            contains: None,
-            limit: 1000,
+    pub(crate) fn everything() -> LogsParams {
+        LogsParams {
+            level: LogLevel::Trace,
+            limit: 500,
+            ..Default::default()
         }
     }
 
-    async fn messages(reader: &LogReader, query: &Query) -> Vec<String> {
-        let records = reader.read(query, 0).await.unwrap();
-        records.into_iter().map(|(_, r)| r.message).collect()
+    pub(crate) async fn page(store: &LogStore, params: LogsParams) -> LogPage {
+        steps(store, params).await.0
+    }
+
+    /// The page, and in how many steps it was read.
+    async fn steps(store: &LogStore, params: LogsParams) -> (LogPage, i64) {
+        let mut reading = Reading::new(params.try_into().unwrap());
+        let mut steps = 0;
+        while !reading.is_done() {
+            store.read_on(&mut reading).await.unwrap();
+            steps += 1;
+        }
+        (reading.into_page(), steps)
+    }
+
+    /// The unoptimised engine needs minutes for all rows. The ids go as far with fewer, and a
+    /// reading goes by the ids. The package is tested optimised, with every row.
+    const ROWS: i64 = if cfg!(debug_assertions) {
+        MAX_ROWS / 100
+    } else {
+        MAX_ROWS
+    };
+
+    /// Fills an empty log with ids up to the most rows it keeps.
+    pub(crate) async fn fill(store: &LogStore) {
+        const GAP: i64 = MAX_ROWS / ROWS;
+        let columns = super::COLUMNS;
+        let first = format!("INSERT INTO logs(id,{columns}) VALUES (?,1,1,3,'t','filler','{{}}')");
+        store.connection.execute(first, [GAP]).await.unwrap();
+        let copy = format!(
+            "INSERT INTO logs(id,{columns}) SELECT id + ?,{columns} FROM logs WHERE id <= ?"
+        );
+        let mut rows = 1;
+        while rows < ROWS {
+            let more = rows.min(ROWS - rows);
+            let range = [rows * GAP, more * GAP];
+            store
+                .connection
+                .execute(copy.as_str(), range)
+                .await
+                .unwrap();
+            rows += more;
+        }
+    }
+
+    /// Follows a full log with a filter that nothing matches, as `debug logs --follow` does.
+    #[tokio::test]
+    async fn what_was_looked_at_without_a_match_is_not_looked_at_again() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        fill(&store).await;
+        let rare = |after| LogsParams {
+            contains: Some("rare".into()),
+            after,
+            ..everything()
+        };
+        for from in [None, Some(0)] {
+            let (page, steps) = steps(&store, rare(from)).await;
+            assert_eq!((page.records.len(), page.more), (0, false));
+            assert_eq!(
+                (page.newest, steps),
+                (MAX_ROWS, MAX_ROWS / STEP),
+                "{from:?}"
+            );
+        }
+
+        // The best of a few, because a busy machine can hold up any one of them.
+        let mut again = Duration::MAX;
+        for _ in 0..10 {
+            let start = Instant::now();
+            let (page, steps) = steps(&store, rare(Some(MAX_ROWS))).await;
+            again = again.min(start.elapsed());
+            assert_eq!((page.newest, steps), (MAX_ROWS, 1));
+        }
+        // About 0.15 ms; a look at every row for the first and the last id takes 12 ms. The
+        // unoptimised engine and its few rows say nothing about either.
+        println!("a look for what is new: {again:?}");
+        if !cfg!(debug_assertions) {
+            assert!(again < Duration::from_millis(3), "{again:?}");
+        }
+
+        store
+            .append(&[record(2, 3, "a rare one"), record(3, 3, "filler")], 3)
+            .await
+            .unwrap();
+        for from in [Some(MAX_ROWS), Some(0), None] {
+            // A match on the other side of many steps is found all the same.
+            let page = page(&store, rare(from)).await;
+            assert_eq!(page.records.len(), 1, "{from:?}");
+            assert_eq!(page.records[0].id, MAX_ROWS + 1);
+            assert_eq!((page.newest, page.more), (MAX_ROWS + 2, false));
+        }
     }
 
     #[tokio::test]
-    async fn a_reader_follows_the_owner_and_filters_what_it_wrote() {
+    async fn a_page_says_up_to_where_it_looked() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        for (after, before) in [
+            (None, None),
+            (Some(0), None),
+            (Some(7), None),
+            (None, Some(7)),
+        ] {
+            let params = LogsParams {
+                after,
+                before,
+                ..everything()
+            };
+            assert_eq!(page(&store, params).await.newest, 0, "nothing is there");
+        }
+        let written = [3, 5, 3, 5].map(|level| record(1, level, "it"));
+        store.append(&written, 1).await.unwrap();
+        type Case = (Option<i64>, Option<i64>, u32, i64);
+        let cases: [Case; 11] = [
+            (None, None, 500, 4),
+            (None, None, 1, 4),
+            (None, Some(4), 1, 3),
+            (None, Some(1), 1, 0),
+            (Some(0), None, 1, 1),
+            (Some(0), None, 2, 4),
+            (Some(3), None, 1, 4),
+            (Some(4), None, 1, 4),
+            // Of a log that is gone: these ids are not given yet.
+            (Some(9), None, 1, 4),
+            (Some(i64::MAX), None, 1, 4),
+            (None, Some(i64::MIN), 1, 0),
+        ];
+        for (after, before, limit, newest) in cases {
+            let params = LogsParams {
+                level: LogLevel::Info,
+                after,
+                before,
+                limit,
+                ..everything()
+            };
+            let page = page(&store, params).await;
+            assert_eq!(page.newest, newest, "{after:?} {before:?} {limit}");
+        }
+    }
+
+    async fn messages(store: &LogStore, params: LogsParams) -> Vec<String> {
+        let page = page(store, params).await;
+        page.records.into_iter().map(|it| it.message).collect()
+    }
+
+    #[tokio::test]
+    async fn a_page_has_what_was_asked_for_and_says_what_is_beyond_it() {
         let directory = Directory::new();
         let path = directory.database();
-        assert!(LogReader::open(&path).await.is_err());
         let mut store = LogStore::open(&path).await.unwrap();
         assert!(LogStore::open(&path).await.is_err(), "one owner at a time");
-        let first = record(1000, 3, "first");
-        store
-            .append(std::slice::from_ref(&first), 1000)
-            .await
-            .unwrap();
+        assert_eq!(messages(&store, everything()).await, [""; 0]);
+        let written = [
+            record(1000, 3, "first"),
+            record(2000, 2, "100% sure"),
+            record(3000, 4, "last"),
+        ];
+        store.append(&written, 3000).await.unwrap();
+        let all = page(&store, everything()).await;
+        assert!(!all.more);
+        let first = &all.records[0];
+        assert_eq!((first.level, first.cut), (LogLevel::Info, false));
+        assert_eq!(first.fields, serde_json::json!({"reason": "Manual"}));
+        let ids = all.records.iter().map(|it| it.id).collect::<Vec<_>>();
 
-        let reader = LogReader::open(&path).await.unwrap();
-        let seen = reader.read(&everything(), 0).await.unwrap();
-        assert_eq!(seen, [(seen[0].0, first)]);
-        store
-            .append(
-                &[record(2000, 2, "100% sure"), record(3000, 4, "last")],
-                3000,
-            )
-            .await
-            .unwrap();
-        let new = reader.read(&everything(), seen[0].0).await.unwrap();
-        assert_eq!(new.len(), 2, "rows written after the reader opened");
-
-        for (query, expected) in [
+        let all = &["first", "100% sure", "last"][..];
+        type Change = fn(&mut LogsParams, &[i64]);
+        let cases: [(Change, &[&str], bool); 11] = [
+            (|_, _| {}, all, false),
+            (|it, _| it.since_ms = Some(2000), &all[1..], false),
+            (|it, _| it.level = LogLevel::Warn, &all[1..2], false),
+            (|it, _| it.limit = 1, &all[2..], true),
+            (|it, _| it.limit = 3, all, false),
+            (|it, _| it.contains = Some("0% S".into()), &all[1..2], false),
+            (|it, _| it.contains = Some("manual".into()), all, false),
+            (|it, _| it.contains = Some("%%".into()), &[], false),
+            (|it, ids| it.after = Some(ids[0]), &all[1..], false),
             (
-                Query {
-                    since_ms: 2000,
-                    ..everything()
-                },
-                vec!["100% sure", "last"],
+                |it, ids| (it.after, it.limit) = (Some(ids[0]), 1),
+                &all[1..2],
+                true,
             ),
             (
-                Query {
-                    max_level: 2,
-                    ..everything()
-                },
-                vec!["100% sure"],
+                |it, ids| (it.before, it.limit) = (Some(ids[2]), 1),
+                &all[1..2],
+                true,
             ),
-            (
-                Query {
-                    limit: 1,
-                    ..everything()
-                },
-                vec!["last"],
-            ),
-            (
-                Query {
-                    contains: Some("0% S".into()),
-                    ..everything()
-                },
-                vec!["100% sure"],
-            ),
-            (
-                Query {
-                    contains: Some("manual".into()),
-                    limit: 2,
-                    ..everything()
-                },
-                vec!["100% sure", "last"],
-            ),
-            (
-                Query {
-                    contains: Some("%".repeat(2)),
-                    ..everything()
-                },
-                vec![],
-            ),
-        ] {
-            assert_eq!(messages(&reader, &query).await, expected, "{query:?}");
+        ];
+        for (index, (change, expected, more)) in cases.into_iter().enumerate() {
+            let mut params = everything();
+            change(&mut params, &ids);
+            let page = page(&store, params).await;
+            let messages: Vec<_> = page.records.iter().map(|it| it.message.as_str()).collect();
+            assert_eq!((messages, page.more), (expected.to_vec(), more), "{index}");
         }
         for file in [
             path.clone(),
@@ -473,6 +726,77 @@ pub(crate) mod tests {
         ] {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn case_is_ignored_in_every_alphabet() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        let written = [
+            record(1, 3, "CAFÉ"),
+            record(2, 3, "café"),
+            Record {
+                fields: serde_json::json!({ "ssid": "Straße ΟΔΟΣ" }).to_string(),
+                ..record(3, 3, "in a field")
+            },
+        ];
+        store.append(&written, 1).await.unwrap();
+        for (text, expected) in [
+            ("CAFÉ", &["CAFÉ", "café"][..]),
+            ("café", &["CAFÉ", "café"]),
+            ("É", &["CAFÉ", "café"]),
+            ("STRAßE", &["in a field"]),
+            ("ΟΔΟΣ", &["in a field"]),
+            ("οδο", &["in a field"]),
+            // Another letter, not another case.
+            ("cafe", &[]),
+        ] {
+            let mut params = everything();
+            params.contains = Some(text.into());
+            assert_eq!(messages(&store, params).await, expected, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_is_never_larger_than_a_line_may_be() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        // The worst that JSON makes of a text: six bytes for each.
+        let long = "\u{1}".repeat(200 * 1024);
+        let mut written = vec![record(1, 3, &long); 60];
+        written.push(Record {
+            fields: serde_json::json!({ "it": long }).to_string(),
+            ..record(2, 3, "with fields")
+        });
+        store.append(&written, 1).await.unwrap();
+
+        let mut params = everything();
+        let mut seen = 0;
+        loop {
+            let page = page(&store, params.clone()).await;
+            let bytes = serde_json::to_string(&page).unwrap().len();
+            assert!(bytes < MAX_PAGE_BYTES + 1024, "{bytes}");
+            assert!(page.records.iter().all(|it| it.cut));
+            seen += page.records.len();
+            params.before = page.records.first().map(|it| it.id);
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!(seen, written.len());
+    }
+
+    #[test]
+    fn parameters_without_a_meaning_are_refused() {
+        for (limit, after, before) in [(0, None, None), (501, None, None), (1, Some(1), Some(2))] {
+            let params = LogsParams {
+                limit,
+                after,
+                before,
+                ..everything()
+            };
+            assert!(super::Query::try_from(params).is_err());
         }
     }
 
@@ -490,10 +814,9 @@ pub(crate) mod tests {
         drop(store);
 
         let mut store = LogStore::open(&path).await.unwrap();
-        let reader = LogReader::open(&path).await.unwrap();
-        assert_eq!(messages(&reader, &everything()).await, ["old", "new"]);
+        assert_eq!(messages(&store, everything()).await, ["old", "new"]);
         store.append(&[], now).await.unwrap();
-        assert_eq!(messages(&reader, &everything()).await, ["new"]);
+        assert_eq!(messages(&store, everything()).await, ["new"]);
 
         // The row cap holds whatever the timestamps say.
         store
@@ -508,7 +831,7 @@ pub(crate) mod tests {
             .unwrap();
         store.last_prune_ms = None;
         store.append(&[], now).await.unwrap();
-        assert_eq!(messages(&reader, &everything()).await, ["new"]);
+        assert_eq!(messages(&store, everything()).await, ["new"]);
     }
 
     #[tokio::test]

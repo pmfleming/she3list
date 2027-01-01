@@ -100,7 +100,7 @@ pub fn on_damage(copies: Copies) -> Damage {
 /// name.
 #[contract(
     id = "store.recovery.deleted_as_laid_down",
-    promise = "A database that is replaced is deleted exactly if its namespace may keep nothing, or if a person has chosen to delete it.",
+    promise = "As it is laid down, and as a person is told who is asked, a database that is replaced is deleted exactly if its namespace may keep nothing, or if he chooses to delete it.",
     statement = r#"
         ∀ (c : recovery.Copies) (r : Option recovery.Request),
           recovery.deletes c r = .ok true ↔ c = .Never ∨ r = some .DeleteAndStartEmpty
@@ -111,6 +111,25 @@ pub fn deletes(copies: Copies, chosen: Option<Request>) -> bool {
     match (copies, chosen) {
         (Copies::Never, _) | (_, Some(Request::DeleteAndStartEmpty)) => true,
         (Copies::Snapshots | Copies::OnlyDamaged | Copies::AskEachTime, _) => false,
+    }
+}
+
+/// The same for a replacement that is carried out now. `told`: what the person
+/// who chose it was told, perhaps under another rule.
+#[contract(
+    id = "store.recovery.done_as_told",
+    promise = "Whoever was told that the old database is deleted, or that it is kept, gets exactly that, whatever is laid down by the time it is done.",
+    statement = r#"
+        ∀ (told : Bool) (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes_now (some told) c r = .ok told ∧
+            recovery.deletes_now none c r = recovery.deletes c r
+    "#,
+    tier = T4,
+)]
+pub fn deletes_now(told: Option<bool>, copies: Copies, chosen: Option<Request>) -> bool {
+    match told {
+        Some(told) => told,
+        None => deletes(copies, chosen),
     }
 }
 
@@ -267,8 +286,10 @@ pub enum Request {
     /// Delete the old database and begin with an empty one. Only where that is
     /// left to the person, with [`Copies::AskEachTime`].
     DeleteAndStartEmpty,
-    /// Look at the database again. Nothing is replaced, also if it is damaged and
-    /// the namespace takes no snapshots. What was begun is still finished.
+    /// Look at the database again. If it is there, it is not replaced, also if it
+    /// is damaged and the namespace takes no snapshots, and a replacement that
+    /// was begun before and has not touched it is over. If a replacement has
+    /// already removed it, there is nothing to look at, and that is finished.
     TryAgain,
 }
 
@@ -342,10 +363,11 @@ pub fn consider(
     }
 }
 
-/// What a request means for the file.
+/// What a request means for the file, by itself. [`choice_now`] says what holds
+/// if something was begun before.
 #[contract(
     id = "store.recovery.trying_again_replaces_nothing",
-    promise = "Whoever asks to try again gets nothing replaced, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made, and a replacement that has already removed the database is finished.",
+    promise = "To try again is a choice of its own, and it replaces nothing, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made.",
     statement = r#"
         ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
           ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
@@ -379,11 +401,11 @@ pub enum Begun {
 /// now or before the last restart, and has not answered.
 #[contract(
     id = "store.recovery.asked_is_waited_for",
-    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage. Only a replacement that has already removed it is finished.",
+    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage, and whatever was begun without him. Only a replacement that he himself has chosen is finished.",
     statement = r#"
         ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
             (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
-          b = .No ∨ (b = .Unasked ∧ f = .Present) →
+          b = .No ∨ b = .Unasked →
             recovery.choice_now none true b f = .ok w → recovery.open_action s m f c w d = .ok a →
               recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent
     "#,
@@ -425,14 +447,49 @@ pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: Mai
         // begun is finished.
         (_, Begun::Chosen(earlier), _) => chosen_by(earlier),
         (Some(Request::TryAgain), Begun::No, _) => Chosen::Keep,
-        (None, Begun::No, _) | (None, Begun::Unasked, MainFile::Present) => {
+        (Some(Request::TryAgain), Begun::Unasked, _) => Chosen::Nothing,
+        (None, Begun::No | Begun::Unasked, _) => {
             if asked {
                 Chosen::Keep
             } else {
                 Chosen::Nothing
             }
         }
-        (_, Begun::Unasked, _) => Chosen::Nothing,
+    }
+}
+
+/// Which database the report of a replacement that was begun is about, compared
+/// with the one that is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// The report does not say.
+    Unknown,
+    /// Exactly this one, unchanged.
+    This,
+    Another,
+}
+
+/// Whether a replacement that was begun is over, although it has not said so.
+/// `there`: there is a database. `placing`: the old one had gone, and the new one
+/// was about to be put in its place. `chosen`: a person had chosen it.
+#[contract(
+    id = "store.recovery.a_choice_is_for_one_database",
+    promise = "What a person has chosen for a database is over, and not carried out, once another one is there: one that somebody has put in its place, or the new one itself.",
+    statement = r#"
+        ∀ (placing : Bool) (about : recovery.About),
+          recovery.is_over true placing about true = .ok false → placing = false ∧ about = .This
+    "#,
+    tier = T4,
+)]
+pub fn is_over(there: bool, placing: bool, about: About, chosen: bool) -> bool {
+    if !there {
+        return false;
+    }
+    match about {
+        About::Another => true,
+        // Nobody can say that this is the one which he was asked about.
+        About::Unknown => placing || chosen,
+        About::This => placing,
     }
 }
 
@@ -686,8 +743,11 @@ mod tests {
 
     #[test]
     fn who_was_asked_is_waited_for() {
-        for file in FILES {
-            let unanswered = |asked| choice_now(None, asked, Begun::No, file);
+        for (file, begun) in FILES
+            .into_iter()
+            .flat_map(|file| [(file, Begun::No), (file, Begun::Unasked)])
+        {
+            let unanswered = |asked| choice_now(None, asked, begun, file);
             assert_eq!(unanswered(true), Chosen::Keep);
             assert_eq!(unanswered(false), Chosen::Nothing);
         }
@@ -713,16 +773,15 @@ mod tests {
             assert_eq!(now(Some(RestoreSnapshot)), Chosen::Restore);
             assert_eq!(now(Some(StartEmpty)), Chosen::Empty);
             assert_eq!(now(Some(DeleteAndStartEmpty)), Chosen::Empty);
-            if file == MainFile::Present || begun == Begun::No {
-                assert_eq!(now(Some(TryAgain)), Chosen::Keep);
-            } else {
-                assert_eq!(now(Some(TryAgain)), now(None));
-            }
+            let again = match begun {
+                _ if file == MainFile::Present => Chosen::Keep,
+                Begun::No => Chosen::Keep,
+                Begun::Unasked => Chosen::Nothing,
+                Begun::Chosen(earlier) => chosen_by(earlier),
+            };
+            assert_eq!(now(Some(TryAgain)), again);
             match begun {
                 Begun::Chosen(earlier) => assert_eq!(now(None), chosen_by(earlier)),
-                Begun::Unasked if file != MainFile::Present => {
-                    assert_eq!(now(None), Chosen::Nothing);
-                }
                 Begun::No | Begun::Unasked => {
                     let waits = [Chosen::Nothing, Chosen::Keep][usize::from(asked)];
                     assert_eq!(now(None), waits);
@@ -938,6 +997,40 @@ mod tests {
         for world in seen {
             assert!(world.damaged && !world.begun, "{world:?}");
             assert!(!world.at.contains(&At::Replacing) && !world.at.contains(&At::Using));
+        }
+    }
+
+    #[test]
+    fn what_was_told_is_done() {
+        for copies in KINDS {
+            for chosen in [
+                None,
+                Some(Request::StartEmpty),
+                Some(Request::DeleteAndStartEmpty),
+            ] {
+                assert!(deletes_now(Some(true), copies, chosen));
+                assert!(!deletes_now(Some(false), copies, chosen));
+                let laid_down = deletes(copies, chosen);
+                assert_eq!(deletes_now(None, copies, chosen), laid_down);
+            }
+        }
+    }
+
+    /// A replacement goes on if nothing is there, or exactly what it was about.
+    #[test]
+    fn a_choice_is_for_one_database() {
+        for about in [About::Unknown, About::This, About::Another] {
+            for placing in [false, true] {
+                for chosen in [false, true] {
+                    assert!(!is_over(false, placing, about, chosen));
+                    let goes_on = match about {
+                        About::This => !placing,
+                        About::Unknown => !placing && !chosen,
+                        About::Another => false,
+                    };
+                    assert_eq!(is_over(true, placing, about, chosen), !goes_on);
+                }
+            }
         }
     }
 

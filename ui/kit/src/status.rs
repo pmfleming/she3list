@@ -1,11 +1,14 @@
 //! The status line: what just happened, what Enter does, which keys help.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba,
+    SharedString, Styled as _, Window, div, px, relative,
 };
 
+use crate::declare::{Component, Described, Kind};
+use crate::reason::Reason;
 use crate::theme::{TextStyled as _, measure, mix, palette};
+use crate::tip::says_why;
 use crate::tokens::{self, TextSpec, radius, size, space, text};
 
 /// The room between the parts of the line.
@@ -33,6 +36,15 @@ pub enum Tone {
     Why,
 }
 
+/// What Enter does now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Enter {
+    /// That, in a word or two.
+    pub name: SharedString,
+    /// Why it does nothing now.
+    pub asleep: Option<Reason>,
+}
+
 /// The data of a status line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatusData {
@@ -47,12 +59,12 @@ pub struct StatusData {
     pub fit: Option<(TextSpec, u32)>,
     /// Its tone.
     pub tone: Tone,
-    /// What Enter does now, and whether it can.
-    pub enter: Option<(SharedString, bool)>,
+    /// See [`Enter`].
+    pub enter: Option<Enter>,
     /// Other keys and what they do.
     pub hints: Vec<(SharedString, SharedString)>,
-    /// How much of a countdown is left, 0 to 1.
-    pub left: Option<f32>,
+    /// The share of a countdown that is left, 0 to 1.
+    pub share: Option<f32>,
     /// The words of a warning are amber too, not only their ground.
     pub amber: bool,
 }
@@ -80,7 +92,7 @@ pub fn sentence_fits(
     window: &Window,
 ) -> bool {
     let hints = (data.hints.iter()).map(|(key, does)| key_width(key, does, text::HINT, window));
-    let enter = (data.enter.iter()).map(|(does, _)| key_width("Enter", does, text::STATUS, window));
+    let enter = (data.enter.iter()).map(|it| key_width("Enter", &it.name, text::STATUS, window));
     let keys: Pixels = hints
         .chain(enter)
         .fold(px(0.), |all, width| all + GAP + width);
@@ -89,7 +101,7 @@ pub fn sentence_fits(
     measure(words, spec, stretch, window) <= room
 }
 
-/// Draws a [`StatusData`].
+/// What just happened, what Enter does, and which keys help. Draws a [`StatusData`].
 #[derive(IntoElement)]
 pub struct Status {
     data: StatusData,
@@ -114,9 +126,31 @@ impl Status {
     }
 }
 
+impl Component for Status {
+    type Data = StatusData;
+    const PURPOSE: &'static str = "What just happened, what Enter does, and which keys help.";
+    const SCENES: &'static [&'static str] = &["status"];
+
+    fn describe(data: &StatusData) -> Described {
+        // Its name is that of a sign on the keyboard, and what it does comes from the panel.
+        let enter = data.enter.iter().map(|enter| {
+            let kind = Kind::Key {
+                name: format!("Enter: {}", enter.name).into(),
+            };
+            Described::new(kind).asleep(enter.asleep.clone())
+        });
+        let kind = Kind::Status {
+            text: data.whole.clone().unwrap_or_else(|| data.text.clone()),
+            tone: data.tone,
+        };
+        Described::new(kind).with(enter)
+    }
+}
+
 impl RenderOnce for Status {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let data = self.data;
         let opaque = Rgba {
             a: 1.,
@@ -130,7 +164,7 @@ impl RenderOnce for Status {
             Tone::Warn => (
                 mix(colours.warn, tokens::mix::BAR_WARN, opaque),
                 // Amber words belong to a countdown, unless a panel asks for them.
-                if data.left.is_some() || data.amber {
+                if data.share.is_some() || data.amber {
                     colours.warn
                 } else {
                     colours.ink_soft
@@ -161,12 +195,9 @@ impl RenderOnce for Status {
         let strong = data.text.get(..data.strong).unwrap_or_default().to_owned();
         let rest = data.text.get(strong.len()..).unwrap_or_default().to_owned();
         let whole = data.whole.unwrap_or_else(|| data.text.clone());
-        let selector = whole.clone();
-        div()
+        let line = div()
             .id("status")
             .debug_selector(|| "status".into())
-            .role(Role::Status)
-            .aria_label(whole)
             .relative()
             .flex()
             .flex_none()
@@ -180,13 +211,13 @@ impl RenderOnce for Status {
             .border_t_1()
             .border_color(colours.hairline)
             .bg(ground)
-            .children(data.left.map(|left| {
+            .children(data.share.map(|share| {
                 div()
                     .absolute()
                     .top(px(-1.))
                     .bottom_0()
                     .left_0()
-                    .w(relative(left.clamp(0., 1.)))
+                    .w(relative(share.clamp(0., 1.)))
                     .rounded_bl(corner)
                     .border_t_2()
                     .border_color(colours.warn)
@@ -197,7 +228,7 @@ impl RenderOnce for Status {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .debug_selector(|| format!("says-{selector}"))
+                    .debug_selector(|| format!("says-{whole}"))
                     .text(spec)
                     .stretch(stretch)
                     .text_color(ink)
@@ -216,12 +247,23 @@ impl RenderOnce for Status {
                 (data.hints.into_iter())
                     .map(|(name, does)| key(name, does, colours.ink_soft, text::HINT)),
             )
-            .children(data.enter.map(|(does, can)| {
-                key("Enter".into(), does, colours.accent_over, text::STATUS).opacity(if can {
-                    1.
-                } else {
-                    0.45
-                })
-            }))
+            .children(
+                data.enter
+                    .into_iter()
+                    .zip(&said.parts)
+                    .map(|(enter, said)| {
+                        let can = enter.asleep.is_none();
+                        let shape = key(
+                            "Enter".into(),
+                            enter.name,
+                            colours.accent_over,
+                            text::STATUS,
+                        )
+                        .id("enter")
+                        .opacity(if can { 1. } else { 0.45 });
+                        said.put_on(says_why(shape, enter.asleep.as_ref()), None)
+                    }),
+            );
+        said.put_on(line, None)
     }
 }

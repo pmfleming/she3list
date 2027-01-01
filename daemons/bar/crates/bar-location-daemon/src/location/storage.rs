@@ -1,4 +1,5 @@
 use super::policy::Source;
+use crate::location_place::Validate;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{AtomicFilePolicy, read_bytes_bounded};

@@ -103,16 +103,16 @@ state as soon as it is connected.
 `cargo test --lib private_pipewire_control -- --ignored --nocapture` launches an
 isolated PipeWire server with virtual sink/source devices to check repeated
 adjustments, mute, external changes, and disconnection without touching live
-audio. It requires the `pipewire` executable (included in the dev shell). CI coverage includes this isolated test with `--include-ignored`.
+audio. It requires the `pipewire` executable (included in the dev shell). The Nix check `bar-daemon` includes this isolated test with `--include-ignored`.
 
 ## Enforced boundaries
 
-`rqlens.toml` enforces Cargo-qualified dependency rules. Protocol metadata cannot depend on API handlers, domain integrations cannot depend on API/daemon/client transport modules, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. A hard CI gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
+`rqlens.toml` enforces Cargo-qualified dependency rules. Protocol metadata cannot depend on API handlers, domain integrations cannot depend on API/daemon/client transport modules, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. No check runs them for you, and a hard gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
 
 `api`, `daemon`, and `daemon::tasks` are explicit composition roots. Their fan-out is reviewed against the documented baseline rather than hidden behind metric-only facades. See [`quality-policy.md`](quality-policy.md).
 
 ## Transport
 
-The D-Bus API uses JSON payloads so QML can consume the same versioned envelopes through the `bar-daemon client` JSONL bridge. Subscription signals are directed to their calling D-Bus owner, and owner loss terminates and removes the subscription. The JSONL client reports service-owner replacement as a transport failure so its supervisor reconnects and restores subscriptions. Protocol drift is guarded by `test_support/bar-api-v1.json`, registry tests, unit tests, and the Nix build check.
+The D-Bus API uses JSON payloads so QML can consume the same versioned envelopes through the `bar-daemon client` JSONL bridge. Subscription signals are directed to their calling D-Bus owner, and owner loss terminates and removes the subscription. The JSONL client reports service-owner replacement as a transport failure so its supervisor reconnects and restores subscriptions. The messages are types in `api/bar`; the exact text of each is in `api/bar/test_support/wire-v2.txt`. Protocol drift is guarded by these, `test_support/bar-api-v1.json`, registry tests, unit tests, and the Nix build check.
 
 ThinkPad threshold writes cross a separate system-bus boundary. The root helper accepts only `BAT` followed by digits, validates that the target is a battery with both threshold attributes, authorizes the caller with polkit, writes in a firmware-safe order, verifies readback, and rolls back a partial write. The session daemon never writes sysfs directly. See [`battery.md`](battery.md) for the complete policy and recovery model.

@@ -1,11 +1,13 @@
 //! The switch.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind, Reports};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
@@ -32,17 +34,17 @@ pub struct SwitchData {
     pub name: SharedString,
     /// How it stands.
     pub position: Position,
-    /// It cannot be used now. It still reports presses.
-    pub asleep: bool,
+    /// Why it cannot be used now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// The key that flips it, drawn in the knob.
-    pub letter: Option<SharedString>,
+    pub key: Option<SharedString>,
     /// What it is about, drawn beside the knob.
     pub sign: Option<Sign>,
-    /// Alt is held, so the letter lights up.
+    /// Alt is held, so the key lights up.
     pub lit: bool,
 }
 
-/// Draws a [`SwitchData`].
+/// Turns one thing on or off. Draws a [`SwitchData`].
 #[derive(IntoElement)]
 pub struct Switch {
     data: SwitchData,
@@ -59,14 +61,32 @@ impl Switch {
     }
 }
 
+impl Component for Switch {
+    type Data = SwitchData;
+    const PURPOSE: &'static str = "Turns one thing on or off.";
+    const SCENES: &'static [&'static str] = &["switches"];
+
+    fn describe(data: &SwitchData) -> Described {
+        let kind = Kind::Switch {
+            name: data.name.clone(),
+            position: data.position,
+        };
+        Described::new(kind)
+            .asleep(data.asleep.clone())
+            .reports(Reports::Press(data.part))
+    }
+}
+
 impl RenderOnce for Switch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui::{AnimationExt as _, SpringAnimation, SpringConfig};
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let data = self.data;
         let on = data.position == Position::On;
+        let asleep = data.asleep.is_some();
         let (ground, ring, knob, ink) = match data.position {
-            _ if data.asleep => (
+            _ if asleep => (
                 gpui::rgba(0),
                 colours.outline,
                 colours.outline,
@@ -91,7 +111,7 @@ impl RenderOnce for Switch {
                 colours.view,
             ),
         };
-        let (knob, ink) = if data.lit && data.letter.is_some() && !data.asleep {
+        let (knob, ink) = if data.lit && data.key.is_some() && !asleep {
             (colours.accent_over, colours.on_accent)
         } else {
             (knob, ink)
@@ -99,7 +119,7 @@ impl RenderOnce for Switch {
         let sided = data.position != Position::Unknown;
         let beside = data.sign.filter(|_| sided).map(|name| {
             let ink = match data.position {
-                _ if data.asleep => colours.ink_faint,
+                _ if asleep => colours.ink_faint,
                 Position::On => colours.on_accent,
                 _ => colours.ink,
             };
@@ -112,8 +132,8 @@ impl RenderOnce for Switch {
                 _ => place.right(px(4.)),
             }
         });
-        // A letter needs the large knob.
-        let large = on || data.letter.is_some();
+        // A key needs the large knob.
+        let large = on || data.key.is_some();
         let (width, height) = match data.position {
             Position::Mixed => (size::KNOB_OFF, px(4.)),
             _ if large => (size::KNOB, size::KNOB),
@@ -133,13 +153,6 @@ impl RenderOnce for Switch {
         let shape = div()
             .id(SharedString::from(format!("switch-{:?}", data.part)))
             .debug_selector(|| format!("switch-{:?}", data.part))
-            .role(Role::Switch)
-            .aria_label(data.name)
-            .aria_toggled(match data.position {
-                Position::Off => Toggled::False,
-                Position::On => Toggled::True,
-                Position::Mixed | Position::Unknown => Toggled::Mixed,
-            })
             .relative()
             .flex_none()
             .w(size::SWITCH_WIDTH)
@@ -164,19 +177,19 @@ impl RenderOnce for Switch {
                     .text(text::KNOB)
                     .text_color(ink)
                     .text_center()
-                    .children(data.letter.filter(|_| data.position != Position::Mixed))
+                    .children(data.key.filter(|_| data.position != Position::Mixed))
                     .with_spring(
                         "knob",
                         SpringAnimation::new(spring).to(f32::from(left)),
                         |knob, left| knob.left(px(left)),
                     ),
             );
-        // One with a letter stands over the list, where nothing is dashed.
-        let shape = if data.asleep && matches!(data.part, Part::Field(..)) {
+        // One with a key stands over the list, where nothing is dashed.
+        let shape = if asleep && matches!(data.part, Part::Field(..)) {
             shape.border_dashed()
         } else {
             shape
         };
-        self.reporter.attach(shape, data.part)
+        said.put_on(shape, Some(&self.reporter))
     }
 }

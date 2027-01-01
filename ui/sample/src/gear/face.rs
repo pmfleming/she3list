@@ -2,13 +2,15 @@
 
 use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook, QuestionLook,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    QuestionLook,
 };
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile;
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Fact, RowData, Work as Bar};
 use kit::seam::Reporter;
 use kit::status::Tone;
@@ -16,7 +18,7 @@ use kit::tokens::Hue;
 use kit::{Art, Icon, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::input::Act;
 
 use super::{Gear, KINDS, MANNERS, TRIAL};
@@ -164,6 +166,10 @@ impl Gear {
 }
 
 impl Looks for Gear {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Find a thing here")
     }
@@ -479,7 +485,7 @@ impl Looks for Gear {
         Some(TRIAL)
     }
 
-    fn enter(&self, engine: &Engine) -> Option<SharedString> {
+    fn enter(&self, engine: &Engine) -> EnterLook {
         let word = match engine.state() {
             OFF => "Turn on",
             DOWN => "Start",
@@ -487,13 +493,11 @@ impl Looks for Gear {
             NOTHING if self.hidden().is_some() => "Settings",
             NOTHING => "Look",
             _ if self.many => {
-                let view = engine.view();
-                let at = view.command_place(JOIN)?;
-                return Some(self.words.text(view.commands[at].name).into());
+                return EnterLook::Main(None);
             }
             _ => self.enter(self.here).1,
         };
-        Some(self.words.show(word))
+        EnterLook::Main(Some(self.words.show(word)))
     }
 
     fn whole(&self, engine: &Engine, _: &Reporter, cx: &App) -> Option<AnyElement> {

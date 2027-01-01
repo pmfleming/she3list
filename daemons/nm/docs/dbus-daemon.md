@@ -41,11 +41,14 @@ signal Event(s stream, s event_json)
 
 | Method | Parameters | Response key | Stream | Description |
 | --- | --- | --- | --- | --- |
-| `wifi.status` | `{}` (`Empty`) | `status` | `wifi.status` | Current Wi-Fi radio state, active status, and connection details. |
+| `wifi.status` | `{}` (`Empty`) | `status` | `wifi.status` | Authoritative Wi-Fi status with available and atomic _publication epoch/revision; unavailable is not inactive. |
 | `wifi.setEnabled` | `{"enabled":true}` (`Enabled`) | `result` | `—` | Enables or disables the NetworkManager Wi-Fi radio. |
 | `radio.setWwanEnabled` | `{"enabled":true}` (`Enabled`) | `result` | `—` | Enables or disables NetworkManager mobile-data radios. |
 | `radio.setAirplaneMode` | `{"enabled":true}` (`Enabled`) | `result` | `—` | Disables or restores NetworkManager Wi-Fi and mobile-data radios. |
 | `network.connectivity` | `{}` (`Empty`) | `connectivity` | `network.connectivity` | NetworkManager connectivity and captive-portal state. |
+| `network.portalPrepare` | `{"mode":"manual","fallback":false}` (`PortalPrepare`) | `portal` | `—` | Prepare a short-lived portal launch intent for the current primary connection; never opens a browser. |
+| `network.portalClaim` | `{"launch_id":"opaque-launch-id"}` (`PortalClaim`) | `portal` | `—` | Revalidate and claim a portal intent exactly once before frontend browser execution. |
+| `network.portalComplete` | `{"launch_id":"opaque-launch-id","outcome":"opened"}` (`PortalComplete`) | `portal` | `—` | Acknowledge frontend execution as opened, failed (no effect), or uncertain; never retries an automatic launch. |
 | `network.inventory` | `{}` (`Empty`) | `inventory` | `network.inventory` | Devices, saved profiles, and active connections across NetworkManager connection types. |
 | `network.devices` | `{}` (`Empty`) | `devices` | `network.inventory` | All NetworkManager devices with type, state, reason, and availability details. |
 | `network.connections` | `{}` (`Empty`) | `connections` | `network.inventory` | All saved NetworkManager profiles of every connection type with availability and activation state. |
@@ -62,6 +65,7 @@ signal Event(s stream, s event_json)
 | `vpn.connect` | `{"uuid":"0a1c...","path":null,"timeout":45}` (`VpnConnect`) | `result` | `vpn` | Activates a saved VPN or WireGuard profile and returns a cancellable request id. |
 | `vpn.disconnect` | `{"uuid":null,"path":null}` (`VpnSelect`) | `result` | `—` | Deactivates one active VPN or WireGuard connection, or the only active one. |
 | `wifi.qr.parse` | `{"payload":"WIFI:T:WPA;S:Example;P:...;;"}` (`QrPayload`) | `qr` | `—` | Validates a scanned Wi-Fi QR payload without logging it or echoing its secret. |
+| `wifi.qr.render` | `{"payload":"WIFI:T:nopass;S:Guest;;"}` (`QrPayload`) | `result` | `—` | Explicitly renders a validated Wi-Fi payload in memory; response contains credentials. |
 | `wifi.qr.connect` | `{"payload":"WIFI:T:WPA;S:Example;P:...;;","ifname":null}` (`QrConnect`) | `result` | `wifi.connect` | Connects to the network in a scanned Wi-Fi QR payload and returns a connect request id. |
 | `wifi.networks` | `{"cached":false,"refresh_cache":false,"refresh_timeout":20}` (`Networks`) | `networks` | `wifi.networks` | Visible networks enriched with saved-profile, capability, and snapshot freshness details; optionally emits local change deltas. |
 | `wifi.band.status` | `{"path":"/org/freedesktop/NetworkManager/Settings/1"}` (`BandStatus`) | `band` | `—` | Reports the active, selected, and available bands for an active Wi-Fi profile. |
@@ -75,12 +79,13 @@ signal Event(s stream, s event_json)
 | `wifi.secret.provide` | `{"request_id":"...","values":{"psk":"..."},"save":false,"cancel":false}` (`SecretProvide`) | `result` | `wifi.secret` | Answers a pending SecretAgent request. |
 | `discovery.services` | `{"service_type":"_googlecast._tcp","name":null,"interface_index":null,"family":"any"}` (`DiscoveryServices`) | `discovery` | `—` | Browses or resolves one local DNS-SD service type through systemd-resolved. |
 | `operation.status` | `{"request_id":"connect-1"}` (`RequestStatus`) | `result` | `—` | Reports whether an owner-scoped operation is running and replays a cached Wi-Fi connect terminal event when available. |
+| `daemon.logs` | `{"since_ms":null,"level":"debug","contains":null,"after":null,"before":null,"limit":100}` (`Logs`) | `logs` | `—` | Reads one page of the log that this daemon keeps: the newest records, or those before or after one of them. |
 
 ### Stream registry
 
 | Stream | Subscribable | Default | Delivery | Events | Description |
 | --- | --- | --- | --- | --- | --- |
-| `wifi.status` | true | true | `Continuous` | `subscribed, changed` | Current Wi-Fi status, emitted immediately and whenever it changes. |
+| `wifi.status` | true | true | `Continuous` | `subscribed, changed` | Full Wi-Fi status replacement sharing available/_publication with wifi.status reads, including unavailability. |
 | `network.connectivity` | true | true | `Continuous` | `subscribed, changed` | Connectivity and portal state, emitted immediately and on change. |
 | `network.inventory` | true | false | `Continuous` | `subscribed, changed` | Cross-type device, profile, and active-connection inventory emitted on local NetworkManager changes. |
 | `network.statistics` | true | false | `Operation` | `subscribed, started, sample, failed, cancelled` | Device transfer counters and derived rates for a network.statistics.watch request id. |

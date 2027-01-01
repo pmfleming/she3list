@@ -27,7 +27,7 @@ fn the_hazard_is_switched_on() {
 macro_rules! for_method {
     ($method:expr, $call:ident) => {
         for_method!(@ $method, $call: SessionBegin SessionEnd SessionHidden SessionWait
-            HistoryQuery HistoryRevision Details Thumbnail Action DeleteEntries EditBegin
+            HistoryQuery HistorySearch HistoryRevision Details Thumbnail Action DeleteEntries EditBegin
             EditCommit EditCancel SetPaused Screenshot Interactive PublishText
             PublishSensitive PublishFiles GetSettings UpdateSettings WipePrepare WipeCommit
             OperationStatus)
@@ -145,6 +145,13 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     Ok(())
 }
 
+/// The table and the crate name the same socket.
+#[test]
+fn the_methods_are_tied_to_the_clip_daemon() {
+    assert_eq!(methods::SOCKETS, [clip_api::SOCKET]);
+    assert_eq!(clip_api::SOCKET, "clip-daemon");
+}
+
 /// What a caller writes is what the daemon reads.
 #[test]
 fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
@@ -202,6 +209,18 @@ fn the_registry_is_the_frozen_one_and_sorted() {
     };
     assert_eq!(clip_api::METHODS, names("methods"));
     assert_eq!(clip_api::STREAMS, names("streams"));
+}
+
+/// There is one entry of a method, whoever asks for it.
+#[test]
+fn a_method_gives_the_entry_that_the_registry_has() {
+    let registry = clip_api::registry();
+    let published = registry["methods"].as_array().unwrap();
+    assert_eq!(published.len(), Method::ALL.len());
+    for (method, published) in Method::ALL.iter().zip(published) {
+        let entry = method.registry_entry().to_string();
+        assert_eq!(entry, published.to_string(), "{}", method.name());
+    }
 }
 
 /// The example is older than `snapshot_revision`, which every daemon of this version has.

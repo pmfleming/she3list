@@ -88,7 +88,8 @@ The integrity check says `ok` after 3 and 5. What the crate does:
 - **All connections of a process are made when it opens the file**, under the gate,
   the write turn and the read lock: four for reading, one for snapshots, one for
   writing. More reads at once wait. If one cannot be used again, the file is closed
-  and opened again. One process has one `Store` for a directory; a second is refused.
+  and opened again. One process opens a file once: a second `Store` on the same file is
+  refused. With a file for each namespace, two with different namespaces are fine.
 - **A process does not join while the note is there.** It waits until one that has the
   file open has cleaned up, at most `poll` plus `retry` (7 s) if they are well. If they
   are all stopped it waits for them, and says so.
@@ -177,8 +178,16 @@ answer. The README has the types and an example. How it was decided:
   too. There is no request for it and no deadline.
 - **Once a person has been asked, nothing is replaced before he has answered**, whatever was
   laid down for damage: not when the file changes, not when the store looks again, and not at
-  the next start. Where damage otherwise starts empty, `she3list.<namespace>.asked` remembers
-  that until the database can be opened again. Before, this held for one look only.
+  the next start. `she3list.<namespace>.asked` remembers that until the database can be opened
+  again, under every setting, because the next version of the service may have another one.
+  Nobody is asked before that file is written: on a full disk, for example, the namespace is
+  `Unavailable`, and the reason says both what is wrong with the database and why there is no
+  question yet. No choice could be carried out then either, because the report of a
+  replacement has to be written before it.
+- **He gets what he was told.** `Broken::deletes` says whether an empty start deletes the old
+  file. The report of the replacement keeps that, and whoever finishes it does exactly that,
+  also if the process was killed and the next version has another setting. What was kept for
+  this reason in a namespace that by now may keep nothing stays until the next replacement.
 - **`TryAgain` is for the person who has put the file back**, and never replaces a database
   that is there. It is also a later choice than the one before it: a replacement that was
   written down and has not touched the file is over then, also for the next process. One that
@@ -194,6 +203,23 @@ answer. The README has the types and an example. How it was decided:
   gets a new name when the file, what is in it, the problem or the snapshot to go back to is
   another one. So nobody replaces a file by answering a question that was about an earlier
   one. Whether something else was written into the file is judged by its length and time.
+- **The same holds after a kill.** The report of a replacement (`.recovering`) says which file
+  it is about, by the same signs. If another one is there at the next look, the choice is over
+  and the question is put again. That includes the new database, once it is in its place: if
+  that is damaged, nobody has chosen anything for it yet.
+- **The report is not trusted with paths.** It names what was moved aside, and a later choice
+  may delete that. Only a name that the store itself gives is accepted: beside the database,
+  its name, `.unreadable-`, a number, and nothing or the ending of a side file. The path is
+  compared as it is written, and no directory is read or emptied through a link. Anything else
+  in a report is left alone, and the reason in the report names it.
+- **What was checked is what is opened, and what is replaced.** See
+  [A file that somebody puts there](#a-file-that-somebody-puts-there).
+- **A handle does not outlive the database.** A `Ready` that a service has kept is refused once
+  the database was gone, even if it is back. Otherwise a service that has not noticed writes
+  what it remembers into a database that it has never read. The handle survives only what
+  queued work survives too: a short closing of the same file, after somebody else's uncertain
+  write in the shared one for example. If another file is found at such a short closing, the
+  handle is refused as well, and so is what was queued.
 - **A question and its answer never part.** If other processes still have the shared file
   open, both stay until those have closed it, for as long as `open_wait`. If another process
   has taken the namespace, or uses another engine, no choice helps: the question goes away
@@ -216,6 +242,61 @@ answer. The README has the types and an example. How it was decided:
 The snapshot is only looked for when there is a question, because the check reads all of it.
 The answer is kept until the snapshots change. When it is restored it is checked again.
 
+## A file that somebody puts there
+
+A person may put a backup in the place of the database at any moment: while the store runs, while
+it checks the file, or while it replaces it. This is what the store does about it (1 January
+2027).
+
+- **Which file it is** is told by its number and the time when it was made. The number alone is
+  not enough: ext4 gives a new file the number of the one that was just deleted, so `rm` and `cp`
+  looked like the same file. Nothing can set the other time. Where a file system does not know
+  it, only the number is left.
+- **Between the check and the opening** the store also compares the length, the time of the last
+  write and the time of the last change. After the opening, and before anything is written,
+  deleted or used, it looks at the name once more. If anything is different it closes the file
+  and begins again.
+- **Before a replacement** the same comparison is made. Then the database is renamed, and only
+  then, under the new name, where nobody puts anything, it is compared again and deleted or kept.
+  If it is another one, it gets its name back. The next start does the same if the process is
+  killed in between. So nothing is deleted or set aside that was not judged.
+- **The log of another database is not read.** The engine reads whatever log lies beside the
+  file, and put the rows of the old database over a backup without a word. `.engine` now names
+  the database and the log that were opened together, and `.asked` how both looked when a person
+  was asked. If the database is another one and the log is still that one, the store touches
+  neither and asks. If the person then chooses anything but to try again, only the log is set
+  aside, and the file is checked by itself. A log that the store does not know came with the
+  file, and is read.
+- **After an orderly end there is no log.** With a file for each namespace the store empties it
+  when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
+  way and starts it again is not asked anything.
+- **Who joins others on the shared file** has not checked it himself. He compares it with the
+  file that the first of them wrote into `she3list.engine`. If it is another one, he does not
+  open it and asks for a check, for which everybody closes.
+
+What is left:
+
+- **Replaced while it is in use.** The comparison is made every `poll`, 5 s by default. A write
+  that is confirmed between the replacement and the next comparison is lost with the file that was
+  replaced. It is never written into the other one.
+- **Written over while it is in use.** If something is copied into the same file, without a new
+  one, that comparison does not see it. Garbage shows when the damaged part is read or when the
+  file is checked the next time, at the latest when the first process opens it again. Until then
+  the state is `Ready`. A sound backup that is copied over the database while it is in use is mixed with
+  what the store writes. Stop the service first.
+- **Written over after a kill.** If the process was killed, nobody has been asked, and a backup is
+  copied into the same file while the old log is there, the log is read into it. A backup that is
+  moved there, or copied after the old file was deleted, is noticed.
+- **The first opening after an update.** `.engine` of an earlier version does not name the two
+  files, so a log that is left over is not noticed until the database was opened once.
+
+The small files beside a database (`.engine`, `.asked`, `.recovering`, `last-recovery`, `recover`,
+`.moving`, and `last-attempt` of the snapshots) are lines of `name=value`, written under another
+name, synchronised and renamed. They are not in the database because each of them has to be read
+when the database cannot be. Each line is read into a type of ours, one that is unknown or cannot
+be read counts as missing, and then the store asks or leaves a file alone. None of them is JSON,
+and nothing would be gained by it: no other program reads them, and there is nothing nested.
+
 ## A namespace without copies
 
 **Decided by the owner on 31 December 2026:** "The clipboard's file has no snapshots: a wipe
@@ -235,7 +316,7 @@ is what each of them promises:
 | What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
 | `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |
 | `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
-| `RestoreSnapshot` | if there is a good one | refused | refused | refused |
+| `RestoreSnapshot` | if there is a good one | only if there is a good one from before | the same | the same |
 | `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
 | For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
@@ -248,7 +329,9 @@ is what each of them promises:
   `OnlyDamaged` promise that as before.
 - `RestoreSnapshot` is offered without the setting too, as long as there are snapshots from
   before. They are deleted once the database is open, and so are, with `Never`, the databases
-  that were set aside.
+  that were set aside. One exception: if a person was told that the old one is kept, and the
+  setting became `Never` before the replacement had ended, that one stays until the next
+  replacement.
 - `Unclear` and `OtherEngine` ask a person everywhere. Nothing says that such a file is
   damaged, so nobody has decided that it may go. A service that has no way to show the
   question goes on without its data until the engine can open the file.
@@ -636,8 +719,8 @@ log is emptied.
 
 - **What is proved is `logic/` alone**, by contracts on its functions that hold for every
   input, in the Lean model that Charon and Aeneas make of the code. The locks, the engine
-  and the code around `logic/` are tested. Of 41 contracts, 25 were proved and say the same
-  as before; 4 were proved and now say something else; 12 are new. The last sixteen **are not
+  and the code around `logic/` are tested. Of 43 contracts, 25 were proved and say the same
+  as before; 4 were proved and now say something else; 14 are new. The last eighteen **are not
   proved**, and some of the 25 have to be checked again because the code under them changed.
   [SPECS.md](SPECS.md) has the list.
 - **The ledger of proofs and approvals** will be a tracked file in this repository, beside

@@ -115,7 +115,7 @@ async fn scan_disable_only_cancels_callers_leases() {
             )
             .await;
         assert_eq!(response["error"]["code"], "scan-start-failed");
-        assert_eq!(daemon.scans.snapshot().await["active"], json!([]));
+        assert!(daemon.scans.snapshot().await.active.is_empty());
     }
     scanning.lock().unwrap().clear();
     let mut ids = Vec::new();
@@ -146,13 +146,7 @@ async fn scan_disable_only_cancels_callers_leases() {
             .await;
         assert_eq!(response["error"]["code"], "request-not-found");
         assert!(events.try_recv().is_err());
-        assert_eq!(
-            daemon.scans.snapshot().await["active"]
-                .as_array()
-                .unwrap()
-                .len(),
-            4
-        );
+        assert_eq!(daemon.scans.snapshot().await.active.len(), 4);
     }
     let denied: serde_json::Value =
         serde_json::from_str(&daemon.cancel_owned(&ids[1], Some(":stranger")).await).unwrap();
@@ -178,13 +172,7 @@ async fn scan_disable_only_cancels_callers_leases() {
         assert_eq!(event.state, "cancelled");
         assert!(ids[2..].contains(&event.request_id));
     }
-    assert_eq!(
-        daemon.scans.snapshot().await["active"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(daemon.scans.snapshot().await.active.len(), 1);
     assert!(daemon.scans.contains(&ids[0]).await);
     assert!(super::stopped_calls(&scanning).is_empty());
 
@@ -204,5 +192,5 @@ async fn scan_disable_only_cancels_callers_leases() {
             (Some("adapter-2".into()), false),
         ]
     );
-    assert_eq!(daemon.scans.snapshot().await["active"], json!([]));
+    assert!(daemon.scans.snapshot().await.active.is_empty());
 }

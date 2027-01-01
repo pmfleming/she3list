@@ -77,9 +77,9 @@ translate it. `f x = .ok r` means "`f x` returns `r` without panicking".
 ```
 
 `tv prove` writes the theorem `contract_undo_newest_first` without a proof into
-`UndoSample/Spec.lean` in the proof repository. Write the same theorem with a proof
-into `UndoSample/Proof.lean`, and run `tv prove` again. The proof imports the model
-and the definitions, never `Spec`.
+`UndoSample/Spec.lean` in `proofs/` at the root of the repository. Write the same
+theorem with a proof into `UndoSample/Proof.lean`, and run `tv prove` again. The proof
+imports the model and the definitions, never `Spec`.
 
 A proof holds only for builds with overflow checks, and Cargo takes that setting from
 the root of the workspace, wherever the crate is used. Put
@@ -150,17 +150,24 @@ builds the pinned tools, which takes about half an hour.
 | Ledger | `--ledger` | `TV_LEDGER` | `$XDG_STATE_HOME/she3list-dev/ledger.db` |
 | Allowed signers | `--allowed-signers` | `TV_ALLOWED_SIGNERS` | `$XDG_CONFIG_HOME/she3list-dev/allowed_signers` |
 | Proof tools | `--toolchain` | `TV_TOOLCHAIN` | `lenses/tv/toolchain` below a folder above the workspace |
-| Proof repository | `tv prove --proofs` | `TV_PROOFS` | `she3list-proofs` in a folder above the workspace |
+| Proofs | `tv prove --proofs` | `TV_PROOFS` | `proofs`, with a `lakefile.toml`, in the workspace, or above it in the same repository |
 | Workspace | `--workspace` | | the current directory |
 
 One ledger serves one workspace. Use another file for another project.
 
+In a checkout of this repository nothing has to be set for the proofs: `tv` takes the
+ones of that checkout, so every branch and every worktree is checked against its own.
+`tv prove` writes the generated files there, and only `Proof.lean` is written by hand.
+Its first line says which folder it uses and why: found in this repository, named by
+`TV_PROOFS` or named by `--proofs`. It never looks above the folder with `.git`.
+
 ### Approvals
 
-An approval is an SSH signature over the statement hash. To set it up:
+An approval is an SSH signature over the statement hash. Only the owner gives one; see
+"What the owner decided" below. To set it up:
 
-1. Make a key that agents cannot use: one with a passphrase that is not loaded
-   in an agent, or one on a security token.
+1. Make a key with a passphrase. One that agents cannot use at all, on a security
+   token or with a passphrase that is stored nowhere, protects more.
    `ssh-keygen -t ed25519 -f ~/.ssh/tv_approval`
 2. Put one line in the allowed-signers file: a name, then the public key.
    `owner ssh-ed25519 AAAA…`
@@ -175,7 +182,8 @@ but the owner.
 
 `tv approvals export <dir>` writes each valid approval and retirement as one text
 file: what was signed, its hash, and the signature. The files are stable and can be
-committed. `tv approvals import <dir>` verifies every signature against the
+committed: their place in this repository is [`proofs/approvals`](../../proofs/approvals/README.md).
+`tv approvals import <dir>` verifies every signature against the
 allowed-signers file, which stays outside the repository, and reads all files or
 none. On a fresh ledger, run `tv prove` and `tv test` after the import, then the gate.
 
@@ -186,20 +194,48 @@ echo "$hash" | ssh-keygen -Y verify -n she3list-tv-approval \
     -f allowed_signers -I owner -s signature
 ```
 
+### In CI
+
+There is no CI yet. This is how a run gets what it needs:
+
+1. **Code, proofs and approvals** come with one checkout of the repository. Nothing
+   else is fetched, and the three always belong together.
+2. **The allowed-signers file** comes from a protected setting of the CI system, not
+   from the checkout, because whoever can change the repository could add a key to it.
+   `TV_ALLOWED_SIGNERS` names it.
+3. **The ledger** starts empty. `TV_LEDGER` names a file outside the checkout.
+4. **The proof tools** come from the flake in `toolchain`, through a binary cache that
+   the project controls: building them takes half an hour, and nobody else keeps the
+   compiled Mathlib modules for certain.
+
+```sh
+tv approvals import proofs/approvals    # refuses all if one signature is not valid
+tv prove
+tv test
+tv gate
+git diff --exit-code -- proofs          # the generated files are the ones committed
+```
+
+The import fails while `proofs/approvals` holds no approval, and so does the gate then.
+A change that deletes a file there needs the same look as one that deletes a contract.
+
 ### What the owner decided (31 December 2026)
 
-- **The proofs move into this repository,** in a folder of their own, and the exported
-  approvals are kept there too. CI reads both from the repository and rebuilds its own
+- **The proofs are in this repository,** in the folder `proofs`, and the exported
+  approvals are kept there too. CI will read both from the repository and build its own
   ledger.
-- **Only the owner approves or retires.** No tool and no agent runs `tv approve` or
-  `tv approve --retire`.
-- **For now the signing key is unlocked by the desktop keyring as it is.** The keyring
-  is open while the owner is logged in, so this does not stop a program running as the
-  owner from signing: the rule above is a rule, not a lock. Step 1 above describes the
-  stronger arrangement, which follows if the project matures. `tv approve` should say
+- **Only the owner approves or retires.** No tool and no agent runs `tv approve`, with
+  or without `--retire` or `--model`, and none makes a signing key.
+- **For now the signing key is unlocked by the desktop keyring as it is.** The key is not
+  made yet. It will be one SSH key whose passphrase is an item in the owner's login
+  keyring. The keyring is open while the owner is logged in, so this does not stop a
+  program running as the owner from signing: the rule above is a rule, not a lock. Step
+  1 above describes the stronger arrangement, which follows if the project matures. `tv approve` should say
   this plainly where it warns today about a key without a passphrase.
 - **A higher tier needs no lower one.** An item proved in Lean needs no bounded check
   and no test beside it.
+- **After an update of the proof tools a new proof is enough.** The statements are not
+  signed again.
 
 ## What the hashes cover
 

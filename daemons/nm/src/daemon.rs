@@ -1,96 +1,127 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use serde_json::json;
+use anyhow::{Context, Result, anyhow};
+use nm_api::events::{CancellationEvent, Data};
+use nm_api::replies::{Cancelled, CancelledKind};
+use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
+use crate::Config;
 use crate::daemon_dispatch::{dispatch_call, json_response, subscribe_streams};
-use crate::daemon_event::emit_json_event_nonfatal;
+use crate::daemon_event::{publish, request_event, subscription_event};
 use crate::daemon_runtime::DaemonRuntime;
-use crate::error::{ErrorOperation, ensure_domain};
-use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH, Stream};
+use crate::error::{ErrorOperation, operation_result};
 use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
+#[cfg(test)]
+mod in_process_tests;
 mod socket;
 #[cfg(test)]
 mod stop_tests;
 
-pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Result<()> {
+/// The whole daemon, until `stop` is ready or it fails. It answers on the session bus and on
+/// its socket, and is NetworkManager's agent for secrets on the system bus.
+///
+/// One at a time in a process: what is asked of the agent belongs to the process. Listen for
+/// signals before the call, because the start can take a while.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    operation_result(ErrorOperation::Initialize, run_until(config, stop).await)
+}
+
+async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let tokio = tokio::runtime::Handle::current();
-    let runtime =
-        tokio::task::spawn_blocking(move || DaemonRuntime::start(crate::nm::Nm::new()?, tokio))
-            .await
-            .context("join NetworkManager runtime initialization")??;
+    let runtime = tokio::task::spawn_blocking(move || {
+        DaemonRuntime::start(crate::nm::Nm::new(config)?, tokio)
+    })
+    .await
+    .context("join NetworkManager runtime initialization")??;
     let interface =
         NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
     let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
+    let system = runtime.network_manager_connection();
     let served = async {
         let connection = zbus::connection::Builder::session()
-            .name(DBUS_BUS_NAME)
-            .serve_at(DBUS_OBJECT_PATH, interface)
+            .name(BUS_NAME)
+            .serve_at(OBJECT_PATH, interface)
             .build()
             .await
             .context("start nm-daemon D-Bus service")?;
-        let system = runtime.network_manager_connection();
         let agent = crate::daemon_secret::export_secret_agent(system.inner(), &runtime);
-        serve(connection, &runtime, agent, shutdown.wait()).await
+        serve(connection, &runtime, agent, stop).await
     }
     .await;
-    served.and(release(runtime, lanes).await)
+    let result = served.and(release(runtime, lanes).await);
+    // Work that is late may hold the connection for long. NetworkManager would keep the agent
+    // on it, and refuse that of the next daemon.
+    let _ = system.inner().clone().close().await;
+    result
 }
 
-/// Serves until `stop` or the end of the socket listener. Every way out also ends
-/// the watches and closes the connection; the first error is the one returned.
+/// Serves until `stop`, the end of the socket listener or that of a bus, and closes the
+/// connection; the first error is the one returned. The watches are no tasks of their own, so
+/// they end with this function in every way, also by a panic, and hold nothing after it.
 async fn serve(
     connection: zbus::Connection,
     runtime: &Arc<DaemonRuntime>,
     export_agent: impl Future<Output = Result<()>>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let owner_watch = tokio::spawn(watch_client_disconnects(
-        connection.clone(),
-        Arc::clone(runtime),
-    ));
-    let result = match export_agent.await {
-        Ok(()) => {
-            let nm_watch = tokio::spawn(crate::daemon_secret::watch_network_manager(Arc::clone(
-                runtime,
-            )));
-            log_daemon_started();
-            let result = listen_until(&connection, stop).await;
-            nm_watch.abort();
-            let _ = nm_watch.await;
-            result
-        }
-        Err(error) => Err(error),
+    let result = tokio::select! {
+        result = serve_agent(&connection, runtime, export_agent, stop) => result,
+        never = watch_client_disconnects(&connection, runtime) => match never {},
     };
-    owner_watch.abort();
     result.and(disconnect(connection).await)
 }
 
-async fn listen_until(connection: &zbus::Connection, stop: impl Future<Output = ()>) -> Result<()> {
+async fn serve_agent(
+    connection: &zbus::Connection,
+    runtime: &Arc<DaemonRuntime>,
+    export_agent: impl Future<Output = Result<()>>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    export_agent.await?;
+    log_daemon_started();
+    tokio::select! {
+        result = listen_until(connection, runtime, stop) => result,
+        never = crate::daemon_secret::watch_network_manager(Arc::clone(runtime)) => match never {},
+    }
+}
+
+async fn listen_until(
+    connection: &zbus::Connection,
+    runtime: &DaemonRuntime,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let runtime_dir = runtime.config().runtime_dir.clone();
+    let system = runtime.network_manager_connection();
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
-    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), async {
+    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
         let _ = stopped.await;
     }));
-    tokio::select! {
-        () = stop => {}
+    let ended = tokio::select! {
+        () = stop => Ok(()),
+        // A connection does not come back by itself. The next start makes a new one; without
+        // that to the system bus this daemon would go on without a NetworkManager.
+        () = connection.closed() => Err(anyhow!("the connection to the session bus is lost")),
+        () = system.inner().closed() => Err(anyhow!("the connection to the system bus is lost")),
         result = &mut socket_task => {
             return result.context("join NM socket listener").and_then(|result| result);
         }
-    }
+    };
     let _ = socket_stop.send(());
-    socket_task
+    let closed = socket_task
         .await
         .context("join NM socket shutdown")
-        .and_then(|result| result)
+        .and_then(|result| result);
+    ended.and(closed)
 }
 
 async fn disconnect(connection: zbus::Connection) -> Result<()> {
     let removed = connection
         .object_server()
-        .remove::<NmDaemonInterface, _>(DBUS_OBJECT_PATH)
+        .remove::<NmDaemonInterface, _>(OBJECT_PATH)
         .await
         .context("remove nm-daemon D-Bus object");
     let closed = connection
@@ -117,9 +148,9 @@ async fn release(
 
 fn log_daemon_started() {
     tracing::info!(
-        bus_name = DBUS_BUS_NAME,
-        object_path = DBUS_OBJECT_PATH,
-        interface = DBUS_INTERFACE,
+        bus_name = BUS_NAME,
+        object_path = OBJECT_PATH,
+        interface = INTERFACE,
         "nm-daemon D-Bus service started"
     );
 }
@@ -264,22 +295,14 @@ fn cancel_and_announce(
 ) -> serde_json::Value {
     let outcome = runtime.cancel(request_id, owner);
     if outcome.subscription {
-        crate::daemon_event::emit_subscription_event_nonfatal(
-            emitter,
-            Stream::DaemonSubscription,
-            request_id,
-            "cancelled",
-            json!({ "found": true }),
-        );
+        let event = Data::DaemonSubscription(CancellationEvent::Cancelled { found: true });
+        publish(emitter, subscription_event(request_id, event));
     }
     if outcome.task || !outcome.found() {
-        emit_json_event_nonfatal(
-            emitter,
-            Stream::DaemonRequest,
-            Some(request_id),
-            "cancelled",
-            json!({ "request_id": request_id, "found": outcome.task }),
-        );
+        let event = Data::DaemonRequest(CancellationEvent::Cancelled {
+            found: outcome.task,
+        });
+        publish(emitter, request_event(request_id, event));
     }
     if !outcome.found() {
         return shelllist_daemon_core::error(
@@ -290,15 +313,15 @@ fn cancel_and_announce(
             ),
         );
     }
-    let kind = if outcome.subscription {
-        "subscription"
-    } else {
-        "operation"
-    };
-    shelllist_daemon_core::success(
-        crate::output::API,
-        json!({"cancelled": request_id, "kind": kind, "cancellation_requested": true}),
-    )
+    nm_api::replies::success(Cancelled {
+        cancelled: request_id.into(),
+        kind: if outcome.subscription {
+            CancelledKind::Subscription
+        } else {
+            CancelledKind::Operation
+        },
+        cancellation_requested: true,
+    })
 }
 
 #[zbus::interface(name = "org.laufan.NmDaemon2")]
@@ -358,9 +381,12 @@ impl NmDaemonInterface {
 /// short-lived credentials (for example a newly generated hotspot passphrase),
 /// so callers must never receive a broadcast emitter when D-Bus supplied a
 /// unique sender name.
-async fn watch_client_disconnects(connection: zbus::Connection, runtime: Arc<DaemonRuntime>) {
+async fn watch_client_disconnects(
+    connection: &zbus::Connection,
+    runtime: &DaemonRuntime,
+) -> Infallible {
     loop {
-        if let Err(error) = run_owner_watch(&connection, &runtime).await {
+        if let Err(error) = run_owner_watch(connection, runtime).await {
             tracing::warn!(error = %crate::error::err_chain(&error), "D-Bus owner watcher failed; releasing owned work before retry");
             for owner in runtime.dbus_owner_names().await {
                 runtime.drop_owner(owner).await;
@@ -397,16 +423,6 @@ async fn reconcile_owners(
     Ok(())
 }
 
-pub(crate) fn emit_event_signal(
-    emitter: &EventEmitter<'_>,
-    stream: Stream,
-    event: serde_json::Value,
-) -> Result<()> {
-    emitter
-        .emit_sync(DBUS_INTERFACE, stream.as_str(), event)
-        .map_err(|error| ensure_domain(ErrorOperation::EmitEvent, error))
-}
-
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -417,7 +433,7 @@ mod tests {
     use serde_json::{Value, json};
     use zbus::OwnedObjectPath;
 
-    use super::{DBUS_INTERFACE, DBUS_OBJECT_PATH, NmDaemonInterface};
+    use super::{INTERFACE, NmDaemonInterface, OBJECT_PATH};
     use crate::command::SystemCommandRunner;
     use crate::daemon_runtime::DaemonRuntime;
     use crate::nl80211::UnavailableWirelessTelemetry;
@@ -507,9 +523,9 @@ mod tests {
         // Admission requires a broker-authenticated sender, not a nameless P2P caller.
         let bus = crate::test_support::bus::TestBus::new().unwrap();
         let _daemon = crate::sync_dbus::connection::Builder::address(bus.address())
-            .name(crate::protocol::DBUS_BUS_NAME)
+            .name(nm_api::BUS_NAME)
             .serve_at(
-                DBUS_OBJECT_PATH,
+                OBJECT_PATH,
                 NmDaemonInterface::new(Arc::clone(&runtime), tokio_runtime.handle()),
             )
             .build()
@@ -517,13 +533,7 @@ mod tests {
         let client = crate::sync_dbus::connection::Builder::address(bus.address())
             .build()
             .unwrap();
-        let proxy = Proxy::new(
-            &client,
-            crate::protocol::DBUS_BUS_NAME,
-            DBUS_OBJECT_PATH,
-            DBUS_INTERFACE,
-        )
-        .unwrap();
+        let proxy = Proxy::new(&client, nm_api::BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
 
         let response = call_json(&proxy, "Call", &("network.connectivity", "{}"));
         assert_eq!(response["ok"], true);
