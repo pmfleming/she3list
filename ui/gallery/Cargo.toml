@@ -17,6 +17,7 @@ kit = { path = "../kit" }
 media = { path = "../panels/media" }
 platform = { path = "../platform" }
 sample = { path = "../sample" }
+battery = { path = "../panels/battery" }
 time-weather = { path = "../panels/time-weather" }
 
 [dev-dependencies]

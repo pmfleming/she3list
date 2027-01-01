@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 async-net = "2"
+battery = { path = "../panels/battery" }
 env_logger = "0.11"
 frame = { path = "../frame" }
 futures.workspace = true

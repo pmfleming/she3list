@@ -748,6 +748,7 @@ pub fn components() -> Vec<Declared> {
         field_row::COMPONENTS,
         frame::COMPONENTS,
         head::COMPONENTS,
+        lane::COMPONENTS,
         lines::COMPONENTS,
         list::COMPONENTS,
         page::COMPONENTS,
@@ -767,6 +768,7 @@ pub fn components() -> Vec<Declared> {
         tiles::COMPONENTS,
         tip::COMPONENTS,
         toast::COMPONENTS,
+        vessel::COMPONENTS,
     ];
     let all = files.into_iter().flatten();
     all.map(|declared| declared()).collect()

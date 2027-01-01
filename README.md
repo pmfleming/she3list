@@ -66,7 +66,7 @@ nix develop -c cargo test --profile store --locked -p store -p store-logic -p st
 # User interface
 ./dev cargo test --locked -p client -p client-gpui -p frame -p gallery \
     -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
-    -p time-weather -p time-weather-core
+    -p time-weather -p time-weather-core -p battery -p battery-core
 ./dev cargo build --locked -p gallery --bins --examples
 ./dev cargo build --locked -p shell
 nix develop .#nested -c ui/nested/run    # in a hidden Hyprland, apart from the desktop

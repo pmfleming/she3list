@@ -14,6 +14,7 @@ use serde::Deserialize;
 struct Tokens {
     colour: BTreeMap<String, BTreeMap<String, String>>,
     hue: BTreeMap<String, String>,
+    battery: BTreeMap<String, String>,
     mix: BTreeMap<String, f32>,
     #[serde(rename = "type")]
     text: Text,
@@ -171,6 +172,13 @@ fn tokens_source(tokens: &Tokens) -> String {
         "Shares of one colour laid over another, 0 to 1.",
         &tokens.mix,
         |value| format!("f32 = {:?}", value / 100.),
+    );
+    module(
+        line,
+        "battery",
+        "The colours of a drawn battery.",
+        &tokens.battery,
+        |value| format!("Rgba = {}", colour(value)),
     );
     module(line, "motion", "Durations.", &tokens.motion, |value| {
         format!("Duration = Duration::from_millis({value})")

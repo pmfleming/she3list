@@ -62,6 +62,15 @@ teal = "#94bcb8"
 clay = "#cbb397"
 stone = "#8e9099"        # css --n50: a thing nobody knows
 
+# The picture of a battery, small or large.
+[battery]
+cap = "#9a999e"
+case = "#4a4f57"
+hollow = "#14161b"        # what is inside where it is empty
+critical = "#d09a90"      # nearly empty: the charge, the level and what is under it
+on_charge = "#1b2430"     # letters on the charge
+bolt = "#f4f5fa"          # it is being charged
+
 # How much of a colour is mixed into the surface under it, in percent.
 [mix]
 hue_head = 20             # the tile in the page's head

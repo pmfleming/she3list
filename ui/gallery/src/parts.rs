@@ -260,7 +260,11 @@ pub fn choices(_: &mut Window, cx: &mut App) -> AnyElement {
             tall(6, "In lines"),
             choice(6, options(&many, &[]), Arrangement::Lines(4)),
         ))
-        .child(FieldRow::new(tall(7, "A long list"), reel, &none));
+        .child(FieldRow::new(tall(7, "A long list"), reel, &none))
+        .child(line(
+            bare(8, "Only signs"),
+            choice(8, words(), Arrangement::Signs(44)),
+        ));
     sheet(cx).child(first).child(second).into_any_element()
 }
 

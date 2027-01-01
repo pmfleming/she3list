@@ -29,6 +29,8 @@ use kit_core::core::input::Act;
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
 
+use crate::buttons;
+use crate::meant::Meant;
 use crate::pictured::Pictured;
 
 /// How a field looks.
@@ -38,12 +40,16 @@ pub struct FieldLook {
     pub sign: Sign,
     /// Its options are pictures; only the chosen one has its name beside them.
     pub pictures: bool,
+    /// The same as wide as there is room and so high, without that name.
+    pub signs: Option<u16>,
     /// How many lines of a long list are seen.
     pub lines: usize,
     /// Its text stands in the middle, as a short code does.
     pub centred: bool,
     /// Said while its text is empty.
     pub placeholder: SharedString,
+    /// How wide the place of its name is, for a page whose names are longer than most.
+    pub name: Option<f32>,
     /// Up to here a linked pair cannot go.
     pub forbidden: Option<i64>,
     /// Figures under a linked pair while it is edited.
@@ -70,9 +76,11 @@ impl Default for FieldLook {
         Self {
             sign: Sign::Tag,
             pictures: false,
+            signs: None,
             lines: 3,
             centred: false,
             placeholder: SharedString::default(),
+            name: None,
             forbidden: None,
             ticks: Vec::new(),
             several: Vec::new(),
@@ -116,7 +124,7 @@ pub struct CommandLook {
     pub hidden: bool,
     /// It stands out among its neighbours: Enter runs it now.
     pub accent: bool,
-    /// What stands on it in the place of its key.
+    /// What stands on it in the place of its key; nothing at all if it is empty.
     pub chip: Option<&'static str>,
     /// Why it looks as if it could not be used, although a press on it is taken: the
     /// panel answers that itself, with the same sentence.
@@ -258,6 +266,30 @@ pub enum Line {
     },
 }
 
+/// How a field stands on a [`Block::Board`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stands {
+    /// As a line of a card does, with its sign and its name.
+    Line,
+    /// Only what can be set. The ground says what it is.
+    Only,
+    /// It is a picture of the panel's own, see [`Looks::own`], drawn over the whole
+    /// board, for several fields that share one picture. The marker is at this place.
+    Free(f32, f32),
+}
+
+/// A field on a [`Block::Board`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The field. Left out while the engine does not show it.
+    pub field: FieldId,
+    /// Its left, its top, its width and its height. Of one that is [`Stands::Free`]
+    /// this is what has to be seen when the marker comes to it.
+    pub at: [f32; 4],
+    /// How it stands there.
+    pub stands: Stands,
+}
+
 /// A page that is one picture, so wide and so high. Where there is less room, all of it gets
 /// smaller. What lies under the fields and the buttons is [`Looks::scene`].
 #[derive(Debug, Clone, PartialEq)]
@@ -314,6 +346,9 @@ pub enum Block {
     Picture(FieldId),
     /// The page is a picture that nothing can be done with, see [`Looks::still`].
     Still,
+    /// Fields at places of their own, on a picture this high, see [`Looks::ground`]. It
+    /// is scrolled if there is less room.
+    Board(f32, Vec<Placed>),
 }
 
 /// What a page shows. The fields and the commands on it are the engine's.
@@ -415,6 +450,12 @@ pub trait Looks: Host + Texts + 'static {
         None
     }
 
+    /// How much is left of a countdown that the panel counts by itself, 0 to 1, for a
+    /// status line with the engine's `told`.
+    fn left(&self) -> Option<f32> {
+        None
+    }
+
     /// What a field of the panel's own kind is called where assistive technology is told of it,
     /// see [`Looks::own`]. That is its name, unless something else on the screen has the same.
     /// The sentences in the status line have its name in any case.
@@ -460,11 +501,46 @@ pub trait Looks: Host + Texts + 'static {
         Pictured::nothing()
     }
 
+    /// What lies under the fields of a page with [`Block::Board`]: the cards, the words
+    /// and the pictures.
+    fn ground(&self, _: &Engine, _: &Reporter, _: &App) -> Pictured {
+        Pictured::nothing()
+    }
+
     /// The pointer is over a picture that is a field, there, or over none any more. It
     /// does not come while the hand holds something. `true` if the panel looks different
     /// now. A key ends it too.
     fn over(&mut self, _: Option<(FieldId, Grip)>) -> bool {
         false
+    }
+
+    /// What acting on this would ask for, in any words: they are only compared. When they
+    /// become others and it was not the owner who did that, then what the owner looks at is
+    /// gone, even if it has the same place and name, and [`Self::lost`] comes. They must not
+    /// change with the time alone.
+    ///
+    /// For a button no words at all say that a press on it does no harm, whatever it was meant
+    /// for: it only reads, asks first, or ends something. Without an answer of the panel a
+    /// button of the page asks for something about the chosen row.
+    fn asks(&self, engine: &Engine, meant: Meant) -> String {
+        match meant {
+            Meant::Button(id) => buttons::about_a_row(engine, id),
+            _ => String::new(),
+        }
+    }
+
+    /// This is not there any more, or would do something else, and it was not the owner who
+    /// changed that. A key was pressed that was meant for it. A panel that gives an answer
+    /// keeps the key: nothing is done with it, and the answer says why. The engine gets it
+    /// otherwise.
+    ///
+    /// An F key and a letter with Alt or Ctrl do not come here: they name what they are for.
+    /// Every other key does, Tab and Ctrl+Enter too, for as long as [`Meant`] says.
+    ///
+    /// The first press on a button that does something else since less than two seconds comes
+    /// here as well. It is kept in any case, and without an answer the frame says why.
+    fn lost(&mut self, _: Meant) -> Option<Vec<Act>> {
+        None
     }
 
     /// What Enter does, with why it cannot.
@@ -514,6 +590,11 @@ pub trait Looks: Host + Texts + 'static {
     /// seen, such as whether the page is folded away: they are asked for without the
     /// engine at hand.
     fn seen(&self, _: &Engine) {}
+
+    /// How much height the body of a page has, before it is drawn. For a panel whose
+    /// pictures get smaller on a low screen, so that the controls stay in sight. What
+    /// is higher scrolls.
+    fn room(&self, _high: f32) {}
 
     /// What time it is, before anything happens. In the engine's time.
     fn clock(&mut self, _now: u64) {}

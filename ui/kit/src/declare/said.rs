@@ -70,7 +70,8 @@ impl Said {
     /// The same for what was described [`with_places`](Described::with_places): the hand
     /// takes hold of it at these places, and the rest of the picture is free for others. They
     /// are counted from the corner of what this stands in, which is the whole picture, and so
-    /// is the hand.
+    /// is the hand. That has an id with the number of the field: the places have only their own
+    /// number, and another field on the same picture has places too.
     pub fn track_in(
         &self,
         reporter: &Reporter,

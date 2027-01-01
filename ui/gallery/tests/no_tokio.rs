@@ -55,6 +55,7 @@ fn no_crate_of_the_shell_has_tokio() {
         "client-gpui",
         "media-core",
         "time-weather-core",
+        "battery-core",
     ] {
         assert!(packages.iter().any(|it| it == known), "{packages:?}");
     }
@@ -74,7 +75,12 @@ fn no_crate_of_the_shell_has_tokio() {
 fn the_cores_stand_alone() {
     let mut cores = members("ui");
     cores.retain(|it| it.ends_with("-core"));
-    for known in ["kit-core", "media-core", "time-weather-core"] {
+    for known in [
+        "kit-core",
+        "media-core",
+        "time-weather-core",
+        "battery-core",
+    ] {
         assert!(cores.iter().any(|it| it == known), "{cores:?}");
     }
     for package in &cores {

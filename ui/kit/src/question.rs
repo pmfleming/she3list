@@ -1,6 +1,7 @@
 //! A question over a panel: a picture, one sentence, perhaps a few fields, and
 //! two buttons.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba,
     SharedString, Styled as _, Window, canvas, div, px,
@@ -41,6 +42,8 @@ pub enum Piece {
     Left(u32, f32),
     /// More of the same: `+2`.
     More(SharedString),
+    /// A picture with words under it.
+    Named(Icon, SharedString),
 }
 
 /// The picture over a question, or in the middle of an empty page. Draws the parts side
@@ -82,13 +85,15 @@ impl RenderOnce for Picture {
         };
         // A countdown stands in the middle and has more room.
         let counts = self.pieces.iter().any(|it| matches!(it, Piece::Left(..)));
+        // Pictures with words under them are larger, and so is what stands between them.
+        let named = self.pieces.iter().any(|it| matches!(it, Piece::Named(..)));
         let pieces = self.pieces.into_iter().map(|piece| match piece {
             Piece::Plain(icon) => icon.draw(plain, colours.ink),
             Piece::Tile(icon, hue) => {
                 let ground = mix(hue.rgba(), tokens::mix::HUE_HEAD, colours.view);
                 let inner = match icon {
                     Icon::Sign(_) => px(28.),
-                    Icon::Art(_) => px(inner),
+                    _ => px(inner),
                 };
                 tile(ground)
                     .child(icon.draw(inner, colours.ink))
@@ -107,6 +112,10 @@ impl RenderOnce for Picture {
                 .child(sign(name, px(28.), colours.ink_faint))
                 .into_any_element(),
             Piece::Link(hue) => dots(hue.rgba()).into_any_element(),
+            Piece::Into if named => div()
+                .mb(NAMED_LINE)
+                .child(sign(Sign::Arrow, px(44.), colours.ink_soft))
+                .into_any_element(),
             Piece::Into => sign(Sign::Arrow, px(24.), colours.ink_soft).into_any_element(),
             Piece::Cut => {
                 let line = || {
@@ -141,17 +150,56 @@ impl RenderOnce for Picture {
                 .text_color(colours.ink_soft)
                 .child(words)
                 .into_any_element(),
+            Piece::Named(icon, words) => div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(NAMED_HIGH)
+                        // A battery is narrow and stands in a square.
+                        .child(icon.draw(
+                            match icon {
+                                Icon::Cell(_) => NAMED_HIGH,
+                                _ => px(62.),
+                            },
+                            colours.ink,
+                        )),
+                )
+                .child(
+                    div()
+                        .text(TextSpec {
+                            size: px(13.),
+                            line: NAMED_LINE,
+                            ..text::ROW_LIVE
+                        })
+                        .text_color(colours.ink)
+                        .child(words),
+                )
+                .into_any_element(),
         });
         said.put_plain(
             div()
                 .flex()
                 .items_center()
-                .gap(px(if counts { 18. } else { 10. }))
+                .gap(px(match (counts, named) {
+                    (true, _) => 18.,
+                    (_, true) => 2.,
+                    _ => 10.,
+                }))
                 .min_h(px(if counts { 76. } else { 72. }))
+                .when(named, |all| all.pt(px(14.)).pb(px(12.)))
                 .children(pieces.collect::<Vec<_>>()),
         )
     }
 }
+
+/// How high a picture with words under it is, and how high these are.
+const NAMED_HIGH: gpui::Pixels = px(92.);
+const NAMED_LINE: gpui::Pixels = px(18.);
 
 fn size_of_cross() -> gpui::Pixels {
     px(28.)

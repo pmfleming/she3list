@@ -1,8 +1,9 @@
 //! The tooltip: what a sign means, its key, or why it sleeps.
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, IntoElement, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::declare::{Component, Declared, Described, Kind};
@@ -50,7 +51,8 @@ impl Render for Tip {
                     .bg(colours.tip)
                     .text(text::TIP)
                     .text_color(colours.on_tip)
-                    .child(self.text.clone())
+                    // A name that was cut stands here whole, in as many lines as it needs.
+                    .child(div().max_w(px(420.)).child(self.text.clone()))
                     .children(self.key.clone()),
             ),
         )
@@ -70,6 +72,25 @@ pub(crate) fn says_why(shape: Stateful<Div>, why: Option<&Reason>) -> Stateful<D
 }
 
 impl Tip {
+    /// The whole of something that is drawn only in part, over the place where it is:
+    /// left, top, width and height in what it lies on.
+    pub fn over(
+        id: impl Into<ElementId>,
+        [x, y, w, h]: [f32; 4],
+        text: SharedString,
+    ) -> AnyElement {
+        let place = div()
+            .id(id)
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h));
+        let whole = Self { text, key: None };
+        let place = Self::said(&whole).put_plain(place);
+        place.tooltip(whole.build()).into_any_element()
+    }
+
     /// For `StatefulInteractiveElement::tooltip`.
     pub fn build(self) -> impl Fn(&mut Window, &mut App) -> AnyView {
         move |_, cx| cx.new(|_| self.clone()).into()

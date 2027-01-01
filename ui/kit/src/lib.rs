@@ -27,6 +27,8 @@ pub mod field_row;
 pub mod frame;
 pub mod head;
 mod icons;
+pub mod lane;
+pub mod letters;
 pub mod lines;
 pub mod list;
 pub mod page;
@@ -50,8 +52,9 @@ pub mod tiles;
 pub mod tip;
 pub mod toast;
 pub mod tokens;
+pub mod vessel;
 
-pub use icons::{Art, Icon, Sign, art, sign};
+pub use icons::{Art, Cell, Fill, Icon, Sign, art, sign};
 
 /// Loads the font. Call once at start. The application also needs
 /// [`assets::Assets`] as its asset source.

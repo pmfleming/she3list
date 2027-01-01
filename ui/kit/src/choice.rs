@@ -46,6 +46,9 @@ pub enum Arrangement {
     Lines(usize),
     /// Pictures side by side, and the name of the chosen one behind them.
     Pictures,
+    /// Pictures so high side by side, as wide as there is room. What the chosen one is
+    /// called stands elsewhere, or is said by the status line.
+    Signs(u16),
 }
 
 /// The data of a choice.
@@ -178,7 +181,11 @@ impl RenderOnce for Choice {
         let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let field = data.id;
-        let pictures = data.arrangement == Arrangement::Pictures;
+        let signs = match data.arrangement {
+            Arrangement::Signs(high) => Some(px(f32::from(high))),
+            _ => None,
+        };
+        let pictures = data.arrangement == Arrangement::Pictures || signs.is_some();
         let entry = |(it, said): (&OptionData, Said)| {
             let pick = data.pick(it);
             let ink = match pick {
@@ -191,7 +198,7 @@ impl RenderOnce for Choice {
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .h(px(34.))
+                .h(signs.unwrap_or(px(34.)))
                 .justify_center()
                 .gap(space::SMALL);
             let shape = match pick {
@@ -268,7 +275,7 @@ impl RenderOnce for Choice {
             .children(lines)
             .children(ring(data.editing, radius::CORNER, colours.accent_over));
         let group = said.put_on(group, Some(&reporter));
-        if !pictures {
+        if !pictures || signs.is_some() {
             return group.flex_1().into_any_element();
         }
         let chosen = data.options.iter().find(|it| Some(it.id) == data.chosen);

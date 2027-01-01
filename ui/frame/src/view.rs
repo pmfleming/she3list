@@ -20,14 +20,18 @@ use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Layout, Zone};
 use kit_core::core::ids::{CommandId, FieldId, OptionId, RowId, StateId, TabId};
 use kit_core::core::input::{Act, Effect, Grip, Handled, Input, Key, Pointed, Press, Spot, Target};
+use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
 use kit_core::core::view::{Panel, Role, View};
 use kit_core::core::{layout, ruler};
 use kit_core::desk::words::{letters, string};
 use kit_core::desk::{Host, begin, drive};
 
+use crate::buttons::Buttons;
 use crate::looks::Looks;
+use crate::meant::{Aim, By, Late, Marked, Meant};
 use crate::text;
+use crate::words;
 
 /// What the frame tells the window it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +103,8 @@ pub struct PanelView<P: Looks> {
     pub(crate) places: Rc<RefCell<HashMap<u32, Bounds<Pixels>>>>,
     pub(crate) revealed: HashSet<u32>,
     seen: Seen,
+    aim: Aim,
+    buttons: Buttons,
     pub(crate) to_show: ToShow,
     width: Pixels,
     timer: Option<Task<()>>,
@@ -207,6 +213,8 @@ impl<P: Looks> PanelView<P> {
             places: Rc::default(),
             revealed: HashSet::new(),
             seen: Seen::default(),
+            aim: Aim::default(),
+            buttons: Buttons::default(),
             to_show: ToShow::default(),
             width: px(0.),
             timer: None,
@@ -283,6 +291,7 @@ impl<P: Looks> PanelView<P> {
     /// Hands an input to the engine and brings the screen up to its answer.
     fn input(&mut self, input: Input, cx: &mut Context<Self>) -> Handled {
         self.pointed_is_old = !matches!(input, Input::Point(_));
+        let by = By::of(&input);
         let now = self.now(cx);
         self.panel.clock(now);
         let mut heard = Heard {
@@ -291,8 +300,51 @@ impl<P: Looks> PanelView<P> {
         };
         let handled = drive(&mut self.engine, &mut heard, now, input);
         let effects = heard.effects;
+        let meant = Meant::of(&self.engine);
+        let asks = self.panel.asks(&self.engine, meant);
+        self.aim.after(by, now, Marked { meant, asks });
+        let asks = |meant| self.panel.asks(&self.engine, meant);
+        self.buttons.after(by, now, &self.engine, asks);
         self.follow(effects, cx);
         handled
+    }
+
+    /// Does the panel keep this key, as what it was meant for is gone?
+    fn is_kept(&mut self, press: Press, cx: &mut Context<Self>) -> bool {
+        let now = self.now(cx);
+        let late = self.aim.is_late(now, press, &self.engine);
+        let (Late::More(meant) | Late::Last(meant)) = late else {
+            return false;
+        };
+        self.panel.clock(now);
+        let Some(acts) = self.panel.lost(meant) else {
+            return false;
+        };
+        for act in acts {
+            self.input(Input::Act(act), cx);
+        }
+        self.aim.kept(late, now);
+        true
+    }
+
+    /// Is this press kept, as its button did something else until just now?
+    fn is_press_kept(&mut self, id: CommandId, cx: &mut Context<Self>) -> bool {
+        let now = self.now(cx);
+        let late = self.buttons.is_late(now, id, &self.engine);
+        self.buttons.pressed(id, &self.engine);
+        if !late {
+            return false;
+        }
+        self.panel.clock(now);
+        let acts = self.panel.lost(Meant::Button(id));
+        let acts = acts.unwrap_or_else(|| {
+            let say = Say::Own(words::CHANGED);
+            vec![Act::Say(say, Tone::Why, None)]
+        });
+        for act in acts {
+            self.input(Input::Act(act), cx);
+        }
+        true
     }
 
     // ---- Keys and texts ----
@@ -306,7 +358,11 @@ impl<P: Looks> PanelView<P> {
     ) -> KeyAnswer {
         let key = KeyPress::from(event);
         self.over(None, cx);
-        let handled = self.input(Input::Key(press(key)), cx);
+        let press = press(key);
+        if self.is_kept(press, cx) {
+            return KeyAnswer::Used;
+        }
+        let handled = self.input(Input::Key(press), cx);
         let to_shell = match handled {
             Handled::Used | Handled::NotNow => return KeyAnswer::Used,
             Handled::ToText => false,
@@ -420,6 +476,7 @@ impl<P: Looks> PanelView<P> {
 
     pub(crate) fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Press(Part::Command(id)) if self.is_press_kept(CommandId(id), cx) => {}
             Event::Press(part) => {
                 let input = match part {
                     Part::Search => Input::IntoSearch,

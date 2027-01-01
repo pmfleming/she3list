@@ -27,7 +27,7 @@ mod headless;
 
 use std::path::{Path, PathBuf};
 
-use gallery::{Scene, media_state, state, time_state};
+use gallery::{Scene, battery_state, media_state, state, time_state};
 use image::{Rgba, RgbaImage};
 use sample::Instead;
 
@@ -203,5 +203,19 @@ fn time_and_weather_looks_like_the_design() {
         &time_weather::SCENES,
         &undrawn,
         time_state,
+    );
+}
+
+/// The folder of the Battery panel is named by `SHE3LIST_REFERENCE_BATTERY`. Its
+/// `words.tsv` can also have a whole computer for a state, as `scene main`. The design
+/// has no drawing of its messages, nor of a power service that does not answer.
+#[test]
+fn battery_looks_like_the_design() {
+    let undrawn = ["messages", "down"];
+    all(
+        "SHE3LIST_REFERENCE_BATTERY",
+        &battery::SCENES,
+        &undrawn,
+        battery_state,
     );
 }
