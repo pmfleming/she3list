@@ -281,3 +281,18 @@ fn what_is_in_a_field_that_does_not_apply_says_why() {
         }
     }
 }
+
+/// So no panel has to add a state or a sentence to the kit for what only it knows.
+#[test]
+fn a_panel_says_in_its_own_words_how_a_thing_stands() {
+    let data = |it: Described| it.says("Nothing comes through").says("").says("In use");
+    let kind = Kind::Heading {
+        name: "Moss".into(),
+    };
+    let said = data(Described::new(kind).is(State::Live, true));
+    let own = State::Said("Nothing comes through".into());
+    assert_eq!(said.states[1], own);
+    assert_eq!(said.states.len(), 3, "empty words say nothing");
+    let all = said.description().unwrap();
+    assert_eq!(all, "In use · Nothing comes through");
+}

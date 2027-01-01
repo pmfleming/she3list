@@ -287,7 +287,10 @@ impl Typed {
 }
 
 /// What can be true of a thing beside what its [`Kind`] holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A new state belongs here only if things of several panels can have it. What one panel
+/// knows of its things it says in its own words, with [`Described::says`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The marker of the keyboard is on it.
     Marked,
@@ -321,12 +324,15 @@ pub enum State {
     Gone,
     /// It can only be read, among things that can be set.
     Locked,
+    /// What its panel says of it, in the words of the panel. It may not be empty: see
+    /// [`Described::says`].
+    Said(SharedString),
 }
 
 impl State {
     /// How it is told in words. `None` for what nobody has to be told: where the marker is,
     /// what takes the keys, and that something removes what its name says it removes.
-    pub fn told(self) -> Option<&'static str> {
+    pub fn told(&self) -> Option<&str> {
         Some(match self {
             Self::Marked | Self::Editing | Self::Danger => return None,
             Self::Busy => "Busy",
@@ -342,6 +348,7 @@ impl State {
             Self::Blocked => "Not allowed",
             Self::Gone => "Gone",
             Self::Locked => "Only to read",
+            Self::Said(words) => words,
         })
     }
 }
@@ -448,6 +455,15 @@ impl Described {
         self
     }
 
+    /// What is true of it in the words of its panel, such as "Nothing comes through", or what
+    /// a sign on it says that stands there without words. Empty words say nothing.
+    #[must_use]
+    pub fn says(self, words: impl Into<SharedString>) -> Self {
+        let words = words.into();
+        let so = !words.is_empty();
+        self.is(State::Said(words), so)
+    }
+
     /// What it reports.
     #[must_use]
     pub fn reports(mut self, reports: Reports) -> Self {
@@ -491,8 +507,8 @@ impl Described {
     }
 
     /// What assistive technology is told of it beside its name and its value: how it stands,
-    /// and last why it sleeps. GPUI cannot say by itself that something sleeps, that it is at
-    /// work or that it is wrong.
+    /// and last why it sleeps. What two of them say is told once. GPUI cannot say by itself
+    /// that something sleeps, that it is at work or that it is wrong.
     pub fn description(&self) -> Option<SharedString> {
         let position = match self.kind {
             // Both stand in the middle.
@@ -505,7 +521,12 @@ impl Described {
         };
         let states = self.states.iter().filter_map(|state| state.told());
         let why = self.asleep.as_ref().map(|why| why.text().as_ref());
-        let all: Vec<&str> = position.into_iter().chain(states).chain(why).collect();
+        let mut all: Vec<&str> = Vec::new();
+        for words in position.into_iter().chain(states).chain(why) {
+            if !all.contains(&words) {
+                all.push(words);
+            }
+        }
         (!all.is_empty()).then(|| all.join(" · ").into())
     }
 
