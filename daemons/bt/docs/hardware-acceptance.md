@@ -4,13 +4,13 @@ This checklist records evidence for the Shelllist Bluetooth rollout gates. Autom
 
 ## Read-only smoke test
 
-Run against the active session daemon:
+Run on the machine, whether the daemon runs or not:
 
 ```sh
 just hardware-smoke
 ```
 
-The test validates the live `bt-api` envelope, adapter/device collections, unique opaque keys, audio snapshot shape, and OBEX capability snapshot without changing Bluetooth state.
+The test asks BlueZ and PipeWire as the daemon does, and checks that both answer and that no address is printed. It changes nothing.
 
 ## 2026-07-20 ThinkPad baseline
 
