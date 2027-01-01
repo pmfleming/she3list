@@ -1,4 +1,6 @@
 {
+  self,
+  nixpkgs,
   pkgs,
   system,
   buildRustPackage,
@@ -9,17 +11,18 @@
     pname = "storage-daemon";
     version = "0.1.0";
     cargoPackages = [ "storage-daemon" ];
-    members = [ "daemons/storage" ];
+    members = [
+      "daemons/storage"
+      "api/storage"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./src
       ./tests
+      ../../api/storage
     ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
-    nativeCheckInputs = [
-      pkgs.git
-      pkgs.dbus
-    ];
+    nativeCheckInputs = [ pkgs.git ];
     postFixup = ''
       wrapProgram $out/bin/storage-daemon --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
     '';
@@ -29,4 +32,14 @@
     };
   };
   nixosModules.default = import ./nix/module.nix;
+
+  # The daemon runs with the session and nowhere else, and nothing of an older one deletes.
+  checks.module = import ./nix/module-check.nix {
+    inherit
+      self
+      nixpkgs
+      pkgs
+      system
+      ;
+  };
 }
