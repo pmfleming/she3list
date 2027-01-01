@@ -61,11 +61,14 @@ expect "the list is one step back" at list
 
 # The other pages: the history, the energy and the health, then a way to sleep.
 send key ctrl+Tab
+# There is nothing to take before the energy is told.
+sleep 1
 send drag 700 300 600 300
 expect "the energy is read with the hand" at field
 send key Escape
 send click 240 505
 expect "a press on a row stays in the list" at list
+sleep 1
 send drag 645 154 700 154
 expect "the idle time takes the hand" at field
 send key Escape
