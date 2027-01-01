@@ -783,7 +783,7 @@ fn what_comes_up_says_what_it_is_about(cx: &mut TestAppContext) {
             text: "It is full".into(),
             tone: Tone::Warn,
             buttons: Vec::new(),
-            left: None,
+            share: None,
             marked: true,
         };
         assert_eq!(Toast::describe(&toast).states, [State::Marked]);

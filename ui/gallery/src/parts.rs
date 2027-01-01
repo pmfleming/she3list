@@ -395,12 +395,12 @@ pub fn toasts(_: &mut Window, cx: &mut App) -> AnyElement {
         text: text.into(),
         tone: Tone::Plain,
         buttons: vec![away(id)],
-        left: None,
+        share: None,
         marked: false,
     };
     let toasts = [
         ToastData {
-            left: Some(0.7),
+            share: Some(0.7),
             ..toast(1, "Example phone", "Two pictures were received")
         },
         ToastData {

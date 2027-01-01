@@ -368,7 +368,7 @@ fn status(_: &mut Window, cx: &mut App) -> AnyElement {
             ..data("Press again to forget the example", Tone::Warn)
         },
         StatusData {
-            left: Some(0.6),
+            share: Some(0.6),
             ..data("Taking it back in 6 s", Tone::Warn)
         },
         StatusData {

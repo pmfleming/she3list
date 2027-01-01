@@ -37,8 +37,8 @@ pub struct ToastData {
     pub tone: Tone,
     /// Its buttons.
     pub buttons: Vec<ButtonData>,
-    /// How much of its time is left, 0 to 1. Nothing for one that stays.
-    pub left: Option<f32>,
+    /// The share of its time that is left, 0 to 1. Nothing for one that stays.
+    pub share: Option<f32>,
     /// The keyboard is on it.
     pub marked: bool,
 }
@@ -134,14 +134,14 @@ impl RenderOnce for Toast {
                     .text_ellipsis()
                     .child(data.text),
             );
-        let left = data.left;
+        let share = data.share;
         let last = data.buttons.len().saturating_sub(1);
         let buttons = data.buttons.into_iter().enumerate().map(|(at, button)| {
             let button = Button::new(button, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
             // The time runs around the button that sends it away.
-            let ring = left.filter(|_| at == last).map(|left| {
+            let ring = share.filter(|_| at == last).map(|share| {
                 div().absolute().inset_0().child(Ring::new(
-                    Some(left),
+                    Some(share),
                     size::SEAT_HEIGHT,
                     px(2.5),
                     colours.accent,

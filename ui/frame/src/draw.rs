@@ -875,7 +875,7 @@ impl<P: Looks> PanelView<P> {
         })
     }
 
-    /// How much of the countdown is left.
+    /// The share of the countdown that is left, 0 to 1.
     fn share_left(&self) -> Option<f32> {
         let left = self.engine.seconds_left()?;
         let begun = self.engine.view().countdown.map(|count| count.seconds);
@@ -949,7 +949,7 @@ impl<P: Looks> PanelView<P> {
             },
             enter: self.enter(),
             hints,
-            left: if counts && line.source == Source::Rest {
+            share: if counts && line.source == Source::Rest {
                 self.share_left()
             } else {
                 None

@@ -63,8 +63,8 @@ pub struct StatusData {
     pub enter: Option<Enter>,
     /// Other keys and what they do.
     pub hints: Vec<(SharedString, SharedString)>,
-    /// How much of a countdown is left, 0 to 1.
-    pub left: Option<f32>,
+    /// The share of a countdown that is left, 0 to 1.
+    pub share: Option<f32>,
     /// The words of a warning are amber too, not only their ground.
     pub amber: bool,
 }
@@ -164,7 +164,7 @@ impl RenderOnce for Status {
             Tone::Warn => (
                 mix(colours.warn, tokens::mix::BAR_WARN, opaque),
                 // Amber words belong to a countdown, unless a panel asks for them.
-                if data.left.is_some() || data.amber {
+                if data.share.is_some() || data.amber {
                     colours.warn
                 } else {
                     colours.ink_soft
@@ -211,13 +211,13 @@ impl RenderOnce for Status {
             .border_t_1()
             .border_color(colours.hairline)
             .bg(ground)
-            .children(data.left.map(|left| {
+            .children(data.share.map(|share| {
                 div()
                     .absolute()
                     .top(px(-1.))
                     .bottom_0()
                     .left_0()
-                    .w(relative(left.clamp(0., 1.)))
+                    .w(relative(share.clamp(0., 1.)))
                     .rounded_bl(corner)
                     .border_t_2()
                     .border_color(colours.warn)
