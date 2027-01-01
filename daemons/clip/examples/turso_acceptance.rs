@@ -350,13 +350,23 @@ impl Api {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
+    /// What is on the clipboard may change meanwhile, and so which entry is the current one.
     async fn unchanged(&mut self, before: &[EntrySummary]) -> Result<()> {
+        let recorded = |entries: Vec<EntrySummary>| {
+            let none_current = entries.into_iter().map(|entry| EntrySummary {
+                current: false,
+                ..entry
+            });
+            none_current.collect::<Vec<_>>()
+        };
+        let before = recorded(before.to_vec());
         // Multiple samples, rather than an immediate read that could miss a late write.
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = recorded(self.entries().await?);
             ensure!(
-                self.entries().await? == before,
-                "excluded selection changed history"
+                now == before,
+                "excluded selection changed history from {before:#?} to {now:#?}"
             );
         }
         Ok(())
