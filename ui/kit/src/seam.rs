@@ -147,7 +147,8 @@ impl Reporter {
         (self.0)(event, window, cx);
     }
 
-    /// Makes `element` report presses and the pointer as `part`.
+    /// Makes `element` report presses and the pointer as `part`. Components do not call
+    /// it: `Described::put_on` does, which also says what the part is.
     pub(crate) fn attach(&self, element: Stateful<Div>, part: Part) -> Stateful<Div> {
         use gpui::StatefulInteractiveElement as _;
         let (press, point) = (self.clone(), self.clone());

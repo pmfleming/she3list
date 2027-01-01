@@ -6,6 +6,7 @@ use gpui::{
     div, fill, point, px, size,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::palette;
 use crate::tokens;
 
@@ -51,6 +52,16 @@ impl ScrollArea {
             handle: handle.clone(),
             content: content.into_any_element(),
         }
+    }
+}
+
+impl Component for ScrollArea {
+    type Data = Self;
+    const NAME: &'static str = "scroll area";
+    const SCENES: &'static [&'static str] = &["scroll"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
     }
 }
 

@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::chip::Chip;
 use crate::choice::ring;
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::row::tone_colour;
 use crate::status::Tone;
@@ -28,6 +29,20 @@ pub struct ReadLine {
     pub locked: bool,
     /// Something at the right end, such as a button that copies it.
     pub end: Option<AnyElement>,
+}
+
+impl Component for ReadLine {
+    type Data = Self;
+    const NAME: &'static str = "read line";
+    const SCENES: &'static [&'static str] = &["lines"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: Some(data.name.clone()),
+            text: data.value.clone(),
+        })
+        .is(State::Locked, data.locked)
+    }
 }
 
 impl RenderOnce for ReadLine {
@@ -84,6 +99,20 @@ pub struct LogLine {
     pub text: SharedString,
 }
 
+impl Component for LogLine {
+    type Data = Self;
+    const NAME: &'static str = "log line";
+    const SCENES: &'static [&'static str] = &["lines"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: format!("{}, {}", data.time, data.text).into(),
+        })
+        .is(State::Failed, data.tone == Tone::Error)
+    }
+}
+
 impl RenderOnce for LogLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
@@ -125,6 +154,16 @@ pub struct Note {
     pub editing: bool,
 }
 
+impl Component for Note {
+    type Data = Self;
+    const NAME: &'static str = "note";
+    const SCENES: &'static [&'static str] = &["lines"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Holder).is(State::Editing, data.editing)
+    }
+}
+
 impl RenderOnce for Note {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
@@ -160,6 +199,20 @@ pub struct Known {
 /// What is known of a thing, side by side on one line.
 #[derive(IntoElement)]
 pub struct KnownLine(pub Vec<Known>);
+
+impl Component for KnownLine {
+    type Data = Self;
+    const NAME: &'static str = "known line";
+    const SCENES: &'static [&'static str] = &["clocks"];
+
+    fn describe(data: &Self) -> Described {
+        let words: Vec<_> = data.0.iter().map(|it| it.text.as_ref()).collect();
+        Described::new(Kind::Words {
+            name: None,
+            text: words.join(", ").into(),
+        })
+    }
+}
 
 impl RenderOnce for KnownLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -217,6 +270,24 @@ pub struct ClockLine {
     pub note: SharedString,
     /// The buttons.
     pub buttons: Vec<AnyElement>,
+}
+
+impl Component for ClockLine {
+    type Data = Self;
+    const NAME: &'static str = "clock line";
+    const SCENES: &'static [&'static str] = &["clocks"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: if data.note.is_empty() {
+                data.time.clone()
+            } else {
+                format!("{}, {}", data.time, data.note).into()
+            },
+        })
+        .is(State::Editing, data.figures == Figures::Aimed)
+    }
 }
 
 impl RenderOnce for ClockLine {
@@ -291,6 +362,23 @@ pub struct KeysLine {
     pub name: SharedString,
     /// The keys.
     pub parts: Vec<KeyPart>,
+}
+
+impl Component for KeysLine {
+    type Data = Self;
+    const NAME: &'static str = "keys line";
+    const SCENES: &'static [&'static str] = &["clocks"];
+
+    fn describe(data: &Self) -> Described {
+        let keys = data.parts.iter().filter_map(|part| match part {
+            KeyPart::Key(key) => Some(key.as_ref()),
+            KeyPart::Does(..) => None,
+        });
+        Described::new(Kind::Words {
+            name: Some(data.name.clone()),
+            text: keys.collect::<Vec<_>>().join(", ").into(),
+        })
+    }
 }
 
 impl RenderOnce for KeysLine {

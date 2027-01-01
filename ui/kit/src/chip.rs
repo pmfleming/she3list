@@ -5,6 +5,7 @@ use gpui::{
     px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Sign, sign};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{mix, size, text};
@@ -35,6 +36,16 @@ impl Chip {
         let alone = self.key.chars().count() == 1 && self.key != "↵";
         self.lit = lit && (alone || self.key.starts_with("Alt"));
         self
+    }
+}
+
+impl Component for Chip {
+    type Data = Self;
+    const NAME: &'static str = "chip";
+    const SCENES: &'static [&'static str] = &["buttons"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
     }
 }
 
@@ -75,6 +86,16 @@ impl RenderOnce for Chip {
 /// A count or a short mark in a filled circle.
 #[derive(IntoElement)]
 pub struct Badge(pub SharedString);
+
+impl Component for Badge {
+    type Data = Self;
+    const NAME: &'static str = "badge";
+    const SCENES: &'static [&'static str] = &["buttons"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {

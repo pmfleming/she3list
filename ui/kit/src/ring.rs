@@ -7,6 +7,7 @@ use gpui::{
     point, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::palette;
 use crate::tokens::motion;
 
@@ -37,6 +38,16 @@ impl Ring {
     pub fn middle(mut self, middle: impl IntoElement) -> Self {
         self.middle = Some(middle.into_any_element());
         self
+    }
+}
+
+impl Component for Ring {
+    type Data = Self;
+    const NAME: &'static str = "ring";
+    const SCENES: &'static [&'static str] = &["lines", "toasts"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
     }
 }
 

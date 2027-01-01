@@ -6,7 +6,7 @@
 //! function, so it can be asked without a window.
 //!
 //! All that is known of a component from outside is read from there. Role, name and state
-//! for assistive technology and the reports of a press come from `Described::put_on`, the
+//! for assistive technology and the reports of a press come from [`Described::put_on`], the
 //! only place in the kit that sets them. `COMPONENTS.md` is written from the
 //! declarations, and the tests go through [`components`].
 
@@ -374,11 +374,7 @@ impl Described {
     /// Makes `element` what this says: its role, its name and its state for assistive
     /// technology, and its reports to `reporter`. Components that answer to nothing have
     /// no reporter.
-    pub(crate) fn put_on(
-        &self,
-        element: Stateful<Div>,
-        reporter: Option<&Reporter>,
-    ) -> Stateful<Div> {
+    pub fn put_on(&self, element: Stateful<Div>, reporter: Option<&Reporter>) -> Stateful<Div> {
         debug_assert!(
             self.part.is_none() || reporter.is_some(),
             "{self:?} has nobody to report to"
@@ -468,18 +464,53 @@ pub fn components() -> Vec<Declared> {
     vec![
         Declared::of::<address::Address>(),
         Declared::of::<button::Button>(),
+        Declared::of::<chart::Chart>(),
+        Declared::of::<chart::Drawing>(),
+        Declared::of::<chart::Fitted>(),
+        Declared::of::<chip::Badge>(),
+        Declared::of::<chip::Chip>(),
         Declared::of::<choice::Choice>(),
         Declared::of::<choice::Reel>(),
         Declared::of::<field_row::Card>(),
         Declared::of::<field_row::FieldRow>(),
+        Declared::of::<frame::Frame>(),
+        Declared::of::<head::ListHead>(),
+        Declared::of::<head::PageBody>(),
+        Declared::of::<head::PageHead>(),
+        Declared::of::<lines::ClockLine>(),
+        Declared::of::<lines::KeysLine>(),
+        Declared::of::<lines::KnownLine>(),
+        Declared::of::<lines::LogLine>(),
+        Declared::of::<lines::Note>(),
+        Declared::of::<lines::ReadLine>(),
+        Declared::of::<list::List>(),
+        Declared::of::<page::Gauges>(),
+        Declared::of::<page::Nothing>(),
+        Declared::of::<page::PageBones>(),
+        Declared::of::<page::PagePicture>(),
+        Declared::of::<page::Picked>(),
+        Declared::of::<page::Shelf>(),
+        Declared::of::<page::StandIn>(),
+        Declared::of::<picture::Artwork>(),
+        Declared::of::<question::Picture>(),
+        Declared::of::<question::Question>(),
+        Declared::of::<ring::Ring>(),
+        Declared::of::<row::Heading>(),
+        Declared::of::<row::Row>(),
+        Declared::of::<scroll::ScrollArea>(),
         Declared::of::<seek::Seek>(),
+        Declared::of::<sheet::Sheet>(),
+        Declared::of::<sheet::SheetCard>(),
         Declared::of::<slider::Pair>(),
         Declared::of::<slider::Slider>(),
+        Declared::of::<status::Status>(),
         Declared::of::<stepper::Stepper>(),
         Declared::of::<switch::Switch>(),
         Declared::of::<tabs::Tabs>(),
         Declared::of::<text_field::TextField>(),
         Declared::of::<tiles::Tiles>(),
+        Declared::of::<tip::Tip>(),
+        Declared::of::<toast::Toast>(),
     ]
 }
 

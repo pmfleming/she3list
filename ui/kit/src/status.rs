@@ -1,10 +1,11 @@
 //! The status line: what just happened, what Enter does, which keys help.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba,
+    SharedString, Styled as _, Window, div, px, relative,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::{TextStyled as _, measure, mix, palette};
 use crate::tokens::{self, TextSpec, radius, size, space, text};
 
@@ -114,9 +115,23 @@ impl Status {
     }
 }
 
+impl Component for Status {
+    type Data = StatusData;
+    const NAME: &'static str = "status line";
+    const SCENES: &'static [&'static str] = &["status"];
+
+    fn describe(data: &StatusData) -> Described {
+        Described::new(Kind::Status {
+            text: data.whole.clone().unwrap_or_else(|| data.text.clone()),
+            tone: data.tone,
+        })
+    }
+}
+
 impl RenderOnce for Status {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let data = self.data;
         let opaque = Rgba {
             a: 1.,
@@ -161,12 +176,9 @@ impl RenderOnce for Status {
         let strong = data.text.get(..data.strong).unwrap_or_default().to_owned();
         let rest = data.text.get(strong.len()..).unwrap_or_default().to_owned();
         let whole = data.whole.unwrap_or_else(|| data.text.clone());
-        let selector = whole.clone();
-        div()
+        let line = div()
             .id("status")
             .debug_selector(|| "status".into())
-            .role(Role::Status)
-            .aria_label(whole)
             .relative()
             .flex()
             .flex_none()
@@ -197,7 +209,7 @@ impl RenderOnce for Status {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .debug_selector(|| format!("says-{selector}"))
+                    .debug_selector(|| format!("says-{whole}"))
                     .text(spec)
                     .stretch(stretch)
                     .text_color(ink)
@@ -222,6 +234,7 @@ impl RenderOnce for Status {
                 } else {
                     0.45
                 })
-            }))
+            }));
+        said.put_on(line, None)
     }
 }

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::drawing::{Letters, Mark, Paint, Pen, Spot, Step};
+use crate::declare::{Component, Described, Kind};
 
 /// By how much a picture of a size has to shrink to be seen whole in a room. It never
 /// grows: 1 where there is room enough.
@@ -94,6 +95,16 @@ impl Fitted {
     ) -> Self {
         let draw = Box::new(draw);
         Self { natural, draw }
+    }
+}
+
+impl Component for Fitted {
+    type Data = Self;
+    const NAME: &'static str = "fitted";
+    const SCENES: &'static [&'static str] = &["state-time-main"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
     }
 }
 

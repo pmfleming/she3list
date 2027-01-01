@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind};
 use crate::field_row::Card;
 use crate::icons::{Art, art};
 use crate::question::{Picture, Piece};
@@ -34,6 +35,22 @@ pub struct Gauge {
 /// A line of [`Gauge`]s.
 #[derive(IntoElement)]
 pub struct Gauges(pub Vec<Gauge>);
+
+impl Component for Gauges {
+    type Data = Self;
+    const NAME: &'static str = "gauges";
+    const SCENES: &'static [&'static str] = &["lines"];
+
+    fn describe(data: &Self) -> Described {
+        let gauges = data.0.iter().map(|gauge| {
+            Described::new(Kind::Words {
+                name: gauge.name.clone(),
+                text: gauge.value.clone(),
+            })
+        });
+        Described::new(Kind::Holder).with(gauges)
+    }
+}
 
 impl RenderOnce for Gauges {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -96,6 +113,16 @@ pub struct Picked {
     pub reporter: Reporter,
 }
 
+impl Component for Picked {
+    type Data = Self;
+    const NAME: &'static str = "picked";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for Picked {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let (reporter, lit) = (self.reporter, self.lit);
@@ -140,6 +167,16 @@ pub struct Shelf {
     pub reporter: Reporter,
 }
 
+impl Component for Shelf {
+    type Data = Self;
+    const NAME: &'static str = "shelf";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
+
 impl RenderOnce for Shelf {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let (reporter, lit) = (self.reporter, self.lit);
@@ -164,6 +201,19 @@ pub struct Nothing {
     pub text: Option<SharedString>,
 }
 
+impl Component for Nothing {
+    type Data = Self;
+    const NAME: &'static str = "nothing";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: data.text.clone().unwrap_or_default(),
+        })
+    }
+}
+
 impl RenderOnce for Nothing {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div()
@@ -184,6 +234,16 @@ impl RenderOnce for Nothing {
 /// A picture that is all there is on a page: it has all the room under the head.
 #[derive(IntoElement)]
 pub struct PagePicture(pub AnyElement);
+
+impl Component for PagePicture {
+    type Data = Self;
+    const NAME: &'static str = "page picture";
+    const SCENES: &'static [&'static str] = &["state-time-main"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
+    }
+}
 
 impl RenderOnce for PagePicture {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
@@ -210,6 +270,16 @@ pub enum Stand {
 /// Draws a [`Stand`].
 #[derive(IntoElement)]
 pub struct StandIn(pub Stand);
+
+impl Component for StandIn {
+    type Data = Self;
+    const NAME: &'static str = "stand-in";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
 
 impl RenderOnce for StandIn {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -261,6 +331,16 @@ impl RenderOnce for StandIn {
 /// The grey shape of a whole page.
 #[derive(IntoElement)]
 pub struct PageBones;
+
+impl Component for PageBones {
+    type Data = Self;
+    const NAME: &'static str = "page bones";
+    const SCENES: &'static [&'static str] = &["stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
 
 impl RenderOnce for PageBones {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {

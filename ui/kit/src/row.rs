@@ -2,13 +2,14 @@
 
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, RenderOnce, Rgba,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, canvas, div,
-    point, prelude::FluentBuilder as _, px, relative,
+    SharedString, Styled as _, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    relative,
 };
 
 use crate::button::{Button, ButtonData, Place};
 use crate::chart::{Mark, Pen, paint};
 use crate::chip::Badge;
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
@@ -198,9 +199,50 @@ impl Row {
     }
 }
 
+impl Component for Row {
+    type Data = Self;
+    const NAME: &'static str = "row";
+    const SCENES: &'static [&'static str] = &["rows", "players", "picker"];
+
+    fn describe(row: &Self) -> Described {
+        let data = &row.data;
+        let name = || data.name.clone();
+        let tick = data.tick.map(|picked| {
+            let name = name();
+            Described::new(Kind::Tick { name, picked }).reports(Part::Tick(data.id))
+        });
+        let adds = data.adds.map(|adds| {
+            let kind = Kind::Button {
+                name: format!("Add {}", data.name).into(),
+                on: None,
+            };
+            Described::new(kind).reports(Part::Command(adds))
+        });
+        let kind = Kind::Row {
+            name: name(),
+            chosen: row.chosen != Chosen::No,
+        };
+        let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
+        let said = Described::new(kind)
+            .is(State::Marked, row.marked)
+            .is(State::Busy, busy)
+            .is(State::Live, data.live)
+            .is(State::Quiet, data.quiet)
+            .is(State::Blocked, data.blocked)
+            .is(State::Gone, data.gone)
+            .with(tick)
+            .with(adds);
+        if row.ghost {
+            return said;
+        }
+        said.reports(Part::Row(data.id))
+    }
+}
+
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let Self {
             data,
             chosen,
@@ -209,7 +251,6 @@ impl RenderOnce for Row {
             lit,
             reporter,
         } = self;
-        let is_chosen = chosen != Chosen::No;
         let filled = matches!(chosen, Chosen::Open | Chosen::Closed);
         let id = data.id;
         let ground = Rgba {
@@ -290,44 +331,42 @@ impl RenderOnce for Row {
                     .border_color(if filled { colours.chosen } else { ground })
                     .bg(tone_colour(tone, colours))
             }))
-            .children(data.tick.map(|picked| {
-                let shape = div()
-                    .id(("tick", id))
-                    .debug_selector(|| format!("tick-{id}"))
-                    .role(Role::CheckBox)
-                    .aria_toggled(if picked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .absolute()
-                    .left(px(-7.))
-                    .top(px(-7.))
-                    .size(size::TICK)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .border_2()
-                    // A picked one is cut out of what it lies on.
-                    .border_color(match picked {
-                        true if filled => colours.chosen,
-                        true => ground,
-                        false => colours.ink_faint,
-                    })
-                    .bg(if picked { colours.accent } else { ground })
-                    .children(picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)));
-                reporter.attach(shape, Part::Tick(id))
-            }));
-        let tile = match data.adds {
-            Some(adds) => {
+            .children(
+                data.tick
+                    .zip(said.at(Part::Tick(id)))
+                    .map(|(picked, said)| {
+                        let shape = div()
+                            .id(("tick", id))
+                            .debug_selector(|| format!("tick-{id}"))
+                            .absolute()
+                            .left(px(-7.))
+                            .top(px(-7.))
+                            .size(size::TICK)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_2()
+                            // A picked one is cut out of what it lies on.
+                            .border_color(match picked {
+                                true if filled => colours.chosen,
+                                true => ground,
+                                false => colours.ink_faint,
+                            })
+                            .bg(if picked { colours.accent } else { ground })
+                            .children(
+                                picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)),
+                            );
+                        said.put_on(shape, Some(&reporter))
+                    }),
+            );
+        let adds = data.adds.and_then(|adds| said.at(Part::Command(adds)));
+        let tile = match adds {
+            Some(said) => {
                 let tile = tile
                     .id(("adds", id))
-                    .debug_selector(|| format!("adds-{id}"))
-                    .role(Role::Button);
-                reporter
-                    .attach(tile, Part::Command(adds))
-                    .into_any_element()
+                    .debug_selector(|| format!("adds-{id}"));
+                said.put_on(tile, Some(&reporter)).into_any_element()
             }
             None => tile.into_any_element(),
         };
@@ -403,9 +442,6 @@ impl RenderOnce for Row {
             .id(("row", id))
             .debug_selector(|| format!("row-{id}"))
             .group("row")
-            .role(Role::ListItem)
-            .aria_label(data.name.clone())
-            .aria_selected(is_chosen)
             .relative()
             .flex()
             .flex_none()
@@ -522,10 +558,8 @@ impl RenderOnce for Row {
                     Work::Running => line.child(wave(id, colours.accent)),
                 }
             }));
-        if ghost {
-            return shape.opacity(0.4);
-        }
-        reporter.attach(shape, Part::Row(id))
+        let shape = if ghost { shape.opacity(0.4) } else { shape };
+        said.put_on(shape, Some(&reporter))
     }
 }
 
@@ -665,13 +699,25 @@ pub struct Heading {
     pub busy: bool,
 }
 
+impl Component for Heading {
+    type Data = Self;
+    const NAME: &'static str = "heading";
+    const SCENES: &'static [&'static str] = &["rows", "picker"];
+
+    fn describe(data: &Self) -> Described {
+        let kind = Kind::Heading {
+            name: data.name.clone(),
+        };
+        Described::new(kind).is(State::Busy, data.busy)
+    }
+}
+
 impl RenderOnce for Heading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        div()
+        let said = Self::describe(&self);
+        let line = div()
             .id(self.name.clone())
-            .role(Role::Heading)
-            .aria_label(self.name.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -687,7 +733,8 @@ impl RenderOnce for Heading {
             })
             .child(self.name)
             .child(div().flex_1().h(px(1.)).bg(colours.hairline))
-            .children(self.count)
+            .children(self.count);
+        said.put_on(line, None)
     }
 }
 

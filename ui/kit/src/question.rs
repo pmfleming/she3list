@@ -3,10 +3,11 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    SharedString, Styled as _, Window, canvas, div, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Icon, Sign, sign};
 use crate::ring::Ring;
 use crate::seam::Reporter;
@@ -45,6 +46,16 @@ pub struct Picture {
     pub pieces: Vec<Piece>,
     /// Larger, for a page that has nothing else.
     pub big: bool,
+}
+
+impl Component for Picture {
+    type Data = Self;
+    const NAME: &'static str = "picture";
+    const SCENES: &'static [&'static str] = &["questions", "stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
 }
 
 impl RenderOnce for Picture {
@@ -176,9 +187,22 @@ pub struct Question {
     pub reporter: Reporter,
 }
 
+impl Component for Question {
+    type Data = Self;
+    const NAME: &'static str = "question";
+    const SCENES: &'static [&'static str] = &["questions", "frame-over"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Question {
+            text: data.text.clone(),
+        })
+    }
+}
+
 impl RenderOnce for Question {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let Self {
             picture,
             text: words,
@@ -209,11 +233,9 @@ impl RenderOnce for Question {
             ),
         };
         let button = |data, place| Button::new(data, place, &reporter).lit(lit);
-        div()
+        let card = div()
             .id("question")
             .debug_selector(|| "question".into())
-            .role(Role::AlertDialog)
-            .aria_label(words.clone())
             .flex()
             .flex_col()
             .flex_none()
@@ -274,6 +296,7 @@ impl RenderOnce for Question {
                         None => div().into_any_element(),
                     })
                     .children(act.map(|data| button(data, Place::Act))),
-            )
+            );
+        said.put_on(card, None)
     }
 }

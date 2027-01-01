@@ -8,6 +8,7 @@ use gpui::{
     size,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Art, Sign, art};
 use crate::tokens::FAMILY;
 
@@ -438,6 +439,16 @@ impl Drawing {
     /// A drawing of these marks.
     pub fn new(marks: Vec<Mark>) -> Self {
         Self { marks }
+    }
+}
+
+impl Component for Drawing {
+    type Data = Self;
+    const NAME: &'static str = "drawing";
+    const SCENES: &'static [&'static str] = &["marks"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
     }
 }
 

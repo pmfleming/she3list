@@ -4,11 +4,12 @@
 //! the panel for notifications.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::Icon;
 use crate::ring::Ring;
 use crate::row::tone_colour;
@@ -59,9 +60,27 @@ impl Toast {
     }
 }
 
+impl Component for Toast {
+    type Data = ToastData;
+    const NAME: &'static str = "toast";
+    const SCENES: &'static [&'static str] = &["toasts"];
+
+    fn describe(data: &ToastData) -> Described {
+        let kind = Kind::Message {
+            name: data.name.clone(),
+            text: data.text.clone(),
+            tone: data.tone,
+        };
+        Described::new(kind)
+            .is(State::Marked, data.marked)
+            .reports(Part::Row(data.id))
+    }
+}
+
 impl RenderOnce for Toast {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self.data);
         let Self { data, reporter } = self;
         let ground = if data.marked {
             colours.chosen
@@ -96,13 +115,7 @@ impl RenderOnce for Toast {
                     .flex()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(
-                        div()
-                            .text(name)
-                            .min_w_0()
-                            .truncate()
-                            .child(data.name.clone()),
-                    )
+                    .child(div().text(name).min_w_0().truncate().child(data.name))
                     .child(
                         div()
                             .flex_none()
@@ -138,8 +151,6 @@ impl RenderOnce for Toast {
         let shape = div()
             .id(("toast", data.id))
             .debug_selector(|| format!("toast-{}", data.id))
-            .role(Role::Alert)
-            .aria_label(data.name)
             .relative()
             .flex()
             .flex_none()
@@ -166,6 +177,6 @@ impl RenderOnce for Toast {
             .child(tile)
             .child(words)
             .child(div().flex().flex_none().gap(space::TIGHT).children(actions));
-        reporter.attach(shape, Part::Row(data.id))
+        said.put_on(shape, Some(&reporter))
     }
 }

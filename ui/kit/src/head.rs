@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::row::tone_colour;
 use crate::seam::{Part, Reporter};
@@ -38,9 +39,28 @@ pub struct ListHead {
     pub reporter: Reporter,
 }
 
+impl Component for ListHead {
+    type Data = Self;
+    const NAME: &'static str = "list head";
+    const SCENES: &'static [&'static str] = &["frame", "frame-lit", "frame-folded"];
+
+    fn describe(data: &Self) -> Described {
+        let kind = Kind::Search {
+            name: "Search".into(),
+        };
+        let search = Described::new(kind)
+            .is(State::Editing, data.searching)
+            .reports(Part::Search);
+        Described::new(Kind::Holder)
+            .is(State::Busy, data.busy)
+            .with([search])
+    }
+}
+
 impl RenderOnce for ListHead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let Self {
             search,
             searching,
@@ -77,6 +97,10 @@ impl RenderOnce for ListHead {
             .child(sign(Sign::Search, size::SIGN, colours.ink_strong))
             .child(div().flex_1().min_w_0().child(search))
             .children(inside.into_iter().map(button(Place::Search)));
+        let search = match said.at(Part::Search) {
+            Some(said) => said.put_on(shape, Some(&reporter)),
+            None => shape,
+        };
         div()
             .relative()
             .flex()
@@ -85,7 +109,7 @@ impl RenderOnce for ListHead {
             .h(size::LIST_HEAD)
             .px(space::ROW_GAP)
             .gap(px(11.))
-            .child(reporter.attach(shape, Part::Search))
+            .child(search)
             .children(switch.map(|data| Switch::new(data, &reporter)))
             .children(buttons.into_iter().map(button(Place::Head)))
             .children(busy.then(|| crate::page::busy(colours.accent)))
@@ -161,6 +185,20 @@ fn name_fits(
     };
     let (spec, stretch, lines) = found.unwrap_or(last);
     (spec, stretch, lines, cut && found.is_none())
+}
+
+impl Component for PageHead {
+    type Data = Self;
+    const NAME: &'static str = "page head";
+    const SCENES: &'static [&'static str] = &["frame", "frame-lit"];
+
+    fn describe(data: &Self) -> Described {
+        let state = data.state.as_ref().map(|(state, _)| state.clone());
+        Described::new(Kind::Words {
+            name: Some(data.name.clone()),
+            text: state.unwrap_or_default(),
+        })
+    }
 }
 
 impl RenderOnce for PageHead {
@@ -306,6 +344,16 @@ pub struct PageBody(Vec<AnyElement>);
 impl gpui::ParentElement for PageBody {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.0.extend(elements);
+    }
+}
+
+impl Component for PageBody {
+    type Data = Self;
+    const NAME: &'static str = "page body";
+    const SCENES: &'static [&'static str] = &["frame", "stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Holder)
     }
 }
 

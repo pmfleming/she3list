@@ -5,6 +5,7 @@ use gpui::{
     Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, radius, space, text};
 
@@ -19,6 +20,19 @@ pub struct SheetCard {
     pub content: Vec<AnyElement>,
     /// What it means, in small letters at the end.
     pub text: Option<SharedString>,
+}
+
+impl Component for SheetCard {
+    type Data = Self;
+    const NAME: &'static str = "sheet card";
+    const SCENES: &'static [&'static str] = &["state-sheet"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: Some(data.title.clone()),
+            text: data.text.clone().unwrap_or_default(),
+        })
+    }
 }
 
 impl RenderOnce for SheetCard {
@@ -80,6 +94,19 @@ pub struct Sheet {
     pub title: SharedString,
     /// The columns, all as wide, each with its cards.
     pub columns: Vec<Vec<AnyElement>>,
+}
+
+impl Component for Sheet {
+    type Data = Self;
+    const NAME: &'static str = "sheet";
+    const SCENES: &'static [&'static str] = &["state-sheet"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: data.title.clone(),
+        })
+    }
 }
 
 impl RenderOnce for Sheet {

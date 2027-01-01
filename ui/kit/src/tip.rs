@@ -5,6 +5,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, text};
 
@@ -15,6 +16,19 @@ pub struct Tip {
     pub text: SharedString,
     /// The key that does the same.
     pub key: Option<SharedString>,
+}
+
+impl Component for Tip {
+    type Data = Self;
+    const NAME: &'static str = "tip";
+    const SCENES: &'static [&'static str] = &["colours"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: data.text.clone(),
+        })
+    }
 }
 
 impl Render for Tip {

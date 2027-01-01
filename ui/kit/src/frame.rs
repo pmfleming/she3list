@@ -4,9 +4,10 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    Rgba, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Rgba, Styled as _, Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::status::{Status, StatusData};
 use crate::tabs::Tabs;
 use crate::theme::{TextStyled as _, palette};
@@ -114,9 +115,27 @@ fn shade(corner: Pixels, width: Option<Pixels>, colour: Rgba) -> impl IntoElemen
     div().absolute().inset_0().child(above).children(beside)
 }
 
+impl Component for Frame {
+    type Data = Self;
+    const NAME: &'static str = "frame";
+    const SCENES: &'static [&'static str] = &[
+        "frame",
+        "frame-folded",
+        "frame-narrow",
+        "frame-lit",
+        "frame-over",
+        "frame-empty",
+    ];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Panel)
+    }
+}
+
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::describe(&self);
         let corner = radius::CORNER - px(1.);
         let mut status = Some(self.status);
         let mut page = self.page;
@@ -145,9 +164,8 @@ impl RenderOnce for Frame {
         } else {
             None
         };
-        div()
+        let shell = div()
             .id("frame")
-            .role(Role::Group)
             .relative()
             .flex()
             .size_full()
@@ -195,6 +213,7 @@ impl RenderOnce for Frame {
                     .justify_center()
                     .child(shade(corner, status_width, colours.scrim))
                     .child(over)
-            }))
+            }));
+        said.put_on(shell, None)
     }
 }
