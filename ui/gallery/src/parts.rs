@@ -320,7 +320,7 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         name: "Trusted".into(),
         position: Position::On,
         asleep: false,
-        letter: None,
+        key: None,
         sign: None,
         lit: false,
     };

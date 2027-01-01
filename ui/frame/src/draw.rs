@@ -159,7 +159,7 @@ impl<P: Looks> PanelView<P> {
                         name: data.name,
                         position: data.on.map_or(Position::Unknown, position),
                         asleep: command.asleep,
-                        letter: data.key,
+                        key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
                     });
@@ -539,7 +539,7 @@ impl<P: Looks> PanelView<P> {
                         position(*on)
                     },
                     asleep: field.off,
-                    letter: None,
+                    key: None,
                     sign: None,
                     lit: false,
                 };

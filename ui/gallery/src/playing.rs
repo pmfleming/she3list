@@ -203,22 +203,22 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
         editing: true,
         reporter: none.clone(),
     };
-    let switch = |id, position, sign, letter| {
+    let switch = |id, position, sign, key| {
         let data = SwitchData {
             part: Part::Field(id, Spot::Whole),
             name: "Example".into(),
             position,
             asleep: false,
-            letter,
+            key,
             sign,
             lit: false,
         };
         Switch::new(data, &none)
     };
-    let letter = || Some("A".into());
+    let key = || Some("A".into());
     let switches = [
-        switch(10, Position::On, Some(Sign::Bar), letter()),
-        switch(11, Position::Off, Some(Sign::Pin), letter()),
+        switch(10, Position::On, Some(Sign::Bar), key()),
+        switch(11, Position::Off, Some(Sign::Pin), key()),
         switch(12, Position::Off, None, None),
     ];
     let switches = line()

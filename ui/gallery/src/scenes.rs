@@ -292,7 +292,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
 fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let mut id = 0;
-    let mut switches = |asleep, letter: Option<&'static str>| {
+    let mut switches = |asleep, key: Option<&'static str>| {
         let positions = [Position::Off, Position::On, Position::Mixed];
         line().children(positions.map(|position| {
             id += 1;
@@ -301,7 +301,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
                 name: "Example".into(),
                 position,
                 asleep,
-                letter: letter.map(Into::into),
+                key: key.map(Into::into),
                 sign: None,
                 lit: false,
             };
@@ -428,7 +428,7 @@ impl Render for Fields {
                 name: "Example".into(),
                 position: Position::On,
                 asleep,
-                letter: None,
+                key: None,
                 sign: None,
                 lit: false,
             };

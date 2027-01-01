@@ -95,7 +95,7 @@ fn switch(id: u32, position: Position) -> SwitchData {
         name: "Wi-Fi".into(),
         position,
         asleep: false,
-        letter: None,
+        key: None,
         sign: None,
         lit: false,
     }

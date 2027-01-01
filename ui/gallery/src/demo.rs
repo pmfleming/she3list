@@ -289,7 +289,7 @@ impl Render for Demo {
                 name: "Example radio".into(),
                 position: position(self.power),
                 asleep: false,
-                letter: Some("W".into()),
+                key: Some("W".into()),
                 sign: None,
                 lit: false,
             }),
@@ -328,7 +328,7 @@ impl Render for Demo {
                         name: "Switch".into(),
                         position: position(on),
                         asleep: false,
-                        letter: None,
+                        key: None,
                         sign: None,
                         lit: false,
                     };

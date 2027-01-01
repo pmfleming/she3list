@@ -54,13 +54,13 @@ fn draw((data, place): (ButtonData, Place)) -> Button {
     Button::new(data, place, &Reporter::none())
 }
 
-fn switch(id: u32, on: bool, letter: Option<&'static str>) -> Switch {
+fn switch(id: u32, on: bool, key: Option<&'static str>) -> Switch {
     let data = SwitchData {
         part: Part::Command(id),
         name: SharedString::default(),
         position: if on { Position::On } else { Position::Off },
         asleep: false,
-        letter: letter.map(SharedString::from),
+        key: key.map(SharedString::from),
         sign: None,
         lit: false,
     };

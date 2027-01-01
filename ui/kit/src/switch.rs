@@ -36,10 +36,10 @@ pub struct SwitchData {
     /// It cannot be used now. It still reports presses.
     pub asleep: bool,
     /// The key that flips it, drawn in the knob.
-    pub letter: Option<SharedString>,
+    pub key: Option<SharedString>,
     /// What it is about, drawn beside the knob.
     pub sign: Option<Sign>,
-    /// Alt is held, so the letter lights up.
+    /// Alt is held, so the key lights up.
     pub lit: bool,
 }
 
@@ -107,7 +107,7 @@ impl RenderOnce for Switch {
                 colours.view,
             ),
         };
-        let (knob, ink) = if data.lit && data.letter.is_some() && !data.asleep {
+        let (knob, ink) = if data.lit && data.key.is_some() && !data.asleep {
             (colours.accent_over, colours.on_accent)
         } else {
             (knob, ink)
@@ -128,8 +128,8 @@ impl RenderOnce for Switch {
                 _ => place.right(px(4.)),
             }
         });
-        // A letter needs the large knob.
-        let large = on || data.letter.is_some();
+        // A key needs the large knob.
+        let large = on || data.key.is_some();
         let (width, height) = match data.position {
             Position::Mixed => (size::KNOB_OFF, px(4.)),
             _ if large => (size::KNOB, size::KNOB),
@@ -173,14 +173,14 @@ impl RenderOnce for Switch {
                     .text(text::KNOB)
                     .text_color(ink)
                     .text_center()
-                    .children(data.letter.filter(|_| data.position != Position::Mixed))
+                    .children(data.key.filter(|_| data.position != Position::Mixed))
                     .with_spring(
                         "knob",
                         SpringAnimation::new(spring).to(f32::from(left)),
                         |knob, left| knob.left(px(left)),
                     ),
             );
-        // One with a letter stands over the list, where nothing is dashed.
+        // One with a key stands over the list, where nothing is dashed.
         let shape = if data.asleep && matches!(data.part, Part::Field(..)) {
             shape.border_dashed()
         } else {
