@@ -56,7 +56,7 @@ The type is that of a public field. A field that may be missing has it in an `Op
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
 | `loading`, `pending` | `busy` |
 | `focused` | `marked` |
-| `severity`, `variant`, `level` | `tone` |
+| `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `caption`, `heading` | `name` |
 | `on_click`, `on_press`, `callback`, `handler` | `reporter` |

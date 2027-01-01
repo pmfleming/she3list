@@ -3,9 +3,13 @@
 //! It knows words, texts and brackets, which is enough for code that `cargo fmt` has laid
 //! out. `ui/gallery/tests` uses it too.
 
-#![allow(dead_code, reason = "each test program uses a part of it")]
+#![allow(dead_code, unused_imports, reason = "each test program uses a part")]
+
+mod outline;
 
 use std::path::{Path, PathBuf};
+
+pub use outline::Outline;
 
 /// A piece of code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,12 +20,31 @@ pub enum Token {
     Text(String),
     /// Any other character.
     Mark(char),
+    /// A line of a comment that documents what follows it.
+    Doc(String),
 }
 
 impl Token {
     /// Whether it is this name.
     pub fn is(&self, word: &str) -> bool {
         matches!(self, Self::Word(it) if it == word)
+    }
+
+    /// Whether it is this name or this character.
+    pub fn shows(&self, text: &str) -> bool {
+        match self {
+            Self::Word(it) => it == text,
+            Self::Mark(it) => text.chars().eq([*it]),
+            Self::Text(_) | Self::Doc(_) => false,
+        }
+    }
+
+    /// The line of a comment that documents something.
+    pub fn doc(&self) -> Option<&str> {
+        match self {
+            Self::Doc(line) => Some(line),
+            _ => None,
+        }
     }
 
     fn opens(&self) -> bool {
@@ -35,6 +58,13 @@ impl Token {
 
 /// The code without its comments.
 pub fn tokens(code: &str) -> Vec<Token> {
+    let mut found = documented(code);
+    found.retain(|it| it.doc().is_none());
+    found
+}
+
+/// The code with the comments that document something, and without the others.
+pub fn documented(code: &str) -> Vec<Token> {
     let letters: Vec<char> = code.chars().collect();
     let is_word = |at: usize| {
         let letter = letters.get(at);
@@ -45,9 +75,13 @@ pub fn tokens(code: &str) -> Vec<Token> {
     while at < letters.len() {
         match (letters[at], letters.get(at + 1)) {
             ('/', Some('/')) => {
-                while at < letters.len() && letters[at] != '\n' {
-                    at += 1;
+                let end = (at..letters.len()).find(|it| letters[*it] == '\n');
+                let end = end.unwrap_or(letters.len());
+                let line: String = letters[at..end].iter().collect();
+                if let Some(line) = line.strip_prefix("///") {
+                    found.push(Token::Doc(line.trim().to_owned()));
                 }
+                at = end;
             }
             ('r', Some('"' | '#')) if !is_word(at.wrapping_sub(1)) => {
                 let quote = (at + 1..).find(|it| letters[*it] != '#').unwrap();
@@ -126,6 +160,66 @@ pub fn end_of(tokens: &[Token], from: usize, ends: &[char]) -> usize {
         }
     }
     tokens.len()
+}
+
+/// Whether the code goes on with these names and characters at this place.
+pub fn reads(tokens: &[Token], at: usize, texts: &[&str]) -> bool {
+    let here = tokens.get(at..at + texts.len());
+    here.is_some_and(|here| here.iter().zip(texts).all(|(it, text)| it.shows(text)))
+}
+
+/// The code without what is only there for its tests.
+pub fn without_tests(tokens: &[Token]) -> Vec<Token> {
+    let test = ["#", "[", "cfg", "(", "test", ")", "]"];
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if reads(tokens, at, &test) {
+            let body = end_of(tokens, at + test.len(), &['{', ';']);
+            at = match tokens.get(body) {
+                Some(Token::Mark('{')) => end_of(tokens, body + 1, &[]) + 1,
+                _ => body + 1,
+            };
+        } else {
+            kept.push(tokens[at].clone());
+            at += 1;
+        }
+    }
+    kept
+}
+
+/// Code as it is written in one line.
+pub fn line(tokens: &[Token]) -> String {
+    let mut line = String::new();
+    for (at, token) in tokens.iter().enumerate() {
+        // The comma after the last one, which `cargo fmt` puts there.
+        if *token == Token::Mark(',') && tokens.get(at + 1).is_none_or(Token::closes) {
+            continue;
+        }
+        let before = at.checked_sub(1).map(|at| &tokens[at]);
+        let arrow = *token == Token::Mark('-') && tokens.get(at + 1) == Some(&Token::Mark('>'));
+        let apart = match before {
+            Some(Token::Mark(',' | ';' | '+' | '{')) => true,
+            // After `at:`, but not after `gpui::`.
+            Some(Token::Mark(':')) => {
+                *token != Token::Mark(':') && tokens[at - 2] != Token::Mark(':')
+            }
+            Some(Token::Word(_)) => matches!(token, Token::Word(_)),
+            // After `->`, but not after `Vec<u8>`.
+            Some(Token::Mark('>')) => !matches!(token, Token::Mark('>' | ',' | ')')),
+            _ => false,
+        };
+        if apart || arrow || matches!(token, Token::Mark('+' | '{' | '}')) {
+            line.push(' ');
+        }
+        match token {
+            Token::Word(word) => line += word,
+            Token::Text(text) => line += &format!("{text:?}"),
+            Token::Mark(mark) => line.push(*mark),
+            Token::Doc(_) => {}
+        }
+    }
+    line
 }
 
 /// The folder `ui`.
