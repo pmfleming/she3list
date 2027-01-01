@@ -2,7 +2,8 @@
 //!
 //! Nothing here reads or writes a socket, waits, or knows a runtime. The listener of the
 //! daemons (tokio), the client of the shell (async-io) and a blocking caller all use this.
-//! Nothing uses it yet.
+//! [`declare_api!`](crate::declare_api) makes the apis for it, see [`api`](crate::api). No
+//! daemon speaks it yet.
 //!
 //! # What is decided
 //!
@@ -57,9 +58,13 @@
 //! A list of values that take no bytes, such as `Vec<()>`, does not belong there either: a
 //! few bytes can claim any number of them, and the reader counts them all.
 //!
+//! Nor does a type that contains itself, such as a tree. The reader goes as deep as the bytes
+//! say, and three thousand of them are enough to end an unoptimised program.
+//!
 //! `serde_json::Value` is the same case as `untagged`. Attributes about names (`rename`,
 //! `alias`, `deny_unknown_fields`) do nothing, and neither does `default`: a field is always
-//! there. `tests/socket/attributes.rs` shows each of them.
+//! there. `tests/socket/attributes.rs` shows each of them, and
+//! `src/rules.rs` and the tests that `declare_api!` writes keep them out of an api.
 //!
 //! # What is left open for the listener
 //!
