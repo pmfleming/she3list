@@ -7395,6 +7395,7 @@ dependencies = [
 name = "shelllist-daemon-core"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustix 1.1.6",
  "schemars",
  "serde",

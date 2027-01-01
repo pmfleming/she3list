@@ -13,6 +13,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1.2.3"
 rustix = { version = "1", features = ["fs"] }
 
+[dev-dependencies]
+proptest = "1"
+
 [lints.rust]
 unsafe_code = "forbid"
 
