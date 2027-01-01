@@ -192,12 +192,14 @@ answer. The README has the types and an example. How it was decided:
   that is there. It is also a later choice than the one before it: a replacement that was
   written down and has not touched the file is over then, also for the next process. One that
   has already removed the file is finished, because nothing is left there to look at.
-- **Four problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
-  `Unclear`, where the engine fails every time and the file may be perfectly sound; and
+- **Five problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
+  `Unclear`, where the engine fails every time and the file may be perfectly sound;
+  `MissingLog`, where a complete check has found it sound and only its log is gone; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
   the same three answers, because in each the person may know better.
-- **The store looks again by itself** if the file has changed, and in an `Unclear` case after
-  pauses that double from `retry` to 32 times that, because each look reads the whole file.
+- **The store looks again by itself** if the file has changed, and in an `Unclear` or
+  `MissingLog` case after pauses that double from `retry` to 32 times that, because each look
+  reads the whole file.
   It never looks again at a file that was found damaged and has not changed.
 - **Each question has a name**, `found_ms`, and an answer has to give it back. The question
   gets a new name when the file, what is in it, the problem or the snapshot to go back to is
@@ -304,7 +306,9 @@ it checks the file, or while it replaces it. This is what the store does about i
 - **A log that is missing is a loss, and a person hears it.** An orderly end writes `emptied` into
   `.engine`, with how the database looked then. If the log that is named there is missing at the next
   start and nobody has written that, changes are lost. The database is checked, and if it is sound the store
-  asks (`Unclear`, and `detail` says that changes are missing), also where damage starts empty by itself.
+  asks (`MissingLog`), also where damage starts empty by itself. This is a problem of its own, so that a
+  daemon whose data are worth no question can go on without the changes by itself, and never takes it for
+  a file that may be damaged. If the check fails or cannot tell, the problem is that, and not the log.
   `last_write_ms` says since when they are missing. To try again opens the database without them; a
   snapshot may be newer. If another log with something in it lies beside the same database, neither is
   touched, and the store asks as it does about the log of another database.
@@ -359,7 +363,7 @@ is what each of them promises:
 |---|---|---|---|---|
 | Snapshots | every six hours, the last five | none | none | none |
 | The database is found damaged or missing | a person is asked | starts empty, no question | starts empty, no question | a person is asked |
-| Nobody can tell (`Unclear`, `OtherEngine`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
+| Nobody can tell (`Unclear`, `OtherEngine`), only the log is missing (`MissingLog`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
 | Once he was asked, until he answers | nothing is replaced, also after a restart | the same | the same | the same |
 | What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
 | `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |

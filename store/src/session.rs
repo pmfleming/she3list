@@ -893,7 +893,7 @@ pub(crate) fn open(
                         why = DISTRUSTED.into();
                     }
                     Ok(()) if incomplete => {
-                        (check, problem) = (Check::Unclear, Problem::Unclear);
+                        (check, problem) = (Check::Unclear, Problem::MissingLog);
                         why = MISSING_LOG.into();
                     }
                     Ok(()) => check = Check::Sound,
@@ -1086,10 +1086,11 @@ pub(crate) fn open(
                 }
             }
             Action::AwaitChoice => {
+                let passing = matches!(problem, Problem::Unclear | Problem::MissingLog);
                 return Err(ask(
                     judged.map(|judged| judged.mark),
                     problem,
-                    problem == Problem::Unclear && !distrusted,
+                    passing && !distrusted,
                     why,
                 ));
             }

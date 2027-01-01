@@ -133,7 +133,7 @@ prescribe how the daemon writes them into its socket.
 # async fn asked_by_the_shell(namespace: Namespace, found_ms: i64, request: Request) {
 // In the state that the shell reads:
 if let Some(broken) = namespace.broken() {
-    // broken.problem       Missing, Damaged, Unclear or OtherEngine
+    // broken.problem       Missing, Damaged, Unclear, MissingLog or OtherEngine
     // broken.detail        what exactly was found
     // broken.snapshot_ms   when the newest good snapshot was taken, if there is one
     // broken.last_write_ms when the database was last written: what lies between is lost
@@ -159,8 +159,8 @@ match namespace.recover(found_ms, request).await {
 - **To wait is to ask for nothing.** The daemon runs on without persistence, for as long
   as the person likes, also over restarts: each start looks again and asks again. What
   happens meanwhile is in memory only and lost with the process. The store looks again by
-  itself in two cases: the file has changed, or it is `Unclear` and may work the next
-  time, with pauses that grow to 32 times `retry`, about a minute.
+  itself in two cases: the file has changed, or it is `Unclear` or `MissingLog` and may work
+  the next time, with pauses that grow to 32 times `retry`, about a minute.
 - **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
   whose damage otherwise starts empty, and also after a restart, even if the next version of
   the daemon registers other `copies`. If the store cannot write down that it asks, it does not
@@ -177,9 +177,11 @@ match namespace.recover(found_ms, request).await {
   [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
 - **A log that is deleted while the database is in use costs nothing** in a file for one namespace: the
   store notices, closes the file and saves what was in the log. If the process was killed before that, the
-  changes since `last_write_ms` are gone. The store asks (`Unclear`, and `detail` says that
-  they are missing). Here `TryAgain` opens the database without them, and the other choices replace
-  it, although it is sound. A snapshot that is newer than `last_write_ms` has more of them.
+  changes since `last_write_ms` are gone. The store asks, and the problem has a name of its own,
+  `MissingLog`: a complete check has found the database itself sound. So a daemon whose data are worth
+  no question can give this one answer by itself. Here `TryAgain` opens the database without them,
+  and the other choices replace it, although it is sound. A snapshot that is newer than
+  `last_write_ms` has more of them.
 - **A sound database is never replaced**, except for one without its log, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it. If somebody puts another file there after that
   check, that one is neither deleted nor set aside, and looked at from the beginning.

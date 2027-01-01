@@ -1836,7 +1836,7 @@ async fn nothing_starts_empty_because_its_log_is_missing() {
         let before = std::fs::read(&main).unwrap();
         let store = start(root.path(), alpha(copies));
         let found = broken(&store, "alpha").await;
-        assert!(found.detail.contains("missing"), "{}", found.detail);
+        assert_eq!(found.problem, Problem::MissingLog, "{copies:?}");
         assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
         let handle = choose(&store, "alpha", Request::TryAgain).await;
         assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{copies:?}");

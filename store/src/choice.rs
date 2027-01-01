@@ -13,9 +13,14 @@ pub enum Problem {
     Damaged,
     /// The engine fails on it every time. That proves nothing about the file:
     /// it may be damaged or perfectly sound. The store goes on trying by itself.
-    /// Or the log is not the one that belongs to the file, or is missing, and
+    /// Or the log is not the one that belongs to the file, and
     /// [`Broken::detail`] says so.
     Unclear,
+    /// Only its log is missing: a complete check has found the database itself
+    /// sound. The changes since [`Broken::last_write_ms`] are gone, and
+    /// [`Request::TryAgain`] goes on without them. The store goes on looking, in
+    /// case somebody puts the log back.
+    MissingLog,
     /// Another version of the engine wrote it, and this one cannot read it.
     /// Perhaps nothing is wrong with it, and going back to that version helps.
     OtherEngine,

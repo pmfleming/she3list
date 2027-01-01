@@ -129,7 +129,7 @@ async fn a_log_that_is_missing_after_a_kill_is_asked_about() -> Result<()> {
     let mut states = states(&mut shell).await?;
     let broken = states.until(|now| now.state == State::Broken).await?;
     let question = broken.question.context("a question")?;
-    assert_eq!(question.problem, Problem::Unclear);
+    assert_eq!(question.problem, Problem::MissingLog);
     ensure!(question.detail.contains("are missing"), "{question:?}");
     // The first snapshot is taken at no certain moment.
     let choices = [

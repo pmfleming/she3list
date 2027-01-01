@@ -236,7 +236,13 @@ impl Storage {
                 _ => reason(&error),
             },
             retrying: match (&broken, error.why) {
-                (Some(broken), _) => !person || broken.problem == store::Problem::Unclear,
+                (Some(broken), _) => {
+                    !person
+                        || matches!(
+                            broken.problem,
+                            store::Problem::Unclear | store::Problem::MissingLog
+                        )
+                }
                 (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
             },
             question: broken.as_ref().filter(|_| person).map(ask),
@@ -368,6 +374,7 @@ fn ask(broken: &Broken) -> Question {
             store::Problem::Missing => Problem::Missing,
             store::Problem::Damaged => Problem::Damaged,
             store::Problem::Unclear => Problem::Unclear,
+            store::Problem::MissingLog => Problem::MissingLog,
             store::Problem::OtherEngine => Problem::OtherEngine,
         },
         detail: broken.detail.clone(),
