@@ -15,6 +15,7 @@ use audio_core::seam::{Kind, News, Now, Setting, ThingId};
 use audio_core::seats::{SEATS, Window, window};
 use audio_core::show::{Bottom, Colour, Pin, Stage, Why, Word};
 use audio_core::wish::{Walk, Wish};
+use frame::Looks;
 use frame::parts::*;
 use frame::text::folded_letters;
 use frame::words::{Instead, Words};
@@ -52,6 +53,13 @@ pub struct Note {
     pub text: String,
 }
 
+/// What a field is called, its help, and why it sleeps.
+type Called = (Label, Option<Label>, Option<Label>);
+
+pub(crate) fn called(field: &Field) -> Called {
+    (field.name, field.help, field.why)
+}
+
 /// What is seen of the panel, as far as its sentences depend on it.
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Seen {
@@ -61,6 +69,8 @@ pub struct Seen {
     pub focus: Option<Focus>,
     /// The field that has it.
     pub field: Option<FieldId>,
+    /// What that field is called and how it is explained.
+    pub called: Option<Called>,
     /// A field is open.
     pub editing: bool,
 }
@@ -721,7 +731,7 @@ impl Audio {
 
     /// The fields on the picture. That of the level is the first and the column the
     /// second: the hand on one of them knows it by its place in this list.
-    fn fields(&mut self) -> Vec<Field> {
+    pub(crate) fn fields(&mut self) -> Vec<Field> {
         let Some(thing) = self.model.this() else {
             return Vec::new();
         };
@@ -1036,8 +1046,13 @@ impl Audio {
         acts.extend(self.closes());
         let view = self.see(self.state);
         let fields = fields_of(&view);
-        if !stays && (self.state != home || moved || fields != self.drawn) {
-            let seen = self.seen.get();
+        let seen = self.seen.get();
+        // The engine leaves the field with the marker as it was drawn. What the hand holds
+        // is called anew once the hand lets go.
+        let marked = view.fields.iter().find(|it| Some(it.id) == seen.field);
+        let renamed =
+            self.open.is_none() && marked.is_some_and(|it| seen.called != Some(called(it)));
+        if !stays && (self.state != home || moved || fields != self.drawn || renamed) {
             // Not `Show`: that would take the marker out of the search.
             acts.push(Act::Go(Goto::State(home)));
             if !moved
@@ -1498,6 +1513,8 @@ impl Host for Audio {
     }
 
     fn hear(&mut self, engine: &Engine, effect: &Effect) -> Vec<Act> {
+        // A press may have moved the marker.
+        Looks::seen(self, engine);
         self.query = string(engine.search().0).trim().into();
         match effect {
             Effect::Row(RowId(id)) => {

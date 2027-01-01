@@ -469,7 +469,7 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
 | `audio.mic.again` | A press right after a microphone was shut does not open it. | |
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
-| `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. What is called as a part of the panel is told from that part. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. | P |
+| `audio.name.own` | Every thing has a name, and what tells two of one name apart is different for each of them. What is called as a part of the panel is told from that part. No two things on the screen go by one name; that is looked at after every step of the panel's own tests. A name that changes while the marker is on it changes at once, and a level in the hand keeps its name until the hand lets go. | P |
 | `audio.told.marker` | While a program or a place to go to is being chosen, the picture tells where the marker is, and of how many. | |
 | `audio.told.seen` | What a line, a colour or a sign shows is also told in words. | |
 | `audio.list.empty` | An empty socket has a row only if the setting says so, while it is in use, or while its microphone is open or may be. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |

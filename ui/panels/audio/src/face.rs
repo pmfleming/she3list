@@ -34,7 +34,7 @@ use kit_core::core::say;
 use kit_core::desk::words::string;
 
 use crate::ids::*;
-use crate::panel::{Audio, Item, Seen};
+use crate::panel::{Audio, Item, Seen, called};
 use crate::picture::{self, About, Column, Gate, Ink, Place, Scene};
 use crate::said::{Hears, heading as heading_of};
 
@@ -917,6 +917,8 @@ impl Looks for Audio {
         if field.id == LEVEL {
             let (_, width) = self.about().level();
             let data = FanData {
+                // What is in the hand keeps the name that it was taken by.
+                name: self.words.text(field.name).into(),
                 asleep,
                 ..self.fan(thing, field.id)
             };
@@ -989,6 +991,7 @@ impl Looks for Audio {
             narrow: !engine.page_seen(),
             focus: Some(engine.focus()),
             field: engine.field_id().filter(|_| engine.focus() == Focus::Field),
+            called: engine.marked().map(called),
             editing: engine.edit().is_some(),
         });
     }

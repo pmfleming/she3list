@@ -27,7 +27,7 @@ use kit::fan::Waves;
 use kit::flow;
 use kit::row::Fact;
 use kit_core::core::engine::Focus;
-use kit_core::core::field::Value;
+use kit_core::core::field::{Field, Value};
 use kit_core::core::ids::{FieldId, StateId};
 use kit_core::desk::words::{letters, sentence, string};
 
@@ -539,6 +539,30 @@ impl Desk {
         assert_eq!(twice, None, "after {step}");
     }
 
+    /// A field is called and explained as the record is now, also the one that has the
+    /// marker. Only what is in the hand keeps the name that it was taken by.
+    fn check_fields(&mut self, step: &str) {
+        let (view, open) = (self.view.clone(), self.open_field());
+        let apart = self.app.update(|cx| {
+            view.update(cx, |view, _| {
+                if view.engine().state() != MAIN {
+                    return Vec::new();
+                }
+                let now = view.panel_mut().fields();
+                let words = &view.panel().words;
+                let said = |it: &Field| {
+                    let more = [it.help, it.why].map(|it| it.map(|it| words.text(it)));
+                    (it.id, words.text(it.name), more)
+                };
+                let there = view.engine().view().fields.iter();
+                let pairs = there.map(said).zip(now.iter().map(said));
+                let apart = pairs.filter(|(is, now)| is != now && open != Some(is.0));
+                apart.collect::<Vec<_>>()
+            })
+        });
+        assert!(apart.is_empty(), "after {step}: {apart:?}");
+    }
+
     /// The record, the engine and the screen say the same.
     fn check(&mut self, step: &str) {
         // What sleeps says why, and what is told is what is there, each by a name of its own.
@@ -645,6 +669,7 @@ impl Desk {
             wrong
         });
         assert!(wrong.is_empty(), "after {step}: {}", wrong.join("; "));
+        self.check_fields(step);
         self.check_levels(step);
         self.check_microphones(step);
         let says = self.says();
@@ -1153,6 +1178,15 @@ fn the_switch_under_the_waves_mutes_and_keeps_the_level() {
     assert_eq!(desk.level(SPEAKER), Some(85));
     desk.click("switch-Field(3, Whole)").wait(500);
     assert_eq!(desk.says(), "Laptop speaker sounds again · 85%");
+    // What the switch says of itself turns with it, and the marker stays on it.
+    for says in ["Muted · keeps its 85%", "On · off mutes everything here"] {
+        desk.keys("space").wait(500);
+        let help = desk.look(|it| {
+            let marked = it.engine().marked().filter(|it| it.id == HEARD);
+            marked.and_then(|field| Some(it.panel().words.text(field.help?)))
+        });
+        assert_eq!(help.as_deref(), Some(says));
+    }
 }
 
 #[test]
@@ -1335,6 +1369,41 @@ fn two_of_one_name_are_told_apart_wherever_they_are_named() {
     // One of them alone needs no more than its name.
     desk.change(|it| it.goes("monitor"));
     assert!(named(&mut desk, "ListItem").contains(&"Desk monitor".to_owned()));
+}
+
+/// `audio.name.own`: what has the marker changes its name with its thing.
+#[test]
+fn a_field_with_the_marker_takes_the_new_name_of_its_thing() {
+    let mut all = Pretend::morning();
+    for key in ["monitor", "monitor-2"] {
+        all.comes(key);
+    }
+    let mut desk = Desk::before(all);
+    let id = desk.look(|it| {
+        let mut things = it.panel().model.things.iter();
+        let usb = things.find(|it| string(&it.told.key) == "monitor-2");
+        usb.unwrap().id.0
+    });
+    let told = |desk: &mut Desk, name: &str| {
+        let things = tree::named(&tree::tree(&mut desk.cx()));
+        things.iter().any(|it| it.0 == name)
+    };
+    desk.click(&format!("row-{id}")).keys("alt-t");
+    assert_eq!(desk.look(|it| it.engine().focus()), Focus::Field);
+    assert!(told(&mut desk, "Level of Desk monitor, USB"));
+    // In the hand it keeps its name, and the hand is not disturbed.
+    desk.keys("down").wait(200);
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    desk.change(|it| it.goes("monitor"));
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    assert!(told(&mut desk, "Level of Desk monitor, USB"));
+    desk.keys("enter").wait(200);
+    assert!(told(&mut desk, "Level of Desk monitor"));
+    // The marker stays where it is.
+    desk.change(|it| it.comes("monitor"));
+    assert!(told(&mut desk, "Level of Desk monitor, USB"));
+    let (focus, field) = desk.look(|it| (it.engine().focus(), it.engine().field_id()));
+    assert_eq!((focus, field), (Focus::Field, Some(LEVEL)));
 }
 
 /// The pages of an output, of a microphone and of a program, and the settings, one after the
