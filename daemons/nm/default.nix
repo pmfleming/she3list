@@ -25,6 +25,7 @@ let
       ./data
       ./tests/arguments.rs
       ./tests/debug_logs.rs
+      ./tests/lost_bus.rs
       ./tests/startup_signal.rs
       ../../api/nm
     ];
