@@ -23,6 +23,7 @@ let
       ./test_support
       ./config
       ./data
+      ./tests/arguments.rs
       ./tests/debug_logs.rs
       ./tests/startup_signal.rs
       ../../api/nm

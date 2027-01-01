@@ -1,5 +1,4 @@
 use anyhow::Result;
-use clap::Parser;
 use nm_daemon::{
     Config,
     cli::{Cli, Command},
@@ -8,7 +7,7 @@ use nm_daemon::{
 
 #[tokio::main]
 async fn main() {
-    if let Err(error) = start(Cli::parse()).await {
+    if let Err(error) = start(Cli::of_this_process()).await {
         report_error(&error);
         std::process::exit(1);
     }
