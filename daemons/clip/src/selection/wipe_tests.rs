@@ -86,8 +86,8 @@ async fn until(what: &str, mut is: impl AsyncFnMut() -> bool) {
     waited.unwrap_or_else(|_| panic!("never: {what}"));
 }
 
-#[test]
-fn after_a_wipe_nothing_can_be_pasted_and_nothing_from_before_comes_back() {
+/// Run `inside` in a process of its own, with a made-up compositor at the path it gets.
+fn alone(inside: impl AsyncFnOnce(&Path)) {
     if is_the_only_one() {
         let socket = std::env::var_os(ONLY_ONE).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -113,7 +113,67 @@ fn after_a_wipe_nothing_can_be_pasted_and_nothing_from_before_comes_back() {
     );
 }
 
-async fn inside(socket: &Path) {
+#[test]
+fn after_a_wipe_nothing_can_be_pasted_and_nothing_from_before_comes_back() {
+    alone(wiped);
+}
+
+#[test]
+fn what_was_on_the_clipboard_at_a_wipe_is_not_recorded_at_the_next_start() {
+    alone(started_again);
+}
+
+async fn started_again(socket: &Path) {
+    let screen = Listening::on(socket.to_owned());
+    let folder = socket.parent().unwrap();
+    let daemon = Daemon::start(folder).await;
+    let record = json!({"paused":false, "private_mode":false});
+    daemon.ask("capture.setPaused", record).await;
+    screen.copy(&[("text/plain", b"before the wipe")]);
+    daemon.recorded(&["before the wipe"]).await;
+    // A kill when the history is wiped, and nothing else yet.
+    daemon.capture.set_paused(true, 0).await.unwrap();
+    daemon.backend.store().unwrap().wipe().unwrap();
+    daemon.stop().await;
+    let daemon = Daemon::start(folder).await;
+    assert_eq!(screen.pastable(), None);
+    assert_eq!(daemon.entries().await, [""; 0]);
+
+    // The next start has nothing more to do, and takes what is there as ever.
+    screen.copy(&[("text/plain", b"after it")]);
+    daemon.recorded(&["after it"]).await;
+    daemon.stop().await;
+    let daemon = Daemon::start(folder).await;
+    assert!(screen.pastable().is_some());
+
+    // The person was told that it is there still. It does not come back into the history, and
+    // what they have copied since is not taken from them.
+    screen.state.lock().unwrap().stubborn = true;
+    let warning = daemon.wipe().await.unwrap();
+    assert!(warning.contains("does not record it again"), "{warning}");
+    daemon.stop().await;
+    screen.state.lock().unwrap().stubborn = false;
+    for _ in 0..2 {
+        let daemon = Daemon::start(folder).await;
+        // It is ready, so it has seen what is there.
+        let state = daemon.ask("settings.get", json!({})).await;
+        assert_eq!(state["capture"]["paused"], false);
+        assert_eq!(daemon.entries().await, [""; 0]);
+        assert!(screen.pastable().is_some());
+        daemon.stop().await;
+    }
+    let daemon = Daemon::start(folder).await;
+    screen.copy(&[("text/plain", b"something else")]);
+    daemon.recorded(&["something else"]).await;
+    let store = daemon.backend.store().unwrap();
+    until("the mark is gone", async || {
+        store.unfinished().unwrap().is_none()
+    })
+    .await;
+    daemon.stop().await;
+}
+
+async fn wiped(socket: &Path) {
     let screen = Listening::on(socket.to_owned());
     let folder = socket.parent().unwrap();
     let daemon = Daemon::start(folder).await;

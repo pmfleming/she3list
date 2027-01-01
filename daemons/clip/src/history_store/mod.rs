@@ -33,6 +33,7 @@ use std::{
 };
 
 pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+pub use replacement::Unfinished;
 pub const QUEUE_CAPACITY: usize = 32;
 pub const QUEUE_BYTE_BUDGET: usize = 128 * 1024 * 1024;
 
@@ -522,6 +523,13 @@ impl HistoryStore {
         // Again: until then a search could still begin and find something.
         self.forget_searches();
         wiped
+    }
+    /// What is still to be done of the last wipe, apart from the history itself.
+    pub fn unfinished(&self) -> BackendResult<Option<Unfinished>> {
+        self.call(|db| db.unfinished())
+    }
+    pub fn set_unfinished(&self, left: Option<Unfinished>) -> BackendResult<()> {
+        self.call(move |db| db.set_unfinished(left))
     }
     pub fn shutdown(&self) -> BackendResult<()> {
         self.inner.shutdown()

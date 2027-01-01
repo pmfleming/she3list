@@ -3,7 +3,7 @@
 //! content is made up.
 use clip_daemon::{
     backend::EntryTarget,
-    history_store::{HistoryStore, StorePolicy},
+    history_store::{HistoryStore, StorePolicy, Unfinished},
     model::{EntrySummary, HistoryQuery},
 };
 use sha2::{Digest, Sha256};
@@ -110,6 +110,9 @@ fn a_wipe_leaves_no_byte_of_any_entry() {
     let disk = on_disk(directory.path());
     assert!(!has(&disk, b"made-up-text"));
     assert!(digests.iter().all(|it| !has(&disk, it)));
+    // The rest of a wipe is the daemon's, and there is a mark until it has done that.
+    assert_eq!(store.unfinished().unwrap(), Some(Unfinished::Clear));
+    store.set_unfinished(None).unwrap();
     let names: Vec<_> = fs::read_dir(directory.path())
         .unwrap()
         .map(|it| it.unwrap().file_name().into_string().unwrap())

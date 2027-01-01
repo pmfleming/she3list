@@ -386,7 +386,8 @@ impl Dispatch<offer::ZwlrDataControlOfferV1, Content> for Server {
                 if state.stall {
                     state.stalled = Some(file);
                 } else {
-                    file.write_all(bytes).unwrap();
+                    // Who asked may have stopped meanwhile.
+                    let _ = file.write_all(bytes);
                 }
             }
             offer::Request::Destroy => state.destroyed += 1,

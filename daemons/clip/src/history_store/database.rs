@@ -1,5 +1,5 @@
 use super::{
-    ArtifactRecord, InlineEchoRecord, StorePolicy,
+    ArtifactRecord, InlineEchoRecord, StorePolicy, Unfinished,
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unreadable, unsigned},
     files::{
@@ -940,6 +940,12 @@ impl Database {
         Ok(left
             .map(|error| format!("A file with contents of the history is left: {error}"))
             .collect())
+    }
+    pub(super) fn unfinished(&self) -> BackendResult<Option<Unfinished>> {
+        replacement::unfinished(&self.path)
+    }
+    pub(super) fn set_unfinished(&self, left: Option<Unfinished>) -> BackendResult<()> {
+        replacement::set_unfinished(&self.path, left)
     }
     /// The file that a wipe puts in the place of the history, closed.
     fn prepare_wipe(&self) -> BackendResult<()> {

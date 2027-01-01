@@ -223,3 +223,28 @@ fn limits_out_of_range_count_as_lost_when_the_history_is_opened() {
         s.shutdown().unwrap();
     }
 }
+
+/// Or a wipe that was killed would never be finished once its history was moved aside.
+#[test]
+fn a_reset_leaves_the_mark_of_an_unfinished_wipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let s = HistoryStore::open(&path).unwrap();
+    assert_eq!(s.unfinished().unwrap(), None);
+    s.wipe().unwrap();
+    s.shutdown().unwrap();
+    drop(s);
+    HistoryStore::reset(&path).unwrap().unwrap();
+    let s = HistoryStore::open(&path).unwrap();
+    for (left, word) in [
+        (Unfinished::Clear, None),
+        (Unfinished::Skip, Some("skip\n")),
+        (Unfinished::Skip, Some("what nobody knows")),
+    ] {
+        if let Some(word) = word {
+            std::fs::write(dir.path().join("history.db-wiping"), word).unwrap();
+        }
+        assert_eq!(s.unfinished().unwrap(), Some(left));
+    }
+    s.shutdown().unwrap();
+}

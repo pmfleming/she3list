@@ -120,6 +120,8 @@ pub struct HistoryBackend {
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
+    /// There may be something on the clipboard from before the last wipe.
+    uncleared: Arc<AtomicBool>,
     searches: Arc<Mutex<Searches>>,
 }
 
@@ -133,6 +135,9 @@ impl HistoryBackend {
         // Copies of contents that a crash left, perhaps in the middle of a wipe.
         if let Err(error) = backend.remove_leftovers() {
             tracing::warn!(%error, "Files of an earlier run could not be removed");
+        }
+        if let Err(error) = backend.finish_wipe() {
+            tracing::warn!(%error, "A wipe that was cut off is not finished");
         }
         Ok(backend)
     }

@@ -7,6 +7,7 @@ use crate::{
 use std::{
     fs::File,
     io::{Read, Seek},
+    sync::atomic::Ordering,
 };
 
 impl CaptureSink for HistoryBackend {
@@ -33,6 +34,9 @@ impl CaptureSink for HistoryBackend {
         };
         apply().map(drop).map_err(|error| error.to_string())
     }
+    fn skip_initial(&self) -> bool {
+        self.uncleared.load(Ordering::SeqCst)
+    }
     /// Storage errors keep their certainty (see `BackendError::is_uncertain`);
     /// local failures before submission are definite: nothing was written.
     fn ingest(&self, mime: &str, file: &File) -> Result<(), IngestError> {
@@ -57,10 +61,12 @@ impl CaptureSink for HistoryBackend {
         match store.insert(mime, &bytes) {
             // The entry is committed. Only a poisoned (panicked) artifact lock
             // fails here, and every later capture would fail on it too.
-            Ok(_) => self
-                .artifact_registry()
-                .and_then(|registry| registry.observe_selection(&bytes))
-                .map_err(|error| IngestError::Uncertain(error.to_string())),
+            Ok(_) => {
+                self.copied_since();
+                self.artifact_registry()
+                    .and_then(|registry| registry.observe_selection(&bytes))
+                    .map_err(|error| IngestError::Uncertain(error.to_string()))
+            }
             Err(error) if error.is_uncertain() => Err(error.into()),
             // Closing admission concurrently is normal during pause/wipe/shutdown.
             Err(_) if !store.policy()?.admission => Ok(()),

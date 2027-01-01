@@ -94,13 +94,18 @@ physical-device power-loss or real-login test.
   a store that was moved aside. It stays in `Pictures/Screenshots/clipboard-history`.
   A wipe that answers with an error has removed nothing, unless the error says that the
   outcome is unknown. Recording goes on after every wipe if it was on before.
+- **A wipe that is cut off is finished by the next start.** From the moment that the history is
+  empty until all the rest is done there is a file `history.db-wiping`. A start that finds it
+  clears the clipboard and removes what was made from the history before it records anything.
+  `reset-store` leaves that file where it is.
 - **A wipe clears the clipboard too**, whichever program owns it: the daemon sets the
   selection of every seat to nothing, the compositor tells the owner, and the daemon looks
   at every seat what came of it. What the daemon held of it in memory is dropped. If something
   is left on a seat, was put back by another program, or if the compositor does not answer,
   the `warning` says which of these it is. A compositor that does not answer within three
   seconds is not asked to clear anything, so that it does not take later what was copied
-  since. What is copied after the wipe is recorded as ever. Not
+  since. What is copied after the wipe is recorded as ever, and what could not be cleared is
+  not recorded again when the daemon starts with it there. Not
   cleared are the primary selection (the middle mouse button), which the daemon neither
   records nor sets, and what other programs keep: text already pasted, or a clipboard manager
   with a history of its own, which may also put it back later.

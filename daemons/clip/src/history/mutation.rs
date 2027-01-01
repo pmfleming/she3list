@@ -11,8 +11,9 @@ use crate::{
     backend::{
         BackendError, BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error,
     },
+    history_store::{HistoryStore, Unfinished},
     model::{EntryKind, OperationResult, status},
-    selection::{effective_limit, read_path, validate_size},
+    selection::{Uncleared, effective_limit, read_path, validate_size},
 };
 use clip_api::{LEFT_AFTER_DELETING, LEFT_AFTER_EDITING};
 use std::{
@@ -20,7 +21,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use url::Url;
@@ -243,19 +244,79 @@ impl HistoryBackend {
         let store = self.store()?;
         let wiped = store.wipe();
         self.searches().last.clear();
-        let (mut history, mut unfinished) = match wiped {
+        let (left, unfinished) = match wiped {
             Ok(left) => (left, None),
             Err(error) if error.is_uncertain() => (Vec::new(), Some(error)),
             // The history is as it was, so everything made from it stays too.
             Err(error) => return Err(error),
         };
+        let (left, unfinished) = self.after_wipe(&store, left, unfinished);
+        let left = (!left.is_empty()).then(|| left.join(". "));
+        if let Some(error) = unfinished {
+            return Err(BackendError::uncertain(match left {
+                Some(left) => format!("{error}. {left}"),
+                None => error.to_string(),
+            }));
+        }
+        let message = match left {
+            Some(_) => "The history is wiped, but not everything of it is gone",
+            None => "Clipboard history and clipboard cleared",
+        };
+        let mut result = crate::model::completed("wipe", message);
+        result.warning = left;
+        Ok(result)
+    }
+    /// At the start: what a wipe had still to do when the daemon was killed.
+    pub(super) fn finish_wipe(&self) -> BackendResult<()> {
+        let store = self.store()?;
+        match store.unfinished()? {
+            None => {}
+            Some(Unfinished::Skip) => self.uncleared.store(true, Ordering::SeqCst),
+            Some(Unfinished::Clear) => {
+                let (left, unfinished) = self.after_wipe(&store, Vec::new(), None);
+                if let Some(error) = unfinished {
+                    return Err(error);
+                }
+                if !left.is_empty() {
+                    tracing::warn!(left = left.join(". "), "A wipe was finished at the start");
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Something was recorded, so that is on the clipboard now, and not what was there before
+    /// the wipe.
+    pub(super) fn copied_since(&self) {
+        if self.uncleared.swap(false, Ordering::SeqCst)
+            && let Err(error) = self.store().and_then(|it| it.set_unfinished(None))
+        {
+            tracing::warn!(%error, "What is on the clipboard at the next start will not be recorded");
+        }
+    }
+    /// Everything of a wipe but the history itself, which is empty now. Takes what is left of
+    /// that, and returns what is left of all; the error says that nobody knows.
+    fn after_wipe(
+        &self,
+        store: &HistoryStore,
+        mut history: Vec<String>,
+        mut unfinished: Option<BackendError>,
+    ) -> (Vec<String>, Option<BackendError>) {
         let mut left = Vec::new();
         // What was copied last is on the clipboard too. While recording is stopped, so that
         // what somebody copies next is not taken for it. The primary selection is not touched,
         // as the daemon neither records nor sets it.
-        if let Err(uncleared) = self.selection.clear() {
-            left.push(uncleared.to_string());
-        }
+        let old = match self.selection.clear() {
+            Ok(()) => None,
+            Err(refilled @ Uncleared::Refilled(_)) => {
+                left.push(refilled.to_string());
+                None
+            }
+            Err(uncleared) => {
+                left.push(format!("{uncleared}. The daemon does not record it again"));
+                Some(Unfinished::Skip)
+            }
+        };
+        self.uncleared.store(old.is_some(), Ordering::SeqCst);
         // These files have parts of the history too. What cannot be removed now is tried again
         // at the next start.
         let (mut pictures, mut removed) = (Vec::new(), false);
@@ -289,21 +350,16 @@ impl HistoryBackend {
                 )),
             }
         }
-        history.append(&mut left);
-        let left = (!history.is_empty()).then(|| history.join(". "));
-        if let Some(error) = unfinished {
-            return Err(BackendError::uncertain(match left {
-                Some(left) => format!("{error}. {left}"),
-                None => error.to_string(),
-            }));
+        // Only now: whatever a kill has kept from being done, the next start does all of it.
+        if unfinished.is_none()
+            && let Err(error) = store.set_unfinished(old)
+        {
+            left.push(format!(
+                "The next start clears the clipboard once more: {error}"
+            ));
         }
-        let message = match left {
-            Some(_) => "The history is wiped, but not everything of it is gone",
-            None => "Clipboard history and clipboard cleared",
-        };
-        let mut result = crate::model::completed("wipe", message);
-        result.warning = left;
-        Ok(result)
+        history.append(&mut left);
+        (history, unfinished)
     }
 }
 /// Remove the thumbnails, the staged pictures, and with `images` the generated ones. A failure
@@ -999,6 +1055,32 @@ mod tests {
         assert_eq!(traces(&kept), [false; 3]);
         store.shutdown().unwrap();
         assert_eq!((traces(&gone), traces(&kept)), ([false; 3], [false; 3]));
+    }
+
+    /// Nor does one that was killed when the history was empty and the pictures still there.
+    #[test]
+    fn the_start_after_a_killed_wipe_removes_every_trace_of_the_pictures() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let png = picture(5);
+        let entry = store.insert("image/png", &png).unwrap();
+        let content = super::resolved_content("image/png", &png, 1 << 20);
+        let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+        let registry = backend.artifact_registry().unwrap();
+        registry
+            .register(&image, &entry.id, "image/png", &png)
+            .unwrap();
+        store.wipe().unwrap();
+        store.shutdown().unwrap();
+        drop((registry, store, backend));
+        let id = regex::bytes::Regex::new(&entry.id).unwrap();
+        let file = directory.path().join("store/history.db");
+        assert!(image.exists() && id.is_match(&std::fs::read(&file).unwrap()));
+        let backend = made_up(directory.path());
+        assert!(!image.exists());
+        backend.store().unwrap().shutdown().unwrap();
+        assert!(!id.is_match(&std::fs::read(&file).unwrap()));
     }
 
     /// Until it is decided that the history goes, nothing goes.
