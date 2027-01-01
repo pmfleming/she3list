@@ -336,6 +336,10 @@ What to know about the engine before you begin:
   panel are in the gallery, and its own tests ask `nothing_unsaid` after each step. So look at
   both when a panel arrives that was written before there was the rule. If the panel draws the
   data of a component with a function of its own, that has to call `said` and `put_on`.
+- A panel written before an amount from 0 to 1 was called `share` does not compile until its
+  names are changed: in `SliderData` `at` is `share` and `several` is `shares`, in `SeekData`
+  `now` is `share`, and in `StatusData` and `ToastData` `left` is `share`. `FieldLook::several`
+  holds values and keeps its name.
 - A field whose value is not a draft but a request has `acts: true`.
 - What a panel answers to an effect that waits for no answer comes after everything
   else. Do not compute it from what may have changed by then.
