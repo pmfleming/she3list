@@ -495,7 +495,7 @@ impl Engine {
     /// Can a carried edit be opened at a place? Only the same thing gets it
     /// back, and never under an open question, where nobody could see it.
     fn has_room(&self, c: &Carried, place: usize) -> bool {
-        !self.asks() && self.owner() == c.owner && self.field_seen(place)
+        !self.asks() && self.owner() == c.owner && self.field_seen(place) && self.is_ready(place)
     }
 
     /// What Escape shall give when a carried edit is opened again: what its field
@@ -524,7 +524,15 @@ impl Engine {
             return false;
         };
         let before = self.before_now(c, place);
-        if !self.has_room(c, place) || !self.enter_again(place) {
+        if !self.has_room(c, place) {
+            return false;
+        }
+        if !c.typed && !c.mixed && c.draft != c.before && (waited || before == c.draft) {
+            // News had come before, and the panel was told that the old text stays.
+            // That is over: it goes now, or the field holds it again.
+            self.tell(Effect::DraftLost(c.field));
+        }
+        if !self.enter_again(place) {
             return false;
         }
         let Some(e) = &mut self.edit else {
@@ -535,7 +543,7 @@ impl Engine {
             if c.typed || !waited {
                 self.show_draft(c, place);
             } else {
-                self.show_news(c, place, &before);
+                self.show_news(place, &before);
             }
         }
         self.mark_typed(c.typed);
@@ -567,12 +575,9 @@ impl Engine {
     }
 
     /// Nothing was typed into a carried edit, so its field shows what it holds now.
-    fn show_news(&mut self, c: &Carried, place: usize, now: &Value) {
+    fn show_news(&mut self, place: usize, now: &Value) {
         if !self.holds(place, now) {
             self.put(place, now.clone());
-        } else if c.draft != c.before {
-            // News have come before, and the panel heard that the old text stays.
-            self.tell(Effect::Changed(c.field, now.clone()));
         }
     }
 

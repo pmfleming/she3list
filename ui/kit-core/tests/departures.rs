@@ -652,6 +652,37 @@ fn an_edit_in_which_nothing_was_typed_comes_back_with_the_news() {
     });
 }
 
+/// Nothing was typed, and news came while the old A stayed in sight. Then the field
+/// holds A again. What the panel heard of A is over, and it is told so before it hears
+/// that the edit is open. The same if A goes, because the edit had been covered.
+#[test]
+fn an_old_text_that_nobody_typed_does_not_go_in_silence() {
+    for covered in [true, false] {
+        for last in [65, 68] {
+            let now = Cell::new(65);
+            let draw = |state| covered_by(state, holding(now.get()));
+            let mut e = start(panel(true, false), &draw);
+            turn(&mut e, 1, press(), &draw);
+            now.set(67);
+            let told = turn(&mut e, 2, Input::Act(Act::Show(StateId(1))), &draw);
+            assert!(!told.contains(&Effect::DraftLost(FIELD)));
+            assert_eq!(shown_and_before(&e), (Some(text(65)), Some(text(67))));
+            now.set(last);
+            let told = if covered {
+                turn(&mut e, 3, key(Key::F(1)), &draw);
+                turn(&mut e, 4, key(Key::Escape), &draw)
+            } else {
+                turn(&mut e, 3, Input::Act(Act::Show(StateId(1))), &draw)
+            };
+            let lost = told.iter().position(|x| *x == Effect::DraftLost(FIELD));
+            let open = told.iter().position(|x| *x == Effect::Editing(FIELD));
+            assert_eq!(lost.is_some(), covered || last == 65);
+            assert!(lost.is_none() || lost < open);
+            assert_eq!(e.is_changed(), !covered && last == 68);
+        }
+    }
+}
+
 /// B was typed and then the old A again. That counts as typed: the text stays, and
 /// Escape gives the news.
 #[test]
@@ -806,7 +837,7 @@ fn what_nobody_typed_is_not_kept_for_having_seen_news() {
         let told = turn(e, 4, key(Key::Escape), draw);
         assert_eq!(shown_and_before(e), (Some(text(67)), Some(text(67))));
         // The panel has heard last that the field shows A.
-        assert!(told.contains(&Effect::Changed(FIELD, text(67))));
+        assert!(told.contains(&Effect::DraftLost(FIELD)));
     });
 }
 
