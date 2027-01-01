@@ -169,7 +169,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     let keys = KeysLine {
         sign: Sign::Key,
         name: "Media keys".into(),
-        parts: vec![
+        keys: vec![
             key("Super"),
             key("Home"),
             KeyPart::Does(Sign::Back30, None),

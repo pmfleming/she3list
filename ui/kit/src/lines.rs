@@ -394,7 +394,7 @@ pub struct KeysLine {
     /// Its name.
     pub name: SharedString,
     /// The keys.
-    pub parts: Vec<KeyPart>,
+    pub keys: Vec<KeyPart>,
 }
 
 impl Component for KeysLine {
@@ -406,7 +406,7 @@ impl Component for KeysLine {
         let mut keys: Vec<&str> = Vec::new();
         // What a key does has no name here, only a sign. It is called after the key.
         let mut asleep = Vec::new();
-        for part in &data.parts {
+        for part in &data.keys {
             match part {
                 KeyPart::Key(key) => keys.push(key),
                 KeyPart::Does(_, None) => {}
@@ -431,7 +431,7 @@ impl RenderOnce for KeysLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let said = Self::said(&self);
         let colours = palette(cx);
-        let parts = self.parts.into_iter().map(|part| match part {
+        let keys = self.keys.into_iter().map(|part| match part {
             KeyPart::Key(key) => Chip::new(key, colours.ink_soft).into_any_element(),
             KeyPart::Does(name, asleep) => div()
                 .mr(px(9.))
@@ -464,7 +464,7 @@ impl RenderOnce for KeysLine {
                         .items_center()
                         .mr(space::GAP)
                         .gap(space::SMALL)
-                        .children(parts),
+                        .children(keys),
                 ),
         )
     }

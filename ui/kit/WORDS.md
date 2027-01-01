@@ -19,6 +19,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `note` | `SharedString` | A few quiet words beside the name or the value. |
 | `share` | `f32` | How much of a whole, from 0 to 1: of a line, of a time, of what is full. Its comment says of what. |
 | `values` | `Vec<(f64, SharedString)>` | Several of its values in words, each at its place along the line. |
+| `parts` | `[SharedString; 5]` | The pieces of one value that are edited one by one, as the numbers of an address. |
 | `ticks` | `Vec<(f32, SharedString)>` | Places along a line, each with its word. |
 | `guides` | `Vec<(f64, SharedString)>` | Lines across a chart at these heights, each with its word at the left. |
 | `mark` | `SeekMark` | A place on a line that stands out. |
@@ -34,6 +35,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
+| `keys` | `Vec<KeyPart>` | The keys that do something together, and what they do, from left to right. |
 | `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. What reports presses does so also while it sleeps. |
 | `locked` | `Reason` | Why it may not be used at all, or can only be read among things that can be set. If there is no reason, it is not locked. |
 | `away` | `bool` | The thing is out of reach, and fades. A picture that says so of a thing is `Piece::Away`. |
@@ -76,7 +78,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | Not | But |
 |---|---|
 | `actions` | `buttons` |
-| `letter`, `shortcut`, `hotkey`, `chord`, `keys` | `key` |
+| `letter`, `shortcut`, `hotkey`, `chord` | `key` |
 | `disabled`, `enabled`, `reason`, `why` | `asleep` |
 | `selected`, `active`, `current` | `chosen` |
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
@@ -160,7 +162,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| `parts` has two meanings | The numbers of an address in `AddressData`, and keys with their signs in `KeysLine`. |
 | The light in the colour of a tone | `lamp` in `RowData`, the second half of `state` in `PageHead`. |
 | What a press reports | `id`, and the component makes the `Part`. But `SwitchData` is given the whole `part`. |
 
@@ -181,6 +182,8 @@ until the owner has decided. A new component takes the word that is in the list 
 | `SeekData::ticks` | `Vec<f32>` | They have no words. |
 | `ChartData::mark` | `Option<f64>` | It only has a place, of the measure of the points. |
 | `Aside::signs` | `Vec<Sign>` | The words beside them say what they are. |
+| `Described::parts` | `Vec<Described>` | What a component draws that is told of or answers by itself. |
+| `Handles::parts` | `[(Sign, Rgba); 3]` | The stretches of a line between its handles. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |
 | `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |
 | `KeyPress::key` | `Key` | A key that was pressed, and not one that is drawn. |

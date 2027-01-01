@@ -220,14 +220,14 @@ impl Media {
             middle: false,
             on: false,
         };
-        let keys = self.model.keys();
-        let whys = self.why_no_keys(keys);
-        let keys = Self::buttons(keys.unwrap_or(none));
-        let mut parts = vec![KeyPart::Key("Super".into())];
+        let work = self.model.keys();
+        let whys = self.why_no_keys(work);
+        let does = Self::buttons(work.unwrap_or(none));
+        let mut keys = vec![KeyPart::Key("Super".into())];
         let names = ["Home", "End", "Insert"].into_iter();
-        for ((key, (sign, works)), why) in names.zip(keys).zip(whys) {
-            parts.push(KeyPart::Key(key.into()));
-            parts.push(KeyPart::Does(sign, why.filter(|_| !works)));
+        for ((key, (sign, works)), why) in names.zip(does).zip(whys) {
+            keys.push(KeyPart::Key(key.into()));
+            keys.push(KeyPart::Does(sign, why.filter(|_| !works)));
         }
         vec![
             card([FOLLOWS, SHORT_BAR]),
@@ -235,7 +235,7 @@ impl Media {
             Block::Card(vec![Line::Keys {
                 sign: Sign::Key,
                 name: self.words.show("Media keys"),
-                parts,
+                keys,
             }]),
         ]
     }

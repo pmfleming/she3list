@@ -523,7 +523,7 @@ impl<P: Looks> PanelView<P> {
                 }
                 .into_any_element()
             }
-            Line::Keys { sign, name, parts } => KeysLine { sign, name, parts }.into_any_element(),
+            Line::Keys { sign, name, keys } => KeysLine { sign, name, keys }.into_any_element(),
         })
     }
 

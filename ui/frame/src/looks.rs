@@ -263,7 +263,7 @@ pub enum Line {
         /// Its name.
         name: SharedString,
         /// The keys.
-        parts: Vec<KeyPart>,
+        keys: Vec<KeyPart>,
     },
 }
 

@@ -57,7 +57,7 @@ fn what_a_key_cannot_do_says_why() {
     let keys = KeysLine {
         sign: Sign::Bt,
         name: "In the bar".into(),
-        parts: vec![key("A"), KeyPart::Does(Sign::Play, why), key("B")],
+        keys: vec![key("A"), KeyPart::Does(Sign::Play, why), key("B")],
     };
     assert_eq!(words::<KeysLine>(&keys), "In the bar: A, B");
     let parts = KeysLine::describe(&keys).parts;
