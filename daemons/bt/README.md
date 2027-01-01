@@ -45,7 +45,11 @@ also while it waits for the bus or for obexd to start; `src/main.rs` is the prog
 around it, and `src/config.rs` says which folders it uses. Bugs that callers can see and that
 are left for now have a test each, whose name begins with `bug_`: `grep -rn "fn bug_"`.
 
-From a stop on nobody is answered any more, on D-Bus or on the socket. A stop has an end:
+From a stop on nobody is answered any more, on D-Bus or on the socket, and the daemon gives
+BlueZ and the devices no new orders by itself: no power after BlueZ came back, no connection
+again, no next step of an operation. It only ends what it has begun. What a caller has asked
+for and BlueZ has not answered is saved as it was asked, so that the next start does not undo
+it. A stop has an end:
 every wait has a limit, all of them together 30 seconds, and `TimeoutStopSec` of the unit is
 40. What did not end in time is in the log. When the connection to the session bus is lost,
 the daemon ends with an error and the unit starts it again. `.bt-daemon.sock.lock` stays in
