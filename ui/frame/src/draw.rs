@@ -211,7 +211,11 @@ impl<P: Looks> PanelView<P> {
                     head.switch = Some(SwitchData {
                         part: Part::Command(command.id.0),
                         name: data.name,
-                        position: data.on.map_or(Position::Unknown, position),
+                        position: match data.on {
+                            Some(on) => position(on),
+                            None if data.asleep.is_some() => Position::Unknown,
+                            None => Position::Doubt,
+                        },
                         asleep: data.asleep,
                         key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
@@ -687,6 +691,12 @@ impl<P: Looks> PanelView<P> {
                     lit: false,
                 };
                 let switch = Switch::new(data, reporter);
+                if look.page {
+                    let name = kit::sign(look.sign, size::SIGN, palette(cx).ink_soft);
+                    let both = div().flex().size_full().items_center().justify_center();
+                    let both = both.gap(px(14.)).child(name).child(switch);
+                    return (FieldShape::Page, both.into_any_element());
+                }
                 if look.key.is_empty() {
                     return (FieldShape::End, switch.into_any_element());
                 }

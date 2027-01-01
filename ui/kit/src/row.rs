@@ -276,7 +276,7 @@ impl Row {
 impl Component for Row {
     type Data = Self;
     const PURPOSE: &'static str = "A thing in the list.";
-    const SCENES: &'static [&'static str] = &["rows", "players", "picker"];
+    const SCENES: &'static [&'static str] = &["rows", "players", "picker", "doubts"];
 
     fn describe(row: &Self) -> Described {
         let data = &row.data;

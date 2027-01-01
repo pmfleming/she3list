@@ -26,6 +26,8 @@ pub enum Position {
     Mixed,
     /// Nobody can say.
     Unknown,
+    /// Nobody can say, and that is a warning: it may be on. All of it is amber.
+    Doubt,
 }
 
 /// The data of a switch.
@@ -67,7 +69,7 @@ impl Switch {
 impl Component for Switch {
     type Data = SwitchData;
     const PURPOSE: &'static str = "Turns one thing on or off.";
-    const SCENES: &'static [&'static str] = &["switches"];
+    const SCENES: &'static [&'static str] = &["switches", "doubts"];
 
     fn describe(data: &SwitchData) -> Described {
         let kind = Kind::Switch {
@@ -107,6 +109,7 @@ impl RenderOnce for Switch {
                 colours.ink_faint,
                 colours.view,
             ),
+            Position::Doubt => (gpui::rgba(0), colours.warn, colours.warn, colours.view),
             Position::Mixed => (
                 colours.control,
                 colours.accent,
@@ -124,6 +127,7 @@ impl RenderOnce for Switch {
             let ink = match data.position {
                 _ if asleep => colours.ink_faint,
                 Position::On => colours.on_accent,
+                Position::Doubt => colours.warn,
                 _ => colours.ink,
             };
             let place = div()
@@ -145,7 +149,7 @@ impl RenderOnce for Switch {
         let inner = size::SWITCH_WIDTH - space::HAIR * 2.;
         let edge = |knob| (size::SWITCH_HEIGHT - knob) / 2. - space::HAIR;
         let left = match data.position {
-            Position::Off => edge(width),
+            Position::Off | Position::Doubt => edge(width),
             Position::On => inner - width - edge(width),
             Position::Mixed | Position::Unknown => (inner - width) / 2.,
         };
