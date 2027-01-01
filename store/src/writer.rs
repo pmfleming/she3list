@@ -488,7 +488,12 @@ impl Writer {
         // However short the file was closed: what a service remembers, and what
         // it has queued, was about the one before.
         let before = self.last.replace(opened.file);
-        if before.is_some_and(|before| before != opened.file) {
+        let another = before.is_some_and(|before| before != opened.file);
+        {
+            let mut inner = shared.inner();
+            inner.without_log = opened.without_log || (inner.without_log && !another);
+        }
+        if another {
             let detail = "another file has taken the place of the database";
             shared.file_closed(Waiting::Opening, detail);
         }

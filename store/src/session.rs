@@ -129,7 +129,6 @@ impl Report {
         if record.reason.is_empty() || another {
             plan.reason.clone_into(&mut record.reason);
         }
-        add_new(&mut record.moved_aside, plan.strays);
         record.at_ms = files::now_ms();
         record.last_write_ms = record.last_write_ms.max(last_write_ms(layout));
         Ok(report)
@@ -338,6 +337,8 @@ pub(crate) struct Opened {
     pub(crate) file: Identity,
     /// The same for what the engine has open beside it.
     pub(crate) beside: Beside,
+    /// Its log was missing, and somebody who knew that has gone on without it.
+    pub(crate) without_log: bool,
     // Dropped after the database. `None` if nobody else may open the file.
     _session: Option<Lock>,
     _only: Only,
@@ -572,7 +573,8 @@ enum LogBeside {
 /// when it asked a person about them.
 ///
 /// A file that was put back with its own log has a log that nobody knows, and is
-/// read with it.
+/// read with it. Only if the store has gone on without this very log once, it is never read
+/// again, whatever lies beside it now.
 fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let opened = files::read_line::<Identity>(&layout.engine(), "file")?;
     let with = files::read_line::<Identity>(&layout.engine(), "log")?;
@@ -585,7 +587,9 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let same = opened == Some(main.identity) && !written_over;
     let log = log_beside(layout);
     let another = with.is_some_and(|with| Identity::of(&layout.log()).ok() != Some(with));
+    let given_up = given_up(layout)?;
     Ok(match log {
+        Some(log) if given_up.contains(&log.identity) => LogBeside::Strange(FOREIGN_LOG),
         Some(log)
             if (opened.is_some_and(|opened| opened != main.identity)
                 && with.is_none_or(|with| with == log.identity))
@@ -599,6 +603,21 @@ fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
         None if same && another && emptied.is_none() => LogBeside::Missing,
         _ => LogBeside::Fits,
     })
+}
+
+/// The logs without which the store has opened this database, or one before it.
+fn given_up(layout: &Layout) -> io::Result<Vec<Identity>> {
+    let known = files::read_record(&layout.engine())?;
+    let named = known.iter().filter(|(name, _)| name == GIVEN_UP);
+    Ok(named.filter_map(|(_, log)| log.parse().ok()).collect())
+}
+
+/// Whether the log beside the database, or where that was, is known not to be the one that
+/// the store has written. Who deletes the database must not delete that one with it.
+fn has_foreign_log(layout: &Layout) -> io::Result<bool> {
+    let with = files::read_line::<Identity>(&layout.engine(), "log")?;
+    let log = log_beside(layout).map(|log| log.identity);
+    Ok(log.is_some() && with.is_some() && log != with)
 }
 
 /// The database has everything, and nothing is missing if its log is not there at the
@@ -660,6 +679,8 @@ pub(crate) fn marked(layout: &Layout) -> bool {
 const UNFINISHED: &str = "a writer was killed; waiting until a process that has the database \
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
+/// The name of a line in `.engine`, one for each of them.
+const GIVEN_UP: &str = "given_up";
 const REPLACED: &str = "another file took the place of the database while it was being opened";
 const LOG_REPLACED: &str = "the log that the others have open was deleted or replaced";
 const STRANGE_LOG: &str = "another file was put in the place of the database, and the log of \
@@ -874,29 +895,27 @@ pub(crate) fn open(
     let mut distrusted = wish.distrusted;
     let (mut check, mut diagnosis) = (Check::NotDone, Diagnosis::EngineFails);
     let mut why = String::new();
-    let mut strays = Vec::new();
-    let log = match judged {
-        Some(judged) if alone => log_of(layout, judged.mark)?,
-        _ => LogBeside::Fits,
+    let look_beside = || match judged {
+        Some(judged) if alone => log_of(layout, judged.mark),
+        _ => Ok(LogBeside::Fits),
     };
+    let mut log = look_beside()?;
+    if matches!(log, LogBeside::Strange(_)) && !matches!(chosen, Chosen::Nothing | Chosen::Keep) {
+        // Nobody has looked at this database without that log yet. It may be sound, and then
+        // it stays, whatever was chosen. Its own log may be missing as well.
+        files::part(&main)?;
+        log = look_beside()?;
+    }
+    let mut beside_it = log_beside(layout).map(|log| log.identity);
     // A check does not find that out. Only who was asked about that, and wants to try again,
     // has heard of it: whoever was asked about something else hears it now, and when the
     // store looks again by itself, it keeps asking.
     let heard = request == Some(Request::TryAgain) && wish.answers == Some(Diagnosis::MissingLog);
-    let mut incomplete = matches!(log, LogBeside::Missing) && !heard;
-    if let LogBeside::Strange(strange) = log
-        && matches!(chosen, Chosen::Nothing | Chosen::Keep)
-    {
+    let mut missing = matches!(log, LogBeside::Missing);
+    if let LogBeside::Strange(strange) = log {
         (check, diagnosis, why) = (Check::Unclear, Diagnosis::ForeignLog, strange.into());
-    } else {
-        if matches!(log, LogBeside::Strange(_)) {
-            // Nobody has looked at this database without that log yet. It may be
-            // sound, and then it stays, whatever was chosen.
-            strays = files::part(&main)?;
-        }
-        if let Some(unread) = meet_engine(layout, session, version)? {
-            (check, diagnosis, why) = (Check::Unclear, Diagnosis::OtherEngine, unread);
-        }
+    } else if let Some(unread) = meet_engine(layout, session, version)? {
+        (check, diagnosis, why) = (Check::Unclear, Diagnosis::OtherEngine, unread);
     }
     judged = seen_again(&main, judged)?;
     let mut refusals = 0;
@@ -951,7 +970,7 @@ pub(crate) fn open(
                         (check, diagnosis) = (Check::Unclear, Diagnosis::Distrusted);
                         why = DISTRUSTED.into();
                     }
-                    Ok(()) if incomplete => {
+                    Ok(()) if missing && !heard => {
                         (check, diagnosis) = (Check::Unclear, Diagnosis::MissingLog);
                         why = MISSING_LOG.into();
                     }
@@ -988,6 +1007,8 @@ pub(crate) fn open(
                     None => None,
                 };
                 config.faults.replace(Fault::ReplaceBeforeOpening, &main)?;
+                let log = layout.log();
+                config.faults.replace(Fault::LogBeforeOpening, &log)?;
                 let Some(Sight { mark, .. }) = judged else {
                     return Err(NotOpened::new(Waiting::Opening, REPLACED));
                 };
@@ -1029,7 +1050,12 @@ pub(crate) fn open(
                     still_there()?;
                     let beside = layout.beside_open();
                     if alone {
-                        settle_in(layout, &database, version, (expected, beside))?;
+                        // The log came back after it was missed, or has gone since it was
+                        // seen. What was decided was about the other case.
+                        if log_beside(layout).map(|log| log.identity) != beside_it {
+                            return Err(EngineError::Other(REPLACED.into()));
+                        }
+                        settle_in(layout, &database, version, (expected, beside), missing)?;
                         // The log is empty, whatever the last writer left.
                         if let Some(together) = &together {
                             together.turn.note(false)?;
@@ -1071,6 +1097,7 @@ pub(crate) fn open(
                             // one, the first tick notices.
                             file: expected,
                             beside,
+                            without_log: missing,
                             _session: session,
                             _only: only,
                         });
@@ -1127,7 +1154,6 @@ pub(crate) fn open(
                     reason: &why,
                     choice,
                     judged,
-                    strays: &strays,
                 };
                 let done = match action {
                     Action::Restore => restore(layout, &plan, faults),
@@ -1157,7 +1183,7 @@ pub(crate) fn open(
                 (chosen, damage) = (Chosen::Nothing, Damage::Ask);
                 if done {
                     (check, distrusted, refusals) = (Check::NotDone, false, 0);
-                    incomplete = false;
+                    (missing, beside_it) = (false, None);
                 }
             }
             Action::AwaitChoice => {
@@ -1228,12 +1254,13 @@ fn meet_engine(
 
 /// What the first process to have the file does for those that follow, while
 /// it is still alone: empty the log and say which engine is in use, and with which
-/// files.
+/// files. If the log of the last time is missing, it is never read again, also if it comes back.
 fn settle_in(
     layout: &Layout,
     database: &Database,
     version: &str,
     (file, beside): (Identity, Beside),
+    without_log: bool,
 ) -> Result<(), EngineError> {
     let connection = database.connect()?;
     engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
@@ -1242,6 +1269,13 @@ fn settle_in(
     let mut lines = vec![("version", version.to_owned()), ("file", file.to_string())];
     let named = BESIDE.into_iter().zip(beside);
     lines.extend(named.filter_map(|(name, file)| Some((name, file?.to_string()))));
+    let mut logs = given_up(layout)?;
+    if without_log {
+        logs.extend(files::read_line::<Identity>(&layout.engine(), "log")?);
+        // If this is not the first attempt, that one is the new log by now.
+        logs.retain(|log| Some(*log) != beside[0]);
+    }
+    lines.extend(logs.iter().map(|log| (GIVEN_UP, log.to_string())));
     files::write_record(&layout.engine(), &lines)?;
     Ok(())
 }
@@ -1336,8 +1370,6 @@ struct Plan<'a> {
     choice: Option<Chose>,
     /// The database that is replaced. No other one is touched.
     judged: Option<Sight>,
-    /// What lay beside it and belongs to an earlier one. It was moved aside.
-    strays: &'a [PathBuf],
 }
 
 /// Put the newest good snapshot in the place of the database, and move aside
@@ -1419,6 +1451,9 @@ fn clear_the_place(
         return Err(EngineError::Other(REPLACED.into()));
     };
     if delete {
+        if has_foreign_log(layout)? {
+            files::part(main)?;
+        }
         files::delete_taken(main, stamp, contents_too, faults)?;
         for path in &report.record.moved_aside {
             files::remove_member(path)?;

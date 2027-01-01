@@ -332,7 +332,9 @@ files stay beside the new one until somebody removes them:
 `she3list.<namespace>.db.unreadable-<time>`, and with the same beginning its log,
 `...-wal`. To look at one, copy both and open the copy; the last transactions may be in the
 log only. It deletes one thing on its own: what a namespace may not keep, which is snapshots
-for all but the default setting, and with `Copies::Never` the rejected files too.
+for all but the default setting, and with `Copies::Never` the rejected files too. A log that
+lay beside a database and was not its own, `she3list.<namespace>.db.foreign-<time>-wal`, it never
+deletes: `FileHealth::foreign_logs` has the names.
 
 If the engine crashes on the file every time, nobody can tell whether the file is damaged.
 The health calls that `Unclear`. It is never given up without a person, whatever `copies`

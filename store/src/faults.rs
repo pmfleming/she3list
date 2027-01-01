@@ -16,7 +16,9 @@ pub enum Fault {
     /// Another file, which the test has put beside the database with the ending
     /// `.other`, takes its place after the check and before it is opened.
     ReplaceBeforeOpening,
-    /// The same as soon as it is open.
+    /// The log of the database, which the test has moved to the same place, comes back then.
+    LogBeforeOpening,
+    /// The other database takes its place as soon as that is open.
     ReplaceAfterOpening,
     /// The same after the check, before the replacement of a damaged database
     /// begins.

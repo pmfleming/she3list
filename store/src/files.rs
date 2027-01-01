@@ -32,6 +32,11 @@ pub(crate) struct Layout {
 /// Part of the name of every file that was rejected and kept.
 pub(crate) const SET_ASIDE: &str = ".unreadable-";
 
+/// Part of the name of a log that lay beside a database and was not its own. It never has the
+/// name of a log of anything that is there, so nothing reads it, and the store deletes none:
+/// what is in it may be nowhere else.
+const FOREIGN: &str = ".foreign-";
+
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
 
@@ -761,18 +766,48 @@ pub(crate) fn delete_taken(
     Ok(())
 }
 
-/// Move aside what belongs to a database without the database itself, because it
-/// belongs to another one. The answer is the new names.
-pub(crate) fn part(main: &Path) -> io::Result<Vec<PathBuf>> {
+/// Move aside the log that lies beside a database and does not belong to it, and what the
+/// engine has made for that log.
+pub(crate) fn part(main: &Path) -> io::Result<()> {
+    let name = |stamp: i64, suffix| beside(main, &format!("{FOREIGN}{stamp}{suffix}"));
     let mut stamp = now_ms();
-    while !set_aside(main, stamp)?.is_empty() {
+    while !only_present(&SIDE_FILES.map(|suffix| name(stamp, suffix)))?.is_empty() {
         stamp += 1;
     }
     for suffix in SIDE_FILES {
-        move_one(main, stamp, suffix)?;
+        let source = beside(main, suffix);
+        if present(&source)? {
+            rename_new(&source, &name(stamp, suffix))?;
+        }
     }
-    main.parent().map_or(Ok(()), sync_directory)?;
-    set_aside(main, stamp)
+    let log = name(stamp, SIDE_FILES[0]);
+    tracing::warn!(log = %log.display(), "a log that is not the one of the database is kept apart");
+    main.parent().map_or(Ok(()), sync_directory)
+}
+
+/// What `part` has moved, now or earlier, and is still there.
+pub(crate) fn parted(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let main = beside(&layout.main(), FOREIGN);
+    let known = |path: &PathBuf| {
+        let rest = path.to_str()?.strip_prefix(main.to_str()?)?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0 && SIDE_FILES.contains(&&rest[digits..])).then_some(())
+    };
+    let mut found = entries(&layout.directory)?;
+    found.retain(|path| known(path).is_some());
+    found.sort();
+    Ok(found)
+}
+
+/// Of these only the logs.
+pub(crate) fn foreign_logs(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let mut found = parted(layout)?;
+    found.retain(|path| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .ends_with(SIDE_FILES[0].as_bytes())
+    });
+    Ok(found)
 }
 
 /// What a move that was not finished has moved. Its name was free when it was

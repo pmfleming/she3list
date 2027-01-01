@@ -170,6 +170,8 @@ pub(crate) struct Inner {
     pub(crate) broken: Option<Broken>,
     /// What that person has asked for.
     pub(crate) asked: Option<Asked>,
+    /// The database that is open, or was last, was opened without its log.
+    pub(crate) without_log: bool,
     /// Damage met outside the writer thread.
     pub(crate) damage: Option<String>,
     /// Something other than a job wants the writer's attention.
@@ -270,6 +272,7 @@ impl Shared {
                 detail: "the database is being opened".into(),
                 broken: None,
                 asked: None,
+                without_log: false,
                 damage: None,
                 attention: false,
                 snapshot_requests: Vec::new(),

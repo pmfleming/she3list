@@ -40,6 +40,13 @@ pub struct FileHealth {
     pub last_snapshot: Option<SnapshotRecord>,
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
+    /// This process has opened it without its log: that was missing, and whoever was asked
+    /// about it chose to try again. The changes that were only in there are lost. This is so
+    /// until another database takes its place.
+    pub without_log: bool,
+    /// Logs that lay beside it and were not its own. None of them was read, and the store
+    /// keeps them all, whatever `copies` says, because what is in them may be nowhere else.
+    pub foreign_logs: Vec<PathBuf>,
 }
 
 /// The state of what this process uses. If every namespace has a file of its
@@ -61,16 +68,18 @@ pub struct StoreHealth {
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
     /// Rejected files kept for inspection. The store does not delete them, except
-    /// for a namespace that may keep nothing ([`Copies::Never`]).
+    /// for a namespace that may keep nothing ([`Copies::Never`]). There it still keeps
+    /// [`FileHealth::foreign_logs`].
     pub set_aside: Vec<PathBuf>,
     /// One for each file: one, or as many as there are namespaces.
     pub files: Vec<FileHealth>,
 }
 
 fn of_file(shared: &Shared) -> FileHealth {
-    let (open, detail, broken) = {
+    let (open, detail, broken, without_log) = {
         let inner = shared.inner();
-        (inner.open, inner.detail.clone(), inner.broken.clone())
+        let (detail, broken) = (inner.detail.clone(), inner.broken.clone());
+        (inner.open, detail, broken, inner.without_log)
     };
     FileHealth {
         path: shared.layout.main(),
@@ -80,6 +89,8 @@ fn of_file(shared: &Shared) -> FileHealth {
         broken,
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
+        without_log,
+        foreign_logs: files::foreign_logs(&shared.layout).unwrap_or_default(),
     }
 }
 
@@ -113,6 +124,8 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
         .flat_map(|layout| {
             [layout.directory.clone(), layout.snapshots()]
                 .map(|place| files::set_aside_in(layout, &place).unwrap_or_default())
+                .into_iter()
+                .chain([files::parted(layout).unwrap_or_default()])
         })
         .flatten()
         .collect();

@@ -284,6 +284,16 @@ it checks the file, or while it replaces it. This is what the store does about i
   neither and asks. If the person then chooses anything but to try again, only the log is set
   aside, and the file is checked by itself. A log that the store does not know came with the
   file, and is read.
+- **A foreign log is kept, always.** It is renamed to `she3list.<namespace>.db.foreign-<time>-wal`,
+  a name that nothing opens, and the store deletes none, with `Copies::Never` neither: what is in it
+  may be nowhere else, and who chose an empty start has chosen it for the database. Also if that is
+  deleted in the same recovery. `FileHealth::foreign_logs` names them, and `set_aside` does too, so
+  whoever wipes deletes them with the rest. How long they stay has not been decided.
+- **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
+  (`given_up`). If it comes back, the database has been written since, and the log would put old pages
+  over new ones, so it is foreign, also if the database looks as if the two had been put back together.
+  If it comes back before the store has opened the database without it, it is simply read.
+  `FileHealth::without_log` says which of the two it was, so nobody has to guess from his answer.
 - **After an orderly end there is no log.** With a file for each namespace the store empties it
   when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
   way and starts it again is not asked anything.
@@ -387,6 +397,7 @@ is what each of them promises:
 | `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
 | `RestoreSnapshot` | if there is a good one | only if there is a good one from before | the same | the same |
 | `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
+| A log beside it that is not its own | is set aside and never deleted | the same | the same | the same |
 | For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
 - **`AskEachTime` decides nothing in advance.** No look at the file, no restart, and no
