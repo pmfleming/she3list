@@ -168,8 +168,8 @@ pub(super) async fn large_catalog(session: &Session) -> Result<(usize, String)> 
     let baseline = support::call(&proxy, "applications.query", params.clone()).await?;
     ensure!(baseline["ok"] == true, "baseline query");
     let policy = app_api::methods::Method::parse("applications.query")
-        .context("query policy")?
-        .policy();
+        .and_then(|method| method.policy())
+        .context("query policy")?;
     let limit = policy.result_bytes;
     let bytes = limit - serde_json::to_vec(&baseline)?.len() - 64 * 1024;
     let comment = "é🦀".repeat(bytes / 6) + &"x".repeat(bytes % 6);

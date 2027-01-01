@@ -63,6 +63,7 @@ does. All others need work that is not done unless a document says so.
 | When the history is damaged at the start, the person is asked each time. The daemon starts with no history, and the panel offers three choices: delete the damaged one, keep it aside, or try again. Until the choice is made nothing is recorded. | 31 Dec 2026 |
 | Deleting a single entry takes it out of the list and does not overwrite its text. The text may stay in the database file until something else is written there. The panel and the documents say so. There is no moment after a deletion in which a copy is not recorded. | 31 Dec 2026 |
 | "Wipe everything" starts a new file and also removes the folders that an earlier "reset store" moved aside. After a wipe no copied text is left anywhere the daemon put it. | 31 Dec 2026 |
+| A wipe also clears what is on the clipboard at that moment. After a wipe nothing can be pasted, and nothing from before the wipe can come back into the history. | 31 Dec 2026 |
 | The plain-text history folder of the earlier daemon stays where it is. The new daemon starts empty, does not mention the folder, and a wipe does not touch it. | 31 Dec 2026 |
 
 ## The application daemon
@@ -91,6 +92,7 @@ does. All others need work that is not done unless a document says so.
 | Escape in a panel's list closes the panel. An open page is folded away first. Built; the contract is `kit.focus.escape`. | 31 Dec 2026 |
 | Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
 | Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
+| Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs have to be checked again with the new types. | 1 Jan 2027 |
 
 ## Every panel
 
@@ -103,6 +105,10 @@ does. All others need work that is not done unless a document says so.
 | Dark only for version 1. A light set of colours can follow. | 31 Dec 2026 |
 | Shortcuts as drawn: Super I opens the Tray, Super O Audio, Super F1 Messages, Super comma goes to a pop-up. | 31 Dec 2026 |
 | Words are never coloured. A small amber sign stands before a countdown, and before "Blocked", "Held" and "Limited" at the end of a row. The kit and the pictures of every panel change. This differs from the drawing. | 31 Dec 2026 |
+| Everything that can be asleep says why. Built. In the kit the compiler holds it. That a panel gives the engine the reason, only tests hold. | 1 Jan 2027 |
+| A reason has at most 8 words. A name that is filled in counts as one, and there is no lower limit. Reasons that were longer are reworded. Built. A sentence that is too long does not compile. One that becomes too long with another inside it is drawn, and the tests find it. | 1 Jan 2027 |
+| In the kit a list of buttons is called `buttons`, and the key that presses something is called `key`. Built. Two lists keep the name of their place, `inside` the search box and the `seats` of a page. | 1 Jan 2027 |
+| In the kit the word for an amount from 0 to 1 is `share`. Built. | 1 Jan 2027 |
 
 ## Media
 

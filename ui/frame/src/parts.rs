@@ -93,6 +93,7 @@ pub fn pick(words: &mut Words, names: &[&str], chosen: u32, layout: Layout) -> C
         id: OptionId(at as u32),
         name: words.label(name),
         asleep: false,
+        why: None,
     });
     Control::Pick {
         options: options.collect(),

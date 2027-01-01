@@ -13,6 +13,8 @@ use tokio::{
 };
 use zbus::OwnedVariant;
 
+use bar_api::status::media::operation;
+
 use crate::{
     model::{MediaControlMode, MediaPlayer, MediaState},
     state::StateStore,
@@ -142,7 +144,7 @@ impl MediaService {
         let method = operation_method(operation)?;
         let connection = self.connection().await?;
         let selected = resolve_player(&connection, player_id).await?;
-        if operation == "raise" {
+        if operation == operation::RAISE {
             raise_player(&connection, &selected).await?;
         } else {
             call_player(&connection, &selected, method, &()).await?;
@@ -587,16 +589,16 @@ fn select_active_player(players: &[MediaPlayer]) -> Option<&MediaPlayer> {
         .or_else(|| players.first())
 }
 
-fn operation_method(operation: &str) -> Result<&'static str> {
-    match operation {
-        "raise" => Ok("Raise"),
-        "play-pause" => Ok("PlayPause"),
-        "play" => Ok("Play"),
-        "pause" => Ok("Pause"),
-        "stop" => Ok("Stop"),
-        "next" => Ok("Next"),
-        "previous" => Ok("Previous"),
-        _ => bail!("unsupported media operation: {operation}"),
+fn operation_method(name: &str) -> Result<&'static str> {
+    match name {
+        operation::RAISE => Ok("Raise"),
+        operation::PLAY_PAUSE => Ok("PlayPause"),
+        operation::PLAY => Ok("Play"),
+        operation::PAUSE => Ok("Pause"),
+        operation::STOP => Ok("Stop"),
+        operation::NEXT => Ok("Next"),
+        operation::PREVIOUS => Ok("Previous"),
+        _ => bail!("unsupported media operation: {name}"),
     }
 }
 

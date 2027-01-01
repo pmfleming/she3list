@@ -7,7 +7,7 @@ layer-shell windows on Hyprland.
 |---|---|
 | `design/` | Tokens, icons and the font, and where they come from. |
 | `ui/platform` | Everything between GPUI and Hyprland: bars, panels, the keyboard, global shortcuts, monitors. |
-| `ui/kit` | The components. Plain data in, events out. |
+| `ui/kit` | The components. Plain data in, events out. All of them are in its `COMPONENTS.md`, how one is written in `WRITING.md`, the words for their fields in `WORDS.md`. |
 | `ui/kit-core` | The keyboard engine: every rule about keys, focus, drafts, questions and messages. Pure Rust with nothing else in it, see its `ENGINE.md`; its contracts stand on the code, see `SPECS.md`. |
 | `ui/client` | The connection to a daemon: typed requests and events, on `async-io`. No GPUI in it. |
 | `ui/client-gpui` | Between that and a panel: answers and events on GPUI's thread. |
@@ -43,6 +43,10 @@ gallery ► kit, sample, the panels
   pressed, pointed at or typed. What a press means, where the focus goes, drafts
   and modes belong to `kit-core`. `ui/kit/src/seam.rs` lists what is
   connected, type by type.
+- **A component says what it is in one place.** `Component::describe` in
+  `ui/kit/src/declare.rs` turns its data into what kind of thing it is, its name, its
+  state, why it sleeps, and what it reports. What assistive technology is told, what a
+  press reports and `ui/kit/COMPONENTS.md` all come from there.
 - **The frame does not decide either.** It turns GPUI's events into the engine's
   inputs and draws the engine's state. If the screen does something the engine did
   not say, that is a fault in `ui/frame`, and the parity test is there to find it.
@@ -50,7 +54,8 @@ gallery ► kit, sample, the panels
   points for bytes, scrolling, and which text box has GPUI's focus.
 - **A panel** implements three traits: the engine's `Host` (draw a state, hear
   what happened) and `Texts` (its words), and the frame's `Looks` (signs, pictures,
-  the order of its cards). `ui/panels/media` is the example to copy, see below.
+  the order of its cards, and which of its sentences are reasons). `ui/panels/media` is
+  the example to copy, see below.
 - **The shell runs once** for each compositor. It holds a lock on
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
@@ -59,6 +64,13 @@ gallery ► kit, sample, the panels
   `status` never tells what was typed.
 - **No panel is connected to its daemon yet.** What it takes is there, see "Talking to a
   daemon". `ui/shell/src/daemons.rs` says where the connections go.
+- **What sleeps says why.** What cannot be used now sleeps, and nothing in the kit can sleep
+  without a `Reason` (`ui/kit/src/reason.rs`). `because!("{} is not joined")` makes one and
+  does not compile one of more than 8 words. A panel keeps it with `Words::why` and gives the
+  engine the label. The engine holds that a thing sleeps and why in two places, so there a
+  panel can still forget the reason: the frame then draws "… is not available", and the
+  reason says of itself that it is missing. The tests fail on it, and a running shell writes it
+  into its log, once for each thing.
 - **Nobody takes the keyboard by accident.** A window that wants the keyboard
   needs a `KeyboardPermit`, and that exists only when `SHE3LIST_KEYBOARD=take` is
   set. The unit that starts the finished shell sets it. A program started by hand
@@ -108,20 +120,21 @@ here never go into the same `cargo build` that is installed, nor `cargo test`.
 
 ## Talking to a daemon
 
-`client::Client` is one connection to one daemon, for any crate in `api/`. `client-gpui`
+`client::Client` is one connection to one daemon, for any crate in `api/`. It knows the
+daemon as a type, so a method of another daemon does not compile (see below). `client-gpui`
 has what a panel needs on top of it: a `Daemon`, which the shell starts and keeps, and a
 `Line`, which the panel's `Source` holds.
 
 ```rust
 // In the shell, once for each daemon. The daemons take few connections: share it.
-let apps = Daemon::start(Options::new(app_api::API, session_socket(app_api::SOCKET)?), cx);
+let apps = Daemon::start(Options::session(AppDaemon)?, cx);
 
 // Where the panel's view is made. `tell` is the panel's own function for news.
 let view = cx.weak_entity();
 let tell = move |news, cx: &mut App| {
     let _ = view.update(cx, |view, cx| panel::tell(view, &news, cx));
 };
-let line = Line::new(&apps, tell, cx);
+let line: Line<AppDaemon, News> = Line::new(&apps, tell, cx);
 
 // In the source. Neither waits.
 line.follow(&[stream::APPLICATIONS], Event::parse, |line, update| …);
@@ -131,6 +144,18 @@ line.ask::<methods::Refresh>(&params, Duration::from_secs(5), |result| Some(News
 `ui/client-gpui/tests/source.rs` is a whole panel with such a source, to copy from.
 Reading, JSON and types are worked on in the background; only `news` and the panel run on
 GPUI's thread. A flood of events leaves time for everything else there.
+
+**Only the daemon's own methods** go down a line. `declare_api!` writes down for each method
+who answers it (`CallTo`), and `ask` and `Client::call` take no other:
+
+```rust
+line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
+// error[E0277]: `AppDaemon` does not answer the method `clip_api::methods::HistoryRevision`
+```
+
+Bar's five daemons share one protocol and are five types: `bar_api::BarDaemon`,
+`PowerDaemon` and so on. Streams are names, not types: the daemon refuses one of another
+daemon while the program runs (`Update::Refused`).
 
 **A subscription** says everything a panel has to know, in this order:
 
@@ -217,8 +242,16 @@ The flake builds the dependencies by themselves and keeps them. The first
 `nix build` took 15 minutes on a busy laptop, and one after a small change in
 `ui/kit` 25 seconds.
 
-- **Components** are tested with `#[gpui::test]`: what they report, and all of the
-  text field.
+- **Components** are tested with `#[gpui::test]`: what they report, what they say of
+  themselves, what a screen reader hears of it, and all of the text field.
+- **The rules of the kit** are held by the compiler, by Clippy and by tests.
+  `ui/kit/WRITING.md` lists them. `ui/clippy.toml` says what only one place may call, and binds
+  every crate below `ui`, and no daemon.
+- **What is drawn** writes itself down while a test watches (`ui/kit/src/drawn.rs`). In every
+  scene, and after every step in a panel, the tests compare that with what a screen reader
+  is told, and look whether all that sleeps has a proper reason, seen or not.
+- **`ui/kit/COMPONENTS.md`** is written from what the components say. After a change there:
+  `KIT_KEEP=1 ./dev cargo test --locked -p gallery --test components`.
 - **Parity** (`ui/frame/tests/parity`) puts a panel into a GPUI window and works it
   with real keys, a real pointer and GPUI's clock, with the bare engine beside it.
   After every step both engines must be the same down to their private state, must
@@ -267,18 +300,21 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    `chance.rs` check that after every event.
 3. **Tests of the core**: `promises.rs` has one for every promise, by its name, and
    `chance.rs` checks them after random events.
-4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence,
-   `panel.rs` the `Host`, `face.rs` the `Looks`, `source.rs` the trait behind which the
-   daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
+4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence, the
+   reasons among them with `because!`, `panel.rs` the `Host`, `face.rs` the `Looks`,
+   `source.rs` the trait behind which the daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
    There is one way from a change to the screen, `Media::after`: send what is asked,
    then `redrawn`, which compares the record with what the engine has and answers with
    `Follow`, `Rows` or `Show`.
-5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery.
+5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery, as
+   [`ui/kit/WRITING.md`](kit/WRITING.md) says. Look into `ui/kit/COMPONENTS.md` first.
 6. **The gallery**: a line in `ui/gallery/src/scenes.rs` for its states. Compare them with
    the design's drawings in private (`tests/reference.rs`).
 7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the
    made-up daemon, and random play after which the record, the engine and the screen
-   must say the same.
+   must say the same. Call `frame::unsaid::watch` before the panel is opened. After every step
+   `frame::unsaid::nothing_unsaid` says what sleeps without a proper reason, and `tree::apart`
+   (`ui/kit/tests/tree`) what is told and was not put on, or the other way round.
 8. **The shell**: a line in `ui/shell/src/panels.rs`, and a script in `ui/nested/tests`.
 9. The workspace finds the crates by their folders. Name them in `ui/default.nix`, in the
    commands of this file and the root `README.md`, and give the core `overflow-checks` in
@@ -289,6 +325,21 @@ What to know about the engine before you begin:
 - `Act::Follow` changes rows, values, names and what sleeps, but it cannot add a
   command or a tab, and it leaves the field alone on which the marker is. A value that
   the daemon decides must be put there with `Act::Put` (`Media::truth`).
+- Whatever has `asleep` or `off` also has `why`. The type does not ask for it, the tests do.
+  The engine says the reason of a command, a field and a tab when it is pressed. It
+  does not say that of a tab without a key (`Chord::None`), whose press it ignores while it
+  sleeps, nor that of an option or of the search box. Those are told by the kit, in a tip and
+  to assistive technology. Whether the button of the settings sleeps it does not ask: it opens
+  them.
+- A reason is kept with `Words::why` or `Words::why_of`. One that is kept with `Words::label`
+  compiles and is drawn, and it is a missing one. That is found only once the scenes of the
+  panel are in the gallery, and its own tests ask `nothing_unsaid` after each step. So look at
+  both when a panel arrives that was written before there was the rule. If the panel draws the
+  data of a component with a function of its own, that has to call `said` and `put_on`.
+- A panel written before an amount from 0 to 1 was called `share` does not compile until its
+  names are changed: in `SliderData` `at` is `share` and `several` is `shares`, in `SeekData`
+  `now` is `share`, and in `StatusData` and `ToastData` `left` is `share`. `FieldLook::several`
+  holds values and keeps its name.
 - A field whose value is not a draft but a request has `acts: true`.
 - What a panel answers to an effect that waits for no answer comes after everything
   else. Do not compute it from what may have changed by then.
@@ -379,8 +430,8 @@ These have no test, so look at them when GPUI moves:
 
 ## Decided for every panel
 
-The owner decided these on 31 December 2026. They are not built unless a line says so.
-The full list is in `docs/decisions.md`.
+The owner decided these on 31 December 2026, the last one on 1 January 2027. They are not
+built unless a line says so. The full list is in `docs/decisions.md`.
 
 - **A daemon that goes away:** the panel keeps its last data for about a second and
   only then says that the data is not available, so a quick restart is not seen.
@@ -394,6 +445,8 @@ The full list is in `docs/decisions.md`.
   goes to a pop-up.
 - **A database that cannot be opened:** the shell tells the person and offers to restore
   the last snapshot, to start empty, or to wait.
+- **What cannot be used now** says why, in at most 8 words, a name that is filled in counted
+  as one. Built.
 
 ## Gaps still open
 
@@ -411,7 +464,7 @@ The full list is in `docs/decisions.md`.
 | Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
 | Wiping secrets from memory | The field keeps them in ordinary strings, and so does GPUI on the way to it. |
-| A screen reader | Roles and labels are set. Nobody has tried it. |
+| A screen reader | Roles, names, states and reasons are set, and a press by it reaches the engine. Nobody has tried it. It is not told where the marker of the keyboard is: that is the engine's, and GPUI's focus does not go with it. |
 
 ## Known risks upstream
 

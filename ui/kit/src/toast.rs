@@ -4,11 +4,12 @@
 //! the panel for notifications.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::Icon;
 use crate::ring::Ring;
 use crate::row::tone_colour;
@@ -35,14 +36,15 @@ pub struct ToastData {
     /// How it sounds; [`Tone::Warn`] also colours the edge.
     pub tone: Tone,
     /// Its buttons.
-    pub actions: Vec<ButtonData>,
-    /// How much of its time is left, 0 to 1. Nothing for one that stays.
-    pub left: Option<f32>,
+    pub buttons: Vec<ButtonData>,
+    /// The share of its time that is left, 0 to 1. Nothing for one that stays.
+    pub share: Option<f32>,
     /// The keyboard is on it.
     pub marked: bool,
 }
 
-/// Draws a [`ToastData`].
+/// A card that comes up by itself: who, when, what, and at most two buttons. Draws a
+/// [`ToastData`].
 #[derive(IntoElement)]
 pub struct Toast {
     data: ToastData,
@@ -59,9 +61,28 @@ impl Toast {
     }
 }
 
+impl Component for Toast {
+    type Data = ToastData;
+    const PURPOSE: &'static str =
+        "A card that comes up by itself: who, when, what, and at most two buttons.";
+    const SCENES: &'static [&'static str] = &["toasts"];
+
+    fn describe(data: &ToastData) -> Described {
+        let kind = Kind::Message {
+            name: data.name.clone(),
+            text: data.text.clone(),
+            tone: data.tone,
+        };
+        Described::new(kind)
+            .is(State::Marked, data.marked)
+            .reports(Reports::Press(Part::Row(data.id)))
+    }
+}
+
 impl RenderOnce for Toast {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self.data);
         let Self { data, reporter } = self;
         let ground = if data.marked {
             colours.chosen
@@ -96,13 +117,7 @@ impl RenderOnce for Toast {
                     .flex()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(
-                        div()
-                            .text(name)
-                            .min_w_0()
-                            .truncate()
-                            .child(data.name.clone()),
-                    )
+                    .child(div().text(name).min_w_0().truncate().child(data.name))
                     .child(
                         div()
                             .flex_none()
@@ -119,14 +134,14 @@ impl RenderOnce for Toast {
                     .text_ellipsis()
                     .child(data.text),
             );
-        let left = data.left;
-        let last = data.actions.len().saturating_sub(1);
-        let actions = data.actions.into_iter().enumerate().map(|(at, action)| {
-            let button = Button::new(action, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
+        let share = data.share;
+        let last = data.buttons.len().saturating_sub(1);
+        let buttons = data.buttons.into_iter().enumerate().map(|(at, button)| {
+            let button = Button::new(button, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
             // The time runs around the button that sends it away.
-            let ring = left.filter(|_| at == last).map(|left| {
+            let ring = share.filter(|_| at == last).map(|share| {
                 div().absolute().inset_0().child(Ring::new(
-                    Some(left),
+                    Some(share),
                     size::SEAT_HEIGHT,
                     px(2.5),
                     colours.accent,
@@ -134,12 +149,10 @@ impl RenderOnce for Toast {
             });
             div().relative().child(button).children(ring)
         });
-        let actions: Vec<_> = actions.collect();
+        let buttons: Vec<_> = buttons.collect();
         let shape = div()
             .id(("toast", data.id))
             .debug_selector(|| format!("toast-{}", data.id))
-            .role(Role::Alert)
-            .aria_label(data.name)
             .relative()
             .flex()
             .flex_none()
@@ -165,7 +178,7 @@ impl RenderOnce for Toast {
             }))
             .child(tile)
             .child(words)
-            .child(div().flex().flex_none().gap(space::TIGHT).children(actions));
-        reporter.attach(shape, Part::Row(data.id))
+            .child(div().flex().flex_none().gap(space::TIGHT).children(buttons));
+        said.put_on(shape, Some(&reporter))
     }
 }

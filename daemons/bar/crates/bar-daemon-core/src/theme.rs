@@ -1,67 +1,22 @@
 //! Material role generation belongs to the daemon, not the QML render thread.
 use std::collections::BTreeMap;
 
+pub(crate) use bar_api::status::theme::{ThemeRequest, ThemeRoles};
 use material_colors::{
     color::Argb,
     dynamic_color::{DynamicScheme, Variant},
     palette::TonalPalette,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct ThemeRoles(pub BTreeMap<String, String>);
-
-impl JsonSchema for ThemeRoles {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "ThemeRoles".into()
+pub(crate) fn resolve(request: &ThemeRequest) -> Result<ThemeRoles, &'static str> {
+    if request.seed.len() != 7
+        || !request.seed.starts_with('#')
+        || !request.seed[1..].bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("seed must be an opaque #rrggbb color");
     }
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let names: Vec<_> = Self::default().0.into_keys().collect();
-        let properties: serde_json::Map<String, serde_json::Value> = names
-            .iter()
-            .map(|name| {
-                (
-                    name.clone(),
-                    serde_json::json!({"type":"string", "pattern":"^#[0-9a-fA-F]{6}$"}),
-                )
-            })
-            .collect();
-        schemars::json_schema!({"type":"object", "properties":properties, "required":names, "additionalProperties":false})
-    }
-}
-
-pub(crate) fn reply(roles: &ThemeRoles) -> serde_json::Value {
-    crate::protocol::success(serde_json::json!({"theme":roles}))
-}
-
-impl Default for ThemeRoles {
-    fn default() -> Self {
-        scheme(Argb::from_u32(0xff6750a4), false)
-    }
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ThemeRequest {
-    /// Opaque sRGB seed, exactly #rrggbb.
-    #[schemars(regex(pattern = "^#[0-9a-fA-F]{6}$"))]
-    seed: String,
-    dark: bool,
-}
-
-impl ThemeRequest {
-    pub(crate) fn resolve(&self) -> Result<ThemeRoles, &'static str> {
-        if self.seed.len() != 7
-            || !self.seed.starts_with('#')
-            || !self.seed[1..].bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return Err("seed must be an opaque #rrggbb color");
-        }
-        let rgb = u32::from_str_radix(&self.seed[1..], 16).map_err(|_| "invalid seed")?;
-        Ok(scheme(Argb::from_u32(0xff000000 | rgb), self.dark))
-    }
+    let rgb = u32::from_str_radix(&request.seed[1..], 16).map_err(|_| "invalid seed")?;
+    Ok(scheme(Argb::from_u32(0xff000000 | rgb), request.dark))
 }
 
 pub(crate) fn scheme(seed: Argb, dark: bool) -> ThemeRoles {
@@ -133,7 +88,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                serde_json::to_value(request.resolve().unwrap()).unwrap(),
+                serde_json::to_value(resolve(&request).unwrap()).unwrap(),
                 fixture["roles"],
                 "{} dark={}",
                 request.seed,
@@ -143,14 +98,21 @@ mod tests {
     }
 
     #[test]
+    fn the_colours_before_a_theme_was_set_are_those_of_a_seed() {
+        assert_eq!(
+            ThemeRoles::default(),
+            scheme(Argb::from_u32(0xff6750a4), false)
+        );
+    }
+
+    #[test]
     fn invalid_seeds_fail_closed() {
         for seed in ["", "#fff", "#gg0000", "#ff000000", "red", "#💥ab"] {
             assert!(
-                ThemeRequest {
+                resolve(&ThemeRequest {
                     seed: seed.into(),
                     dark: false
-                }
-                .resolve()
+                })
                 .is_err()
             );
         }

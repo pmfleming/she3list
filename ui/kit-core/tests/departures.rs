@@ -358,6 +358,7 @@ fn a_draft_in_place_of_a_value_that_no_longer_fits_is_told() {
             view.fields = vec![slider(max.min(9), max)];
             view.search = Some(SearchBox {
                 asleep: false,
+                why: None,
                 text: vec![],
             });
             view
@@ -542,6 +543,7 @@ fn a_draft_that_a_question_gives_back_to_the_search_is_told() {
         let mut view = empty();
         view.search = Some(SearchBox {
             asleep: false,
+            why: None,
             text: vec![],
         });
         if state.0 == 2 {
@@ -705,6 +707,7 @@ fn the_marker_leaves_a_search_that_fell_asleep() {
             let mut view = empty();
             view.search = Some(SearchBox {
                 asleep,
+                why: None,
                 text: vec![],
             });
             view.commands = vec![leads_to(1)];

@@ -1,10 +1,13 @@
 //! Weather units, clock labels and forecast selection are native projections.
 //! QML owns asset maps and pixel geometry only.
 use super::astronomy::rounded;
-use super::model::{ActivityState, WeatherState, WorldClockState};
+use super::model::{ActivityState, WeatherState, WorldClockState, clock_at};
 use crate::presentation::{number, utc_offset};
+use bar_api::activity::{
+    location::{ClockDisplay, Location},
+    weather::{DayDisplay, HourDisplay, WeatherDisplay},
+};
 use chrono::{DateTime, Timelike, Utc};
-use serde_json::json;
 
 fn local(ms: i64, zone: &str, format: &str) -> String {
     let Some(instant) = DateTime::from_timestamp_millis(ms).filter(|_| ms > 0) else {
@@ -56,12 +59,24 @@ fn forecast(weather: &mut WeatherState, now: i64) -> Vec<usize> {
         .collect();
     let (low, high) = bounds(indices.iter().map(|i| weather.hourly[*i].temperature_c));
     for hour in &mut weather.hourly {
-        hour.display = json!({"temperature":number(hour.temperature_c,"°"), "precipitation":number(f64::from(hour.precipitation_probability),"%"), "time":local(hour.time_unix_ms,&weather.timezone,"%H:%M"), "temperature_fraction":fraction(hour.temperature_c,low,high)});
+        hour.display = Some(HourDisplay {
+            temperature: number(hour.temperature_c, "°"),
+            precipitation: number(f64::from(hour.precipitation_probability), "%"),
+            time: local(hour.time_unix_ms, &weather.timezone, "%H:%M"),
+            temperature_fraction: fraction(hour.temperature_c, low, high),
+        });
     }
     let (low, _) = bounds(weather.daily.iter().take(7).map(|d| d.low_c));
     let (_, high) = bounds(weather.daily.iter().take(7).map(|d| d.high_c));
     for day in &mut weather.daily {
-        day.display = json!({"low":number(day.low_c,"°"),"high":number(day.high_c,"°"),"precipitation":number(f64::from(day.precipitation_probability),"%"),"day":local(day.date_unix_ms,&weather.timezone,"%a").to_uppercase(),"low_fraction":fraction(day.low_c,low,high),"span_fraction":fraction(day.high_c-day.low_c,0.0,high-low)});
+        day.display = Some(DayDisplay {
+            low: number(day.low_c, "°"),
+            high: number(day.high_c, "°"),
+            precipitation: number(f64::from(day.precipitation_probability), "%"),
+            day: local(day.date_unix_ms, &weather.timezone, "%a").to_uppercase(),
+            low_fraction: fraction(day.low_c, low, high),
+            span_fraction: fraction(day.high_c - day.low_c, 0.0, high - low),
+        });
     }
     indices
 }
@@ -140,66 +155,43 @@ fn sky_span(mut days: Vec<(i64, i64)>, now: i64) -> Option<SkySpan> {
         approximate: index == 0,
     })
 }
-fn sky(
-    weather: &WeatherState,
-    days: Vec<(i64, i64)>,
-    now: i64,
-    display: &mut serde_json::Map<String, serde_json::Value>,
-) {
+fn sky(weather: &WeatherState, days: Vec<(i64, i64)>, now: i64, display: &mut WeatherDisplay) {
     let zone = &weather.timezone;
-    let mut set = |key: &str, value: serde_json::Value| {
-        display.insert(key.into(), value);
-    };
     if let Some((altitude, peak)) =
         super::astronomy::sun_altitude(weather.latitude, weather.longitude, now)
     {
-        set("sun_altitude", number(altitude.max(0.0), "°").into());
-        set("sun_altitude_degrees", rounded(altitude, 1).into());
-        set("sun_peak_altitude", number(peak.max(0.0), "°").into());
+        display.sun_altitude = number(altitude.max(0.0), "°");
+        display.sun_altitude_degrees = Some(rounded(altitude, 1));
+        display.sun_peak_altitude = number(peak.max(0.0), "°");
     }
     let span = sky_span(days, now);
-    set("sky_available", span.is_some().into());
+    display.sky_available = Some(span.is_some());
     let Some(span) = span else {
         return;
     };
     let length = span.end - span.start;
-    set("sky_phase", if span.day { "day" } else { "night" }.into());
-    set("sky_approximate", span.approximate.into());
-    set(
-        "sky_progress",
-        rounded(
-            ((now - span.start) as f64 / length as f64).clamp(0.0, 1.0),
-            4,
-        )
-        .into(),
-    );
-    set("sky_start", local(span.start, zone, "%H:%M").into());
-    set(
-        "sky_mid",
-        local(span.start + length / 2, zone, "%H:%M").into(),
-    );
-    set("sky_end", local(span.end, zone, "%H:%M").into());
-    set("sky_remaining", duration(span.end - now).into());
-    set("sky_length", duration(length).into());
-    set(
-        "sky_start_clock_fraction",
-        clock_fraction(span.start, zone).into(),
-    );
-    set(
-        "sky_end_clock_fraction",
-        clock_fraction(span.end, zone).into(),
-    );
-    set("now_clock_fraction", clock_fraction(now, zone).into());
+    let progress = ((now - span.start) as f64 / length as f64).clamp(0.0, 1.0);
+    display.sky_phase = if span.day { "day" } else { "night" }.into();
+    display.sky_approximate = Some(span.approximate);
+    display.sky_progress = Some(rounded(progress, 4));
+    display.sky_start = local(span.start, zone, "%H:%M");
+    display.sky_mid = local(span.start + length / 2, zone, "%H:%M");
+    display.sky_end = local(span.end, zone, "%H:%M");
+    display.sky_remaining = duration(span.end - now);
+    display.sky_length = duration(length);
+    display.sky_start_clock_fraction = Some(clock_fraction(span.start, zone));
+    display.sky_end_clock_fraction = Some(clock_fraction(span.end, zone));
+    display.now_clock_fraction = Some(clock_fraction(now, zone));
 }
 /// Day length, sunrise, sunset and the sun's position need no provider: with
 /// the forecast unavailable they are computed from the place's coordinates.
-fn computed_sun(weather: &WeatherState, now: i64) -> serde_json::Value {
+fn computed_sun(weather: &WeatherState, now: i64) -> WeatherDisplay {
     let Ok(zone) = weather.timezone.parse::<chrono_tz::Tz>() else {
-        return json!({});
+        return WeatherDisplay::default();
     };
     if !(-90.0..=90.0).contains(&weather.latitude) || !(-180.0..=180.0).contains(&weather.longitude)
     {
-        return json!({});
+        return WeatherDisplay::default();
     }
     let days = computed_days(weather, zone, now);
     let today = DateTime::from_timestamp_millis(now)
@@ -208,9 +200,6 @@ fn computed_sun(weather: &WeatherState, now: i64) -> serde_json::Value {
             super::astronomy::sun_times(weather.latitude, weather.longitude, date, zone)
         });
     let zone_name = &weather.timezone;
-    let mut display = serde_json::Map::new();
-    display.insert("sun_estimated".into(), true.into());
-    display.insert("sun_available".into(), today.is_some().into());
     let (sunrise, sunset, noon, daylight) = match today {
         Some((rise, set)) => (
             local(rise, zone_name, "%H:%M"),
@@ -220,17 +209,18 @@ fn computed_sun(weather: &WeatherState, now: i64) -> serde_json::Value {
         ),
         None => ("—".into(), "—".into(), "—".into(), "—".into()),
     };
-    for (key, value) in [
-        ("sunrise", sunrise),
-        ("sunset", sunset),
-        ("solar_noon", noon),
-        ("daylight", daylight),
-        ("time", local(now, zone_name, "%H:%M")),
-    ] {
-        display.insert(key.into(), value.into());
-    }
+    let mut display = WeatherDisplay {
+        sun_estimated: Some(true),
+        sun_available: Some(today.is_some()),
+        sunrise,
+        sunset,
+        solar_noon: noon,
+        daylight,
+        time: local(now, zone_name, "%H:%M"),
+        ..Default::default()
+    };
     sky(weather, days, now, &mut display);
-    serde_json::Value::Object(display)
+    display
 }
 fn weather(weather: &mut WeatherState, now: i64) {
     weather.solar_noon = weather
@@ -245,7 +235,7 @@ fn weather(weather: &mut WeatherState, now: i64) {
         })
         .flatten();
     if !weather.available {
-        weather.display = computed_sun(weather, now);
+        weather.display = Some(computed_sun(weather, now));
         return;
     }
     let indices = forecast(weather, now);
@@ -259,35 +249,48 @@ fn weather(weather: &mut WeatherState, now: i64) {
     };
     let compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
         [((f64::from(weather.wind_direction_degrees % 360) / 45.0).round() as usize) % 8];
-    let mut display = json!({
-        "temperature":number(weather.temperature_c,"°"),"apparent_temperature":number(weather.apparent_temperature_c,"°"),
-        "low":number(weather.low_c,"°"),"high":number(weather.high_c,"°"),"precipitation":number(f64::from(weather.precipitation_probability),"%"),
-        "wind":format!("{compass} {}",number(weather.wind_speed_kmh," km/h")),
-        "time":local(now,&weather.timezone,"%H:%M"),
-        "updated":local(weather.updated_unix_ms,&weather.timezone,"%H:%M"),
-        "sunrise":if sun_valid {local(weather.sunrise_unix_ms,&weather.timezone,"%H:%M")} else {"—".into()},
-        "sunset":if sun_valid {local(weather.sunset_unix_ms,&weather.timezone,"%H:%M")} else {"—".into()},
-        "solar_noon":weather.solar_noon.as_ref().map(|s| local(s.unix_ms,&weather.timezone,"%H:%M")).unwrap_or_else(||"—".into()),
-        "daylight":if sun_valid {duration(daylight)} else {"—".into()},
-        "sun_available":sun_valid,"hour_indices":indices,"palette":palette(weather.condition_code,weather.is_day)
-    });
-    if let Some(fields) = display.as_object_mut() {
-        sky(weather, provider_days(weather), now, fields);
-    }
-    weather.display = display;
+    let clock = |ms| local(ms, &weather.timezone, "%H:%M");
+    let sun = |text: String| if sun_valid { text } else { "—".into() };
+    let mut display = WeatherDisplay {
+        temperature: number(weather.temperature_c, "°"),
+        apparent_temperature: number(weather.apparent_temperature_c, "°"),
+        low: number(weather.low_c, "°"),
+        high: number(weather.high_c, "°"),
+        precipitation: number(f64::from(weather.precipitation_probability), "%"),
+        wind: format!("{compass} {}", number(weather.wind_speed_kmh, " km/h")),
+        time: clock(now),
+        updated: clock(weather.updated_unix_ms),
+        sunrise: sun(clock(weather.sunrise_unix_ms)),
+        sunset: sun(clock(weather.sunset_unix_ms)),
+        solar_noon: weather
+            .solar_noon
+            .as_ref()
+            .map_or_else(|| "—".into(), |noon| clock(noon.unix_ms)),
+        daylight: sun(duration(daylight)),
+        sun_available: Some(sun_valid),
+        hour_indices: Some(indices),
+        palette: palette(weather.condition_code, weather.is_day).into(),
+        ..Default::default()
+    };
+    sky(weather, provider_days(weather), now, &mut display);
+    weather.display = Some(display);
 }
 
-pub(super) fn clock_display(now: DateTime<chrono_tz::Tz>, offset: i32) -> serde_json::Value {
-    json!({"time":now.format("%H:%M").to_string(),"date":now.format("%A, %-d %B %Y").to_string(),"offset":utc_offset(offset)})
+pub(super) fn clock_display(now: DateTime<chrono_tz::Tz>, offset: i32) -> Option<ClockDisplay> {
+    Some(ClockDisplay {
+        time: now.format("%H:%M").to_string(),
+        date: now.format("%A, %-d %B %Y").to_string(),
+        offset: utc_offset(offset),
+    })
 }
 fn refresh_clock(clock: &mut WorldClockState, now: DateTime<Utc>) -> bool {
-    if let Ok(mut next) = WorldClockState::at(&clock.timezone, &clock.label, now) {
+    if let Ok(mut next) = clock_at(&clock.timezone, &clock.label, now) {
         // A named place is not necessarily the IANA zone's representative city.
         next.city.clone_from(&clock.city);
         *clock = next;
         true
     } else {
-        clock.clock_display = json!({});
+        clock.clock_display = Some(ClockDisplay::default());
         false
     }
 }
@@ -311,7 +314,7 @@ pub(crate) fn update(state: &mut ActivityState, now: DateTime<Utc>) {
     }
 }
 /// The short list subtitle: the row's role, then its zone.
-fn subtitle(location: &super::locations::Location) -> String {
+fn subtitle(location: &Location) -> String {
     let zone = if location.clock_unavailable || location.clock.timezone.is_empty() {
         "Timezone unavailable"
     } else {
@@ -324,7 +327,7 @@ fn subtitle(location: &super::locations::Location) -> String {
     }
 }
 /// How the current location is known: mode, source, accuracy and age.
-fn location_detail(location: &super::locations::Location, now: i64) -> Option<String> {
+fn location_detail(location: &Location, now: i64) -> Option<String> {
     use crate::model::LocationSource;
     if !location.current {
         return None;
@@ -392,10 +395,11 @@ pub(super) fn next_minute(now: DateTime<Utc>) -> std::time::Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{local, location_detail, next_minute, palette, subtitle, update, weather};
-    use crate::activity::{
-        locations::Location,
-        model::{ActivityState, WeatherDay, WeatherHour, WeatherState, WorldClockState},
+    use super::{
+        Location, local, location_detail, next_minute, palette, subtitle, update, weather,
+    };
+    use crate::activity::model::{
+        ActivityState, WeatherDay, WeatherHour, WeatherState, WorldClockState,
     };
     use crate::model::LocationSource;
     use chrono::{TimeZone, Utc};
@@ -436,29 +440,38 @@ mod tests {
         let allocation = projected.hourly.as_ptr();
         weather(&mut projected, now);
         assert_eq!(projected.hourly.as_ptr(), allocation);
-        assert_eq!(projected.display["temperature"], "-1°");
-        assert_eq!(projected.display["wind"], "N 13 km/h");
-        assert_eq!(projected.display["daylight"], "12 h 00 min");
-        assert_eq!(projected.display["sunrise"], "03:30");
+        assert_eq!(json!(projected.display)["temperature"], "-1°");
+        assert_eq!(json!(projected.display)["wind"], "N 13 km/h");
+        assert_eq!(json!(projected.display)["daylight"], "12 h 00 min");
+        assert_eq!(json!(projected.display)["sunrise"], "03:30");
         assert_eq!(next_minute(instant), std::time::Duration::from_secs(60));
         assert_eq!(local(now, "invalid", "%H:%M"), "—");
         assert_eq!(
-            projected.display["hour_indices"],
+            json!(projected.display)["hour_indices"],
             json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
             "the next 12 hours, as labelled"
         );
-        assert_eq!(projected.hourly[1].display["temperature_fraction"], 0.0);
-        assert_eq!(projected.hourly[12].display["temperature_fraction"], 1.0);
-        assert_eq!(projected.hourly[4].display["temperature"], "0°");
-        assert_eq!(projected.daily[0].display["span_fraction"], 0.5);
-        assert_eq!(projected.daily[1].display["low_fraction"], 0.25);
+        assert_eq!(
+            json!(projected.hourly[1].display)["temperature_fraction"],
+            0.0
+        );
+        assert_eq!(
+            json!(projected.hourly[12].display)["temperature_fraction"],
+            1.0
+        );
+        assert_eq!(json!(projected.hourly[4].display)["temperature"], "0°");
+        assert_eq!(json!(projected.daily[0].display)["span_fraction"], 0.5);
+        assert_eq!(json!(projected.daily[1].display)["low_fraction"], 0.25);
         projected.sunset_unix_ms = 0;
         projected.hourly[0].temperature_c = f64::NAN;
         weather(&mut projected, now + 100_000_000);
-        assert_eq!(projected.display["daylight"], "—");
-        assert_eq!(projected.hourly[0].display["temperature_fraction"], 0.0);
+        assert_eq!(json!(projected.display)["daylight"], "—");
         assert_eq!(
-            projected.display["hour_indices"],
+            json!(projected.hourly[0].display)["temperature_fraction"],
+            0.0
+        );
+        assert_eq!(
+            json!(projected.display)["hour_indices"],
             json!([]),
             "expired hours are never shown as a forecast"
         );
@@ -475,11 +488,11 @@ mod tests {
         projected.available = false;
         weather(&mut projected, now);
         // No forecast: the sun is still computed, nothing else is invented.
-        assert_eq!(projected.display["sun_estimated"], true);
-        assert!(projected.display.get("temperature").is_none());
+        assert_eq!(json!(projected.display)["sun_estimated"], true);
+        assert!(json!(projected.display).get("temperature").is_none());
         projected.timezone = "invalid".into();
         weather(&mut projected, now);
-        assert_eq!(projected.display, json!({}));
+        assert_eq!(json!(projected.display), json!({}));
         assert!(projected.solar_noon.is_none());
     }
     #[test]
@@ -511,7 +524,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let field = |state: &WeatherState, key: &str| state.display[key].clone();
+        let field = |state: &WeatherState, key: &str| json!(state.display)[key].clone();
 
         weather(&mut projected, utc(16, 12, 10));
         assert_eq!(field(&projected, "sky_phase"), "day");
@@ -558,7 +571,7 @@ mod tests {
             false,
             "no sunrise follows the data"
         );
-        assert!(projected.display.get("sky_phase").is_none());
+        assert!(json!(projected.display).get("sky_phase").is_none());
 
         projected.daily[1].sunrise_unix_ms = utc(18, 7, 1);
         projected.daily[1].sunset_unix_ms = utc(18, 15, 45);
@@ -596,17 +609,26 @@ mod tests {
             ..Default::default()
         };
         update(&mut state, before);
-        assert_eq!(state.locations[0].clock.clock_display["time"], "01:59");
+        assert_eq!(
+            json!(state.locations[0].clock.clock_display)["time"],
+            "01:59"
+        );
         assert_eq!(next_minute(before), std::time::Duration::from_secs(1));
         update(&mut state, before + chrono::Duration::seconds(1));
-        assert_eq!(state.locations[0].clock.clock_display["time"], "03:00");
-        assert_eq!(state.locations[0].clock.clock_display["offset"], "UTC+2");
+        assert_eq!(
+            json!(state.locations[0].clock.clock_display)["time"],
+            "03:00"
+        );
+        assert_eq!(
+            json!(state.locations[0].clock.clock_display)["offset"],
+            "UTC+2"
+        );
         assert_eq!(state.locations[0].clock.city, "Haarlem");
         state.locations[0].clock.timezone = "invalid".into();
         update(&mut state, before);
         assert!(state.locations[0].clock_unavailable);
         assert_eq!(state.locations[0].subtitle, "Timezone unavailable");
-        assert_eq!(state.locations[0].clock.clock_display, json!({}));
+        assert_eq!(json!(state.locations[0].clock.clock_display), json!({}));
     }
     #[test]
     fn sun_and_sky_survive_an_unavailable_forecast() {
@@ -623,7 +645,7 @@ mod tests {
             ..Default::default()
         };
         weather(&mut offline, now);
-        let display = &offline.display;
+        let display = json!(offline.display);
         assert_eq!(display["sun_estimated"], true);
         assert_eq!(display["sun_available"], true);
         // Published almanac times for that day: 08:01 and 16:46.
@@ -642,9 +664,14 @@ mod tests {
         offline.longitude = 15.65;
         offline.timezone = "Arctic/Longyearbyen".into();
         weather(&mut offline, now);
-        assert_eq!(offline.display["sun_available"], false);
-        assert_eq!(offline.display["sunrise"], "—");
-        assert!(offline.display["sun_altitude_degrees"].as_f64().unwrap() < 0.0);
+        assert_eq!(json!(offline.display)["sun_available"], false);
+        assert_eq!(json!(offline.display)["sunrise"], "—");
+        assert!(
+            json!(offline.display)["sun_altitude_degrees"]
+                .as_f64()
+                .unwrap()
+                < 0.0
+        );
     }
     #[test]
     fn subtitles_stay_short_and_details_say_how_the_location_is_known() {

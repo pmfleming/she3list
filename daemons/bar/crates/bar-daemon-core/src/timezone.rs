@@ -9,7 +9,10 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+use bar_api::activity::{Method, location::Request};
+
 use crate::{
+    location_place::Validate,
     model::{AcceptedLocation, LocationControl, TimezoneState},
     state::StateStore,
 };
@@ -405,15 +408,13 @@ fn parse_state(json: &str) -> Result<LocationSnapshot> {
     })
 }
 
-pub(crate) async fn read_control(
-    connection: &zbus::Connection,
-) -> Result<crate::model::LocationControl> {
+pub(crate) async fn read_control(connection: &zbus::Connection) -> Result<LocationControl> {
     let json = location_call(connection, "GetControl", None).await?;
     parse_control(&json)
 }
-fn parse_control(json: &str) -> Result<crate::model::LocationControl> {
+fn parse_control(json: &str) -> Result<LocationControl> {
     anyhow::ensure!(json.len() <= 8192, "Location control response too large");
-    let result: crate::model::LocationControl = serde_json::from_str(json)?;
+    let result: LocationControl = serde_json::from_str(json)?;
     if let Some(place) = &result.effective_place {
         place.validate()?;
     }
@@ -438,30 +439,25 @@ async fn location_call(
     .await
     .context("Location request timed out; read status before any retry")?
 }
-pub(crate) async fn location_control(
+pub(crate) async fn control_status() -> Result<LocationControl> {
+    read_control(&zbus::Connection::system().await?).await
+}
+
+pub(crate) async fn control_location(
     store: &StateStore,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<serde_json::Value> {
+    method: Method,
+    request: Request,
+) -> Result<LocationControl> {
     let connection = zbus::Connection::system().await?;
-    let value = if method == "location.status" {
-        read_control(&connection).await?
-    } else {
-        let json = location_call(
-            &connection,
-            "SetLocationPolicy",
-            Some(control_request(method, params)?),
-        )
-        .await?;
-        let value = parse_control(&json)?;
-        // The reply must not race the next snapshot: publish the outcome first.
-        match read_location(&connection).await {
-            Ok(snapshot) => publish_controlled(store, snapshot).await,
-            Err(error) => tracing::warn!(%error, "location state unavailable after control"),
-        }
-        value
-    };
-    Ok(serde_json::json!({"location_control":value}))
+    let params = control_request(method, request)?;
+    let json = location_call(&connection, "SetLocationPolicy", Some(params)).await?;
+    let value = parse_control(&json)?;
+    // The reply must not race the next snapshot: publish the outcome first.
+    match read_location(&connection).await {
+        Ok(snapshot) => publish_controlled(store, snapshot).await,
+        Err(error) => tracing::warn!(%error, "location state unavailable after control"),
+    }
+    Ok(value)
 }
 
 /// Hand a freshly read snapshot to the monitor and wait (briefly) until the
@@ -485,38 +481,32 @@ async fn publish_controlled(store: &StateStore, snapshot: LocationSnapshot) {
 }
 
 /// The authority's `SetLocationPolicy` argument for one activity method.
-fn control_request(method: &str, params: serde_json::Value) -> Result<String> {
-    #[derive(serde::Deserialize, serde::Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Request {
-        request_id: String,
-        revision: u64,
-        place: Option<crate::location_place::Place>,
+pub(crate) fn control_request(method: Method, request: Request) -> Result<String> {
+    #[derive(serde::Serialize)]
+    struct Policy {
+        #[serde(flatten)]
+        request: Request,
         // Manual and automatic stay implicit so older authorities accept them.
-        #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         intent: Option<&'static str>,
     }
-    let mut request: Request = serde_json::from_value(params)?;
-    match method {
-        "location.setManual" => request
-            .place
-            .as_mut()
+    let intent = match method {
+        Method::DetectLocation => Some("detect"),
+        Method::ResumeLocation => Some("resume"),
+        _ => None,
+    };
+    if method == Method::SetManualLocation {
+        let place = request.place.as_ref();
+        place
             .context("Manual location requires a place")?
-            .validate()?,
-        "location.returnToAutomatic" | "location.detect" | "location.resume" => {
-            anyhow::ensure!(
-                request.place.is_none(),
-                "Only a manual location takes a place"
-            );
-            request.intent = match method {
-                "location.detect" => Some("detect"),
-                "location.resume" => Some("resume"),
-                _ => None,
-            };
-        }
-        _ => anyhow::bail!("Unknown location operation"),
+            .validate()?;
+    } else {
+        anyhow::ensure!(
+            request.place.is_none(),
+            "Only a manual location takes a place"
+        );
     }
-    Ok(serde_json::to_string(&request)?)
+    Ok(serde_json::to_string(&Policy { request, intent })?)
 }
 
 async fn accepted_location(connection: &zbus::Connection) -> Result<Option<AcceptedLocation>> {

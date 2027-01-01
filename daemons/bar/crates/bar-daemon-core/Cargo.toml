@@ -17,6 +17,7 @@ native-quickshell-socket = []
 native-workspace-handoff = []
 
 [dependencies]
+bar-api = { path = "../../../../api/bar" }
 bar-native-api = { path = "../bar-native-api" }
 bar-battery-helper-api = { path = "../bar-battery-helper-api" }
 bar-location-api = { path = "../bar-location-api" }

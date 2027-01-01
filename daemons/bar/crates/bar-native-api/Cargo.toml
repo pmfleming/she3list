@@ -6,6 +6,5 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-schemars = "1.2.3"
+bar-api = { path = "../../../../api/bar" }
 tokio = { version = "1", features = ["sync"] }

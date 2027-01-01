@@ -90,6 +90,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
+- **That what sleeps has a reason.** `asleep` and `why` are two parts of the data, and no promise joins them. `ui/frame` draws both and holds the panels to it.
 - **That a refusing panel is obeyed.** `Act::Put` and `Act::Set` may put a value into a field that the field itself calls wrong; then the bar says so.
 
 ## What the translator makes of the core
@@ -115,4 +116,4 @@ Rules the code keeps for this, so that nobody undoes them while tidying up:
 
 Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
 
-The proofs are in `proofs/KitCore`, at the root of the repository.
+The proofs are in `proofs/KitCore`, at the root of the repository. Since they were made, `Choice` and `SearchBox` have each got a part `why`. No function reads it, but the types are others now, so the proofs have to be checked again.

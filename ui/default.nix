@@ -27,10 +27,13 @@ let
     time-weather-core = "panels/time-weather/core";
   };
   crates = lib.attrNames folders;
-  # From elsewhere: the messages of a real daemon, which the client's tests speak, and
+  # From elsewhere: the messages of a real daemon, which the client's tests speak, those of
+  # another, which must not compile there, those of the bar, whose sockets it finds, and
   # the macro of the contracts in kit-core with what it is made of.
   borrowed = [
     "api/app"
+    "api/bar"
+    "api/clip"
     "lenses/tv/crates/tv-contract"
     "lenses/tv/crates/tv-contract-syntax"
     "lenses/tv/crates/tv-policy"
@@ -61,7 +64,11 @@ let
     version = "0.1.0";
     members = map (folder: "ui/${folder}") (lib.attrValues folders) ++ borrowed;
     files = lib.fileset.unions (
-      [ ../design ]
+      [
+        ../design
+        # Only the shell and the kit are bound by it.
+        ./clippy.toml
+      ]
       ++ map (folder: ./. + "/${folder}") (lib.attrValues folders)
       ++ map (folder: ../. + "/${folder}") borrowed
     );

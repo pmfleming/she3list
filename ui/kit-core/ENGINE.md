@@ -15,6 +15,8 @@ Each rule has an identifier. The contracts on the code use the same subject name
 | Field | One editable setting on the page or in a question. |
 | Question | A dialog over the panel. It traps the keyboard. |
 | Command | A button: a sign and a key, never a word. A command that cannot be used *sleeps* and says why. |
+| Option | One value of a choice. An option that cannot be chosen sleeps. |
+| Reason | Why a command, a field, a tab, an option or the search box cannot be used. The panel gives it with the thing. The engine says the reason of a command, a field and a tab. That of an option and of the search box it only holds, for whoever draws them. |
 | Marker | Where the keyboard is: in the search, on a row, or on a field. |
 | Browsing, editing | On a field, the marker either rests (browsing) or the field takes the keys (editing). |
 | Draft | The value of a field while it is being edited and before it is saved. |

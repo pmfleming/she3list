@@ -148,6 +148,7 @@ fn control(r: &mut R) -> Control {
                     id: OptionId(i as u32),
                     name: label(r),
                     asleep: r.p(15),
+                    why: r.opt(50, label),
                 })
                 .collect(),
             chosen: r.opt(70, |r| OptionId(r.below(4) as u32)),
@@ -354,6 +355,7 @@ fn view(r: &mut R, dup: bool) -> View {
         has_page: r.p(85),
         search: r.opt(75, |r| SearchBox {
             asleep: r.p(20),
+            why: r.opt(50, label),
             text: if r.p(80) { vec![] } else { text(r) },
         }),
         rows: rs.into_iter().map(|i| row(r, RowId(i))).collect(),
