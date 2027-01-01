@@ -83,14 +83,14 @@ fn an_interrupted_removal_is_finished_first_despite_looking_freshly_written() {
     let pending = state::interrupted(&config).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, Kind::NodeModules);
-    // Stopped again while finishing it: still pending, from its last unlink.
+    // Stopped again while finishing it: still pending, with what is left now.
     let run = interrupt(&config);
     assert_eq!((run.removed, files(&modules)), (1, 2));
     assert_eq!(run.partial, vec![modules.clone()]);
     assert!(run.resumed.is_empty() && noted(&run, "still partially removed"));
     let again = state::interrupted(&config).unwrap();
     assert_eq!(again.len(), 1);
-    assert!(again[0].at_ns > pending[0].at_ns);
+    assert_ne!(again[0].left, pending[0].left);
     // The bug: the unlinks made the broken cache look warm.
     let fresh = measured(&config, now(), &idle);
     assert!(!fresh.candidates[0].eligible);

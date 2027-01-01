@@ -2,7 +2,7 @@ use crate::{
     caches,
     model::{
         Candidate, Config, GIB, Interrupted, Kind, NOTHING_LEFT, Policy, Reason, Report as _, Run,
-        Snapshot, Trigger, now, now_ns, on_request, replan, revision, seconds, spare, valid,
+        Snapshot, Trigger, now, on_request, replan, revision, seconds, spare, valid,
     },
     scan, state,
     units::{self, Membership},
@@ -19,7 +19,7 @@ mod remove;
 pub(crate) use remove::kept;
 use remove::{Expect, SLICE, Stale};
 #[cfg(test)]
-use remove::{ParentDirectory, fingerprint};
+use remove::{Parents, fingerprint};
 
 // The cleanup at the end of the session. It uses the last measured plan:
 // revalidation is mandatory, and it never walks the whole disk, waits on a scan, or
@@ -562,7 +562,7 @@ impl<'a> Pass<'a> {
                 ));
                 Some(if removal.changed {
                     Interrupted {
-                        at_ns: now_ns(),
+                        left: removal.left,
                         ..marker
                     }
                 } else {
@@ -650,7 +650,8 @@ impl<'a> Pass<'a> {
             Ok(removal) => {
                 self.run.partial.push(path.clone());
                 let resumable = self.pending.len() < 64 && {
-                    self.pending.push(Interrupted::new(candidate, removal.root));
+                    let left = Interrupted::new(candidate, removal.root, removal.left);
+                    self.pending.push(left);
                     self.persist()
                 };
                 let next = if resumable {

@@ -25,9 +25,7 @@ pub fn revision() -> String {
 pub fn now() -> u64 {
     since_epoch().as_secs()
 }
-pub(crate) fn now_ns() -> u64 {
-    u64::try_from(since_epoch().as_nanos()).unwrap_or(u64::MAX)
-}
+
 pub(crate) fn now_ms() -> u128 {
     since_epoch().as_millis()
 }
@@ -35,12 +33,7 @@ pub(crate) fn now_ms() -> u128 {
 pub(crate) fn stamp(seconds: i64) -> u64 {
     u64::try_from(seconds).unwrap_or_default()
 }
-// A file timestamp as nanoseconds since the epoch; pre-epoch times count as 0.
-pub(crate) fn stamp_ns(seconds: i64, nanoseconds: i64) -> u64 {
-    stamp(seconds)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(stamp(nanoseconds))
-}
+
 pub(crate) fn has_parent_dir(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
 }
@@ -234,8 +227,8 @@ impl Report for Run {
 }
 // A cache whose removal stopped mid-tree. The next cleanup finishes it before
 // anything else, without age gating, while every other guard still applies.
-// It is only valid for the same root directory, and only while nothing in the
-// remaining tree was written after this daemon's last unlink (`at_ns`).
+// It is only valid for the same root directory, and only while that holds exactly
+// what the removal had measured and not yet removed (`left`, see `Tree::left`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Interrupted {
     pub path: PathBuf,
@@ -243,17 +236,17 @@ pub struct Interrupted {
     pub kind: Kind,
     pub dev: u64,
     pub ino: u64,
-    pub at_ns: u64,
+    pub left: u64,
 }
 impl Interrupted {
-    pub(crate) fn new(candidate: &Candidate, (dev, ino): (u64, u64)) -> Self {
+    pub(crate) fn new(candidate: &Candidate, (dev, ino): (u64, u64), left: u64) -> Self {
         Self {
             path: candidate.path.clone(),
             project: candidate.project.clone(),
             kind: candidate.kind,
             dev,
             ino,
-            at_ns: now_ns(),
+            left,
         }
     }
     pub(crate) fn candidate(&self) -> Candidate {

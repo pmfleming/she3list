@@ -2,29 +2,31 @@
 use super::*;
 
 #[test]
-fn one_parent_handle_serves_many_files_and_replacements_are_refused() {
+fn a_parent_is_looked_for_at_its_place_for_every_entry() {
     let temporary = tempfile::tempdir().unwrap();
     let parent = temporary.path().canonicalize().unwrap().join("parent");
     fs::create_dir(&parent).unwrap();
-    let expected = fs::metadata(&parent).unwrap();
-    let mut cache = ParentDirectory::default();
-    for i in 0..1000 {
-        let name = i.to_string();
-        fs::write(parent.join(&name), "artifact").unwrap();
-        let fd = cache.get(&parent, &expected).unwrap();
-        rustix::fs::unlinkat(fd, name.as_str(), AtFlags::empty()).unwrap();
-    }
-    assert_eq!(cache.opens, 1);
-    // Opening a new parent always checks its measured identity.
-    cache.current = None;
-    fs::rename(&parent, parent.with_file_name("saved")).unwrap();
+    let measured = [(parent.clone(), fs::metadata(&parent).unwrap())];
+    let parents = Parents::new(&measured);
+    let file = parent.join("file");
+    fs::write(&file, "artifact").unwrap();
+    let (fd, name) = parents.entry(&file).unwrap();
+    assert!(rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok());
+    // Gone, another one in its place, and a link to where it is now.
+    let saved = parent.with_file_name("saved");
+    fs::rename(&parent, &saved).unwrap();
+    assert!(parents.entry(&file).is_err());
     fs::create_dir(&parent).unwrap();
-    assert!(cache.get(&parent, &expected).is_err());
+    assert!(parents.entry(&file).is_err());
     fs::remove_dir(&parent).unwrap();
-    std::os::unix::fs::symlink(parent.with_file_name("saved"), &parent).unwrap();
-    assert!(cache.get(&parent, &expected).is_err());
+    std::os::unix::fs::symlink(&saved, &parent).unwrap();
+    assert!(parents.entry(&file).is_err());
+    // Back at its place it is the measured one again.
+    fs::remove_file(&parent).unwrap();
+    fs::rename(&saved, &parent).unwrap();
+    assert!(parents.entry(&file).is_ok());
     // Entries of a parent the tree never measured are refused.
-    assert!(cache.entry(&parent.join("file")).is_err());
+    assert!(parents.entry(&parent.join("other/file")).is_err());
 }
 
 #[test]

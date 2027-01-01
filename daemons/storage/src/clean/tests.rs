@@ -1,4 +1,4 @@
-use super::{Cleanup, Owners, ParentDirectory, Path, PathBuf, caches, state};
+use super::{Cleanup, Owners, Parents, Path, PathBuf, caches, state};
 use crate::model::{
     Candidate, Category, Config, DAY, Held, Kind, Policy, Reason, Run, Snapshot, Trigger,
     attended_only, now, plan,
@@ -322,6 +322,7 @@ impl Scratch {
     }
 }
 
+mod guards;
 mod locks;
 mod pressure;
 mod resume;

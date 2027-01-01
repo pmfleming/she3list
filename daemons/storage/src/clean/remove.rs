@@ -8,9 +8,9 @@ use crate::{
     units::{self, Unit},
 };
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, CWD, FlockOperation, Mode, OFlags, ResolveFlags, Stat};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File, Metadata},
     os::unix::fs::MetadataExt,
@@ -18,67 +18,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Resolve every directory component with O_NOFOLLOW. Subsequent effects are
-// relative to an open directory, never a freshly resolved absolute pathname.
+// A directory by its absolute path, no component of which may be a symlink.
+// Subsequent effects are relative to it, never to a freshly resolved pathname.
 fn directory(path: &Path) -> Result<File> {
-    ensure!(path.is_absolute(), "Absolute artifact path required");
+    let normal = |it| matches!(it, Component::RootDir | Component::Normal(_));
+    ensure!(
+        path.is_absolute() && path.components().all(normal),
+        "Non-normal artifact path"
+    );
     let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
-    let mut fd: File = rustix::fs::open("/", flags, Mode::empty())?.into();
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                fd = rustix::fs::openat(&fd, name, flags | OFlags::NOFOLLOW, Mode::empty())?.into()
-            }
-            _ => anyhow::bail!("Non-normal artifact path"),
-        }
-    }
-    Ok(fd)
+    let resolve = ResolveFlags::NO_SYMLINKS;
+    Ok(rustix::fs::openat2(CWD, path, flags, Mode::empty(), resolve)?.into())
 }
-// tree() groups files by parent. Keep a single validated directory descriptor,
-// bounding descriptor use while avoiding an absolute no-follow walk per file.
-#[derive(Default)]
-pub(super) struct ParentDirectory<'t> {
-    pub(super) measured: BTreeMap<&'t Path, &'t Metadata>,
-    pub(super) current: Option<(PathBuf, File)>,
-    #[cfg(test)]
-    pub(super) opens: usize,
-}
-impl<'t> ParentDirectory<'t> {
+// The measured directories of a tree. One is opened anew for every entry that is
+// removed from it: a descriptor that is kept goes wherever its directory is moved,
+// and what was moved out of a cache is no longer the cache's to lose.
+pub(super) struct Parents<'t>(BTreeMap<&'t Path, &'t Metadata>);
+impl<'t> Parents<'t> {
     pub(super) fn new(dirs: &'t [(PathBuf, Metadata)]) -> Self {
-        Self {
-            measured: dirs
-                .iter()
-                .map(|(path, meta)| (path.as_path(), meta))
-                .collect(),
-            ..Default::default()
-        }
+        let measured = dirs.iter().map(|(path, meta)| (path.as_path(), meta));
+        Self(measured.collect())
     }
-    // The measured parent of `path`, opened, and the name within it.
-    pub(super) fn entry<'p>(&mut self, path: &'p Path) -> Result<(&File, &'p OsStr)> {
+    // The parent of `path`, found at its place now and still the measured one, and
+    // the name within it. For one removal, and right before it.
+    pub(super) fn entry<'p>(&self, path: &'p Path) -> Result<(File, &'p OsStr)> {
         let parent = path.parent().context("Artifact parent")?;
         let name = path.file_name().context("Artifact name")?;
-        let expected = *self.measured.get(parent).context("Unmeasured parent")?;
-        Ok((self.get(parent, expected)?, name))
-    }
-    pub(super) fn get(&mut self, path: &Path, expected: &Metadata) -> Result<&File> {
-        let current = match self.current.take() {
-            Some((current, fd)) if current == path => (current, fd),
-            _ => {
-                let fd = directory(path)?;
-                let actual = fd.metadata()?;
-                ensure!(
-                    actual.dev() == expected.dev() && actual.ino() == expected.ino(),
-                    "Artifact parent replaced"
-                );
-                #[cfg(test)]
-                {
-                    self.opens += 1;
-                }
-                (path.into(), fd)
-            }
-        };
-        Ok(&self.current.insert(current).1)
+        let expected = self.0.get(parent).context("Unmeasured parent")?;
+        let fd = directory(parent).context("Artifact parent moved")?;
+        let actual = fd.metadata()?;
+        ensure!(
+            actual.dev() == expected.dev() && actual.ino() == expected.ino(),
+            "Artifact parent replaced"
+        );
+        Ok((fd, name))
     }
 }
 // The entry on disk is the measured one.
@@ -220,10 +193,10 @@ pub(super) enum Expect<'a> {
     // The identity measured by the scan the plan came from.
     Measured(u64),
     // An earlier removal that stopped mid-tree. Its own unlinks changed the
-    // fingerprint, so instead: the same root directory, and nothing in the
-    // remaining tree written after that removal's last unlink. Every other
-    // guard (recognition, containment, locks, tools, tracked source,
-    // per-file identity) is unchanged.
+    // fingerprint, so instead: the same root directory, and in it exactly what
+    // that removal had measured and not yet removed. Every other guard
+    // (recognition, containment, locks, tools, tracked source, per-file
+    // identity) is unchanged.
     Resume(&'a Interrupted),
 }
 // A candidate revalidated for removal, with every lock that must stay held.
@@ -239,6 +212,26 @@ pub(super) struct Removal {
     // Something was unlinked, so the tree is no longer what it was.
     pub(super) changed: bool,
     pub(super) root: (u64, u64),
+    // When it is not complete: what was measured and is still to go.
+    pub(super) left: u64,
+}
+// What a removal has done to a measured tree.
+#[derive(Default)]
+struct Gone<'t> {
+    entries: HashSet<&'t Path>,
+    // Files that had other names when one of theirs went, as that left them.
+    relinked: HashMap<(u64, u64), Stat>,
+}
+impl Gone<'_> {
+    fn left(&self, tree: &tree::Tree) -> u64 {
+        let ctime = |meta: &Metadata| {
+            let last = self.relinked.get(&(meta.dev(), meta.ino()));
+            last.map_or((meta.ctime(), meta.ctime_nsec()), |last| {
+                (last.st_ctime, last.st_ctime_nsec.cast_signed())
+            })
+        };
+        tree.left(&|path| self.entries.contains(path), &ctime)
+    }
 }
 // What became of a band's listed units.
 #[derive(Default)]
@@ -516,9 +509,11 @@ impl Pass<'_> {
                     "Used since scan"
                 );
             }
-            // Its own unlinks moved ctime: never judged by last use.
-            Expect::Resume(marker) if tree.summary.written > marker.at_ns => {
-                return Err(Stale("Cache written since the interruption").into());
+            // Its own unlinks moved ctime: never judged by last use. Nor by the time
+            // of the interruption, which says nothing about what was written before
+            // the removal had seen that it was stopped.
+            Expect::Resume(marker) if Gone::default().left(tree) != marker.left => {
+                return Err(Stale("Cache changed since the interruption").into());
             }
             Expect::Resume(_) => {}
         }
@@ -546,66 +541,63 @@ impl Pass<'_> {
         first: &dyn Fn(&Path) -> bool,
     ) -> Result<Removal> {
         let tree = &verified.tree;
-        let mut parents = ParentDirectory::new(&tree.dirs);
-        let mut removal = Removal {
-            complete: true,
-            changed: false,
-            root: verified.root,
-        };
+        let parents = Parents::new(&tree.dirs);
+        let mut gone = Gone::default();
         let files = removal_order(&tree.files, first);
         let keep = |path: &Path| kept(kind, root, path);
-        self.unlink_files(files, &keep, &mut parents, &mut removal)?;
-        if removal.complete {
-            self.remove_directories(root, tree, &mut parents, &mut removal)?;
-        }
-        Ok(removal)
+        let complete = self.unlink_files(files, &keep, &parents, &mut gone)?
+            && self.remove_directories(root, tree, &parents, &mut gone)?;
+        Ok(Removal {
+            complete,
+            changed: !gone.entries.is_empty(),
+            root: verified.root,
+            left: if complete { 0 } else { gone.left(tree) },
+        })
     }
-    // Each file in turn that is not kept, until the cleanup has to stop.
+    // Each file in turn that is not kept. False when the cleanup had to stop.
     fn unlink_files<'t>(
         &mut self,
         files: impl Iterator<Item = &'t (PathBuf, Metadata)>,
         keep: &dyn Fn(&Path) -> bool,
-        parents: &mut ParentDirectory,
-        removal: &mut Removal,
-    ) -> Result<()> {
-        let mut unlinked = HashMap::new();
+        parents: &Parents,
+        gone: &mut Gone<'t>,
+    ) -> Result<bool> {
         for (path, meta) in files {
             if self.stop() {
-                removal.complete = false;
-                break;
+                return Ok(false);
             }
             if keep(path) {
                 continue;
             }
             let (fd, name) = parents.entry(path)?;
-            self.unlink_file(fd, name, meta, &mut unlinked)?;
-            removal.changed = true;
+            self.unlink_file(&fd, name, meta, &mut gone.relinked)?;
+            gone.entries.insert(path);
         }
-        Ok(())
+        Ok(true)
     }
     // Keep the profile root and all lock-bearing ancestors. Removing empty
     // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
-    fn remove_directories(
+    // False when the cleanup had to stop.
+    fn remove_directories<'t>(
         &self,
         root: &Path,
-        tree: &tree::Tree,
-        parents: &mut ParentDirectory,
-        removal: &mut Removal,
-    ) -> Result<()> {
+        tree: &'t tree::Tree,
+        parents: &Parents,
+        gone: &mut Gone<'t>,
+    ) -> Result<bool> {
         for (path, meta) in tree.dirs.iter().rev().filter(|(path, _)| path != root) {
             if self.stop() {
-                removal.complete = false;
-                break;
+                return Ok(false);
             }
             let (fd, name) = parents.entry(path)?;
-            let actual = rustix::fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let actual = rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if (meta.dev(), meta.ino()) == (actual.st_dev, actual.st_ino)
-                && rustix::fs::unlinkat(fd, name, AtFlags::REMOVEDIR).is_ok()
+                && rustix::fs::unlinkat(&fd, name, AtFlags::REMOVEDIR).is_ok()
             {
-                removal.changed = true;
+                gone.entries.insert(path);
             }
         }
-        Ok(())
+        Ok(true)
     }
     fn unlink_file(
         &mut self,
