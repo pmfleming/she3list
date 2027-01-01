@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: read | check-packages | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | update PLAN | recover | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime";
+const HELP: &str = "update-worker: read | check-packages | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | build-pending | update PLAN | recover | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -91,7 +91,10 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
             _,
         ]
         | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
-        | ["check-applications" | "reboot" | "action-service" | "recover-deployment"] => words,
+        | [
+            "check-applications" | "reboot" | "action-service" | "recover-deployment"
+            | "build-pending",
+        ] => words,
         _ => return Ok(None),
     };
     let config = privileged_config()?;
@@ -137,6 +140,7 @@ async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str
             crate::rollback::recover(config, runner).await?;
             done(crate::rollback::retain_previous(config, runner, &config.active_system).await)
         }
+        ["build-pending"] => done(crate::update::build_ahead(config, runner).await),
         ["recover-deployment"] => {
             // The interactive rebuild holds the deployment lock, before it
             // captures sources or resolves a new plan.

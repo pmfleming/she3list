@@ -6,12 +6,7 @@
 }:
 let
   cfg = config.services.update-daemon;
-  activation = pkgs.writeTextDir "share/dbus-1/services/org.laufan.UpdateDaemon.service" ''
-    [D-BUS Service]
-    Name=org.laufan.UpdateDaemon
-    Exec=${cfg.package}/bin/update-daemon
-    SystemdService=update-daemon.service
-  '';
+  systemdLib = import ./systemd.nix;
 in
 {
   options.services.update-daemon = {
@@ -29,6 +24,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Allow wheel members to request validated check, update and reboot actions.";
+    };
+    buildInBackground = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Build what a check found before anybody asks for the update. It is installed only on Update.";
     };
   };
   config = lib.mkIf cfg.enable {
@@ -63,11 +63,26 @@ in
         RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
-    environment.systemPackages = [
-      cfg.package
-      activation
-    ];
-    services.dbus.packages = [ activation ];
+    # Each check starts it, also the hourly ones that find nothing to do, and each plan is
+    # built once. Without the option there is no such unit, and only Update builds.
+    systemd.services.nixos-update-check = lib.mkIf cfg.buildInBackground {
+      onSuccess = [ "nixos-update-build.service" ];
+    };
+    systemd.services.nixos-update-build = lib.mkIf cfg.buildInBackground (
+      systemdLib.nixBuildService {
+        ExecStart = "${cfg.package}/bin/update-worker build-pending";
+        StateDirectory = "nixos-delayed-updates-v2";
+        # Above the worker's own 6 h deadline and its 2 s TERM grace.
+        TimeoutStartSec = "6h 5min";
+      }
+      // {
+        description = "Build the pending updates without installing them";
+        # The one place that says when the computer builds by itself: on mains power. On
+        # battery it is skipped, and the next check starts it again.
+        unitConfig.ConditionACPower = true;
+      }
+    );
+    environment.systemPackages = [ cfg.package ];
     systemd.user.services.update-daemon = {
       description = "Update history, observations and desktop delivery";
       wantedBy = [ "graphical-session.target" ];
@@ -81,9 +96,7 @@ in
         BAR_DAEMON_SHELLLIST = cfg.shelllistCommand;
       };
       serviceConfig = {
-        Type = "dbus";
-        BusName = "org.laufan.UpdateDaemon";
-        ExecStart = "${cfg.package}/bin/update-daemon";
+        ExecStart = "${cfg.package}/bin/update-daemon daemon";
         Restart = "on-failure";
         RestartSec = 2;
         RestartSteps = 4;

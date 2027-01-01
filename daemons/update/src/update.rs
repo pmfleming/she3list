@@ -431,7 +431,8 @@ async fn system_update(
     attempt.step = AttemptStep::Build;
     save(config, attempt)?;
     system.status.phase(Phase::Building)?;
-    let built = build(system, &prepared.stage).await?;
+    let directory = config.state_directory.join("update");
+    let built = build(system, &prepared.stage, &directory).await?;
 
     attempt.step = AttemptStep::Switch;
     save(config, attempt)?;
@@ -522,20 +523,75 @@ async fn prepare(
     })
 }
 
-async fn build(system: &System<'_>, stage: &crate::source::Stage) -> Result<PathBuf> {
-    let update = system.config.state_directory.join("update");
-    fs::private_directory(&update)?;
-    let link = update.join("build");
+/// Builds into the links `build` and `build-1` of `directory`, and the second is the system.
+async fn build(
+    system: &System<'_>,
+    stage: &crate::source::Stage,
+    directory: &Path,
+) -> Result<PathBuf> {
+    fs::private_directory(directory)?;
+    let link = directory.join("build");
     system
         .build_system(stage, &["--out-link".as_ref(), link.as_os_str()])
         .await?;
-    let built = std::fs::canonicalize(update.join("build-1"))?;
+    let built = std::fs::canonicalize(directory.join("build-1"))?;
     ensure!(
         transaction::is_switchable(&built),
         "the built system is not switchable"
     );
     system.runner.check_cancelled()?;
     Ok(built)
+}
+
+/// What was built ahead: a folder for each plan that was tried.
+const AHEAD: &str = "update/ahead";
+
+/// Builds the system of the pending plan and installs nothing, so that an update finds it
+/// built. Each plan is tried once. Tools are not built: they are downloaded when it is time.
+///
+/// It is in no lane and holds no lock while it builds. An update need not wait for it, and
+/// looks at everything again.
+pub async fn build_ahead(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    if fs::lock(&config.deployment_lock, false)?.is_none() {
+        return Ok(());
+    }
+    let Ok(approval) = refusal(config) else {
+        return Ok(());
+    };
+    let previous = pending::load(config).ok().flatten();
+    let set = pending::compute(config, now(), previous.as_ref());
+    let base = |it: &&PendingItem| it.kind == "input" || it.kind == "package";
+    let items: Vec<_> = set.items.iter().filter(base).collect();
+    let ahead = config.state_directory.join(AHEAD);
+    fs::private_directory(&ahead)?;
+    for old in std::fs::read_dir(&ahead)? {
+        let old = old?;
+        if items.is_empty() || old.file_name() != *set.id {
+            std::fs::remove_dir_all(old.path())?;
+        }
+    }
+    let directory = ahead.join(&set.id);
+    if items.is_empty() || directory.exists() {
+        return Ok(());
+    }
+    fs::private_directory(&directory)?;
+    // Never saved: whoever watches the lanes sees no job.
+    let mut status = Status::new(directory.join("status"), &Job::CheckOnly)?;
+    let system = System {
+        config,
+        runner,
+        status: &mut status,
+    };
+    let built = async {
+        let prepared = prepare(&system, &approval, &items, now()).await?;
+        build(&system, &prepared.stage, &directory).await
+    };
+    let built = built.await;
+    if runner.check_cancelled().is_err() {
+        // It was stopped and has not failed.
+        std::fs::remove_dir_all(&directory)?;
+    }
+    built.map(drop)
 }
 
 /// Stage the built system; a failure before commit restores the previous one.

@@ -124,3 +124,129 @@ fn offered(config: &Config, plan: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// What the modules of the system have to say, so that an action starts what it names.
+#[cfg(test)]
+mod modules {
+    use super::{
+        CHECK_AI_TOOLS, CHECK_APPLICATIONS, CHECK_PACKAGES, CHECK_SYSTEM, RECOVER, UPDATE,
+    };
+
+    const SESSION: &str = include_str!("../nix/session-module.nix");
+    const SYSTEM: &str = include_str!("../nix/system-updates.nix");
+    const TOOLS: &str = include_str!("../nix/tool-updates.nix");
+
+    #[test]
+    fn the_socket_is_for_wheel_and_every_unit_that_an_action_starts_is_installed() {
+        for line in [
+            "ListenStream = \"/run/nixos-update-actions.sock\"",
+            "SocketGroup = \"wheel\"",
+            "SocketMode = \"0660\"",
+            "update-worker action-service",
+        ] {
+            assert!(SESSION.contains(line), "{line}");
+        }
+        assert!(!SESSION.contains("org.freedesktop.systemd1.manage-units"));
+        for unit in [
+            CHECK_SYSTEM,
+            CHECK_AI_TOOLS,
+            CHECK_APPLICATIONS,
+            CHECK_PACKAGES,
+            RECOVER,
+        ] {
+            let name = unit.strip_suffix(".service").unwrap();
+            let installed = format!("{name} =");
+            assert!(
+                SYSTEM.contains(&installed) || TOOLS.contains(&installed),
+                "{unit}"
+            );
+        }
+        assert!(SYSTEM.contains(&format!("\"{UPDATE}\" =")));
+        assert!(SYSTEM.contains("update-worker update %i"));
+        assert!(SYSTEM.contains("update-worker recover\""));
+        // The switch must never stop or restart the unit that performs it.
+        assert!(SYSTEM.contains("restartIfChanged = false"));
+    }
+
+    /// An end without a failure stays an end. After one with a failure the unit never gives
+    /// up, and waits longer each time. Nothing but the session starts it.
+    #[test]
+    fn the_session_daemon_is_started_again_for_as_long_as_it_takes() {
+        let (_, daemon) = SESSION
+            .split_once("systemd.user.services.update-daemon = {")
+            .unwrap();
+        let says = |name| -> Vec<_> {
+            let lines = daemon.lines().map(str::trim);
+            lines.filter(|line| line.starts_with(name)).collect()
+        };
+        assert_eq!(
+            says("unitConfig.StartLimit"),
+            ["unitConfig.StartLimitIntervalSec = 0;"]
+        );
+        assert_eq!(
+            says("Restart"),
+            [
+                "Restart = \"on-failure\";",
+                "RestartSec = 2;",
+                "RestartSteps = 4;",
+                "RestartMaxDelaySec = 30;"
+            ]
+        );
+        assert_eq!(
+            says("ExecStart"),
+            ["ExecStart = \"${cfg.package}/bin/update-daemon daemon\";"]
+        );
+        assert!(!SESSION.contains("dbus") && !SESSION.contains("BusName"));
+    }
+
+    #[test]
+    fn the_only_timer_checks_and_builds_nothing() {
+        assert!(
+            !TOOLS.contains("systemd.timers") && !TOOLS.contains("systemdLib.timer"),
+            "AI tools have no timer"
+        );
+        assert!(!SESSION.contains("timer"));
+        let timers: Vec<_> = SYSTEM
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("timers."))
+            .collect();
+        assert_eq!(timers.len(), 1, "{timers:?}");
+        assert!(timers[0].starts_with("nixos-update-check ="));
+        assert_eq!(SYSTEM.matches("systemdLib.timer").count(), 1);
+        for removed in [
+            "run-delayed",
+            "catch-up-delayed",
+            "check-delayed",
+            "apply-delayed",
+            "OnUnitActiveSec",
+        ] {
+            assert!(!SYSTEM.contains(removed), "{removed}");
+        }
+        // The timer's unit checks first, then only observes.
+        assert!(SYSTEM.contains("update-worker check-all"));
+        assert!(
+            SYSTEM.contains("nixos-update-check = checkService") && SYSTEM.contains("\" daily\"")
+        );
+        assert!(!SYSTEM.contains("bin/ai-tools update") && !SYSTEM.contains("build-pending"));
+    }
+
+    /// A person turns it on, and then it waits for mains power.
+    #[test]
+    fn the_computer_builds_by_itself_only_where_that_was_chosen() {
+        let (_, option) = SESSION
+            .split_once("buildInBackground = lib.mkOption {")
+            .unwrap();
+        let (option, _) = option.split_once("};").unwrap();
+        assert!(option.contains("default = false;"));
+        let chosen = SESSION.matches("lib.mkIf cfg.buildInBackground").count();
+        assert_eq!(chosen, 2, "the unit, and what starts it");
+        assert_eq!(SESSION.matches("nixos-update-build").count(), 2);
+        assert_eq!(SESSION.matches("update-worker build-pending").count(), 1);
+        assert_eq!(
+            SESSION
+                .matches("unitConfig.ConditionACPower = true;")
+                .count(),
+            1
+        );
+    }
+}
