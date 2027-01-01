@@ -2,7 +2,7 @@
 //! nobody can find out again. A change is acknowledged when it is on disk.
 use super::{ApplicationSettings, SettingsStore};
 use crate::persistence::Storage;
-use store::{ReadError, Row, WriteError, sql};
+use store::{ReadError, Ready, Row, WriteError, sql};
 
 pub(crate) async fn load(storage: &Storage) -> Result<SettingsStore, ReadError> {
     let rows = storage
@@ -32,10 +32,10 @@ fn preference(row: &Row) -> Option<(String, ApplicationSettings)> {
     }
 }
 
-/// `opening` is the one that the other fields of `settings` were read from.
+/// `ready` is from when the other fields of `settings` were read.
 pub(crate) async fn put_preference(
     storage: &Storage,
-    opening: u64,
+    ready: &Ready,
     id: &str,
     settings: &ApplicationSettings,
 ) -> Result<(), WriteError> {
@@ -47,7 +47,7 @@ pub(crate) async fn put_preference(
         id,
         payload,
     );
-    storage.write(opening, vec![statement]).await.map(drop)
+    storage.write(ready, vec![statement]).await.map(drop)
 }
 
 #[cfg(test)]

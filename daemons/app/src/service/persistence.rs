@@ -7,7 +7,7 @@ use crate::{
 };
 use app_api::PERSISTENCE_HISTORY;
 use shelllist_daemon_core::persistence::Choose;
-use store::{NotDone, Unavailable, Why};
+use store::{NotDone, Ready, Unavailable, Why};
 
 /// When something could not be read although the database is there.
 const RETRY: Duration = Duration::from_secs(30);
@@ -120,12 +120,13 @@ impl ApplicationService {
         read.is_ok()
     }
 
-    /// Read the preferences, if the database may hold others than those in memory. What it holds counts, also when that is less.
-    async fn load_stored(&self, read_from: &mut u64) -> Result<(), String> {
-        let opening = self.databases.preferences.opening();
-        let opening = opening.map_err(|error| reason(&error))?;
-        if *read_from == opening {
-            return Ok(());
+    /// Read the preferences, if the database may hold others than those in memory. What it
+    /// holds counts, also when that is less. The answer is the handle for a change of them.
+    async fn load_stored(&self, read_from: &mut u64) -> Result<Ready, String> {
+        let ready = self.databases.preferences.ready();
+        let ready = ready.map_err(|error| reason(&error))?;
+        if *read_from == ready.opening() {
+            return Ok(ready);
         }
         let loaded = preferences::load(&self.databases.preferences)
             .await
@@ -134,12 +135,12 @@ impl ApplicationService {
         let changed = settings.revision != loaded.revision;
         *settings = Arc::new(loaded);
         drop(settings);
-        *read_from = opening;
+        *read_from = ready.opening();
         if changed {
             // The shell shows defaults until it hears of this.
             self.publish_state().await;
         }
-        Ok(())
+        Ok(ready)
     }
 
     /// Change one preference. It is acknowledged when it is on disk and refused when it
@@ -154,7 +155,7 @@ impl ApplicationService {
         self.databases.preferences.opened(ASKED_WAIT).await;
         let mut update = Arc::clone(&self.settings_updates).lock_owned().await;
         // A change of one field is made to what is stored, so that has to be known.
-        self.load_stored(&mut update).await.map_err(not_saved)?;
+        let ready = self.load_stored(&mut update).await.map_err(not_saved)?;
         let (next, settings) =
             self.settings
                 .read()
@@ -169,7 +170,8 @@ impl ApplicationService {
         // In a task of its own: a caller that goes away must not leave a preference on
         // disk that memory does not know.
         tokio::spawn(async move {
-            preferences::put_preference(&storage, *update, &target_id, &stored)
+            let _update = update;
+            preferences::put_preference(&storage, &ready, &target_id, &stored)
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),

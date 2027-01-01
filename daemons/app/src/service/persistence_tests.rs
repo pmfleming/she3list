@@ -489,8 +489,8 @@ async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
         let behind = "UPDATE app__preferences SET payload=replace(payload,'media','browser')";
         let behind = vec![store::sql!(behind)];
         let storage = &daemon.service.databases.preferences;
-        let opening = storage.opening().unwrap();
-        storage.write(opening, behind).await.unwrap();
+        let ready = storage.ready().unwrap();
+        storage.write(&ready, behind).await.unwrap();
         assert_eq!(daemon.category().await, "media", "not known in memory");
         daemon.faults.once(fault);
         let change = json!({"target_id": EDITOR, "category": "text"});
@@ -594,8 +594,6 @@ async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
 #[tokio::test]
 async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
     let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
-    // A file that is replaced while it is being opened may be taken for the old one.
-    daemon.until(State::Ready).await;
     let question = daemon.damage().await.question.unwrap();
     daemon.service.stop.send_replace(true);
     let reply = daemon.choose(question.id, Choice::StartEmpty).await;

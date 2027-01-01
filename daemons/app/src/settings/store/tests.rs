@@ -16,7 +16,7 @@ async fn preferences_survive_a_restart() -> Result<()> {
     )?;
     put_preference(
         &fixture.storage,
-        fixture.storage.opening()?,
+        &fixture.storage.ready()?,
         "editor.desktop",
         &settings,
     )
@@ -38,7 +38,7 @@ async fn a_failed_preference_leaves_the_old_one() -> Result<()> {
     };
     put_preference(
         &fixture.storage,
-        fixture.storage.opening()?,
+        &fixture.storage.ready()?,
         "app",
         &settings("media"),
     )
@@ -46,7 +46,7 @@ async fn a_failed_preference_leaves_the_old_one() -> Result<()> {
     fixture.faults.once(Fault::Write);
     let failed = put_preference(
         &fixture.storage,
-        fixture.storage.opening()?,
+        &fixture.storage.ready()?,
         "app",
         &settings("text"),
     )
@@ -73,7 +73,7 @@ async fn an_unreadable_preference_is_no_reason_to_refuse_the_others() -> Result<
     // It stays where it is until the person sets another.
     put_preference(
         &fixture.storage,
-        fixture.storage.opening()?,
+        &fixture.storage.ready()?,
         "bad",
         &ApplicationSettings::default(),
     )

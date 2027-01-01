@@ -131,7 +131,7 @@ pub struct History {
 struct Sending {
     buckets: Vec<Bucket>,
     plan: storage::Plan,
-    /// What the plan was made from, see [`Storage::opening`].
+    /// What the plan was made from, see [`store::Ready::opening`].
     opening: u64,
     failures: u32,
     first_failure: Option<Instant>,
@@ -228,8 +228,9 @@ impl History {
     /// in it what was stored when it was made: for another database another one is made.
     async fn save(&mut self) -> anyhow::Result<()> {
         loop {
-            let opening = self.storage.opening();
-            let opening = opening.map_err(|error| unavailable_for_reading(error.into()))?;
+            let ready = self.storage.ready();
+            let ready = ready.map_err(|error| unavailable_for_reading(error.into()))?;
+            let opening = ready.opening();
             let Some(sending) = &mut self.sending else {
                 if self.finished.is_empty() {
                     return Ok(());
@@ -257,7 +258,7 @@ impl History {
                 }
                 continue;
             }
-            let result = self.storage.write(opening, sending.plan.statements.clone());
+            let result = self.storage.write(&ready, sending.plan.statements.clone());
             if let Err(error) = result.await {
                 if sending.given_up(&error, self.give_up_after) {
                     tracing::error!(%error, "a part of the resource history is lost");

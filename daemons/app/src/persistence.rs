@@ -131,12 +131,8 @@ impl Storage {
     }
 
     /// Whoever keeps something in memory that is also in the database reads it again when
-    /// this is another number: the store can take up another file without being asked, and
-    /// be ready again before anybody looks.
-    pub(crate) fn opening(&self) -> Result<u64, Unavailable> {
-        Ok(self.ready()?.opening())
-    }
-
+    /// [`Ready::opening`] is another number: the store can take up another file without being
+    /// asked, and be ready again before anybody looks.
     pub(crate) fn ready(&self) -> Result<Ready, Unavailable> {
         match &self.namespace {
             Some(namespace) => namespace.ready(),
@@ -170,22 +166,15 @@ impl Storage {
     }
 
     /// Store all of it or nothing. If nobody can say which, the database is opened again
-    /// and has another [`Self::opening`].
+    /// and has another [`Ready::opening`].
     ///
-    /// Statements are made from what was read, so they are only for that `opening`. If
-    /// there is another one by now, nothing is stored.
+    /// Statements are made from what was read, so `ready` is the handle from that time. The
+    /// store refuses it once the database was gone, also when it is back.
     pub(crate) async fn write(
         &self,
-        opening: u64,
+        ready: &Ready,
         statements: Vec<Statement>,
     ) -> Result<Written, WriteError> {
-        let ready = self.ready()?;
-        if ready.opening() != opening {
-            return Err(WriteError::Unavailable(Unavailable {
-                why: Why::Waiting(Waiting::Reopening),
-                detail: "the database was opened again before the write".into(),
-            }));
-        }
         // Whoever stops waiting does not hear of an uncertain write. The next one who asks
         // is told that the namespace is fenced, and the caretaker opens it again.
         #[cfg(test)]
@@ -543,9 +532,9 @@ pub(crate) mod testing {
         }
 
         pub(crate) async fn put(&self, sql: &'static str) {
-            let opening = self.storage.opening().unwrap();
+            let ready = self.storage.ready().unwrap();
             let statements = vec![store::sql!(sql)];
-            self.storage.write(opening, statements).await.unwrap();
+            self.storage.write(&ready, statements).await.unwrap();
         }
 
         /// What the store has counted since it was started.

@@ -47,11 +47,9 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 They have nothing to do with each other: each is opened, checked, closed and replaced by
 itself, one that is away refuses only what needs it, and each counts its openings.
 
-The daemon starts a `Store` for each of the two, although the store's own document says one
-for a process. To the files it makes no difference: one `Store` with both namespaces would also
-have a writer, a lock and a check for each file. With two, everything that a `Storage` asks or
-is told is about one file, its last recovery for example, and a test can break one and leave
-the other. What must not be are two stores on the same file, and the store refuses that.
+The daemon starts a [`Store` for each of the two](../../../store/README.md#two-stores-in-one-process).
+To the files it makes no difference. Everything that a `Storage` asks or is told is then about
+one file, its last recovery for example, and a test can break one and leave the other.
 
 * **The preferences** have snapshots, and a damaged or missing file waits for the person.
   This is the only question there is.
@@ -85,8 +83,9 @@ the other. What must not be are two stores on the same file, and the store refus
 * **Storage comes and goes.** Everything asks `ready()` each time. The store
   counts how often it has opened the database (`Storage::opening`), also when nobody saw it
   away. Whoever keeps a copy in memory compares the number and reads again: after an answer
-  of the person, after a write with an unknown outcome, and when it came back by itself. A write names the
-  opening that it was made from, and is refused if there is another one by then.
+  of the person, after a write with an unknown outcome, and when it came back by itself. A write goes
+  through the handle from the time of that reading, which the store refuses once the
+  database was gone, also when it is back.
 * **Rows are absolute.** Energy was *added* to its row; a write that had to be repeated
   counted it twice. Now the sum is made before the write, and the same rows can be sent
   again. That is safe because this process is the only writer and the lock on the history
@@ -98,6 +97,9 @@ the other. What must not be are two stores on the same file, and the store refus
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
   nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.
+  One case is left: if somebody puts another file in the place of the database while it is in
+  use, what is confirmed in the next five seconds is lost with the old file. Then the store
+  notices it, and the person is asked. The daemon cannot know it sooner.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
   more to see that nothing came between.
 * **Points are shorter.** Fields with their default value are left out. The same 22,800
