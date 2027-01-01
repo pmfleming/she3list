@@ -54,6 +54,7 @@ the *Time* tab, those in the first the *Weather* tab.
 | `turn` | A clock is about to change | "Clocks change", and when. |
 | `polar` | The sun does not rise | "No sunrise" under the city, no daylight on the wave. |
 | `crowd` | Nine cities | Nobody's name touches another's. |
+| `close` | The cities west of the chosen one are an hour apart | The times stand beside the names, so that each city has its name. |
 | `search` | Words are looked for | Saved cities at once, others below them. |
 | `letter` | One letter | Only saved cities; "one more letter looks further". |
 | `looking` | The world is being searched | Three empty rows and a wave. |
@@ -133,9 +134,11 @@ old panel had, and Alt A where there is nothing to save.
 **The Time tab.** The time in large figures and the date. Below, the cities stand from
 left to right by their clocks: one hour is one step everywhere. A pole goes from each
 name down to its mark on a wave, which is highest at noon and lowest at midnight. The
-light part of the wave is the day of the chosen city, from its sunrise to its sunset.
-Two numbers in the wave are those times. At the foot a ruler has a step for every hour;
-the thick part goes from the owner to the chosen city, with the number of hours.
+time of a city stands under its name. Where the names could not all stand like that,
+because the cities are close together, every time stands beside its name. The light part
+of the wave is the day of the chosen city, from its sunrise to its sunset. Two numbers
+in the wave are those times. At the foot a ruler has a step for every hour; the thick
+part goes from the owner to the chosen city, with the number of hours.
 
 **The Weather tab**, F7. The temperature at the same place as the time on the other
 tab, a word for the sky, its sign, and at most three facts: how it feels (if that
@@ -340,6 +343,7 @@ are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a win
 | `chart.names.apart` | No two numbers on a chart touch. | D P |
 | `chart.fits` | On a low screen the picture is shown whole, smaller, and is never larger than it was drawn. | D P |
 | `time.names.apart` | No name of a city touches another, or a pole. | D P |
+| `time.names.few` | Of up to five cities with short names, whole hours apart, each has its name on the wave; only a chosen city that is alone at its hour has it at the head of the page instead. Of four and more at one hour two are named, and how many more there are. | D P |
 
 ## 5. Questions for the owner
 

@@ -32,6 +32,13 @@ const NAME: Letters = Letters::new(15., 500.);
 const TIME: Letters = Letters::new(22., 620.);
 const DAY: Letters = Letters::new(12., 600.);
 const SUN: Letters = Letters::new(16., 600.);
+/// The room of a time, and of the "+1" that can stand behind it.
+const CLOCK: f32 = 76.;
+/// Between a name and the time beside it.
+const GAP: f32 = 8.;
+/// How close names may come to each other where the room is least, as a share of how far
+/// apart they stay where there is enough.
+const FINEST: f32 = 0.3;
 /// Minutes in a day.
 const ROUND: i64 = 1440;
 
@@ -214,6 +221,8 @@ struct Form {
     height: f32,
     /// It says "2 more" although all names could stand there.
     short: bool,
+    /// The time stands beside the names and not under them.
+    flat: bool,
 }
 
 /// The names of a lane in their place.
@@ -230,6 +239,8 @@ pub struct Name {
     right: bool,
     /// It stands on the pole and not beside it.
     on: bool,
+    /// The time stands beside the names and not under them.
+    flat: bool,
     /// How much worse it is than the best place.
     cost: f32,
 }
@@ -326,8 +337,11 @@ fn rows(lane: &Lane, chosen: bool, broken: bool, few: bool, more: &str, wide: Wi
     rows
 }
 
-/// The ways to write the names of a lane, the best one first.
-fn forms(lane: &Lane, chosen: bool, more: &str, wide: Wide) -> Vec<Form> {
+/// The ways to write the names of a lane, the best one first. `flat`: with the time
+/// beside the names and not under them, which is wider and not as high. Four lanes an hour
+/// apart on one side of the chosen city have to stand there one above the other, and only
+/// so is the sky high enough for them.
+fn forms(lane: &Lane, chosen: bool, flat: bool, more: &str, wide: Wide) -> Vec<Form> {
     let others = lane.stops.len() - usize::from(chosen).min(lane.stops.len());
     let whole = rows(lane, chosen, false, false, more, wide);
     let ends_short = |rows: &[Row]| rows.last().is_some_and(|row| row.city.is_none());
@@ -340,12 +354,18 @@ fn forms(lane: &Lane, chosen: bool, more: &str, wide: Wide) -> Vec<Form> {
         ways.push(rows(lane, chosen, false, true, more, wide));
     }
     let form = |rows: Vec<Row>| {
+        let names = rows.iter().map(|row| row.width).fold(0., f32::max);
         // The time stands under them, but for the chosen lane: there it is the large one.
-        let (least, foot) = if chosen { (0., 2.) } else { (76., 26.) };
+        let (width, foot) = match (chosen, flat) {
+            (true, _) => (names, 2.),
+            (_, true) => (names + GAP + CLOCK, 6.),
+            _ => (names.max(CLOCK), 26.),
+        };
         Form {
-            width: rows.iter().map(|row| row.width).fold(least, f32::max),
+            width,
             height: rows.len() as f32 * 18. + foot,
             short: ends_short(&rows) && !was_short,
+            flat: flat && !chosen,
             rows: rows.into(),
         }
     };
@@ -418,6 +438,7 @@ fn candidates(x: f32, forms: &[Form], chosen: bool, pole: f32, step: f32) -> Vec
                     rows: form.rows.clone(),
                     right,
                     on,
+                    flat: form.flat,
                     cost: (NAMES.1 - bottom) * 0.05 + side + way,
                 });
             }
@@ -495,24 +516,22 @@ impl Search {
 pub fn names(wave: &Wave, more: &str, wide: Wide) -> Vec<Name> {
     let plan = plan(wave.reach);
     let pole = wave.chosen.map_or(-99., |at| plan.x(wave.lanes[at].offset));
-    let forms: Vec<_> = (wave.lanes.iter().enumerate())
-        .map(|(at, lane)| {
+    // Every place for every lane that has one, and the best way to place them all.
+    let look = |(step, room, flat, most): (f32, f32, bool, usize)| {
+        let mut every = true;
+        let mut all = Vec::new();
+        for (at, lane) in wave.lanes.iter().enumerate() {
             let chosen = Some(at) == wave.chosen;
-            (lane.offset, chosen, forms(lane, chosen, more, wide))
-        })
-        .filter(|(.., forms)| !forms.is_empty())
-        .collect();
-    // A finer look, a little closer together, only if somebody has found no place.
-    let looks = [(14., 1., 400_000), (8., 0.5, 400_000), (4., 0.3, 800_000)];
-    for (step, room, most) in looks {
-        let all = forms.iter().map(|(offset, chosen, forms)| {
-            let mut all = candidates(plan.x(*offset), forms, *chosen, pole, step);
-            for name in &mut all {
-                name.offset = *offset;
+            let forms = forms(lane, chosen, flat, more, wide);
+            let mut places = candidates(plan.x(lane.offset), &forms, chosen, pole, step);
+            for name in &mut places {
+                name.offset = lane.offset;
             }
-            all
-        });
-        let all: Vec<_> = all.filter(|it| !it.is_empty()).collect();
+            every &= forms.is_empty() || !places.is_empty();
+            if !places.is_empty() {
+                all.push(places);
+            }
+        }
         let mut search = Search {
             best: None,
             room,
@@ -521,38 +540,56 @@ pub fn names(wave: &Wave, more: &str, wide: Wide) -> Vec<Name> {
             kept: None,
         };
         search.go(all.clone(), &mut Vec::new(), 0.);
-        if search.best.is_none() && step == 4. {
-            // Somebody who is neither home nor where the owner is goes without a name.
-            let known = |lane: &&Lane| lane.stops.iter().any(|it| it.here || it.home);
-            let kept: Vec<_> = wave
-                .lanes
-                .iter()
-                .filter(known)
-                .map(|it| it.offset)
-                .collect();
-            (search.work, search.kept) = (0, Some(kept.clone()));
-            search.go(all.clone(), &mut Vec::new(), 0.);
-            if search.best.is_none() {
-                let is_kept = |places: &Vec<Name>| kept.contains(&places[0].offset);
-                let (mut first, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(is_kept);
-                (search.work, search.kept) = (0, None);
-                search.go(first.clone(), &mut Vec::new(), 0.);
-                if let Some((_, best)) = search.best {
-                    return one_by_one(best, rest, room);
-                }
-                // Not even these fit together: then above all where the owner is.
-                let here = wave.here.map(|at| wave.lanes[at].offset);
-                first.sort_by_key(|places| Some(places[0].offset) != here);
-                first.extend(rest);
-                return one_by_one(Vec::new(), first, room);
-            }
-        }
-        match search.best {
-            Some((_, best)) if best.len() == forms.len() || step == 4. => return best,
-            _ => {}
+        (all, search, every)
+    };
+    let whole = |how| {
+        let (_, search, every) = look(how);
+        search.best.filter(|_| every).map(|(_, best)| best)
+    };
+    // A finer look, a little closer together, only if somebody has found no place.
+    for how in [(14., 1., false, 400_000), (8., 0.5, false, 400_000)] {
+        if let Some(best) = whole(how) {
+            return best;
         }
     }
-    Vec::new()
+    let (all, mut search, every) = look((4., FINEST, false, 800_000));
+    if every && let Some((_, best)) = search.best {
+        return best;
+    }
+    // With the times under the names they do not all fit. Beside them they may.
+    for how in [(7., 1., true, 200_000), (4., FINEST, true, 400_000)] {
+        if let Some(best) = whole(how) {
+            return best;
+        }
+    }
+    if let Some((_, best)) = search.best {
+        return best;
+    }
+    // Somebody who is neither home nor where the owner is goes without a name.
+    let known = |lane: &&Lane| lane.stops.iter().any(|it| it.here || it.home);
+    let kept: Vec<_> = wave
+        .lanes
+        .iter()
+        .filter(known)
+        .map(|it| it.offset)
+        .collect();
+    (search.work, search.kept) = (0, Some(kept.clone()));
+    search.go(all.clone(), &mut Vec::new(), 0.);
+    if let Some((_, best)) = search.best {
+        return best;
+    }
+    let is_kept = |places: &Vec<Name>| kept.contains(&places[0].offset);
+    let (mut first, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(is_kept);
+    (search.work, search.kept) = (0, None);
+    search.go(first.clone(), &mut Vec::new(), 0.);
+    if let Some((_, best)) = search.best {
+        return one_by_one(best, rest, FINEST);
+    }
+    // Not even these fit together: then above all where the owner is.
+    let here = wave.here.map(|at| wave.lanes[at].offset);
+    first.sort_by_key(|places| Some(places[0].offset) != here);
+    first.extend(rest);
+    one_by_one(Vec::new(), first, FINEST)
 }
 
 /// For a crowd in which no good way was found: beside those that are done, each takes
@@ -699,7 +736,7 @@ pub fn marks(wave: &Wave, names: &[Name], colours: &Palette, wide: Wide) -> (Vec
     (all, hits)
 }
 
-/// The names of a lane, and the time under them.
+/// The names of a lane, and the time under them or beside them.
 fn lane_name(
     lane: &Lane,
     name: &Name,
@@ -715,7 +752,12 @@ fn lane_name(
         right,
         bottom,
     } = name.area;
-    let mut hit = |top: f32, bottom: f32, city: Option<u32>| {
+    // Where the names end, where the time begins, and how low the first name stands.
+    let (end, begin, first) = match name.flat {
+        true => (right - CLOCK - GAP, right - CLOCK, 21.),
+        false => (right, left, 14.),
+    };
+    let mut hit = |(left, right): (f32, f32), (top, bottom): (f32, f32), city: Option<u32>| {
         // "2 more" stands for the last of them.
         if let Some(city) = city.or(lane.stops.last().map(|it| it.id)) {
             let area = Area {
@@ -728,12 +770,12 @@ fn lane_name(
         }
     };
     let (x, from) = match name.right {
-        true => (right, From::End),
+        true => (end, From::End),
         false => (left, From::Start),
     };
     for (at, row) in name.rows.iter().enumerate() {
-        let y = top + 14. + at as f32 * 18.;
-        hit(y - 15., y + 3., row.city);
+        let y = top + first + at as f32 * 18.;
+        hit((left, end), (y - 15., y + 3.), row.city);
         let mut start = x;
         if let Some(sign) = row.sign {
             let at = if name.right { x - row.width } else { x };
@@ -745,20 +787,17 @@ fn lane_name(
     if chosen {
         return;
     }
-    hit(
-        bottom - 22.,
-        bottom + 2.,
-        lane.stops.first().map(|it| it.id),
-    );
+    let foremost = lane.stops.first().map(|it| it.id);
+    hit((begin, right), (bottom - 22., bottom + 2.), foremost);
     let y = bottom - 3.;
     let more = if lane.day.is_empty() {
         0.
     } else {
         3. + wide(&lane.day, DAY)
     };
-    let end = match name.right {
+    let end = match name.right && !name.flat {
         true => right - more,
-        false => left + wide(&lane.time, TIME),
+        false => begin + wide(&lane.time, TIME),
     };
     all.push(words((end, y), From::End, &lane.time, TIME, ink));
     if !lane.day.is_empty() {
@@ -911,6 +950,7 @@ fn ruler(
 
 #[cfg(test)]
 mod tests {
+    use kit::tokens::DARK;
     use proptest::prelude::*;
 
     use super::*;
@@ -986,6 +1026,30 @@ mod tests {
         None
     }
 
+    /// What is wrong with the names of a few cities: each lane has its names, but for the
+    /// chosen city when it stands alone, whose name is at the head of the page.
+    fn not_as_promised(wave: &Wave) -> Option<String> {
+        let names = names(wave, "{} more", &wide);
+        for (at, lane) in wave.lanes.iter().enumerate() {
+            let name = names.iter().find(|name| name.offset == lane.offset);
+            let chosen = Some(at) == wave.chosen;
+            let others = &lane.stops[usize::from(chosen)..];
+            let all_there = match name {
+                Some(name) => {
+                    let has = |stop: &Stop| name.rows.iter().any(|row| row.city == Some(stop.id));
+                    // Of four and more in one lane two are named, and how many more there are.
+                    let count = if others.len() < 4 { others.len() } else { 2 };
+                    !others.is_empty() && others.iter().filter(|stop| has(stop)).count() == count
+                }
+                None => others.is_empty(),
+            };
+            if !all_there {
+                return Some(format!("{name:?} is all there is for {lane:?}"));
+            }
+        }
+        wrong(wave, &names)
+    }
+
     fn city() -> impl Strategy<Value = (i32, String)> {
         // Most zones are whole hours.
         let quarter = prop_oneof![4 => (-10..13i32).prop_map(|it| it * 4), 1 => -40..56i32];
@@ -1011,7 +1075,7 @@ mod tests {
             if let Some(lane) = here.map(|at| &wave.lanes[at]) {
                 let x = |lane: &Lane| plan(wave.reach).x(lane.offset);
                 let pole = wave.chosen.map_or(-99., |at| x(&wave.lanes[at]));
-                let forms = forms(lane, false, "{} more", &wide);
+                let forms = forms(lane, false, false, "{} more", &wide);
                 let named = names.iter().any(|name| name.offset == lane.offset);
                 // A quarter of an hour beside the chosen city there can be no room at all.
                 let has_room = !candidates(x(lane), &forms, false, pole, 4.).is_empty();
@@ -1019,7 +1083,7 @@ mod tests {
             }
         }
 
-        /// Of a few cities with short names none goes without its name.
+        /// `time.names.few`
         #[test]
         fn few_cities_all_have_their_names(
             cities in proptest::collection::vec((-10..13i32, "[A-Z][a-z]{2,7}"), 1..6),
@@ -1027,12 +1091,7 @@ mod tests {
         ) {
             let cities: Vec<_> = cities.into_iter().map(|(hour, it)| (hour * 4, it)).collect();
             let wave = wave(&cities, chosen.index(cities.len()));
-            let names = names(&wave, "{} more", &wide);
-            for (at, lane) in wave.lanes.iter().enumerate() {
-                let alone = Some(at) == wave.chosen && lane.stops.len() == 1;
-                let named = names.iter().any(|name| name.offset == lane.offset);
-                prop_assert!(named != alone, "{lane:?} in {wave:?}");
-            }
+            prop_assert_eq!(not_as_promised(&wave), None, "{:?}", wave);
         }
 
         /// The mark of the chosen city shows the large time: the wave is as high there as
@@ -1043,6 +1102,108 @@ mod tests {
             let moved = plan.minutes(by as f32) as f32 / 60. * plan.hour;
             prop_assert!((moved + by as f32).abs() < 1.);
         }
+    }
+
+    /// Cities an hour apart or so, by their hours, with these names.
+    fn close(hours: &[i32], name: &str, chosen: usize) -> Wave {
+        let cities: Vec<_> = hours.iter().map(|it| (it * 4, name.to_owned())).collect();
+        wave(&cities, chosen)
+    }
+
+    /// The first city is where the owner is and is chosen. Three lanes, one of them with
+    /// two names, stand on the side of it where the sky is lowest.
+    #[test]
+    fn four_cities_west_of_the_chosen_one_all_have_their_names() {
+        let wave = close(&[-4, -5, -5, -7, -6], "Aaa", 0);
+        assert_eq!(not_as_promised(&wave), None);
+    }
+
+    /// Four lanes beside the chosen city, one of them an hour further off or not: on
+    /// either side, with short names and with the longest that are called short.
+    #[test]
+    fn four_lanes_beside_the_chosen_city_all_have_their_names() {
+        for name in ["Aaa", "Aaaaaaaa"] {
+            for hours in [[0, 1, 2, 3, 4], [0, 1, 2, 3, 5], [0, 1, 3, 4, 6]] {
+                let other_side = hours.map(|hour| -hour);
+                for hours in [hours, other_side] {
+                    let wave = close(&hours, name, 0);
+                    assert_eq!(not_as_promised(&wave), None, "{name} at {hours:?}");
+                }
+            }
+        }
+    }
+
+    /// Where the time stands beside the names, no word lies on another one, and a press on
+    /// a name or on a time is for the city whose it is.
+    #[test]
+    fn a_time_beside_its_names_is_clear_of_them() {
+        for side in [-1, 1] {
+            let mut wave = close(&[0, side, side, side * 2, side * 3], "Aaaaaaaa", 0);
+            for lane in &mut wave.lanes {
+                (lane.time, lane.day) = ("18:00".into(), "+1".into());
+            }
+            let names = names(&wave, "{} more", &wide);
+            assert!(names.iter().all(|name| name.flat), "{names:?}");
+            let (marks, hits) = marks(&wave, &names, &DARK, &wide);
+            let mut said = Vec::new();
+            for mark in &marks {
+                let Mark::Words {
+                    at: (x, y),
+                    from,
+                    text,
+                    letters,
+                    ..
+                } = mark
+                else {
+                    continue;
+                };
+                if *letters != NAME && *letters != TIME {
+                    continue;
+                }
+                let long = wide(text, *letters);
+                let left = if *from == From::End { x - long } else { *x };
+                let area = Area {
+                    left,
+                    top: y - letters.size * 0.7,
+                    right: left + long,
+                    bottom: *y,
+                };
+                said.push((text.clone(), area));
+            }
+            // Four names and three times.
+            assert_eq!(said.len(), 7, "{said:?}");
+            for (at, (text, area)) in said.iter().enumerate() {
+                for (other, its) in &said[at + 1..] {
+                    assert!(!area.touches(its, 1.), "{text} {area:?} {other} {its:?}");
+                }
+            }
+            let pressed = |area: &Area| {
+                let middle = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+                let hit = hits.iter().rev().find(|hit| hit.area.holds(middle));
+                hit.map(|hit| hit.city)
+            };
+            let mut of_names: Vec<_> = (said.iter())
+                .filter(|(text, _)| !text.contains(':'))
+                .map(|(_, area)| pressed(area))
+                .collect();
+            of_names.sort();
+            assert_eq!(of_names, [Some(1), Some(2), Some(3), Some(4)]);
+            let mut of_times: Vec<_> = (said.iter())
+                .filter(|(text, _)| text.contains(':'))
+                .map(|(_, area)| pressed(area))
+                .collect();
+            of_times.sort();
+            assert_eq!(of_times, [Some(1), Some(3), Some(4)]);
+        }
+    }
+
+    /// Where there is room, the time stands under the names, as it always did.
+    #[test]
+    fn a_time_stands_under_its_names_where_there_is_room() {
+        let wave = close(&[0, 1, 9, 9, -6], "Aaaaaaaa", 0);
+        let names = names(&wave, "{} more", &wide);
+        assert_eq!(names.len(), 3);
+        assert!(names.iter().all(|name| !name.flat), "{names:?}");
     }
 
     #[test]
