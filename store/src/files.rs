@@ -1044,6 +1044,28 @@ mod tests {
         Ok(())
     }
 
+    /// Another database is copied over the file, which keeps its number, and is as
+    /// long as the one before. Then the time of the last write is set back, as some
+    /// tools that copy do. Only the time of the last change tells.
+    #[test]
+    fn a_file_that_was_written_over_in_secret_is_noticed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("a.db");
+        fs::write(&path, "one")?;
+        let written = fs::metadata(&path)?.modified()?;
+        let before = Sight::of(&path)?.expect("there");
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "two")?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(written)?;
+        let after = Sight::of(&path)?.expect("there");
+        assert_eq!(after.mark, before.mark, "nothing else tells");
+        assert_ne!(after, before);
+        Ok(())
+    }
+
     fn moved(main: &Path) -> io::Result<Vec<PathBuf>> {
         let mut told = Vec::new();
         move_aside(main, true, &Faults::default(), |moved| {
