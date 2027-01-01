@@ -75,7 +75,10 @@ let
       "testSupport"
     ];
     src = workspace.source {
-      members = [ "daemons/update" ];
+      members = [
+        "api/update"
+        "daemons/update"
+      ];
       files = lib.fileset.unions [
         ./Cargo.toml
         ./build.rs
@@ -87,6 +90,7 @@ let
         ./nix/session-module.nix
         ./nix/system-updates.nix
         ./nix/tool-updates.nix
+        ../../api/update
       ];
     };
     cargoLock = { inherit lockFile; };
@@ -126,7 +130,7 @@ let
       test -n "$fixture"
       cp "$fixture" "$testSupport/bin/update-worker-test-effects"
       env -i PATH=/missing $out/bin/update-worker check-runtime
-      env -i PATH=/missing $out/bin/ai-tools status --json > /dev/null
+      env -i PATH=/missing $out/bin/ai-tools status > /dev/null
     '';
     # Building the package runs the complete Rust suite, including the embedded
     # runtime probe and shared-helper regression. Do not run duplicate oracles.
