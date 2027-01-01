@@ -1,4 +1,11 @@
 //! Opt-in real-daemon journey. All mutations use a private compositor and bus.
+#![expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+)]
+
 use anyhow::{Context, Result, ensure};
 use app_api::{
     AppDaemon,

@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "what the update worker prints is JSON, until its daemon has left that"
+)]
 mod tests;
 
 fn release_state(

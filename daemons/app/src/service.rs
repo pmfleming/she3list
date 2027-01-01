@@ -33,18 +33,34 @@ use crate::{
     settings::{ApplicationSettings, SettingsStore},
 };
 
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the compositor daemon lends workspaces in JSON, until it has left that, and the journal of the launches is JSON"
+)]
 mod action;
 #[cfg(feature = "benchmarks")]
 pub(crate) mod benchmarks;
 mod catalog_watch;
 mod energy_labels;
 mod identity;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the journal of the launches, a file that only this daemon reads, is JSON"
+)]
 mod operations;
 mod persistence;
 pub(crate) mod query;
 mod service_units;
 mod software;
 mod watcher;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the compositor daemon lends workspaces in JSON, until it has left that, and the journal of the launches is JSON"
+)]
 mod workspaces;
 use operations::OperationRegistry;
 
@@ -470,7 +486,10 @@ impl ApplicationService {
             let other = if params.category.is_some() {
                 Some(field_name!("category"))
             } else {
-                (params.new_workspace.is_some()).then(|| field_name!("new_workspace"))
+                params
+                    .new_workspace
+                    .is_some()
+                    .then_some(field_name!("new_workspace"))
             };
             if let Some(other) = other {
                 return Err(against(
@@ -837,4 +856,10 @@ mod persistence_tests;
 #[cfg(test)]
 mod shutdown_tests;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod tests;

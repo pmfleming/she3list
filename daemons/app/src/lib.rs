@@ -7,6 +7,10 @@ pub mod catalog;
 mod config;
 pub mod daemon;
 pub mod history;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 pub mod hyprland;
 pub mod launch;
 mod metrics;
@@ -19,6 +23,11 @@ mod rates;
 pub mod resources;
 pub mod service;
 pub mod settings;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "what the update worker prints is JSON, until its daemon has left that"
+)]
 pub mod software;
 
 pub use config::Config;

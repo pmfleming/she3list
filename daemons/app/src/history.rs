@@ -24,6 +24,11 @@ use crate::{
 
 mod aggregate;
 mod cursor;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "the fields of a stored point are one text in the store, and no message"
+)]
 mod payload;
 mod storage;
 pub mod summary;

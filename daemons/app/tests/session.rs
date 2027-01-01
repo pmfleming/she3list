@@ -5,17 +5,47 @@ mod extra;
 #[path = "session/in_process.rs"]
 mod in_process;
 #[path = "session/measure.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod measure;
 #[path = "session/ownership.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+)]
 mod ownership;
 #[path = "session/payload.rs"]
 mod payload;
 #[path = "session/persistence.rs"]
 mod persistence;
 #[path = "session/placement.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+)]
 mod placement;
 #[path = "session/socket.rs"]
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland are JSON"
+)]
 mod socket;
+#[expect(
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    reason = "the answers of Hyprland and of the daemon that lends workspaces are JSON"
+)]
 mod support;
 
 use anyhow::Result;
