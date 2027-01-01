@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::choice::ring;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
 use crate::reason::Reason;
@@ -15,6 +15,9 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::says_why;
 use crate::tokens::{radius, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tiles>];
 
 /// A piece as the bar shows it: its picture and the buttons beside it.
 #[derive(Debug, Clone, PartialEq)]

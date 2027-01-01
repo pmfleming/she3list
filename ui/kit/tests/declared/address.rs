@@ -1,0 +1,13 @@
+use super::*;
+
+pub fn address() -> AddressData {
+    AddressData {
+        id: 5,
+        name: "Its net".into(),
+        asleep: None,
+        parts: ["192", "0", "2", "700", "24"].map(Into::into),
+        network: 24,
+        held: Some(2),
+        wrong: Some(3),
+    }
+}

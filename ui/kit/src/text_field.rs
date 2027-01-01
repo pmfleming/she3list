@@ -20,10 +20,13 @@ use gpui::{
 };
 
 use crate::buffer::{Buffer, Step};
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::reason::Reason;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<TextField>];
 
 const CARET: Pixels = px(2.);
 

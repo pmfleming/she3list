@@ -1,5 +1,7 @@
 //! How the hand and assistive technology reach what reports something. Only
 //! [`Described`](super::Described) can use it, so nothing reports what it does not say.
+//!
+//! No component: it holds how the hand reaches what reports something.
 
 use std::rc::Rc;
 

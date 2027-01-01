@@ -7,12 +7,16 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::icons::{Icon, Sign, sign};
 use crate::ring::Ring;
 use crate::seam::Reporter;
 use crate::theme::{TextStyled as _, mix, palette};
 use crate::tokens::{self, Hue, TextSpec, radius, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] =
+    &[Declared::of::<Picture>, Declared::of::<Question>];
 
 /// A part of the picture over a question, or in the middle of an empty page.
 #[derive(Debug, Clone, PartialEq)]

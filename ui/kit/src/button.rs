@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::chip::Chip;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::row::tone_colour;
@@ -15,6 +15,9 @@ use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Button>];
 
 /// Where the button stands, which decides its size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

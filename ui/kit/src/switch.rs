@@ -5,12 +5,15 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports};
+use crate::declare::{Component, Declared, Described, Kind, Reports};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Switch>];
 
 /// How a switch stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

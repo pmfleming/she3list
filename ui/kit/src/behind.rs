@@ -3,6 +3,8 @@
 //! It is still seen, and nothing of it can be pressed. So assistive technology is told of
 //! the question and of the status line, and not of what is behind them: else it would offer
 //! what does not answer, and often the same words twice.
+//!
+//! No component: it holds what lies behind a question.
 
 use std::cell::Cell;
 

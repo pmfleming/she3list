@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, Said, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, Said, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::scroll::ScrollArea;
@@ -14,6 +14,9 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::{Tip, says_why};
 use crate::tokens::{TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Choice>, Declared::of::<Reel>];
 
 /// How high one line of a long list is, and how much room is around the lines.
 pub const REEL_LINE: Pixels = px(32.);

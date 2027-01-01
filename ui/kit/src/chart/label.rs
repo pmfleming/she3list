@@ -1,4 +1,6 @@
 //! Places for words and numbers, so that no two of them touch.
+//!
+//! No component: it holds room for words on a chart.
 
 /// A box, in pixels from the top left of a drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,4 +1,6 @@
 //! The kit's icons and font, built into the program.
+//!
+//! No component: it holds the font and the pictures, as GPUI loads them.
 
 use std::borrow::Cow;
 

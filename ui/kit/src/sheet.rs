@@ -5,9 +5,13 @@ use gpui::{
     Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, radius, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] =
+    &[Declared::of::<Sheet>, Declared::of::<SheetCard>];
 
 /// A card with a title.
 #[derive(IntoElement)]

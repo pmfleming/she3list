@@ -6,6 +6,8 @@
 //! adds that, and also what has to be told of on the screen.
 //!
 //! Only a test switches it on, for its own thread. Else nothing is kept.
+//!
+//! No component: it holds what was drawn, for tests.
 
 use std::cell::RefCell;
 

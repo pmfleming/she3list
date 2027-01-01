@@ -5,11 +5,14 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Address>];
 
 /// How high the box with the five parts is; the bits come under it.
 pub const BAND: Pixels = px(40.);

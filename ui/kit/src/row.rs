@@ -9,13 +9,16 @@ use gpui::{
 use crate::button::{Button, ButtonData, Place};
 use crate::chart::{Mark, Pen, paint};
 use crate::chip::Badge;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
 use crate::tip::says_why;
 use crate::tokens::{self, Hue, Palette, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Heading>, Declared::of::<Row>];
 
 /// What stands at the right end of a row.
 #[derive(Debug, Clone, PartialEq, Default)]

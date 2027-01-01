@@ -8,6 +8,8 @@
 //!
 //! What can only be known while the program runs, such as a name that is empty, is no
 //! reason to stop a shell. Such a reason is drawn, and its [`Origin`] says that it is none.
+//!
+//! No component: it holds why something sleeps.
 
 use std::fmt;
 

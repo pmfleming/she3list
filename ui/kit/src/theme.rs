@@ -1,4 +1,6 @@
 //! The palette in use, and small helpers to draw with the tokens.
+//!
+//! No component: it holds colours and letters, as GPUI takes them.
 
 use gpui::{App, FontWeight, Global, Pixels, Rgba, SharedString, Styled, TextRun, Window, font};
 

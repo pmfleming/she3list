@@ -5,11 +5,14 @@ use gpui::{
     SharedString, Styled as _, Window, div, px, relative,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::reason::Reason;
 use crate::theme::{TextStyled as _, measure, mix, palette};
 use crate::tip::says_why;
 use crate::tokens::{self, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Status>];
 
 /// The room between the parts of the line.
 const GAP: Pixels = space::ROW_GAP;

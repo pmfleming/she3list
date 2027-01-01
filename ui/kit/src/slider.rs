@@ -5,11 +5,14 @@ use gpui::{
     RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, point, px, relative,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{Palette, radius, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Pair>, Declared::of::<Slider>];
 
 /// How thick the line is.
 const LINE: Pixels = px(16.);

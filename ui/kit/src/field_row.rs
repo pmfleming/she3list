@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State, Typed};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State, Typed};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::ring;
@@ -14,6 +14,10 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] =
+    &[Declared::of::<Card>, Declared::of::<FieldRow>];
 
 /// What the keyboard does with a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

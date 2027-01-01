@@ -21,12 +21,14 @@ it, and [COMPONENTS.md](COMPONENTS.md).
    needs an element with an id. All else goes through `said.put_plain(element)`. A part is
    found with `said.at(Part::…)` or `said.part(…)`, and `said.track(&reporter)` is laid over
    the line that is dragged.
-6. Add it to `components()` in [declare.rs](src/declare.rs). A file without a component
-   goes to `NO_COMPONENTS` there, with what it holds.
+6. Name it in the `COMPONENTS` of its file, and a new file in `components()` in
+   [declare.rs](src/declare.rs). A file without a component says at its head
+   `//! No component: it holds …`.
 7. Show it in a scene of `ui/gallery/src/scenes.rs`, with data that is made up, and name
    the scene in `SCENES`. `GALLERY_KEEP=1 ./dev cargo test --locked -p gallery --test
    screenshots` takes its picture. Look at it.
-8. Test what it says in `tests/declared.rs`, and what it reports in `tests/components.rs`.
+8. Test what it says in the file of `tests/declared` that is called as its own, and what it
+   reports in `tests/components.rs`.
 9. Write COMPONENTS.md again:
    `KIT_KEEP=1 ./dev cargo test --locked -p gallery --test components`
 

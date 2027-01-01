@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::field_row::Card;
 use crate::icons::{Art, art};
 use crate::question::{Picture, Piece};
@@ -16,6 +16,17 @@ use crate::row::wave;
 use crate::seam::Reporter;
 use crate::theme::{TextStyled as _, mix, palette};
 use crate::tokens::{Hue, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[
+    Declared::of::<Gauges>,
+    Declared::of::<Nothing>,
+    Declared::of::<PageBones>,
+    Declared::of::<PagePicture>,
+    Declared::of::<Picked>,
+    Declared::of::<Shelf>,
+    Declared::of::<StandIn>,
+];
 
 /// How full something is, with its picture.
 #[derive(Debug, Clone, PartialEq)]

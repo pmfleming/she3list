@@ -8,7 +8,7 @@ mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kit::declare::{Declared, NO_COMPONENTS, components};
+use kit::declare::{Declared, components};
 use syn::ext::IdentExt as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Ident, Type, Visibility};
@@ -18,6 +18,8 @@ use syn::{Attribute, Ident, Type, Visibility};
 struct Source {
     /// From `ui/kit/src`.
     file: String,
+    /// It says at its head that it holds no component, and what else.
+    says_none: bool,
     /// The traits that are implemented in it, with the type.
     implemented: Vec<(String, String)>,
     /// The fields that others can name.
@@ -67,6 +69,10 @@ impl Source {
         let parsed = syn::parse_file(code).unwrap_or_else(|wrong| panic!("{file}: {wrong}"));
         let mut source = Self {
             file: file.to_owned(),
+            says_none: code
+                .lines()
+                .take_while(|line| line.starts_with("//!"))
+                .any(|line| line.starts_with("//! No component: it holds ")),
             ..Self::default()
         };
         source.visit_file(&parsed);
@@ -174,11 +180,7 @@ fn says(wrong: &[String], words: &[&str]) {
 }
 
 /// What is drawn and not declared, and what is declared and not there.
-fn undeclared(
-    kit: &[Source],
-    declared: &[Declared],
-    no_components: &[(&str, &str)],
-) -> Vec<String> {
+fn undeclared(kit: &[Source], declared: &[Declared]) -> Vec<String> {
     let mut wrong = Vec::new();
     for source in kit {
         let file = &source.file;
@@ -188,40 +190,32 @@ fn undeclared(
             wrong.push(format!(
                 "ui/kit/src/{file}: `{name}` is drawn and does not say what it is. Write `impl \
                  Component for {name}` beside its `render`, draw it with `Said::put_on`, \
-                 and add `Declared::of::<…::{name}>()` to `components()` in \
-                 ui/kit/src/declare.rs. ui/kit/WRITING.md names the component to copy."
+                 and name it in the `COMPONENTS` of the file. ui/kit/WRITING.md names the \
+                 component to copy."
             ));
         }
         for name in &says {
             let is_it = |it: &&Declared| it.type_name() == *name && it.file() == *file;
             if !declared.iter().any(|it| is_it(&it)) {
                 wrong.push(format!(
-                    "ui/kit/src/{file}: `{name}` is a component that is not in the list. Add \
-                     `Declared::of::<…::{name}>()` to `components()` in ui/kit/src/declare.rs."
+                    "ui/kit/src/{file}: `{name}` is a component that is not in the list. Name \
+                     it in the `COMPONENTS` of the file, and the file in `components()` in \
+                     ui/kit/src/declare.rs."
                 ));
             }
         }
-        let listed = no_components.iter().any(|(it, _)| it == file);
         let holds = !drawn.is_empty() || !says.is_empty();
-        if !holds && !listed {
+        if !holds && !source.says_none {
             wrong.push(format!(
-                "ui/kit/src/{file}: it holds no component. If that is right, add `(\"{file}\", \
-                 \"what it holds\")` to `NO_COMPONENTS` in ui/kit/src/declare.rs. If it is to \
-                 hold one, write `impl Component` for what it draws, see ui/kit/WRITING.md."
+                "ui/kit/src/{file}: it holds no component. If that is right, say at its head \
+                 `//! No component: it holds …`. If it is to hold one, write `impl Component` \
+                 for what it draws, see ui/kit/WRITING.md."
             ));
         }
-        if holds && listed {
+        if holds && source.says_none {
             wrong.push(format!(
-                "ui/kit/src/{file}: it holds a component. Take it out of `NO_COMPONENTS` in \
-                 ui/kit/src/declare.rs."
-            ));
-        }
-    }
-    for (file, _) in no_components {
-        if !kit.iter().any(|it| it.file == *file) {
-            wrong.push(format!(
-                "ui/kit/src/{file}: there is no such file. Take it out of `NO_COMPONENTS` in \
-                 ui/kit/src/declare.rs."
+                "ui/kit/src/{file}: it holds a component. Take away the line at its head that \
+                 says it does not."
             ));
         }
     }
@@ -243,14 +237,14 @@ fn undeclared(
 
 #[test]
 fn every_component_is_declared() {
-    nothing(undeclared(&kit(), &components(), NO_COMPONENTS));
+    nothing(undeclared(&kit(), &components()));
 }
 
 /// As it is when a component arrives that was written before there was the rule.
 #[test]
 fn a_component_that_is_not_declared_is_found() {
     let fan = "pub struct Fan; impl RenderOnce for Fan { fn render(self) {} }";
-    let wrong = undeclared(&[Source::of("fan.rs", fan)], &[], &[]);
+    let wrong = undeclared(&[Source::of("fan.rs", fan)], &[]);
     says(
         &wrong,
         &[
@@ -261,18 +255,22 @@ fn a_component_that_is_not_declared_is_found() {
     assert_eq!(wrong.len(), 1);
 
     let said = format!("{fan} impl Component for Fan {{}}");
-    let wrong = undeclared(&[Source::of("fan.rs", &said)], &[], &[]);
+    let wrong = undeclared(&[Source::of("fan.rs", &said)], &[]);
     says(&wrong, &["`Fan` is a component that is not in the list"]);
 
-    let flow = Source::of("chart/flow.rs", "pub fn flow() -> Vec<Mark> { vec![] }");
-    let wrong = undeclared(&[flow], &[], &[("gone.rs", "")]);
+    let flow = "pub fn flow() -> Vec<Mark> { vec![] }";
+    let wrong = undeclared(&[Source::of("chart/flow.rs", flow)], &[]);
     says(
         &wrong,
-        &[
-            "ui/kit/src/chart/flow.rs: it holds no component. If that is right, add \
-             `(\"chart/flow.rs\", \"what it holds\")`",
-            "ui/kit/src/gone.rs: there is no such file",
-        ],
+        &["ui/kit/src/chart/flow.rs: it holds no component. If that is right, say at its head"],
+    );
+    let flow = format!("//! A flow.\n//!\n//! No component: it holds lines.\n{flow}");
+    nothing(undeclared(&[Source::of("flow.rs", &flow)], &[]));
+    let both = Source::of("fan.rs", &format!("{flow} {fan}"));
+    let wrong = undeclared(&[both], &[]);
+    says(
+        &wrong,
+        &["ui/kit/src/fan.rs: it holds a component. Take away the line"],
     );
 }
 
@@ -526,7 +524,7 @@ fn untested(declared: &[Declared], tests: &[&str]) -> Vec<String> {
         .filter(|it| !used.0.contains(it.type_name()));
     let wrong = missing.map(|it| {
         format!(
-            "ui/kit/src/{}: no test has `{}` in it. Add one to ui/kit/tests/declared.rs that \
+            "ui/kit/src/{}: no test has `{}` in it. Add one in ui/kit/tests/declared that \
              asks what it says of itself, and one to ui/kit/tests/components.rs if it reports \
              something.",
             it.file(),

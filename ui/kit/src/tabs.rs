@@ -6,13 +6,16 @@ use gpui::{
 };
 
 use crate::chip::Chip;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tabs>];
 
 /// What a tab wants to tell while another one is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

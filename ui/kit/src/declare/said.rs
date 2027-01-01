@@ -1,4 +1,6 @@
 //! What is drawn with: a description that a component has made, on the element that it is of.
+//!
+//! No component: it holds what something is drawn with.
 
 use std::ops::Deref;
 

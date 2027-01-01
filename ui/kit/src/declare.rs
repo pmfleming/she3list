@@ -9,6 +9,8 @@
 //! for assistive technology and all that it reports come from [`Said::put_on`], the
 //! only place in the kit that attaches them. What it puts on, the tests read from
 //! [`crate::drawn`].
+//!
+//! No component: it holds what a component says of itself.
 
 #![expect(
     clippy::disallowed_methods,
@@ -552,7 +554,7 @@ pub struct Declared {
 }
 
 impl Declared {
-    fn of<C: Component>() -> Self {
+    pub(crate) fn of<C: Component>() -> Self {
         Self {
             purpose: C::PURPOSE,
             scenes: C::SCENES,
@@ -573,83 +575,40 @@ impl Declared {
     }
 }
 
-/// Every component of the kit. A new one is added here; a test says so if it is not.
+/// Every component of the kit. Each file names its own; a test says so if one is not here.
 pub fn components() -> Vec<Declared> {
     use crate::*;
-    vec![
-        Declared::of::<address::Address>(),
-        Declared::of::<button::Button>(),
-        Declared::of::<chart::Chart>(),
-        Declared::of::<chart::Drawing>(),
-        Declared::of::<chart::Fitted>(),
-        Declared::of::<chip::Badge>(),
-        Declared::of::<chip::Chip>(),
-        Declared::of::<choice::Choice>(),
-        Declared::of::<choice::Reel>(),
-        Declared::of::<field_row::Card>(),
-        Declared::of::<field_row::FieldRow>(),
-        Declared::of::<frame::Frame>(),
-        Declared::of::<head::ListHead>(),
-        Declared::of::<head::PageBody>(),
-        Declared::of::<head::PageHead>(),
-        Declared::of::<lines::ClockLine>(),
-        Declared::of::<lines::KeysLine>(),
-        Declared::of::<lines::KnownLine>(),
-        Declared::of::<lines::LogLine>(),
-        Declared::of::<lines::Note>(),
-        Declared::of::<lines::ReadLine>(),
-        Declared::of::<list::List>(),
-        Declared::of::<page::Gauges>(),
-        Declared::of::<page::Nothing>(),
-        Declared::of::<page::PageBones>(),
-        Declared::of::<page::PagePicture>(),
-        Declared::of::<page::Picked>(),
-        Declared::of::<page::Shelf>(),
-        Declared::of::<page::StandIn>(),
-        Declared::of::<picture::Artwork>(),
-        Declared::of::<question::Picture>(),
-        Declared::of::<question::Question>(),
-        Declared::of::<ring::Ring>(),
-        Declared::of::<row::Heading>(),
-        Declared::of::<row::Row>(),
-        Declared::of::<scroll::ScrollArea>(),
-        Declared::of::<seek::Seek>(),
-        Declared::of::<sheet::Sheet>(),
-        Declared::of::<sheet::SheetCard>(),
-        Declared::of::<slider::Pair>(),
-        Declared::of::<slider::Slider>(),
-        Declared::of::<status::Status>(),
-        Declared::of::<stepper::Stepper>(),
-        Declared::of::<switch::Switch>(),
-        Declared::of::<tabs::Tabs>(),
-        Declared::of::<text_field::TextField>(),
-        Declared::of::<tiles::Tiles>(),
-        Declared::of::<tip::Tip>(),
-        Declared::of::<toast::Toast>(),
-    ]
+    let files = [
+        address::COMPONENTS,
+        button::COMPONENTS,
+        chart::drawing::COMPONENTS,
+        chart::fitted::COMPONENTS,
+        chart::graph::COMPONENTS,
+        chip::COMPONENTS,
+        choice::COMPONENTS,
+        field_row::COMPONENTS,
+        frame::COMPONENTS,
+        head::COMPONENTS,
+        lines::COMPONENTS,
+        list::COMPONENTS,
+        page::COMPONENTS,
+        picture::COMPONENTS,
+        question::COMPONENTS,
+        ring::COMPONENTS,
+        row::COMPONENTS,
+        scroll::COMPONENTS,
+        seek::COMPONENTS,
+        sheet::COMPONENTS,
+        slider::COMPONENTS,
+        status::COMPONENTS,
+        stepper::COMPONENTS,
+        switch::COMPONENTS,
+        tabs::COMPONENTS,
+        text_field::COMPONENTS,
+        tiles::COMPONENTS,
+        tip::COMPONENTS,
+        toast::COMPONENTS,
+    ];
+    let all = files.into_iter().flatten();
+    all.map(|declared| declared()).collect()
 }
-
-/// The files of the kit that hold no component, and what they hold instead. Every other
-/// file has at least one.
-pub const NO_COMPONENTS: &[(&str, &str)] = &[
-    ("assets.rs", "the font and the pictures, as GPUI loads them"),
-    ("behind.rs", "what lies behind a question"),
-    ("buffer.rs", "the text of a text field, without a window"),
-    ("chart/label.rs", "room for words on a chart"),
-    ("chart/line.rs", "a line through values"),
-    ("chart/mod.rs", "the names of the charts"),
-    ("chart/scale.rs", "values as places"),
-    ("declare.rs", "what a component says of itself"),
-    (
-        "declare/attach.rs",
-        "how the hand reaches what reports something",
-    ),
-    ("declare/said.rs", "what something is drawn with"),
-    ("drawn.rs", "what was drawn, for tests"),
-    ("icons.rs", "the signs and the pictures of the design"),
-    ("lib.rs", "the names of the kit"),
-    ("reason.rs", "why something sleeps"),
-    ("seam.rs", "what the kit reports"),
-    ("theme.rs", "colours and letters, as GPUI takes them"),
-    ("tokens.rs", "the numbers of the design"),
-];

@@ -2,6 +2,8 @@
 //!
 //! All offsets are UTF-8 byte offsets and always lie between characters. Offsets
 //! that come from outside are moved to the nearest earlier such place.
+//!
+//! No component: it holds the text of a text field, without a window.
 
 use std::ops::Range;
 

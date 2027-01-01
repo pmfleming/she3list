@@ -22,6 +22,8 @@
 //!   engine leaves a text field, focus the handle given to [`keys`], not nothing.
 //! * A [`crate::text_field::TextField`] reports a press and does not take the
 //!   focus. Focus it when the engine says the field is open.
+//!
+//! No component: it holds what the kit reports.
 
 use std::rc::Rc;
 
