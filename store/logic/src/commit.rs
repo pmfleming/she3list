@@ -18,13 +18,18 @@ pub enum Settled {
     Uncertain,
 }
 
-/// `Committed` only for a successful `COMMIT`; `RolledBack` only when no
-/// `COMMIT` was ever sent and `ROLLBACK` succeeded; otherwise `Uncertain`.
+/// `Committed` only for a successful `COMMIT` in the file that is still the
+/// database afterwards; `RolledBack` only when no `COMMIT` was ever sent and
+/// `ROLLBACK` succeeded; otherwise `Uncertain`.
+///
+/// `in_place`: after the closing statement, the name of the database still led to
+/// the file that it was sent to.
 #[contract(
     id = "store.commit.committed",
-    promise = "A transaction is reported as stored if and only if its COMMIT succeeded.",
+    promise = "A transaction is reported as stored if and only if its COMMIT succeeded and the file it was sent to was still the database afterwards.",
     statement = r#"
-        ∀ (c r : commit.Step), commit.settle c r = .ok .Committed ↔ c = .Succeeded
+        ∀ (c r : commit.Step) (p : Bool),
+          commit.settle c r p = .ok .Committed ↔ c = .Succeeded ∧ p = true
     "#,
     tier = T4,
 )]
@@ -32,17 +37,17 @@ pub enum Settled {
     id = "store.commit.rolled_back",
     promise = "A transaction is reported as not stored only if no COMMIT was sent and the ROLLBACK succeeded; everything else is uncertain.",
     statement = r#"
-        ∀ (c r : commit.Step),
-          (commit.settle c r = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
-            (commit.settle c r = .ok .Uncertain ↔
-              c ≠ .Succeeded ∧ ¬(c = .NotTried ∧ r = .Succeeded))
+        ∀ (c r : commit.Step) (p : Bool),
+          (commit.settle c r p = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
+            (commit.settle c r p = .ok .Uncertain ↔
+              ¬(c = .Succeeded ∧ p = true) ∧ ¬(c = .NotTried ∧ r = .Succeeded))
     "#,
     tier = T4,
 )]
-pub fn settle(committing: Step, undoing: Step) -> Settled {
+pub fn settle(committing: Step, undoing: Step, in_place: bool) -> Settled {
     match (committing, undoing) {
-        (Step::Succeeded, _) => Settled::Committed,
-        (Step::Failed, _) => Settled::Uncertain,
+        (Step::Succeeded, _) if in_place => Settled::Committed,
+        (Step::Succeeded | Step::Failed, _) => Settled::Uncertain,
         (Step::NotTried, Step::Succeeded) => Settled::RolledBack,
         (Step::NotTried, Step::NotTried | Step::Failed) => Settled::Uncertain,
     }
@@ -53,16 +58,21 @@ mod tests {
     use super::{Settled, Step, settle};
 
     #[test]
-    fn success_is_never_claimed_without_a_successful_commit() {
+    fn success_is_never_claimed_without_a_successful_commit_in_the_database() {
         let steps = [Step::NotTried, Step::Succeeded, Step::Failed];
         for commit in steps {
             for rollback in steps {
-                let settled = settle(commit, rollback);
-                assert_eq!(settled == Settled::Committed, commit == Step::Succeeded);
-                assert_eq!(
-                    settled == Settled::RolledBack,
-                    commit == Step::NotTried && rollback == Step::Succeeded
-                );
+                for in_place in [true, false] {
+                    let settled = settle(commit, rollback, in_place);
+                    assert_eq!(
+                        settled == Settled::Committed,
+                        commit == Step::Succeeded && in_place
+                    );
+                    assert_eq!(
+                        settled == Settled::RolledBack,
+                        commit == Step::NotTried && rollback == Step::Succeeded
+                    );
+                }
             }
         }
     }

@@ -47,6 +47,9 @@ const DYING: Duration = Duration::from_secs(1);
 /// Each of them reads the whole file.
 const DOUBLINGS: u32 = 5;
 
+/// What is said of a file that is no longer the one that was opened.
+const REPLACED: &str = "the database file was deleted or replaced";
+
 /// Why the open database must be closed.
 enum Leave {
     Stop,
@@ -512,7 +515,7 @@ impl Writer {
         // If the file has been replaced, its last writes are in the log only,
         // and the next start asks about that.
         if matches!(leave, Leave::Stop)
-            && !live.opened.replaced(&shared.layout)
+            && !self.replaced()
             && let Err(error) = turns::leave_no_log(&connection, &shared.layout)
         {
             tracing::warn!(%error, "the log stays beside the database");
@@ -595,12 +598,18 @@ impl Writer {
         (Arc::clone(&slot.registration), slot.core)
     }
 
+    /// Whether the name of the database leads to another file than the one that is
+    /// open, or to none. Whatever is written then is lost with the open one.
+    fn replaced(&self) -> bool {
+        Identity::of(&self.shared.layout.main()).ok() != self.last
+    }
+
     /// Everything that is not a write.
     fn tick(&mut self, connection: &Connection, live: &Arc<Live>) -> Option<Leave> {
-        let replaced = live.opened.replaced(&self.shared.layout);
+        let replaced = self.replaced();
         if must_leave(session::marked(&self.shared.layout), replaced) {
             return Some(Leave::Recover(if replaced {
-                "the database file was deleted or replaced".into()
+                REPLACED.into()
             } else {
                 "a check was asked for".into()
             }));
@@ -815,6 +824,11 @@ impl Writer {
 
     /// Run one transaction from `BEGIN` to its settled end. `faults` are those
     /// that may strike it.
+    ///
+    /// The file is compared with the one that was opened twice. Before `COMMIT`,
+    /// because then it is still certain that nothing is stored. And after it,
+    /// because only that makes "stored" true: whatever takes the place of the file
+    /// later takes the place of one that had the change.
     fn transact<T>(
         &self,
         connection: &Connection,
@@ -857,13 +871,20 @@ impl Writer {
             }
         };
         assert!(!faults.strikes(Fault::Panic), "injected fault: Panic");
-        if undo.is_none() {
+        let replaced = undo.is_none() && self.replaced();
+        let mut in_place = true;
+        if undo.is_none() && !replaced {
+            let main = self.shared.layout.main();
+            if let Err(error) = faults.replace(Fault::ReplaceWhileCommitting, &main) {
+                tracing::error!(%error, "the other file could not be put there");
+            }
             commit = step(if faults.strikes(Fault::CommitLost) {
                 Err(EngineError::Other("injected fault: CommitLost".into()))
             } else {
                 engine::run(connection, "COMMIT", &[], None)
                     .and_then(|output| faults.fail(Fault::CommitUnheard).map(|()| output))
             });
+            in_place = !self.replaced();
         } else if engine::in_transaction(connection) {
             rollback = step(
                 faults
@@ -874,14 +895,15 @@ impl Writer {
             // The engine has already rolled back, and no COMMIT was sent.
             rollback = Step::Succeeded;
         }
-        let settled = settle(commit, rollback);
+        // What the engine has made of it is known, whatever became of the file.
+        let ended = commit == Step::Succeeded || rollback == Step::Succeeded;
         // After an alarm nobody knows what the engine left in the shared index.
         // Then the note stays, and the next writer cleans up.
         let alarmed = undo.as_ref().is_some_and(|undo| undo.damage.is_some());
-        if settled != Settled::Uncertain && !alarmed {
+        if ended && !alarmed {
             turn.finish();
         }
-        match settled {
+        match settle(commit, rollback, in_place) {
             Settled::Committed => {
                 // A log that others may read is not worth keeping open.
                 match self.shared.layout.protect() {
@@ -897,6 +919,15 @@ impl Writer {
                     },
                 }
             }
+            Settled::RolledBack if replaced => Ended {
+                // What everybody hears who asks when the file is closed.
+                end: End::RolledBack(WriteError::Unavailable(Unavailable {
+                    why: Why::Waiting(Waiting::Recovery),
+                    detail: REPLACED.into(),
+                })),
+                value,
+                leave: Some(Leave::Recover(REPLACED.into())),
+            },
             Settled::RolledBack => {
                 let undo = undo.unwrap_or_else(|| WriteError::Failed("rolled back".into()).into());
                 Ended {
@@ -905,6 +936,11 @@ impl Writer {
                     leave: undo.damage.map(Leave::Recover),
                 }
             }
+            Settled::Uncertain if commit == Step::Succeeded => Ended {
+                end: End::Uncertain(format!("{REPLACED} while it was being stored")),
+                value,
+                leave: Some(Leave::Recover(REPLACED.into())),
+            },
             Settled::Uncertain => Ended {
                 end: End::Uncertain(detail.clone()),
                 value,

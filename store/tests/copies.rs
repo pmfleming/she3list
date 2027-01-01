@@ -1781,8 +1781,8 @@ async fn a_replacement_just_before_the_end_is_asked_about() {
     config.poll = Duration::from_secs(60);
     let store = Store::start(config, alpha(copies));
     let handle = ready(&store, "alpha").await;
-    put(None, &theirs, &main_file(root.path()));
     add(&handle, "alpha", SECRET).await.unwrap();
+    put(None, &theirs, &main_file(root.path()));
     assert!(store.shutdown(SOON).await);
     assert_eq!(holding(root.path(), SECRET).len(), 1);
     let store = start(root.path(), alpha(copies));
