@@ -1215,6 +1215,15 @@ impl Audio {
         let now = self.now();
         let turn = match id {
             ROUTE => self.model.send_aim(now),
+            // The pointer lets go, and a click may wait for another one. The engine has closed
+            // the field by now.
+            LEVEL if self.model.is_pulled() => {
+                let turn = self.model.lets_go(now);
+                let waits = self.model.hand.is_some();
+                let mut acts = self.after(vec![turn]);
+                acts.extend(waits.then_some(Act::Edit(LEVEL, true)));
+                return acts;
+            }
             LEVEL => self.model.keep(now),
             _ => {
                 let look = self.model.look.take();

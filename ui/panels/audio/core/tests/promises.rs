@@ -334,6 +334,61 @@ fn a_level_that_others_made_much_quieter_waits() {
     assert_eq!(state(&m), (80, None, false));
 }
 
+/// `audio.level.click`: a click that is a jump waits for a second one or for Enter; a pull sets
+/// it when it lets go.
+#[test]
+fn a_click_that_is_a_jump_waits() {
+    let clicked = |moves: &[u32]| {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+        m.take(at(0));
+        m.grab(at(1), on(90));
+        for level in moves {
+            assert_eq!(m.drag(at(2), on(*level)), Turn::nothing());
+        }
+        let turn = m.lets_go(at(3));
+        (m, turn)
+    };
+    let clicks = |m: &Model| m.hand.is_some_and(|it| it.clicked);
+    // The hand trembles a little.
+    for (moves, level) in [(&[][..], 90), (&[91], 91), (&[92, 89], 89)] {
+        let (mut m, turn) = clicked(moves);
+        assert_eq!(turn, Turn::nothing());
+        assert_eq!(m.hand.unwrap().typed, Some(level));
+        assert!(m.is_leap() && clicks(&m) && !m.is_pulled());
+        // The second click may be a little beside the first.
+        m.grab(at(4), on(level - 2));
+        assert_eq!(m.hand.unwrap().typed, Some(level));
+        assert_eq!(level_of(&m.lets_go(at(5))), level);
+        assert_eq!(m.hand, None);
+        let (mut m, _) = clicked(moves);
+        assert_eq!(level_of(&keep(&mut m)), level);
+    }
+    // Three percent, or away from the waves, and it is a pull, also when it comes back.
+    for (moves, level) in [(&[87][..], 87), (&[95, 90], 90)] {
+        let (m, turn) = clicked(moves);
+        assert_eq!((level_of(&turn), m.hand), (level, None));
+    }
+    // A second click that is pulled sets where it lets go.
+    let (mut m, _) = clicked(&[]);
+    m.grab(at(4), on(90));
+    m.drag(at(5), on(70));
+    assert_eq!(level_of(&m.lets_go(at(6))), 70);
+    // A key after the click: the next click is a first one.
+    let (mut m, _) = clicked(&[]);
+    key(&mut m, down());
+    assert!(m.is_leap() && !clicks(&m));
+    m.grab(at(4), on(85));
+    assert_eq!(m.lets_go(at(5)), Turn::nothing());
+    assert!(clicks(&m));
+    // What was typed or waits for Enter is not clicked either.
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(20)));
+    m.take(at(0));
+    key(&mut m, LevelKey::Most);
+    m.grab(at(1), on(100));
+    assert_eq!(m.lets_go(at(2)), Turn::nothing());
+    assert_eq!(m.hand.unwrap().typed, Some(100));
+}
+
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.
 #[test]
 fn steps_wait_for_the_daemon() {

@@ -262,21 +262,27 @@ that everything on it stays in sight. The hand works on it in the same way.
 | Escape | Brings back what was there, the mute too. |
 | Tab, Shift Tab | **Decided, and not built yet:** they will keep it, as Enter does, and go to the next field. Today they bring back what was there, as Escape does: the engine does that with every field that does something. See section 6, point 7. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
-| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go. |
+| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go, and after a click for a second one. |
 
 A level is heard while it is moved: all that is quieter, and what is louder by up to 30%.
-**More than 30% louder in one move is not asked for until Enter is pressed or the pointer
-lets go.** The 30% are counted from the level that was asked for last, or told if nothing is
+**More than 30% louder in one move is not asked for until Enter is pressed or a pull ends.** The 30% are counted from the level that was asked for last, or told if nothing is
 on its way. If the daemon has answered and then tells something quieter, somebody else has
 set that, and they are counted from there. So a slow pull and the arrows are heard all the way, and End, a number that was
 typed and a press far away are not. Until then it looks like a typed level: the bright wave
 stays at what is heard, a dashed one is at the new level with its number, and the line says
-"Much louder · Enter sets 100%", or "let go to set 100%". What waits never goes off by
+"Much louder · Enter sets 100%", or in a pull "let go to set 100%". What waits never goes off by
 itself: only the next move may be within 30% again. Escape forgets it: nothing was heard, so
 nothing has to be brought back. A pull away from the waves to a level that was much louder
 waits too. When Escape, or going to another thing, brings back what was there before, that
 is asked for at once, however loud: it was heard a moment ago. A mute does not count: what is
 muted has the level that it keeps.
+
+**A click is no pull.** The pointer that goes down on a wave far above the level and lets go there
+sets nothing yet: the level stays in the hand, and the line says "Much louder · Enter or click
+again sets 90%". Enter sets it, and so does a second click on the same wave; a click on another
+wave is a first one again. Escape, or a press on anything else, forgets it. It is a pull, and no
+click, once the pointer has gone 3% or further from where it went down, or away from the waves.
+How long the button is down does not count.
 
 What the hand has set stays in it when something else changes the level. But if that made it so
 much quieter that the level in the hand is now more than 30% above it, that one becomes a jump
@@ -448,7 +454,8 @@ and that the 30% are counted from a quieter level that is told after the answer.
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
-| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, the pointer let go, or what was there before is brought back. A level in the hand that somebody else has made so much quieter waits and is marked like any other jump, unless the pointer holds it. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, a pull ended, it was clicked twice, or what was there before is brought back. A level in the hand that somebody else has made so much quieter waits and is marked like any other jump, unless the pointer holds it. | P |
+| `audio.level.click` | A click on a level that would be a jump asks for nothing. It waits, and a second click on it, or Enter, sets it. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the hand has moved; at most it makes it one that waits. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
@@ -568,6 +575,9 @@ Four more were found in a review. The owner answered them on 1 January 2027.
 10. **Another key makes it much quieter while the level is in the hand. May Enter still set what
    the hand had?** "Mark it as a jump". Built: the line says "Much louder · Enter sets 80%", and
    the 30% are counted from what is heard now, not from where the hand was.
+11. **Shall a quick click that is a jump set it at once?** "It waits". Built: the line says "Much
+   louder · Enter or click again sets 90%". A pull works as before. See "The level" in section 1,
+   and `audio.level.click`.
 
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
@@ -575,22 +585,12 @@ in the kit.
 
 ### Waiting for the owner
 
-These were found in a review. Each is as it was built, and nothing was changed: the owner is
-to say what is wanted.
+This was found in a review. It is as it was built, and nothing was changed: the owner is to
+say what is wanted.
 
-3. **A press far away on the waves is a jump at once.** At 20% a press on the wave of 90%
-   waits while the button is down, and the line says "let go to set 90%". But a quick click
-   is a press and a letting go in one, so it goes from 20% to 90% as fast as it would without
-   the rule. Is letting go enough, or shall a jump by the pointer wait for Enter, or for a
-   second click?
-4. **A mute does not count.** The speaker is muted and keeps 50%. Alt T, End: 100% waits,
-   because it is 50% louder. Then ↓ four times: 95%, 90%, 85%, 80%, and 80% is asked for at
-   once with the mute ended, as it is only 30% above the 50% that it keeps. So from silence
-   it goes to 80%. Shall the first sound after a mute be counted from 0%, or from the level
-   that it keeps, as now?
-5. **The pointer holds the bright wave while the daemon sets a quieter level.** The speaker is
-   at 80%, and the pointer has taken hold of that wave and not moved. Something else sets
-   20%. The wave stays where the hand is. If the pointer lets go now, nothing is asked for;
-   but the smallest pull is counted from the 20%, so it waits as a jump, and letting go sets
-   about 80% again. Shall the hold end when somebody else changes the level, or shall it go on
-   as now?
+**The pointer holds the bright wave while the daemon sets a quieter level.** The speaker is
+at 80%, and the pointer has taken hold of that wave and not moved. Something else sets
+20%. The wave stays where the hand is. If the pointer lets go now, nothing is asked for;
+but the smallest pull is counted from the 20%, so it waits as a jump, and letting go sets
+about 80% again. Shall the hold end when somebody else changes the level, or shall it go on
+as now?

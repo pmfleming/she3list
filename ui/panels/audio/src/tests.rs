@@ -975,15 +975,60 @@ fn a_leap_upwards_waits_for_enter_or_for_the_hand_to_let_go() {
     // A press far away on the waves.
     let mut desk = quiet();
     let (from, to) = (desk.wave(20), desk.wave(90));
+    let less = desk.wave(80);
+    let again = "Much louder · Enter or click again sets 90%";
     desk.pull(LEVEL, to, to, false);
-    assert_eq!(desk.asked(), []);
-    assert_eq!(desk.says(), "Much louder · let go to set 90%");
+    assert_eq!((desk.asked(), desk.says()), (vec![], again.into()));
     let at = desk.bounds(&format!("track-{}", LEVEL.0)).unwrap().origin;
     let at = |(x, y): (f32, f32)| (f32::from(at.x) + x, f32::from(at.y) + y);
     desk.drags(at(from)).drops(at(from)).wait(200);
     assert_eq!((desk.asked(), desk.level(SPEAKER)), (vec![], Some(20)));
-    desk.press(LEVEL, to).wait(200);
+    // A pull sets it when it lets go.
+    desk.pull(LEVEL, to, less, false);
+    assert_eq!(desk.says(), "Much louder · let go to set 80%");
+    desk.lets_go(LEVEL, less).wait(200);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![80], Some(80)));
+}
+
+/// `audio.level.click`: a click that is a jump waits for a second one, or for Enter.
+#[test]
+fn a_click_far_away_waits_for_another_one() {
+    let clicked = || {
+        let mut desk = Desk::open();
+        desk.change(|it| it.of("speaker").level = Some(20));
+        let to = desk.keys("right").wave(90);
+        desk.press(LEVEL, to).wait(5000);
+        let again = "Much louder · Enter or click again sets 90%";
+        assert_eq!((desk.asked(), desk.says()), (vec![], again.into()));
+        assert_eq!(desk.open_field(), Some(LEVEL));
+        assert_eq!(desk.level(SPEAKER), Some(20));
+        (desk, to)
+    };
+    let (mut desk, to) = clicked();
+    desk.press(LEVEL, to).wait(300);
     assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
+    assert_eq!(desk.open_field(), None);
+    let (mut desk, _) = clicked();
+    desk.keys("enter").wait(300);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
+    let (mut desk, _) = clicked();
+    desk.keys("escape").wait(300);
+    assert_eq!((desk.asked(), desk.open_field()), (vec![], None));
+    // Something else is pressed: it is forgotten.
+    let (mut desk, _) = clicked();
+    let row = format!("row-{}", desk.id(MONITOR));
+    desk.click(&row).wait(300);
+    assert_eq!((desk.asked(), desk.chosen()), (vec![], MONITOR.into()));
+    // Another wave is another level, and waits itself.
+    let (mut desk, _) = clicked();
+    let other = desk.wave(70);
+    desk.press(LEVEL, other).wait(300);
+    let again = "Much louder · Enter or click again sets 70%";
+    assert_eq!((desk.asked(), desk.says()), (vec![], again.into()));
+    // One that is near is heard at once.
+    let near = desk.wave(40);
+    desk.press(LEVEL, near).wait(300);
+    assert_eq!((desk.levels(), desk.open_field()), (vec![40], None));
 }
 
 /// `audio.level.leap`: another key makes it much quieter while the level is in the hand.

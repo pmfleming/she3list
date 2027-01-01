@@ -62,6 +62,7 @@ enum Event {
     GrabBeside(i64),
     Drag(Option<Touch>),
     Keep,
+    LetGo,
     GiveBack,
     Aim(Walk),
     SendAim,
@@ -215,6 +216,7 @@ fn an_event() -> impl Strategy<Value = Event> {
         3 => (-4..=4i64).prop_map(Event::GrabBeside),
         4 => a_touch().prop_map(Event::Drag),
         2 => Just(Event::Keep),
+        3 => Just(Event::LetGo),
         2 => Just(Event::GiveBack),
         3 => a_walk().prop_map(Event::Aim),
         2 => Just(Event::SendAim),
@@ -338,6 +340,7 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
         Event::Grab(touch) => return m.grab(now, *touch),
         Event::Drag(touch) => return m.drag(now, *touch),
         Event::Keep => return m.keep(now),
+        Event::LetGo => return m.lets_go(now),
         Event::GiveBack => return m.give_back(now),
         Event::Aim(by) => {
             m.take_aim();
@@ -522,7 +525,7 @@ fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(),
     // audio.keys.guard, for the hand.
     if matches!(
         event,
-        Event::Take | Event::Key(_) | Event::Grab(_) | Event::Keep
+        Event::Take | Event::Key(_) | Event::Grab(_) | Event::Keep | Event::LetGo
     ) {
         prop_assert!(before.guard <= m.now.ms, "something has just changed");
     }
@@ -1078,6 +1081,16 @@ proptest! {
             {
                 prop_assert_eq!(m.hand.map(|it| it.level), Some(level));
                 prop_assert_eq!(&turn.asks, &vec![]);
+            }
+            // audio.level.click
+            if let (Event::LetGo, Some(hand)) = (event, then.hand)
+                && then.is_pulled()
+                && now.ms >= then.guard
+            {
+                let waits = hand.press.is_some() && then.is_leap();
+                prop_assert_eq!(m.is_held(hand.id), waits);
+                prop_assert!(!waits || turn.asks.is_empty(), "a click is no pull");
+                prop_assert!(!m.is_pulled());
             }
             // audio.level.step. From what was typed a step goes from that.
             let typed = then.hand.is_some_and(|it| it.typed.is_some());

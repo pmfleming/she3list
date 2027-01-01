@@ -6,7 +6,8 @@
 //! last level that was wanted is the last one that is asked for.
 //!
 //! But a level that is much louder than the last one waits, as one that is typed does,
-//! until Enter is pressed or the pointer lets go: see [`Model::is_leap`].
+//! until Enter is pressed or a pull ends: see [`Model::is_leap`]. After a click it waits for
+//! Enter or for a second click: see [`Model::lets_go`].
 
 use crate::level::{FINE, LEAP, MOST, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
@@ -55,6 +56,11 @@ pub struct Hand {
     pub moved: bool,
     /// The pointer took hold so far beside the level. `None` while it does not hold.
     pub beside: Option<i64>,
+    /// The pointer went down on this level, which was another one, and has not pulled it yet:
+    /// it may be a click.
+    pub press: Option<u32>,
+    /// What waits comes from a click. A second one on it sets it.
+    pub clicked: bool,
 }
 
 /// How the mute is asked for that belongs to a level.
@@ -460,6 +466,8 @@ impl Model {
             typed: None,
             moved: false,
             beside: None,
+            press: None,
+            clicked: false,
         });
         turn
     }
@@ -628,6 +636,13 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return;
         }
+        // What waits then is what the key has made of it.
+        let hand = Hand {
+            press: None,
+            clicked: false,
+            ..hand
+        };
+        self.hand = Some(hand);
         let from = match hand.typed {
             Some(typed) => typed,
             None => hand.level,
@@ -677,8 +692,10 @@ impl Model {
         let (Some(hand), Some(touch)) = (self.hand, touch) else {
             return turn;
         };
+        let clicked = hand.clicked;
         let hand = Hand {
             beside: None,
+            press: None,
             // What was told while the pointer held it still counts for one not moved.
             level: if hand.moved { hand.level } else { hand.was },
             ..hand
@@ -698,6 +715,15 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return turn;
         }
+        // The second click on what waits for one. It sets that when it lets go.
+        if let (true, Some(typed)) = (clicked, hand.typed) {
+            let gap = (touch.level as i64).saturating_sub(typed as i64);
+            if gap < BESIDE && gap > BESIDE.saturating_neg() {
+                let beside = Some(gap);
+                self.hand = Some(Hand { beside, ..hand });
+                return turn;
+            }
+        }
         // Above 100% the last wave is the bright one.
         let gap = (touch.level as i64).saturating_sub(settable(hand.level) as i64);
         // The first wave and the last one are always meant as such.
@@ -705,6 +731,8 @@ impl Model {
         let keeps = gap == 0 || !ends && gap < BESIDE && gap > BESIDE.saturating_neg();
         self.hand = Some(Hand {
             beside: Some(if keeps { gap } else { 0 }),
+            press: if keeps { None } else { Some(touch.level) },
+            clicked: false,
             typed: None,
             ..hand
         });
@@ -723,10 +751,20 @@ impl Model {
         let Some(beside) = hand.beside else {
             return turn;
         };
-        let level = match touch {
-            Some(touch) if touch.off <= AWAY => level_beside(touch.level, beside),
-            _ => hand.was,
+        let (level, press) = match touch {
+            Some(touch) if touch.off <= AWAY => {
+                let level = level_beside(touch.level, beside);
+                // A hand that clicks trembles a little.
+                let trembles = match hand.press {
+                    Some(at) => (at.abs_diff(touch.level) as i64) < BESIDE,
+                    None => false,
+                };
+                (level, if trembles { hand.press } else { None })
+            }
+            _ => (hand.was, None),
         };
+        let hand = Hand { press, ..hand };
+        self.hand = Some(hand);
         let held = hand.typed.unwrap_or(settable(hand.level));
         if hand.typed.is_some() && settable(level) == settable(hand.level) {
             // Back from where it waited: nothing was heard, and nothing changes.
@@ -739,6 +777,25 @@ impl Model {
             }
             self.move_to(level, &mut turn);
         }
+        turn
+    }
+
+    /// The pointer lets go. What it has pulled is kept. But a click that would be a jump waits
+    /// in the hand for a second one, or for Enter.
+    pub fn lets_go(&mut self, now: Now) -> Turn {
+        let mut turn = self.pass(now);
+        if let Some(hand) = self.hand {
+            if hand.press.is_some() && self.is_leap() {
+                self.hand = Some(Hand {
+                    beside: None,
+                    press: None,
+                    clicked: true,
+                    ..hand
+                });
+                return turn;
+            }
+        }
+        self.let_go(&mut turn);
         turn
     }
 
