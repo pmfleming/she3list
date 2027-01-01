@@ -20,17 +20,18 @@ theorem ok_of_spec {α : Type} {m : Result α} {P : α → Prop} (h : WP.spec m 
 /-! ## Outcome of a transaction -/
 
 theorem contract_store_commit_committed :
-    ∀ (c r : commit.Step), commit.settle c r = .ok .Committed ↔ c = .Succeeded := by
-  intro c r
-  cases c <;> cases r <;> simp [commit.settle]
+    ∀ (c r : commit.Step) (p : Bool),
+          commit.settle c r p = .ok .Committed ↔ c = .Succeeded ∧ p = true := by
+  intro c r p
+  cases c <;> cases r <;> cases p <;> simp [commit.settle]
 
 theorem contract_store_commit_rolled_back :
-    ∀ (c r : commit.Step),
-          (commit.settle c r = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
-            (commit.settle c r = .ok .Uncertain ↔
-              c ≠ .Succeeded ∧ ¬(c = .NotTried ∧ r = .Succeeded)) := by
-  intro c r
-  cases c <;> cases r <;> simp [commit.settle]
+    ∀ (c r : commit.Step) (p : Bool),
+          (commit.settle c r p = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
+            (commit.settle c r p = .ok .Uncertain ↔
+              ¬(c = .Succeeded ∧ p = true) ∧ ¬(c = .NotTried ∧ r = .Succeeded)) := by
+  intro c r p
+  cases c <;> cases r <;> cases p <;> simp [commit.settle]
 
 /-! ## Life of a namespace -/
 

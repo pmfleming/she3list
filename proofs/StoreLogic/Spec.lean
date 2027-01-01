@@ -4,17 +4,18 @@ import StoreLogic.Model
 open Aeneas Aeneas.Std Result ControlFlow Error
 namespace store_logic
 
-/-- store.commit.committed: A transaction is reported as stored if and only if its COMMIT succeeded. -/
+/-- store.commit.committed: A transaction is reported as stored if and only if its COMMIT succeeded and the file it was sent to was still the database afterwards. -/
 theorem contract_store_commit_committed :
-    ∀ (c r : commit.Step), commit.settle c r = .ok .Committed ↔ c = .Succeeded :=
+    ∀ (c r : commit.Step) (p : Bool),
+          commit.settle c r p = .ok .Committed ↔ c = .Succeeded ∧ p = true :=
   sorry
 
 /-- store.commit.rolled_back: A transaction is reported as not stored only if no COMMIT was sent and the ROLLBACK succeeded; everything else is uncertain. -/
 theorem contract_store_commit_rolled_back :
-    ∀ (c r : commit.Step),
-          (commit.settle c r = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
-            (commit.settle c r = .ok .Uncertain ↔
-              c ≠ .Succeeded ∧ ¬(c = .NotTried ∧ r = .Succeeded)) :=
+    ∀ (c r : commit.Step) (p : Bool),
+          (commit.settle c r p = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
+            (commit.settle c r p = .ok .Uncertain ↔
+              ¬(c = .Succeeded ∧ p = true) ∧ ¬(c = .NotTried ∧ r = .Succeeded)) :=
   sorry
 
 /-- store.directory.nothing_is_hidden: A layout is written down only where none is yet and where there is no database of the other layout. -/

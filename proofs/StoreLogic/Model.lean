@@ -202,10 +202,10 @@ impl_def commit.Settled.Insts.CoreCmpEq : core.cmp.Eq commit.Settled := {
 }
 
 /-- [store_logic::commit::settle]:
-    Source: 'store/logic/src/commit.rs', lines 42:0-49:1
+    Source: 'store/logic/src/commit.rs', lines 47:0-54:1
     Visibility: public -/
 def commit.settle
-  (committing : commit.Step) (undoing : commit.Step) :
+  (committing : commit.Step) (undoing : commit.Step) (in_place : Bool) :
   Result commit.Settled
   := do
   match committing with
@@ -214,7 +214,10 @@ def commit.settle
     | commit.Step.NotTried => ok commit.Settled.Uncertain
     | commit.Step.Succeeded => ok commit.Settled.RolledBack
     | commit.Step.Failed => ok commit.Settled.Uncertain
-  | commit.Step.Succeeded => ok commit.Settled.Committed
+  | commit.Step.Succeeded =>
+    if in_place
+    then ok commit.Settled.Committed
+    else ok commit.Settled.Uncertain
   | commit.Step.Failed => ok commit.Settled.Uncertain
 
 /-- [store_logic::directory::Files]
