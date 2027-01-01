@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, Said, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::scroll::ScrollArea;
@@ -14,6 +14,9 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::{Tip, says_why};
 use crate::tokens::{TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Choice>, Declared::of::<Reel>];
 
 /// How high one line of a long list is, and how much room is around the lines.
 pub const REEL_LINE: Pixels = px(32.);
@@ -176,7 +179,7 @@ impl RenderOnce for Choice {
         let Self { data, reporter } = self;
         let field = data.id;
         let pictures = data.arrangement == Arrangement::Pictures;
-        let entry = |(it, said): (&OptionData, &Described)| {
+        let entry = |(it, said): (&OptionData, Said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_accent,
@@ -244,13 +247,13 @@ impl RenderOnce for Choice {
             Arrangement::Lines(columns) => columns.max(1),
             _ => count,
         };
-        let options: Vec<_> = data.options.iter().zip(&said.parts).collect();
+        let options: Vec<_> = data.options.iter().zip(said.parts()).collect();
         let lines = options.chunks(columns).map(|line| {
             let empty = columns - line.len();
             div()
                 .flex()
                 .gap(space::HAIR)
-                .children(line.iter().copied().map(entry))
+                .children(line.iter().cloned().map(entry))
                 .children((0..empty).map(|_| div().flex_1()))
         });
         let group = div()
@@ -330,7 +333,7 @@ impl RenderOnce for Reel {
             reporter,
         } = self;
         let field = data.id;
-        let entries = data.options.iter().zip(&said.parts).map(|(it, said)| {
+        let entries = data.options.iter().zip(said.parts()).map(|(it, said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_chosen,

@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State, Typed};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::ring;
@@ -14,6 +14,10 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] =
+    &[Declared::of::<Card>, Declared::of::<FieldRow>];
 
 /// What the keyboard does with a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -83,8 +87,9 @@ pub struct FieldData {
     pub asleep: Option<Reason>,
     /// See [`FieldShape`].
     pub shape: FieldShape,
-    /// What stands there, if that is only words. A control or a picture is told by itself.
-    pub words: Option<SharedString>,
+    /// What stands there, if that is only words: [`Typed::secret`] of a secret, also while its
+    /// letters are shown. A control or a picture is told by itself.
+    pub words: Option<Typed>,
 }
 
 /// A line of a page: a sign, a name, and what can be set. Draws a [`FieldData`] around a
@@ -328,7 +333,7 @@ impl RenderOnce for FieldRow {
                 .child(label.child(name)),
         };
         // Its sign and its ring say it, and here it is in words.
-        let trouble = said.parts.iter().map(|said| {
+        let trouble = said.parts().map(|said| {
             let place = div().id("trouble").absolute().top_0().left_0();
             said.put_on(place.size(size::SEAT_MARK), None)
         });

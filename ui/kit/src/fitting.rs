@@ -1,4 +1,6 @@
 //! As much of a text as there is room for.
+//!
+//! No component: it holds how a text is cut.
 
 /// Where the longest beginning of a text ends that fits, with `more` after it. `None` if not
 /// even that has room. It looks twice as far each time and then halves the way back: what is

@@ -5,11 +5,14 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Address>];
 
 /// How high the box with the five parts is; the bits come under it.
 pub const BAND: Pixels = px(40.);
@@ -101,7 +104,7 @@ impl RenderOnce for Address {
         let id = data.id;
         let whole = data.whole();
         let mut line = Vec::new();
-        for ((at, part), said) in data.parts.iter().enumerate().zip(&said.parts) {
+        for ((at, part), said) in data.parts.iter().enumerate().zip(said.parts()) {
             if at > 0 {
                 let between = if at == 4 { "/" } else { "." };
                 let dot = div().flex_none().w(px(4.7)).text_color(colours.ink_faint);

@@ -261,8 +261,9 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let playing = |id, name| RowData {
         live: true,
-        lamp: Some(Tone::Ok),
-        marks: vec![Sign::Bar],
+        says: "Playing".into(),
+        lamp: Some(("Playing".into(), Tone::Ok)),
+        marks: vec![(Sign::Bar, "In the bar".into(), Tone::Plain)],
         fact: told(Sign::Playing, "1:35", Tone::Busy),
         work: Some(Work::Done(0.36)),
         ..row(id, Art::Music, Hue::Sage, name)
@@ -272,7 +273,8 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         (playing(2, "The same, not chosen"), Chosen::No),
         (
             RowData {
-                marks: vec![Sign::Pin],
+                says: "Paused".into(),
+                marks: vec![(Sign::Pin, "Kept in the bar".into(), Tone::Plain)],
                 fact: told(Sign::Pause, "31:08", Tone::Plain),
                 work: Some(Work::Stands(0.53)),
                 ..row(3, Art::Podcast, Hue::Clay, "Paused, and kept there by hand")
@@ -281,6 +283,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         ),
         (
             RowData {
+                says: "Not confirmed".into(),
                 fact: told(Sign::Help, "1:35", Tone::Warn),
                 work: Some(Work::Running),
                 ..row(4, Art::Book, Hue::Lilac, "Nobody knows")
@@ -291,6 +294,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         (gone(6, "Closed, not chosen"), Chosen::No),
         (
             RowData {
+                says: "At its end".into(),
                 fact: told(Sign::Check, "0:02", Tone::Plain),
                 work: Some(Work::Stands(1.)),
                 ..row(7, Art::Film, Hue::Rose, "At its end")

@@ -1,4 +1,6 @@
 //! From values to pixels and back.
+//!
+//! No component: it holds values as places.
 
 /// A measure: two values, and the pixels they lie on. The first pixel may be the
 /// larger one, as on a measure that goes up.

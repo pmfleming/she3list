@@ -5,12 +5,15 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Stepper>];
 
 /// The data of a stepper.
 #[derive(Debug, Clone, PartialEq, Eq)]

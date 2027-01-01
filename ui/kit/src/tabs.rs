@@ -6,13 +6,16 @@ use gpui::{
 };
 
 use crate::chip::Chip;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tabs>];
 
 /// What a tab wants to tell while another one is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +113,7 @@ impl RenderOnce for Tabs {
         let several = tabs.len() > 1;
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
-        let tabs = tabs.into_iter().zip(&said.parts).map(|(tab, said)| {
+        let tabs = tabs.into_iter().zip(said.parts()).map(|(tab, said)| {
             let open = Some(tab.id) == chosen;
             let asleep = tab.asleep.is_some();
             let ink = match () {

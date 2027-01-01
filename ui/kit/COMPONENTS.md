@@ -20,9 +20,9 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 |---|---|---|---|---|---|---|
 | `Address` | A network address with the length of its prefix, and its bits under it. | Address | Number | a press, the hand on its line | `numbers` | [address.rs](src/address.rs) |
 | `Button` | Does something when it is pressed. | Button | | a press | `buttons` | [button.rs](src/button.rs) |
-| `Chart` | One kind of value over time, or over anything else that goes on to the right. | Picture | | a press, the hand on its picture | `charts` | [chart/graph.rs](src/chart/graph.rs) |
 | `Drawing` | Draws marks on a ground of a fixed size. | Ornament | | | `marks` | [chart/drawing.rs](src/chart/drawing.rs) |
 | `Fitted` | Shows something of a size in the middle of the room there is, smaller if it has to be. | Holder | | | `state-time-main` | [chart/fitted.rs](src/chart/fitted.rs) |
+| `Chart` | One kind of value over time, or over anything else that goes on to the right. | Picture | | a press, the hand on its picture | `charts` | [chart/graph.rs](src/chart/graph.rs) |
 | `Badge` | A count or a short mark in a filled circle. | Ornament | | | `buttons` | [chip.rs](src/chip.rs) |
 | `Chip` | The key that presses the button it stands in, such as `Alt D`. | Ornament | | | `buttons` | [chip.rs](src/chip.rs) |
 | `Choice` | One of a few: words side by side, words in lines, or pictures. | Choice | Option | a press | `choices` | [choice.rs](src/choice.rs) |
@@ -30,7 +30,7 @@ own. A `Holder`, an `Ornament` and `Words` are not told to assistive technology.
 | `Fan` | A level as waves: one for every 5%, and a thick one at the level itself. | Slider | | a press, the hand on its picture | `fans` | [fan.rs](src/fan.rs) |
 | `Card` | A card that holds the fields that belong together. | Holder | | | `fields`, `numbers` | [field_row.rs](src/field_row.rs) |
 | `FieldRow` | A line of a page: a sign, a name, and what can be set. | Field | Status | a press | `fields`, `numbers`, `choices` | [field_row.rs](src/field_row.rs) |
-| `Column` | Things on their seats, one under the other, beside what they have to do with. | Picture | | a press, the hand on its picture | `seats` | [flow.rs](src/flow.rs) |
+| `Column` | Things on their seats, one under the other, beside what they have to do with. | Things | Thing | a press, the hand on its picture | `seats` | [flow.rs](src/flow.rs) |
 | `Frame` | The shell of a panel: a list with its status line, beside it a page with its tabs. | Panel | | | `frame`, `frame-folded`, `frame-narrow`, `frame-lit`, `frame-over`, `frame-empty` | [frame.rs](src/frame.rs) |
 | `ListHead` | The line over the list: search, the switch of the panel, the settings. | Holder | Search | a press | `frame`, `frame-lit`, `frame-folded` | [head.rs](src/head.rs) |
 | `PageBody` | What a page shows under its head: cards, one under the other. | Holder | | | `frame`, `stand-ins` | [head.rs](src/head.rs) |

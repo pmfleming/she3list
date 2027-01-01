@@ -5,11 +5,14 @@ use gpui::{
     SharedString, Styled as _, Window, div, px, relative,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::reason::Reason;
 use crate::theme::{TextStyled as _, measure, mix, palette};
 use crate::tip::says_why;
 use crate::tokens::{self, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Status>];
 
 /// The room between the parts of the line.
 const GAP: Pixels = space::ROW_GAP;
@@ -250,7 +253,7 @@ impl RenderOnce for Status {
             .children(
                 data.enter
                     .into_iter()
-                    .zip(&said.parts)
+                    .zip(said.parts())
                     .map(|(enter, said)| {
                         let can = enter.asleep.is_none();
                         let shape = key(

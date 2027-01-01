@@ -38,6 +38,7 @@ fn fan(id: u32, name: &'static str, hue: Hue, percent: Option<u8>) -> FanData {
         was: None,
         typed: None,
         sign: None,
+        says: "".into(),
     }
 }
 
@@ -60,6 +61,7 @@ pub fn fans(_: &mut Window, cx: &mut App) -> AnyElement {
             FanData {
                 waves: Waves::Quiet,
                 sign: Some(Sign::Mute),
+                says: "Muted".into(),
                 ..fan(4, "Muted", Hue::Sage, Some(70))
             },
             fan(5, "At nothing", Hue::Rose, Some(0)),
@@ -67,6 +69,7 @@ pub fn fans(_: &mut Window, cx: &mut App) -> AnyElement {
         [
             FanData {
                 waves: Waves::Poor,
+                says: "Call quality".into(),
                 ..fan(6, "Worse than it could be", Hue::Steel, Some(60))
             },
             FanData {
@@ -76,6 +79,7 @@ pub fn fans(_: &mut Window, cx: &mut App) -> AnyElement {
             FanData {
                 hold: Hold::Unsure,
                 value: "80%?".into(),
+                says: "Not confirmed".into(),
                 ..fan(8, "Not confirmed", Hue::Steel, Some(80))
             },
             fan(9, "Louder than it was recorded", Hue::Lilac, Some(140)),
@@ -95,14 +99,16 @@ pub fn fans(_: &mut Window, cx: &mut App) -> AnyElement {
 /// Seats, and the lines from them to one place.
 pub fn seats(_: &mut Window, cx: &mut App) -> AnyElement {
     let colours = *palette(cx);
-    let place = |art: Art, hue, name: &'static str, note: (Option<Sign>, &'static str)| Seat {
+    let place = |art: Art, hue, name: &'static str, value: (Option<Sign>, &'static str)| Seat {
         icon: art.into(),
         hue,
         live: false,
         name: name.into(),
-        sign: note.0,
-        note: note.1.into(),
+        note: "".into(),
+        sign: value.0,
+        value: value.1.into(),
         tone: Tone::Plain,
+        says: "".into(),
         stand: Stand::Plain,
     };
     let loud = place(Art::Web, Hue::Sand, "It plays", (None, "40%"));
@@ -162,6 +168,7 @@ pub fn seats(_: &mut Window, cx: &mut App) -> AnyElement {
         places: all.map(|it| it.0).into(),
         before: "2 more ↑".into(),
         after: "1 more ↓".into(),
+        says: "At The marker is here, 6 of 10".into(),
     };
     let column = Column::new(data, WIDE, &Reporter::none()).inset(8.);
     let place = div().absolute().left(px(0.)).top(px(0.)).w(px(WIDE));
@@ -204,14 +211,16 @@ pub fn doubts(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let rows = [
         RowData {
-            warns: Some(Sign::Call),
+            marks: vec![(Sign::Call, "Call quality".into(), Tone::Warn)],
             live: true,
-            lamp: Some(Tone::Ok),
+            lamp: Some(("In use".into(), Tone::Ok)),
             ..row(1, Art::Buds, "Worse than it could be", Fact::None)
         },
         RowData {
-            warns: Some(Sign::Call),
-            marks: vec![Sign::Ear],
+            marks: vec![
+                (Sign::Call, "Call quality".into(), Tone::Warn),
+                (Sign::Ear, "Somebody listens".into(), Tone::Plain),
+            ],
             fact: Fact::Told(Sign::Mic, "Open?".into(), Tone::Warn),
             ..row(2, Art::BudMic, "With other signs", Fact::None)
         },

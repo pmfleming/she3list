@@ -832,7 +832,7 @@ fn a_listener_may_be_heard_by_a_microphone_that_is_not_listed() {
         let note = desk.look(|view| {
             let audio = view.panel();
             let places = audio.scene_of(audio.model.this().unwrap()).column;
-            places[0].seat.note.clone()
+            places[0].seat.value.clone()
         });
         assert_eq!(&note[..], "May hear you");
     }
@@ -1229,7 +1229,7 @@ fn two_of_one_name_are_told_apart_wherever_they_are_named() {
         ("Button", "Play on Desk monitor, USB"),
         ("Slider", "Level of Desk monitor, USB"),
         ("Switch", "Sound of Desk monitor, USB"),
-        ("Image", "What plays, beside Desk monitor, USB"),
+        ("ListBox", "What plays, beside Desk monitor, USB"),
     ] {
         let all = named(&mut desk, role);
         assert!(all.iter().any(|it| it == name), "no {role} {name}: {all:?}");

@@ -297,20 +297,26 @@ impl Voice<'_> {
             parts.push(self.goes(thing, first));
         }
         if thing.told.listens {
-            let first = parts.is_empty();
-            parts.push(self.say(match (self.heard_by(thing), first) {
-                (Hears::You, true) => "Hears you",
-                (Hears::You, false) => "hears you",
-                (Hears::Maybe, true) => "May hear you",
-                (Hears::Maybe, false) => "may hear you",
-                (Hears::Nothing, true) => "Listens, hears nothing",
-                (Hears::Nothing, false) => "hears nothing",
-            }));
+            parts.push(match self.heard_by(thing) {
+                _ if parts.is_empty() => self.listens(thing),
+                Hears::You => self.say("hears you"),
+                Hears::Maybe => self.say("may hear you"),
+                Hears::Nothing => self.say("hears nothing"),
+            });
         }
         if parts.is_empty() {
             parts.push(self.say("Neither plays nor listens"));
         }
         parts.join(" · ")
+    }
+
+    /// What a program that listens hears.
+    pub fn listens(&self, thing: &Thing) -> String {
+        self.say(match self.heard_by(thing) {
+            Hears::You => "Hears you",
+            Hears::Maybe => "May hear you",
+            Hears::Nothing => "Listens, hears nothing",
+        })
     }
 
     /// Where a program goes. `first`: this begins the sentence.

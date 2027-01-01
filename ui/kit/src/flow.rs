@@ -11,8 +11,10 @@ use gpui::{
     SharedString, Styled as _, Window, div,
 };
 
-use crate::chart::{Drawing, Fitted, From, Letters, Mark, Paint, Pen, Spot, Wide, scaled, wide};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::chart::{
+    Area, Drawing, Fitted, From, Letters, Mark, Paint, Pen, Spot, Wide, scaled, wide,
+};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::fitting::fitting;
 use crate::icons::{Icon, Sign};
 use crate::reason::Reason;
@@ -21,6 +23,9 @@ use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::status::Tone;
 use crate::theme::{mix, palette};
 use crate::tokens::{Hue, Palette, radius};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Column>];
 
 /// From the middle of one seat to that of the next.
 const PITCH: f32 = 72.;
@@ -144,12 +149,18 @@ pub struct Seat {
     pub live: bool,
     /// Its name. Cut if it is too long.
     pub name: SharedString,
-    /// A sign before its note.
-    pub sign: Option<Sign>,
-    /// A few words under its name. Empty for none.
+    /// A few quiet words that tell it from another one of its name. They stand under the
+    /// name, or behind it if its value stands there.
     pub note: SharedString,
-    /// How the note sounds. Anything but plain is heavier.
+    /// A sign before its value.
+    pub sign: Option<Sign>,
+    /// How it stands, in a few words under its name. Empty for none.
+    pub value: SharedString,
+    /// How the value sounds. Anything but plain is heavier.
     pub tone: Tone,
+    /// What its sign and its look say, if its value does not. Only assistive technology is
+    /// told of it.
+    pub says: SharedString,
     /// See [`Stand`].
     pub stand: Stand,
 }
@@ -160,12 +171,32 @@ pub fn cut(text: &str, letters: Letters, room: f32, wide: Wide) -> String {
 }
 
 impl Seat {
-    /// What it says, in words.
-    fn words(&self) -> String {
-        let live = State::Live.told().filter(|_| self.live);
-        let all = [self.name.as_ref(), self.note.as_ref()];
-        let all = all.into_iter().chain(live).filter(|it| !it.is_empty());
-        all.collect::<Vec<_>>().join(", ")
+    /// Its name with what tells it from another one.
+    pub fn whole_name(&self) -> SharedString {
+        match self.note.as_ref() {
+            "" => self.name.clone(),
+            note => format!("{}, {note}", self.name).into(),
+        }
+    }
+
+    /// What it says of itself.
+    fn describe(&self) -> Described {
+        let kind = Kind::Thing {
+            name: self.whole_name(),
+            chosen: self.stand == Stand::Chosen,
+        };
+        Described::new(kind)
+            .is(State::Live, self.live)
+            .says(self.value.clone())
+            .says(self.says.clone())
+    }
+
+    /// What stands in its two lines.
+    fn lines(&self) -> (SharedString, &SharedString) {
+        match self.value.as_ref() {
+            "" => (self.name.clone(), &self.note),
+            _ => (self.whole_name(), &self.value),
+        }
     }
 
     /// What it is made of: `left` and `width` of the seat, and its middle.
@@ -228,14 +259,15 @@ impl Seat {
             Stand::Aside => (colours.ink_soft, colours.ink_soft),
             Stand::Plain | Stand::Marked => (colours.ink, colours.ink_soft),
         };
-        let foot = if self.note.is_empty() {
+        let (first, second) = self.lines();
+        let foot = if second.is_empty() {
             middle + 5.
         } else {
             middle - 3.
         };
-        let short = cut(&self.name, name, room, wide);
+        let short = cut(&first, name, room, wide);
         marks.push(words((x, foot), short, name, ink));
-        if !self.note.is_empty() {
+        if !second.is_empty() {
             let (weight, ink) = match self.tone {
                 Tone::Plain => (400., soft),
                 tone => (600., tone_colour(tone, colours)),
@@ -246,8 +278,8 @@ impl Seat {
                 marks.push(Mark::Sign(sign, (x, middle + 2.5), NOTE, ink));
                 from += NOTE + 4.;
             }
-            let note = cut(&self.note, letters, room - (from - x), wide);
-            marks.push(words((from, middle + 13.), note, letters, ink));
+            let second = cut(second, letters, room - (from - x), wide);
+            marks.push(words((from, middle + 13.), second, letters, ink));
         }
         marks
     }
@@ -268,6 +300,9 @@ pub struct ColumnData {
     pub before: SharedString,
     /// The same of those after them.
     pub after: SharedString,
+    /// Where the marker is among them, in words. Empty if it is on none. Only assistive
+    /// technology is told of it.
+    pub says: SharedString,
 }
 
 /// Things on their seats, one under the other. Draws a [`ColumnData`] in the room it is given,
@@ -331,27 +366,33 @@ impl Component for Column {
         "Things on their seats, one under the other, beside what they have to do with.";
     const SCENES: &'static [&'static str] = &["seats"];
 
-    /// It tells of the thing with the marker, else of the one that is set, and of all of them
-    /// if there is neither: so what changes is what is heard.
     fn describe(data: &ColumnData) -> Described {
-        let all = || data.places.iter();
-        let one = |stand| all().find(|it| it.stand == stand).map(Seat::words);
-        let value = one(Stand::Marked).or_else(|| one(Stand::Chosen));
-        let value = value.unwrap_or_else(|| {
-            let counts = [data.before.to_string(), data.after.to_string()];
-            let [before, after] = counts.map(|it| (!it.is_empty()).then_some(it));
-            let all = before.into_iter().chain(all().map(Seat::words));
-            all.chain(after).collect::<Vec<_>>().join(" · ")
-        });
-        let kind = Kind::Picture {
+        let kind = Kind::Things {
             name: data.name.clone(),
-            value: (!value.is_empty()).then(|| value.into()),
         };
+        // Where the marker is comes first: that changes while it is moved.
         Described::new(kind)
             .asleep(data.asleep.clone())
+            .says(data.says.clone())
+            .says(data.before.clone())
+            .says(data.after.clone())
             .reports(Reports::Press(Part::Field(data.id, On::Whole)))
             .with_picture(data.id)
+            .with_things(data.id, data.places.iter().map(Seat::describe))
     }
+}
+
+/// The places of its seats on a picture that is drawn `by` times as large as it was meant.
+fn places(count: usize, (left, width): (f32, f32), by: f32) -> impl Iterator<Item = Area> {
+    (0..count).map(move |at| {
+        let top = seat(count, at, MIDDLE) - HIGH / 2.;
+        Area {
+            left: left * by,
+            top: top * by,
+            right: (left + width) * by,
+            bottom: (top + HIGH) * by,
+        }
+    })
 }
 
 impl RenderOnce for Column {
@@ -364,8 +405,10 @@ impl RenderOnce for Column {
             reporter,
         } = self;
         let (id, hand) = (data.id, said.track(&reporter));
+        let (over, hears) = (said.clone(), reporter.clone());
         let draw = move |by: f32, window: &mut Window, cx: &mut App| -> AnyElement {
             let seats = (inset, width - 2. * inset);
+            let places = places(data.places.len(), seats, by);
             let marks = column(&data, seats, palette(cx), &|text, letters| {
                 wide(text, letters, window)
             });
@@ -374,6 +417,7 @@ impl RenderOnce for Column {
                 .size_full()
                 .child(Drawing::new(scaled(marks, by)))
                 .child(hand)
+                .children(over.things(&hears, places.map(Into::into)))
                 .into_any_element()
         };
         let picture = div()
@@ -486,9 +530,11 @@ mod tests {
             hue: Hue::Teal,
             live: true,
             name: "A name that is far too long for it".into(),
+            note: "".into(),
             sign: Some(Sign::Mute),
-            note: "Muted".into(),
+            value: "Muted".into(),
             tone: Tone::Plain,
+            says: "".into(),
             stand: Stand::Plain,
         };
         let marks = seat.marks((8., 184.), MIDDLE, &DARK, &half);

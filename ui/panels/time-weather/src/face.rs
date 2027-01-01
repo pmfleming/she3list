@@ -1,11 +1,11 @@
 //! How the panel looks: signs, pictures and places for what the core tells.
 
-use frame::Looks;
 use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
     QuestionLook,
 };
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use frame::{Looks, Pictured};
+use gpui::{App, SharedString};
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
@@ -27,7 +27,7 @@ use time_weather_core::find::{LETTERS, Net};
 use time_weather_core::model::{City, Tab};
 use time_weather_core::seam::{CityId, Light, Sky};
 use time_weather_core::show::{Fact, Ring, Tile, degrees};
-use time_weather_core::sky::{days, has_hours, weather};
+use time_weather_core::sky::{Weather, days, has_hours, weather};
 
 use crate::ground::{COLD_INK, WARM_INK};
 use crate::ids::*;
@@ -57,22 +57,31 @@ impl TimeWeather {
         if found || model.has_twin(city) {
             row.note = self.voice().whereabouts(&city.told).into();
         }
+        // What its picture, its ring and its sign say is the line under its name on its page.
+        let stands = || SharedString::from(self.voice().under(city));
+        if matches!(now.tile, Tile::Here | Tile::Home) {
+            row.says = stands();
+        }
         if now.tile == Tile::Here && city.told.home {
-            row.marks = vec![Sign::Home];
+            row.marks = vec![(Sign::Home, stands(), Tone::Plain)];
         }
         row.ring = match now.ring {
             Ring::None => None,
             Ring::Asked => Some(Tone::Busy),
             Ring::Estimate => Some(Tone::Plain),
             Ring::Doubt => Some(Tone::Warn),
-        };
+        }
+        .map(|tone| (stands(), tone));
         let warm = now.air.and_then(|it| it.warm);
         let art = match now.air {
             Some(air) => picture(weather(air.code), air.light),
             None => Art::SkyUnknown,
         };
+        let sky = now.air.map_or(Weather::Unknown, |air| weather(air.code));
+        let sky = self.voice().sky(sky);
         row.fact = RowFact::There(There {
             air: (!found).then(|| (art, warm.map_or("–".into(), warmth).into())),
+            sky: if found { String::new() } else { sky }.into(),
             ink: warm.and_then(|warm| match degrees(warm) {
                 16.. => Some(WARM_INK),
                 ..=0 => Some(COLD_INK),
@@ -294,14 +303,16 @@ impl TimeWeather {
     }
 
     /// The picture of the open tab.
-    fn sight(&self, field: Option<(FieldId, &Reporter)>, asleep: Option<Reason>) -> AnyElement {
+    fn sight(&self, field: Option<(&Field, &Reporter)>, asleep: Option<Reason>) -> Pictured {
         let Some(city) = self.model.this() else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         let voice = self.voice();
-        let name = match self.model.tab {
-            Tab::Time => "The time there",
-            Tab::Weather => "The weather there",
+        // Its field gives it the name that the status line has for it too.
+        let name = match (field, self.model.tab) {
+            (Some((field, _)), _) => self.words.text(field.name).into(),
+            (None, Tab::Time) => self.words.show("The time there"),
+            (None, Tab::Weather) => self.words.show("The weather there"),
         };
         let (view, says) = match (self.model.tab, &city.told.sky) {
             (Tab::Time, _) => (
@@ -327,12 +338,12 @@ impl TimeWeather {
         Sight {
             view,
             memory: self.memory.clone(),
-            name: self.words.show(name),
+            name,
             says: says.into(),
             asleep,
-            field: field.map(|(id, reporter)| (id.0, reporter.clone())),
+            field: field.map(|(field, reporter)| (field.id.0, reporter.clone())),
         }
-        .into_any_element()
+        .pictured()
     }
 
     // ---- The pages ----
@@ -669,11 +680,11 @@ impl Looks for TimeWeather {
         asleep: Option<Reason>,
         reporter: &Reporter,
         _: &App,
-    ) -> AnyElement {
-        self.sight(Some((field.id, reporter)), asleep)
+    ) -> Pictured {
+        self.sight(Some((field, reporter)), asleep)
     }
 
-    fn still(&self, _: &Engine, _: &App) -> AnyElement {
+    fn still(&self, _: &Engine, _: &App) -> Pictured {
         self.sight(None, None)
     }
 

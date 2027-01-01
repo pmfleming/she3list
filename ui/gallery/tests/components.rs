@@ -55,6 +55,7 @@ impl Shown {
             Reports::Press(_) => Some("a press"),
             Reports::Line(_) => Some("the hand on its line"),
             Reports::Picture(_) => Some("the hand on its picture"),
+            Reports::Places(_) => Some("the hand at places of its picture"),
         };
         self.reports.extend(reports);
         for part in &said.parts {

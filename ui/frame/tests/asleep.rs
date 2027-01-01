@@ -3,20 +3,29 @@
 //! A shed with one of everything stands in a window. Each test puts something in it to
 //! sleep, with a reason or without one, and asks what is told of it.
 
-use frame::looks::{Block, CommandLook, EnterLook, HeadLook, ListLook, PageLook, StageLook};
+use frame::looks::{
+    Block, CommandLook, Commands, EnterLook, FieldLook, HeadLook, ListLook, PageLook, StageLook,
+};
 use frame::parts::{Does as _, alt, command, field, named, pick, tab, text};
 use frame::unsaid::{unsaid, watch};
 use frame::words::{Instead, Words};
-use frame::{Looks, PanelView};
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use frame::{Looks, PanelView, Pictured};
+use gpui::{
+    App, Entity, Modifiers, ParentElement as _, Styled as _, TestAppContext, VisualTestContext,
+    div, px, size,
+};
 use kit::because;
+use kit::button::Place as Seat;
+use kit::chart::Area;
+use kit::declare::{Described, Kind};
 use kit::head::Tile;
 use kit::reason::Reason;
+use kit::seam::Reporter;
 use kit::status::Enter;
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::Engine;
-use kit_core::core::field::{Control, Layout, Zone};
+use kit_core::core::field::{Control, Field, Layout, Zone};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
 use kit_core::core::input::{Act, Effect};
@@ -38,6 +47,9 @@ const NOTE: FieldId = FieldId(2);
 /// What a test changes before it is drawn.
 type Change = fn(&mut Words, &mut View);
 
+/// What the panel draws for a field of its own kind, with the reason it was given.
+type Draws = fn(Option<Reason>) -> Pictured;
+
 struct Shed {
     words: Words,
     change: Change,
@@ -46,8 +58,15 @@ struct Shed {
     dim: Option<Reason>,
     /// Whether the light is on. `None` if nobody can say.
     light: Option<bool>,
-    /// The page is one picture, and the button that digs stands on it.
-    stage: bool,
+    own: Draws,
+    /// The page is one picture, and this lies on it.
+    stage: Option<StageLook>,
+    /// The button that adds is drawn in that picture by the panel itself.
+    draws_button: bool,
+    /// The hand takes a field of its own kind at this place, and not at all without one.
+    takes: Option<Area>,
+    /// What it took.
+    taken: Vec<FieldId>,
 }
 
 fn row(id: u32, name: &str) -> Row {
@@ -76,7 +95,11 @@ impl Shed {
             enter: || EnterLook::Main(None),
             dim: None,
             light: Some(true),
-            stage: false,
+            own: curve,
+            stage: None,
+            draws_button: false,
+            takes: None,
+            taken: Vec::new(),
         }
     }
 
@@ -171,7 +194,10 @@ impl Host for Shed {
         view
     }
 
-    fn hear(&mut self, _: &Engine, _: &Effect) -> Vec<Act> {
+    fn hear(&mut self, _: &Engine, effect: &Effect) -> Vec<Act> {
+        if let Effect::Dragged { field, .. } = effect {
+            self.taken.push(*field);
+        }
         Vec::new()
     }
 }
@@ -205,14 +231,7 @@ impl Looks for Shed {
                 name: "Spade".into(),
                 state: None,
             }),
-            blocks: match self.stage {
-                true => vec![Block::Stage(StageLook {
-                    size: (400., 300.),
-                    fields: Vec::new(),
-                    buttons: vec![(DIG, [100., 100., 200., 44.])],
-                })],
-                false => Vec::new(),
-            },
+            blocks: self.stage.clone().map(Block::Stage).into_iter().collect(),
         }
     }
 
@@ -223,9 +242,60 @@ impl Looks for Shed {
         }
     }
 
+    fn field(&self, _: FieldId) -> FieldLook {
+        FieldLook {
+            page: self.stage.is_some(),
+            ..FieldLook::default()
+        }
+    }
+
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        _: &App,
+    ) -> Pictured {
+        let Some(place) = self.takes else {
+            return (self.own)(asleep);
+        };
+        let kind = Kind::Picture {
+            name: self.words.text(field.name).into(),
+            value: None,
+        };
+        let says = Described::new(kind).asleep(asleep).with_places(field.id.0);
+        Pictured::new(says, Some(reporter), move |own, _, _| {
+            div().size_full().children(own.track_in([place]))
+        })
+    }
+
+    fn scene(&self, _: &Engine, commands: &Commands, _: &App) -> Pictured {
+        let button = commands
+            .button(ADD, Seat::Seat)
+            .filter(|_| self.draws_button);
+        Pictured::new(Described::new(Kind::Holder), None, |_, _, _| {
+            div().children(button)
+        })
+    }
+
     fn enter(&self, _: &Engine) -> EnterLook {
         (self.enter)()
     }
+}
+
+/// A curve that says what it should.
+fn curve(asleep: Option<Reason>) -> Pictured {
+    called("Growth", asleep)
+}
+
+/// A picture with this name.
+fn called(name: &'static str, asleep: Option<Reason>) -> Pictured {
+    let kind = Kind::Picture {
+        name: name.into(),
+        value: Some("Slow".into()),
+    };
+    Pictured::new(Described::new(kind).asleep(asleep), None, |_, _, _| div())
 }
 
 /// The shed in a window, and everything that is told of it: role, name, description.
@@ -351,24 +421,6 @@ fn a_switch_is_asked_once(cx: &mut TestAppContext) {
     assert_eq!(unsaid.len(), 1, "{unsaid:?}");
 }
 
-/// Its name and its reason are those of the command, and it has no other button.
-#[gpui::test]
-fn a_button_on_a_picture_is_the_command_of_the_panel(cx: &mut TestAppContext) {
-    let mut shed = Shed::new(|words, view| {
-        let why = words.why(because!("The ground is frozen"));
-        put_to_sleep(view, DIG, Some(why));
-    });
-    shed.stage = true;
-    let (_, told) = told(cx, shed, Vec::new());
-    assert_eq!(
-        description(&told, "Button", "Dig here"),
-        "The ground is frozen"
-    );
-    let digs = told.iter().filter(|it| it[1] == "Dig here");
-    assert_eq!(digs.count(), 1);
-    assert!(unsaid().is_empty());
-}
-
 /// Nobody can say whether it is on. Only where it could be used is that a warning.
 #[gpui::test]
 fn a_switch_in_doubt_says_so_while_it_is_awake(cx: &mut TestAppContext) {
@@ -470,5 +522,230 @@ fn nothing_is_typed_into_a_search_that_is_not_there(cx: &mut TestAppContext) {
         });
         let text = search.read_with(&cx, |search, _| search.text().to_owned());
         assert_eq!(text, typed);
+    }
+}
+
+// ---- A panel's own picture ----
+
+const GROWTH: FieldId = FieldId(3);
+
+/// A shed with a picture of its own among its fields.
+fn grows(own: Draws) -> Shed {
+    let mut shed = Shed::new(|words, view| {
+        let control = Control::Own {
+            value: letters("slow"),
+            held: 0,
+            up_down: true,
+            left_right: true,
+            said: None,
+        };
+        let growth = field(words, GROWTH, "Growth", Zone::Page, control);
+        view.fields.push(growth);
+        // Nobody may take the tab for the picture.
+        view.tabs[0].name = words.label("Growth");
+    });
+    shed.own = own;
+    shed
+}
+
+/// The same while its field does not apply.
+fn grows_not(own: Draws) -> Shed {
+    let mut shed = grows(own);
+    shed.change = |words, view| {
+        (grows(curve).change)(words, view);
+        view.fields[2].off = true;
+        view.fields[2].why = Some(words.why(because!("It is winter")));
+    };
+    shed
+}
+
+#[gpui::test]
+fn a_picture_that_says_what_its_field_is_passes(cx: &mut TestAppContext) {
+    let (_, awake) = told(cx, grows(curve), Vec::new());
+    assert_eq!(description(&awake, "Image", "Growth"), "");
+    assert!(unsaid().is_empty());
+    let (_, asleep) = told(cx, grows_not(curve), Vec::new());
+    assert_eq!(description(&asleep, "Image", "Growth"), "It is winter");
+    assert!(unsaid().is_empty());
+}
+
+/// The engine knows of the field and of its reason. Nobody who cannot see it does.
+#[gpui::test]
+fn a_picture_that_says_nothing_is_found(cx: &mut TestAppContext) {
+    let silent: [Draws; 3] = [
+        |_| Pictured::nothing(),
+        |asleep| called("Another one", asleep),
+        |_| {
+            let holder = Described::new(Kind::Holder);
+            Pictured::new(holder, None, |_, _, _| div().child("Growth"))
+        },
+    ];
+    for own in silent {
+        for shed in [grows(own), grows_not(own)] {
+            told(cx, shed, Vec::new());
+            let unsaid = unsaid();
+            assert_eq!(unsaid.len(), 1, "{unsaid:?}");
+            let says = "\"Growth\" is on the screen, and nothing there is told by that name";
+            assert_eq!(unsaid[0], says);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_picture_that_keeps_its_reason_to_itself_is_found(cx: &mut TestAppContext) {
+    told(cx, grows_not(|_| called("Growth", None)), Vec::new());
+    let unsaid = unsaid();
+    assert_eq!(unsaid.len(), 1, "{unsaid:?}");
+    assert!(unsaid[0].ends_with("its picture does not say why: \"It is winter\""));
+}
+
+/// What is not on the screen is not asked for: a page that is folded away, one that the window
+/// has no room for, and one that lies behind a question.
+#[gpui::test]
+fn only_what_is_on_the_screen_has_to_say_it(cx: &mut TestAppContext) {
+    told(cx, grows(|_| Pictured::nothing()), vec![Act::Fold(true)]);
+    // Before it was folded away it was not drawn.
+    assert!(unsaid().is_empty());
+    let (view, _) = told(cx, grows(curve), Vec::new());
+    let window = cx.windows()[cx.windows().len() - 1];
+    let mut cx = VisualTestContext::from_window(window, cx);
+    assert!(unsaid().is_empty());
+    view.update(&mut cx, |view, _| {
+        view.panel_mut().own = |_| Pictured::nothing()
+    });
+    cx.simulate_resize(size(px(500.), px(700.)));
+    cx.run_until_parked();
+    assert!(unsaid().is_empty());
+    cx.simulate_resize(size(px(1040.), px(700.)));
+    cx.run_until_parked();
+    assert_eq!(unsaid().len(), 1);
+}
+
+/// Nor is it told of there: a picture says what it is when it is drawn, and not when the
+/// panel makes it.
+#[gpui::test]
+fn a_picture_that_is_not_drawn_says_nothing(cx: &mut TestAppContext) {
+    told(cx, grows(curve), Vec::new());
+    let window = cx.windows()[0];
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let told = |cx: &mut VisualTestContext, width| {
+        kit::drawn::take();
+        cx.simulate_resize(size(px(width), px(700.)));
+        cx.run_until_parked();
+        let drawn = kit::drawn::take();
+        let mut pictures = drawn.iter().filter(|it| it.told);
+        pictures.any(|it| matches!(it.said.kind, Kind::Picture { .. }))
+    };
+    assert!(!told(&mut cx, 500.), "there is no room for the page");
+    assert!(told(&mut cx, 1040.));
+}
+
+// ---- A page that is one picture ----
+
+fn stage(buttons: Vec<(CommandId, [f32; 4])>) -> StageLook {
+    StageLook {
+        size: (400., 300.),
+        fields: vec![(GROWTH, [0., 0., 400., 90.])],
+        buttons,
+    }
+}
+
+/// Its name and its reason are those of the command, and it has no other button.
+#[gpui::test]
+fn a_button_on_a_picture_is_the_command_of_the_panel(cx: &mut TestAppContext) {
+    let mut shed = Shed::new(|words, view| {
+        (grows(curve).change)(words, view);
+        view.fields.drain(..2);
+        let why = words.why(because!("The ground is frozen"));
+        put_to_sleep(view, DIG, Some(why));
+    });
+    shed.stage = Some(stage(vec![(DIG, [100., 100., 200., 44.])]));
+    let (_, told) = told(cx, shed, Vec::new());
+    let why = description(&told, "Button", "Dig here");
+    assert_eq!(why, "The ground is frozen");
+    let digs = told.iter().filter(|it| it[1] == "Dig here");
+    assert_eq!(digs.count(), 1);
+    assert!(unsaid().is_empty());
+}
+
+/// The panel says only which command it is.
+#[gpui::test]
+fn a_button_that_the_panel_draws_has_the_name_and_the_reason(cx: &mut TestAppContext) {
+    let mut shed = Shed::new(|words, view| {
+        (grows(curve).change)(words, view);
+        view.fields.drain(..2);
+        view.rows.clear();
+        let why = words.why(because!("The shed is full"));
+        put_to_sleep(view, ADD, Some(why));
+    });
+    shed.stage = Some(stage(Vec::new()));
+    shed.draws_button = true;
+    let (_, told) = told(cx, shed, Vec::new());
+    let why = description(&told, "Button", "Save Rake");
+    assert_eq!(why, "The shed is full");
+    assert!(unsaid().is_empty());
+}
+
+/// A field that the engine shows and that the picture leaves out.
+#[gpui::test]
+fn a_field_that_is_not_on_the_picture_is_found(cx: &mut TestAppContext) {
+    let mut shed = grows(curve);
+    shed.stage = Some(stage(Vec::new()));
+    told(cx, shed, Vec::new());
+    let unsaid = unsaid();
+    assert_eq!(unsaid.len(), 2, "{unsaid:?}");
+    assert!(unsaid[0].starts_with("\"Name\" is on the screen"));
+}
+
+/// Two fields of a picture can have places that touch.
+#[gpui::test]
+fn the_hand_takes_the_uppermost_of_two_fields(cx: &mut TestAppContext) {
+    const LEAF: FieldId = FieldId(4);
+    let mut shed = Shed::new(|words, view| {
+        (grows(curve).change)(words, view);
+        view.fields.drain(..2);
+        let control = view.fields[0].control.clone();
+        let leaf = field(words, LEAF, "Leaf", Zone::Page, control);
+        view.fields.push(leaf);
+    });
+    let whole = [0., 0., 400., 300.];
+    shed.stage = Some(StageLook {
+        size: (400., 300.),
+        fields: vec![(GROWTH, whole), (LEAF, whole)],
+        buttons: Vec::new(),
+    });
+    shed.takes = Some(Area {
+        left: 20.,
+        top: 20.,
+        right: 60.,
+        bottom: 60.,
+    });
+    let (view, _) = told(cx, shed, Vec::new());
+    let window = cx.windows()[0];
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let place = cx.debug_bounds("track-4-0").expect("the place of the leaf");
+    cx.simulate_click(place.center(), Modifiers::default());
+    cx.run_until_parked();
+    let taken = view.update(&mut cx, |view, _| view.panel_mut().taken.clone());
+    assert_eq!(taken, [LEAF]);
+    assert!(unsaid().is_empty());
+}
+
+// ---- Secrets ----
+
+/// A note that holds a secret, with letters that nothing else here has.
+fn secret_note(_: &mut Words, view: &mut View) {
+    view.fields[1].secret = true;
+    view.fields[1].control = text("Qüx7\nZw9k", true);
+}
+
+/// Neither what assistive technology is told nor what a test may print has a letter of it.
+#[gpui::test]
+fn a_secret_note_gives_no_letter_away(cx: &mut TestAppContext) {
+    let (_, told) = told(cx, Shed::new(secret_note), Vec::new());
+    let drawn = format!("{:?}", kit::drawn::take());
+    for all in [format!("{told:?}"), drawn] {
+        assert!(all.contains("Name"), "the note is there: {all}");
+        assert!(!all.contains("Qüx7") && !all.contains("Zw9k"), "{all}");
     }
 }

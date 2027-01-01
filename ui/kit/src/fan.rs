@@ -12,12 +12,15 @@ use gpui::{
 };
 
 use crate::chart::{Drawing, Fitted, From, Letters, Mark, Pen, Spot, Step, Wide, scaled, wide};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::Sign;
 use crate::reason::Reason;
 use crate::seam::{Grip, Id, Part, Reporter, Spot as On};
 use crate::theme::palette;
 use crate::tokens::{Hue, Palette};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Fan>];
 
 /// How high the picture is.
 pub const HEIGHT: f32 = 468.;
@@ -170,6 +173,9 @@ pub struct FanData {
     pub typed: Option<f32>,
     /// Why nothing is heard although there is a level, before the number.
     pub sign: Option<Sign>,
+    /// What the sign and the look of the waves mean, such as "Muted". Only assistive
+    /// technology is told of it.
+    pub says: SharedString,
 }
 
 /// What a fan is made of, for a picture so wide.
@@ -294,8 +300,7 @@ impl Component for Fan {
             .asleep(data.asleep.clone())
             .is(State::Editing, data.was.is_some())
             .is(State::Busy, data.hold == Hold::Asked)
-            .is(State::Silent, data.waves == Waves::Quiet)
-            .is(State::Poor, data.waves == Waves::Poor)
+            .says(data.says.clone())
             .reports(Reports::Press(Part::Field(data.id, On::Whole)))
             .with_picture(data.id)
     }
@@ -352,6 +357,7 @@ mod tests {
             was: None,
             typed: None,
             sign: None,
+            says: "".into(),
         }
     }
 

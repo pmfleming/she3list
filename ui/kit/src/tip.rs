@@ -5,10 +5,13 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::reason::Reason;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tip>];
 
 /// A tooltip: what a sign means, its key, or why it sleeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -10,6 +10,7 @@ use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
 use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::Typed;
 use kit::drawn;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -41,7 +42,7 @@ use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
 use crate::looks::{Block, CommandLook, EnterLook, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
-use crate::unsaid::{Sleeper, engine_says};
+use crate::unsaid::{Sleeper, Wants, engine_says};
 use crate::view::PanelView;
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
@@ -269,17 +270,17 @@ impl<P: Looks> PanelView<P> {
 
     fn page(&self, reporter: &Reporter, cx: &App) -> AnyElement {
         if let Some(whole) = self.panel.whole(&self.engine, reporter, cx) {
-            return whole;
+            return whole.into_any_element();
         }
         let look = self.panel.page(&self.engine);
         let lit = self.engine.keys_are_lit();
         let mut claimed: HashSet<u32> = HashSet::new();
         for block in &look.blocks {
             match block {
+                Block::Stage(stage) => claimed.extend(stage.buttons.iter().map(|(id, _)| id.0)),
                 Block::Shelf(ids) | Block::Picked(_, ids) => {
                     claimed.extend(ids.iter().map(|id| id.0))
                 }
-                Block::Stage(stage) => claimed.extend(stage.buttons.iter().map(|(id, _)| id.0)),
                 Block::Card(lines) => claimed.extend(lines.iter().filter_map(|line| match line {
                     Line::Read { copy, .. } => copy.map(|id| id.0),
                     _ => None,
@@ -350,6 +351,7 @@ impl<P: Looks> PanelView<P> {
                     }
                     shelf(buttons, lit, reporter)
                 }
+                Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
                 Block::Picked(things, ids) => Picked {
                     things,
@@ -360,14 +362,16 @@ impl<P: Looks> PanelView<P> {
                 .into_any_element(),
                 Block::Nothing(pieces, text) => Nothing { pieces, text }.into_any_element(),
                 Block::Bones => PageBones.into_any_element(),
-                Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Picture(id) => {
                     let Some(place) = self.engine.view().field_place(id, false) else {
                         continue;
                     };
                     PagePicture(self.field(place, reporter, cx)).into_any_element()
                 }
-                Block::Still => PagePicture(self.panel.still(&self.engine, cx)).into_any_element(),
+                Block::Still => {
+                    let picture = self.panel.still(&self.engine, cx);
+                    PagePicture(picture.into_any_element()).into_any_element()
+                }
             });
         }
         // What the open tab offers and no part of the page has claimed.
@@ -534,7 +538,13 @@ impl<P: Looks> PanelView<P> {
                 // At rest it is no more than its lines.
                 Control::Words {
                     text, note: true, ..
-                } if !editing => Some(words::string(text).into()),
+                } if !editing => {
+                    let text = words::string(text);
+                    Some(match field.secret {
+                        true => Typed::secret(&text),
+                        false => text.into(),
+                    })
+                }
                 _ => None,
             },
         };
@@ -817,7 +827,12 @@ impl<P: Looks> PanelView<P> {
                         div().children(text)
                     } else {
                         let lines = words::string(letters);
-                        div().children(lines.split('\n').map(|line| div().child(line.to_owned())))
+                        let hidden = field.secret && !self.revealed.contains(&id);
+                        div().children(
+                            lines
+                                .split('\n')
+                                .map(|line| div().child(seen(line, hidden))),
+                        )
                     };
                     let note = Note {
                         content: content.into_any_element(),
@@ -1019,6 +1034,14 @@ impl<P: Looks> PanelView<P> {
     }
 }
 
+/// A line of a note as it is drawn: a dot for each letter of one that nobody may see.
+fn seen(line: &str, hidden: bool) -> SharedString {
+    match hidden {
+        true => Typed::secret(line).told(),
+        false => line.to_owned().into(),
+    }
+}
+
 fn position(on: bool) -> Position {
     if on { Position::On } else { Position::Off }
 }
@@ -1053,7 +1076,10 @@ impl<P: Looks> Render for PanelView<P> {
             listener.update(cx, |view, cx| view.on_event(event, cx));
         });
         let status = self.status(window);
-        let page = (self.engine.page_seen()).then(|| self.page(&reporter, cx));
+        let page = (self.engine.page_seen()).then(|| Wants {
+            all: self.wanted(false),
+            inside: self.page(&reporter, cx),
+        });
         let tabs = self.tabs(&reporter);
         let look = self.panel.list(&self.engine);
         let mut rows = None;
@@ -1073,6 +1099,7 @@ impl<P: Looks> Render for PanelView<P> {
         };
         let mut frame = match (list, page) {
             (None, page) => {
+                let page = page.map(IntoElement::into_any_element);
                 let page = page.unwrap_or_else(|| div().into_any_element());
                 Frame::alone(page, status)
             }
@@ -1085,7 +1112,10 @@ impl<P: Looks> Render for PanelView<P> {
             }
         };
         if let Some(question) = self.question(&reporter, cx) {
-            frame = frame.over(question);
+            frame = frame.over(Wants {
+                all: self.wanted(true),
+                inside: question.into_any_element(),
+            });
         }
 
         // Where things are is known only when this has been drawn.
@@ -1131,5 +1161,18 @@ impl<P: Looks> PanelView<P> {
             .ghost(ghost)
             .lit(self.engine.keys_are_lit())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seen;
+
+    /// As long as it is, and no letter of it.
+    #[test]
+    fn a_line_of_a_secret_is_drawn_as_dots() {
+        assert_eq!(seen("Qüx7", true), "••••");
+        assert_eq!(seen("Qüx7", false), "Qüx7");
+        assert_eq!(seen("", true), "");
     }
 }

@@ -10,6 +10,8 @@
 //! `COMPONENTS.md`.
 //!
 //! Everything is drawn from [`tokens`] and the icons generated from `design/`.
+//!
+//! No component: it holds the names of the kit.
 
 pub mod address;
 pub mod assets;

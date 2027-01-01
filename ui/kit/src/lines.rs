@@ -7,13 +7,23 @@ use gpui::{
 
 use crate::chip::Chip;
 use crate::choice::ring;
-use crate::declare::{Component, Described, Kind, State};
+use crate::declare::{Component, Declared, Described, Kind, State};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[
+    Declared::of::<ClockLine>,
+    Declared::of::<KeysLine>,
+    Declared::of::<KnownLine>,
+    Declared::of::<LogLine>,
+    Declared::of::<Note>,
+    Declared::of::<ReadLine>,
+];
 
 /// A name and what it is, to be read.
 #[derive(IntoElement)]

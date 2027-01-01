@@ -6,9 +6,11 @@
 //! a pure function, so it can be asked without a window.
 //!
 //! All that is known of a component from outside is read from there. Role, name and state
-//! for assistive technology and all that it reports come from [`Described::put_on`], the
+//! for assistive technology and all that it reports come from [`Said::put_on`], the
 //! only place in the kit that attaches them. What it puts on, the tests read from
 //! [`crate::drawn`].
+//!
+//! No component: it holds what a component says of itself.
 
 #![expect(
     clippy::disallowed_methods,
@@ -17,19 +19,19 @@
 )]
 
 mod attach;
+mod said;
 
-use gpui::{
-    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-};
+use gpui::{AccessibleAction, Role, SharedString, Toggled};
+use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::behind::is_behind;
 use crate::buffer::DOT;
-use crate::drawn;
 use crate::reason::Reason;
-use crate::seam::{Id, Part, Reporter};
+use crate::seam::{Id, Part, Spot};
 use crate::status::Tone;
 use crate::switch::Position;
+
+pub use attach::Reporter;
+pub use said::Said;
 
 /// Something the kit draws.
 pub trait Component {
@@ -45,10 +47,10 @@ pub trait Component {
     fn describe(data: &Self::Data) -> Described;
     /// The same with the name of the component, to be drawn with. Whoever draws this data
     /// calls this, also a function of a panel that is no component.
-    fn said(data: &Self::Data) -> Described {
+    fn said(data: &Self::Data) -> Said {
         let mut said = Self::describe(data);
         said.belongs_to(type_name(std::any::type_name::<Self>()), false);
-        said
+        Said::new(said)
     }
 }
 
@@ -93,6 +95,9 @@ pub enum Reports {
     /// The same on a picture, and the pointer over it. What is where, the picture's owner
     /// knows.
     Picture(Id),
+    /// The same, but only at some places of the picture: there may be other fields on it.
+    /// Where they are is said where it is drawn, see [`Said::track_in`].
+    Places(Id),
 }
 
 /// The kinds of things the design has. Each holds what has to be known of it, so that a
@@ -159,7 +164,7 @@ pub enum Kind {
         /// What it sets.
         name: SharedString,
         /// The words that stand there, if it is no more than words.
-        words: Option<SharedString>,
+        words: Option<Typed>,
     },
     /// The box that the list is searched with. Assistive technology is told of the text in
     /// it, which has its name.
@@ -207,6 +212,19 @@ pub enum Kind {
         name: SharedString,
         /// The same in a sentence, if there is more to say than its name.
         value: Option<SharedString>,
+    },
+    /// Several things on one picture, which the hand takes or presses there. Its parts are
+    /// the things.
+    Things {
+        /// What they are.
+        name: SharedString,
+    },
+    /// One of the things on a picture.
+    Thing {
+        /// What it is called.
+        name: SharedString,
+        /// It is the chosen one.
+        chosen: bool,
     },
     /// A question over the panel, which has to be answered first.
     Question {
@@ -263,7 +281,18 @@ pub enum Typed {
     Secret(usize),
 }
 
+impl<T: Into<SharedString>> From<T> for Typed {
+    fn from(text: T) -> Self {
+        Self::Text(text.into())
+    }
+}
+
 impl Typed {
+    /// A secret. Its letters are counted, and not kept.
+    pub fn secret(text: &str) -> Self {
+        Self::Secret(text.graphemes(true).filter(|it| *it != "\n").count())
+    }
+
     /// As it is told: a dot for each letter of a secret.
     pub fn told(&self) -> SharedString {
         match self {
@@ -274,7 +303,10 @@ impl Typed {
 }
 
 /// What can be true of a thing beside what its [`Kind`] holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A new state belongs here only if things of several panels can have it. What one panel
+/// knows of its things it says in its own words, with [`Described::says`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The marker of the keyboard is on it.
     Marked,
@@ -308,16 +340,15 @@ pub enum State {
     Gone,
     /// It can only be read, among things that can be set.
     Locked,
-    /// It is worse than it could be.
-    Poor,
-    /// It is set to something, and nothing comes through all the same.
-    Silent,
+    /// What its panel says of it, in the words of the panel. It may not be empty: see
+    /// [`Described::says`].
+    Said(SharedString),
 }
 
 impl State {
     /// How it is told in words. `None` for what nobody has to be told: where the marker is,
     /// what takes the keys, and that something removes what its name says it removes.
-    pub fn told(self) -> Option<&'static str> {
+    pub fn told(&self) -> Option<&str> {
         Some(match self {
             Self::Marked | Self::Editing | Self::Danger => return None,
             Self::Busy => "Busy",
@@ -333,8 +364,7 @@ impl State {
             Self::Blocked => "Not allowed",
             Self::Gone => "Gone",
             Self::Locked => "Only to read",
-            Self::Poor => "Not at its best",
-            Self::Silent => "Nothing comes through",
+            Self::Said(words) => words,
         })
     }
 }
@@ -365,6 +395,8 @@ impl Kind {
             Self::Tick { .. } => Role::CheckBox,
             Self::Heading { .. } => Role::Heading,
             Self::Picture { .. } => Role::Image,
+            Self::Things { .. } => Role::ListBox,
+            Self::Thing { .. } => Role::ListBoxOption,
             Self::Question { .. } => Role::AlertDialog,
             Self::Message { .. } => Role::Alert,
             Self::Status { .. } => Role::Status,
@@ -393,6 +425,8 @@ impl Kind {
             | Self::Row { name, .. }
             | Self::Heading { name }
             | Self::Picture { name, .. }
+            | Self::Things { name }
+            | Self::Thing { name, .. }
             | Self::Key { name } => name.clone(),
             Self::Tick { name, .. } => format!("Pick {name}").into(),
             Self::Message { name, text, .. } => format!("{name}: {text}").into(),
@@ -408,6 +442,98 @@ impl Kind {
             | Self::Holder
             | Self::Ornament => return None,
         })
+    }
+}
+
+/// What assistive technology is told of a thing beside its role, its name and its
+/// description.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stand {
+    /// Its value in words.
+    pub value: Option<SharedString>,
+    /// Whether it is on.
+    pub on: Option<Toggled>,
+    /// Whether it is the chosen one.
+    pub chosen: Option<bool>,
+    /// Which one of several it is, counted from 1.
+    pub at: Option<usize>,
+    /// How many there are of them, or in it.
+    pub of: Option<usize>,
+    /// What the three positions of a switch do not say. It begins the description.
+    pub words: Option<&'static str>,
+}
+
+impl Kind {
+    /// What else is told of it. This is the one place that says it, and every kind has to be
+    /// named here.
+    pub fn stand(&self) -> Stand {
+        let none = Stand::default();
+        let turned = |on: bool| Stand {
+            on: Some(on.into()),
+            ..Stand::default()
+        };
+        let value = |value: &SharedString| Stand {
+            value: Some(value.clone()),
+            ..Stand::default()
+        };
+        match self {
+            Self::Button { on, .. } => on.map(turned).unwrap_or_default(),
+            Self::Switch { position, .. } => match position {
+                Position::On => turned(true),
+                Position::Off => turned(false),
+                // All three are neither on nor off.
+                Position::Mixed | Position::Unknown | Position::Doubt => Stand {
+                    on: Some(Toggled::Mixed),
+                    words: Some(match position {
+                        Position::Mixed => "On for some",
+                        Position::Doubt => "Not known, it may be on",
+                        _ => "Not known",
+                    }),
+                    ..none
+                },
+            },
+            Self::Option { chosen: on, .. } | Self::Tick { picked: on, .. } => turned(*on),
+            Self::Slider { value: it, .. }
+            | Self::Number { value: it, .. }
+            | Self::Address { value: it, .. }
+            | Self::Picture {
+                value: Some(it), ..
+            } => value(it),
+            Self::Text { value: it, .. }
+            | Self::Field {
+                words: Some(it), ..
+            } => value(&it.told()),
+            Self::Tab { open, at, of, .. } => Stand {
+                chosen: Some(*open),
+                at: Some(*at),
+                of: Some(*of),
+                ..none
+            },
+            Self::List { count } => Stand {
+                of: Some(*count),
+                ..none
+            },
+            Self::Row { chosen, .. } | Self::Thing { chosen, .. } => Stand {
+                chosen: Some(*chosen),
+                ..none
+            },
+            Self::Choice { .. }
+            | Self::Field { words: None, .. }
+            | Self::Search
+            | Self::Tabs
+            | Self::Heading { .. }
+            | Self::Picture { value: None, .. }
+            | Self::Things { .. }
+            | Self::Question { .. }
+            | Self::Message { .. }
+            | Self::Status { .. }
+            | Self::Key { .. }
+            | Self::Panel
+            | Self::Words { .. }
+            | Self::Track
+            | Self::Holder
+            | Self::Ornament => none,
+        }
     }
 }
 
@@ -441,6 +567,15 @@ impl Described {
         self
     }
 
+    /// What is true of it in the words of its panel, such as "Nothing comes through", or what
+    /// a sign on it says that stands there without words. Empty words say nothing.
+    #[must_use]
+    pub fn says(self, words: impl Into<SharedString>) -> Self {
+        let words = words.into();
+        let so = !words.is_empty();
+        self.is(State::Said(words), so)
+    }
+
     /// What it reports.
     #[must_use]
     pub fn reports(mut self, reports: Reports) -> Self {
@@ -458,6 +593,31 @@ impl Described {
     #[must_use]
     pub fn with_picture(self, id: Id) -> Self {
         self.with([Self::new(Kind::Track).reports(Reports::Picture(id))])
+    }
+
+    /// The hand takes hold of it at some places of its picture, and nowhere else. It presses
+    /// it there too, and not on all that it is put on.
+    #[must_use]
+    pub fn with_places(self, id: Id) -> Self {
+        self.with([Self::new(Kind::Track).reports(Reports::Places(id))])
+    }
+
+    /// The things on it, each of the kind [`Kind::Thing`]. Each reports a press as an option
+    /// of this field, counted from 0 in their order. What is on the screen of them is drawn
+    /// with [`Said::things`].
+    #[must_use]
+    pub fn with_things(self, id: Id, things: impl IntoIterator<Item = Self>) -> Self {
+        let things = things.into_iter().zip(0..);
+        self.with(things.map(|(thing, at)| {
+            debug_assert!(matches!(thing.kind, Kind::Thing { .. }), "{thing:?}");
+            thing.reports(Reports::Press(Part::Field(id, Spot::Option(at))))
+        }))
+    }
+
+    /// The hand reaches it only at its places.
+    fn is_placed(&self) -> bool {
+        let mut parts = self.parts.iter();
+        parts.any(|it| matches!(it.reports, Reports::Places(_)))
     }
 
     /// Its parts.
@@ -484,23 +644,29 @@ impl Described {
     }
 
     /// What assistive technology is told of it beside its name and its value: how it stands,
-    /// and last why it sleeps. GPUI cannot say by itself that something sleeps, that it is at
-    /// work or that it is wrong.
+    /// and last why it sleeps. What two of them say is told once. GPUI cannot say by itself
+    /// that something sleeps, that it is at work or that it is wrong.
     pub fn description(&self) -> Option<SharedString> {
-        let position = match self.kind {
-            // Both stand in the middle.
-            Kind::Switch { position, .. } => match position {
-                Position::Mixed => Some("On for some"),
-                Position::Doubt => Some("Not known, it may be on"),
-                Position::Unknown => Some("Not known"),
-                Position::On | Position::Off => None,
-            },
-            _ => None,
-        };
+        let position = self.kind.stand().words;
         let states = self.states.iter().filter_map(|state| state.told());
         let why = self.asleep.as_ref().map(|why| why.text().as_ref());
-        let all: Vec<&str> = position.into_iter().chain(states).chain(why).collect();
+        let mut all: Vec<&str> = Vec::new();
+        for words in position.into_iter().chain(states).chain(why) {
+            if !all.contains(&words) {
+                all.push(words);
+            }
+        }
         (!all.is_empty()).then(|| all.join(" · ").into())
+    }
+
+    /// What assistive technology can do with it. A text that is typed tells its owner of a
+    /// press by itself, and takes the keys.
+    pub fn answers(&self) -> &'static [AccessibleAction] {
+        match (&self.kind, self.reports) {
+            (Kind::Text { .. }, _) => &[AccessibleAction::Click, AccessibleAction::Focus],
+            (_, Reports::Press(_)) => &[AccessibleAction::Click],
+            _ => &[],
+        }
     }
 
     /// Whether it is a part of that component, and not all of it.
@@ -528,98 +694,11 @@ impl Described {
         self.part(|it| it.reports == Reports::Press(part))
     }
 
-    /// What lies over its line or its picture, where the hand takes hold of it. It fills
-    /// what it stands in.
-    pub fn track(&self, reporter: &Reporter) -> impl IntoElement + use<> {
-        let track = self.part(|it| it.kind == Kind::Track);
-        track.put_on(div().id("track").absolute().inset_0(), Some(reporter))
-    }
-
-    /// For a thing that is not told of and reports nothing. It changes nothing about
-    /// `element`; the tests learn that it was drawn.
-    pub fn put_plain<E>(&self, element: E) -> E {
-        debug_assert!(
-            self.kind.role().is_none() && self.reports == Reports::Nothing,
-            "{self:?} goes on an element with `put_on`"
-        );
-        drawn::keep(self, None, true, false);
-        element
-    }
-
-    /// Makes `element` what this says: its role, its name and its state for assistive
-    /// technology, and all that it reports to `reporter`. Components that report nothing
-    /// have no reporter.
-    pub fn put_on(&self, mut element: Stateful<Div>, reporter: Option<&Reporter>) -> Stateful<Div> {
-        debug_assert!(
-            self.reports == Reports::Nothing || reporter.is_some(),
-            "{self:?} has nobody to report to"
-        );
-        // What lies behind a question reports nothing either: the question is in the way.
-        let role = self.kind.role().filter(|_| !is_behind());
-        if drawn::is_watched() {
-            let id = element.interactivity().element_id.clone();
-            drawn::keep(self, id.as_ref(), true, role.is_some());
-        }
-        let toggled = |on| if on { Toggled::True } else { Toggled::False };
-        let element = match role {
-            Some(role) => element.role(role),
-            None => element,
-        };
-        let element = match self.kind.name() {
-            Some(name) => element.aria_label(name),
-            None => element,
-        };
-        let element = match &self.kind {
-            Kind::Button { on: Some(on), .. } => element.aria_toggled(toggled(*on)),
-            Kind::Switch { position, .. } => element.aria_toggled(match position {
-                Position::Off => Toggled::False,
-                Position::On => Toggled::True,
-                Position::Mixed | Position::Unknown | Position::Doubt => Toggled::Mixed,
-            }),
-            Kind::Option { chosen, .. } => element.aria_toggled(toggled(*chosen)),
-            Kind::Tick { picked, .. } => element.aria_toggled(toggled(*picked)),
-            Kind::Slider { value, .. }
-            | Kind::Number { value, .. }
-            | Kind::Address { value, .. }
-            | Kind::Picture {
-                value: Some(value), ..
-            }
-            | Kind::Field {
-                words: Some(value), ..
-            } => element.aria_value(value.clone()),
-            Kind::Text { value, .. } => element.aria_value(value.told()),
-            Kind::Tab { open, at, of, .. } => element
-                .aria_selected(*open)
-                .aria_position_in_set(*at)
-                .aria_size_of_set(*of),
-            Kind::List { count } => element.aria_size_of_set(*count),
-            Kind::Row { chosen, .. } => element.aria_selected(*chosen),
-            _ => element,
-        };
-        let element = match self.description() {
-            Some(words) => element.aria_description(words),
-            None => element,
-        };
-        let Some(reporter) = reporter else {
-            return element;
-        };
-        match self.reports {
-            Reports::Nothing => element,
-            Reports::Press(part) => attach::press(reporter, element, part),
-            Reports::Line(id) => element.child(attach::track(reporter, id, false)),
-            Reports::Picture(id) => element.child(attach::track(reporter, id, true)),
-        }
-    }
-
-    /// The same for a text that is typed. It hears the mouse by itself, because it has to
-    /// know between which letters that is, and tells its owner. So what assistive technology
-    /// presses goes to it too.
-    pub(crate) fn put_on_text(
-        &self,
-        element: Stateful<Div>,
-        pressed: impl Fn(&mut App) + 'static,
-    ) -> Stateful<Div> {
-        attach::told_press(self.put_on(element, None), move |_, cx| pressed(cx))
+    /// The same for a panel's own picture, which no component describes.
+    ///
+    /// Only the crate `frame` may call it, for what a panel gives it: see `ui/clippy.toml`.
+    pub fn of_a_panel(self) -> Said {
+        Said::new(self)
     }
 }
 
@@ -635,7 +714,7 @@ pub struct Declared {
 }
 
 impl Declared {
-    fn of<C: Component>() -> Self {
+    pub(crate) fn of<C: Component>() -> Self {
         Self {
             purpose: C::PURPOSE,
             scenes: C::SCENES,
@@ -656,85 +735,42 @@ impl Declared {
     }
 }
 
-/// Every component of the kit. A new one is added here; a test says so if it is not.
+/// Every component of the kit. Each file names its own; a test says so if one is not here.
 pub fn components() -> Vec<Declared> {
     use crate::*;
-    vec![
-        Declared::of::<address::Address>(),
-        Declared::of::<button::Button>(),
-        Declared::of::<chart::Chart>(),
-        Declared::of::<chart::Drawing>(),
-        Declared::of::<chart::Fitted>(),
-        Declared::of::<chip::Badge>(),
-        Declared::of::<chip::Chip>(),
-        Declared::of::<choice::Choice>(),
-        Declared::of::<choice::Reel>(),
-        Declared::of::<fan::Fan>(),
-        Declared::of::<field_row::Card>(),
-        Declared::of::<field_row::FieldRow>(),
-        Declared::of::<flow::Column>(),
-        Declared::of::<frame::Frame>(),
-        Declared::of::<head::ListHead>(),
-        Declared::of::<head::PageBody>(),
-        Declared::of::<head::PageHead>(),
-        Declared::of::<lines::ClockLine>(),
-        Declared::of::<lines::KeysLine>(),
-        Declared::of::<lines::KnownLine>(),
-        Declared::of::<lines::LogLine>(),
-        Declared::of::<lines::Note>(),
-        Declared::of::<lines::ReadLine>(),
-        Declared::of::<list::List>(),
-        Declared::of::<page::Gauges>(),
-        Declared::of::<page::Nothing>(),
-        Declared::of::<page::PageBones>(),
-        Declared::of::<page::PagePicture>(),
-        Declared::of::<page::Picked>(),
-        Declared::of::<page::Shelf>(),
-        Declared::of::<page::StandIn>(),
-        Declared::of::<picture::Artwork>(),
-        Declared::of::<question::Picture>(),
-        Declared::of::<question::Question>(),
-        Declared::of::<ring::Ring>(),
-        Declared::of::<row::Heading>(),
-        Declared::of::<row::Row>(),
-        Declared::of::<scroll::ScrollArea>(),
-        Declared::of::<seek::Seek>(),
-        Declared::of::<sheet::Sheet>(),
-        Declared::of::<sheet::SheetCard>(),
-        Declared::of::<slider::Pair>(),
-        Declared::of::<slider::Slider>(),
-        Declared::of::<status::Status>(),
-        Declared::of::<stepper::Stepper>(),
-        Declared::of::<switch::Switch>(),
-        Declared::of::<tabs::Tabs>(),
-        Declared::of::<text_field::TextField>(),
-        Declared::of::<tiles::Tiles>(),
-        Declared::of::<tip::Tip>(),
-        Declared::of::<toast::Toast>(),
-    ]
+    let files = [
+        address::COMPONENTS,
+        button::COMPONENTS,
+        chart::drawing::COMPONENTS,
+        chart::fitted::COMPONENTS,
+        chart::graph::COMPONENTS,
+        chip::COMPONENTS,
+        choice::COMPONENTS,
+        fan::COMPONENTS,
+        field_row::COMPONENTS,
+        flow::COMPONENTS,
+        frame::COMPONENTS,
+        head::COMPONENTS,
+        lines::COMPONENTS,
+        list::COMPONENTS,
+        page::COMPONENTS,
+        picture::COMPONENTS,
+        question::COMPONENTS,
+        ring::COMPONENTS,
+        row::COMPONENTS,
+        scroll::COMPONENTS,
+        seek::COMPONENTS,
+        sheet::COMPONENTS,
+        slider::COMPONENTS,
+        status::COMPONENTS,
+        stepper::COMPONENTS,
+        switch::COMPONENTS,
+        tabs::COMPONENTS,
+        text_field::COMPONENTS,
+        tiles::COMPONENTS,
+        tip::COMPONENTS,
+        toast::COMPONENTS,
+    ];
+    let all = files.into_iter().flatten();
+    all.map(|declared| declared()).collect()
 }
-
-/// The files of the kit that hold no component, and what they hold instead. Every other
-/// file has at least one.
-pub const NO_COMPONENTS: &[(&str, &str)] = &[
-    ("assets.rs", "the font and the pictures, as GPUI loads them"),
-    ("behind.rs", "what lies behind a question"),
-    ("buffer.rs", "the text of a text field, without a window"),
-    ("chart/label.rs", "room for words on a chart"),
-    ("chart/line.rs", "a line through values"),
-    ("chart/mod.rs", "the names of the charts"),
-    ("chart/scale.rs", "values as places"),
-    ("declare.rs", "what a component says of itself"),
-    (
-        "declare/attach.rs",
-        "how the hand reaches what reports something",
-    ),
-    ("drawn.rs", "what was drawn, for tests"),
-    ("fitting.rs", "as much of a text as there is room for"),
-    ("icons.rs", "the signs and the pictures of the design"),
-    ("lib.rs", "the names of the kit"),
-    ("reason.rs", "why something sleeps"),
-    ("seam.rs", "what the kit reports"),
-    ("theme.rs", "colours and letters, as GPUI takes them"),
-    ("tokens.rs", "the numbers of the design"),
-];

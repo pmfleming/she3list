@@ -316,7 +316,7 @@ impl Audio {
     }
 
     /// The one that has to be seen.
-    fn marked(&self) -> Option<Item> {
+    pub(crate) fn marked(&self) -> Option<Item> {
         let goal = || self.model.aim.map(Item::Goal);
         self.model.look.map(Item::Program).or_else(goal)
     }

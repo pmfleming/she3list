@@ -1,5 +1,7 @@
 //! What each component reports when it is used, and what it leaves alone.
 
+mod tree;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -12,16 +14,18 @@ use gpui::{
 use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
+use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::{Component, Described, Kind, Reports};
 use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
-use kit::flow::{Column, ColumnData};
+use kit::flow::{Column, ColumnData, Seat, Stand};
 use kit::frame::Frame;
 use kit::list::{Item, List, show_row};
 use kit::row::RowData;
 use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
 use kit::slider::{Slider, SliderData};
-use kit::status::StatusData;
+use kit::status::{StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
@@ -393,8 +397,11 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     let hands = Rc::new(RefCell::new(Vec::new()));
-    let kept = hands.clone();
-    let (heard, cx) = show(cx, move |reporter, _, _| {
+    let (heard, pressed) = (Heard::default(), Rc::new(RefCell::new(None)));
+    let (kept, hearing, before) = (hands.clone(), heard.clone(), pressed.clone());
+    let (_, cx) = show(cx, move |_, _, _| {
+        let events = hearing.clone();
+        let reporter = &Reporter::new(move |event, _, _| events.borrow_mut().push(event));
         let slider = SliderData {
             id: 7,
             name: "Example".into(),
@@ -404,14 +411,13 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
             value: "50%".into(),
             editing: false,
         };
-        let (moves, order) = (kept.clone(), reporter.clone());
+        let (moves, heard, before) = (kept.clone(), hearing.clone(), before.clone());
         div()
             .size_full()
             .child(line(7, Slider::new(slider, reporter), reporter))
-            .child(hand(move |hand, window, cx| {
+            .child(hand(move |hand, _, _| {
                 if hand == Hand::LetGo {
-                    // Into the same record, to see the order.
-                    order.report(Event::Press(Part::Search), window, cx);
+                    *before.borrow_mut() = Some(presses(&heard));
                 }
                 moves.borrow_mut().push(hand);
             }))
@@ -436,11 +442,8 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(start, Some(left), none);
     cx.simulate_mouse_up(start, left, none);
     assert_eq!(*hands.borrow(), [moved(far), moved(start), Hand::LetGo]);
-    assert_eq!(
-        presses(&heard),
-        [Part::Search, Part::Field(7, Spot::Whole)],
-        "the end comes first"
-    );
+    assert_eq!(*pressed.borrow(), Some(Vec::new()), "the end comes first");
+    assert_eq!(presses(&heard), [Part::Field(7, Spot::Whole)]);
 }
 
 struct Typing {
@@ -500,6 +503,199 @@ fn the_owner_sees_every_key_before_the_text(cx: &mut TestAppContext) {
     );
 }
 
+/// A value that the hand takes at some places of a picture.
+struct Placed(Id);
+
+impl Component for Placed {
+    type Data = Self;
+    const PURPOSE: &'static str = "A value with places on a picture.";
+    const SCENES: &'static [&'static str] = &[];
+
+    fn describe(Self(id): &Self) -> Described {
+        let kind = Kind::Slider {
+            name: format!("Example {id}").into(),
+            value: "5%".into(),
+        };
+        Described::new(kind)
+            .reports(Reports::Press(Part::Field(*id, Spot::Whole)))
+            .with_places(*id)
+    }
+}
+
+/// Things on a picture, which the hand can also move there.
+struct Seats;
+
+impl Component for Seats {
+    type Data = Self;
+    const PURPOSE: &'static str = "Things on a picture.";
+    const SCENES: &'static [&'static str] = &[];
+
+    fn describe(_: &Self) -> Described {
+        let things = ["Moss", "Fern"].map(|name| {
+            let name = name.into();
+            let chosen = name == "Fern";
+            Described::new(Kind::Thing { name, chosen }).says("Loud")
+        });
+        let name = "Seats".into();
+        Described::new(Kind::Things { name })
+            .reports(Reports::Press(Part::Field(5, Spot::Whole)))
+            .with_picture(5)
+            .with_things(5, things)
+    }
+}
+
+/// Each is told of by its name, and a press on it is the hand on the picture too.
+#[gpui::test]
+fn things_on_a_picture_are_told_and_pressed_one_by_one(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let said = Seats::said(&Seats);
+        let place = |top: f32| Area {
+            left: 10.,
+            top,
+            right: 110.,
+            bottom: top + 40.,
+        };
+        let things = said.things(reporter, [place(20.), place(80.)].map(Into::into));
+        let picture = div().id("seats").w(px(300.)).h(px(200.)).relative();
+        let picture = picture.child(said.track(reporter)).children(things);
+        said.put_on(picture, Some(reporter)).into_any_element()
+    });
+    press(cx, "thing-5-1");
+    let events = heard.take();
+    assert!(
+        matches!(events[..], [Event::Grab(5, track, at), Event::Press(Part::Field(5, Spot::Option(1)))]
+            if track.grip(at).y == 100),
+        "{events:?}"
+    );
+    let named = tree::named(&tree::tree(cx));
+    let mut named: Vec<_> = named.iter().map(|(name, it)| (&name[..], it)).collect();
+    named.sort_by_key(|it| it.0);
+    let told = |it: &serde_json::Value| (it["role"].clone(), it["selected"].clone());
+    let told: Vec<_> = named.iter().map(|(name, it)| (*name, told(it))).collect();
+    let thing = |chosen: bool| ("ListBoxOption".into(), chosen.into());
+    let seats = ("ListBox".into(), serde_json::Value::Null);
+    let all = [
+        ("Seats", seats),
+        ("Seats: Fern", thing(true)),
+        ("Seats: Moss", thing(false)),
+    ];
+    assert_eq!(told, all);
+    assert_eq!(tree::said(named[1].1, "description"), "Loud");
+    assert_eq!(tree::apart(cx), [""; 0]);
+}
+
+/// Whatever is told otherwise than it was put on, and whatever is told twice or not at all.
+#[gpui::test]
+fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
+    let (_, cx) = show(cx, |reporter, _, _| {
+        let part = Part::Field(7, Spot::Whole);
+        let switch = SwitchData {
+            part,
+            name: "Example".into(),
+            position: Position::On,
+            asleep: None,
+            key: None,
+            sign: None,
+            lit: false,
+        };
+        let tab = |id, name: &'static str| TabData {
+            id,
+            sign: Sign::Bell,
+            name: name.into(),
+            key: None,
+            asleep: None,
+            mark: None,
+        };
+        let tabs = vec![tab(1, "Radio"), tab(2, "Light")];
+        let slider = SliderData {
+            id: 8,
+            name: "Loudness".into(),
+            asleep: None,
+            share: 0.5,
+            shares: Vec::new(),
+            value: "50%".into(),
+            editing: false,
+        };
+        div()
+            .child(Switch::new(switch, reporter))
+            .child(Tabs::new(tabs, Some(1), reporter))
+            .child(Slider::new(slider, reporter))
+            .into_any_element()
+    });
+    let (things, put) = tree::once(cx);
+    let wrong = tree::differ(&things, &put);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let missed = |change: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut things = things.clone();
+        change(&mut things);
+        tree::differ(&things, &put).is_empty()
+    };
+    let keys = [
+        "value",
+        "toggled",
+        "selected",
+        "position_in_set",
+        "size_of_set",
+        "on_action",
+    ];
+    for key in keys {
+        let missed = missed(&|things| {
+            let thing = things.iter_mut().find(|it| !it[key].is_null());
+            thing.unwrap_or_else(|| panic!("nothing has {key}"))[key] = "another".into();
+        });
+        assert!(!missed, "another {key} is not found");
+    }
+    assert!(!missed(&|things| things.push(things[0].clone())), "twice");
+    assert!(!missed(&|things| things.truncate(1)), "not at all");
+}
+
+/// Two of them share a picture, each all over it.
+#[gpui::test]
+fn the_hand_takes_a_field_only_at_its_places_on_a_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let place = |left: f32, top: f32| Area {
+            left,
+            top,
+            right: left + 40.,
+            bottom: top + 20.,
+        };
+        let fields = [(1, 20.), (2, 60.)].map(|(id, top)| {
+            let said = Placed::said(&Placed(id));
+            let places = [place(0., top), place(100., top)].map(Into::into);
+            let all = div().id(("placed", id)).absolute().inset_0();
+            said.put_on(all.child(said.track_in(reporter, places)), Some(reporter))
+        });
+        let picture = div().absolute().left(px(50.)).top(px(30.));
+        let picture = picture.w(px(300.)).h(px(400.));
+        picture.children(fields).into_any_element()
+    });
+    press(cx, "track-1-0");
+    press(cx, "track-2-1");
+    let whole = |id| Part::Field(id, Spot::Whole);
+    assert_eq!(presses(&heard), [whole(1), whole(2)]);
+    let grabs = heard.take().into_iter().filter_map(|it| match it {
+        Event::Grab(id, track, at) => Some((id, track.grip(at))),
+        _ => None,
+    });
+    let grabs = grabs.map(|(id, it)| (id, it.x, it.y, it.width));
+    assert_eq!(
+        grabs.collect::<Vec<_>>(),
+        [(1, 20, 30, 300), (2, 120, 70, 300)],
+        "the hand is counted from the whole picture"
+    );
+    // Between them there is nothing, and the pointer is told of where it is.
+    cx.simulate_click(point(px(120.), px(60.)), Modifiers::default());
+    assert_eq!(*heard.borrow(), []);
+    let over = point(px(50. + 110.), px(30. + 65.));
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    let pointed = heard.borrow().iter().any(|it| match it {
+        Event::Over(2, track, at) => (track.grip(*at).x, track.grip(*at).y) == (110, 65),
+        _ => false,
+    });
+    assert!(pointed, "{:?}", heard.borrow());
+    assert!(heard.borrow().contains(&Event::Point(whole(2))));
+}
+
 /// Both are pictures, which their owner reads: it is told where on them the hand is, also
 /// while it holds nothing and while they sleep.
 #[gpui::test]
@@ -517,14 +713,28 @@ fn a_fan_and_a_column_report_presses_and_the_hand_on_their_picture(cx: &mut Test
             was: None,
             typed: None,
             sign: None,
+            says: "".into(),
+        };
+        let seat = |name: &'static str| Seat {
+            icon: Sign::Tag.into(),
+            hue: Hue::Teal,
+            live: false,
+            name: name.into(),
+            note: "".into(),
+            sign: None,
+            value: "".into(),
+            tone: Tone::Plain,
+            says: "".into(),
+            stand: Stand::Plain,
         };
         let column = ColumnData {
             id: 4,
             name: "Programs".into(),
             asleep: None,
-            places: Vec::new(),
+            places: vec![seat("Fern"), seat("Moss")],
             before: "".into(),
             after: "".into(),
+            says: "".into(),
         };
         let place = || div().flex_none().w(px(190.)).h(px(HEIGHT));
         div()
@@ -550,5 +760,16 @@ fn a_fan_and_a_column_report_presses_and_the_hand_on_their_picture(cx: &mut Test
         let over = |event: &&Event| matches!(event, Event::Over(it, ..) if *it == id);
         assert_eq!(heard.iter().filter(over).count(), 1, "{selector}");
         assert!(heard.contains(&Event::Point(whole)), "{selector}");
+    }
+    // A seat is where its thing is drawn, also on a picture that is smaller than it was meant.
+    for at in 0..2_u8 {
+        let seat = cx.debug_bounds(["thing-4-0", "thing-4-1"][usize::from(at)]);
+        let picture = cx.debug_bounds("track-4").unwrap();
+        let (y, by) = (
+            seat.unwrap().center().y - picture.top(),
+            picture.size.height / px(HEIGHT),
+        );
+        let seat = kit::flow::seat_at(2, f32::from(y) / by, HEIGHT / 2.);
+        assert_eq!(seat, Some(usize::from(at)));
     }
 }

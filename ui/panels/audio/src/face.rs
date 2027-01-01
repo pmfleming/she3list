@@ -5,15 +5,12 @@ use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Kind, Shape, ThingId};
 use audio_core::show::{End, Pin};
 use audio_core::wish::Wish;
-use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
-    StageLook,
+    Block, CommandLook, Commands, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook,
+    PageLook, StageLook,
 };
-use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window, div,
-};
+use frame::{Looks, Pictured};
+use gpui::{App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
 use kit::chart::{Drawing, Fitted, scaled, wide};
 use kit::declare::{Described, Kind as Told};
 use kit::fan::{Fan, FanData, Hold, Waves};
@@ -70,6 +67,12 @@ fn portrait_of(thing: &Thing) -> (Art, Hue) {
     portrait(thing.told.kind, thing.told.shape)
 }
 
+/// Sentences about one thing, those that there are.
+fn all<const MANY: usize>(said: [Option<String>; MANY]) -> SharedString {
+    let said = said.into_iter().flatten();
+    said.collect::<Vec<_>>().join(" · ").into()
+}
+
 /// This level as the share of the loudness that was recorded. What is louder has all of it.
 fn share(percent: u32) -> f32 {
     percent.min(100) as f32 / 100.
@@ -96,16 +99,29 @@ impl Audio {
         let empty = thing.told.empty;
         row.live = model.is_used(thing.id);
         row.quiet = empty && !row.live;
-        row.lamp = row
-            .live
-            .then_some(if empty { Tone::Warn } else { Tone::Ok });
-        let kind = thing.told.kind;
-        row.warns = (thing.told.call && kind != Kind::Program).then_some(Sign::Call);
-        let pinned = kind == Kind::Program && model.pin(thing) != Pin::None;
-        let marks = [(pinned, Sign::Pin), (self.has_ear(thing), Sign::Ear)];
-        row.marks = (marks.into_iter())
-            .filter_map(|(is, sign)| is.then_some(sign))
-            .collect();
+        let word = |word: &'static str| self.words.show(word);
+        row.lamp = row.live.then(|| match empty {
+            true => (word("Nothing plugged in"), Tone::Warn),
+            false => (word("In use"), Tone::Ok),
+        });
+        let program = thing.told.kind == Kind::Program;
+        let call =
+            (thing.told.call && !program).then(|| (Sign::Call, word("Call quality"), Tone::Warn));
+        let pin = (program && model.pin(thing) != Pin::None).then(|| {
+            (
+                Sign::Pin,
+                self.voice().goes(thing, true).into(),
+                Tone::Plain,
+            )
+        });
+        let ear = self.has_ear(thing).then(|| {
+            let says = match program {
+                true => self.voice().listens(thing).into(),
+                false => word("Somebody listens"),
+            };
+            (Sign::Ear, says, Tone::Plain)
+        });
+        row.marks = [call, pin, ear].into_iter().flatten().collect();
         let doing = model.errand.as_ref().map(|it| it.doing);
         let about = match doing {
             Some(
@@ -115,7 +131,12 @@ impl Audio {
         };
         let turns = model.turning.is_some_and(|it| it.id == thing.id);
         row.work = (about || turns).then_some(Work::Running);
-        let word = |word: &'static str| self.words.show(word);
+        row.says = match model.end(thing) {
+            End::Level(None) => word("Level not known"),
+            End::Asked(_) => word("Asked for"),
+            End::Unsure(_) => word("Not confirmed"),
+            _ => SharedString::default(),
+        };
         row.fact = match model.end(thing) {
             End::Level(level) => Fact::Text(Self::percent(level), Tone::Plain),
             End::Asked(level) => Fact::Text(Self::percent(Some(level)), Tone::Busy),
@@ -136,20 +157,6 @@ impl Audio {
 
     // ---- The picture ----
 
-    /// A seat with what tells its thing from another of its name: under the name, where it is
-    /// not cut, or behind it if something else stands there.
-    fn told_apart(&self, mut seat: Seat, id: ThingId) -> Seat {
-        let Some(thing) = self.model.thing(id) else {
-            return seat;
-        };
-        let apart = self.voice().apart(thing);
-        if seat.note.is_empty() {
-            seat.name = string(&thing.told.name).into();
-            seat.note = apart.into();
-        }
-        seat
-    }
-
     /// A program on the picture of a device.
     fn program(&self, id: ThingId, chosen: &Thing) -> Option<Place> {
         let model = &self.model;
@@ -160,10 +167,12 @@ impl Audio {
             icon: art.into(),
             hue,
             live: false,
-            name: self.voice().name(id).into(),
+            name: string(&thing.told.name).into(),
+            note: self.voice().apart(thing).into(),
             sign: None,
-            note: SharedString::default(),
+            value: SharedString::default(),
             tone: Tone::Plain,
+            says: SharedString::default(),
             stand: Stand::Plain,
         };
         let (wire, jack, here);
@@ -177,18 +186,18 @@ impl Audio {
             let loud = if flow == Flow::Still { 0.1 } else { 0.6 };
             wire = here.then_some((loud, flow));
             jack = if here { flow } else { Flow::Still };
-            if marked {
-                seat.note = match (here, flow, model.hears(thing)) {
-                    (true, Flow::Still, _) => self.words.say("Hears nothing"),
-                    (true, Flow::Unsure, _) => self.words.say("May hear you"),
-                    (true, ..) => self.words.say("Hears you"),
-                    (_, _, Some(at)) => self.words.fill("Uses {}", &[&self.voice().name(at)]),
-                    _ if self.voice().heard_by(thing) == Hears::Maybe => {
-                        self.words.say("May hear you")
-                    }
-                    _ => self.words.say("No microphone"),
-                }
-                .into();
+            let does = match (here, flow, model.hears(thing)) {
+                (true, Flow::Still, _) => self.words.say("Hears nothing"),
+                (true, Flow::Unsure, _) => self.words.say("May hear you"),
+                (true, ..) => self.words.say("Hears you"),
+                (_, _, Some(at)) => self.words.fill("Uses {}", &[&self.voice().name(at)]),
+                _ if self.voice().heard_by(thing) == Hears::Maybe => self.words.say("May hear you"),
+                _ => self.words.say("No microphone"),
+            };
+            // It is written under the one with the marker, and the line says it of the others.
+            match marked {
+                true => seat.value = does.into(),
+                false => seat.says = does.into(),
             }
             // Only those that hear you stand out.
             if !here || flow != Flow::Lit(Hue::Rose) {
@@ -212,7 +221,7 @@ impl Audio {
             };
             jack = if moves { Flow::Meant } else { flow };
             let kept = model.pin(thing) != Pin::None;
-            (seat.sign, seat.note) = if here && thing.told.paused {
+            (seat.sign, seat.value) = if here && thing.told.paused {
                 (Some(Sign::Pause), self.words.show("Paused"))
             } else if here && thing.told.muted == Some(true) {
                 (Some(Sign::Mute), self.words.show("Muted"))
@@ -227,6 +236,16 @@ impl Audio {
             } else {
                 (None, SharedString::default())
             };
+            // What only its line, its colour or a pin shows.
+            seat.says = all([
+                (here && seat.value.is_empty()).then(|| Self::percent(level).to_string()),
+                (!here).then(|| match at {
+                    _ if kept => self.voice().goes(thing, true),
+                    Some(at) => self.words.fill("On {}", &[&self.voice().name(at)]),
+                    None => self.words.say("No output"),
+                }),
+                moves.then(|| self.words.say("Would move here")),
+            ]);
             if !here {
                 seat.stand = Stand::Aside;
             }
@@ -234,7 +253,6 @@ impl Audio {
         if marked {
             seat.stand = Stand::Marked;
         }
-        let seat = self.told_apart(seat, id);
         Some(Place { seat, wire, jack })
     }
 
@@ -285,7 +303,7 @@ impl Audio {
         let pin = (is && goal != Goes::Follows).then_some(Sign::Pin);
         let empty = output.is_some_and(|it| model.thing(it).is_some_and(|it| it.told.empty));
         // At rest only what waits, is silent or is not known. With the marker all of it.
-        let note = match goal {
+        let value = match goal {
             Goes::Away if marked => Some((pin, word("Not here, it waits"))),
             Goes::Away => Some((Some(Sign::Clock), word("Waits"))),
             Goes::Follows if output.is_none() => Some((None, word("No output"))),
@@ -306,40 +324,55 @@ impl Audio {
             }
             Goes::To(_) => unsure.then_some((None, level)),
         };
-        let (icon, hue, name) = match goal {
-            Goes::Follows => (Sign::Follow.into(), Hue::Steel, word("Follows")),
+        let (icon, hue, name, note) = match goal {
+            Goes::Follows => (
+                Sign::Follow.into(),
+                Hue::Steel,
+                word("Follows"),
+                String::new(),
+            ),
             Goes::Away => {
                 let goal = chosen.told.goal.as_ref();
                 let name = goal.map_or_else(String::new, |it| string(&it.name));
-                (Art::Unknown.into(), Hue::Stone, name)
+                (Art::Unknown.into(), Hue::Stone, name, String::new())
             }
             Goes::To(id) => {
-                let (art, hue) = model
-                    .thing(id)
-                    .map_or((Art::Unknown, Hue::Stone), portrait_of);
-                (art.into(), hue, self.voice().name(id))
+                let thing = model.thing(id);
+                let (art, hue) = thing.map_or((Art::Unknown, Hue::Stone), portrait_of);
+                let name = thing.map_or_else(String::new, |it| string(&it.told.name));
+                let note = thing.map_or_else(String::new, |it| self.voice().apart(it));
+                (art.into(), hue, name, note)
             }
         };
-        let (sign, note) = note.unwrap_or_default();
+        let (sign, value) = value.unwrap_or_default();
         let warns = unsure && !muted && matches!(goal, Goes::To(_));
+        // What only its line, its colour or a sign shows.
+        let waits = || match chosen.told.paused {
+            true => word("Here on resume"),
+            false => word("Plays here now"),
+        };
+        let says = all([
+            (pin.is_some() && goal != Goes::Away).then(|| word("Stays there")),
+            meanwhile.then(waits),
+            warns.then(|| word("Not confirmed")),
+            (moves && goal == aim && !marked).then(|| word("Asked for")),
+        ]);
         let seat = Seat {
             icon,
             hue,
             live: matches!(goal, Goes::To(_)) && output == model.output,
             name: name.into(),
-            sign,
             note: note.into(),
+            sign,
+            value: value.into(),
             tone: if warns { Tone::Warn } else { Tone::Plain },
+            says,
             stand: match () {
                 () if moves && goal == aim => Stand::Marked,
                 () if is => Stand::Chosen,
                 () if goal == Goes::Away => Stand::Aside,
                 () => Stand::Plain,
             },
-        };
-        let seat = match goal {
-            Goes::To(id) => self.told_apart(seat, id),
-            _ => seat,
         };
         Place { seat, wire, jack }
     }
@@ -355,10 +388,19 @@ impl Audio {
             0 => String::new(),
             _ => self.words.fill(sentence, &[&count.to_string()]),
         };
+        let marked = self.marked();
+        let marker = items.iter().position(|it| marked == Some(*it));
+        // The one with the marker is always among those that are seen.
+        let marker = marker.and_then(|at| {
+            let name = place(items.get(at)?)?.seat.whole_name();
+            let (at, count) = (at.saturating_add(1).to_string(), items.len().to_string());
+            Some(self.words.fill("At {}, {} of {}", &[&name, &at, &count]))
+        });
         Column {
             places: (items.iter().skip(seen.from).take(seen.shown))
                 .filter_map(place)
                 .collect(),
+            says: marker.unwrap_or_default(),
             before: more(seen.from, "{} more ↑"),
             after: more(seen.after, "{} more ↓"),
         }
@@ -500,6 +542,14 @@ impl Audio {
                 () if paused => Some(Sign::Pause),
                 () => None,
             },
+            says: all([
+                shut.then(|| self.words.say("Shut")),
+                (muted && !microphone).then(|| self.words.say("Muted")),
+                paused.then(|| self.words.say("Paused")),
+                (thing.told.call && thing.told.kind != Kind::Program)
+                    .then(|| self.words.say("Call quality")),
+                unsure.then(|| self.words.say("Not confirmed")),
+            ]),
         }
     }
 
@@ -856,9 +906,9 @@ impl Looks for Audio {
         asleep: Option<Reason>,
         reporter: &Reporter,
         _: &App,
-    ) -> AnyElement {
+    ) -> Pictured {
         let Some(thing) = self.model.this() else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         if field.id == LEVEL {
             let (_, width) = self.about().level();
@@ -866,7 +916,7 @@ impl Looks for Audio {
                 asleep,
                 ..self.fan(thing, field.id)
             };
-            return Fan::new(data, width, reporter).into_any_element();
+            return Pictured::component(Fan::new(data, width, reporter));
         }
         let column = self.column(thing);
         let (_, _, width) = self.about().column();
@@ -877,14 +927,15 @@ impl Looks for Audio {
             places: column.places.into_iter().map(|it| it.seat).collect(),
             before: column.before.into(),
             after: column.after.into(),
+            says: column.says.into(),
         };
         let column = flow::Column::new(data, width, reporter);
-        column.inset(self.about().inset()).into_any_element()
+        Pictured::component(column.inset(self.about().inset()))
     }
 
-    fn scene(&self, _: &Engine, _: &App) -> AnyElement {
+    fn scene(&self, _: &Engine, _: &Commands, _: &App) -> Pictured {
         let Some(thing) = self.model.this() else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         let scene = self.scene_of(thing);
         let name = [&self.voice().name(thing.id)[..]];
@@ -899,8 +950,7 @@ impl Looks for Audio {
             Drawing::new(scaled(marks, by)).into_any_element()
         };
         let picture = Fitted::new((picture::WIDTH, picture::HEIGHT), draw);
-        said.put_on(div().id("scene").size_full().child(picture), None)
-            .into_any_element()
+        Pictured::new(said, None, move |_, _, _| div().size_full().child(picture))
     }
 
     fn over(&mut self, over: Option<(FieldId, Grip)>) -> bool {

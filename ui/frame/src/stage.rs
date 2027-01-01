@@ -2,18 +2,23 @@
 //! it gets smaller as a whole, so that everything on it stays in sight.
 
 use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
-use kit::button::{Button, Place};
+use kit::button::Place;
 use kit::chart::Fitted;
 use kit::seam::Reporter;
 use kit::tokens::space;
 
-use crate::looks::{Looks, StageLook};
+use crate::looks::{Commands, Looks, StageLook};
 use crate::view::PanelView;
 
 impl<P: Looks> PanelView<P> {
     /// See [`crate::looks::Block::Stage`].
     pub(crate) fn stage(&self, stage: StageLook, reporter: &Reporter, cx: &App) -> AnyElement {
-        let ground = self.panel.scene(&self.engine, cx);
+        let commands = Commands {
+            data: &|id| self.button_of(id),
+            lit: self.engine.keys_are_lit(),
+            reporter,
+        };
+        let ground = self.panel.scene(&self.engine, &commands, cx);
         let fields: Vec<_> = (stage.fields.into_iter())
             .filter_map(|(id, place)| {
                 let at = self.engine.view().field_place(id, false)?;
@@ -21,10 +26,9 @@ impl<P: Looks> PanelView<P> {
                 seen.then(|| (place, self.field(at, reporter, cx)))
             })
             .collect();
-        let lit = self.engine.keys_are_lit();
         let buttons: Vec<_> = (stage.buttons.into_iter())
             .filter_map(|(id, place)| {
-                let button = Button::new(self.button_of(id)?, Place::Seat, reporter).lit(lit);
+                let button = commands.button(id, Place::Seat)?;
                 let middle = div().flex().items_start().justify_center().child(button);
                 Some((place, middle.into_any_element()))
             })

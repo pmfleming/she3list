@@ -133,6 +133,8 @@ pub struct Column {
     pub before: String,
     /// "2 more ↓", if there are.
     pub after: String,
+    /// Where the marker is, if it is on one of them.
+    pub says: String,
 }
 
 /// The colour of words under the thing.

@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::choice::ring;
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
 use crate::picture::{Cover, round};
 use crate::reason::Reason;
@@ -15,6 +15,9 @@ use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::says_why;
 use crate::tokens::{radius, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tiles>];
 
 /// A piece as the bar shows it: its picture and the buttons beside it.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,60 +99,64 @@ impl RenderOnce for Tiles {
         let colours = palette(cx);
         let said = Self::said(&self);
         let field = self.id;
-        let tiles = self.tiles.into_iter().zip(&said.parts).map(|(tile, said)| {
-            let on = self.chosen == Some(tile.id);
-            let fades = Self::fades(self.asleep.as_ref(), &tile);
-            let (ground, over, ink) = if on {
-                (colours.chosen, colours.chosen, colours.on_chosen)
-            } else {
-                (colours.control, colours.control_over, colours.ink_soft)
-            };
-            let buttons = tile.strip.buttons.into_iter().map(|(name, can)| {
-                sign(name, px(26.), colours.ink).opacity(if can { 1. } else { 0.3 })
+        let tiles = self
+            .tiles
+            .into_iter()
+            .zip(said.parts())
+            .map(|(tile, said)| {
+                let on = self.chosen == Some(tile.id);
+                let fades = Self::fades(self.asleep.as_ref(), &tile);
+                let (ground, over, ink) = if on {
+                    (colours.chosen, colours.chosen, colours.on_chosen)
+                } else {
+                    (colours.control, colours.control_over, colours.ink_soft)
+                };
+                let buttons = tile.strip.buttons.into_iter().map(|(name, can)| {
+                    sign(name, px(26.), colours.ink).opacity(if can { 1. } else { 0.3 })
+                });
+                let bar = div()
+                    .flex()
+                    .items_center()
+                    .h(px(48.))
+                    .pl(px(6.))
+                    .pr(px(12.))
+                    .gap(space::SMALL)
+                    .rounded_full()
+                    .bg(colours.view)
+                    .child(round(
+                        &tile.strip.cover,
+                        px(37.),
+                        colours.control,
+                        colours.ink_soft,
+                    ))
+                    .children(buttons);
+                let shape = div()
+                    .id(("tile", field * 100 + tile.id))
+                    .debug_selector(|| format!("option-{field}-{}", tile.id))
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(128.))
+                    .items_center()
+                    .justify_center()
+                    .gap(space::SMALL)
+                    .rounded(radius::CORNER)
+                    .bg(ground)
+                    .hover(|style| style.bg(over))
+                    .opacity(if fades { 0.45 } else { 1. })
+                    .text(text::TEXT)
+                    .text_color(ink)
+                    .child(bar)
+                    .child(tile.name)
+                    .children(ring(
+                        on && self.editing,
+                        radius::CORNER,
+                        colours.accent_over,
+                    ));
+                said.put_on(says_why(shape, said.asleep.as_ref()), Some(&self.reporter))
             });
-            let bar = div()
-                .flex()
-                .items_center()
-                .h(px(48.))
-                .pl(px(6.))
-                .pr(px(12.))
-                .gap(space::SMALL)
-                .rounded_full()
-                .bg(colours.view)
-                .child(round(
-                    &tile.strip.cover,
-                    px(37.),
-                    colours.control,
-                    colours.ink_soft,
-                ))
-                .children(buttons);
-            let shape = div()
-                .id(("tile", field * 100 + tile.id))
-                .debug_selector(|| format!("option-{field}-{}", tile.id))
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .h(px(128.))
-                .items_center()
-                .justify_center()
-                .gap(space::SMALL)
-                .rounded(radius::CORNER)
-                .bg(ground)
-                .hover(|style| style.bg(over))
-                .opacity(if fades { 0.45 } else { 1. })
-                .text(text::TEXT)
-                .text_color(ink)
-                .child(bar)
-                .child(tile.name)
-                .children(ring(
-                    on && self.editing,
-                    radius::CORNER,
-                    colours.accent_over,
-                ));
-            said.put_on(says_why(shape, said.asleep.as_ref()), Some(&self.reporter))
-        });
         let group = div()
             .id(("tiles", field))
             .flex()
