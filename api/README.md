@@ -4,8 +4,8 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows.
 
-**`app` is on the binary socket**, where nothing is JSON, and is the pattern for all.
-[How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
+**`app` and `bt` are on the binary socket**, where nothing is JSON, and `app` is the pattern
+for all. [How to move a daemon there](../framework/docs/move-to-the-socket.md) has the steps. The
 others still speak lines of JSON, and most of this file is about them, until the last has
 moved. Nothing new begins with it.
 
@@ -146,7 +146,7 @@ What `bar` taught, and other daemons will meet:
 * **A type with a secret has no `Debug`.** The generated `Request` does not ask for it and prints
   only the name of the method.
 * **When a refusal quotes `serde` and no attribute gives its text**, write the `Deserialize` of the
-  parameters by hand, as `api/bt/src/params.rs` does. The old code read the fields one by
+  parameters by hand. The old code read the fields one by
   one, and its texts say so.
 * **When `run` ends, everything ends.** Until now the end of the process did that for tasks and
   threads nobody kept. Count what is left after `run` in the in-process test
