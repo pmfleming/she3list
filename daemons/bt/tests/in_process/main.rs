@@ -450,6 +450,43 @@ fn a_prompt_is_cancelled_at_a_stop() {
     });
 }
 
+/// A device begins to pair while the daemon stops, which takes its time because BlueZ does
+/// not say a word about a search. Nobody would see the question any more, so the device is
+/// told at once, and not at the end of the stop.
+#[test]
+fn a_prompt_that_comes_during_a_stop_is_refused() {
+    alone(
+        "a_prompt_that_comes_during_a_stop_is_refused",
+        async |world| {
+            let baseline = world.baseline().await;
+            let mut daemon = Daemon::start(&world).await;
+            let search = ScanParams::Start {
+                adapter_key: Some(daemon.study()),
+                timeout_ms: 60_000,
+            };
+            ask::<Scan>(&mut daemon.caller, &search).await.unwrap();
+            world.radio.held.hold("Modalias");
+            daemon.stop.send(()).unwrap();
+            until("a refusal", async || {
+                let reply = world.ask_on_the_bus::<GetRequests>(&json!({}));
+                reply.await.unwrap().is_err()
+            })
+            .await;
+            // The stop waits for the search for three seconds.
+            let answer = timeout(Duration::from_secs(2), world.asks_to_confirm());
+            let answer = answer.await.expect("the prompt waits for the end");
+            let answer = answer.unwrap().unwrap_err().to_string();
+            assert!(answer.contains("org.bluez.Error.Canceled"), "{answer}");
+            let stops = world.home.join("bt-daemon.sock").exists();
+            assert!(stops, "the stop was over already");
+            world.radio.held.release();
+            end_of(daemon.run).await.unwrap();
+            drop(daemon.caller);
+            world.nothing_is_left(&baseline).await;
+        },
+    );
+}
+
 /// Whatever the daemon does for others is in progress at once when it stops: subscriptions
 /// on both ways in, a search, a connection, a prompt, an offered file, a file on its way,
 /// and one whose cancellation obexd has not confirmed.
@@ -725,7 +762,8 @@ fn a_recovery_does_not_go_on_while_the_daemon_stops() {
 }
 
 /// The same with a connection that somebody on the bus has asked for, and that needs the
-/// power of the adapter first.
+/// power of the adapter first. The loss of the bus alone would end it too: that it ends at
+/// once is shown by `an_operation_ends_as_soon_as_the_daemon_begins_to_stop` in the library.
 #[test]
 fn an_operation_does_not_go_on_while_the_daemon_stops() {
     alone(
