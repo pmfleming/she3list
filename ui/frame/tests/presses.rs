@@ -146,6 +146,7 @@ impl Looks for Kiosk {
                 tile: Tile::Icon(Art::Fan.into(), Hue::Sage),
                 name: "Kiosk".into(),
                 state: None,
+                lamp: None,
             }),
             blocks: Vec::new(),
         }

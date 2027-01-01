@@ -165,11 +165,12 @@ impl Gear {
         vec![Block::Card(lines.into()), Block::Shelf(vec![LOG_ALL])]
     }
 
-    fn head(&self, tile: Tile, name: &str, state: &str, dot: Option<Tone>) -> Option<HeadLook> {
+    fn head(&self, tile: Tile, name: &str, state: &str, lamp: Option<Tone>) -> Option<HeadLook> {
         Some(HeadLook {
             tile,
             name: self.words.show(name),
-            state: Some((self.words.show(state), dot)),
+            state: Some(self.words.show(state)),
+            lamp,
         })
     }
 }
@@ -412,7 +413,8 @@ impl Looks for Gear {
                     Some(HeadLook {
                         tile: Tile::Number(count.to_string().into()),
                         name: self.words.show(name),
-                        state: Some((state.into(), None)),
+                        state: Some(state.into()),
+                        lamp: None,
                     }),
                     vec![
                         Block::Picked(pieces, vec![ALL, NONE]),
@@ -423,14 +425,14 @@ impl Looks for Gear {
             }
             _ => {
                 let it = self.it();
-                let dot = match it {
+                let lamp = match it {
                     _ if it.shut_out => Tone::Error,
                     _ if it.turning.is_some() => Tone::Busy,
                     _ if it.joined => Tone::Ok,
                     _ => Tone::Plain,
                 };
                 let tile = Tile::Icon(self.art(self.here).into(), it.hue);
-                let head = self.head(tile, &it.name, self.word(self.here), Some(dot));
+                let head = self.head(tile, &it.name, self.word(self.here), Some(lamp));
                 let blocks = match engine.view().open_tab {
                     Some(SET) => {
                         let card = |ids: &[FieldId]| {

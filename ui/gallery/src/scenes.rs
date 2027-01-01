@@ -639,7 +639,8 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
     let head = PageHead {
         tile: Tile::Icon(Art::Disk.into(), Hue::Sand),
         name: "A name of more than twenty-four letters is set smaller and may take two lines before it is cut off at the end".into(),
-        state: Some(("Mounted".into(), Some(Tone::Ok))),
+        state: Some("Mounted".into()),
+ lamp: Some(Tone::Ok),
         main: Some(ButtonData {
             asleep: Some(because!("Not now").into()),
             ..ButtonData::new(1, Sign::Open, "Open").key("O")

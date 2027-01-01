@@ -477,7 +477,8 @@ impl TimeWeather {
             head: Some(HeadLook {
                 tile: HeadTile::Icon(sign.into(), hue),
                 name: self.words.show(name),
-                state: (!says.is_empty()).then(|| (self.words.show(says), lamp)),
+                state: (!says.is_empty()).then(|| self.words.show(says)),
+                lamp,
             }),
             blocks: vec![Block::Nothing(vec![Piece::Large(large, hue)], state)],
         }
@@ -623,7 +624,8 @@ impl Looks for TimeWeather {
                 head: Some(HeadLook {
                     tile: HeadTile::Icon(Sign::Gear.into(), Hue::Sage),
                     name: self.words.show("Time and weather"),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: match engine.view().open_tab {
                     Some(MESSAGES) => self.messages(),
@@ -652,7 +654,8 @@ impl Looks for TimeWeather {
             head: Some(HeadLook {
                 tile: HeadTile::Icon(sign.into(), hue),
                 name: voice.name(city).into(),
-                state: Some((voice.under(city).into(), None)),
+                state: Some(voice.under(city).into()),
+                lamp: None,
             }),
             blocks: vec![if has {
                 Block::Picture(field)

@@ -61,6 +61,7 @@ impl Looks for Garden {
                 tile: Tile::Icon(Art::Fan.into(), Hue::Sage),
                 name: self.names[self.row].clone().into(),
                 state: None,
+                lamp: None,
             }),
             ..PageLook::default()
         }

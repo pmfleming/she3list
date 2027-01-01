@@ -198,8 +198,10 @@ pub struct HeadLook {
     pub tile: Tile,
     /// Its name.
     pub name: SharedString,
-    /// Its state, with a dot in the colour of the tone, if any.
-    pub state: Option<(SharedString, Option<Tone>)>,
+    /// Its state.
+    pub state: Option<SharedString>,
+    /// A light before its state, in the colour of this tone.
+    pub lamp: Option<Tone>,
 }
 
 /// A line of a card.

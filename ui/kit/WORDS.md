@@ -34,6 +34,8 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `pieces` | `Vec<Piece>` | What the picture over a page or a question is made of, from left to right. |
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
+| `lamp` | `Tone` | A small light in the colour of this tone. |
+| `state` | `SharedString` | How a thing stands, in a few words under its name. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
 | `keys` | `Vec<KeyPart>` | The keys that do something together, and what they do, from left to right. |
 | `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. What reports presses does so also while it sleeps. |
@@ -162,7 +164,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| The light in the colour of a tone | `lamp` in `RowData`, the second half of `state` in `PageHead`. |
 | What a press reports | `id`, and the component makes the `Part`. But `SwitchData` is given the whole `part`. |
 
 ## Where a word has another type
@@ -182,6 +183,7 @@ until the owner has decided. A new component takes the word that is in the list 
 | `SeekData::ticks` | `Vec<f32>` | They have no words. |
 | `ChartData::mark` | `Option<f64>` | It only has a place, of the measure of the points. |
 | `Aside::signs` | `Vec<Sign>` | The words beside them say what they are. |
+| `RowData::lamp` | `Option<(SharedString, Tone)>` | No words beside it say what it means, so it brings them. |
 | `Described::parts` | `Vec<Described>` | What a component draws that is told of or answers by itself. |
 | `Handles::parts` | `[(Sign, Rgba); 3]` | The stretches of a line between its handles. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |

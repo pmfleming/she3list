@@ -344,7 +344,8 @@ impl Render for Demo {
                 let head = PageHead {
                     tile: Tile::Icon(row.icon, row.hue),
                     name: row.name.clone(),
-                    state: Some(("Paired".into(), Some(Tone::Plain))),
+                    state: Some("Paired".into()),
+                    lamp: Some(Tone::Plain),
                     main: Some(ButtonData::new(10, Sign::Bt, "Connect").key("C")),
                     enter: true,
                     seats: seats(),

@@ -310,7 +310,8 @@ impl Media {
             head: Some(HeadLook {
                 tile: Tile::Icon(sign.into(), hue),
                 name: self.words.show(name),
-                state: Some((self.words.show(says), lamp)),
+                state: Some(self.words.show(says)),
+                lamp,
             }),
             blocks: vec![Block::Nothing(
                 vec![Piece::Large(large, hue)],
@@ -457,7 +458,8 @@ impl Looks for Media {
                 head: Some(HeadLook {
                     tile: Tile::Icon(Sign::Gear.into(), Hue::Sage),
                     name: self.words.show("Media"),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: match open {
                     Some(MESSAGES) => self.messages(),
@@ -482,7 +484,8 @@ impl Looks for Media {
             head: Some(HeadLook {
                 tile: Tile::Icon(art.into(), hue),
                 name: voice.name(player).into(),
-                state: Some((says.into(), Some(lamp))),
+                state: Some(says.into()),
+                lamp: Some(lamp),
             }),
             blocks: match open {
                 Some(ON_BAR) => vec![Block::Card(vec![Line::Field(KEEP), Line::Field(BUTTONS)])],

@@ -230,6 +230,7 @@ impl Looks for Shed {
                 tile: Tile::Icon(Art::Fan.into(), Hue::Sage),
                 name: "Spade".into(),
                 state: None,
+                lamp: None,
             }),
             blocks: self.stage.clone().map(Block::Stage).into_iter().collect(),
         }

@@ -315,6 +315,7 @@ impl<P: Looks> PanelView<P> {
             tile: head.tile,
             name: head.name,
             state: head.state,
+            lamp: head.lamp,
             main: main.first().map(|main| self.button(main)),
             enter: self.enter().is_some(),
             seats: seats.into_iter().map(|seat| self.button(seat)).collect(),

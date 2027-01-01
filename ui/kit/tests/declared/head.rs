@@ -5,7 +5,8 @@ fn the_head_of_a_page_is_its_name_and_its_state() {
     let head = PageHead {
         tile: Tile::Number("2".into()),
         name: "Example disk".into(),
-        state: Some(("Full".into(), None)),
+        state: Some("Full".into()),
+        lamp: Some(Tone::Warn),
         main: None,
         enter: false,
         seats: Vec::new(),

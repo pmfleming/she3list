@@ -142,8 +142,11 @@ pub struct PageHead {
     pub tile: Tile,
     /// Its name.
     pub name: SharedString,
-    /// Its state in a few words, with a dot in the colour of the tone, if any.
-    pub state: Option<(SharedString, Option<Tone>)>,
+    /// Its state in a few words.
+    pub state: Option<SharedString>,
+    /// A light before its state, in the colour of this tone. Without a state there is none:
+    /// nobody could say what it means.
+    pub lamp: Option<Tone>,
     /// The main button.
     pub main: Option<ButtonData>,
     /// Whether Enter presses it now.
@@ -204,10 +207,9 @@ impl Component for PageHead {
     const SCENES: &'static [&'static str] = &["frame", "frame-lit"];
 
     fn describe(data: &Self) -> Described {
-        let state = data.state.as_ref().map(|(state, _)| state.clone());
         Described::new(Kind::Words {
             name: Some(data.name.clone()),
-            text: state.unwrap_or_default(),
+            text: data.state.clone().unwrap_or_default(),
         })
     }
 }
@@ -260,7 +262,7 @@ impl RenderOnce for PageHead {
                     .text_ellipsis()
                     .child(self.name),
             )
-            .children(self.state.map(|(state, tone)| {
+            .children(self.state.map(|state| {
                 div()
                     .flex()
                     .items_center()
@@ -269,7 +271,7 @@ impl RenderOnce for PageHead {
                     .mt(px(1.))
                     .line_height(px(22.))
                     .text_color(colours.ink_soft)
-                    .children(tone.map(|tone| {
+                    .children(self.lamp.map(|tone| {
                         div()
                             .flex_none()
                             .size(px(8.))
