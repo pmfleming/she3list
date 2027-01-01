@@ -553,11 +553,13 @@ pub(crate) mod testing {
             self.storage.counts()
         }
 
-        /// Damage the history's file, and wait until it has begun empty.
+        /// Damage the history's file, and wait until it has begun empty. Its log goes with
+        /// it: the store would ask about one that belongs to another file.
         pub(crate) async fn start_empty(&self) {
             let garbage = self.directory.path().join("garbage");
             std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
             let file = self.directory.path().join("she3list.apphistory.db");
+            let _ = std::fs::remove_file(self.directory.path().join("she3list.apphistory.db-wal"));
             std::fs::rename(&garbage, file).unwrap();
             let mut changes = self.storage.changes().unwrap();
             let replaced = async {
