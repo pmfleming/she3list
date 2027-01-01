@@ -4,8 +4,9 @@
 //! A rule is a function from sources to what is wrong with them, so that it can be tried
 //! on a source that breaks it. Every failure names the file and what to do.
 
+mod sources;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 use kit::declare::{Declared, NO_COMPONENTS, components};
 use syn::ext::IdentExt as _;
@@ -148,32 +149,9 @@ impl<'a> Visit<'a> for Source {
     }
 }
 
-/// The folder of the kit.
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
 /// Every file with code below a folder of the kit, by its name from there.
 fn files(below: &str) -> Vec<(String, String)> {
-    fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, found);
-            } else if path.extension().is_some_and(|it| it == "rs") {
-                found.push(path);
-            }
-        }
-    }
-    let folder = root().join(below);
-    let mut found = Vec::new();
-    walk(&folder, &mut found);
-    found.sort();
-    let files = found.into_iter().map(|path| {
-        let name = path.strip_prefix(&folder).unwrap().display().to_string();
-        (name, std::fs::read_to_string(path).unwrap())
-    });
-    files.collect()
+    sources::files(&sources::kit().join(below), ".rs")
 }
 
 /// The files of the kit.
@@ -334,7 +312,7 @@ struct Words {
 
 impl Words {
     fn read() -> Self {
-        let text = std::fs::read_to_string(root().join("WORDS.md")).unwrap();
+        let text = std::fs::read_to_string(sources::kit().join("WORDS.md")).unwrap();
         let mut words = Self::default();
         let mut section = "";
         for line in text.lines() {

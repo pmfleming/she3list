@@ -22,8 +22,9 @@ toml = "0.9"
 gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"
 serde_json.workspace = true
-# Reads the sources for `tests/rules.rs`.
+# Reads the sources for `tests/rules.rs` and `tests/closed.rs`.
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }
+toml = "0.9"
 
 [lints.rust]
 missing_docs = "warn"

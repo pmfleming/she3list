@@ -391,8 +391,11 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     let hands = Rc::new(RefCell::new(Vec::new()));
-    let kept = hands.clone();
-    let (heard, cx) = show(cx, move |reporter, _, _| {
+    let (heard, pressed) = (Heard::default(), Rc::new(RefCell::new(None)));
+    let (kept, hearing, before) = (hands.clone(), heard.clone(), pressed.clone());
+    let (_, cx) = show(cx, move |_, _, _| {
+        let events = hearing.clone();
+        let reporter = &Reporter::new(move |event, _, _| events.borrow_mut().push(event));
         let slider = SliderData {
             id: 7,
             name: "Example".into(),
@@ -402,14 +405,13 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
             value: "50%".into(),
             editing: false,
         };
-        let (moves, order) = (kept.clone(), reporter.clone());
+        let (moves, heard, before) = (kept.clone(), hearing.clone(), before.clone());
         div()
             .size_full()
             .child(line(7, Slider::new(slider, reporter), reporter))
-            .child(hand(move |hand, window, cx| {
+            .child(hand(move |hand, _, _| {
                 if hand == Hand::LetGo {
-                    // Into the same record, to see the order.
-                    order.report(Event::Press(Part::Search), window, cx);
+                    *before.borrow_mut() = Some(presses(&heard));
                 }
                 moves.borrow_mut().push(hand);
             }))
@@ -434,11 +436,8 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(start, Some(left), none);
     cx.simulate_mouse_up(start, left, none);
     assert_eq!(*hands.borrow(), [moved(far), moved(start), Hand::LetGo]);
-    assert_eq!(
-        presses(&heard),
-        [Part::Search, Part::Field(7, Spot::Whole)],
-        "the end comes first"
-    );
+    assert_eq!(*pressed.borrow(), Some(Vec::new()), "the end comes first");
+    assert_eq!(presses(&heard), [Part::Field(7, Spot::Whole)]);
 }
 
 struct Typing {

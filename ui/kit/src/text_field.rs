@@ -583,6 +583,11 @@ impl Component for TextField {
 }
 
 impl Render for TextField {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it has to know between which letters the hand is, and gets the keys that the \
+                  engine leaves to a text"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = cx.weak_entity();
         // It has no place, so the caret stays where it is.
@@ -597,6 +602,7 @@ impl Render for TextField {
             .min_w_0()
             .text(self.spec)
             .text_color(self.ink.unwrap_or_else(|| palette(cx).ink.into()))
+            // What it hears it tells its owner, as `TextFieldEvent`.
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
@@ -751,6 +757,10 @@ impl Element for Line {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "letters come from here, and the hand may select beyond the edge"
+    )]
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,

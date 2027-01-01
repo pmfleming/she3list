@@ -232,6 +232,10 @@ struct Moving {
 }
 
 impl Render for Moving {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it is tried here what GPUI would do"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let left = if self.under_the_pointer { 0. } else { 200. };
         let part = div()
@@ -262,8 +266,8 @@ fn what_is_drawn_under_a_resting_pointer_is_hovered(cx: &mut TestAppContext) {
     assert_eq!(
         view.read_with(cx, |it, _| it.heard),
         1,
-        "GPUI's on_hover waits for the pointer to move. Try it in `Reporter::attach` of \
-         ui/kit/src/seam.rs instead of on_mouse_move, and in `on_hand` of ui/frame"
+        "GPUI's on_hover waits for the pointer to move. Try it in `press` of \
+         ui/kit/src/declare/attach.rs instead of on_mouse_move, and in `on_hand` of ui/frame"
     );
 }
 
@@ -271,6 +275,10 @@ fn what_is_drawn_under_a_resting_pointer_is_hovered(cx: &mut TestAppContext) {
 struct Two(Entity<TextField>, Entity<TextField>);
 
 impl Render for Two {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it is tried here what GPUI would do"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let next = self.1.focus_handle(cx);
         div()

@@ -1,13 +1,47 @@
 //! How the hand and assistive technology reach what reports something. Only
 //! [`Described`](super::Described) can use it, so nothing reports what it does not say.
 
+use std::rc::Rc;
+
 use gpui::{
     AccessibleAction, App, DispatchPhase, Div, HitboxBehavior, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
 };
 
-use crate::seam::{Event, Id, Part, Reporter, Track};
+use crate::seam::{Event, Id, Part, Track};
+
+/// Who hears the events. Cheap to clone; every component takes one, to put on what it says.
+/// It reports nothing for anybody else: a component that wants to report something says so in
+/// its `describe`.
+///
+/// ```compile_fail,E0624
+/// # fn press(window: &mut gpui::Window, cx: &mut gpui::App) {
+/// use kit::seam::{Event, Part, Reporter};
+///
+/// Reporter::none().report(Event::Press(Part::Search), window, cx);
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Reporter(Rc<Listener>);
+
+type Listener = dyn Fn(Event, &mut Window, &mut App);
+
+impl Reporter {
+    /// Reports go to `listener`.
+    pub fn new(listener: impl Fn(Event, &mut Window, &mut App) + 'static) -> Self {
+        Self(Rc::new(listener))
+    }
+
+    /// For places that only show things.
+    pub fn none() -> Self {
+        Self::new(|_, _, _| {})
+    }
+
+    fn report(&self, event: Event, window: &mut Window, cx: &mut App) {
+        (self.0)(event, window, cx);
+    }
+}
 
 /// Makes `element` report presses and the pointer as `part`.
 pub(super) fn press(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {

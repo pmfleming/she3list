@@ -28,6 +28,7 @@ use crate::seam::{Id, Part};
 use crate::status::Tone;
 use crate::switch::Position;
 
+pub use attach::Reporter;
 pub use said::Said;
 
 /// Something the kit draws.
