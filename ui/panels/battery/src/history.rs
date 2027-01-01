@@ -211,7 +211,7 @@ fn marked(voice: Voice, plan: &Plan) -> (Vec<f64>, Vec<(f64, SharedString)>) {
 /// The place that the hand points at, on the picture.
 pub fn place_at(voice: Voice, colours: &Palette, (x, y): (f32, f32)) -> Option<usize> {
     let model = voice.model;
-    let data = chart(voice, None, colours);
+    let data = chart(voice, SharedString::default(), None, colours);
     let plan = data.plan(size(voice));
     if x >= plan.ground.right - EDGE {
         let coming = data.present.and_then(|it| it.ahead)?;
