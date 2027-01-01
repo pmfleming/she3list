@@ -30,8 +30,8 @@ pub fn things(tree: &Value) -> Vec<Value> {
     things.map(|(_, node)| node["aria"].clone()).collect()
 }
 
-/// The same with the name that each goes by. An option is told inside of what is chosen, so
-/// it goes by both names: "Mode: Quiet".
+/// The same with the name that each goes by. An option is told inside of what is chosen, and a
+/// thing on a picture inside of that, so it goes by both names: "Mode: Quiet".
 pub fn named(tree: &Value) -> Vec<(String, Value)> {
     let nodes = tree["nodes"].as_object().unwrap();
     let mut groups = HashMap::new();
@@ -45,7 +45,7 @@ pub fn named(tree: &Value) -> Vec<(String, Value)> {
         let thing = &node["aria"];
         let name = said(thing, "label");
         let name = match said(thing, "role") {
-            "RadioButton" => format!("{}: {name}", groups[id.as_str()]),
+            "RadioButton" | "ListBoxOption" => format!("{}: {name}", groups[id.as_str()]),
             _ => name.to_owned(),
         };
         (name, thing.clone())

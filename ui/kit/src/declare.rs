@@ -26,7 +26,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::buffer::DOT;
 use crate::reason::Reason;
-use crate::seam::{Id, Part};
+use crate::seam::{Id, Part, Spot};
 use crate::status::Tone;
 use crate::switch::Position;
 
@@ -213,6 +213,19 @@ pub enum Kind {
         /// The same in a sentence, if there is more to say than its name.
         value: Option<SharedString>,
     },
+    /// Several things on one picture, which the hand takes or presses there. Its parts are
+    /// the things.
+    Things {
+        /// What they are.
+        name: SharedString,
+    },
+    /// One of the things on a picture.
+    Thing {
+        /// What it is called.
+        name: SharedString,
+        /// It is the chosen one.
+        chosen: bool,
+    },
     /// A question over the panel, which has to be answered first.
     Question {
         /// What is asked.
@@ -382,6 +395,8 @@ impl Kind {
             Self::Tick { .. } => Role::CheckBox,
             Self::Heading { .. } => Role::Heading,
             Self::Picture { .. } => Role::Image,
+            Self::Things { .. } => Role::ListBox,
+            Self::Thing { .. } => Role::ListBoxOption,
             Self::Question { .. } => Role::AlertDialog,
             Self::Message { .. } => Role::Alert,
             Self::Status { .. } => Role::Status,
@@ -410,6 +425,8 @@ impl Kind {
             | Self::Row { name, .. }
             | Self::Heading { name }
             | Self::Picture { name, .. }
+            | Self::Things { name }
+            | Self::Thing { name, .. }
             | Self::Key { name } => name.clone(),
             Self::Tick { name, .. } => format!("Pick {name}").into(),
             Self::Message { name, text, .. } => format!("{name}: {text}").into(),
@@ -491,6 +508,18 @@ impl Described {
     #[must_use]
     pub fn with_places(self, id: Id) -> Self {
         self.with([Self::new(Kind::Track).reports(Reports::Places(id))])
+    }
+
+    /// The things on it, each of the kind [`Kind::Thing`]. Each reports a press as an option
+    /// of this field, counted from 0 in their order. What is on the screen of them is drawn
+    /// with [`Said::things`].
+    #[must_use]
+    pub fn with_things(self, id: Id, things: impl IntoIterator<Item = Self>) -> Self {
+        let things = things.into_iter().zip(0..);
+        self.with(things.map(|(thing, at)| {
+            debug_assert!(matches!(thing.kind, Kind::Thing { .. }), "{thing:?}");
+            thing.reports(Reports::Press(Part::Field(id, Spot::Option(at))))
+        }))
     }
 
     /// The hand reaches it only at its places.

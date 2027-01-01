@@ -91,6 +91,36 @@ impl Said {
         track.put_plain(whole).into_any_element()
     }
 
+    /// Its things, each at its place, in their order. The places are counted from the corner
+    /// of what this stands in. Nothing of them is seen: the picture draws them.
+    pub fn things(
+        &self,
+        reporter: &Reporter,
+        places: impl IntoIterator<Item = Bounds<Pixels>>,
+    ) -> Vec<AnyElement> {
+        let things = self
+            .parts()
+            .filter(|it| matches!(it.kind, Kind::Thing { .. }));
+        let things: Vec<_> = things.collect();
+        let places: Vec<_> = places.into_iter().collect();
+        debug_assert!(
+            things.len() == places.len(),
+            "{self:?} has things without a place, or places without one: {places:?}"
+        );
+        let things = things.into_iter().zip(places).enumerate();
+        let things = things.map(|(at, (thing, place))| {
+            let element =
+                attach::at(place)
+                    .id(("thing", at))
+                    .debug_selector(|| match thing.reports {
+                        Reports::Press(Part::Field(id, _)) => format!("thing-{id}-{at}"),
+                        _ => String::new(),
+                    });
+            thing.put_on(element, Some(reporter)).into_any_element()
+        });
+        things.collect()
+    }
+
     /// For a thing that is not told of and reports nothing. It changes nothing about
     /// `element`; the tests learn that it was drawn.
     pub fn put_plain<E>(&self, element: E) -> E {
@@ -150,7 +180,7 @@ impl Said {
                 .aria_position_in_set(*at)
                 .aria_size_of_set(*of),
             Kind::List { count } => element.aria_size_of_set(*count),
-            Kind::Row { chosen, .. } => element.aria_selected(*chosen),
+            Kind::Row { chosen, .. } | Kind::Thing { chosen, .. } => element.aria_selected(*chosen),
             _ => element,
         };
         let element = match self.description() {
@@ -162,6 +192,11 @@ impl Said {
         };
         match self.reports {
             Reports::Nothing => element,
+            // Here assistive technology does what the hand does: GPUI presses the mouse on the
+            // middle of it, so the picture hears that it was taken.
+            Reports::Press(part) if matches!(self.kind, Kind::Thing { .. }) => {
+                attach::by_hand(reporter, element, part)
+            }
             // The hand presses it at its places.
             Reports::Press(part) if self.is_placed() => attach::told(reporter, element, part),
             Reports::Press(part) => attach::press(reporter, element, part),

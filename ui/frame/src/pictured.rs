@@ -119,6 +119,19 @@ impl Own {
         let places = places.into_iter().map(Into::into);
         Some(self.said.track_in(self.reporter.as_ref()?, places))
     }
+
+    /// The things that were described [`with_things`](Described::with_things), each at its
+    /// place of what this stands in. Lay them over [`Own::track`].
+    pub fn things(
+        &self,
+        places: impl IntoIterator<Item = impl Into<Bounds<Pixels>>>,
+    ) -> Vec<AnyElement> {
+        let places = places.into_iter().map(Into::into);
+        match &self.reporter {
+            Some(reporter) => self.said.things(reporter, places),
+            None => self.said.things(&Reporter::none(), places),
+        }
+    }
 }
 
 /// The id of a picture: GPUI tells assistive technology only of what has one.

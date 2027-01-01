@@ -59,8 +59,9 @@ pub(super) fn told(reporter: &Reporter, element: Stateful<Div>, part: Part) -> S
     })
 }
 
-/// Makes `element` report what the mouse does on it.
-fn by_hand(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {
+/// Makes `element` report what the mouse does on it. Without [`told_press`], GPUI answers a
+/// press of assistive technology with the mouse on the middle of it.
+pub(super) fn by_hand(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {
     let (press, point) = (reporter.clone(), reporter.clone());
     element
         .on_click(move |_, window, cx| {
@@ -104,14 +105,9 @@ pub(super) fn places(
     places: Vec<Bounds<Pixels>>,
 ) -> impl IntoElement + use<> {
     let presses = places.iter().enumerate().map(|(at, place)| {
-        let element = div()
+        let element = self::at(*place)
             .id(("place", at))
-            .debug_selector(|| format!("track-{id}-{at}"))
-            .absolute()
-            .left(place.left())
-            .top(place.top())
-            .w(place.size.width)
-            .h(place.size.height);
+            .debug_selector(|| format!("track-{id}-{at}"));
         match pressed {
             Some(part) => by_hand(reporter, element, part),
             None => element,
@@ -123,6 +119,16 @@ pub(super) fn places(
         places.map(|it| *it + whole.origin).collect()
     });
     div().absolute().inset_0().child(hold).children(presses)
+}
+
+/// Something at this place of what it stands in.
+pub(super) fn at(place: Bounds<Pixels>) -> Div {
+    div()
+        .absolute()
+        .left(place.left())
+        .top(place.top())
+        .w(place.size.width)
+        .h(place.size.height)
 }
 
 /// Lets the hand take hold of it at these places of the whole, which it is counted from.

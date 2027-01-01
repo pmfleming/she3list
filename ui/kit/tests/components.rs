@@ -1,5 +1,7 @@
 //! What each component reports when it is used, and what it leaves alone.
 
+mod tree;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -516,6 +518,68 @@ impl Component for Placed {
             .reports(Reports::Press(Part::Field(*id, Spot::Whole)))
             .with_places(*id)
     }
+}
+
+/// Things on a picture, which the hand can also move there.
+struct Seats;
+
+impl Component for Seats {
+    type Data = Self;
+    const PURPOSE: &'static str = "Things on a picture.";
+    const SCENES: &'static [&'static str] = &[];
+
+    fn describe(_: &Self) -> Described {
+        let things = ["Moss", "Fern"].map(|name| {
+            let name = name.into();
+            let chosen = name == "Fern";
+            Described::new(Kind::Thing { name, chosen }).says("Loud")
+        });
+        let name = "Seats".into();
+        Described::new(Kind::Things { name })
+            .reports(Reports::Press(Part::Field(5, Spot::Whole)))
+            .with_picture(5)
+            .with_things(5, things)
+    }
+}
+
+/// Each is told of by its name, and a press on it is the hand on the picture too.
+#[gpui::test]
+fn things_on_a_picture_are_told_and_pressed_one_by_one(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let said = Seats::said(&Seats);
+        let place = |top: f32| Area {
+            left: 10.,
+            top,
+            right: 110.,
+            bottom: top + 40.,
+        };
+        let things = said.things(reporter, [place(20.), place(80.)].map(Into::into));
+        let picture = div().id("seats").w(px(300.)).h(px(200.)).relative();
+        let picture = picture.child(said.track(reporter)).children(things);
+        said.put_on(picture, Some(reporter)).into_any_element()
+    });
+    press(cx, "thing-5-1");
+    let events = heard.take();
+    assert!(
+        matches!(events[..], [Event::Grab(5, track, at), Event::Press(Part::Field(5, Spot::Option(1)))]
+            if track.grip(at).y == 100),
+        "{events:?}"
+    );
+    let named = tree::named(&tree::tree(cx));
+    let mut named: Vec<_> = named.iter().map(|(name, it)| (&name[..], it)).collect();
+    named.sort_by_key(|it| it.0);
+    let told = |it: &serde_json::Value| (it["role"].clone(), it["selected"].clone());
+    let told: Vec<_> = named.iter().map(|(name, it)| (*name, told(it))).collect();
+    let thing = |chosen: bool| ("ListBoxOption".into(), chosen.into());
+    let seats = ("ListBox".into(), serde_json::Value::Null);
+    let all = [
+        ("Seats", seats),
+        ("Seats: Fern", thing(true)),
+        ("Seats: Moss", thing(false)),
+    ];
+    assert_eq!(told, all);
+    assert_eq!(tree::said(named[1].1, "description"), "Loud");
+    assert_eq!(tree::apart(cx), [""; 0]);
 }
 
 /// Two of them share a picture, each all over it.

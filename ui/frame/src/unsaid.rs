@@ -225,6 +225,7 @@ fn stands_for_a_field(kind: &Kind) -> bool {
             | Kind::Text { .. }
             | Kind::Field { .. }
             | Kind::Picture { .. }
+            | Kind::Things { .. }
     )
 }
 
