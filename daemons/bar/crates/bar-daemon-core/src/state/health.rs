@@ -1,0 +1,50 @@
+//! What a state says when the monitor behind it has stopped.
+use crate::model::BarSnapshot;
+
+/// A state with a word about whether it can be relied on.
+pub(crate) trait Observed {
+    fn failed(&mut self, reason: &str);
+}
+
+macro_rules! observed {
+    ($($stream:ident => $field:ident: $state:ty;)+) => {
+        $(impl Observed for $state {
+            fn failed(&mut self, reason: &str) {
+                self.available = false;
+                self.error = Some(reason.into());
+            }
+        })+
+
+        /// The same for the state of one stream in a snapshot.
+        pub(super) fn fail(snapshot: &mut BarSnapshot, stream: &str, reason: &str) {
+            use crate::protocol::stream;
+            match stream {
+                $(stream::$stream => snapshot.$field.failed(reason),)+
+                // The theme is set and not observed, so nothing behind it can stop.
+                stream::THEME => {}
+                other => unreachable!("no state for {other}"),
+            }
+        }
+    };
+}
+
+observed! {
+    ACTIVITY => activity: crate::model::ActivityState;
+    AUDIO => audio: crate::model::AudioState;
+    BATTERY => battery: crate::model::BatteryState;
+    BRIGHTNESS => brightness: crate::model::BrightnessState;
+    COMPOSITOR => compositor: crate::model::CompositorState;
+    DISPLAY_POLICY => display_policy: crate::display_policy::DisplayPolicyState;
+    MEDIA => media: crate::model::MediaState;
+    NOTIFICATIONS => notifications: crate::activity::notifications::model::NotificationState;
+    NOTIFICATION_ACTIVE => notification_active:
+        crate::activity::notifications::model::NotificationActiveState;
+    OSD_HARDWARE => osd_hardware: crate::model::OsdHardwareState;
+    POWER_PROFILE => power_profile: crate::model::PowerProfileState;
+    POWER_SLEEP => power_sleep: crate::model::PowerSleepState;
+    SLEEP_POLICY => sleep_policy: crate::model::SleepPolicyState;
+    TIMEZONE => timezone: crate::model::TimezoneState;
+    UPDATES => updates: crate::model::UpdateState;
+    WORKAREA => workarea: crate::model::WorkAreaState;
+    WORKSPACES => workspaces: crate::model::WorkspaceState;
+}

@@ -1,16 +1,19 @@
 # bar-api
 
-The messages of the five session daemons of `daemons/bar`, as types. They share one
-protocol, `bar-api` version 2, one list of methods and one kind of event, and each has a
-socket of its own. So this is one crate with a module for each daemon, and what they
-share is beside the modules.
+The messages of the five session daemons of `daemons/bar`, as types. Each has a socket of its
+own, and they are built and changed together. So this is one crate with a module for each
+daemon, and what they share is beside the modules.
+
+`power-daemon` is on the binary socket, as [`app`](../app) is: its module `power` has one table for
+each subject, and nothing of it is JSON. The other four still share one protocol, `bar-api`
+version 2, one list of methods and one kind of event, and move one after the other.
 
 The general pattern is in [`../README.md`](../README.md). This file has what is
 particular to `bar`: the plan, how far it is, and what does not fit.
 
 ## The plan
 
-99 methods and 18 streams. Each row moves as a whole: types, declaration, and the daemon
+100 methods and 19 streams. Each row moves as a whole: types, declaration, and the daemon
 using both for everything it reads and writes there. "Typed before" says what the daemon
 had before the row moved.
 
@@ -22,9 +25,9 @@ had before the row moved.
 | 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | yes | done |
 | 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | parameters yes; some results with `json!` | done |
 | 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | done |
-| 5 | Battery | `power-daemon` | `battery.*` (11) | `battery.changed` | yes, except the texts for display; the operations read by hand | done |
-| 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | yes | done |
-| 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | yes; the types are next to code that reads files | done |
+| 5 | Battery | `power-daemon` | `power.snapshot`, `battery.*` (11) | `battery.changed`, `battery.operation` | | binary socket |
+| 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | | binary socket |
+| 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | | binary socket |
 | 8 | Displays | `compositor-daemon` | `displayPolicy.set`, `displayFocus.*` (2), `displayLayout.*` (3), `displayProfiles.set` | `display-policy.changed` | outer types yes; outputs, layouts and focus values are JSON of the compositor | done |
 | 9 | Notifications | `notification-daemon` | `notifications.*` (19) | `notifications.changed`, `notifications.active.changed` | yes; three requests inside functions | done |
 | 10 | Workspaces | `compositor-daemon` | `workspace.*` (8) | `workspaces.changed`, `workarea.changed`, `compositor.changed` | yes; requests are in `shelllist-daemon-core` | planned |
@@ -32,7 +35,7 @@ had before the row moved.
 | 12 | Search | `bar-daemon` | `search.*` (3) | | requests yes, replies with `json!` | planned |
 | 13 | Updates | `bar-daemon` | `updates.refresh`; 8 more that it only passes on | `updates.changed` | state in `shelllist-update-status` | planned |
 
-79 methods and 14 streams are done: all that the panels Media, Time and weather and Displays
+80 methods and 15 streams are done: all that the panels Media, Time and weather and Displays
 read or call, and all that the daemons say about audio, battery, calendar and
 notifications. What a panel needs and no daemon says yet is not in this plan; it would be a
 new message.
@@ -61,7 +64,8 @@ fast while someone types. A user interface in Rust can call `shelllist-search` i
 
 `src/examples.rs` has a message of every kind with everything optional in it, made of types.
 `tests/messages.rs` holds that what one side writes the other reads as the same, and that
-every method and stream has its type, its example and its daemon.
+every method and stream has its type, its example and its daemon. For the tables on the binary
+socket the declaration writes these tests, and `tests/meaning.rs` has what the types do not say.
 
 `daemons/bar/crates/bar-daemon-core/src/daemon/subscriptions/socket_tests.rs` starts each
 daemon in a temporary directory, asks it over a socket as a caller does, and reads the
@@ -77,9 +81,10 @@ places, identifiers and times are made up.
 | `displays` | `compositor-daemon` | `output`, `layout`, `profiles`, `focus` |
 | `notifications` | `notification-daemon` | `active`, `history`, `center`, `settings` |
 | `power` | `power-daemon` | `battery`, `operations`, `profile`, `sleep` |
-| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | all | what they share |
+| `published` | `power-daemon` | the number of a state, and which start of the daemon it belongs to |
+| `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | the other four | what they share |
 
-A module has one `declare_api!` for what one part of its daemon answers, so `power` has four.
+A module has one `declare_api!` for what one part of its daemon answers, so `power` has five.
 In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
 there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
@@ -89,7 +94,7 @@ codes in `replies.rs`; the module in `modules!`; an answer of each method in `an
 family goes out of `LATER` in the tests of `protocol.rs`, the entry there becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
 A test asks each daemon who serves every method of its tables. It also sends those that refuse
 wrong parameters before they do anything. The others it does not send, because most of them would
-act, such as `powerSleep.suspend`.
+act, such as `displayFocus.reset`.
 
 ## The other small crates of `bar`
 
@@ -110,8 +115,6 @@ act, such as `powerSleep.suspend`.
   others answer `validation-error`. See `protocol::refuse` in the daemon.
 * **States beside replies.** When a reply has a field called like a stream, the daemon adds
   `snapshot` with the published state. `replies::read_snapshot` reads it.
-* **Methods that start another method.** `battery.operation.start` has the name and parameters
-  of another battery method in it. `Operation::result::<C>()` reads what that one answered.
 * **The policy of the theme** in the contract has the domain `power-profile`, and the daemon
   does not enforce it. Kept in the entry, not in `method_policy`.
 * **`MediaPlayer::owner`** is the bus name of the player, needed inside the daemon and never

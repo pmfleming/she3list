@@ -12,7 +12,6 @@ where
     F: std::future::Future<Output = anyhow::Result<()>>,
 {
     use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-    use std::io::IsTerminal;
     #[derive(Parser)]
     #[command(version)]
     struct Args {
@@ -24,6 +23,40 @@ where
         Daemon,
         Client,
     }
+    write_journal();
+    let args = Args::from_arg_matches(&Args::command().name(component.name()).get_matches())?;
+    match args.command {
+        Command::Daemon => run().await,
+        Command::Client => crate::client::run_component(component).await,
+    }
+}
+
+/// The command line of a daemon that speaks no lines any more: it only runs.
+pub async fn serve<F>(component: Component, run: fn() -> F) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = anyhow::Result<()>>,
+{
+    use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+    #[derive(Parser)]
+    #[command(version)]
+    struct Args {
+        #[command(subcommand)]
+        command: Command,
+    }
+    #[derive(Subcommand)]
+    enum Command {
+        /// Run the daemon of this session.
+        Daemon,
+    }
+    write_journal();
+    let args = Args::from_arg_matches(&Args::command().name(component.name()).get_matches())?;
+    match args.command {
+        Command::Daemon => run().await,
+    }
+}
+
+fn write_journal() {
+    use std::io::IsTerminal;
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -32,11 +65,6 @@ where
                 .unwrap_or_else(|_| default_log_filter().into()),
         )
         .init();
-    let args = Args::from_arg_matches(&Args::command().name(component.name()).get_matches())?;
-    match args.command {
-        Command::Daemon => run().await,
-        Command::Client => crate::client::run_component(component).await,
-    }
 }
 
 #[cfg(test)]
@@ -82,7 +110,7 @@ mod tests {
             );
         }
         assert!(!Component::Bar.owns_method("notifications.invoke"));
-        assert!(!Component::Notifications.owns_method("powerSleep.request"));
+        assert!(!Component::Notifications.owns_method("media.operation"));
     }
     #[tokio::test]
     async fn component_snapshots_and_calls_reject_foreign_domains() {
@@ -109,7 +137,7 @@ mod tests {
                 component == Component::Notifications
             );
             let foreign = if component == Component::Notifications {
-                "battery.changed"
+                "audio.changed"
             } else {
                 "notifications.changed"
             };

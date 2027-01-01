@@ -2,11 +2,22 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
-use shelllist_daemon_core::{AtomicFilePolicy, XdgRoot, resolve_xdg_path};
+use shelllist_daemon_core::{AtomicFilePolicy, XdgRoot, api::Daemon, resolve_xdg_path};
 
 pub(crate) fn data_file(root: XdgRoot, name: &str) -> PathBuf {
     resolve_xdg_path(root, "bar-daemon", Path::new(name))
         .unwrap_or_else(|| PathBuf::from("bar-daemon").join(name))
+}
+
+pub(crate) fn runtime_dir() -> Result<PathBuf> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR");
+    let folder = folder.context("XDG_RUNTIME_DIR is required for the sockets")?;
+    Ok(folder.into())
+}
+
+/// Where the daemon `D` answers.
+pub(crate) fn socket<D: Daemon>() -> Result<PathBuf> {
+    Ok(runtime_dir()?.join(format!("{}.sock", D::SOCKET)))
 }
 
 pub(crate) async fn load_json_or_default<T>(path: &Path, subject: &str) -> Result<T>

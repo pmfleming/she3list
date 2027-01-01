@@ -10,11 +10,6 @@ use crate::{
     displays::DisplayPolicyState,
     events,
     notifications::{active::NotificationActiveState, settings::NotificationState},
-    power::{
-        battery::BatteryState,
-        profile::PowerProfileState,
-        sleep::{PowerSleepState, SleepPolicyState},
-    },
     replies::success,
     status::{
         audio::AudioState, brightness::BrightnessState, media::MediaState,
@@ -79,16 +74,12 @@ macro_rules! states {
 states! {
     Activity(ActivityState) in activity, stream::ACTIVITY;
     Audio(AudioState) in audio, stream::AUDIO, schema;
-    Battery(BatteryState) in battery, stream::BATTERY;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     DisplayPolicy(DisplayPolicyState) in display_policy, stream::DISPLAY_POLICY;
     Media(MediaState) in media, stream::MEDIA;
     NotificationActive(NotificationActiveState) in notification_active, stream::NOTIFICATION_ACTIVE;
     Notifications(NotificationState) in notifications, stream::NOTIFICATIONS;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
-    PowerProfile(PowerProfileState) in power_profile, stream::POWER_PROFILE, schema;
-    PowerSleep(PowerSleepState) in power_sleep, stream::POWER_SLEEP;
-    SleepPolicy(SleepPolicyState) in sleep_policy, stream::SLEEP_POLICY;
     Theme(ThemeRoles) in theme, stream::THEME, schema;
     Timezone(TimezoneState) in timezone, stream::TIMEZONE;
 }
@@ -136,7 +127,6 @@ shelllist_daemon_core::declare_api! {
     daemons: [
         crate::BarDaemon,
         crate::NotificationDaemon,
-        crate::PowerDaemon,
         crate::CompositorDaemon,
         crate::ActivityDaemon
     ];

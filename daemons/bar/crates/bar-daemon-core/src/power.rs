@@ -1,7 +1,9 @@
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use bar_api::power::profile::NotSet;
 use futures::StreamExt;
+use shelllist_daemon_tokio::frames::say;
 use tokio::{
     sync::Mutex,
     time::{interval, sleep},
@@ -70,7 +72,7 @@ async fn monitor_attached_connection(
     let mut owner_changes = dbus.receive_name_owner_changed().await?;
     let properties = zbus::Proxy::new(connection, BUS, PATH, PROPERTIES_INTERFACE).await?;
     let mut changes = properties.receive_signal("PropertiesChanged").await?;
-    let mut events = store.subscribe_domains(&[crate::protocol::stream::BATTERY]);
+    let mut changes_of_battery = store.changes(&[protocol::stream::BATTERY]);
     let mut fallback = interval(Duration::from_secs(60));
     fallback.tick().await;
     reconcile_battery_profile(&store.read(|snapshot| snapshot.battery.clone()).await).await;
@@ -87,12 +89,7 @@ async fn monitor_attached_connection(
             signal = changes.next() => {
                 if signal.is_none() { bail!("power-profiles-daemon property stream ended"); }
             }
-            event = events.recv() => match event {
-                Ok(event) if event.stream == protocol::stream::BATTERY => {},
-                Ok(_) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => bail!("state event stream ended"),
-            },
+            _ = changes_of_battery.next() => {},
             _ = fallback.tick() => {},
         }
         reconcile_battery_profile(&store.read(|snapshot| snapshot.battery.clone()).await).await;
@@ -243,12 +240,18 @@ fn property_bool(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<bo
     values.get(key).and_then(|value| bool::try_from(value).ok())
 }
 
+fn not_supported(sentence: impl Into<std::borrow::Cow<'static, str>>) -> anyhow::Error {
+    say(NotSet::NotSupported, sentence)
+}
+
 pub(crate) async fn set_profile(
     profile: &str,
     battery: &BatteryState,
 ) -> Result<PowerProfileState> {
     if !MANUAL_PROFILES.contains(&profile) {
-        bail!("unsupported power profile: {profile}");
+        return Err(not_supported(format!(
+            "unsupported power profile: {profile}"
+        )));
     }
     let connection = crate::bus::system().await?;
     power_envelope()
@@ -272,7 +275,9 @@ pub(crate) async fn set_battery_aware(enabled: bool) -> Result<PowerProfileState
         .context("connect to Power Profiles service")?;
     let current = read_state(&connection).await?;
     if current.battery_aware.is_none() {
-        bail!("Power Profiles service does not expose battery-aware control");
+        return Err(not_supported(
+            "Power Profiles service does not expose battery-aware control",
+        ));
     }
     proxy
         .set_property("BatteryAware", &enabled)
@@ -288,7 +293,9 @@ pub(crate) async fn set_action_enabled(action: &str, enabled: bool) -> Result<Po
         .context("connect to Power Profiles service")?;
     let current = read_state(&connection).await?;
     if !current.actions.iter().any(|item| item.name == action) {
-        bail!("power profile action is unavailable: {action}");
+        return Err(not_supported(format!(
+            "power profile action is unavailable: {action}"
+        )));
     }
     proxy
         .call_method("SetActionEnabled", &(action, enabled))

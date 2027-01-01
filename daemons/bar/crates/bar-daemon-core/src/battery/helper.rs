@@ -1,8 +1,10 @@
 //! Session-side helper client. The privileged service is an independent crate.
-use anyhow::{Result, bail};
+use anyhow::Result;
+use bar_api::power::battery::NotChanged;
 #[cfg(test)]
 use bar_battery_helper::{BatteryHelper, ThresholdWriter};
 pub(crate) use bar_battery_helper_api::{BUS_NAME, INTERFACE, OBJECT_PATH, ThresholdWriteResult};
+use shelllist_daemon_tokio::frames::say;
 #[cfg(test)]
 use std::collections::HashMap;
 use zbus::{Connection, connection};
@@ -51,7 +53,10 @@ where
 {
     let cancellation = super::authorization::cancellation();
     if cancellation.as_ref().is_some_and(|value| *value.borrow()) {
-        bail!("battery operation cancelled before helper dispatch");
+        return Err(say(
+            NotChanged::Cancelled,
+            "battery operation cancelled before helper dispatch",
+        ));
     }
     // Dedicated connection: closing it cancels only this authorization's owner,
     // never the shared fast-read/system connection or another operation.
@@ -126,12 +131,11 @@ where
         Some(Err(zbus::Error::FDO(error)))
             if matches!(*error, zbus::fdo::Error::AccessDenied(_)) =>
         {
-            bail!(
-                "{}",
-                zbus::DBusError::description(&*error)
-                    .filter(|message| !message.is_empty())
-                    .unwrap_or("authorization denied")
-            )
+            let sentence = zbus::DBusError::description(&*error)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("authorization denied")
+                .to_owned();
+            Err(say(NotChanged::NotAllowed, sentence))
         }
         // Failed replies can include partial writes; never imply rollback.
         _ => Err(super::authorization::OutcomeUnknown.into()),
@@ -183,14 +187,11 @@ mod tests {
         assert!(writer.set_thresholds("BAT0", 80, 80).is_err());
         let result = writer.set_thresholds("BAT0", 60, 80).unwrap();
         // The caller learns what the files say now, not what it asked for.
-        let state = crate::model::BatteryState::default();
-        let changed = crate::protocol::battery_wire::changed(Ok(state), Some(("BAT0", result)));
-        let Some(outcome) = changed.ok().and_then(|changed| changed.operation) else {
-            panic!("no outcome");
-        };
-        assert_eq!(outcome.battery_id, "BAT0");
-        assert_eq!((outcome.start_percent, outcome.end_percent), (60, 80));
-        assert!(outcome.verified);
+        assert_eq!(
+            (result.actual_start_percent, result.actual_end_percent),
+            (60, 80)
+        );
+        assert!(result.verified);
         assert_eq!(writer.get_thresholds("BAT0").unwrap(), (60, 80));
     }
 }

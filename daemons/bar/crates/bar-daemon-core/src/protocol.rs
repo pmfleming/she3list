@@ -1,14 +1,28 @@
 use serde_json::{Value, json};
 
 pub(crate) mod activity_wire;
-pub(crate) mod battery_wire;
 pub(crate) mod notification_wire;
 pub(crate) mod read_wire;
 pub(crate) mod session_controls;
-pub(crate) mod sleep_wire;
 
 use bar_api::{API, CallError, method_entry, replies::ErrorCode};
-pub use bar_api::{NAME, STREAMS, VERSION, stream};
+pub use bar_api::{NAME, STREAMS, VERSION};
+
+/// The streams of all five daemons.
+pub mod stream {
+    use bar_api::power::{
+        battery::BatteryChanged,
+        profile::PowerProfileChanged,
+        sleep::{PowerSleepChanged, SleepPolicyChanged},
+    };
+    pub use bar_api::stream::*;
+    use shelllist_daemon_core::api::Watch;
+
+    pub const BATTERY: &str = BatteryChanged::NAME;
+    pub const POWER_PROFILE: &str = PowerProfileChanged::NAME;
+    pub const POWER_SLEEP: &str = PowerSleepChanged::NAME;
+    pub const SLEEP_POLICY: &str = SleepPolicyChanged::NAME;
+}
 
 pub(crate) fn success(data: Value) -> Value {
     shelllist_daemon_core::success(API, data)
@@ -31,6 +45,11 @@ impl Refusal {
     pub(crate) fn reply(self) -> Value {
         bar_api::replies::error(self.code, self.message)
     }
+}
+
+/// Has the whole chain of causes in its message.
+pub(crate) fn failed(code: ErrorCode) -> impl FnOnce(anyhow::Error) -> Refusal {
+    move |error| Refusal::new(code, format!("{error:#}"))
 }
 
 /// The answer to a method that `bar-api` declares.
@@ -143,29 +162,6 @@ pub const METHODS: &[&str] = &[
     "audio.setInputMuted",
     "brightness.adjust",
     "brightness.set",
-    "battery.history",
-    "battery.operation.start",
-    "battery.operation.status",
-    "battery.operation.cancel",
-    "battery.setThresholds",
-    "battery.setProtection",
-    "battery.chargeOnce",
-    "battery.setChargingInhibited",
-    "battery.startCalibration",
-    "battery.cancelCalibration",
-    "battery.setAlertPolicy",
-    "powerProfile.set",
-    "powerProfile.resumeAutomatic",
-    "powerProfile.setBatteryAware",
-    "powerProfile.setActionEnabled",
-    "powerSleep.lock",
-    "powerSleep.suspend",
-    "powerSleep.hibernate",
-    "powerSleep.setKeepAwake",
-    "powerSleep.setPolicy",
-    "powerSleep.idle",
-    "powerSleep.cancelCritical",
-    "powerSleep.setCriticalPolicy",
     "displayProfiles.set",
     "displayPolicy.set",
     "displayFocus.set",
@@ -274,29 +270,6 @@ pub fn registry() -> Value {
             method_entry("audio.setInputMuted"),
             method_entry("brightness.adjust"),
             method_entry("brightness.set"),
-            method_entry("battery.history"),
-            method_entry("battery.operation.start"),
-            method_entry("battery.operation.status"),
-            method_entry("battery.operation.cancel"),
-            method_entry("battery.setThresholds"),
-            method_entry("battery.setProtection"),
-            method_entry("battery.chargeOnce"),
-            method_entry("battery.setChargingInhibited"),
-            method_entry("battery.startCalibration"),
-            method_entry("battery.cancelCalibration"),
-            method_entry("battery.setAlertPolicy"),
-            method_entry("powerProfile.set"),
-            method_entry("powerProfile.resumeAutomatic"),
-            method_entry("powerProfile.setBatteryAware"),
-            method_entry("powerProfile.setActionEnabled"),
-            method_entry("powerSleep.lock"),
-            method_entry("powerSleep.suspend"),
-            method_entry("powerSleep.hibernate"),
-            method_entry("powerSleep.setKeepAwake"),
-            method_entry("powerSleep.setPolicy"),
-            method_entry("powerSleep.idle"),
-            method_entry("powerSleep.cancelCritical"),
-            method_entry("powerSleep.setCriticalPolicy"),
             method_entry("displayProfiles.set"),
             method_entry("displayPolicy.set"),
             method_entry("displayFocus.set"),

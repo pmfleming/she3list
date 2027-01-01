@@ -172,6 +172,7 @@ impl Metrics {
 /// has one worker for each.
 pub(crate) struct DomainReceivers(pub(crate) Vec<DomainReceiver>);
 impl DomainReceivers {
+    #[cfg(test)]
     pub(crate) async fn recv(&mut self) -> Result<DomainEvent, RecvError> {
         if self.0.is_empty() {
             return std::future::pending().await;

@@ -1,19 +1,20 @@
 # bar-daemon
 
-The session service is split into independently restartable processes. They use
-bar-api v2 with the existing object path and interface; each endpoint accepts
-only its own methods and streams. `bar.snapshot {}` returns that owner's state.
+The session service is split into independently restartable processes. Each has a socket of
+its own and accepts only its own methods and streams. `power-daemon` is on the binary
+socket ([below](#the-sockets)). The others still speak bar-api version 2, lines of JSON, with
+the existing object path and interface; there `bar.snapshot {}` returns that owner's state.
 
 | Executable / user service | Responsibilities | Session bus name |
 | --- | --- | --- |
 | `bar-daemon` | Media, audio, brightness, hardware OSD, theme, updates, search | `org.laufan.BarStatusDaemon` |
 | `notification-daemon` | Notification server, history, privacy and toast routing | `org.laufan.BarNotificationDaemon` |
-| `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | `org.laufan.BarPowerDaemon` |
+| `power-daemon` | Battery, profiles, sleep, lid and critical-battery policy | none |
 | `compositor-daemon` | Workspace lifecycle, display policy, geometry and preferences | `org.laufan.BarCompositorDaemon` |
 | `activity-daemon` | Agenda, locations, weather, clocks and timezone | `org.laufan.BarActivityDaemon` |
 
-Each executable supports `daemon` and `client`, and owns a correspondingly named
-socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
+Each executable supports `daemon`, and those with lines of JSON also `client`. Each owns a
+correspondingly named socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
 `services.bar-daemon.enable` installs and starts all five services under the
 configured session target, with separate failure/restart lifetimes. A service
 that ends with an error is started again for as long as it takes, after waits that
@@ -159,7 +160,6 @@ JSONL example:
 {"op":"call","id":"media-cycle","method":"media.operation","params":{"operation":"cycle"}}
 {"op":"call","id":"media-rewind","method":"media.operation","params":{"operation":"seek","offset_seconds":-30}}
 {"op":"call","id":"focus","method":"workspace.focus","params":{"workspace_id":2,"on_current_monitor":true}}
-{"op":"call","id":"protect","method":"battery.setProtection","params":{"enabled":true}}
 {"op":"shutdown","id":"shutdown"}
 ```
 
@@ -191,7 +191,28 @@ backup, legacy migration backup and provider configuration; stale JSON alone is
 not lossless rollback. Verify recovery in a separate directory before manually
 selecting it and restarting. See [the recovery runbook and isolated checks](tests/agenda-maintenance.md).
 
+## The sockets
+
+`power-daemon` listens on `$XDG_RUNTIME_DIR/power-daemon.sock` and speaks the frames of the
+framework, see [how both sides behave](../../framework/contracts/socket-connection.md). The
+folder and the socket must be private (`0700`), and a caller must have the same user id. If it
+cannot listen, the daemon ends. A second daemon ends too, before it has touched anything.
+Both ends are the same build, and another one is turned away at the opening. The daemon does not
+start by being called: the target of the session starts it.
+
+`power.snapshot` has the state of all its streams, read at one moment. Every state has a
+`publication`, an `epoch` and a `revision`: a higher revision of the same epoch is newer, and
+another epoch is another start of the daemon. A watch begins with the whole state. Of the battery
+and of sleep every step is told, and a caller that is too slow hears how many it has missed; of the
+others it gets the newest.
+
+A longer change of the battery belongs to the connection that began it. Nobody else can see or
+cancel it. When the connection ends it is cancelled, and no other one begins before it is
+known what became of the battery. After a crash nobody knows, and nothing is done again by itself.
+
 ## Direct Unix JSONL ingress
+
+What follows is about the four daemons that are not on the binary socket yet.
 
 The shared listener serves `$XDG_RUNTIME_DIR/bar-daemon.sock`. Runtime directory
 and socket must be private `0700`, canonical and owned by this UID; the framework
@@ -202,12 +223,8 @@ state monitors. Event destinations are transport-neutral and each subscription
 retains its existing independent domain workers and bounded/coalesced sources.
 
 Ownership follows socket lifetime, never a frontend-supplied string. Subscription
-loss releases work-area demand and forwarders only for that owner. Interactive
-battery operations use that same lifetime rather than attempting to resolve a
-socket identity on D-Bus. Cancellation signals authorization and waits for durable
-reconciliation; admission remains occupied until the work settles. Acknowledging
-cancellation is not rollback. D-Bus ownership uses the shared connection monitor;
-foreign operation/status access remains denied.
+loss releases work-area demand and forwarders only for that owner. D-Bus ownership uses the
+shared connection monitor.
 
 Shelllist independently selects this listener with `SHELLLIST_BAR_SOCKET=1`.
 The bridge remains the default; a rebuild alone does not select the socket.
@@ -219,10 +236,7 @@ installed-session and OS-process-crash acceptance remain open.
 
 Private producer tests exercise actual Unix/D-Bus dispatch and validation parity,
 mixed subscriptions, unrelated audio bursts, foreign cancellation and independent
-work-area lifetime cleanup. A real-socket test runs the actual battery coordinator
-with fake authorization work and proves disconnect retains admission until
-reconciliation. No battery helper or hardware mutation is invoked. These are not
-tests of the full desktop.
+work-area lifetime cleanup. These are not tests of the full desktop.
 
 ## Atomic state publications
 
@@ -236,12 +250,12 @@ publication too, without stamping previously captured payloads.
 
 Effect receipts remain unchanged. Successful replies containing a domain also
 include a separately captured `data.snapshot` for that domain. Do not treat the
-original receipt or a nested battery operation outcome as current state.
+original receipt as current state.
 `theme.resolve` is a pure preview; only `theme.configure` publishes live roles.
 Consumers remove `_publication` before interpreting domain-only payloads (notably
 the string-valued theme role map). Matching frontend/producer builds are required.
 
-Replacement watches may skip revisions. Bounded battery/sleep/active-notification/
+Replacement watches may skip revisions. Bounded active-notification/
 hardware-OSD streams still lose historical edges when lagged; a fresh cached read
 recovers only current state and must not replay effects. Tests cover atomic
 captured reads, health failure, independent clocks, rollover lineage, coalescing,

@@ -5,6 +5,12 @@
 //! Most implementation modules are private. The supported library surface is limited to
 //! process entry points and the versioned protocol registry.
 
+use std::time::Duration;
+
+use anyhow::Context as _;
+use bar_api::power::sleep::{Idle, IdleRequest};
+use shelllist_daemon_core::BlockingCaller;
+
 mod activity;
 mod agenda_maintenance;
 mod api;
@@ -68,27 +74,27 @@ pub async fn run_idle(config: &std::path::Path, hypridle: &std::path::Path) -> a
     sleep_policy::run(config, hypridle).await
 }
 
+const CONNECTS: Duration = Duration::from_secs(5);
+/// Longer than the daemon takes, which waits for the lock of the session and for its helper.
+const ANSWERS: Duration = Duration::from_secs(100);
+
 /// Requests the current idle policy through the resident service.
 pub async fn run_idle_sleep(
     sleep_minutes: u32,
     generation: &str,
     episode: u64,
 ) -> anyhow::Result<()> {
-    let connection = zbus::Connection::session().await?;
-    let proxy = zbus::Proxy::new(
-        &connection,
-        component::Component::Power.bus_name(),
-        api::OBJECT_PATH,
-        api::INTERFACE,
-    )
-    .await?;
-    let params =
-        serde_json::json!({"sleep_minutes": sleep_minutes, "generation": generation, "episode": episode}).to_string();
-    let reply: String = proxy.call("Call", &("powerSleep.idle", params)).await?;
-    let reply: serde_json::Value = serde_json::from_str(&reply)?;
-    if reply["ok"] != true {
-        anyhow::bail!("automatic sleep failed: {}", reply["error"]);
-    }
+    let request = IdleRequest {
+        sleep_minutes,
+        generation: generation.into(),
+        episode,
+    };
+    let socket = paths::socket::<bar_api::PowerDaemon>()?;
+    let asked = tokio::task::spawn_blocking(move || {
+        let mut daemon = BlockingCaller::connect(bar_api::PowerDaemon, &socket, CONNECTS)?;
+        anyhow::Ok(daemon.call::<Idle>(&request, ANSWERS)?)
+    });
+    asked.await?.context("automatic sleep failed")?;
     Ok(())
 }
 

@@ -3,16 +3,31 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use bar_api::{
+    power::{
+        battery::BatteryChanged,
+        profile::PowerProfileChanged,
+        sleep::{PowerSleepChanged, SleepPolicyChanged},
+    },
+    published::Published,
+};
 use serde::Serialize;
-use serde_json::{Value, to_value};
+use serde_json::Value;
+use shelllist_daemon_core::socket::Answer;
+use shelllist_daemon_tokio::frames::States;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tokio::sync::RwLock;
 
+mod changes;
 mod events;
+mod feeds;
+mod health;
 pub(crate) mod publication;
+pub(crate) use changes::Changes;
 pub(crate) use events::DomainReceivers;
 use events::Source;
+pub(crate) use feeds::Stated;
 
 use crate::activity::notifications::model::{NotificationActiveState, NotificationState};
 use crate::model::{
@@ -93,7 +108,10 @@ pub(crate) struct StateStore {
     pub(crate) native: bar_native_api::NativeProviders,
     pub(crate) workspace_lifecycle: Arc<crate::workspace::Service>,
     snapshot: Arc<RwLock<BarSnapshot>>,
+    /// Of the streams that still go out as lines of JSON.
     events: Arc<BTreeMap<&'static str, Source>>,
+    feeds: Arc<BTreeMap<&'static str, feeds::Feed>>,
+    changes: Arc<changes::Counts>,
     failed_monitors: Arc<Mutex<BTreeMap<&'static str, String>>>,
     work_area_demand: tokio::sync::watch::Sender<usize>,
     osd_hardware_demand: tokio::sync::watch::Sender<usize>,
@@ -111,18 +129,22 @@ impl Default for StateStore {
             .iter()
             .map(|stream| (*stream, Source::new(stream)))
             .collect();
+        let feeds = feeds::all();
+        let streams = || crate::protocol::STREAMS.iter().chain(feeds.keys()).copied();
+        let changes = changes::Counts::of(streams());
+        let publications = streams().map(|name| (name, publication::first()));
+        let publications = publications.collect();
         Self {
             component: None,
             native: Default::default(),
             workspace_lifecycle: Arc::new(crate::workspace::Service::default()),
             snapshot: Arc::new(RwLock::new(BarSnapshot {
-                publications: crate::protocol::STREAMS
-                    .iter()
-                    .map(|s| ((*s).into(), publication::first()))
-                    .collect(),
+                publications,
                 ..Default::default()
             })),
             events: Arc::new(events),
+            feeds: Arc::new(feeds),
+            changes: Arc::new(changes),
             failed_monitors: Arc::default(),
             work_area_demand: tokio::sync::watch::channel(0).0,
             osd_hardware_demand: tokio::sync::watch::channel(0).0,
@@ -200,6 +222,41 @@ impl StateStore {
         self.subscribe_domains(crate::protocol::STREAMS)
     }
 
+    /// For what works inside the daemon.
+    pub(crate) fn changes(&self, streams: &[&'static str]) -> Changes {
+        self.changes.listen(streams)
+    }
+
+    /// The state of a stream as its callers get it.
+    pub(crate) async fn published<W: Stated>(&self) -> Published<W::Value> {
+        self.published_in::<W>(&*self.snapshot.read().await)
+    }
+
+    /// What `power-daemon` has, all at one moment.
+    pub(crate) async fn power_snapshot(&self) -> bar_api::power::PowerSnapshot {
+        let snapshot = self.snapshot.read().await;
+        bar_api::power::PowerSnapshot {
+            battery: self.published_in::<BatteryChanged>(&snapshot),
+            power_profile: self.published_in::<PowerProfileChanged>(&snapshot),
+            power_sleep: self.published_in::<PowerSleepChanged>(&snapshot),
+            sleep_policy: self.published_in::<SleepPolicyChanged>(&snapshot),
+        }
+    }
+
+    fn published_in<W: Stated>(&self, snapshot: &BarSnapshot) -> Published<W::Value> {
+        let failures = self.failed_monitors.lock().unwrap();
+        let failed = failures.get(W::NAME).map(String::as_str);
+        feeds::published::<W>(snapshot, &snapshot.publications[W::NAME], failed)
+    }
+
+    /// For who watches a stream. No change can fall between the state and what follows it,
+    /// because both are taken under the lock that every change needs.
+    pub(crate) async fn watch<W: Stated>(&self) -> Answer<States<W>, W::Refused> {
+        let snapshot = self.snapshot.read().await;
+        let changes = self.feeds[W::NAME].listen();
+        States::with(&self.published_in::<W>(&snapshot), changes)
+    }
+
     pub(crate) fn subscribe_domains(&self, streams: &[&str]) -> DomainReceivers {
         DomainReceivers(
             streams
@@ -250,13 +307,10 @@ impl StateStore {
         if self.failed_monitors.lock().unwrap().is_empty() {
             return snapshot.clone();
         }
-        let mut value = to_value(snapshot).expect("snapshot serialization");
-        for stream in bar_api::stream::all() {
-            self.unhealthy(stream.name, &mut value[stream.snapshot_key]);
+        let mut healthy = snapshot.clone();
+        for (stream, reason) in &*self.failed_monitors.lock().unwrap() {
+            health::fail(&mut healthy, stream, reason);
         }
-        let mut healthy: BarSnapshot =
-            serde_json::from_value(value).expect("availability overlay preserves snapshot types");
-        healthy.publications.clone_from(&snapshot.publications);
         healthy
     }
 
@@ -507,7 +561,16 @@ impl StateStore {
     // first subscriber that writes it.
     fn publish(&self, snapshot: &mut BarSnapshot, stream: &str) {
         let publication = snapshot.publications.get_mut(stream);
-        publication::advance(publication.expect("registered publication"));
+        let publication = publication.expect("registered publication");
+        publication.revision += 1;
+        self.changes.count(stream);
+        if let Some(feed) = self.feeds.get(stream) {
+            let publication = publication.clone();
+            let failures = self.failed_monitors.lock().unwrap();
+            let failed = failures.get(stream).map(String::as_str);
+            feed.tell(snapshot, &publication, failed);
+            return;
+        }
         let source = &self.events[stream];
         // With no receiver (subscriptions register under this lock) nobody
         // can observe the data, so it is not even projected.

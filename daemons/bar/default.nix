@@ -27,10 +27,15 @@ let
   activationFiles = pkgs.lib.listToAttrs (
     pkgs.lib.concatMap (
       name:
-      map (bus: {
-        name = "${bus}.service";
-        value = pkgs.writeText "${bus}.service" "[D-BUS Service]\nName=${bus}\nExec=@out@/bin/${name} daemon\nSystemdService=${name}.service\n";
-      }) ([ serviceSpecs.${name}.bus ] ++ serviceSpecs.${name}.aliases)
+      map
+        (bus: {
+          name = "${bus}.service";
+          value = pkgs.writeText "${bus}.service" "[D-BUS Service]\nName=${bus}\nExec=@out@/bin/${name} daemon\nSystemdService=${name}.service\n";
+        })
+        (
+          pkgs.lib.optional (serviceSpecs.${name} ? bus) serviceSpecs.${name}.bus
+          ++ serviceSpecs.${name}.aliases
+        )
     ) (builtins.attrNames serviceSpecs)
   );
   sessionUnits = pkgs.runCommand "bar-session-unit-templates" { } ''

@@ -2,8 +2,10 @@
 //! Balanced has no HoldProfile support: remember the selected profile durably and
 //! only change/restore it when no other application has a hold.
 use anyhow::{Context, Result};
+use bar_api::power::profile::NotSet;
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::XdgRoot;
+use shelllist_daemon_tokio::frames::say;
 
 use crate::{
     battery::levels::BatteryLevel,
@@ -279,26 +281,35 @@ impl PowerEnvelope {
         Ok(true)
     }
 
+    fn ensure_connected(&self) -> Result<()> {
+        if self.loaded && self.connection.is_some() {
+            return Ok(());
+        }
+        Err(say(
+            NotSet::Reconnecting,
+            "battery profile automation is reconnecting",
+        ))
+    }
+
     pub(super) async fn select_manual(
         &mut self,
         profile: &str,
         battery: &BatteryState,
         connection: &zbus::Connection,
     ) -> Result<()> {
-        anyhow::ensure!(
-            self.loaded && self.connection.is_some(),
-            "battery profile automation is reconnecting"
-        );
+        self.ensure_connected()?;
         // Revalidate inside the envelope owner, before pause persistence or hold release.
-        anyhow::ensure!(
-            super::MANUAL_PROFILES.contains(&profile),
-            "unsupported power profile: {profile}"
-        );
+        if !super::MANUAL_PROFILES.contains(&profile) {
+            return Err(super::not_supported(format!(
+                "unsupported power profile: {profile}"
+            )));
+        }
         let current = read_raw_state(connection).await?;
-        anyhow::ensure!(
-            current.available && current.profiles.iter().any(|item| item.name == profile),
-            "power profile is unavailable: {profile}"
-        );
+        if !(current.available && current.profiles.iter().any(|item| item.name == profile)) {
+            return Err(super::not_supported(format!(
+                "power profile is unavailable: {profile}"
+            )));
+        }
         self.observe(battery);
         let was_paused = self.runtime.manual_override;
         // Persist the pause first so a daemon restart cannot undo user intent.
@@ -332,10 +343,7 @@ impl PowerEnvelope {
     }
 
     pub(super) async fn resume(&mut self, battery: &BatteryState) -> Result<()> {
-        anyhow::ensure!(
-            self.loaded && self.connection.is_some(),
-            "battery profile automation is reconnecting"
-        );
+        self.ensure_connected()?;
         self.runtime.manual_override = false;
         self.persist().await?;
         self.reconcile(battery).await

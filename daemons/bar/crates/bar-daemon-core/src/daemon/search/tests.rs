@@ -134,7 +134,6 @@ async fn preparation_does_not_hold_store_lock_and_release_fences_its_result() {
     let bus = crate::battery::helper::authorization_tests::Bus::new();
     let connection = bus.connection().await;
     let owner = Owner::bus(
-        &connection,
         connection.unique_name().unwrap().to_string(),
         shelllist_daemon_tokio::OwnerLossMonitor::new(connection.clone()),
     );

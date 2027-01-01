@@ -185,7 +185,7 @@ async fn empty_subscriptions_stay_owned_until_cancelled_or_released() {
     assert_eq!(response["released"], 1, "{response}");
     let response = request(
         &mut peer,
-        json!({"id":"alive", "op":"call", "method":"bar.snapshot", "params":{"streams":["battery.changed"]}}),
+        json!({"id":"alive", "op":"call", "method":"bar.snapshot", "params":{"streams":["brightness.changed"]}}),
         &mut events,
     )
     .await;
@@ -208,7 +208,7 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
     for (method, params) in [
         (
             "bar.snapshot",
-            json!({"streams":["audio.changed","battery.changed"]}),
+            json!({"streams":["audio.changed","brightness.changed"]}),
         ),
         ("bar.snapshot", json!({"streams":[false]})),
         ("unknown.method", json!({})),
@@ -221,10 +221,6 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
             json!({"owner":"parity", "revision":1, "generation":1, "query":"cafe"}),
         ),
         ("search.release", json!({"owner":"parity"})),
-        (
-            "battery.operation.status",
-            json!({"operation_id":"unknown"}),
-        ),
     ] {
         let dbus: String = proxy
             .call("Call", &(method, params.to_string()))
@@ -247,7 +243,7 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
     let foreign = owned["data"]["subscription"]["id"].as_str().unwrap();
     let other = request(
         &mut b,
-        json!({"id":"b-sub", "op":"subscribe", "streams":["battery.changed","workarea.changed"]}),
+        json!({"id":"b-sub", "op":"subscribe", "streams":["brightness.changed","workarea.changed"]}),
         &mut events,
     )
     .await;
@@ -270,14 +266,14 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
             .await;
     }
     state
-        .update_battery(crate::model::BatteryState {
+        .update_brightness(crate::model::BrightnessState {
             available: true,
-            percentage: 42,
+            percent: 42,
             ..Default::default()
         })
         .await;
-    let response = request(&mut b, json!({"id":"current", "op":"call", "method":"bar.snapshot", "params":{"streams":["battery.changed"]}}), &mut events).await;
-    assert_eq!(response["data"]["snapshot"]["battery"]["percentage"], 42);
+    let response = request(&mut b, json!({"id":"current", "op":"call", "method":"bar.snapshot", "params":{"streams":["brightness.changed"]}}), &mut events).await;
+    assert_eq!(response["data"]["snapshot"]["brightness"]["percent"], 42);
     assert!(events.iter().all(|e| e["stream"] != "audio.changed"));
     drop(a);
     demand(&state, 1).await;

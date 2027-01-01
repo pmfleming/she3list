@@ -463,7 +463,7 @@ pub(crate) async fn control_location(
 /// Hand a freshly read snapshot to the monitor and wait (briefly) until the
 /// published timezone state carries it.
 async fn publish_controlled(store: &StateStore, snapshot: LocationSnapshot) {
-    let mut events = store.subscribe_domains(&[crate::protocol::stream::TIMEZONE]);
+    let mut changes = store.changes(&[crate::protocol::stream::TIMEZONE]);
     let revision = snapshot.revision();
     controlled().send_replace(Some(snapshot));
     let published = async {
@@ -472,9 +472,7 @@ async fn publish_controlled(store: &StateStore, snapshot: LocationSnapshot) {
             .await
             < revision
         {
-            if let Err(tokio::sync::broadcast::error::RecvError::Closed) = events.recv().await {
-                break;
-            }
+            changes.next().await;
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), published).await;

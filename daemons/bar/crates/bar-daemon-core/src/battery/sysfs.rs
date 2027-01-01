@@ -9,6 +9,12 @@ use super::{
     model::{BatteryIdentity, BatteryTelemetry, NativeBattery, NativeProtection, NativeSnapshot},
 };
 
+/// Where the kernel shows the batteries, or what stands in for it in a test.
+pub(super) fn root() -> PathBuf {
+    std::env::var_os("BAR_DAEMON_POWER_SUPPLY_ROOT")
+        .map_or_else(|| PathBuf::from("/sys/class/power_supply"), PathBuf::from)
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PowerSupplyFs {
     root: PathBuf,
@@ -20,7 +26,7 @@ impl PowerSupplyFs {
     }
 
     pub(super) fn system() -> Self {
-        Self::new(PathBuf::from("/sys/class/power_supply"))
+        Self::new(root())
     }
 
     pub(super) fn read_snapshot(&self) -> Result<NativeSnapshot> {
@@ -318,12 +324,7 @@ pub(super) fn read_cycle_count(native_path: &str) -> Option<u32> {
     if native_path.is_empty() {
         return None;
     }
-    read_u64(
-        &Path::new("/sys/class/power_supply")
-            .join(native_path)
-            .join("cycle_count"),
-    )
-    .and_then(|value| value.try_into().ok())
+    read_u64(&root().join(native_path).join("cycle_count")).and_then(|value| value.try_into().ok())
 }
 
 fn read_choices(path: &Path) -> (Option<String>, Vec<String>) {

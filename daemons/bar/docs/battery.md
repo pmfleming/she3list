@@ -56,24 +56,17 @@ Shelllist places the shared policy under **Power & sleep → Battery levels & ac
 
 Legacy `warning_percent`, `critical_percent`, and `notify_when_full` are preserved. Missing per-level notification switches default to enabled. Missing profile actions inherit the old `auto_power_saver`: enabled becomes Power saver at both levels; disabled becomes Keep current. Explicit per-level actions take precedence. The deprecated `auto_power_saver` API input remains supported and sets both actions together, without changing notifications. Its output is a compatibility summary indicating that at least one level has a profile action; new clients should use the explicit actions.
 
-## API examples
+## The methods
 
-Send these records to `bar-daemon client`:
+They are the tables `battery`, `operations` and `profile` of [`bar_api::power`](../../../api/bar/src/power), on the socket of `power-daemon`, each with an example. A caller in Rust asks like this:
 
-```json
-{"op":"call","id":"history","method":"battery.history","params":{}}
-{"op":"call","id":"thresholds","method":"battery.setThresholds","params":{"battery_id":"BAT0","start_percent":75,"end_percent":80}}
-{"op":"call","id":"protect-off","method":"battery.setProtection","params":{"enabled":false}}
-{"op":"call","id":"protect-on","method":"battery.setProtection","params":{"battery_id":"BAT0","enabled":true,"start_percent":75,"end_percent":80}}
-{"op":"call","id":"once","method":"battery.chargeOnce","params":{}}
-{"op":"call","id":"pause","method":"battery.setChargingInhibited","params":{"battery_id":"BAT0","enabled":true}}
-{"op":"call","id":"resume","method":"battery.setChargingInhibited","params":{"battery_id":"BAT0","enabled":false}}
-{"op":"call","id":"calibrate","method":"battery.startCalibration","params":{"battery_id":"BAT0"}}
-{"op":"call","id":"cancel-calibration","method":"battery.cancelCalibration","params":{"battery_id":"BAT0"}}
-{"op":"call","id":"levels","method":"battery.setAlertPolicy","params":{"warning_percent":25,"critical_percent":12,"notify_warning":true,"notify_critical":true,"warning_profile":"power-saver","critical_profile":"power-saver"}}
-{"op":"call","id":"charge-notification","method":"battery.setAlertPolicy","params":{"notify_when_full":true}}
-{"op":"call","id":"resume-profiles","method":"powerProfile.resumeAutomatic","params":{}}
+```rust
+let mut daemon = BlockingCaller::connect(PowerDaemon, &socket, patience)?;
+let on = ProtectionRequest { battery_id: None, enabled: true, start_percent: Some(75), end_percent: Some(80) };
+let changed = daemon.call::<SetProtection>(&on, patience)?;
 ```
+
+The methods of `battery` never ask for a password: what needs one is refused (`NotAllowed`). `battery.operation.start` makes the same change, and the person may be asked for the password meanwhile. Its answer says that it has begun, and the states of the operation come after it until it is over. It belongs to the connection that began it. To cancel it is a wish, and no way back: when nobody can say whether the helper had already written, the outcome is `Unconfirmed`, and that is written down until the next change that is confirmed.
 
 `battery.setProtection` and `battery.chargeOnce` use the primary battery exposed in the aggregate state when `battery_id` is omitted. `battery.setProtection` accepts an optional complete `start_percent`/`end_percent` pair so clients can update the desired range and enabled state atomically. `battery.setThresholds` requires an explicit battery ID and preserves the existing enabled and management state. Threshold changes fail cleanly when the kernel does not expose both `charge_control_start_threshold` and `charge_control_end_threshold`.
 
@@ -92,8 +85,9 @@ The battery provider paths can be overridden for testing or unusual deployments:
 - `BAR_DAEMON_BATTERY_CONFIG`
 - `BAR_DAEMON_BATTERY_STATE`
 - `BAR_DAEMON_BATTERY_HISTORY`
+- `BAR_DAEMON_POWER_SUPPLY_ROOT`, in place of `/sys/class/power_supply`, for observation only: the helper writes to the real one
 
-The API is the preferred way to update the files because it validates ranges and keeps desired policy synchronized with verified hardware state. An example policy file is:
+The methods are the preferred way to update the files because it validates ranges and keeps desired policy synchronized with verified hardware state. An example policy file is:
 
 ```json
 {

@@ -11,7 +11,6 @@ use bar_api::{
     WireError, activity, check_params, displays,
     events::{Data, Event},
     examples, method_example, method_sockets, methods, notifications,
-    power::{battery, operations, profile, sleep},
     publication::project,
     read_body, read_result,
     replies::{ErrorCode, attach_snapshot, error, read_snapshot, success},
@@ -54,7 +53,9 @@ fn every_file_with_a_table_is_in_the_list_of_modules() {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let mut code = text.lines().filter(|it| !it.trim_start().starts_with("//"));
-            if code.any(|it| it.contains("declare_api! {")) {
+            if code.any(|it| it.contains("declare_api! {"))
+                && code.next() != Some("    on: socket;")
+            {
                 found.push(name);
             }
         }
@@ -133,10 +134,6 @@ fn an_empty_state_arrives_as_it_was_sent() -> Result<(), WireError> {
     check::<status::media::MediaState>()?;
     check::<status::osd_hardware::OsdHardwareState>()?;
     check::<status::theme::ThemeRoles>()?;
-    check::<battery::BatteryState>()?;
-    check::<profile::PowerProfileState>()?;
-    check::<sleep::PowerSleepState>()?;
-    check::<sleep::SleepPolicyState>()?;
     check::<displays::DisplayPolicyState>()?;
     check::<notifications::active::NotificationActiveState>()?;
     check::<notifications::settings::NotificationState>()
@@ -256,27 +253,6 @@ fn every_answer_arrives_as_it_was_sent() {
     let notifications = examples::notifications();
     let audio = examples::audio();
     let brightness = examples::brightness();
-    let profile = examples::power_profile();
-    let policy = examples::sleep_policy();
-    let accepted = |operation| {
-        [sleep::Accepted {
-            power_sleep: examples::power_sleep(),
-            operation,
-        }]
-    };
-    let changed = battery::Changed {
-        battery: examples::battery(),
-        operation: Some(battery::ThresholdOutcome {
-            battery_id: "BAT0".into(),
-            start_percent: 75,
-            end_percent: 80,
-            verified: true,
-        }),
-    };
-    let restored = battery::Changed {
-        operation: None,
-        ..changed.clone()
-    };
     use notifications::Operation as Done;
     let names = answers! {
         snapshot::ReadSnapshot => [states, Snapshot {
@@ -370,29 +346,6 @@ fn every_answer_arrives_as_it_was_sent() {
         notifications::Snooze => [Done::Snooze { id: 42, until_unix_ms: 1_766_400_060_000 }];
         notifications::InvokeAction => [Done::InvokeAction { id: 42, action_key: "default".into() }];
         notifications::SendReply => [Done::Reply { id: 42 }];
-        battery::BatteryHistory => [examples::battery_history()];
-        battery::SetThresholds => [changed.clone()];
-        battery::SetProtection => [changed.clone()];
-        battery::ChargeOnce => [changed.clone()];
-        battery::SetChargingInhibited => [changed.clone()];
-        battery::StartCalibration => [changed.clone()];
-        battery::CancelCalibration => [changed];
-        battery::SetAlertPolicy => [restored];
-        operations::Start => [operation(None)];
-        operations::Status => [operation(Some(success(json!({"verified": true}))))];
-        operations::Cancel => [operation(None)];
-        profile::SetProfile => [profile.clone()];
-        profile::ResumeAutomatic => [profile.clone()];
-        profile::SetBatteryAware => [profile.clone()];
-        profile::SetActionEnabled => [profile];
-        sleep::Lock => accepted(Some(sleep::Action::Lock));
-        sleep::Suspend => accepted(Some(sleep::Action::Suspend));
-        sleep::Hibernate => accepted(Some(sleep::Action::Hibernate));
-        sleep::SetKeepAwake => accepted(None);
-        sleep::SetPolicy => [policy.clone()];
-        sleep::Idle => accepted(None);
-        sleep::CancelCritical => [policy.clone()];
-        sleep::SetCriticalPolicy => [policy];
     };
     let answered: BTreeSet<_> = names.into_iter().collect();
     assert_eq!(answered, methods().collect(), "an answer of every method");
@@ -434,7 +387,7 @@ fn a_call_is_read_as_it_was_written() {
         assert_eq!(called::<C>(&example), example, "{}", C::NAME);
     }
     // One of each kind: nothing, a few fields, a list, a tagged choice, and a form.
-    example::<sleep::Suspend>();
+    example::<notifications::TogglePanel>();
     example::<status::MediaOperation>();
     example::<activity::CreateItem>();
     example::<displays::EditProfiles>();
@@ -467,48 +420,6 @@ fn a_caller_may_leave_out_what_is_usual() {
     let params = json!({"streams": []});
     let params: snapshot::SnapshotParams = serde_json::from_value(params).unwrap();
     assert_eq!(params.streams, Some(vec![]), "nothing is not everything");
-}
-
-fn operation(response: Option<Value>) -> operations::Operation {
-    operations::Operation {
-        id: "battery-operation-1".into(),
-        state: match response {
-            Some(_) => operations::OperationState::Finished,
-            None => operations::OperationState::Running,
-        },
-        cancellation_requested: true,
-        response,
-        retention_ms: 300_000,
-    }
-}
-
-#[test]
-fn a_finished_operation_has_the_answer_of_its_method() {
-    let limited = battery::Changed {
-        battery: examples::battery(),
-        operation: Some(battery::ThresholdOutcome {
-            battery_id: "BAT0".into(),
-            start_percent: 75,
-            end_percent: 80,
-            verified: false,
-        }),
-    };
-    let reply = battery::SetProtection::reply(limited.clone());
-    let finished = operation(Some(success(reply)));
-    let changed = finished.result::<battery::SetProtection>();
-    assert_eq!(changed.unwrap().unwrap(), limited);
-
-    let unknown = operation(Some(error(ErrorCode::OutcomeUnknown, "Example")));
-    let Some(Err(WireError::Refused(refusal))) = unknown.result::<battery::SetProtection>() else {
-        panic!("{unknown:?}");
-    };
-    assert_eq!(
-        ErrorCode::parse(&refusal.code),
-        Some(ErrorCode::OutcomeUnknown)
-    );
-
-    let running = operation(None).result::<battery::SetProtection>();
-    assert!(running.is_none());
 }
 
 /// As a form has it: numbers as text, and what the daemon said about the display.

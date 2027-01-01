@@ -15,6 +15,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 
+[build-dependencies]
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
+
+[dev-dependencies]
+shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core", features = ["rules"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

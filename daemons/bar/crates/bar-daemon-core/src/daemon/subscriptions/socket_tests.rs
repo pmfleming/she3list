@@ -21,9 +21,7 @@ use bar_api::{
     API, Call, ClientMessage, ClientRequest, Component, ServerMessage, Snapshot, State, WireError,
     activity::{self, agenda},
     events::{Data, Event},
-    examples,
-    power::{battery, operations},
-    read_body, read_result,
+    examples, read_body, read_result,
     replies::{Cancelled, ErrorCode, RequestKind, Subscribed, read_snapshot},
     snapshot::{ReadSnapshot, SnapshotParams},
     status::{
@@ -243,8 +241,6 @@ async fn a_subscriber_gets_every_state_and_every_change() -> Result<(), WireErro
         .await?;
     let media = snapshot.media.as_deref();
     assert_eq!(media, Some(&examples::media()));
-    let battery = snapshot.battery.as_deref().unwrap();
-    assert_eq!(battery.devices, examples::battery().devices);
     let displays = &snapshot.display_policy.as_ref().unwrap().layout;
     assert_eq!(*displays, examples::display_policy().layout);
     for (stream, state) in states(snapshot) {
@@ -373,11 +369,6 @@ async fn a_refusal_says_by_its_code_why() {
         ("audio.adjust", json!({"delta_percent": 100_000}), ErrorCode::ValidationError),
         ("audio.adjust", json!({"delta_percent": 5}), ErrorCode::UnsupportedDomain),
         ("brightness.set", json!({"percent": 256}), ErrorCode::ValidationError),
-        ("battery.history", json!({"hours": 7}), ErrorCode::ValidationError),
-        ("battery.setThresholds", json!({"battery_id": "BAT0", "start_percent": 80, "end_percent": 60}), ErrorCode::ValidationError),
-        ("battery.operation.start", json!({"method": "battery.history", "params": {}}), ErrorCode::ValidationError),
-        ("battery.operation.status", json!({"operation_id": "x"}), ErrorCode::OperationNotFound),
-        ("battery.operation.cancel", json!({"operation_id": "x"}), ErrorCode::OperationNotFound),
         ("activity.queryRange", json!({"from_unix_ms": 2, "to_unix_ms": 1}), ErrorCode::ActivityQueryFailed),
         ("activity.queryRange", json!({"from_unix_ms": 2}), ErrorCode::ValidationError),
         ("todos.create", json!({"title": " "}), ErrorCode::TodoCreateFailed),
@@ -417,7 +408,6 @@ async fn a_method_of_a_connection_needs_one() {
         ("media.operation", "{"),
         ("search.query", "{}"),
         ("search.query", "{"),
-        ("battery.operation.start", "{}"),
     ] {
         let text = daemon.call_owned(method, params, None).await;
         let refusal = read_body::<Value>(API, &text).unwrap_err();
@@ -575,40 +565,6 @@ async fn the_settings_of_notifications_are_answered_as_they_are_kept() -> Result
         })
         .await?;
     assert!(state.sharing.unwrap().until_sharing_ends);
-    drop(peer);
-    socket.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_operation_of_the_battery_ends_with_the_answer_of_its_method() -> Result<(), WireError> {
-    let mut world = World::new().await;
-    publish(&world.state, full()).await;
-    let socket = world.serve().await;
-    let mut peer = Peer::connect(&socket).await;
-    // The method itself refuses these, before it reaches the hardware.
-    let start = operations::StartOperation {
-        method: battery::SetThresholds::NAME.into(),
-        params: Value::Null,
-    };
-    let started = peer.call::<operations::Start>(&start).await?;
-    assert_eq!(started.state, operations::OperationState::Running);
-    assert!(started.result::<battery::SetThresholds>().is_none());
-    let lookup = operations::LookupOperation {
-        operation_id: started.id.clone(),
-    };
-    let finished = loop {
-        let now = peer.call::<operations::Status>(&lookup).await?;
-        if now.state == operations::OperationState::Finished {
-            break now;
-        }
-        tokio::task::yield_now().await;
-    };
-    assert_eq!(finished.id, started.id);
-    assert!(!finished.cancellation_requested);
-    let refused = finished.result::<battery::SetThresholds>().unwrap();
-    let expected = ErrorCode::ValidationError.as_str();
-    assert_eq!(code(&refused.unwrap_err()), expected);
     drop(peer);
     socket.shutdown().await;
     Ok(())
@@ -819,12 +775,15 @@ async fn an_item_of_the_agenda_from_its_creation_to_its_receipt() -> Result<(), 
 }
 
 /// Every typed method, at each daemon that its declaration names. One that takes any
-/// parameters acts when it is sent, such as `powerSleep.suspend`; for these it is only
+/// parameters acts when it is sent, such as `displayFocus.reset`; for these it is only
 /// looked up who would serve them.
 #[tokio::test]
 async fn a_daemon_answers_every_method_that_its_types_give_it() {
     let unreadable = json!("text");
-    for component in Component::ALL {
+    // The methods of `power-daemon` are not lines of JSON any more.
+    let mut lines = Component::ALL.to_vec();
+    lines.retain(|it| *it != Component::Power);
+    for component in lines {
         let directory = tempfile::tempdir().unwrap();
         let state = StateStore::for_component(component);
         let api = ApiService::without_audio(
@@ -840,16 +799,11 @@ async fn a_daemon_answers_every_method_that_its_types_give_it() {
         for method in bar_api::methods() {
             let named = bar_api::method_sockets(method).contains(&component.name());
             assert_eq!(state.owns_method(method), named, "{method}");
-            // The daemon keeps the operations of the battery itself.
-            let operation = method.starts_with("battery.operation.");
-            if !operation {
-                let served = Route::find(component, method).is_some();
-                assert_eq!(served, named, "{method} at {}", component.name());
-            }
+            let served = Route::find(component, method).is_some();
+            assert_eq!(served, named, "{method} at {}", component.name());
             // `location.` asks the system bus before it refuses.
             let harmless = bar_api::check_params(method, unreadable.clone()).is_err()
                 && !method.starts_with("location.");
-            assert!(harmless || !operation, "{method}");
             if harmless {
                 let reply = peer.send(method, &unreadable).await;
                 let refusal = read_body::<Value>(API, &reply).expect_err(method);

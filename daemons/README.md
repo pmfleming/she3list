@@ -85,7 +85,7 @@ develop .#clip` adds the desktop programs for clip's live acceptance runs.
 
 ## Moving a daemon to the binary socket
 
-`app` was moved first. [The steps and the traps](../framework/docs/move-to-the-socket.md) are
+`app` was moved first, and the daemons of `bar` follow one after the other. [The steps and the traps](../framework/docs/move-to-the-socket.md) are
 with the framework.
 
 ## When a daemon ends with an error

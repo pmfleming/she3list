@@ -1,6 +1,8 @@
 //! Logind capability values combine support, authorization and inhibition.
 //! Never bypass inhibitors or prompt implicitly from an automatic action.
-use anyhow::{Result, bail};
+use anyhow::Result;
+use bar_api::power::sleep::NotBegun;
+use shelllist_daemon_tokio::frames::say;
 
 pub(crate) fn configurable(value: &str) -> bool {
     matches!(
@@ -28,8 +30,13 @@ pub(crate) fn limitation(value: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn require_authorized(value: &str) -> Result<()> {
-    if let Some(reason) = limitation(value) {
-        bail!("{value}: {reason}");
-    }
-    Ok(())
+    let Some(reason) = limitation(value) else {
+        return Ok(());
+    };
+    let why = match value {
+        "inhibited" | "inhibitor-blocked" => NotBegun::Inhibited,
+        "challenge" | "challenge-inhibitor-blocked" | "no" => NotBegun::NotAllowed,
+        _ => NotBegun::NotSupported,
+    };
+    Err(say(why, format!("{value}: {reason}")))
 }

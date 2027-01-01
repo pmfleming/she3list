@@ -1,99 +1,116 @@
-//! Changes of the battery that go on after their first answer. The daemon serves them
-//! beside the connection, which they belong to.
+//! Changes of the battery that may ask for a password, so their answer does not wait for the
+//! end.
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use shelllist_daemon_core::{Call, WireError, read_result};
+use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity, socket::Answer};
 
-use crate::API;
+use super::{
+    READ,
+    battery::{
+        BatteryRequest, Changed, InhibitionRequest, NotChanged, ProtectionRequest, ThresholdRequest,
+    },
+    examples,
+};
 
-/// A change that may ask for a password, so its answer does not wait for the end. `method`
-/// is one of those that change the battery, except `battery.setAlertPolicy`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartOperation {
-    pub method: String,
-    pub params: Value,
+/// Every change of the battery but the one of its alerts, which asks nobody. They are the
+/// methods of [`battery`](super::battery) with the same names, which never ask for a password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    SetThresholds(ThresholdRequest),
+    SetProtection(ProtectionRequest),
+    ChargeOnce(BatteryRequest),
+    SetChargingInhibited(InhibitionRequest),
+    StartCalibration(BatteryRequest),
+    CancelCalibration(BatteryRequest),
 }
 
+/// A started change. It belongs to the connection that started it. When that ends, it is
+/// cancelled, and forgotten as soon as it is known what became of the battery.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Operation {
+    pub id: String,
+    /// To cancel is a wish. What was already written stays.
+    pub cancellation_requested: bool,
+    /// `None` while it goes on. Then what the method of this change would have answered.
+    pub outcome: Option<Answer<Changed, NotChanged>>,
+}
+
+impl Operation {
+    #[must_use]
+    pub const fn is_over(&self) -> bool {
+        self.outcome.is_some()
+    }
+}
+
+/// How long after its end the daemon can still be asked about an operation.
+pub const KEPT: std::time::Duration = std::time::Duration::from_secs(300);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LookupOperation {
     pub operation_id: String,
 }
 
-/// A started change. It belongs to the connection that started it, and ends with it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Operation {
-    pub id: String,
-    pub state: OperationState,
-    /// To cancel is a wish. What was already written stays.
-    pub cancellation_requested: bool,
-    /// The whole answer of the method, when finished. See [`Self::result`].
-    pub response: Option<Value>,
-    /// How long after its end the daemon can still be asked about it.
-    pub retention_ms: u64,
-}
-
+/// Why a change was not started. Nothing happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OperationState {
-    Running,
-    Finished,
+pub enum NotStarted {
+    /// Another one goes on, perhaps of another connection. Also one that was cancelled does,
+    /// until it is known what became of the battery.
+    AnotherRuns,
 }
 
-impl Operation {
-    /// What `C`, the method that was started, gave. `None` while it runs.
-    pub fn result<C: Call>(&self) -> Option<Result<C::Result, WireError>>
-    where
-        C::Result: serde::de::DeserializeOwned,
-    {
-        let response = self.response.as_ref()?;
-        Some(read_result::<C>(API, &response.to_string()))
+/// The daemon knows no operation of this name that was begun on this connection. It was
+/// never there, it is too long ago, or it belongs to another connection. Read the state of the
+/// battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoOperation {
+    NotKnown,
+}
+
+const OPERATION: MethodPolicy = MethodPolicy {
+    ack_budget_ms: 1000,
+    ..MethodPolicy::new(ExecutionMode::Operation, Sensitivity::Effect, "battery")
+};
+const CANCEL: MethodPolicy =
+    MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, "battery");
+
+fn example() -> LookupOperation {
+    LookupOperation {
+        operation_id: "battery-operation-1".into(),
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct Reply {
-    operation: Operation,
-}
-
-fn reply(operation: Operation) -> Reply {
-    Reply { operation }
 }
 
 shelllist_daemon_core::declare_api! {
-    daemons: [crate::PowerDaemon];
-    reply: Reply;
-    Start {
-        name: "battery.operation.start", params: StartOperation, result: Operation, handler: start,
-        reply: reply, response_key: "operation",
-        example: StartOperation {
-            method: "battery.setProtection".into(), params: json!({"battery_id": "BAT0", "enabled": true}),
-        },
-        registry: json!({
-            "params": {"method": "battery.setProtection", "params": {"battery_id": "BAT0", "enabled": true}},
-            "result": "operation",
-            "execution": {
-                "mode": "operation", "ack_budget_ms": 1000, "budget_ms": 300000,
-                "owner_scoped": true, "replay": "never",
-            },
-        }),
+    on: socket;
+    daemons: [super::PowerDaemon];
+    table: 2;
+    methods {
+        /// Answers when the change is begun. What becomes of it comes after the answer. After
+        /// five minutes the daemon cancels it.
+        Start {
+            name: "battery.operation.start", params: Change, result: Operation,
+            refuses: NotStarted, then: Going, handler: start, policy: OPERATION,
+            example: Change::SetProtection(ProtectionRequest {
+                battery_id: Some("BAT0".into()), enabled: true, start_percent: None,
+                end_percent: None,
+            }),
+            result_example: examples::operation(),
+        }
+        Status {
+            name: "battery.operation.status", params: LookupOperation, result: Operation,
+            refuses: NoOperation, handler: status, policy: READ, example: example(),
+        }
+        /// Says that it shall end, and does not wait for that. It is no way back.
+        Cancel {
+            name: "battery.operation.cancel", params: LookupOperation, result: Operation,
+            refuses: NoOperation, handler: cancel, policy: CANCEL, example: example(),
+        }
     }
-    Status {
-        name: "battery.operation.status", params: LookupOperation, result: Operation, handler: status,
-        reply: reply, response_key: "operation",
-        example: LookupOperation { operation_id: "battery-operation-1".into() },
-        registry: json!({
-            "params": {"operation_id": "battery-operation-1"}, "result": "operation",
-        }),
-    }
-    Cancel {
-        name: "battery.operation.cancel", params: LookupOperation, result: Operation, handler: cancel,
-        reply: reply, response_key: "operation",
-        example: LookupOperation { operation_id: "battery-operation-1".into() },
-        registry: json!({
-            "params": {"operation_id": "battery-operation-1"}, "result": "operation",
-            "cancellation": "intent-not-rollback",
-        }),
+    streams {
+        /// One operation that was begun on this connection, from how it is now to its end. The
+        /// part is its `id`.
+        Going {
+            name: "battery.operation", part: String, part_example: "battery-operation-1".into(),
+            state: Operation, refuses: NoOperation, handler: going,
+            example: examples::operation(),
+        }
     }
 }

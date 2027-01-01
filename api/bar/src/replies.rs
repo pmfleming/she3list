@@ -45,31 +45,11 @@ codes! {
     LocationError = "location-error",
     /// Of every method `agenda.*`, also when its parameters are wrong.
     AgendaError = "agenda-error",
-    /// The state could not be read after a change that may have been made.
-    BatteryRefreshFailed = "battery-refresh-failed",
-    BatteryConfigFailed = "battery-config-failed",
-    BatteryStateFailed = "battery-state-failed",
-    BatteryUnavailable = "battery-unavailable",
-    BatteryNotPlugged = "battery-not-plugged",
-    BatteryProtectionUnsupported = "battery-protection-unsupported",
-    BatteryOperationUnsupported = "battery-operation-unsupported",
-    BatteryOperationActive = "battery-operation-active",
-    BatteryOperationInactive = "battery-operation-inactive",
-    BatteryOperationFailed = "battery-operation-failed",
-    PowerProfileOperationFailed = "power-profile-operation-failed",
-    PowerSleepOperationFailed = "power-sleep-operation-failed",
-    KeepAwakeFailed = "keep-awake-failed",
-    AutomaticSleepFailed = "automatic-sleep-failed",
-    SleepPolicyFailed = "sleep-policy-failed",
-    CriticalBatteryPolicyFailed = "critical-battery-policy-failed",
-    CriticalBatteryCancelFailed = "critical-battery-cancel-failed",
     /// Of `displayLayout.*` and `displayProfiles.set`, also when the parameters are wrong.
     DisplayLayoutFailed = "display-layout-failed",
     /// Of `displayFocus.*`, also when the parameters are wrong.
     DisplayFocusFailed = "display-focus-failed",
     DisplayPolicyFailed = "display-policy-failed",
-    OperationActive = "operation-active",
-    OperationNotFound = "operation-not-found",
     /// It may have been done or not. Read the state before trying again.
     OutcomeUnknown = "outcome-unknown",
     ActivityQueryFailed = "activity-query-failed",

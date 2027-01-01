@@ -1,6 +1,8 @@
 use std::{os::unix::process::CommandExt, path::Path};
 
 use anyhow::{Context, Result, bail};
+use bar_api::power::sleep::NotBegun;
+use shelllist_daemon_tokio::frames::say;
 
 use super::{PolicyRules, SleepProfile, load, plugged};
 
@@ -207,11 +209,13 @@ pub(super) fn validate_episode(
     current_episode: u64,
     idle: bool,
 ) -> Result<()> {
-    anyhow::ensure!(
-        generation == current && episode == current_episode && idle,
-        "idle episode ended, was inhibited, or its process/countdown changed; sleep cancelled"
-    );
-    Ok(())
+    if generation == current && episode == current_episode && idle {
+        return Ok(());
+    }
+    Err(say(
+        NotBegun::NotIdle,
+        "idle episode ended, was inhibited, or its process/countdown changed; sleep cancelled",
+    ))
 }
 
 pub(crate) async fn run(config: &Path, executable: &Path) -> Result<()> {

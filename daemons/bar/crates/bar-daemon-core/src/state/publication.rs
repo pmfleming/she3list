@@ -1,5 +1,5 @@
 //! Publication identity belongs to the snapshot commit lock, never a writer.
-use bar_api::publication::{MAX_REVISION, Publication};
+use bar_api::published::Publication;
 
 /// A random name that no other start of a daemon has.
 pub(crate) fn epoch() -> String {
@@ -20,15 +20,5 @@ pub(crate) fn first() -> Publication {
     Publication {
         epoch: epoch(),
         revision: 1,
-        previous_epoch: None,
-    }
-}
-
-pub(crate) fn advance(publication: &mut Publication) {
-    if publication.revision == MAX_REVISION {
-        publication.previous_epoch = Some(std::mem::replace(&mut publication.epoch, epoch()));
-        publication.revision = 1;
-    } else {
-        publication.revision += 1;
     }
 }

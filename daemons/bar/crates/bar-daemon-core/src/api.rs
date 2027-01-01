@@ -8,7 +8,7 @@ use crate::{
     protocol,
     state::StateStore,
 };
-use bar_api::{SnapshotParams, displays, power, status, stream};
+use bar_api::{SnapshotParams, displays, status, stream};
 use serde_json::Value;
 
 macro_rules! request {
@@ -32,19 +32,14 @@ macro_rules! answer {
 }
 
 mod activity;
-mod battery;
 mod display;
 mod effects;
 mod notifications;
-mod sleep;
 #[cfg(test)]
 mod tests;
 mod updates;
 
-use self::{
-    activity::ActivityApi, battery::BatteryApi, effects::DesktopEffects,
-    notifications::NotificationApi,
-};
+use self::{activity::ActivityApi, effects::DesktopEffects, notifications::NotificationApi};
 
 #[cfg(test)]
 pub(crate) const BUS_NAME: &str = "org.laufan.BarStatusDaemon";
@@ -56,7 +51,6 @@ pub(crate) struct ApiService {
     /// (in-process tests).
     owner: Option<Component>,
     activity: Option<ActivityApi>,
-    battery: BatteryApi,
     effects: DesktopEffects,
     notifications: NotificationApi,
 }
@@ -73,7 +67,6 @@ impl ApiService {
             activity: activity
                 .into()
                 .map(|activity| ActivityApi::new(state.clone(), activity)),
-            battery: BatteryApi::new(state.clone()),
             effects: DesktopEffects::new(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
             owner: None,
@@ -90,7 +83,6 @@ impl ApiService {
     ) -> Self {
         Self {
             activity: activity.map(|activity| ActivityApi::new(state.clone(), activity)),
-            battery: BatteryApi::new(state.clone()),
             effects: DesktopEffects::without_audio(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
             owner: None,
@@ -176,21 +168,12 @@ impl ApiService {
         self.dispatch_for(owner, method, params).await
     }
 
-    pub(crate) async fn dispatch_power(&self, method: &str, params: Value) -> Value {
-        self.dispatch_for(Component::Power, method, params).await
-    }
-
     async fn answer(&self, route: Route, method: &str, params: Value) -> Value {
         match route {
             Route::Snapshot => self.snapshot(params).await,
             Route::Status => answer!(status, &self.effects, method, params),
             Route::RefreshUpdates => self.effects.updates_refresh().await,
             Route::Updates => updates::dispatch(method, params).await,
-            Route::Battery => answer!(power::battery, &self.battery, method, params),
-            Route::PowerProfile => answer!(power::profile, &self.effects, method, params),
-            Route::Sleep => {
-                answer!(power::sleep, &sleep::SleepApi(&self.state), method, params)
-            }
             Route::FocusWorkspace => self.effects.focus_workspace(params).await,
             Route::Workspace => {
                 self.state
@@ -215,9 +198,6 @@ pub(crate) enum Route {
     Status,
     RefreshUpdates,
     Updates,
-    Battery,
-    PowerProfile,
-    Sleep,
     FocusWorkspace,
     Workspace,
     Displays,
@@ -235,9 +215,6 @@ impl Route {
             Component::Bar if is(status::METHODS) => Self::Status,
             Component::Bar if method == "updates.refresh" => Self::RefreshUpdates,
             Component::Bar if is(updates::METHODS) => Self::Updates,
-            Component::Power if is(power::battery::METHODS) => Self::Battery,
-            Component::Power if is(power::profile::METHODS) => Self::PowerProfile,
-            Component::Power if is(power::sleep::METHODS) => Self::Sleep,
             Component::Compositor if method == "workspace.focus" => Self::FocusWorkspace,
             Component::Compositor if method.starts_with("workspace.") => Self::Workspace,
             Component::Compositor if is(displays::METHODS) => Self::Displays,

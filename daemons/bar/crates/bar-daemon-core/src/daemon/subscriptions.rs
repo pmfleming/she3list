@@ -18,7 +18,6 @@ use crate::{
 pub(super) struct BarDaemon {
     boundary: shelllist_daemon_tokio::ServiceBoundary,
     api: Arc<ApiService>,
-    operations: super::battery_operations::Operations,
     search: super::search::Search,
     state: StateStore,
     pub(super) subscriptions: Arc<OwnedTaskRegistry>,
@@ -38,7 +37,6 @@ impl BarDaemon {
                 16 * 1024 * 1024,
             ),
             api: Arc::new(api),
-            operations: super::battery_operations::Operations::default(),
             search: super::search::Search::default(),
             state,
             subscriptions: Arc::new(OwnedTaskRegistry::default()),
@@ -94,23 +92,6 @@ impl BarDaemon {
             Ok(value) => value,
             Err(error) => return protocol::invalid_params_json(&error).to_string(),
         };
-        if matches!(
-            method,
-            "battery.operation.start" | "battery.operation.status" | "battery.operation.cancel"
-        ) {
-            let Some(owner) = lifetime.as_ref() else {
-                return error(
-                    ErrorCode::OwnerRequired,
-                    "operation requires a transport owner",
-                )
-                .to_string();
-            };
-            return admitted.encode(
-                &self
-                    .operations
-                    .call(method, params, owner, self.api.clone()),
-            );
-        }
         let api = self.api.clone();
         let method = method.to_owned();
         let call = async move { api.dispatch(&method, params).await };
@@ -202,7 +183,6 @@ impl BarDaemon {
             params_json,
             header.sender().map(|name| {
                 Owner::bus(
-                    connection,
                     name.to_string(),
                     self.subscriptions.owner_monitor(connection),
                 )
@@ -218,7 +198,6 @@ impl BarDaemon {
     ) -> String {
         let owner = header.sender().map(|name| {
             Owner::bus(
-                emitter.connection(),
                 name.to_string(),
                 self.subscriptions.owner_monitor(emitter.connection()),
             )
@@ -340,7 +319,7 @@ mod tests {
                 state.clone(),
                 emitter.into(),
                 format!("sub-{n}"),
-                vec![protocol::stream::BATTERY.into()],
+                vec![protocol::stream::OSD_HARDWARE.into()],
             )));
         }
         let mut next = async || {
@@ -349,18 +328,18 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let (stream, text): (String, String) = message.body().deserialize().unwrap();
-            assert_eq!(stream, protocol::stream::BATTERY);
+            assert_eq!(stream, protocol::stream::OSD_HARDWARE);
             serde_json::from_str::<Value>(&text).unwrap()
         };
         for _ in 0..SUBSCRIBERS {
             assert_eq!(next().await["event"], "subscribed");
         }
         // Observes the same publication, without writing it.
-        let mut observer = state.subscribe_domains(&[protocol::stream::BATTERY]);
+        let mut observer = state.subscribe_domains(&[protocol::stream::OSD_HARDWARE]);
         state
-            .update_battery(crate::model::BatteryState {
+            .update_osd_hardware(crate::model::OsdHardwareState {
                 available: true,
-                percentage: 42,
+                keyboard_backlight_percent: Some(42),
                 ..Default::default()
             })
             .await;
@@ -368,7 +347,7 @@ mod tests {
         for _ in 0..SUBSCRIBERS {
             let event = next().await;
             assert_eq!(event["event"], "changed");
-            assert_eq!(event["data"]["percentage"], 42);
+            assert_eq!(event["data"]["keyboard_backlight_percent"], 42);
             seen.insert(event["subscription_id"].as_str().unwrap().to_owned());
         }
         assert_eq!(
@@ -412,7 +391,7 @@ mod tests {
             emitter.into(),
             "test-sub".into(),
             vec![
-                protocol::stream::BATTERY.into(),
+                protocol::stream::OSD_HARDWARE.into(),
                 protocol::stream::NOTIFICATION_ACTIVE.into(),
             ],
         ));
@@ -437,9 +416,9 @@ mod tests {
                 .await;
         }
         state
-            .update_battery(crate::model::BatteryState {
+            .update_osd_hardware(crate::model::OsdHardwareState {
                 available: true,
-                percentage: 42,
+                keyboard_backlight_percent: Some(42),
                 ..Default::default()
             })
             .await;
@@ -449,12 +428,12 @@ mod tests {
             .unwrap();
         let (stream, encoded): (String, String) = message.body().deserialize().unwrap();
         let value: Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(stream, protocol::stream::BATTERY);
+        assert_eq!(stream, protocol::stream::OSD_HARDWARE);
         assert_eq!(
             value["event"], "changed",
-            "audio burst cannot send gaps to battery/notification consumers"
+            "audio burst cannot send gaps to hardware/notification consumers"
         );
-        assert_eq!(value["data"]["percentage"], 42);
+        assert_eq!(value["data"]["keyboard_backlight_percent"], 42);
         assert!(
             timeout(Duration::from_millis(20), signals.next())
                 .await

@@ -63,9 +63,7 @@ pub(super) async fn listen(
     component: crate::component::Component,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the bar socket"))?;
-    JsonlListener::bind(std::path::Path::new(&runtime), component.name())
+    JsonlListener::bind(&crate::paths::runtime_dir()?, component.name())
         .await?
         .serve(
             Arc::new(Service::new(&connection).await?),

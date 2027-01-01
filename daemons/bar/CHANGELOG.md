@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Speak typed messages on a binary socket in `power-daemon`, without JSON, and without a name of
+  its own on the bus. Old callers of its lines and of `org.laufan.BarPowerDaemon` get nothing.
+
 - Take the types of most messages from the new crate `bar-api`, which callers in Rust
   use too. Nothing on the wire changes.
 

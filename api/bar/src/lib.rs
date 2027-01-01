@@ -80,15 +80,15 @@ pub mod notifications;
 pub mod params;
 pub mod power;
 pub mod publication;
+pub mod published;
 pub mod replies;
 pub mod snapshot;
 pub mod status;
 pub mod stream;
 
-pub use component::{
-    ActivityDaemon, BarDaemon, Component, CompositorDaemon, NotificationDaemon, PowerDaemon,
-};
+pub use component::{ActivityDaemon, BarDaemon, Component, CompositorDaemon, NotificationDaemon};
 pub use params::NoParams;
+pub use power::PowerDaemon;
 pub use publication::{Publication, Published};
 pub use shelllist_daemon_core::{
     ApiError, Call, CallError, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind,
@@ -98,6 +98,11 @@ pub use snapshot::{ReadSnapshot, Snapshot, SnapshotParams, State};
 
 use serde_json::Value;
 use shelllist_daemon_core::{ApiIdentity, MethodPolicy};
+
+shelllist_daemon_core::on_socket! {
+    tables: [power, power::battery, power::operations, power::profile, power::sleep];
+    sources: ["src/power", "src/published.rs"];
+}
 
 pub const NAME: &str = "bar-api";
 pub const VERSION: u8 = shelllist_daemon_core::CONTRACT_VERSION as u8;
@@ -152,14 +157,4 @@ macro_rules! modules {
     };
 }
 
-modules!(
-    snapshot,
-    status,
-    activity,
-    displays,
-    notifications,
-    power::battery,
-    power::operations,
-    power::profile,
-    power::sleep
-);
+modules!(snapshot, status, activity, displays, notifications);

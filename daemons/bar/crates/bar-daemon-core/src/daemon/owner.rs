@@ -5,39 +5,17 @@ use shelllist_daemon_tokio::{OwnerLossMonitor, SocketSession};
 pub(super) enum Owner {
     Bus {
         name: String,
-        namespace: String,
         monitor: OwnerLossMonitor,
     },
     Socket(SocketSession),
 }
 impl Owner {
-    pub(super) fn bus(
-        connection: &zbus::Connection,
-        name: String,
-        monitor: OwnerLossMonitor,
-    ) -> Self {
-        Self::Bus {
-            name,
-            namespace: format!(
-                "{}-{}",
-                connection.server_guid(),
-                connection
-                    .unique_name()
-                    .map(|n| n.as_str())
-                    .unwrap_or("peer")
-            ),
-            monitor,
-        }
+    pub(super) const fn bus(name: String, monitor: OwnerLossMonitor) -> Self {
+        Self::Bus { name, monitor }
     }
     pub(super) fn name(&self) -> &str {
         match self {
             Self::Bus { name, .. } => name,
-            Self::Socket(session) => session.owner(),
-        }
-    }
-    pub(super) fn namespace(&self) -> &str {
-        match self {
-            Self::Bus { namespace, .. } => namespace,
             Self::Socket(session) => session.owner(),
         }
     }

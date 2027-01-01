@@ -16,14 +16,6 @@ pub const MEDIA: &str = "media.changed";
 pub const AUDIO: &str = "audio.changed";
 /// Backlight state changed.
 pub const BRIGHTNESS: &str = "brightness.changed";
-/// Battery state changed.
-pub const BATTERY: &str = "battery.changed";
-/// Power profile state changed.
-pub const POWER_PROFILE: &str = "power-profile.changed";
-/// Sleep capability or inhibitor state changed.
-pub const POWER_SLEEP: &str = "power-sleep.changed";
-/// Automatic sleep profiles or their runtime status changed.
-pub const SLEEP_POLICY: &str = "sleep-policy.changed";
 /// Laptop display preference or docking recovery status changed.
 pub const DISPLAY_POLICY: &str = "display-policy.changed";
 /// Keyboard LED, keyboard backlight, or privacy hardware state changed.
@@ -64,9 +56,9 @@ const fn ordered(stream: Stream) -> Stream {
     }
 }
 
-static ALL: [Stream; 18] = TABLE;
-const TABLE: [Stream; 18] = {
-    use Component::{Activity, Bar, Compositor, Notifications, Power};
+static ALL: [Stream; 14] = TABLE;
+const TABLE: [Stream; 14] = {
+    use Component::{Activity, Bar, Compositor, Notifications};
     [
         state(THEME, "theme", Bar),
         state(ACTIVITY, "activity", Activity),
@@ -76,10 +68,6 @@ const TABLE: [Stream; 18] = {
         state(MEDIA, "media", Bar),
         state(AUDIO, "audio", Bar),
         state(BRIGHTNESS, "brightness", Bar),
-        ordered(state(BATTERY, "battery", Power)),
-        state(POWER_PROFILE, "power_profile", Power),
-        ordered(state(POWER_SLEEP, "power_sleep", Power)),
-        state(SLEEP_POLICY, "sleep_policy", Power),
         state(DISPLAY_POLICY, "display_policy", Compositor),
         ordered(state(OSD_HARDWARE, "osd_hardware", Bar)),
         state(NOTIFICATIONS, "notifications", Notifications),

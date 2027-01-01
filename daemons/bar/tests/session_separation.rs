@@ -1,6 +1,11 @@
 //! Process ownership and failure isolation on a private D-Bus and private runtime.
 use anyhow::{Context, Result, ensure};
-use std::{os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration};
+#[path = "session/power.rs"]
+mod power;
+mod support;
+use bar_api::power::{PowerDaemon, Snapshot};
+use std::{path::Path, process::Stdio, time::Duration};
+use support::{Session, no};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -17,74 +22,8 @@ impl Timedate {
     }
 }
 
-struct Session {
-    root: tempfile::TempDir,
-    _bus: Child,
-    address: String,
-    connection: zbus::Connection,
-}
+/// A daemon that still has its name on the bus, and lines of JSON behind it.
 impl Session {
-    async fn new() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        std::fs::create_dir(root.path().join("run"))?;
-        std::fs::set_permissions(
-            root.path().join("run"),
-            std::fs::Permissions::from_mode(0o700),
-        )?;
-        let mut bus = Command::new("dbus-daemon")
-            .args([
-                "--config-file",
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/test_support/dbus-session.conf"
-                ),
-                "--nofork",
-                "--print-address=1",
-            ])
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let address = timeout(
-            Duration::from_secs(5),
-            BufReader::new(bus.stdout.take().context("bus stdout")?)
-                .lines()
-                .next_line(),
-        )
-        .await??
-        .context("bus address")?;
-        let connection = zbus::connection::Builder::address(address.as_str())
-            .method_timeout(Duration::from_secs(5))
-            .build()
-            .await?;
-        Ok(Self {
-            root,
-            _bus: bus,
-            address,
-            connection,
-        })
-    }
-    fn start(&self, binary: &Path) -> Result<Child> {
-        Ok(Command::new(binary)
-            .arg("daemon")
-            .env_clear()
-            .env("HOME", self.root.path())
-            .env("XDG_RUNTIME_DIR", self.root.path().join("run"))
-            .env("XDG_STATE_HOME", self.root.path().join("state"))
-            .env("XDG_CONFIG_HOME", self.root.path().join("config"))
-            .env("XDG_DATA_HOME", self.root.path().join("data"))
-            .env("XDG_CACHE_HOME", self.root.path().join("cache"))
-            .env(
-                "BAR_DAEMON_BACKLIGHT_ROOT",
-                self.root.path().join("backlight"),
-            )
-            .env("BAR_DAEMON_UPDATE_DESKTOP", "0")
-            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
-            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.address)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?)
-    }
     async fn ready(&self, bus: &str) -> Result<()> {
         let proxy = zbus::Proxy::new(
             &self.connection,
@@ -175,21 +114,12 @@ async fn power_remains_available_after_notification_owner_dies() -> Result<()> {
     let mut notifications = session.start(Path::new(env!("CARGO_BIN_EXE_notification-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
     session.ready("org.laufan.BarNotificationDaemon").await?;
-    session.ready("org.laufan.BarPowerDaemon").await?;
-    let before = session.snapshot("org.laufan.BarPowerDaemon").await?;
+    let mut panel = session.peer(PowerDaemon).await?;
+    panel.call::<Snapshot>(&()).await?.map_err(no)?;
     assert_no_audio_controller(&power)?;
-    ensure!(before["ok"] == true, "{before}");
-    ensure!(
-        before["data"]["snapshot"]
-            .as_object()
-            .context("power snapshot")?
-            .len()
-            == 4
-    );
     ensure!(!session.root.path().join("state/bar-daemon/agenda").exists());
     notifications.kill().await?;
-    let after = session.snapshot("org.laufan.BarPowerDaemon").await?;
-    ensure!(after["ok"] == true, "{after}");
+    panel.call::<Snapshot>(&()).await?.map_err(no)?;
     ensure!(
         power.try_wait()?.is_none(),
         "power stopped with notifications"
@@ -199,12 +129,13 @@ async fn power_remains_available_after_notification_owner_dies() -> Result<()> {
 }
 
 #[tokio::test]
-async fn compositor_owner_rejects_power_calls_and_its_death_leaves_power_available() -> Result<()> {
+async fn compositor_owner_rejects_foreign_calls_and_its_death_leaves_power_available() -> Result<()>
+{
     let session = Session::new().await?;
     let mut compositor = session.start(Path::new(env!("CARGO_BIN_EXE_compositor-daemon")))?;
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
     session.ready("org.laufan.BarCompositorDaemon").await?;
-    session.ready("org.laufan.BarPowerDaemon").await?;
+    let mut panel = session.peer(PowerDaemon).await?;
     let state = session.snapshot("org.laufan.BarCompositorDaemon").await?;
     ensure!(
         state["data"]["snapshot"]
@@ -221,13 +152,13 @@ async fn compositor_owner_rejects_power_calls_and_its_death_leaves_power_availab
     )
     .await?;
     let reply: String = proxy
-        .call("Call", &("powerProfile.set", "{\"profile\":\"balanced\"}"))
+        .call("Call", &("media.operation", "{\"operation\":\"pause\"}"))
         .await?;
     ensure!(serde_json::from_str::<serde_json::Value>(&reply)?["ok"] == false);
-    let reply: String = proxy.call("Subscribe", &(vec!["battery.changed"],)).await?;
+    let reply: String = proxy.call("Subscribe", &(vec!["audio.changed"],)).await?;
     ensure!(serde_json::from_str::<serde_json::Value>(&reply)?["ok"] == false);
     compositor.kill().await?;
-    ensure!(session.snapshot("org.laufan.BarPowerDaemon").await?["ok"] == true);
+    panel.call::<Snapshot>(&()).await?.map_err(no)?;
     ensure!(power.try_wait()?.is_none());
     power.kill().await?;
     Ok(())
@@ -250,8 +181,8 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     let mut power = session.start(Path::new(env!("CARGO_BIN_EXE_power-daemon")))?;
     session.ready("org.laufan.BarStatusDaemon").await?;
     session.snapshot("org.laufan.BarStatusDaemon").await?;
-    session.ready("org.laufan.BarPowerDaemon").await?;
-    let before = session.snapshot("org.laufan.BarPowerDaemon").await?;
+    let mut panel = session.peer(PowerDaemon).await?;
+    let before = panel.call::<Snapshot>(&()).await?.map_err(no)?;
     assert_no_audio_controller(&power)?;
     ensure!(!session.root.path().join("state/bar-daemon/agenda").exists());
     let mut activity = session.start(Path::new(env!("CARGO_BIN_EXE_activity-daemon")))?;
@@ -294,11 +225,8 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
         restarted["data"]["snapshot"]["activity"]["_publication"]["epoch"]
             != initial["data"]["snapshot"]["activity"]["_publication"]["epoch"]
     );
-    let after = session.snapshot("org.laufan.BarPowerDaemon").await?;
-    ensure!(
-        after["data"]["snapshot"]["battery"]["_publication"]["epoch"]
-            == before["data"]["snapshot"]["battery"]["_publication"]["epoch"]
-    );
+    let after = panel.call::<Snapshot>(&()).await?.map_err(no)?;
+    ensure!(after.battery.publication.epoch == before.battery.publication.epoch);
     ensure!(bar.try_wait()?.is_none() && power.try_wait()?.is_none());
     replacement.kill().await?;
     power.kill().await?;

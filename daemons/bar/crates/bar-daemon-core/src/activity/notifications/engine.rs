@@ -1067,17 +1067,11 @@ impl NotificationEngine {
     }
 
     pub(crate) async fn run_routes(self: Arc<Self>) {
-        let mut events = self
-            .state
-            .subscribe_domains(&[crate::protocol::stream::WORKSPACES]);
+        let mut changes = self.state.changes(&[crate::protocol::stream::WORKSPACES]);
         loop {
-            match events.recv().await {
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let _mutation = self.mutations.lock().await;
-                    self.publish_summary().await;
-                }
-            }
+            changes.next().await;
+            let _mutation = self.mutations.lock().await;
+            self.publish_summary().await;
         }
     }
 

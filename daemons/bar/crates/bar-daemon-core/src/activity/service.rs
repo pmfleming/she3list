@@ -307,7 +307,7 @@ impl ActivityService {
     }
 
     async fn monitor_sources(self: Arc<Self>) {
-        let mut events = self.state.subscribe_domains(&[
+        let mut changes = self.state.changes(&[
             crate::protocol::stream::TIMEZONE,
             crate::protocol::stream::POWER_SLEEP,
         ]);
@@ -319,19 +319,17 @@ impl ActivityService {
         loop {
             tokio::select! {
                 _ = refresh.tick() => self.spawn_refresh(),
-                event = events.recv() => match event {
-                    Ok(event) if event.stream == crate::protocol::stream::TIMEZONE => {
+                stream = changes.next() => {
+                    if stream == crate::protocol::stream::TIMEZONE {
                         self.record_accepted().await;
                         self.publish_state(None).await;
                         // A new unsaved current location needs its own forecast.
                         if self.current_forecast_missing().await {
                             self.spawn_refresh();
                         }
+                    } else {
+                        self.publish_clock(chrono::Utc::now()).await;
                     }
-                    Ok(event) if event.stream == crate::protocol::stream::POWER_SLEEP => self.publish_clock(chrono::Utc::now()).await,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.publish_state(None).await,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => {},
                 }
             }
         }

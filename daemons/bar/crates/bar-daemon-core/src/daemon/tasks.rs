@@ -68,15 +68,6 @@ impl MonitorTasks {
         domains: &'static [&'static str],
         future: impl Future<Output = ()> + Send + 'static,
     ) {
-        // A monitor without published domains feeds component-internal state
-        // (for example the display power context) and always runs.
-        if !domains.is_empty()
-            && !domains
-                .iter()
-                .any(|domain| self.component.owns_stream(domain))
-        {
-            return;
-        }
         let restart = matches!(
             self.component,
             crate::component::Component::Bar
@@ -123,13 +114,7 @@ impl MonitorTasks {
         tasks.add("updates", &[UPDATES], updates::monitor(state));
         tasks
     }
-    pub(super) fn power(
-        Inputs {
-            state,
-            notifications,
-            ..
-        }: Inputs,
-    ) -> Self {
+    pub(super) fn power(state: StateStore, notifications: &NotificationService) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add(
             "battery",
@@ -251,34 +236,8 @@ impl MonitorTasks {
 
 #[cfg(test)]
 mod tests {
-    use super::{MonitorTasks, supervise};
-    use crate::{component::Component, model::AudioState, protocol::stream, state::StateStore};
-
-    #[tokio::test]
-    async fn monitors_without_published_domains_still_start() {
-        let tasks = MonitorTasks::empty(StateStore::for_component(Component::Compositor));
-        let (started, ran) = tokio::sync::oneshot::channel();
-        tasks.add("internal", &[], async move {
-            let _ = started.send(());
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(1), ran)
-            .await
-            .expect("domainless monitor was never spawned")
-            .unwrap();
-        tasks.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn monitors_for_foreign_domains_are_skipped() {
-        let tasks = MonitorTasks::empty(StateStore::for_component(Component::Compositor));
-        let (started, mut ran) = tokio::sync::oneshot::channel();
-        tasks.add("foreign", &[stream::BATTERY], async move {
-            let _ = started.send(());
-        });
-        tokio::task::yield_now().await;
-        assert!(ran.try_recv().is_err());
-        tasks.shutdown().await;
-    }
+    use super::supervise;
+    use crate::{model::AudioState, protocol::stream, state::StateStore};
 
     #[tokio::test]
     async fn safe_owner_failure_requests_restart_after_publishing_unavailable() {
@@ -315,7 +274,7 @@ mod tests {
                 })
                 .await;
             let mut audio = state.subscribe_domains(&[stream::AUDIO]);
-            let mut battery = state.subscribe_domains(&[stream::BATTERY]);
+            let mut other = state.subscribe_domains(&[stream::BRIGHTNESS]);
             supervise(state.clone(), "audio", &[stream::AUDIO], None, async move {
                 assert!(!panic, "injected monitor panic");
             })
@@ -328,7 +287,7 @@ mod tests {
                     .unwrap()
                     .contains(if panic { "panicked" } else { "exited" })
             );
-            assert!(battery.try_recv().is_err(), "unrelated domain is untouched");
+            assert!(other.try_recv().is_err(), "unrelated domain is untouched");
             assert!(!state.snapshot().await.audio.available);
             assert!(!state.read(|s| s.audio.available).await);
             let reply = state.fence_reply(crate::api::success(serde_json::json!({

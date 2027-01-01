@@ -35,8 +35,8 @@ async fn snapshots_events_health_and_effect_observations_share_only_atomic_publi
         42
     );
     assert_eq!(
-        initial.publications[stream::BATTERY],
-        captured.publications[stream::BATTERY]
+        initial.publications[stream::BRIGHTNESS],
+        captured.publications[stream::BRIGHTNESS]
     );
     let receipt = crate::api::success(json!({"audio": {"volume_percent":42}, "acknowledged":true}));
     let reconciled = store.reconcile_reply(receipt.clone()).await;
@@ -58,71 +58,9 @@ async fn snapshots_events_health_and_effect_observations_share_only_atomic_publi
     );
 }
 
-#[tokio::test]
-async fn rollover_lineage_survives_coalescing_and_new_stores_have_new_epochs() {
-    let store = StateStore::default();
-    let old_epoch = store.snapshot().await.publications[stream::AUDIO]
-        .epoch
-        .clone();
-    store
-        .snapshot
-        .write()
-        .await
-        .publications
-        .get_mut(stream::AUDIO)
-        .unwrap()
-        .revision = bar_api::publication::MAX_REVISION;
-    let mut events = store.subscribe_domains(&[stream::AUDIO]);
-    for percent in [1, 2] {
-        store
-            .update_audio(AudioState {
-                volume_percent: percent,
-                ..Default::default()
-            })
-            .await;
-    }
-    let event = events.try_recv().unwrap();
-    assert_eq!(event.data["_publication"]["previous_epoch"], old_epoch);
-    assert_eq!(event.data["_publication"]["revision"], 2);
-    assert_ne!(event.data["_publication"]["epoch"], old_epoch);
-    assert_ne!(
-        StateStore::default().snapshot().await.publications[stream::AUDIO].epoch,
-        old_epoch
-    );
-}
-
-#[tokio::test]
-async fn bounded_transition_lag_recovers_current_state_not_missing_edges() {
-    let store = StateStore::default();
-    let mut events = store.subscribe_domains(&[stream::BATTERY]);
-    for n in 0..300 {
-        store
-            .update_battery(BatteryState {
-                percentage: (n % 100) as u8,
-                ..Default::default()
-            })
-            .await;
-    }
-    assert!(matches!(
-        events.try_recv(),
-        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-    ));
-    let (baseline, _) = store
-        .snapshot_and_subscribe_domains(&[stream::BATTERY])
-        .await;
-    let current =
-        read_wire::Event::subscribed(stream::BATTERY, "new-subscription", &baseline).into_value();
-    assert_eq!(current["event"], "subscribed");
-    assert_eq!(current["data"]["percentage"], 99);
-    assert_eq!(
-        current["data"]["_publication"],
-        serde_json::to_value(&baseline.publications[stream::BATTERY]).unwrap()
-    );
-}
-
 // A publication nobody receives is counted but never projected or encoded;
 // later subscribers still start from the committed state and see only
-// later changes, for replaceable and ordered streams alike.
+// later changes, for all of them alike.
 #[tokio::test]
 async fn unreceived_publications_leave_later_subscribers_consistent() {
     let store = StateStore::default();
@@ -134,14 +72,14 @@ async fn unreceived_publications_leave_later_subscribers_consistent() {
             })
             .await;
         store
-            .update_battery(BatteryState {
-                percentage: percent,
+            .update_brightness(BrightnessState {
+                percent,
                 ..Default::default()
             })
             .await;
     }
     let (initial, mut events) = store
-        .snapshot_and_subscribe_domains(&[stream::AUDIO, stream::BATTERY])
+        .snapshot_and_subscribe_domains(&[stream::AUDIO, stream::BRIGHTNESS])
         .await;
     assert_eq!(initial.audio.volume_percent, 20);
     assert_eq!(initial.publications[stream::AUDIO].revision, 3);
@@ -156,4 +94,150 @@ async fn unreceived_publications_leave_later_subscribers_consistent() {
     assert_eq!(event.data["volume_percent"], 30);
     assert_eq!(event.data["_publication"]["revision"], 4);
     assert!(events.try_recv().is_err());
+}
+
+mod typed {
+    //! What the callers of a daemon on the socket are told, as they read it.
+    use bar_api::power::{
+        battery::{BatteryChanged, BatteryState},
+        profile::{PowerProfileChanged, PowerProfileState},
+    };
+    use futures::{FutureExt as _, StreamExt as _};
+    use shelllist_daemon_core::{
+        api::Watch as _,
+        socket::{Ended, Event, Refused, Unknown},
+    };
+    use shelllist_daemon_tokio::frames::Change;
+
+    use crate::state::StateStore;
+
+    fn battery(percentage: u8) -> BatteryState {
+        BatteryState {
+            available: true,
+            percentage,
+            ..Default::default()
+        }
+    }
+
+    fn profile(active: &str) -> PowerProfileState {
+        PowerProfileState {
+            available: true,
+            profile: active.into(),
+            ..Default::default()
+        }
+    }
+
+    /// An answer, a snapshot and an event give one state with one number, a state that is
+    /// equal to the one before has no number, and what one stream does leaves the others alone.
+    #[tokio::test]
+    async fn a_state_has_one_number_wherever_it_is_told() {
+        let store = StateStore::default();
+        let first = store.published::<BatteryChanged>().await;
+        assert_eq!(first.publication.revision, 1);
+        let profile = store.published::<PowerProfileChanged>().await;
+        let mut told = store.feeds[BatteryChanged::NAME].listen();
+        store.update_battery(battery(42)).await;
+        store.update_battery(battery(42)).await;
+        let now = store.published::<BatteryChanged>().await;
+        assert_eq!((now.publication.revision, now.percentage), (2, 42));
+        assert_eq!(now.publication.epoch, first.publication.epoch);
+        let Some(Change::Event(body)) = told.next().await else {
+            panic!("no event");
+        };
+        let event = BatteryChanged::read_event(&body).unwrap();
+        assert_eq!(event, Event::State(now.clone()));
+        assert!(told.next().now_or_never().is_none(), "told twice");
+        let snapshot = store.power_snapshot().await;
+        assert_eq!(snapshot.battery, now);
+        assert_eq!(snapshot.power_profile, profile);
+    }
+
+    /// Two stores, as before and after a restart: the numbers of one say nothing about the
+    /// states of the other.
+    #[tokio::test]
+    async fn another_start_of_the_daemon_has_another_epoch() {
+        let (one, other) = (StateStore::default(), StateStore::default());
+        let one = one.published::<BatteryChanged>().await;
+        let other = other.published::<BatteryChanged>().await;
+        assert_ne!(one.publication.epoch, other.publication.epoch);
+    }
+
+    /// Every step of the battery is told. Whoever is too slow hears how many were lost, and
+    /// of the profile only the newest state.
+    #[tokio::test]
+    async fn a_slow_listener_hears_what_it_has_missed() {
+        let store = StateStore::default();
+        let mut batteries = store.feeds[BatteryChanged::NAME].listen();
+        let mut profiles = store.feeds[PowerProfileChanged::NAME].listen();
+        for percentage in 0..130 {
+            store.update_battery(battery(percentage)).await;
+        }
+        for active in ["balanced", "performance", "power-saver"] {
+            store.update_power_profile(profile(active)).await;
+        }
+        let Some(Change::Lost(lost)) = batteries.next().await else {
+            panic!("nothing was lost");
+        };
+        assert_eq!(lost, 2);
+        for percentage in 2..130 {
+            let Some(Change::Event(body)) = batteries.next().await else {
+                panic!("no event");
+            };
+            let Event::State(state) = BatteryChanged::read_event(&body).unwrap() else {
+                panic!("no state");
+            };
+            assert_eq!(state.percentage, percentage);
+        }
+        let Some(Change::Event(body)) = profiles.next().await else {
+            panic!("no event");
+        };
+        let Event::State(state) = PowerProfileChanged::read_event(&body).unwrap() else {
+            panic!("no state");
+        };
+        assert_eq!(&*state.profile, "power-saver");
+        assert!(profiles.next().now_or_never().is_none());
+    }
+
+    /// A monitor that has stopped says so at once, and whatever comes after it, such as the
+    /// end of an action, does not claim that it is back.
+    #[tokio::test]
+    async fn a_failed_monitor_stays_failed() {
+        let store = StateStore::default();
+        store.update_battery(battery(42)).await;
+        let mut told = store.feeds[BatteryChanged::NAME].listen();
+        store
+            .monitor_failed("battery", &[BatteryChanged::NAME], "panicked")
+            .await;
+        for percentage in [42, 43] {
+            let Some(Change::Event(body)) = told.next().await else {
+                panic!("no event");
+            };
+            let Event::State(state) = BatteryChanged::read_event(&body).unwrap() else {
+                panic!("no state");
+            };
+            assert_eq!((state.available, state.percentage), (false, percentage));
+            assert!(state.error.as_deref().unwrap().contains("panicked"));
+            assert_eq!(state, store.published::<BatteryChanged>().await);
+            store.update_battery(battery(43)).await;
+        }
+        assert!(!store.power_snapshot().await.battery.available);
+    }
+
+    /// A state that is larger than its stream may tell ends the watch, and says why.
+    #[tokio::test]
+    async fn a_state_that_is_too_large_ends_the_watch() {
+        let store = StateStore::default();
+        let mut told = store.feeds[BatteryChanged::NAME].listen();
+        let error = Some("x".repeat(BatteryChanged::MOST_EVENT as usize));
+        let large = BatteryState {
+            error,
+            ..battery(1)
+        };
+        store.update_battery(large).await;
+        let Some(Change::Ended(body)) = told.next().await else {
+            panic!("no end");
+        };
+        let ended = BatteryChanged::read_ended(&body).unwrap();
+        assert_eq!(ended, Ended::Refused(Refused::Unknown(Unknown::TooLarge)));
+    }
 }

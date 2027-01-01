@@ -4,6 +4,8 @@ The messages are types in `api/bar`, with their fields and limits; this file has
 types do not say. Every method answers with its result or with a refusal. A refusal has a
 stable `code` (`ErrorCode`) and a `message` for a person, whose words may change.
 
+`power-daemon` speaks no JSON any more: its methods and streams are on the [binary socket](../README.md#the-sockets), and [`battery.md`](battery.md) and [`power-sleep.md`](power-sleep.md) say what they do.
+
 ## JSONL transport
 
 Requests accepted by `bar-daemon client`:
@@ -32,14 +34,6 @@ The client emits correlated `response` records and asynchronous `event` records.
 - `audio.setInputMuted`
 - `brightness.adjust`
 - `brightness.set`
-- `battery.history`
-- `battery.setThresholds`
-- `battery.setProtection`
-- `battery.chargeOnce`
-- `battery.setAlertPolicy`
-- `powerProfile.set`
-- `powerProfile.setBatteryAware`
-- `powerProfile.setActionEnabled`
 - `notifications.togglePanel`
 - `notifications.toggleDnd`
 - `notifications.setDnd`
@@ -60,14 +54,6 @@ The client emits correlated `response` records and asynchronous `event` records.
 `activity.queryRange` requires integer `from_unix_ms` and `to_unix_ms` values and is bounded to 370 days. Todo creation accepts `title`, optional `due_unix_ms`, optional local `due_date` (`YYYY-MM-DD`), and priority 0–9. Date-only todos are included when their date overlaps the half-open query interval in the daemon's local timezone; partial days and daylight-saving transitions are supported. Timestamped todos retain instant-based filtering.
 
 A todo-store read or parse failure is exposed in `activity.error` and blocks todo mutations without overwriting the file. Repair or restore the file to recover: refresh and subsequent mutations retry loading it. An initially missing file is a valid empty store; intentionally moving a damaged file aside also permits a fresh store.
-
-`battery.history` returns seven-day samples with both wall-clock `timestamp_ms` and compact `active_time_ms`. Graphs should use `active_time_ms` on the x axis and begin a new path whenever `continuous` is false; this removes suspend, shutdown, and daemon downtime from the displayed timescale. Point `mode` is `charging`, `discharging`, or `holding`, and `active_duration_ms` reports the complete compact range.
-
-Battery methods operate on the native ThinkPad threshold interface. `battery.setThresholds` requires `battery_id`, `start_percent`, and `end_percent` satisfying `0 <= start < end <= 100`; it preserves the current enabled and management state. `battery.setProtection` and `battery.chargeOnce` accept an optional `battery_id`, defaulting to the primary battery. Protection updates may include a complete `start_percent`/`end_percent` pair to change the range and enabled state atomically. Charge-once temporarily selects `0–100`, survives daemon restarts, and restores the exact previous range on full charge, unplug, or after 24 hours. `battery.setAlertPolicy` accepts any non-empty subset of `warning_percent`, `critical_percent`, `notify_warning`, `notify_critical`, `warning_profile`, `critical_profile`, and `notify_when_full`, with `critical_percent <= warning_percent`. Profile actions are `keep-current`, `power-saver`, `balanced`, or `performance`; notification switches do not affect profile actions. Legacy `auto_power_saver` still sets both profile actions together. Recovery uses a fixed 3-percentage-point margin. `powerProfile.resumeAutomatic` clears a manual override; `power_profile.battery_automation` reports the active level, requested profile, status, and any automation error. See [`battery.md`](battery.md).
-
-`battery.setChargingInhibited` durably selects or clears the ThinkPad kernel's `inhibit-charge` behavior. `battery.startCalibration` performs a bounded force-discharge/full-charge cycle and `battery.cancelCalibration` safely restores the pre-calibration thresholds. These methods require an explicit `battery_id` in canonical clients, though the daemon accepts omission as primary-battery compatibility behavior.
-
-The `power-sleep.changed` domain exposes systemd-logind suspend/hibernate capability strings, `PrepareForSleep` state, and current inhibitors. `powerSleep.lock`, `powerSleep.suspend`, and `powerSleep.hibernate` target the current logind session; both sleep actions request a session lock first. See [`power-sleep.md`](power-sleep.md).
 
 The `example` of every method is in `api/bar`; `bar-daemon debug protocol-registry` prints them. `media.operation` accepts `play-pause`, `play`, `pause`, `stop`, `next`, `previous`, `cycle`, `seek`, `select`, `automatic`, and `set-mode`. `cycle` selects the next discovered MPRIS player without invoking playback. `seek` requires a nonzero `offset_seconds` between -86400 and 86400 and calls the MPRIS relative `Seek` method. Playback and seek operations target `player_id` when supplied and otherwise use the daemon's current active-player policy.
 
@@ -123,9 +109,6 @@ additive stream; clients must not fall back to their own compositor-option parse
 - `media.changed`
 - `audio.changed`
 - `brightness.changed`
-- `battery.changed`
-- `power-profile.changed`
-- `power-sleep.changed`
 - `osd-hardware.changed`
 - `notifications.changed`
 - `notifications.active.changed`

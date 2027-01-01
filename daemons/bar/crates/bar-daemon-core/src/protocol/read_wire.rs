@@ -78,6 +78,16 @@ fn encode(value: &Value) -> Arc<RawValue> {
         .into()
 }
 
+/// Which state it is, as the lines of JSON say it.
+fn publication(stream: &Stream, snapshot: &BarSnapshot) -> Option<bar_api::Publication> {
+    let publication = snapshot.publications.get(stream.name)?.clone();
+    Some(bar_api::Publication {
+        epoch: publication.epoch,
+        revision: publication.revision,
+        previous_epoch: None,
+    })
+}
+
 /// The state of a stream as snapshots and events carry it.
 pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
     macro_rules! states {
@@ -85,7 +95,7 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
             match stream.name {
                 $(stream::$stream => bar_api::publication::project(
                     &snapshot.$field,
-                    snapshot.publications.get(stream.name),
+                    publication(stream, snapshot).as_ref(),
                 ),)+
                 other => unreachable!("no state for {other}"),
             }
@@ -94,7 +104,7 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
     if stream.name == stream::DISPLAY_POLICY {
         return bar_api::publication::project(
             &crate::display_policy::published(snapshot.display_policy.clone()),
-            snapshot.publications.get(stream.name),
+            publication(stream, snapshot).as_ref(),
         );
     }
     states! {
@@ -106,10 +116,6 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
         MEDIA => media,
         AUDIO => audio,
         BRIGHTNESS => brightness,
-        BATTERY => battery,
-        POWER_PROFILE => power_profile,
-        POWER_SLEEP => power_sleep,
-        SLEEP_POLICY => sleep_policy,
         OSD_HARDWARE => osd_hardware,
         NOTIFICATIONS => notifications,
         NOTIFICATION_ACTIVE => notification_active,

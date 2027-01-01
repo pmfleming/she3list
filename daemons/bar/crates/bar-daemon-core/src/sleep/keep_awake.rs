@@ -3,7 +3,9 @@
 use anyhow::{Context, Result};
 use tokio::sync::Mutex;
 
-use super::{RawInhibitor, SLEEP_ACTION, ensure_not_preparing, manager, read_state, system_bus};
+use super::{
+    RawInhibitor, SLEEP_ACTION, ensure_not_preparing, in_progress, manager, read_state, system_bus,
+};
 use crate::model::PowerSleepState;
 
 const WHO: &str = "Shelllist Keep awake";
@@ -23,9 +25,7 @@ pub(super) fn is_ours(item: &RawInhibitor) -> bool {
 pub(crate) async fn set_keep_awake(enabled: bool) -> Result<PowerSleepState> {
     // Serialize with manual, idle and managed lid actions: enabling cannot race
     // a sleep request between its final checks and logind call.
-    let _guard = SLEEP_ACTION
-        .try_lock()
-        .context("a lock or sleep request is already in progress")?;
+    let _guard = SLEEP_ACTION.try_lock().map_err(|_| in_progress())?;
     let mut inhibitor = INHIBITOR.lock().await;
     if !enabled {
         // Releasing protection must not depend on telemetry or bus health.

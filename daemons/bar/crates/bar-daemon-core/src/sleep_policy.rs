@@ -6,7 +6,12 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 pub(crate) use bar_api::power::sleep::{LidAction, SleepPolicy, SleepPolicyState, SleepProfile};
-use shelllist_daemon_core::XdgRoot;
+use bar_api::power::sleep::{NotBegun, PolicyNotSet};
+use shelllist_daemon_core::{
+    XdgRoot, field_name,
+    socket::{Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -44,8 +49,18 @@ impl PolicyRules for SleepPolicy {
     fn validate(&self) -> Result<()> {
         critical::validate_policy(&self.critical_battery)?;
         for profile in [&self.battery, &self.plugged] {
-            if profile.sleep_minutes > MAX_MINUTES || profile.hibernate_minutes > MAX_MINUTES {
-                bail!("sleep and hibernate delays must be 0 (Never) or 1–10080 minutes");
+            for (field, minutes) in [
+                (field_name!("sleep_minutes"), profile.sleep_minutes),
+                (field_name!("hibernate_minutes"), profile.hibernate_minutes),
+            ] {
+                if minutes > MAX_MINUTES {
+                    let (least, most) = (0, MAX_MINUTES.into());
+                    let rule = Rule::Range { least, most };
+                    return Err(refuse::<PolicyNotSet>(
+                        Refused::Invalid { field, rule },
+                        "sleep and hibernate delays must be 0 (Never) or 1–10080 minutes",
+                    ));
+                }
             }
         }
         Ok(())
@@ -69,7 +84,10 @@ impl PolicyRules for SleepPolicy {
     fn idle_profile(&self, plugged: bool, expected_minutes: u32) -> Result<&SleepProfile> {
         let profile = self.profile(plugged);
         if profile.sleep_minutes == 0 || profile.sleep_minutes != expected_minutes {
-            bail!("idle sleep profile changed; waiting for the new inactivity deadline");
+            return Err(say(
+                NotBegun::NotIdle,
+                "idle sleep profile changed; waiting for the new inactivity deadline",
+            ));
         }
         Ok(profile)
     }
@@ -137,10 +155,18 @@ async fn load_for_update(path: &Path) -> Result<SleepPolicy> {
     }
 }
 
+fn not_managed(sentence: impl Into<std::borrow::Cow<'static, str>>) -> anyhow::Error {
+    say(PolicyNotSet::NotManaged, sentence)
+}
+
 fn base_config() -> Result<PathBuf> {
     std::env::var_os("BAR_DAEMON_IDLE_CONFIG")
         .map(PathBuf::from)
-        .context("Enable programs.shelllist.sleep.enable in Home Manager to manage automatic sleep")
+        .ok_or_else(|| {
+            not_managed(
+                "Enable programs.shelllist.sleep.enable in Home Manager to manage automatic sleep",
+            )
+        })
 }
 
 pub(crate) async fn plugged() -> Result<bool> {
@@ -223,24 +249,28 @@ fn verify_idle_readiness(
     generation: &str,
 ) -> Result<()> {
     if kind != "notify" {
-        bail!(
-            "hypridle readiness integration is missing; activate the updated Shelllist Home Manager module"
-        );
+        return Err(not_managed(
+            "hypridle readiness integration is missing; activate the updated Shelllist Home Manager module",
+        ));
     }
     if active != "active" || substate != "running" || pid == 0 {
-        bail!("hypridle is not ready ({active}/{substate})");
+        return Err(not_managed(format!(
+            "hypridle is not ready ({active}/{substate})"
+        )));
     }
     let generated_pid = generation
         .split('-')
         .next()
         .and_then(|part| part.parse::<u32>().ok());
     if generated_pid != Some(pid) {
-        bail!("generated idle configuration belongs to a different hypridle process");
+        return Err(not_managed(
+            "generated idle configuration belongs to a different hypridle process",
+        ));
     }
     Ok(())
 }
 
-pub(crate) async fn set(policy: SleepPolicy, store: &StateStore) -> Result<SleepPolicyState> {
+pub(crate) async fn set(policy: SleepPolicy, store: &StateStore) -> Result<()> {
     let _guard = POLICY_WRITE.lock().await;
     let previous = load_for_update(&policy_path()).await?;
     let policy = policy.with_stored_critical(&previous);
@@ -252,7 +282,7 @@ pub(crate) async fn set(policy: SleepPolicy, store: &StateStore) -> Result<Sleep
     let support = hibernate_support().await;
     let timed_hibernation = policy.uses_timed_hibernation();
     if timed_hibernation && let Err(error) = &support {
-        bail!("{error:#}");
+        return Err(say(PolicyNotSet::NoHibernate, format!("{error:#}")));
     }
     persist_and_apply(&policy_path(), &policy, &previous, apply_idle).await?;
     if !timed_hibernation {
@@ -280,7 +310,7 @@ pub(crate) async fn set(policy: SleepPolicy, store: &StateStore) -> Result<Sleep
         ..Default::default()
     };
     store.update_sleep_policy(state).await;
-    Ok(store.read(|s| s.sleep_policy.clone()).await)
+    Ok(())
 }
 
 async fn hibernate_support() -> Result<Option<String>> {
@@ -411,7 +441,10 @@ fn validate_idle_selection(
 ) -> Result<()> {
     let current = policy.idle_profile(plugged, selected.sleep_minutes)?;
     if current != selected {
-        bail!("idle hibernate profile changed; refusing to use the previous sleep settings");
+        return Err(say(
+            NotBegun::NotIdle,
+            "idle hibernate profile changed; refusing to use the previous sleep settings",
+        ));
     }
     Ok(())
 }
@@ -468,19 +501,12 @@ where
 }
 
 pub(crate) async fn monitor(store: StateStore) {
-    let mut events = store.subscribe_domains(&[crate::protocol::stream::BATTERY]);
+    let mut changes = store.changes(&[crate::protocol::stream::BATTERY]);
     let mut timer = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {
             _ = timer.tick() => {},
-            event = events.recv() => {
-                match event {
-                    Ok(event) if event.stream == crate::protocol::stream::BATTERY => {},
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => continue,
-                }
-            }
+            _ = changes.next() => {}
         }
         let ((mut state, observed, update), _guard) = observe_then_lock(observe_policy()).await;
         // A setter may have committed while observations were in flight. Never

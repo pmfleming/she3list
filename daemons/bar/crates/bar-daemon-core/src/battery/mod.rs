@@ -3,7 +3,7 @@
 //! The public module boundary stays stable while providers and policy are kept
 //! isolated so the UPower compatibility backend can be removed independently.
 
-use std::{env, path::PathBuf, sync::OnceLock, time::Duration};
+use std::{env, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
@@ -73,7 +73,7 @@ async fn monitor_native(store: StateStore, notifications: NotificationSink) {
         .power_events
         .map(|events| events())
         .unwrap_or_else(|| tokio::sync::mpsc::channel(1).1);
-    let mut native = monitor::NativeMonitor::new(PathBuf::from("/sys/class/power_supply"), events);
+    let mut native = monitor::NativeMonitor::new(sysfs::root(), events);
     loop {
         let power_supply = native.power_supply().clone();
         match tokio::task::spawn_blocking(move || power_supply.read_state()).await {

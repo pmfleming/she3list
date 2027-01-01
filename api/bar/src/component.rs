@@ -62,7 +62,8 @@ impl Component {
         Self::stream_owner(name) == Some(self)
     }
 
-    /// The owner of every method except `bar.snapshot`, which each owner serves.
+    /// The owner of every method except `bar.snapshot`, which each owner that speaks lines
+    /// serves.
     pub fn method_owner(name: &str) -> Self {
         let any = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
         if any(&["notifications."]) {
@@ -85,7 +86,10 @@ impl Component {
     }
 
     pub fn owns_method(self, name: &str) -> bool {
-        name == "bar.snapshot" || Self::method_owner(name) == self
+        match name {
+            "bar.snapshot" => self != Self::Power,
+            _ => Self::method_owner(name) == self,
+        }
     }
 
     pub fn streams(self) -> Vec<&'static str> {
@@ -109,11 +113,11 @@ macro_rules! targets {
     };
 }
 
-// A connection to one of them takes its own methods and no others.
+// A connection to one of them takes its own methods and no others. The power daemon is
+// not here: it speaks no lines any more, see [`crate::PowerDaemon`].
 targets! {
     BarDaemon is Bar;
     NotificationDaemon is Notifications;
-    PowerDaemon is Power;
     CompositorDaemon is Compositor;
     ActivityDaemon is Activity;
 }

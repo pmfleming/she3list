@@ -1,11 +1,12 @@
 //! Sleep: what the system can do, when it does it by itself, and the lid.
 //!
-//! The types of the policy are closed, because they are also the parameters of
-//! [`SetPolicy`] and the file it is saved in. They cannot get a field without a new version.
+//! [`SleepPolicy`] and what is in it are also a file, `sleep.json`. Their names are part of it,
+//! and so are the attributes of `serde` on them: an older file has less in it.
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use shelllist_daemon_core::MethodPolicy;
 
-use crate::{NoParams, stream};
+use super::{examples, slow_effect};
+use crate::published::Published;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PowerSleepState {
@@ -14,16 +15,12 @@ pub struct PowerSleepState {
     pub can_hibernate: String,
     pub preparing_for_sleep: bool,
     /// Monotonic within this daemon lifetime; survives telemetry refreshes.
-    #[serde(default)]
     pub resume_generation: u64,
-    #[serde(default)]
     pub operation: SleepOperation,
     pub lock_before_sleep: bool,
     /// True only when logind reports this daemon's temporary sleep inhibitor.
-    #[serde(default)]
     pub keep_awake: bool,
     pub inhibitors: Vec<SleepInhibitor>,
-    #[serde(default)]
     pub diagnostics: SleepDiagnostics,
     pub error: Option<String>,
 }
@@ -49,7 +46,6 @@ pub struct SleepInhibitor {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SleepDiagnostics {
     pub hardware: Option<String>,
     pub suspend_mode: Option<String>,
@@ -67,16 +63,16 @@ pub struct SleepPolicyState {
     pub active_profile: String,
     pub hibernate_available: bool,
     /// Supported and currently authorized/uninhibited, including helper policy.
-    #[serde(default)]
     pub hibernate_ready: bool,
     pub hibernate_error: Option<String>,
     pub lid: LidState,
-    #[serde(default)]
     pub critical_battery: CriticalState,
     pub last_error: Option<String>,
     pub error: Option<String>,
 }
 
+/// When the computer sleeps by itself. It is also the file with these settings, like everything
+/// in it, and its names and defaults are those of the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SleepPolicy {
@@ -134,7 +130,6 @@ pub enum LidAction {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LidState {
-    #[serde(default)]
     pub closed: Option<bool>,
     pub available: bool,
     pub managed: bool,
@@ -170,7 +165,6 @@ pub struct CriticalState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum Action {
     Lock,
     Suspend,
@@ -188,14 +182,12 @@ impl Action {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct KeepAwakeRequest {
     pub enabled: bool,
 }
 
 /// From the program that watches for idleness; an old one is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IdleRequest {
     pub sleep_minutes: u32,
     pub generation: String,
@@ -207,19 +199,7 @@ pub struct IdleRequest {
 pub struct Accepted {
     pub power_sleep: PowerSleepState,
     /// With [`Lock`], [`Suspend`] and [`Hibernate`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<Action>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum Reply {
-    Accepted(Accepted),
-    Policy { sleep_policy: SleepPolicyState },
-}
-
-fn policy(sleep_policy: SleepPolicyState) -> Reply {
-    Reply::Policy { sleep_policy }
 }
 
 fn policy_example() -> SleepPolicy {
@@ -238,65 +218,110 @@ fn policy_example() -> SleepPolicy {
     }
 }
 
+/// Why the computer was not locked, put to sleep, or kept awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotBegun {
+    /// It is being locked or put to sleep already, or nobody knows yet what became of the last
+    /// time.
+    UnderWay,
+    /// *Keep awake* is on.
+    KeptAwake,
+    /// A program keeps the computer from sleeping.
+    Inhibited,
+    /// The rules of the system ask for a password, or say no.
+    NotAllowed,
+    /// This computer cannot do that, or does not say whether it can.
+    NotSupported,
+    /// The session could not be locked, or it is not the active one any more. Nobody is put to
+    /// sleep behind an open screen.
+    NotLocked,
+    /// The person is back, or the times were changed. Only [`Idle`] says it.
+    NotIdle,
+}
+
+/// Why the times and the lid were not set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolicyNotSet {
+    /// Nobody here puts the computer to sleep by itself: the service that watches for idleness
+    /// is not set up, or does not run.
+    NotManaged,
+    /// To hibernate after a time is asked for, and this computer cannot do that.
+    NoHibernate,
+}
+
+/// Why it was not set what happens when the battery is almost empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CriticalNotSet {
+    /// This computer cannot hibernate.
+    NoHibernate,
+    /// Another desktop already decides what happens then.
+    AnotherDecides,
+}
+
+/// Why there was nothing to cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotCancelled {
+    /// No countdown is running.
+    NotPending,
+}
+
+const EFFECT: MethodPolicy = slow_effect("sleep");
+
 shelllist_daemon_core::declare_api! {
-    daemons: [crate::PowerDaemon];
-    reply: Reply;
-    Lock {
-        name: "powerSleep.lock", params: NoParams, result: Accepted, handler: lock,
-        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
-        registry: json!({"params": {}, "result": "power_sleep"}),
-    }
-    Suspend {
-        name: "powerSleep.suspend", params: NoParams, result: Accepted, handler: suspend,
-        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
-        registry: json!({"params": {}, "result": "power_sleep"}),
-    }
-    Hibernate {
-        name: "powerSleep.hibernate", params: NoParams, result: Accepted, handler: hibernate,
-        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
-        registry: json!({"params": {}, "result": "power_sleep"}),
-    }
-    SetKeepAwake {
-        name: "powerSleep.setKeepAwake", params: KeepAwakeRequest, result: Accepted, handler: set_keep_awake,
-        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP,
-        example: KeepAwakeRequest { enabled: true },
-        registry: json!({"params": {"enabled": true}, "result": "power_sleep"}),
-    }
-    // Leaves `critical_battery` as it is saved, whatever is in the parameters.
-    SetPolicy {
-        name: "powerSleep.setPolicy", params: SleepPolicy, result: SleepPolicyState, handler: set_policy,
-        reply: policy, response_key: "sleep_policy", stream: stream::SLEEP_POLICY,
-        example: policy_example(),
-        registry: json!({
-            "params": {
-                "lid_action": "profile", "same_profile": true,
-                "battery": {"sleep_minutes": 30, "hibernate_minutes": 120},
-                "plugged": {"sleep_minutes": 60, "hibernate_minutes": 180},
+    on: socket;
+    daemons: [super::PowerDaemon];
+    table: 4;
+    methods {
+        Lock {
+            name: "powerSleep.lock", params: (), result: Accepted, refuses: NotBegun,
+            handler: lock, policy: EFFECT, example: (),
+            result_example: examples::accepted(Action::Lock),
+        }
+        Suspend {
+            name: "powerSleep.suspend", params: (), result: Accepted, refuses: NotBegun,
+            handler: suspend, policy: EFFECT, example: (),
+        }
+        Hibernate {
+            name: "powerSleep.hibernate", params: (), result: Accepted, refuses: NotBegun,
+            handler: hibernate, policy: EFFECT, example: (),
+        }
+        SetKeepAwake {
+            name: "powerSleep.setKeepAwake", params: KeepAwakeRequest, result: Accepted,
+            refuses: NotBegun, handler: set_keep_awake, policy: EFFECT,
+            example: KeepAwakeRequest { enabled: true },
+        }
+        /// Leaves `critical_battery` as it is saved, whatever is in the parameters.
+        SetPolicy {
+            name: "powerSleep.setPolicy", params: SleepPolicy, result: SleepPolicyState,
+            refuses: PolicyNotSet, handler: set_policy, policy: EFFECT, example: policy_example(),
+            result_example: examples::sleep_policy(),
+        }
+        Idle {
+            name: "powerSleep.idle", params: IdleRequest, result: Accepted, refuses: NotBegun,
+            handler: idle, policy: EFFECT,
+            example: IdleRequest {
+                sleep_minutes: 30, generation: "1234-5678".into(), episode: 1,
             },
-            "result": "sleep_policy",
-        }),
+        }
+        /// What logind was already asked for cannot be taken back.
+        CancelCritical {
+            name: "powerSleep.cancelCritical", params: (), result: SleepPolicyState,
+            refuses: NotCancelled, handler: cancel_critical, policy: EFFECT, example: (),
+        }
+        SetCriticalPolicy {
+            name: "powerSleep.setCriticalPolicy", params: CriticalPolicy,
+            result: SleepPolicyState, refuses: CriticalNotSet, handler: set_critical_policy,
+            policy: EFFECT, example: CriticalPolicy::default(),
+        }
     }
-    Idle {
-        name: "powerSleep.idle", params: IdleRequest, result: Accepted, handler: idle,
-        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP,
-        example: IdleRequest { sleep_minutes: 30, generation: "1234-5678".into(), episode: 1 },
-        registry: json!({
-            "params": {"sleep_minutes": 30, "generation": "1234-5678", "episode": 1},
-            "result": "power_sleep",
-        }),
-    }
-    CancelCritical {
-        name: "powerSleep.cancelCritical", params: NoParams, result: SleepPolicyState, handler: cancel_critical,
-        reply: policy, response_key: "sleep_policy", stream: stream::SLEEP_POLICY, example: NoParams,
-        registry: json!({"params": {}, "result": "sleep_policy"}),
-    }
-    SetCriticalPolicy {
-        name: "powerSleep.setCriticalPolicy", params: CriticalPolicy, result: SleepPolicyState, handler: set_critical_policy,
-        reply: policy, response_key: "sleep_policy", stream: stream::SLEEP_POLICY,
-        example: CriticalPolicy::default(),
-        registry: json!({
-            "params": {"enabled": false, "percent": 5, "grace_seconds": 60},
-            "result": "sleep_policy",
-        }),
+    streams {
+        PowerSleepChanged {
+            name: "power-sleep.changed", state: Published<PowerSleepState>,
+            handler: power_sleep_changed, example: Published::example(examples::power_sleep()),
+        }
+        SleepPolicyChanged {
+            name: "sleep-policy.changed", state: Published<SleepPolicyState>,
+            handler: sleep_policy_changed, example: Published::example(examples::sleep_policy()),
+        }
     }
 }

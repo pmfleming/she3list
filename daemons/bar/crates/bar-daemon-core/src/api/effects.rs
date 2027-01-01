@@ -3,7 +3,6 @@ use crate::{
     brightness::BrightnessService,
     hyprland::HyprlandClient,
     media::MediaService,
-    power,
     protocol::{
         Refusal,
         session_controls::{self, WorkspaceRequest},
@@ -12,10 +11,6 @@ use crate::{
     updates,
 };
 use bar_api::{
-    NoParams,
-    power::profile::{
-        self, EnabledRequest, PowerProfileState, ProfileActionRequest, ProfileRequest,
-    },
     replies::ErrorCode,
     status::{
         self,
@@ -66,14 +61,6 @@ impl DesktopEffects {
 
     pub(super) async fn updates_refresh(&self) -> Value {
         session_controls::updates(updates::refresh_default(&self.state).await)
-    }
-    async fn power_profile(
-        &self,
-        result: anyhow::Result<PowerProfileState>,
-    ) -> Result<PowerProfileState, Refusal> {
-        let state = session_controls::power_profile(result)?;
-        self.state.update_power_profile(state.clone()).await;
-        Ok(state)
     }
     async fn apply_audio(&self, command: AudioCommand) -> Result<AudioState, Refusal> {
         let audio = self.audio.as_ref().ok_or_else(|| {
@@ -198,47 +185,5 @@ impl status::Handler for DesktopEffects {
         _: Option<String>,
     ) -> Result<BrightnessState, Refusal> {
         session_controls::brightness(self.brightness.set(request.percent).await)
-    }
-}
-
-impl profile::Handler for DesktopEffects {
-    type Error = Refusal;
-
-    async fn set_profile(
-        &self,
-        request: ProfileRequest,
-        _: Option<String>,
-    ) -> Result<PowerProfileState, Refusal> {
-        let battery = self.state.read(|s| s.battery.clone()).await;
-        self.power_profile(power::set_profile(&request.profile, &battery).await)
-            .await
-    }
-
-    async fn resume_automatic(
-        &self,
-        _: NoParams,
-        _: Option<String>,
-    ) -> Result<PowerProfileState, Refusal> {
-        let battery = self.state.read(|s| s.battery.clone()).await;
-        self.power_profile(power::resume_automatic(&battery).await)
-            .await
-    }
-
-    async fn set_battery_aware(
-        &self,
-        request: EnabledRequest,
-        _: Option<String>,
-    ) -> Result<PowerProfileState, Refusal> {
-        self.power_profile(power::set_battery_aware(request.enabled).await)
-            .await
-    }
-
-    async fn set_action_enabled(
-        &self,
-        request: ProfileActionRequest,
-        _: Option<String>,
-    ) -> Result<PowerProfileState, Refusal> {
-        self.power_profile(power::set_action_enabled(&request.action, request.enabled).await)
-            .await
     }
 }

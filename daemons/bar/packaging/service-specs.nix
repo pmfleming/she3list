@@ -1,4 +1,5 @@
-# Canonical ownership for NixOS, Home Manager, standalone units and activation.
+# Canonical ownership for NixOS, Home Manager, standalone units and activation. A daemon whose
+# callers come over its socket has no `bus`, and systemd starts it with the session.
 {
   bar-daemon = {
     role = "status";
@@ -14,7 +15,6 @@
   };
   power-daemon = {
     role = "power";
-    bus = "org.laufan.BarPowerDaemon";
     description = "Desktop power and sleep policy";
     aliases = [ ];
   };

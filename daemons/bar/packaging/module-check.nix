@@ -63,8 +63,9 @@ assert
   session.systemd.user.services.activity-daemon.serviceConfig.BusName
   == "org.laufan.BarActivityDaemon";
 assert session.systemd.user.services.bar-daemon.conflicts == [ ];
-assert
-  session.systemd.user.services.power-daemon.serviceConfig.BusName == "org.laufan.BarPowerDaemon";
+# Its callers come over its socket.
+assert session.systemd.user.services.power-daemon.serviceConfig.Type == "simple";
+assert !(session.systemd.user.services.power-daemon.serviceConfig ? BusName);
 assert builtins.elem "BAR_DAEMON_IDLE_CONFIG=%h/.config/hypr/hypridle.conf"
   session.systemd.user.services.power-daemon.serviceConfig.Environment;
 assert

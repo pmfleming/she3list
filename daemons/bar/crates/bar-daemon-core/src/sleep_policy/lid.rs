@@ -70,7 +70,7 @@ async fn connected(store: &StateStore) -> Result<()> {
     let mut owner_changes = manager.receive_owner_changed().await?;
     let mut changes = power_sleep::property_changes(&manager).await?;
     let mut session_changes = power_sleep::property_changes(&session).await?;
-    let mut policies = store.subscribe_domains(&[crate::protocol::stream::SLEEP_POLICY]);
+    let mut policies = store.changes(&[crate::protocol::stream::SLEEP_POLICY]);
     let mut controller = LidController::default();
     controller.status.available = true;
     store.update_lid(controller.status.clone()).await;
@@ -100,12 +100,7 @@ async fn connected(store: &StateStore) -> Result<()> {
             _ = owner_changes.next() => bail!("logind restarted; reacquiring lid ownership"),
             signal = changes.next() => { if signal.is_none() { bail!("lid signal stream ended"); } },
             signal = session_changes.next() => { if signal.is_none() { bail!("session signal stream ended"); } },
-            event = policies.recv() => match event {
-                Ok(event) if event.stream == crate::protocol::stream::SLEEP_POLICY => {},
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-                _ => continue,
-            }
+            _ = policies.next() => {}
         }
         controller.observe(&manager, &session).await?;
         store.update_lid(controller.status.clone()).await;

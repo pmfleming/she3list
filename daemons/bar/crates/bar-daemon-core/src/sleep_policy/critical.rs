@@ -8,20 +8,33 @@ use crate::{
     sleep,
     state::StateStore,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use bar_api::power::sleep::{CriticalNotSet, NotCancelled};
 pub(crate) use bar_api::power::sleep::{CriticalPolicy as Policy, CriticalState as State};
 use serde::{Deserialize, Serialize};
+use shelllist_daemon_core::{
+    field_name,
+    socket::{NotDone, Refused, Rule},
+};
+use shelllist_daemon_tokio::frames::{refuse, say};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 pub(super) fn validate_policy(policy: &Policy) -> Result<()> {
-    anyhow::ensure!(
-        (1..=20).contains(&policy.percent) && (30..=300).contains(&policy.grace_seconds),
-        "critical battery requires 1–20 percent and a 30–300 second grace period"
-    );
-    Ok(())
+    let (field, least, most) = if !(1..=20).contains(&policy.percent) {
+        (field_name!("percent"), 1, 20)
+    } else if !(30..=300).contains(&policy.grace_seconds) {
+        (field_name!("grace_seconds"), 30, 300)
+    } else {
+        return Ok(());
+    };
+    let rule = Rule::Range { least, most };
+    Err(refuse::<CriticalNotSet>(
+        Refused::Invalid { field, rule },
+        "critical battery requires 1–20 percent and a 30–300 second grace period",
+    ))
 }
 static CANCELLATION: AtomicU64 = AtomicU64::new(0);
 static RECOVERY_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -220,10 +233,14 @@ async fn no_other_power_manager() -> Result<()> {
         "org.mate.PowerManager",
     ] {
         let owned: bool = bus.call("NameHasOwner", &(name,)).await?;
-        anyhow::ensure!(
-            !owned,
-            "another desktop power manager ({name}) is active; critical protection is not taken over"
-        );
+        if owned {
+            return Err(say(
+                CriticalNotSet::AnotherDecides,
+                format!(
+                    "another desktop power manager ({name}) is active; critical protection is not taken over"
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -262,14 +279,13 @@ async fn perform(policy: Policy, token: u64) -> Result<crate::model::PowerSleepS
     )
     .await
 }
-pub(crate) async fn set_policy(
-    policy: Policy,
-    store: &StateStore,
-) -> Result<super::SleepPolicyState> {
+pub(crate) async fn set_policy(policy: Policy, store: &StateStore) -> Result<()> {
     validate_policy(&policy)?;
     let _guard = tokio::time::timeout(Duration::from_secs(3), super::POLICY_WRITE.lock())
         .await
-        .map_err(|_| anyhow::anyhow!("sleep policy is busy"))?;
+        .map_err(|_| {
+            refuse::<CriticalNotSet>(Refused::NotDone(NotDone::Busy), "sleep policy is busy")
+        })?;
     let mut previous = super::load_for_update(&super::policy_path()).await?;
     if policy.enabled && !previous.critical_battery.enabled {
         no_other_power_manager().await?;
@@ -278,20 +294,22 @@ pub(crate) async fn set_policy(
             .await?
             .call("CanHibernate", &())
             .await?;
-        anyhow::ensure!(
-            sleep::capability::configurable(&capability),
-            "critical battery protection requires hibernation support: {capability}"
-        );
+        if !sleep::capability::configurable(&capability) {
+            return Err(say(
+                CriticalNotSet::NoHibernate,
+                format!("critical battery protection requires hibernation support: {capability}"),
+            ));
+        }
     }
     previous.critical_battery = policy;
     crate::paths::save_json_atomic(&super::policy_path(), &previous).await?;
     let mut state = store.read(|s| s.sleep_policy.clone()).await;
     state.policy = previous;
     store.update_sleep_policy(state).await;
-    Ok(store.read(|s| s.sleep_policy.clone()).await)
+    Ok(())
 }
 
-pub(crate) async fn cancel(store: &StateStore) -> Result<State> {
+pub(crate) async fn cancel(store: &StateStore) -> Result<()> {
     let phase = store
         .read(|s| s.sleep_policy.critical_battery.phase.clone())
         .await;
@@ -308,13 +326,16 @@ pub(crate) async fn cancel(store: &StateStore) -> Result<State> {
         token,
     )
     .await?;
-    store.update_critical_battery(state.clone()).await;
-    Ok(state)
+    store.update_critical_battery(state).await;
+    Ok(())
 }
 
 pub(crate) fn cancellation_state(phase: &str) -> Result<State> {
     if !matches!(phase, "countdown" | "acting") {
-        bail!("no critical battery countdown is pending");
+        return Err(say(
+            NotCancelled::NotPending,
+            "no critical battery countdown is pending",
+        ));
     }
     Ok(State {
         phase: "cancelled".into(),
@@ -359,7 +380,7 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
         ..Default::default()
     };
     let mut actions = tokio::task::JoinSet::new();
-    let mut events = store.subscribe_domains(&[
+    let mut changes = store.changes(&[
         crate::protocol::stream::BATTERY,
         crate::protocol::stream::SLEEP_POLICY,
     ]);
@@ -368,15 +389,15 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(next) => {},
-            event = events.recv() => match event {
-                Ok(e) if e.stream == crate::protocol::stream::BATTERY => {},
+            stream = changes.next() => {
                 // Only a changed critical-battery policy needs a refresh; the
                 // stream also carries this monitor's own state publications.
-                Ok(e) if e.stream == crate::protocol::stream::SLEEP_POLICY
-                    && published_policy(&e.data) != engine.policy => {},
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                _ => continue,
+                if stream == crate::protocol::stream::SLEEP_POLICY {
+                    let policy = store.read(|s| s.sleep_policy.policy.critical_battery).await;
+                    if engine.policy == Some(policy) {
+                        continue;
+                    }
+                }
             },
             result = actions.join_next(), if !actions.is_empty() => {
                 match result {
@@ -427,10 +448,6 @@ fn decisive_local(local: Option<Sample>, policy: &Policy) -> Option<Sample> {
     local.filter(|sample| {
         !sample.on_battery || sample.percent > f64::from(policy.percent.saturating_add(NEAR_MARGIN))
     })
-}
-
-fn published_policy(data: &serde_json::Value) -> Option<Policy> {
-    serde_json::from_value(data.get("policy")?.get("critical_battery")?.clone()).ok()
 }
 
 impl Engine {
@@ -617,15 +634,6 @@ mod tests {
         e.near_critical = false;
         e.observe(&p, low(), 1, 0);
         assert_eq!(e.poll_interval(), super::CRITICAL_POLL, "countdown");
-    }
-
-    #[test]
-    fn only_a_changed_published_policy_wakes_the_monitor() {
-        let mut state = crate::sleep_policy::SleepPolicyState::default();
-        state.policy.critical_battery = policy();
-        let data = serde_json::to_value(&state).unwrap();
-        assert_eq!(super::published_policy(&data), Some(policy()));
-        assert_eq!(super::published_policy(&serde_json::Value::Null), None);
     }
 
     #[test]

@@ -478,20 +478,15 @@ pub(crate) async fn monitor(store: StateStore) {
     let mut planner = Planner::default();
     let mut transition = Transition::default();
     let mut last_resume = 0;
-    let mut events = store.subscribe_domains(&[crate::protocol::stream::POWER_SLEEP]);
+    let mut changes = store.changes(&[crate::protocol::stream::POWER_SLEEP]);
     let mut next = Duration::ZERO;
     let mut settle_until = Instant::now() + Duration::from_secs(6);
     loop {
         let changed = tokio::select! {
             changed = schedule::wake(&store.display_changed, next) => changed,
-            event = events.recv() => match event {
-                Ok(event) if event.stream == crate::protocol::stream::POWER_SLEEP => {
-                    if !sleep_interrupted(&store, last_resume).await { continue; }
-                    true
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                _ => continue,
+            _ = changes.next() => {
+                if !sleep_interrupted(&store, last_resume).await { continue; }
+                true
             }
         };
         if changed {

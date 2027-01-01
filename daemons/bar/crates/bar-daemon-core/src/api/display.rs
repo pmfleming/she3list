@@ -3,7 +3,7 @@ use crate::{
     display_policy::{
         self, DisplayPolicyState, LayoutAction, ensure_enabled, focus, layout_action, published,
     },
-    protocol::{self, Refusal, sleep_wire::failed},
+    protocol::{self, Refusal, failed},
     state::StateStore,
 };
 use bar_api::{

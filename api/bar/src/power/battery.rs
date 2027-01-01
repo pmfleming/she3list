@@ -1,12 +1,12 @@
 //! The battery: its state, its history, and what can be set.
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use shelllist_daemon_core::MethodPolicy;
 
-use crate::stream;
+use super::{READ, examples, slow_effect};
+use crate::published::Published;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BatteryState {
-    #[serde(default)]
     pub display: Option<BatteryDisplay>,
     pub available: bool,
     pub native_path: String,
@@ -15,7 +15,6 @@ pub struct BatteryState {
     pub charging: bool,
     pub plugged: bool,
     pub power_watts: f64,
-    #[serde(default)]
     pub power_available: bool,
     pub time_to_empty_seconds: u64,
     pub time_to_full_seconds: u64,
@@ -28,7 +27,6 @@ pub struct BatteryState {
     pub protection: BatteryProtectionState,
     pub devices: Vec<BatteryDeviceState>,
     pub history: BatteryHistoryState,
-    #[serde(default)]
     pub forecast: ChargeForecast,
     pub error: Option<String>,
 }
@@ -45,7 +43,6 @@ pub struct BatteryDisplay {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct BatteryPolicyState {
     pub warning_percent: u8,
     pub critical_percent: u8,
@@ -75,6 +72,8 @@ impl Default for BatteryPolicyState {
     }
 }
 
+/// What becomes of the power profile at a low level. It is also in the file with the settings of
+/// the battery, and its names are those of the file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BatteryProfileAction {
@@ -108,7 +107,6 @@ pub struct BatteryOperationState {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BatteryDeviceState {
-    #[serde(default)]
     pub display: Option<DeviceDisplay>,
     pub id: String,
     pub vendor: String,
@@ -159,7 +157,6 @@ pub struct BatteryProtectionState {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChargeForecast {
-    #[serde(default)]
     pub duration_label: String,
     pub limit: Option<u8>,
     pub target: u8,
@@ -181,12 +178,11 @@ pub struct BatteryHistoryState {
     pub active_duration_ms: u64,
     pub points: Vec<BatteryHistoryPoint>,
     /// Latest observation, including readings between persisted history buckets.
-    #[serde(default)]
     pub current_point: Option<BatteryHistoryPoint>,
-    #[serde(default)]
     pub energy: EnergyHistory,
 }
 
+/// It is also in the file of the history, and may lack there what came later.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BatteryHistoryPoint {
@@ -208,7 +204,6 @@ pub struct BatteryHistoryPoint {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct EnergyHistory {
     pub bars: Vec<EnergyBin>,
     pub maximum: f64,
@@ -219,7 +214,6 @@ pub struct EnergyHistory {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct EnergyBin {
     pub x0: f64,
     pub x1: f64,
@@ -228,22 +222,32 @@ pub struct EnergyBin {
 }
 
 /// How far back from the last observation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryRequest {
-    /// One of [`HOURS`]; without a value, the first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hours: Option<u16>,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Window {
+    #[default]
+    SixHours,
+    Day,
+    Week,
 }
 
-pub const HOURS: [u16; 3] = [6, 24, 168];
+impl Window {
+    pub const ALL: [Self; 3] = [Self::SixHours, Self::Day, Self::Week];
 
-/// The whole history, and the last `hours` of it as a chart.
+    #[must_use]
+    pub const fn hours(self) -> u16 {
+        match self {
+            Self::SixHours => 6,
+            Self::Day => 24,
+            Self::Week => 168,
+        }
+    }
+}
+
+/// The whole history, and a window of it as a chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryView {
-    #[serde(flatten)]
     pub history: BatteryHistoryState,
-    pub hours: u16,
+    pub window: Window,
     pub chart: Chart,
 }
 
@@ -255,7 +259,6 @@ pub struct Chart {
 
 /// One line of the chart: segments with nothing between them where nothing was measured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Series {
     pub segments: Vec<Vec<Point>>,
     pub breaks: Vec<Break>,
@@ -311,25 +314,18 @@ pub struct InhibitionRequest {
     pub enabled: bool,
 }
 
-/// Only what is given is changed, and something must be.
+/// Only what is given is changed, and something must be. Without anything `warning_percent` is
+/// named as missing, for all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlertPolicyRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub warning_percent: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub critical_percent: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub notify_when_full: Option<bool>,
     /// The older form of both profiles: `power-saver` or `keep-current`.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_power_saver: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub notify_warning: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub notify_critical: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub warning_profile: Option<BatteryProfileAction>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub critical_profile: Option<BatteryProfileAction>,
 }
 
@@ -338,7 +334,6 @@ pub struct AlertPolicyRequest {
 pub struct Changed {
     pub battery: BatteryState,
     /// What the battery reported after thresholds were written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<ThresholdOutcome>,
 }
 
@@ -351,20 +346,26 @@ pub struct ThresholdOutcome {
     pub verified: bool,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-pub enum Reply {
-    History { history: Box<HistoryView> },
-    Battery(Box<Changed>),
-}
-
-fn changed(battery: Changed) -> Reply {
-    Reply::Battery(Box::new(battery))
-}
-
-fn history_reply(history: HistoryView) -> Reply {
-    let history = Box::new(history);
-    Reply::History { history }
+/// Why the battery is not as it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotChanged {
+    /// There is no such battery, or none at all.
+    NoBattery,
+    /// Only a computer that is plugged in can do that.
+    NotPlugged,
+    /// This battery cannot do that.
+    NotSupported,
+    /// It is being charged to the full once, calibrated, or kept from charging, and that has to
+    /// end first.
+    Occupied,
+    /// What should end does not go on.
+    NotRunning,
+    /// There is no such power profile on this computer.
+    NoProfile,
+    /// The person, or the rules of the system, did not allow it.
+    NotAllowed,
+    /// It was cancelled before anything was done to the battery. Only an operation says it.
+    Cancelled,
 }
 
 fn first_battery() -> BatteryRequest {
@@ -373,75 +374,70 @@ fn first_battery() -> BatteryRequest {
     }
 }
 
+const EFFECT: MethodPolicy = slow_effect("battery");
+
+// None of these asks for a password. For that, see `operations`.
 shelllist_daemon_core::declare_api! {
-    daemons: [crate::PowerDaemon];
-    reply: Reply;
-    BatteryHistory {
-        name: "battery.history", params: HistoryRequest, result: HistoryView, handler: battery_history,
-        reply: history_reply, response_key: "history",
-        example: HistoryRequest { hours: None },
-        registry: json!({
-            "params": {}, "optional_params": {"hours": "6, 24 or 168 observed hours; default 6"},
-            "result": "history",
-        }),
-    }
-    SetThresholds {
-        name: "battery.setThresholds", params: ThresholdRequest, result: Changed, handler: set_thresholds,
-        reply: changed, whole_body: true, stream: stream::BATTERY,
-        example: ThresholdRequest { battery_id: "BAT0".into(), start_percent: 75, end_percent: 80 },
-        registry: json!({
-            "params": {"battery_id": "BAT0", "start_percent": 75, "end_percent": 80},
-            "result": "battery",
-        }),
-    }
-    SetProtection {
-        name: "battery.setProtection", params: ProtectionRequest, result: Changed, handler: set_protection,
-        reply: changed, whole_body: true, stream: stream::BATTERY,
-        example: ProtectionRequest {
-            battery_id: Some("BAT0".into()), enabled: true, start_percent: Some(75), end_percent: Some(80),
-        },
-        registry: json!({
-            "params": {"battery_id": "BAT0", "enabled": true, "start_percent": 75, "end_percent": 80},
-            "result": "battery",
-        }),
-    }
-    ChargeOnce {
-        name: "battery.chargeOnce", params: BatteryRequest, result: Changed, handler: charge_once,
-        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
-        registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
-    }
-    SetChargingInhibited {
-        name: "battery.setChargingInhibited", params: InhibitionRequest, result: Changed, handler: set_charging_inhibited,
-        reply: changed, whole_body: true, stream: stream::BATTERY,
-        example: InhibitionRequest { battery_id: Some("BAT0".into()), enabled: true },
-        registry: json!({"params": {"battery_id": "BAT0", "enabled": true}, "result": "battery"}),
-    }
-    StartCalibration {
-        name: "battery.startCalibration", params: BatteryRequest, result: Changed, handler: start_calibration,
-        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
-        registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
-    }
-    CancelCalibration {
-        name: "battery.cancelCalibration", params: BatteryRequest, result: Changed, handler: cancel_calibration,
-        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
-        registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
-    }
-    SetAlertPolicy {
-        name: "battery.setAlertPolicy", params: AlertPolicyRequest, result: Changed, handler: set_alert_policy,
-        reply: changed, whole_body: true, stream: stream::BATTERY,
-        example: AlertPolicyRequest {
-            warning_percent: Some(25), critical_percent: Some(12), notify_when_full: Some(true),
-            auto_power_saver: None, notify_warning: Some(true), notify_critical: Some(true),
-            warning_profile: Some(BatteryProfileAction::PowerSaver),
-            critical_profile: Some(BatteryProfileAction::PowerSaver),
-        },
-        registry: json!({
-            "params": {
-                "warning_percent": 25, "critical_percent": 12, "notify_when_full": true,
-                "notify_warning": true, "notify_critical": true,
-                "warning_profile": "power-saver", "critical_profile": "power-saver",
+    on: socket;
+    daemons: [super::PowerDaemon];
+    table: 1;
+    methods {
+        BatteryHistory {
+            name: "battery.history", params: Window, result: HistoryView,
+            handler: battery_history, policy: READ, example: Window::Day,
+            result_example: examples::battery_history(),
+        }
+        SetThresholds {
+            name: "battery.setThresholds", params: ThresholdRequest, result: Changed,
+            refuses: NotChanged, handler: set_thresholds, policy: EFFECT,
+            example: ThresholdRequest {
+                battery_id: "BAT0".into(), start_percent: 75, end_percent: 80,
             },
-            "result": "battery",
-        }),
+            result_example: examples::changed(),
+        }
+        SetProtection {
+            name: "battery.setProtection", params: ProtectionRequest, result: Changed,
+            refuses: NotChanged, handler: set_protection, policy: EFFECT,
+            example: ProtectionRequest {
+                battery_id: Some("BAT0".into()), enabled: true, start_percent: Some(75),
+                end_percent: Some(80),
+            },
+        }
+        ChargeOnce {
+            name: "battery.chargeOnce", params: BatteryRequest, result: Changed,
+            refuses: NotChanged, handler: charge_once, policy: EFFECT, example: first_battery(),
+        }
+        SetChargingInhibited {
+            name: "battery.setChargingInhibited", params: InhibitionRequest, result: Changed,
+            refuses: NotChanged, handler: set_charging_inhibited, policy: EFFECT,
+            example: InhibitionRequest { battery_id: Some("BAT0".into()), enabled: true },
+        }
+        StartCalibration {
+            name: "battery.startCalibration", params: BatteryRequest, result: Changed,
+            refuses: NotChanged, handler: start_calibration, policy: EFFECT,
+            example: first_battery(),
+        }
+        CancelCalibration {
+            name: "battery.cancelCalibration", params: BatteryRequest, result: Changed,
+            refuses: NotChanged, handler: cancel_calibration, policy: EFFECT,
+            example: first_battery(),
+        }
+        SetAlertPolicy {
+            name: "battery.setAlertPolicy", params: AlertPolicyRequest, result: Changed,
+            refuses: NotChanged, handler: set_alert_policy, policy: EFFECT,
+            example: AlertPolicyRequest {
+                warning_percent: Some(25), critical_percent: Some(12),
+                notify_when_full: Some(true), auto_power_saver: None,
+                notify_warning: Some(true), notify_critical: Some(true),
+                warning_profile: Some(BatteryProfileAction::PowerSaver),
+                critical_profile: Some(BatteryProfileAction::PowerSaver),
+            },
+        }
+    }
+    streams {
+        BatteryChanged {
+            name: "battery.changed", state: Published<BatteryState>, handler: battery_changed,
+            example: Published::example(examples::battery()),
+        }
     }
 }

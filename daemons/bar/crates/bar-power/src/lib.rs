@@ -7,7 +7,7 @@ pub async fn run() -> anyhow::Result<()> {
     })
     .await
 }
-/// Run the daemon/client command line for this owner.
+/// Run the command line for this owner.
 pub async fn main() -> anyhow::Result<()> {
-    bar_daemon_core::component::main(bar_daemon_core::component::Component::Power, run).await
+    bar_daemon_core::component::serve(bar_daemon_core::component::Component::Power, run).await
 }

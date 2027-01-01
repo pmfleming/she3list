@@ -26,7 +26,7 @@ pub(crate) use bar_api::status::media::{
 pub(crate) struct BarSnapshot {
     // Carried with cloned snapshots, but added to each wire projection only.
     #[serde(skip)]
-    pub publications: std::collections::BTreeMap<String, bar_api::Publication>,
+    pub publications: std::collections::BTreeMap<&'static str, bar_api::published::Publication>,
     #[serde(default)]
     pub theme: crate::theme::ThemeRoles,
     pub activity: ActivityState,

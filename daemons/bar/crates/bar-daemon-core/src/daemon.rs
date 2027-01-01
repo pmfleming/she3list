@@ -14,14 +14,15 @@ use self::{subscriptions::BarDaemon, tasks::MonitorTasks};
 
 #[cfg(test)]
 mod agenda_tests;
-pub(crate) mod battery_operations;
 mod owner;
+mod power;
 mod search;
 mod socket;
 mod subscriptions;
 mod tasks;
 #[cfg(test)]
 mod test_socket;
+mod work;
 
 async fn claim_names(
     connection: &zbus::Connection,
@@ -182,14 +183,13 @@ pub(crate) async fn run_component(
     native: bar_native_api::NativeProviders,
 ) -> Result<()> {
     use crate::component::Component;
+    if component == Component::Power {
+        return power::run(native).await;
+    }
     let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
     let (build, api, spawn): (Build, ApiFactory, Spawn) = match component {
         Component::Bar => (basic_services, ApiService::new, MonitorTasks::bar),
-        Component::Power => (
-            basic_services,
-            ApiService::without_audio,
-            MonitorTasks::power,
-        ),
+        Component::Power => unreachable!("it runs by itself"),
         Component::Compositor => (
             basic_services,
             ApiService::without_audio,

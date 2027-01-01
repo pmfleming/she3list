@@ -1,6 +1,6 @@
 # Power and sleep
 
-The `power_sleep` snapshot domain and `power-sleep.changed` stream are backed by systemd-logind. They expose the exact `CanSuspend` and `CanHibernate` capability values (`yes`, `no`, `challenge`, `na`, `inhibited`, `inhibitor-blocked`, or `challenge-inhibitor-blocked`), the live `PrepareForSleep` state, and every current logind inhibitor with its owner, reason, mode, UID, and PID. The additive `diagnostics` object reports read-only kernel/swap evidence and ThinkPad guidance; it does not override logind's authorization or capability decisions.
+The stream `power-sleep.changed` is backed by systemd-logind. It has the exact `CanSuspend` and `CanHibernate` capability values (`yes`, `no`, `challenge`, `na`, `inhibited`, `inhibitor-blocked`, or `challenge-inhibitor-blocked`), the live `PrepareForSleep` state, and every current logind inhibitor with its owner, reason, mode, UID, and PID. The additive `diagnostics` object reports read-only kernel/swap evidence and ThinkPad guidance; it does not override logind's authorization or capability decisions.
 
 The API provides `powerSleep.lock`, `powerSleep.suspend`, and `powerSleep.hibernate`. It resolves logind's current-session alias to a **concrete session object** and requests `Lock` only if not already confirmed locked. Lock completion has a five-second deadline. On Hyprland, a per-operation, read-only `hyprland-lock-notify-v1` connection supplies confirmation: its `locked` event follows the compositor's lock-screen transition barrier. Registry discovery and each subsequent protocol synchronization are bounded to two seconds. Already-locked sessions work, and unlock/disconnect events invalidate confirmation. No `hyprctl dispatch`, process-presence checks, input synthesis or manufactured `LockedHint` are used. In other desktop sessions, the existing logind `LockedHint` acknowledgement is required instead.
 
@@ -13,7 +13,7 @@ Hypridle remains the owner of idle detection and inhibitor handling. The optiona
 ## Keep awake
 
 The coffee-cup toggle beside Lock/Suspend/Hibernate calls `powerSleep.setKeepAwake`
-with `{"enabled": true}` (or `false`). The resident daemon holds a logind
+with `enabled` on or off. The resident daemon holds a logind
 **sleep:handle-lid-switch / block** inhibitor FD; closing the panel does not
 release it. The low-level lid inhibitor is necessary because logind normally
 uses `LidSwitchIgnoreInhibited=yes`. No `idle` inhibitor is taken: automatic
@@ -100,13 +100,9 @@ remains the owner of asleep battery protection.
 
 ## Automatic sleep, then hibernate
 
-The `sleep_policy` snapshot domain and `sleep-policy.changed` stream expose the persisted policy, active profile (`shared`, `battery`, or `plugged`), integration availability, hibernation availability/reason, and last automatic-action failure. `powerSleep.setPolicy` accepts the idle/lid policy below. It preserves the currently stored `critical_battery` value even if a client submits that field; only `powerSleep.setCriticalPolicy` may change it, with its competing-manager and hibernation checks:
+The stream `sleep-policy.changed` has the persisted policy, active profile (`shared`, `battery`, or `plugged`), integration availability, hibernation availability/reason, and last automatic-action failure. `powerSleep.setPolicy` accepts the idle/lid policy below. It preserves the currently stored `critical_battery` value even if a caller sends another one; only `powerSleep.setCriticalPolicy` may change it, with its competing-manager and hibernation checks.
 
-```json
-{"lid_action": "profile", "same_profile": false, "battery": {"sleep_minutes": 15, "hibernate_minutes": 60}, "plugged": {"sleep_minutes": 45, "hibernate_minutes": 180}}
-```
-
-Both fields are whole minutes, 0–10080. Zero means Never. `sleep_minutes` is inactivity before suspend; `hibernate_minutes` is **additional time asleep**, not time since last input. Never sleep disables automatic sleep; Never hibernate uses ordinary suspend. Shared mode uses the battery profile and preserves the plugged profile for later reuse. Initial settings are shared, 30 minutes to sleep, Never hibernate. Policies are atomically persisted under `$XDG_CONFIG_HOME/bar-daemon/sleep.json`. Invalid persisted data fails visibly instead of silently adopting defaults during monitoring or actions. An explicit settings save may repair malformed/invalid data: the original bytes are durably preserved in a private `sleep.json.invalid-*` backup, a warning is logged, and the requested changes are applied over defaults. Read/permission errors still fail rather than being treated as missing policy.
+For the battery and for the time on power there are two whole numbers of minutes, 0–10080. Zero means Never. `sleep_minutes` is inactivity before suspend; `hibernate_minutes` is **additional time asleep**, not time since last input. Never sleep disables automatic sleep; Never hibernate uses ordinary suspend. Shared mode uses the battery profile and preserves the plugged profile for later reuse. Initial settings are shared, 30 minutes to sleep, Never hibernate. Policies are atomically persisted under `$XDG_CONFIG_HOME/bar-daemon/sleep.json`. Invalid persisted data fails visibly instead of silently adopting defaults during monitoring or actions. An explicit settings save may repair malformed/invalid data: the original bytes are durably preserved in a private `sleep.json.invalid-*` backup, a warning is logged, and the requested changes are applied over defaults. Read/permission errors still fail rather than being treated as missing policy.
 
 ### Lid close
 
@@ -157,12 +153,6 @@ Signal connection/reconnection, transition detection, telemetry refresh, and ope
 
 Shelllist observes this generation to rebuild bar surfaces; screen-change recovery remains independent. There is no wall-clock-gap resume heuristic.
 
-## Explicit action examples
+## The methods
 
-```json
-{"op":"subscribe","id":"sleep-state","streams":["power-sleep.changed"]}
-{"op":"call","id":"lock","method":"powerSleep.lock","params":{}}
-{"op":"call","id":"suspend","method":"powerSleep.suspend","params":{}}
-{"op":"call","id":"hibernate","method":"powerSleep.hibernate","params":{}}
-{"op":"call","id":"keep-awake","method":"powerSleep.setKeepAwake","params":{"enabled":true}}
-```
+They are the table `sleep` of [`bar_api::power`](../../../api/bar/src/power/sleep.rs), on the socket of `power-daemon`, each with an example and with the reasons for which it refuses. `power-sleep.changed` and `sleep-policy.changed` begin with the whole state.

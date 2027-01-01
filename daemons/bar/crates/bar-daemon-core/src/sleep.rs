@@ -4,6 +4,9 @@ use anyhow::{Context, Result, bail};
 use tokio::{sync::Mutex, time::sleep};
 
 use crate::model::{PowerSleepState, SleepInhibitor};
+use bar_api::power::sleep::NotBegun;
+use shelllist_daemon_core::socket::{Refused, Unknown};
+use shelllist_daemon_tokio::frames::{refuse, say};
 
 pub(crate) mod capability;
 pub(crate) mod diagnostics;
@@ -77,6 +80,13 @@ pub(crate) fn mark_retryable(error: anyhow::Error) -> anyhow::Error {
     error
         .context(RetryablePreflight(operation_id()))
         .context(message)
+}
+
+fn in_progress() -> anyhow::Error {
+    say(
+        NotBegun::UnderWay,
+        "a lock or sleep request is already in progress",
+    )
 }
 
 #[derive(Debug)]
@@ -222,9 +232,8 @@ where
     Check: std::future::Future<Output = Result<()>>,
 {
     Action::parse(action)?;
-    let _guard = SLEEP_ACTION.try_lock().map_err(|error| {
-        let error =
-            anyhow::Error::new(error).context("a lock or sleep request is already in progress");
+    let _guard = SLEEP_ACTION.try_lock().map_err(|_| {
+        let error = in_progress();
         if matches!(
             outcome::current().phase.as_str(),
             "" | "completed" | "failed"
@@ -235,10 +244,12 @@ where
         }
     })?;
     if action != "lock" {
-        anyhow::ensure!(
-            outcome::TRACKER.ready_for_new_request(),
-            "a previously accepted sleep operation is still pending"
-        );
+        if !outcome::TRACKER.ready_for_new_request() {
+            return Err(say(
+                NotBegun::UnderWay,
+                "a previously accepted sleep operation is still pending",
+            ));
+        }
         outcome::TRACKER.begin(action);
     }
     let _cancellation = (action != "lock").then(|| outcome::TRACKER.cancellation_guard());
@@ -381,7 +392,10 @@ where
 
 fn ensure_sleep_allowed(state: &PowerSleepState) -> Result<()> {
     if state.keep_awake {
-        bail!("Keep awake is enabled; turn it off before sleeping");
+        return Err(say(
+            NotBegun::KeptAwake,
+            "Keep awake is enabled; turn it off before sleeping",
+        ));
     }
     Ok(())
 }
@@ -395,8 +409,9 @@ async fn ensure_not_preparing(connection: &zbus::Connection) -> Result<()> {
         .await
         .context("cannot confirm whether logind is preparing for sleep; refusing to sleep")?;
     if preparing {
-        return Err(cancel_retry(anyhow::anyhow!(
-            "the system is already preparing for sleep"
+        return Err(cancel_retry(say(
+            NotBegun::UnderWay,
+            "the system is already preparing for sleep",
         )));
     }
     Ok(())
@@ -408,7 +423,10 @@ async fn ensure_active(session: &zbus::Proxy<'_>) -> Result<()> {
         .await
         .context("verify active session")?
     {
-        bail!("the requested session is no longer active; refusing to sleep");
+        return Err(say(
+            NotBegun::NotLocked,
+            "the requested session is no longer active; refusing to sleep",
+        ));
     }
     Ok(())
 }
@@ -479,7 +497,12 @@ async fn lock_session<'a>(
         }
     })
     .await
-    .context("session lock was not confirmed before the deadline; refusing to sleep")?
+    .map_err(|_| {
+        say(
+            NotBegun::NotLocked,
+            "session lock was not confirmed before the deadline; refusing to sleep",
+        )
+    })?
 }
 
 pub(crate) async fn combined_capability() -> Result<String> {
@@ -523,7 +546,16 @@ impl Action {
         if let Err(error) = proxy.call_method(self.method(), &(false,)).await {
             let ambiguous = reply_may_be_lost(&error);
             tracker.failed(format!("{}: {error}", self.method()), ambiguous);
-            return Err(error).with_context(|| format!("could not confirm {}; a lost reply may mean acceptance. Inspect the session before another request", self.method()));
+            let sentence = format!(
+                "could not confirm {}; a lost reply may mean acceptance. Inspect the session before another request",
+                self.method()
+            );
+            return Err(if ambiguous {
+                let unconfirmed = Refused::Unknown(Unknown::Unconfirmed);
+                refuse::<NotBegun>(unconfirmed, format!("{sentence}: {error}"))
+            } else {
+                anyhow::Error::from(error).context(sentence)
+            });
         }
         tracker.accepted();
         Ok(())
@@ -552,9 +584,11 @@ async fn ensure_locked(
     stage: &str,
 ) -> Result<()> {
     ensure_active(session).await?;
-    anyhow::ensure!(
-        confirmed_locked(session, observer).await?,
-        "session unlocked {stage}; refusing to sleep"
-    );
+    if !confirmed_locked(session, observer).await? {
+        return Err(say(
+            NotBegun::NotLocked,
+            format!("session unlocked {stage}; refusing to sleep"),
+        ));
+    }
     Ok(())
 }

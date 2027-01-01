@@ -820,6 +820,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bar-activity",
+ "bar-api",
  "bar-compositor",
  "bar-daemon-core",
  "bar-notification",
@@ -829,6 +830,7 @@ dependencies = [
  "futures",
  "rustix 1.1.6",
  "serde_json",
+ "shelllist-daemon-core",
  "shelllist-hyprland",
  "tempfile",
  "tokio",
