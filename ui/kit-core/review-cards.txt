@@ -92,6 +92,18 @@ kit.focus.in_sight|invariant|From any state at rest in which the marker can be s
 kit.time.cut|refinement|From any state at rest: letting time go on to a moment and then to a later one gives exactly the same engine and the same effects in the same order as going to the later one at once. A question that a countdown leads to is drawn the same way in both cases, which is all that is assumed about the panel.
 a_draft_behind_the_log_outlives_a_second_log|behaviour|A draft waits behind the log, a command leads from the log to a third state, and there F1 opens the log again. The draft goes on waiting, and is open again when its field is back.
 an_edit_gives_way_to_the_draft_that_waits|behaviour|When the log opens again over an open edit, the draft that already waits stays, and the bar says that the open one was left unchanged.
+a_draft_behind_the_log_comes_back_over_what_was_saved|behaviour|A draft waits behind the log, and its field is saved with another value meanwhile. When the log is left the draft is open again, and Escape gives the saved value.
+a_waiting_draft_comes_back_over_news|behaviour|A draft waits behind the log, the settings or a question, and its field gets another value from the service. The draft is open again, and Escape gives the new value.
+a_draft_that_waited_can_be_saved_over_news|behaviour|The same three cases: Enter saves the draft over the newer value.
+an_edit_without_a_draft_comes_back_over_news_too|behaviour|The same three cases when nothing was typed: what stood in the edit comes back, and Escape gives the new value.
+a_refused_draft_comes_back_over_news|behaviour|A refused text waits behind the log. It comes back still refused, and Escape gives the new value.
+a_draft_that_its_field_holds_already_stays_a_draft|behaviour|The same three cases when the field is drawn with the very text that waits: it stays a draft, and Escape gives the value from before.
+news_under_an_open_edit_does_not_change_what_escape_gives|behaviour|A new drawing under an edit that nothing covers: Escape gives the value from when the edit began.
+a_draft_opened_on_the_way_to_a_question_is_told|behaviour|A command takes a draft along to a question, and the panel opens another one before it answers. The first waits behind the question, and the panel is told of the other.
+a_draft_that_a_question_gives_back_to_the_search_is_told|behaviour|A question closes and the marker goes back to the search. The draft that waited has no place left, and the panel is told.
+a_draft_behind_the_settings_that_finds_a_question_is_told|behaviour|The settings are left for a drawing that asks something. The draft that waited cannot come back, and the panel is told.
+a_word_about_a_draft_that_is_covered_at_once_is_told|behaviour|The bar says that a field was left unchanged, and something else is said at once. Nobody could read the first, so the panel is told.
+a_word_about_a_draft_that_is_over_at_once_is_told|behaviour|A countdown in the settings runs out, and the clock comes so late that the word about an unchanged field is over before anybody could read it. The panel is told.
 a_draft_in_place_of_a_value_that_no_longer_fits_is_told|behaviour|The field is drawn again with a lower limit while it is edited, so the value it had before cannot come back. The panel is told that the draft is lost.
 a_refused_value_that_is_replaced_is_told|behaviour|When a new drawing takes the place of a value that was refused and still shown, the panel is told.
 a_draft_does_not_come_back_beneath_a_question|behaviour|The log leads back to a state that now asks something. The draft goes on waiting instead of opening beneath the question.
@@ -100,6 +112,8 @@ a_field_the_panel_opens_again_is_told|behaviour|The panel opens a field that is 
 the_marker_leaves_a_search_that_fell_asleep|behaviour|A command leads to the same state, whose search box is now drawn asleep. The marker goes to the list if it has rows, or else to the first field.
 the_log_gives_no_marker_to_a_field_on_a_closed_tab|behaviour|When the log is left, the marker goes back to its field only if the field can be seen.
 a_countdown_starts_when_the_one_before_it_ran_out|behaviour|One countdown leads to another. With three seconds in one piece or in two, the second has the same seconds left.
+what_is_due_with_a_second_comes_first|behaviour|A message ends at the same moment as the last second of a countdown, and the clock comes late. The message is gone when the panel hears that the time is up.
+a_late_clock_runs_through_a_chain_of_countdowns|behaviour|Each countdown leads to another, and the clock comes late: all are run through in one turn. In small steps the same things are told and the engine ends the same.
 the_clock_stands_still_while_the_engine_waits|behaviour|While the engine waits for a drawing its clock does not move. The next input brings it up to date.
 escape_in_the_list_leads_out_of_the_panel|behaviour|Escape in the list folds an open page away, and is then handed to the shell. Without a page it goes to the shell at once. The left arrow never leaves the panel.
 escape_on_a_field_goes_to_the_list_first|behaviour|Escape on a field that is not being edited goes to the list, then folds the page, then leaves the panel.
