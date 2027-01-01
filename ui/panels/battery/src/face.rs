@@ -140,7 +140,7 @@ impl Battery {
             }
         };
         row.fact = Fact::Ends(ends);
-        row.work = runs.then_some(Work::Running);
+        row.work = runs.then_some(Work::Busy);
         row
     }
 

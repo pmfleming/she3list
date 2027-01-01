@@ -80,7 +80,7 @@ pub fn rows() -> Vec<RowData> {
         },
         RowData {
             fact: Fact::Text("Pairing".into(), Tone::Busy),
-            work: Some(Work::Running),
+            work: Some(Work::Busy),
             ..row(
                 6,
                 Art::Keyboard,

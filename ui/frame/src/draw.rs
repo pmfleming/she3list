@@ -257,7 +257,7 @@ impl<P: Looks> PanelView<P> {
             // Rows that need no heading have none.
             if !look.name.is_empty() {
                 items.push(match look.busy {
-                    true => Item::Looking(look.name.clone()),
+                    true => Item::Busy(look.name.clone()),
                     false => Item::Heading(look.name.clone(), count),
                 });
             }

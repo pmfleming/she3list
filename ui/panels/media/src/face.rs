@@ -140,7 +140,7 @@ impl Media {
         let place = now.place.map_or("–".into(), clock);
         row.fact = Fact::Told(sign, place.into(), tone);
         row.work = match now.share {
-            _ if now.busy => Some(Work::Running),
+            _ if now.busy => Some(Work::Busy),
             Some(share) if now.lit => Some(Work::Done(share as f32 / 1000.)),
             Some(share) => Some(Work::Stands(share as f32 / 1000.)),
             None => None,

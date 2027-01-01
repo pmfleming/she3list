@@ -4,7 +4,7 @@ pub fn row(reporter: &Reporter) -> Row {
     let data = RowData {
         tick: Some(true),
         adds: Some(ButtonData::new(9, Sign::Plus, "Save Example disk")),
-        work: Some(Work::Running),
+        work: Some(Work::Busy),
         quiet: true,
         note: "the old one".into(),
         buttons: vec![ButtonData::new(5, Sign::Play, "Play")],

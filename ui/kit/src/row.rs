@@ -121,8 +121,8 @@ fn in_words(says: &SharedString) -> SharedString {
 /// What a row does right now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Work {
-    /// It is busy and nobody knows for how long.
-    Running,
+    /// It is at work, and nobody knows for how long.
+    Busy,
     /// So much is done: the share of it, 0 to 1.
     Done(f32),
     /// The same share, but it does not go on now.
@@ -304,7 +304,7 @@ impl Component for Row {
             name: name(),
             chosen: row.chosen != Chosen::No,
         };
-        let busy = matches!(data.work, Some(Work::Running | Work::Done(_)));
+        let busy = matches!(data.work, Some(Work::Busy | Work::Done(_)));
         let lights = [&data.lamp, &data.ring].into_iter().flatten();
         let signs = lights.map(|it| &it.0);
         let signs = signs.chain(data.marks.iter().map(|it| &it.1));
@@ -669,7 +669,7 @@ impl RenderOnce for Row {
                                     }),
                             ),
                     ),
-                    Work::Running => line.child(wave(id, colours.accent)),
+                    Work::Busy => line.child(wave(id, colours.accent)),
                 }
             }));
         let shape = if ghost { shape.opacity(0.4) } else { shape };

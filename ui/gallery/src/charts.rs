@@ -229,7 +229,7 @@ pub fn picker(_: &mut Window, cx: &mut App) -> AnyElement {
     let mut items: Vec<_> = saved.into_iter().map(Item::Row).collect();
     items.push(Item::Heading("Not saved".into(), Some("2".into())));
     items.extend(found.into_iter().map(Item::Row));
-    items.push(Item::Looking("Looking further".into()));
+    items.push(Item::Busy("Looking further".into()));
     items.extend((0..3).map(Item::Bones));
     let list = List::new(items, &ScrollHandle::new(), &Reporter::none());
     let list = list.chosen(Some(5), false);

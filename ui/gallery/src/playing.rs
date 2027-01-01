@@ -285,7 +285,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
             RowData {
                 says: "Not confirmed".into(),
                 fact: told(Sign::Help, "1:35", Tone::Warn),
-                work: Some(Work::Running),
+                work: Some(Work::Busy),
                 ..row(4, Art::Book, Hue::Lilac, "Nobody knows")
             },
             Chosen::No,

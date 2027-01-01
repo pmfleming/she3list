@@ -82,7 +82,7 @@ impl Gear {
             },
         };
         row.work = match it.step {
-            _ if it.turning.is_some() => Some(Bar::Running),
+            _ if it.turning.is_some() => Some(Bar::Busy),
             Some(step) if !it.known && !plain => Some(Bar::Done(step as f32 / 3.)),
             _ => None,
         };

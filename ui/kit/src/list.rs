@@ -28,8 +28,8 @@ const BEYOND: Pixels = px(200.);
 pub enum Item {
     /// A heading: its name and how many follow.
     Heading(SharedString, Option<SharedString>),
-    /// A heading of rows that are being looked for.
-    Looking(SharedString),
+    /// A heading of rows that are still being looked for.
+    Busy(SharedString),
     /// The shape of a row that may come, counted from 0: a later one is fainter.
     Bones(u8),
     /// A row.
@@ -39,7 +39,7 @@ pub enum Item {
 impl Item {
     fn height(&self) -> Pixels {
         match self {
-            Self::Heading(..) | Self::Looking(_) => size::HEADING,
+            Self::Heading(..) | Self::Busy(_) => size::HEADING,
             Self::Row(_) | Self::Bones(_) => size::ROW + size::ROW_GAP,
         }
     }
@@ -80,7 +80,7 @@ pub fn show_row(handle: &ScrollHandle, items: &[Item], id: Id) {
         return;
     }
     // The first row of a group brings its heading along.
-    let headed = at > 0 && matches!(items[at - 1], Item::Heading(..) | Item::Looking(_));
+    let headed = at > 0 && matches!(items[at - 1], Item::Heading(..) | Item::Busy(_));
     let top = if headed { tops[at - 1] } else { tops[at] };
     let mut offset = handle.offset();
     offset.y = -reveal(top, tops[at + 1], seen, -offset.y);
@@ -226,7 +226,7 @@ impl RenderOnce for List {
                     count,
                     busy: false,
                 }),
-                Item::Looking(name) => place.child(Heading {
+                Item::Busy(name) => place.child(Heading {
                     name,
                     count: None,
                     busy: true,

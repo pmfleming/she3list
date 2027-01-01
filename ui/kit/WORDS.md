@@ -51,6 +51,8 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 |---|---|
 | `on` | Whether a button that stays down is down. |
 | `position` | How a switch stands. It can also be mixed or unknown. |
+| `Trouble::Saving`, `State::Saving` | What is under way with a field is that it is being saved. It is no more than that, and `busy` would not say it. |
+| `Tone::Busy` | The tone of words about something that is at work. |
 | `tick` | Whether a row is picked, while several rows are being picked. |
 | `chosen` | Which one of a set it is. |
 | `inside`, `seats` | Buttons too, but the word names a place: inside the search box, and the line under the name of a page. |
@@ -66,7 +68,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `disabled`, `enabled`, `reason`, `why` | `asleep` |
 | `selected`, `active`, `current` | `chosen` |
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
-| `loading`, `pending` | `busy` |
+| `loading`, `pending`, `running`, `looking` | `busy` |
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
 | `held`, `searching` | `editing` |
 | `wrong` | `invalid` |
@@ -142,7 +144,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | It may not be used at all | `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. What cannot be used *now* is `asleep`. |
 | It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
