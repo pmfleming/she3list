@@ -180,6 +180,7 @@ impl Adapter {
     }
     #[zbus(property)]
     async fn set_powered(&self, value: bool) {
+        self.held.pass("before Powered").await;
         *lock(&self.powered) = value;
         self.held.pass("Powered").await;
     }
@@ -302,6 +303,7 @@ impl Device {
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
+        self.radio.held.pass("before Disconnect").await;
         lock(&self.link).connected = false;
         self.radio.held.pass("Disconnect").await;
         Self::disconnected(&emitter, "org.bluez.Reason.Local", "Connection terminated").await?;

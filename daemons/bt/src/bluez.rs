@@ -285,10 +285,16 @@ impl BluezBackend {
     }
 
     async fn remember_runtime_state(&self) {
-        match snapshot::build(self).await {
-            Ok(snapshot) => self.management.remember_snapshot(&snapshot),
-            Err(error) => tracing::warn!(%error, "could not capture Bluetooth runtime state"),
+        if let Err(error) = self.remembered_snapshot().await {
+            tracing::warn!(%error, "could not capture Bluetooth runtime state");
         }
+    }
+
+    async fn remembered_snapshot(&self) -> Result<Snapshot> {
+        let since = self.management.observe();
+        let snapshot = self.snapshot().await?;
+        self.management.remember_snapshot(since, &snapshot);
+        Ok(snapshot)
     }
 
     /// After a refusal, because what was expected did not come. If BlueZ does not say, it is
@@ -398,7 +404,8 @@ impl BluezBackend {
                 .error("Bluetooth is disabled by a hardware radio switch"));
         }
         self.unblock_rfkill(&before, false)?;
-        self.management
+        let _asked = self
+            .management
             .expect_power(&[adapter_key(adapter).await?], true);
         adapter
             .set_powered(true)
@@ -408,7 +415,7 @@ impl BluezBackend {
 
     async fn set_one_adapter_power(&self, key: &str, powered: bool) -> Result<()> {
         let adapter = self.find_adapter(key).await?;
-        self.management.expect_power(&[key.to_owned()], powered);
+        let _asked = self.management.expect_power(&[key.to_owned()], powered);
         adapter
             .set_powered(powered)
             .await
@@ -433,7 +440,7 @@ impl BluezBackend {
         for adapter in &adapters {
             keys.push(adapter_key(adapter).await?);
         }
-        self.management.expect_power(&keys, powered);
+        let _asked = self.management.expect_power(&keys, powered);
         set_adapters_power(adapters, powered).await?;
         self.update_rfkill(&before, powered);
         if !powered {
@@ -611,9 +618,7 @@ impl BluetoothBackend for BluezBackend {
             self.remember_what_is_true().await;
             return Err(error);
         }
-        let snapshot = self.snapshot().await?;
-        self.management.remember_snapshot(&snapshot);
-        Ok(snapshot)
+        self.remembered_snapshot().await
     }
 
     async fn set_scanning(&self, adapter_key: Option<&str>, enabled: bool) -> Result<Snapshot> {
@@ -730,12 +735,11 @@ impl BluetoothBackend for BluezBackend {
             validate_fast_pair_control_policy(operation, &policy)?;
         }
         let plan = operations::Plan::new(operation, &policy)?;
-        if matches!(
+        let asked = matches!(
             operation,
             DeviceOperation::Disconnect {} | DeviceOperation::Remove {}
-        ) {
-            self.management.expect_disconnected(device_key);
-        }
+        )
+        .then(|| self.management.expect_disconnected(device_key));
         let done = operations::DeviceEffects {
             backend: self,
             key: device_key,
@@ -746,6 +750,7 @@ impl BluetoothBackend for BluezBackend {
         }
         .execute(plan)
         .await;
+        drop(asked);
         if let Err(error) = done {
             self.remember_what_is_true().await;
             return Err(error);
@@ -768,9 +773,7 @@ impl BluetoothBackend for BluezBackend {
             self.identities.forget_presentation(device_key);
             self.management.forget_device_policy(device_key);
         }
-        let snapshot = self.snapshot().await?;
-        self.management.remember_snapshot(&snapshot);
-        Ok(snapshot)
+        self.remembered_snapshot().await
     }
 }
 

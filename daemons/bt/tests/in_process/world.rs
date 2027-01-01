@@ -9,8 +9,11 @@ use std::{
 };
 
 use bt_api::{
-    API, Call, ClientMessage, ServerMessage, methods::GetSnapshot, model::Snapshot,
-    params::ObexSend, read_result,
+    API, Call, ClientMessage, ServerMessage,
+    methods::{GetRequests, GetSnapshot, OperateDevice},
+    model::Snapshot,
+    params::{DeviceOperation, DeviceOperationParams, ObexSend, Param},
+    read_result,
 };
 use bt_daemon::Config;
 use futures::StreamExt;
@@ -581,6 +584,27 @@ impl Daemon {
         let devices = &mut self.snapshot.devices.iter();
         let lantern = devices.find(|it| it.identity.address == "02:00:00:00:00:01");
         lantern.unwrap().key.clone()
+    }
+
+    /// Returns when it is connected, and the next operation would not wait for this one.
+    pub async fn connects_the_lantern(&mut self, world: &World) {
+        let key = self.lantern();
+        let connection = DeviceOperationParams {
+            key: key.clone(),
+            operation: DeviceOperation::Connect {
+                power_on: Param::default(),
+                trust: Param::default(),
+                wait_for_services: Param::default(),
+            },
+        };
+        let caller = &mut self.caller;
+        ask::<OperateDevice>(caller, &connection).await.unwrap();
+        until("the connection", async || {
+            let now = ask::<GetRequests>(caller, &json!({})).await;
+            now.unwrap().operations.active.is_empty()
+                && world.remembered()["connected_device_keys"] == json!([key])
+        })
+        .await;
     }
 
     pub fn study(&self) -> String {

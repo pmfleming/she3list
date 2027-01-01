@@ -561,31 +561,17 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
                 adapter_key: Some(study.clone()),
                 powered,
             };
-            let on_the_lantern = |operation| DeviceOperationParams {
-                key: lantern.clone(),
-                operation,
-            };
-            let connection = on_the_lantern(DeviceOperation::Connect {
-                power_on: Param::default(),
-                trust: Param::default(),
-                wait_for_services: Param::default(),
-            });
-            ask::<OperateDevice>(&mut daemon.caller, &connection)
-                .await
-                .unwrap();
-            until("the connection", async || {
-                // A device takes one operation at a time.
-                let now = ask::<GetRequests>(&mut daemon.caller, &json!({})).await;
-                now.unwrap().operations.active.is_empty()
-                    && world.remembered()["connected_device_keys"] == json!([lantern])
-            })
-            .await;
+
+            daemon.connects_the_lantern(&world).await;
             assert_eq!(world.remembered()["adapter_power"][&study], true);
 
             for method in ["Disconnect", "Powered"] {
                 world.radio.held.hold(method);
             }
-            let end = on_the_lantern(DeviceOperation::Disconnect {});
+            let end = DeviceOperationParams {
+                key: lantern,
+                operation: DeviceOperation::Disconnect {},
+            };
             ask::<OperateDevice>(&mut daemon.caller, &end)
                 .await
                 .unwrap();
@@ -598,6 +584,64 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
             world.radio.held.release();
 
             assert_eq!(world.remembered()["connected_device_keys"], json!([]));
+            let next = Daemon::start(&world).await;
+            let adapters = &mut next.snapshot.adapters.iter();
+            assert!(!adapters.find(|it| it.key == study).unwrap().powered);
+            next.stop(&world).await;
+        },
+    );
+}
+
+/// The same, but BlueZ has not begun with either when a request for something else is
+/// refused, and the daemon looks at what BlueZ has.
+#[test]
+fn a_refused_request_does_not_bring_back_what_was_asked_away() {
+    alone(
+        "a_refused_request_does_not_bring_back_what_was_asked_away",
+        async |world| {
+            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+            let mut daemon = Daemon::start(&world).await;
+            let (study, lantern) = (daemon.study(), daemon.lantern());
+            daemon.connects_the_lantern(&world).await;
+
+            for method in ["Disconnect", "Powered"] {
+                world.radio.held.hold(method);
+            }
+            for method in ["before Disconnect", "before Powered"] {
+                world.radio.held.hold(method);
+            }
+            let end = DeviceOperationParams {
+                key: lantern.clone(),
+                operation: DeviceOperation::Disconnect {},
+            };
+            ask::<OperateDevice>(&mut daemon.caller, &end)
+                .await
+                .unwrap();
+            let switch = |key: &str, powered| SetPowered {
+                adapter_key: Some(key.into()),
+                powered,
+            };
+            let off = world.ask_on_the_bus::<Power>(&switch(&study, false));
+            for method in ["before Disconnect", "before Powered"] {
+                world.is_held(method).await;
+            }
+            let nowhere = world.ask_on_the_bus::<Power>(&switch("nowhere", true));
+            let refused = nowhere.await.unwrap().unwrap();
+            assert!(refused.contains(r#""ok":false"#), "{refused}");
+            let remembered = world.remembered();
+            let power = &remembered["adapter_power"][&study];
+            let kept = json!([power, remembered["connected_device_keys"]]);
+            assert_eq!(kept, json!([false, []]));
+
+            for method in ["Disconnect", "Powered"] {
+                world.radio.held.answer(&format!("before {method}"));
+                world.is_held(method).await;
+            }
+            daemon.stop(&world).await;
+            world.radio.held.release();
+            assert!(off.await.unwrap().is_err());
+
+            assert_eq!(world.remembered(), remembered);
             let next = Daemon::start(&world).await;
             let adapters = &mut next.snapshot.adapters.iter();
             assert!(!adapters.find(|it| it.key == study).unwrap().powered);

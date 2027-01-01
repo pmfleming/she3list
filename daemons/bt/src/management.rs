@@ -79,8 +79,50 @@ pub struct ManagementStore {
     runtime_path: Option<PathBuf>,
     device_policy_path: Option<PathBuf>,
     policy: Mutex<ManagementPolicy>,
-    runtime: Mutex<RuntimeState>,
+    runtime: Mutex<Runtime>,
     device_policies: Mutex<DevicePolicyFile>,
+}
+
+/// The saved observations, and which of them are still asked of BlueZ.
+#[derive(Default)]
+struct Runtime {
+    saved: RuntimeState,
+    asked: HashMap<Fact, Asked>,
+    /// Goes up with every answer, so that an observation can be older than one.
+    answers: u64,
+    requests: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Fact {
+    Powered(String),
+    Connected(String),
+}
+
+/// Who asked for what and has no answer yet, in that order, and when the last answer came.
+#[derive(Default)]
+struct Asked {
+    open: Vec<(u64, bool)>,
+    answered: u64,
+}
+
+/// When somebody began to look. What was answered after that may not be in what they saw.
+#[derive(Clone, Copy)]
+pub struct Since(u64);
+
+/// Something BlueZ is asked for. Until this is dropped, no observation changes what is saved
+/// of it.
+#[must_use = "what was asked is open only as long as this lives"]
+pub struct Expected<'a> {
+    store: &'a ManagementStore,
+    request: u64,
+    facts: Vec<Fact>,
+}
+
+impl Drop for Expected<'_> {
+    fn drop(&mut self) {
+        self.store.answered(self.request, &self.facts);
+    }
 }
 
 impl ManagementStore {
@@ -99,7 +141,7 @@ impl ManagementStore {
             runtime_path: None,
             device_policy_path: None,
             policy: Mutex::new(ManagementPolicy::default()),
-            runtime: Mutex::new(RuntimeState::default()),
+            runtime: Mutex::default(),
             device_policies: Mutex::new(DevicePolicyFile::default()),
         }
     }
@@ -138,7 +180,10 @@ impl ManagementStore {
             runtime_path,
             device_policy_path,
             policy: Mutex::new(policy),
-            runtime: Mutex::new(runtime),
+            runtime: Mutex::new(Runtime {
+                saved: runtime,
+                ..Runtime::default()
+            }),
             device_policies: Mutex::new(device_policies),
         })
     }
@@ -202,28 +247,70 @@ impl ManagementStore {
         }
     }
 
-    pub fn remember_snapshot(&self, snapshot: impl Into<RuntimeState>) {
-        self.remember(&mut self.runtime_lock(), snapshot.into());
+    /// To be called before one looks at BlueZ, for [`Self::remember_snapshot`].
+    pub fn observe(&self) -> Since {
+        Since(self.runtime_lock().answers)
+    }
+
+    /// Saves what was seen, but not of what was being asked at any time since then: it may
+    /// have been seen before BlueZ did it.
+    pub fn remember_snapshot(&self, since: Since, snapshot: impl Into<RuntimeState>) {
+        let mut runtime = self.runtime_lock();
+        let mut seen = snapshot.into();
+        for (fact, asked) in &runtime.asked {
+            if !asked.open.is_empty() || asked.answered > since.0 {
+                seen.set(fact, runtime.saved.get(fact));
+            }
+        }
+        self.remember(&mut runtime.saved, seen);
     }
 
     /// To be called before BlueZ is asked: nobody may be there any more to hear its answer,
     /// and the next start must not undo what was asked.
-    pub fn expect_power(&self, adapter_keys: &[String], powered: bool) {
-        let mut current = self.runtime_lock();
-        let mut runtime = current.clone();
-        let power = adapter_keys.iter().map(|key| (key.clone(), powered));
-        runtime.adapter_power.extend(power);
-        self.remember(&mut current, runtime);
+    pub fn expect_power(&self, adapter_keys: &[String], powered: bool) -> Expected<'_> {
+        let facts = adapter_keys.iter().cloned().map(Fact::Powered).collect();
+        self.expect(facts, powered)
     }
 
     /// The same for the end of a connection.
-    pub fn expect_disconnected(&self, device_key: &str) {
-        let mut current = self.runtime_lock();
-        let mut runtime = current.clone();
-        runtime
-            .connected_device_keys
-            .retain(|key| key != device_key);
-        self.remember(&mut current, runtime);
+    pub fn expect_disconnected(&self, device_key: &str) -> Expected<'_> {
+        self.expect(vec![Fact::Connected(device_key.to_owned())], false)
+    }
+
+    fn expect(&self, facts: Vec<Fact>, value: bool) -> Expected<'_> {
+        let mut runtime = self.runtime_lock();
+        runtime.requests += 1;
+        let request = runtime.requests;
+        let mut saved = runtime.saved.clone();
+        for fact in &facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.open.push((request, value));
+            saved.set(fact, Some(value));
+        }
+        self.remember(&mut runtime.saved, saved);
+        drop(runtime);
+        Expected {
+            store: self,
+            request,
+            facts,
+        }
+    }
+
+    fn answered(&self, request: u64, facts: &[Fact]) {
+        let mut runtime = self.runtime_lock();
+        runtime.answers += 1;
+        let answered = runtime.answers;
+        let mut saved = runtime.saved.clone();
+        for fact in facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.answered = answered;
+            asked.open.retain(|(open, _)| *open != request);
+            // Somebody else still waits for the same, and may have asked for the opposite.
+            if let Some((_, value)) = asked.open.last() {
+                saved.set(fact, Some(*value));
+            }
+        }
+        self.remember(&mut runtime.saved, saved);
     }
 
     fn remember(&self, current: &mut RuntimeState, runtime: RuntimeState) {
@@ -240,7 +327,7 @@ impl ManagementStore {
     }
 
     pub fn runtime(&self) -> RuntimeState {
-        self.runtime_lock().clone()
+        self.runtime_lock().saved.clone()
     }
 
     fn persist_device_change(
@@ -277,7 +364,7 @@ impl ManagementStore {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn runtime_lock(&self) -> MutexGuard<'_, RuntimeState> {
+    fn runtime_lock(&self) -> MutexGuard<'_, Runtime> {
         self.runtime
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -379,6 +466,29 @@ impl RuntimeState {
         }
     }
 
+    fn get(&self, fact: &Fact) -> Option<bool> {
+        match fact {
+            Fact::Powered(key) => self.adapter_power.get(key).copied(),
+            Fact::Connected(key) => Some(self.connected_device_keys.contains(key)),
+        }
+    }
+
+    fn set(&mut self, fact: &Fact, value: Option<bool>) {
+        if self.get(fact) == value {
+            return;
+        }
+        match (fact, value) {
+            (Fact::Powered(key), Some(powered)) => {
+                self.adapter_power.insert(key.clone(), powered);
+            }
+            (Fact::Powered(key), None) => {
+                self.adapter_power.remove(key);
+            }
+            (Fact::Connected(key), Some(true)) => self.connected_device_keys.push(key.clone()),
+            (Fact::Connected(key), _) => self.connected_device_keys.retain(|it| it != key),
+        }
+    }
+
     pub fn adapter_power(&self) -> &HashMap<String, bool> {
         &self.adapter_power
     }
@@ -419,7 +529,7 @@ mod tests {
     use bt_api::params::{DevicePolicyChange, DevicePolicyUpdate, ManagementChange, Param};
     use serde_json::{Value, json};
 
-    use super::ManagementStore;
+    use super::{ManagementStore, RuntimeState};
 
     fn all(change: Value) -> Param<ManagementChange> {
         serde_json::from_value(change).unwrap()
@@ -429,6 +539,43 @@ mod tests {
         change["key"] = json!("peer");
         let update: DevicePolicyUpdate = serde_json::from_value(change).unwrap();
         update.changes
+    }
+
+    /// One adapter and one device.
+    fn seen(powered: bool, connected: bool) -> RuntimeState {
+        let connected = connected.then(|| "peer".to_owned());
+        RuntimeState::observed(
+            [("adapter".to_owned(), powered)].into(),
+            connected.into_iter().collect(),
+        )
+    }
+
+    #[test]
+    fn what_is_seen_does_not_change_what_is_still_asked() {
+        let store = ManagementStore::in_memory();
+        store.remember_snapshot(store.observe(), seen(true, true));
+        let adapter = ["adapter".to_owned()];
+
+        let (off, apart) = (
+            store.expect_power(&adapter, false),
+            store.expect_disconnected("peer"),
+        );
+        let early = store.observe();
+        store.remember_snapshot(store.observe(), seen(true, true));
+        assert_eq!(store.runtime(), seen(false, false));
+
+        // Two who ask for opposite things: the last one that is open counts.
+        let on = store.expect_power(&adapter, true);
+        assert_eq!(store.runtime(), seen(true, false));
+        drop(on);
+        assert_eq!(store.runtime(), seen(false, false));
+
+        // Who began to look before the answer came has nothing to say about it.
+        drop((off, apart));
+        store.remember_snapshot(early, seen(true, true));
+        assert_eq!(store.runtime(), seen(false, false));
+        store.remember_snapshot(store.observe(), seen(true, true));
+        assert_eq!(store.runtime(), seen(true, true));
     }
 
     #[test]
