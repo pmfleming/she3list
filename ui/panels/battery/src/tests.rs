@@ -1326,6 +1326,28 @@ fn what_only_stands_in_a_drawing_is_told_too() {
     }
 }
 
+/// `battery.page.told`, in the list: what a sign says, and what stands at the right end.
+#[test]
+fn a_row_is_told_with_its_signs_and_its_right_end() {
+    let mut desk = Desk::with("charge=74 plugged flow=0 limits=70-80");
+    let told = tree::named(&tree::tree(&mut desk.cx()));
+    let rows: Vec<_> = told
+        .iter()
+        .filter(|it| tree::said(&it.1, "role") == "ListItem")
+        .map(|(name, it)| (name.as_str(), tree::said(it, "description")))
+        .collect();
+    let of = |name| {
+        let row = rows.iter().find(|it| it.0 == name);
+        row.unwrap_or_else(|| panic!("{name} is not told: {rows:?}"))
+            .1
+    };
+    let battery = of("Battery");
+    assert!(battery.starts_with("Plugged in · Protected"), "{battery}");
+    assert!(battery.ends_with("74%"), "{battery}");
+    let used = rows.iter().filter(|it| it.1 == "In use").count();
+    assert_eq!(used, 1, "{rows:?}");
+}
+
 #[test]
 fn with_two_packs_a_limit_goes_to_the_one_that_is_shown() {
     let mut desk = Desk::with("plugged flow=0 limits=70-80 two=24100/26000/19800/26000");

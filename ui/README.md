@@ -442,9 +442,8 @@ value in words, not each handle.
 
 A drawing has no tips of its own; `Tip::over` lays one over a part of it, for a name that was
 cut. Nor is a screen reader told of the words in it. A panel that draws words on a
-`Block::Board` says them with a `Described` of its own (`Kind::Picture`), as Battery does in
-`face.rs`. That is put on in a `RenderOnce`, for a page is also built when the window is too
-narrow to show it.
+`Block::Board` says them with a `Pictured` for each place, and gives all of them back with
+`Pictured::several`, as Battery does in `face.rs` (`told`, `ground`).
 
 ## Remove when upstream has …
 

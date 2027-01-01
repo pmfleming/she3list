@@ -309,6 +309,13 @@ What is only drawn is told as a picture with all its words, where it is drawn:
 | What keeps it awake | the application and what it says of it |
 | Not available here | what is missing on this computer |
 
+A row of the list is told with what its signs say, "Plugged in", "Protected" and "In use", and
+with the words and the charge at its right end. The key there is only drawn, as that of a
+button is.
+
+A field is there only if it is drawn. So *Energy by app* has none until there is a sum, and the
+settings have none on a computer without a battery.
+
 No two things on a page have one name. So the number of a level is the *Low level*, its switch
 is *Low battery*, and what happens then is *At the low level*. These names are only told, not drawn.
 
