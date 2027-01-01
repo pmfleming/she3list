@@ -49,9 +49,6 @@ benchmark-search folder="../../target/search-benchmark":
     test -e {{quote(folder)}} || cargo run --locked --release --example search_benchmark -- make {{quote(folder)}}
     cargo run --locked --release --example search_benchmark -- run {{quote(folder)}}
 
-contract:
-    cargo run --locked -- debug protocol-registry
-
 probe:
     cargo run --locked -- store-status
 

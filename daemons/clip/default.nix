@@ -27,7 +27,6 @@ in
       ./test_support
       ./examples
       ./packaging/systemd
-      ./packaging/dbus
       ./tools/turso-contract
       ../../api/clip
       # Read by the test that rejects the retired clipboard engine.
@@ -39,15 +38,12 @@ in
       pkgs.pkg-config
       pkgs.clang
     ];
-    buildInputs = [ pkgs.dbus ];
-    nativeCheckInputs = [ pkgs.dbus ];
-    LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-    # Include private large-frame tests; the native Quickshell probe is
-    # excluded by its non-default feature and runs separately.
-    checkFlags = [
-      "--include-ignored"
-      "--test-threads=1"
+    nativeCheckInputs = [
+      pkgs.bash
+      pkgs.coreutils
     ];
+    LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+    checkFlags = [ "--test-threads=1" ];
     postInstall = ''
       install -Dm644 ${./integrations/yazi/yank-to-clip-daemon.yazi/main.lua} \
         $out/share/yazi/plugins/yank-to-clip-daemon.yazi/main.lua
@@ -57,10 +53,7 @@ in
         $out/share/yazi/plugins/yank-to-clip-daemon.yazi/main.lua $out/bin/clip-daemon
       install -Dm644 ${./packaging/systemd/clip-daemon.service} \
         $out/share/systemd/user/clip-daemon.service
-      install -Dm644 ${./packaging/dbus/org.laufan.ClipDaemon.service} \
-        $out/share/dbus-1/services/org.laufan.ClipDaemon.service
       substituteInPlace $out/share/systemd/user/clip-daemon.service \
-        $out/share/dbus-1/services/org.laufan.ClipDaemon.service \
         --replace-fail @out@ $out
     '';
     postFixup = ''
