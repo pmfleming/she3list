@@ -36,7 +36,7 @@ pub struct TileData {
     pub asleep: bool,
 }
 
-/// Draws the tiles of a field.
+/// One of several, each drawn as it would look.
 #[derive(IntoElement)]
 pub struct Tiles {
     /// The field they belong to.

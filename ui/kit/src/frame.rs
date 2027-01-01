@@ -36,7 +36,8 @@ struct Page {
     tabs: Option<Tabs>,
 }
 
-/// The shell. It fills the window it is in.
+/// The shell of a panel: a list with its status line, beside it a page with its tabs. It
+/// fills the window it is in.
 #[derive(IntoElement)]
 pub struct Frame {
     list: Option<(AnyElement, AnyElement)>,

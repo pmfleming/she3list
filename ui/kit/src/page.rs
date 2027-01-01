@@ -267,7 +267,7 @@ pub enum Stand {
     Holes(usize),
 }
 
-/// Draws a [`Stand`].
+/// What stands in for a list while there is none. Draws a [`Stand`].
 #[derive(IntoElement)]
 pub struct StandIn(pub Stand);
 

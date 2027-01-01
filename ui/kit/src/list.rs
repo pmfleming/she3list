@@ -83,7 +83,7 @@ pub fn show_row(handle: &ScrollHandle, items: &[Item], id: Id) {
     handle.set_offset(offset);
 }
 
-/// Draws the items.
+/// The headings and rows of a panel. Only those in view are built.
 #[derive(IntoElement)]
 pub struct List {
     items: Vec<Item>,

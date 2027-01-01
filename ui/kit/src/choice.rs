@@ -132,7 +132,8 @@ pub(crate) fn ring(editing: bool, corner: Pixels, colour: Rgba) -> Option<AnyEle
     editing.then(|| ring.into_any_element())
 }
 
-/// Draws a [`ChoiceData`].
+/// One of a few: words side by side, words in lines, or pictures. Draws a
+/// [`ChoiceData`].
 #[derive(IntoElement)]
 pub struct Choice {
     data: ChoiceData,
@@ -274,7 +275,7 @@ impl RenderOnce for Choice {
     }
 }
 
-/// A long list in a window of a few lines.
+/// One of many: a long list in a window of a few lines. Draws a [`ChoiceData`].
 #[derive(IntoElement)]
 pub struct Reel {
     data: ChoiceData,

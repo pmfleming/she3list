@@ -90,7 +90,7 @@ pub fn sentence_fits(
     measure(words, spec, stretch, window) <= room
 }
 
-/// Draws a [`StatusData`].
+/// What just happened, what Enter does, and which keys help. Draws a [`StatusData`].
 #[derive(IntoElement)]
 pub struct Status {
     data: StatusData,

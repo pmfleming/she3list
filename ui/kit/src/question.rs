@@ -39,7 +39,8 @@ pub enum Piece {
     More(SharedString),
 }
 
-/// Draws the parts side by side. `big` is for the middle of a page.
+/// The picture over a question, or in the middle of an empty page. Draws the parts side
+/// by side. `big` is for the middle of a page.
 #[derive(IntoElement)]
 pub struct Picture {
     /// The parts.

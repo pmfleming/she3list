@@ -152,7 +152,7 @@ pub enum Chosen {
     Aside,
 }
 
-/// Draws a [`RowData`]. The fill of the chosen row is drawn by the list, which
+/// A thing in the list. Draws a [`RowData`]. The fill of the chosen row is drawn by the list, which
 /// lets it glide from row to row.
 #[derive(IntoElement)]
 pub struct Row {

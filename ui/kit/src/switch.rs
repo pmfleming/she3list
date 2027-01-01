@@ -43,7 +43,7 @@ pub struct SwitchData {
     pub lit: bool,
 }
 
-/// Draws a [`SwitchData`].
+/// Turns one thing on or off. Draws a [`SwitchData`].
 #[derive(IntoElement)]
 pub struct Switch {
     data: SwitchData,

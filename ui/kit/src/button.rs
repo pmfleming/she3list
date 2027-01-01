@@ -97,7 +97,7 @@ fn whole_key(key: SharedString) -> SharedString {
     }
 }
 
-/// Draws a [`ButtonData`].
+/// Does something when it is pressed. Draws a [`ButtonData`].
 #[derive(IntoElement)]
 pub struct Button {
     data: ButtonData,

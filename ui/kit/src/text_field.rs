@@ -38,7 +38,7 @@ pub enum TextFieldEvent {
     Pressed,
 }
 
-/// The field. Make one with `cx.new(|cx| TextField::new(cx))`.
+/// A line of text that can be typed. Make one with `cx.new(|cx| TextField::new(cx))`.
 pub struct TextField {
     focus: FocusHandle,
     buffer: Buffer,

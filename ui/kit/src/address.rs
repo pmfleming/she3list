@@ -39,7 +39,8 @@ impl AddressData {
     }
 }
 
-/// Draws an [`AddressData`].
+/// A network address with the length of its prefix, and its bits under it. Draws an
+/// [`AddressData`].
 #[derive(IntoElement)]
 pub struct Address {
     data: AddressData,

@@ -87,7 +87,7 @@ pub fn said(words: SharedString, cx: &App) -> Div {
     div().text(small).text_color(ink).child(words)
 }
 
-/// The sheet: a title over columns of cards.
+/// A panel without a list: a title over columns of cards.
 #[derive(IntoElement)]
 pub struct Sheet {
     /// The title.

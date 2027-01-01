@@ -83,7 +83,8 @@ pub struct FieldData {
     pub shape: FieldShape,
 }
 
-/// Draws a [`FieldData`] around a value.
+/// A line of a page: a sign, a name, and what can be set. Draws a [`FieldData`] around a
+/// value.
 #[derive(IntoElement)]
 pub struct FieldRow {
     data: FieldData,

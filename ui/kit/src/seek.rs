@@ -54,7 +54,7 @@ pub struct SeekData {
     pub ticks: Vec<f32>,
 }
 
-/// Draws a [`SeekData`].
+/// A piece from its start to its end, and where it is in it. Draws a [`SeekData`].
 #[derive(IntoElement)]
 pub struct Seek {
     data: SeekData,

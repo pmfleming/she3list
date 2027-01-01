@@ -30,7 +30,7 @@ pub struct StepperData {
     pub fresh: bool,
 }
 
-/// Draws a [`StepperData`].
+/// A number between a minus and a plus. Draws a [`StepperData`].
 #[derive(IntoElement)]
 pub struct Stepper {
     data: StepperData,

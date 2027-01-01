@@ -43,7 +43,8 @@ pub struct ToastData {
     pub marked: bool,
 }
 
-/// Draws a [`ToastData`].
+/// A card that comes up by itself: who, when, what, and at most two buttons. Draws a
+/// [`ToastData`].
 #[derive(IntoElement)]
 pub struct Toast {
     data: ToastData,

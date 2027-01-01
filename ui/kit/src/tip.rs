@@ -9,7 +9,7 @@ use crate::declare::{Component, Described, Kind};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, text};
 
-/// The words of a tooltip.
+/// A tooltip: what a sign means, its key, or why it sleeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tip {
     /// What the thing does, or why it cannot.

@@ -36,7 +36,7 @@ pub struct SliderData {
     pub editing: bool,
 }
 
-/// Draws a [`SliderData`].
+/// A value on a line. Draws a [`SliderData`].
 #[derive(IntoElement)]
 pub struct Slider {
     data: SliderData,
@@ -182,7 +182,7 @@ pub struct PairData {
     pub ticks: Vec<(f32, SharedString)>,
 }
 
-/// Draws a [`PairData`].
+/// Two values on a line that keep a distance. Draws a [`PairData`].
 #[derive(IntoElement)]
 pub struct Pair {
     data: PairData,

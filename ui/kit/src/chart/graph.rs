@@ -271,7 +271,8 @@ fn coloured(line: Vec<Spot>, paint: &Paint) -> Vec<Mark> {
     marks
 }
 
-/// Draws a [`ChartData`] over the whole width and height of its place.
+/// One kind of value over time, or over anything else that goes on to the right. Draws a
+/// [`ChartData`] over the whole width and height of its place.
 #[derive(IntoElement)]
 pub struct Chart {
     data: ChartData,
