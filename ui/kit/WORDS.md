@@ -7,7 +7,8 @@ the fields to them; how a component is written is in [WRITING.md](WRITING.md).
 
 ## Words
 
-The type is that of a public field. A field that may be missing has it in an `Option`.
+The type is that of a public field, in a struct or in an enum. A field that may be missing
+has it in an `Option`. It holds in the files that have a component.
 
 | Word | Type | What it says |
 |---|---|---|
@@ -24,7 +25,7 @@ The type is that of a public field. A field that may be missing has it in an `Op
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
-| `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. It still reports presses. |
+| `asleep` | `Reason` | Why it cannot be used now. If there is none, it is awake. What reports presses does so also while it sleeps. |
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
@@ -36,7 +37,8 @@ The type is that of a public field. A field that may be missing has it in an `Op
 
 `asleep` is the only word for what cannot be used now, and it always holds the reason. A
 reason has at most 8 words; a name that is filled in counts as one, and there is no lower
-limit. `because!` makes it, and counts while the program is compiled.
+limit. `because!` makes it, and counts while the program is compiled. What only the running program
+puts together is counted there, and the tests find it.
 
 ## Words that look alike and are not one idea
 
@@ -47,6 +49,7 @@ limit. `because!` makes it, and counts while the program is compiled.
 | `tick` | Whether a row is picked, while several rows are being picked. |
 | `chosen` | Which one of a set it is. |
 | `inside`, `seats` | Buttons too, but the word names a place: inside the search box, and the line under the name of a page. |
+| the `bool` in `Strip::buttons` | Whether a sign is drawn as if it could be used, in a picture of buttons. Nobody can press it, so it needs no reason and stays a `bool`. What can be pressed has `asleep`. |
 
 ## Words that are not used
 

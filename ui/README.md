@@ -68,8 +68,9 @@ gallery ► kit, sample, the panels
   without a `Reason` (`ui/kit/src/reason.rs`). `because!("{} is not joined")` makes one and
   does not compile one of more than 8 words. A panel keeps it with `Words::why` and gives the
   engine the label. The engine holds that a thing sleeps and why in two places, so there a
-  panel can still forget the reason: the frame then draws "… is not available" and
-  `frame::unsaid` keeps that it was missing, for the tests to find.
+  panel can still forget the reason: the frame then draws "… is not available", and the
+  reason says of itself that it is missing. The tests fail on it, and a running shell writes it
+  into its log, once for each thing.
 - **Nobody takes the keyboard by accident.** A window that wants the keyboard
   needs a `KeyboardPermit`, and that exists only when `SHE3LIST_KEYBOARD=take` is
   set. The unit that starts the finished shell sets it. A program started by hand
@@ -243,9 +244,14 @@ The flake builds the dependencies by themselves and keeps them. The first
 
 - **Components** are tested with `#[gpui::test]`: what they report, what they say of
   themselves, what a screen reader hears of it, and all of the text field.
-- **The rules of the kit** are tests that read its sources. `ui/kit/WRITING.md` lists them.
-  `ui/kit/COMPONENTS.md` is written from the sources too; after a change there:
-  `KIT_KEEP=1 ./dev cargo test --locked -p kit --test documents`.
+- **The rules of the kit** are held by the compiler, by Clippy and by tests.
+  `ui/kit/WRITING.md` lists them. `ui/clippy.toml` says what only one place may call, and binds
+  every crate below `ui`, and no daemon.
+- **What is drawn** writes itself down while a test watches (`ui/kit/src/drawn.rs`). In every
+  scene, and after every step in a panel, the tests compare that with what a screen reader
+  is told, and look whether all that sleeps has a proper reason, seen or not.
+- **`ui/kit/COMPONENTS.md`** is written from what the components say. After a change there:
+  `KIT_KEEP=1 ./dev cargo test --locked -p gallery --test components`.
 - **Parity** (`ui/frame/tests/parity`) puts a panel into a GPUI window and works it
   with real keys, a real pointer and GPUI's clock, with the bare engine beside it.
   After every step both engines must be the same down to their private state, must
@@ -306,8 +312,9 @@ the daemon, a page that is one picture, and time that is worked out. In this ord
    the design's drawings in private (`tests/reference.rs`).
 7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the
    made-up daemon, and random play after which the record, the engine and the screen
-   must say the same. After every step `frame::unsaid::nothing_unsaid` says what sleeps
-   without a reason.
+   must say the same. Call `frame::unsaid::watch` before the panel is opened. After every step
+   `frame::unsaid::nothing_unsaid` says what sleeps without a proper reason, and `tree::apart`
+   (`ui/kit/tests/tree`) what is told and was not put on, or the other way round.
 8. **The shell**: a line in `ui/shell/src/panels.rs`, and a script in `ui/nested/tests`.
 9. The workspace finds the crates by their folders. Name them in `ui/default.nix`, in the
    commands of this file and the root `README.md`, and give the core `overflow-checks` in
@@ -319,9 +326,16 @@ What to know about the engine before you begin:
   command or a tab, and it leaves the field alone on which the marker is. A value that
   the daemon decides must be put there with `Act::Put` (`Media::truth`).
 - Whatever has `asleep` or `off` also has `why`. The type does not ask for it, the tests do.
-  The engine says the reason of a command, a field and a tab when it is pressed. It does not
-  say that of an option or of the search box: those are told by the kit, in a tip and to
-  assistive technology.
+  The engine says the reason of a command, a field and a tab when it is pressed. It
+  does not say that of a tab without a key (`Chord::None`), whose press it ignores while it
+  sleeps, nor that of an option or of the search box. Those are told by the kit, in a tip and
+  to assistive technology. Whether the button of the settings sleeps it does not ask: it opens
+  them.
+- A reason is kept with `Words::why` or `Words::why_of`. One that is kept with `Words::label`
+  compiles and is drawn, and it is a missing one. That is found only once the scenes of the
+  panel are in the gallery, and its own tests ask `nothing_unsaid` after each step. So look at
+  both when a panel arrives that was written before there was the rule. If the panel draws the
+  data of a component with a function of its own, that has to call `said` and `put_on`.
 - A field whose value is not a draft but a request has `acts: true`.
 - What a panel answers to an effect that waits for no answer comes after everything
   else. Do not compute it from what may have changed by then.
@@ -447,7 +461,7 @@ built unless a line says so. The full list is in `docs/decisions.md`.
 | Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
 | Wiping secrets from memory | The field keeps them in ordinary strings, and so does GPUI on the way to it. |
-| A screen reader | Roles and labels are set. Nobody has tried it. |
+| A screen reader | Roles, names, states and reasons are set, and a press by it reaches the engine. Nobody has tried it. It is not told where the marker of the keyboard is: that is the engine's, and GPUI's focus does not go with it. |
 
 ## Known risks upstream
 

@@ -69,8 +69,8 @@ pub struct Described {
     part: bool,
     /// What kind of thing it is, with what that kind needs.
     pub kind: Kind,
-    /// Why it cannot be used now, if it cannot. It still reports presses: the engine
-    /// answers them with the reason.
+    /// Why it cannot be used now, if it cannot. What reports presses does so while it
+    /// sleeps: what one does then is for the engine to say.
     pub asleep: Option<Reason>,
     /// What else is true of it now.
     pub states: Vec<State>,
