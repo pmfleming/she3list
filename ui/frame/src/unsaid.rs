@@ -16,12 +16,12 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use gpui::SharedString;
+use gpui::{AnyElement, App, IntoElement, RenderOnce, SharedString, Window};
 use kit::button::Button;
 use kit::declare::{Component as _, Described, Kind, Typed};
 use kit::drawn::{self, Drawn};
 use kit::reason::{Fault, MOST, Origin, Reason};
-use kit_core::core::field::Control;
+use kit_core::core::field::{Control, Zone};
 use kit_core::core::ids::Label;
 use kit_core::core::say::Say;
 use kit_core::desk::words::{Texts, sentence};
@@ -108,10 +108,12 @@ impl<P: Looks> PanelView<P> {
     /// Tells the tests of all that the engine has here, whether it is seen or not: a command
     /// that is hidden, or a field under a tab that is not open, needs a reason as well.
     pub(crate) fn tell_all(&self) {
+        // Here one drawing ends and the next one begins.
+        drawn::add(Described::new(Kind::Panel));
         let view = self.engine.view();
         let add = |kind, asleep| drawn::add(Described::new(kind).asleep(asleep));
         for command in self.commands() {
-            drawn::add(Button::said(&self.button(command)));
+            drawn::add(Button::describe(&self.button(command)));
         }
         for field in &view.fields {
             let name = self.words(field.name);
@@ -151,6 +153,39 @@ impl<P: Looks> PanelView<P> {
             );
         }
     }
+
+    /// What has to be told of on the screen, for a test: every field that the engine shows,
+    /// on the page or on the question.
+    pub(crate) fn wanted(&self, question: bool) -> Vec<Described> {
+        if !drawn::is_watched() {
+            return Vec::new();
+        }
+        let fields = self.engine.view().fields.iter().enumerate();
+        let fields = fields.filter(|(place, field)| {
+            (field.zone == Zone::Question) == question && self.engine.field_seen(*place)
+        });
+        let fields = fields.map(|(_, field)| {
+            let name = self.words(field.name);
+            let kind = Kind::Field { name, words: None };
+            Described::new(kind).asleep(self.why_off(field))
+        });
+        fields.collect()
+    }
+}
+
+/// Draws what is inside. Where that is drawn, all of this has to be told of: a page that is
+/// not drawn, as the window has no room for it, tells of nothing.
+#[derive(IntoElement)]
+pub(crate) struct Wants {
+    pub all: Vec<Described>,
+    pub inside: AnyElement,
+}
+
+impl RenderOnce for Wants {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.all.into_iter().for_each(drawn::want);
+        self.inside
+    }
 }
 
 /// Writes down from now on what panels draw on this thread, and what they have beside it. A
@@ -177,8 +212,50 @@ fn fault(drawn: &Drawn) -> Option<String> {
     Some(format!("{name:?} sleeps, and {fault}: {text:?} is said"))
 }
 
-/// What sleeps without a proper reason, of all that was drawn on this thread, or was there,
-/// since this was asked last.
+/// Whether something of this kind can be what stands for a field. A tab or a heading can have
+/// the same name, and says nothing of the field.
+fn stands_for_a_field(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Switch { .. }
+            | Kind::Choice { .. }
+            | Kind::Slider { .. }
+            | Kind::Number { .. }
+            | Kind::Address { .. }
+            | Kind::Text { .. }
+            | Kind::Field { .. }
+            | Kind::Picture { .. }
+    )
+}
+
+/// What is wrong with what one drawing of a panel tells of its fields: one is on the screen,
+/// and nothing there has its name, or nothing with its name has its reason.
+fn silent(drawing: &[Drawn]) -> impl Iterator<Item = String> + '_ {
+    let told = |it: &&Drawn| it.told && stands_for_a_field(&it.said.kind);
+    let told: Vec<_> = drawing.iter().filter(told).collect();
+    let wanted = drawing.iter().filter(|it| it.wanted);
+    wanted.filter_map(move |wanted| {
+        let why = |it: &Drawn| it.said.asleep.as_ref().map(|why| why.text().clone());
+        let (name, reason) = (wanted.said.name(), why(wanted));
+        let mut same = told.iter().filter(|it| it.said.name() == name).peekable();
+        let name = name.as_ref()?;
+        if same.peek().is_none() {
+            return Some(format!(
+                "{name:?} is on the screen, and nothing there is told by that name"
+            ));
+        }
+        if same.any(|it| why(it) == reason) {
+            return None;
+        }
+        Some(match reason {
+            Some(why) => format!("{name:?} sleeps, and its picture does not say why: {why:?}"),
+            None => format!("{name:?} can be used, and its picture says that it sleeps"),
+        })
+    })
+}
+
+/// What sleeps without a proper reason, and which fields are on the screen without a word, of
+/// all that was drawn on this thread, or was there, since this was asked last.
 ///
 /// # Panics
 ///
@@ -189,11 +266,15 @@ pub fn unsaid() -> Vec<String> {
         "nobody watches: call `frame::unsaid::watch()` before the panel is opened"
     );
     KNOWN.take();
-    let all: BTreeSet<String> = drawn::take().iter().filter_map(fault).collect();
+    let drawn = drawn::take();
+    let begins = |it: &Drawn| !it.seen && it.said.kind == Kind::Panel;
+    let silent = drawn.split(begins).flat_map(silent);
+    let all: BTreeSet<String> = drawn.iter().filter_map(fault).chain(silent).collect();
     all.into_iter().collect()
 }
 
-/// Fails if something sleeps without a proper reason, or did so since this was asked last.
+/// Fails if something sleeps without a proper reason, or if a field is on the screen and no one
+/// is told of it with its name and its reason, or if so since this was asked last.
 /// `place` says where.
 ///
 /// # Panics
@@ -206,7 +287,8 @@ pub fn nothing_unsaid(place: &str) {
         unsaid.is_empty(),
         "{place}: what sleeps says why, in a sentence of its panel. Make it with \
          `words.why(because!(\"…\"))` and give it where the panel declares the thing, \
-         as `why` or with `.asleep(…)` or `.off(…)`:\n{}",
+         as `why` or with `.asleep(…)` or `.off(…)`. A picture of the panel's own says it in \
+         its `Pictured`, with the name of its field:\n{}",
         unsaid.join("\n")
     );
 }
@@ -258,7 +340,7 @@ mod tests {
     }
 
     fn button(why: Reason) -> Described {
-        Button::said(&ButtonData {
+        Button::describe(&ButtonData {
             asleep: Some(why),
             ..ButtonData::new(1, Sign::Play, "Play")
         })

@@ -209,7 +209,7 @@ fn undeclared(
         for name in drawn.iter().filter(|it| !says.contains(it)) {
             wrong.push(format!(
                 "ui/kit/src/{file}: `{name}` is drawn and does not say what it is. Write `impl \
-                 Component for {name}` beside its `render`, draw it with `Described::put_on`, \
+                 Component for {name}` beside its `render`, draw it with `Said::put_on`, \
                  and add `Declared::of::<…::{name}>()` to `components()` in \
                  ui/kit/src/declare.rs. ui/kit/WRITING.md names the component to copy."
             ));

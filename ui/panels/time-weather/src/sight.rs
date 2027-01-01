@@ -4,10 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, px,
-};
+use frame::Pictured;
+use gpui::{IntoElement as _, ParentElement as _, SharedString, Styled as _, div, px};
 use kit::Art;
 use kit::chart::{Drawing, Fitted, scaled, wide};
 use kit::declare::{Described, Kind, Reports};
@@ -73,7 +71,6 @@ impl Memory {
 }
 
 /// The picture.
-#[derive(IntoElement)]
 pub struct Sight {
     /// What it shows.
     pub view: View,
@@ -89,52 +86,52 @@ pub struct Sight {
     pub field: Option<(Id, Reporter)>,
 }
 
-impl RenderOnce for Sight {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colours = *palette(cx);
-        let long = |text: &str, letters| wide(text, letters, window);
-        let mut hits = Vec::new();
-        let marks = match &self.view {
-            View::Wave(wave, more) => {
-                let names = self.memory.names(wave, more, &long);
-                let (marks, all) = wave::marks(wave, &names, &colours, &long);
-                hits = all;
-                marks
-            }
-            View::Land(land) => land::marks(land, &colours, &long),
-            View::Sign(art) => vec![art_at(*art, (WIDTH / 2., HEIGHT / 2.), 184.)],
-        };
-        *self.memory.hits.borrow_mut() = hits;
-        let said = Described::new(Kind::Picture {
+impl Sight {
+    /// The picture, with what it says of itself.
+    pub fn pictured(self) -> Pictured {
+        let Self { view, memory, .. } = self;
+        let says = Described::new(Kind::Picture {
             name: self.name,
             value: Some(self.says),
         })
         .asleep(self.asleep);
-        let (said, hand) = match &self.field {
-            Some((id, reporter)) => {
-                let id = *id;
-                let said = said
-                    .reports(Reports::Press(Part::Field(id, Spot::Whole)))
-                    .with_picture(id);
-                let hand = said.track(reporter);
-                (said, Some(hand))
-            }
-            None => (said, None),
+        let says = match &self.field {
+            Some((id, _)) => says
+                .reports(Reports::Press(Part::Field(*id, Spot::Whole)))
+                .with_picture(*id),
+            None => says,
         };
-        let shrunk = self.memory.shrunk;
-        let picture = Fitted::new((WIDTH, HEIGHT), move |by, _, _| {
-            shrunk.set(Some(by));
-            div()
-                .relative()
-                .size_full()
-                .rounded(px(28. * by))
-                .overflow_hidden()
-                .bg(SKY)
-                .child(Drawing::new(scaled(marks, by)))
-                .children(hand)
-                .into_any_element()
-        });
-        let hears = self.field.as_ref().map(|(_, reporter)| reporter);
-        said.put_on(div().id("sight").size_full().child(picture), hears)
+        let reporter = self.field.map(|(_, reporter)| reporter);
+        Pictured::new(says, reporter.as_ref(), move |own, window, cx| {
+            let colours = *palette(cx);
+            let long = |text: &str, letters| wide(text, letters, window);
+            let mut hits = Vec::new();
+            let marks = match &view {
+                View::Wave(wave, more) => {
+                    let names = memory.names(wave, more, &long);
+                    let (marks, all) = wave::marks(wave, &names, &colours, &long);
+                    hits = all;
+                    marks
+                }
+                View::Land(land) => land::marks(land, &colours, &long),
+                View::Sign(art) => vec![art_at(*art, (WIDTH / 2., HEIGHT / 2.), 184.)],
+            };
+            *memory.hits.borrow_mut() = hits;
+            let hand = own.track();
+            let shrunk = memory.shrunk;
+            let picture = Fitted::new((WIDTH, HEIGHT), move |by, _, _| {
+                shrunk.set(Some(by));
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(28. * by))
+                    .overflow_hidden()
+                    .bg(SKY)
+                    .child(Drawing::new(scaled(marks, by)))
+                    .children(hand)
+                    .into_any_element()
+            });
+            div().size_full().child(picture)
+        })
     }
 }

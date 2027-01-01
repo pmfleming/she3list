@@ -22,10 +22,13 @@
 mod draw;
 pub mod looks;
 pub mod parts;
+mod pictured;
+mod stage;
 pub mod text;
 pub mod unsaid;
 mod view;
 pub mod words;
 
 pub use looks::Looks;
+pub use pictured::{Own, Pictured};
 pub use view::{FrameEvent, PanelView};

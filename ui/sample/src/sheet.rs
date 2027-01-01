@@ -76,7 +76,7 @@ fn switch(words: &Words, id: u32, name: &str, on: bool, key: Option<&'static str
     Switch::new(data, &Reporter::none())
 }
 
-pub(crate) fn sheet(words: &Words, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn sheet(words: &Words, cx: &App) -> Sheet {
     let card = |mark: &'static str, title: &str, content, said: Option<&str>| {
         SheetCard {
             mark: Some(mark.into()),

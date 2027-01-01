@@ -1,11 +1,11 @@
 //! How the panel looks: signs, pictures and places for what the core tells.
 
-use frame::Looks;
 use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
     QuestionLook,
 };
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use frame::{Looks, Pictured};
+use gpui::{App, SharedString};
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
@@ -294,14 +294,16 @@ impl TimeWeather {
     }
 
     /// The picture of the open tab.
-    fn sight(&self, field: Option<(FieldId, &Reporter)>, asleep: Option<Reason>) -> AnyElement {
+    fn sight(&self, field: Option<(&Field, &Reporter)>, asleep: Option<Reason>) -> Pictured {
         let Some(city) = self.model.this() else {
-            return gpui::Empty.into_any_element();
+            return Pictured::nothing();
         };
         let voice = self.voice();
-        let name = match self.model.tab {
-            Tab::Time => "The time there",
-            Tab::Weather => "The weather there",
+        // Its field gives it the name that the status line has for it too.
+        let name = match (field, self.model.tab) {
+            (Some((field, _)), _) => self.words.text(field.name).into(),
+            (None, Tab::Time) => self.words.show("The time there"),
+            (None, Tab::Weather) => self.words.show("The weather there"),
         };
         let (view, says) = match (self.model.tab, &city.told.sky) {
             (Tab::Time, _) => (
@@ -327,12 +329,12 @@ impl TimeWeather {
         Sight {
             view,
             memory: self.memory.clone(),
-            name: self.words.show(name),
+            name,
             says: says.into(),
             asleep,
-            field: field.map(|(id, reporter)| (id.0, reporter.clone())),
+            field: field.map(|(field, reporter)| (field.id.0, reporter.clone())),
         }
-        .into_any_element()
+        .pictured()
     }
 
     // ---- The pages ----
@@ -669,11 +671,11 @@ impl Looks for TimeWeather {
         asleep: Option<Reason>,
         reporter: &Reporter,
         _: &App,
-    ) -> AnyElement {
-        self.sight(Some((field.id, reporter)), asleep)
+    ) -> Pictured {
+        self.sight(Some((field, reporter)), asleep)
     }
 
-    fn still(&self, _: &Engine, _: &App) -> AnyElement {
+    fn still(&self, _: &Engine, _: &App) -> Pictured {
         self.sight(None, None)
     }
 

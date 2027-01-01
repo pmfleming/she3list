@@ -328,7 +328,7 @@ impl RenderOnce for FieldRow {
                 .child(label.child(name)),
         };
         // Its sign and its ring say it, and here it is in words.
-        let trouble = said.parts.iter().map(|said| {
+        let trouble = said.parts().map(|said| {
             let place = div().id("trouble").absolute().top_0().left_0();
             said.put_on(place.size(size::SEAT_MARK), None)
         });

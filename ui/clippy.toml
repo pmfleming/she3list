@@ -38,6 +38,7 @@ disallowed-methods = [
   { path = "gpui::StatefulInteractiveElement::on_aux_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
   { path = "gpui::Interactivity::on_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
   { path = "gpui::Interactivity::on_aux_click", allow-invalid = true, reason = "a press is reported by what says so: `.reports(Reports::Press(..))` in `describe`" },
+  { path = "kit::declare::Described::of_a_panel", allow-invalid = true, reason = "a panel gives its picture to the frame as a `Pictured`, with what it says" },
   { path = "kit::reason::Because::read_by_the_macro", allow-invalid = true, reason = "a reason is made with `because!`" },
   { path = "kit::reason::Reason::of_the_engine", allow-invalid = true, reason = "only ui/frame/src/unsaid.rs knows what the engine says" },
   { path = "kit::reason::Reason::missing", allow-invalid = true, reason = "only ui/frame/src/unsaid.rs puts something in the place of a reason" },

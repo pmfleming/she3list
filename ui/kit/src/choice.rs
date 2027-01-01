@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Described, Kind, Reports, Said, State};
 use crate::icons::{Icon, Sign, sign};
 use crate::reason::Reason;
 use crate::scroll::ScrollArea;
@@ -176,7 +176,7 @@ impl RenderOnce for Choice {
         let Self { data, reporter } = self;
         let field = data.id;
         let pictures = data.arrangement == Arrangement::Pictures;
-        let entry = |(it, said): (&OptionData, &Described)| {
+        let entry = |(it, said): (&OptionData, Said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_accent,
@@ -244,13 +244,13 @@ impl RenderOnce for Choice {
             Arrangement::Lines(columns) => columns.max(1),
             _ => count,
         };
-        let options: Vec<_> = data.options.iter().zip(&said.parts).collect();
+        let options: Vec<_> = data.options.iter().zip(said.parts()).collect();
         let lines = options.chunks(columns).map(|line| {
             let empty = columns - line.len();
             div()
                 .flex()
                 .gap(space::HAIR)
-                .children(line.iter().copied().map(entry))
+                .children(line.iter().cloned().map(entry))
                 .children((0..empty).map(|_| div().flex_1()))
         });
         let group = div()
@@ -330,7 +330,7 @@ impl RenderOnce for Reel {
             reporter,
         } = self;
         let field = data.id;
-        let entries = data.options.iter().zip(&said.parts).map(|(it, said)| {
+        let entries = data.options.iter().zip(said.parts()).map(|(it, said)| {
             let pick = data.pick(it);
             let ink = match pick {
                 Pick::Chosen => colours.on_chosen,

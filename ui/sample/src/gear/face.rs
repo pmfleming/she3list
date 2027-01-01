@@ -1,11 +1,11 @@
 //! How the panel with a list looks.
 
-use frame::Looks;
 use frame::looks::{
     Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
     QuestionLook,
 };
-use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use frame::{Looks, Pictured};
+use gpui::{App, SharedString};
 use kit::head::Tile;
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
@@ -500,8 +500,8 @@ impl Looks for Gear {
         EnterLook::Main(Some(self.words.show(word)))
     }
 
-    fn whole(&self, engine: &Engine, _: &Reporter, cx: &App) -> Option<AnyElement> {
-        let sheet = || sheet::sheet(&self.words, cx).into_any_element();
+    fn whole(&self, engine: &Engine, _: &Reporter, cx: &App) -> Option<Pictured> {
+        let sheet = || Pictured::component(sheet::sheet(&self.words, cx));
         (engine.state() == SHEET).then(sheet)
     }
 

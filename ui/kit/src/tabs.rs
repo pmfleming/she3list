@@ -109,7 +109,7 @@ impl RenderOnce for Tabs {
         let first = tabs.first().map_or(0, |tab| tab.id);
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
-        let tabs = tabs.into_iter().zip(&said.parts).map(|(tab, said)| {
+        let tabs = tabs.into_iter().zip(said.parts()).map(|(tab, said)| {
             let open = Some(tab.id) == chosen;
             let asleep = tab.asleep.is_some();
             let ink = match () {

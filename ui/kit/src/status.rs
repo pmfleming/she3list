@@ -250,7 +250,7 @@ impl RenderOnce for Status {
             .children(
                 data.enter
                     .into_iter()
-                    .zip(&said.parts)
+                    .zip(said.parts())
                     .map(|(enter, said)| {
                         let can = enter.asleep.is_none();
                         let shape = key(

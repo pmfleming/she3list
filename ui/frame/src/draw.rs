@@ -41,7 +41,7 @@ use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
 use crate::looks::{Block, CommandLook, EnterLook, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
-use crate::unsaid::{Sleeper, engine_says};
+use crate::unsaid::{Sleeper, Wants, engine_says};
 use crate::view::PanelView;
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
@@ -151,7 +151,7 @@ impl<P: Looks> PanelView<P> {
         }
     }
 
-    fn button_of(&self, id: CommandId) -> Option<ButtonData> {
+    pub(crate) fn button_of(&self, id: CommandId) -> Option<ButtonData> {
         let found = self.commands().find(|command| command.id == id);
         found.map(|command| self.button(command))
     }
@@ -265,13 +265,14 @@ impl<P: Looks> PanelView<P> {
 
     fn page(&self, reporter: &Reporter, cx: &App) -> AnyElement {
         if let Some(whole) = self.panel.whole(&self.engine, reporter, cx) {
-            return whole;
+            return whole.into_any_element();
         }
         let look = self.panel.page(&self.engine);
         let lit = self.engine.keys_are_lit();
         let mut claimed: HashSet<u32> = HashSet::new();
         for block in &look.blocks {
             match block {
+                Block::Stage(stage) => claimed.extend(stage.buttons.iter().map(|(id, _)| id.0)),
                 Block::Shelf(ids) | Block::Picked(_, ids) => {
                     claimed.extend(ids.iter().map(|id| id.0))
                 }
@@ -323,7 +324,7 @@ impl<P: Looks> PanelView<P> {
         // It has all the room under the head, and nothing to scroll.
         let fills = matches!(
             look.blocks[..],
-            [Block::Nothing(..) | Block::Picture(_) | Block::Still]
+            [Block::Nothing(..) | Block::Picture(_) | Block::Still | Block::Stage(..)]
         );
         let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
         for block in look.blocks {
@@ -345,6 +346,7 @@ impl<P: Looks> PanelView<P> {
                     }
                     shelf(buttons, lit, reporter)
                 }
+                Block::Stage(stage) => self.stage(stage, reporter, cx),
                 Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
                 Block::Picked(things, ids) => Picked {
                     things,
@@ -361,7 +363,10 @@ impl<P: Looks> PanelView<P> {
                     };
                     PagePicture(self.field(place, reporter, cx)).into_any_element()
                 }
-                Block::Still => PagePicture(self.panel.still(&self.engine, cx)).into_any_element(),
+                Block::Still => {
+                    let picture = self.panel.still(&self.engine, cx);
+                    PagePicture(picture.into_any_element()).into_any_element()
+                }
             });
         }
         // What the open tab offers and no part of the page has claimed.
@@ -492,7 +497,7 @@ impl<P: Looks> PanelView<P> {
 
     // ---- A field ----
 
-    fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
+    pub(crate) fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
         let field = &self.engine.view().fields[place];
         let look = self.panel.field(field.id);
         let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
@@ -1041,7 +1046,10 @@ impl<P: Looks> Render for PanelView<P> {
             listener.update(cx, |view, cx| view.on_event(event, cx));
         });
         let status = self.status(window);
-        let page = (self.engine.page_seen()).then(|| self.page(&reporter, cx));
+        let page = (self.engine.page_seen()).then(|| Wants {
+            all: self.wanted(false),
+            inside: self.page(&reporter, cx),
+        });
         let tabs = self.tabs(&reporter);
         let look = self.panel.list(&self.engine);
         let mut rows = None;
@@ -1061,6 +1069,7 @@ impl<P: Looks> Render for PanelView<P> {
         };
         let mut frame = match (list, page) {
             (None, page) => {
+                let page = page.map(IntoElement::into_any_element);
                 let page = page.unwrap_or_else(|| div().into_any_element());
                 Frame::alone(page, status)
             }
@@ -1073,7 +1082,10 @@ impl<P: Looks> Render for PanelView<P> {
             }
         };
         if let Some(question) = self.question(&reporter, cx) {
-            frame = frame.over(question);
+            frame = frame.over(Wants {
+                all: self.wanted(true),
+                inside: question.into_any_element(),
+            });
         }
 
         // Where things are is known only when this has been drawn.

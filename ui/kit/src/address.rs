@@ -101,7 +101,7 @@ impl RenderOnce for Address {
         let id = data.id;
         let whole = data.whole();
         let mut line = Vec::new();
-        for ((at, part), said) in data.parts.iter().enumerate().zip(&said.parts) {
+        for ((at, part), said) in data.parts.iter().enumerate().zip(said.parts()) {
             if at > 0 {
                 let between = if at == 4 { "/" } else { "." };
                 let dot = div().flex_none().w(px(4.7)).text_color(colours.ink_faint);

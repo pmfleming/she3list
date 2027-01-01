@@ -904,6 +904,19 @@ fn what_is_in_a_field_that_does_not_apply_says_why() {
     }
 }
 
+/// A component that says what it is given.
+struct Spoken;
+
+impl Component for Spoken {
+    type Data = Described;
+    const PURPOSE: &'static str = "Says what it is given.";
+    const SCENES: &'static [&'static str] = &[];
+
+    fn describe(data: &Described) -> Described {
+        data.clone()
+    }
+}
+
 /// A message has words of its own beside its reason.
 #[gpui::test]
 fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
@@ -914,7 +927,11 @@ fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
             tone: Tone::Warn,
         };
         let said = Described::new(kind).asleep(Some(because!("Not now").into()));
-        vec![said.put_on(div().id("both"), None).into_any_element()]
+        vec![
+            Spoken::said(&said)
+                .put_on(div().id("both"), None)
+                .into_any_element(),
+        ]
     });
     let wanted = "Alert label=Example disk: It is full description=Not now";
     assert_eq!(told, [wanted]);
