@@ -240,6 +240,15 @@ answer. The README has the types and an example. How it was decided:
   for the process that finishes it after a kill as well. It compares more than the problem: that
   the engine fails, that this process finds damage which no check confirms, and that the log
   belongs to another database are all `Unclear`, and three questions.
+- **What the file system refuses is no finding about the database.** If the store cannot take its
+  files into use before the engine has read anything, for example because there is a directory
+  with the name of one of the engine's files, the namespace is `Unavailable` with the reason and
+  goes on as soon as it can. Nobody is asked, no answer is carried out, and nothing begins empty.
+  An error while the engine reads the database stays `Unclear`, because a bad place on the disk
+  looks like that too, and a person may want the snapshot then.
+- **No directory is removed that the store has not made.** The only one it makes beside a database
+  is the one for large contents, and only for a namespace that has the setting. Any other stays
+  where it is, whatever is done to the database.
 - **If a replacement cannot be finished**, because the disk is full for example, the
   question comes back with the reason and is tried again by itself; meanwhile something else
   can be chosen. If nobody was asked in the first place, nobody is asked now: the namespace is

@@ -825,6 +825,7 @@ pub(crate) fn open(
     };
     let alone = session == Session::Exclusive;
     let main = layout.main();
+    files::no_directory_beside(&main)?;
     let begun = if alone {
         Report::unfinished(layout)?
     } else {
@@ -961,10 +962,13 @@ pub(crate) fn open(
                     Err(EngineError::Other(message)) if message == container::NEWER => {
                         check = Check::Newer;
                     }
-                    // Somebody else is in the way. That will pass.
+                    // Somebody else is in the way, or the files cannot be opened or protected. That
+                    // is no finding about the database, so nobody is asked about it.
                     Err(
-                        error
-                        @ (EngineError::Busy | EngineError::TimedOut | EngineError::Locked(_)),
+                        error @ (EngineError::Busy
+                        | EngineError::TimedOut
+                        | EngineError::Locked(_)
+                        | EngineError::Files(_)),
                     ) => return Err(error.into()),
                     // Not provably the file's fault, so only a person may give it up.
                     Err(error) => {
@@ -1393,7 +1397,9 @@ fn clear_the_place(
 ) -> Result<(), EngineError> {
     let main = &layout.main();
     // The rows of a snapshot may name some of them.
-    let contents_too = report.record.chosen != Some(Request::RestoreSnapshot);
+    // Without the setting a directory of that name is not the store's.
+    let contents_too =
+        layout.with_contents && report.record.chosen != Some(Request::RestoreSnapshot);
     let delete = deletes_now(report.told, layout.copies, report.record.chosen);
     // Some of them may have been deleted before the person changed his mind, or
     // moved by somebody who was killed before he could say so.

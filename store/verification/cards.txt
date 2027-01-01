@@ -218,6 +218,7 @@ store test:copies large_contents_go_where_the_database_goes | invariant | The di
 store test:copies large_contents_are_asked_for | behaviour | Without the setting there is no directory, and the shared layout refuses it with the reason.
 store test:copies an_answer_is_only_for_the_problem_it_was_given_to | invariant | Somebody is asked because the engine fails on the file, and chooses an empty start. The last look finds only the log missing, or damage. Nothing is replaced and the new question is put, for all four settings and every answer that replaces, also if the process dies with the choice written down and the next one looks. The failures are injected.
 store test:copies whoever_tries_again_hears_that_the_log_is_missing | invariant | The engine fails on a file whose log is missing as well, and somebody tries again. The file can be read by then and is not opened: he is asked about the log first. For all four settings. The failures are injected.
+store test:copies a_directory_in_the_way_is_left_alone | invariant | A directory with a file in it has the name of the log, or of either index of it: beside a sound database, beside a missing one, and after an empty start was chosen. The namespace is not available and names the path, nobody is asked, nothing is replaced, and the directory stays with what is in it. When it is gone, all rows are there.
 
 # What Turso 0.8.4 does. The canaries pass while a fault exists and fail when
 # it is gone.

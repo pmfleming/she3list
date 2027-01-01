@@ -454,6 +454,20 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// The engine keeps files beside a database, and no directories. One that has the name of
+/// such a file is somebody else's. Nobody can use the database then, and that is not its fault.
+pub(crate) fn no_directory_beside(main: &Path) -> io::Result<()> {
+    for path in SIDE_FILES.map(|suffix| beside(main, suffix)) {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            let kind = io::ErrorKind::IsADirectory;
+            let why = "is a directory, which the store has not made; nothing is done to it or to \
+                       the database, which is used again when the directory is not there any more";
+            return Err(io::Error::new(kind, format!("{} {why}", path.display())));
+        }
+    }
+    Ok(())
+}
+
 /// Rename without ever replacing anything.
 pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     rustix::fs::renameat_with(
@@ -778,11 +792,20 @@ pub(crate) fn remove(path: &Path) -> io::Result<()> {
     may_be_missing(fs::remove_file(path))
 }
 
-/// Delete one member of a set. The large contents are a directory with files;
-/// links in it are not followed.
+/// Delete one member of a set. The large contents are a directory with files, the only one
+/// that the store makes beside a database; links in it are not followed. Any other directory
+/// is somebody else's and stays.
 pub(crate) fn remove_member(path: &Path) -> io::Result<()> {
+    let contents = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .ends_with(CONTENTS.as_bytes());
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => may_be_missing(fs::remove_dir_all(path)),
+        Ok(meta) if meta.is_dir() && contents => may_be_missing(fs::remove_dir_all(path)),
+        Ok(meta) if meta.is_dir() => {
+            tracing::error!(path = %path.display(), "a directory that is not the store's stays");
+            Ok(())
+        }
         Ok(_) => remove(path),
         Err(error) => may_be_missing(Err(error)),
     }
@@ -1002,7 +1025,7 @@ pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
 
 impl From<io::Error> for EngineError {
     fn from(error: io::Error) -> Self {
-        Self::Other(error.to_string())
+        Self::Files(error.to_string())
     }
 }
 

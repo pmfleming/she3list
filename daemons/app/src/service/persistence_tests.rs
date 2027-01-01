@@ -1170,6 +1170,14 @@ async fn with_its_log_away() -> Arc<TempDir> {
 }
 
 impl Daemon {
+    /// Nothing is away and nobody is waited for.
+    async fn until_history_answers(&self) {
+        let storage = &self.service.databases.history;
+        let mut changes = storage.changes().unwrap();
+        let answers = changes.wait_for(|_| storage.ready().is_ok());
+        drop(within(answers).await.unwrap());
+    }
+
     /// The history goes on without its last changes, and says so. It was never replaced.
     async fn until_history_went_on(&self) {
         let mut told = self.service.subscribe_persistence();
@@ -1234,4 +1242,29 @@ async fn a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing()
     assert_eq!(state.last_recovery, None);
     assert!(state.detail.contains("are lost"), "{state:?}");
     unasked.abort();
+}
+
+/// Somebody has made a directory in the place of a file that the engine makes. The history is
+/// away until it is gone, for however long. It is not given up, and neither is what is in there.
+#[tokio::test]
+async fn a_directory_beside_the_history_costs_nothing() {
+    let directory = used(false).await;
+    let place = directory.path().join("she3list.apphistory.db-tshm");
+    std::fs::create_dir(&place).unwrap();
+    std::fs::write(place.join("letter"), "a letter").unwrap();
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let part = daemon.until_history_is_away("directory").await;
+    assert!(part.retrying, "{part:?}");
+    longer_than_a_question().await;
+    daemon.runs_without_a_history().await;
+    let letter = std::fs::read_to_string(place.join("letter"));
+    assert_eq!(letter.unwrap(), "a letter");
+    std::fs::remove_dir_all(place).unwrap();
+    daemon.until_history_answers().await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(
+        daemon.service.databases.history.state(),
+        Persistence::ready(None)
+    );
+    daemon.stop().await;
 }

@@ -74,6 +74,11 @@ fn classify(error: LimboError) -> EngineError {
         LimboError::Interrupt => EngineError::TimedOut,
         LimboError::SchemaUpdated | LimboError::SchemaConflict => EngineError::SchemaChanged,
         LimboError::LockingError(_) => EngineError::Locked(message),
+        // A file could not be opened, so nobody has seen what is in it. An error while it is
+        // read is another matter.
+        LimboError::CompletionError(core::CompletionError::IOError(_, "open")) => {
+            EngineError::Files(message)
+        }
         LimboError::Constraint(_) | LimboError::ForeignKeyConstraint(_) => {
             EngineError::Constraint(message)
         }
