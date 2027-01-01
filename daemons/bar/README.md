@@ -15,7 +15,10 @@ only its own methods and streams. `bar.snapshot {}` returns that owner's state.
 Each executable supports `daemon` and `client`, and owns a correspondingly named
 socket in `XDG_RUNTIME_DIR`. Shelllist connects directly to each owner. Enabling
 `services.bar-daemon.enable` installs and starts all five services under the
-configured session target, with separate failure/restart lifetimes. Only the
+configured session target, with separate failure/restart lifetimes. A service
+that ends with an error is started again for as long as it takes, after waits that
+grow from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+The idle service does the same. Only the
 compositor process exits on compositor session replacement. Display and activity
 processes observe logind sleep transitions independently of power policy.
 

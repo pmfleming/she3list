@@ -3,8 +3,11 @@
   cfg,
   idleConfig,
 }:
+let
+  comeBack = import ./come-back.nix;
+in
 lib.mapAttrs (name: spec: {
-  Unit = {
+  Unit = comeBack.Unit // {
     Description = spec.description;
     PartOf = [ cfg.target ];
     After = [
@@ -21,7 +24,7 @@ lib.mapAttrs (name: spec: {
       ++ lib.optional (spec.role == "compositor" && cfg.displays.enable) "hypr-monitor-auto.service";
     Before = lib.optional (spec.role == "notifications") "swaync.service";
   };
-  Service = {
+  Service = comeBack.Service // {
     Type = "dbus";
     BusName = spec.bus;
     ExecStart = "${cfg.package}/bin/${name} daemon";
@@ -33,7 +36,6 @@ lib.mapAttrs (name: spec: {
       ++ lib.optional (spec.role == "power" && cfg.suspend.enable) "BAR_DAEMON_IDLE_CONFIG=${idleConfig}"
       ++ lib.optional (spec.role == "compositor" && cfg.displays.enable) "BAR_DAEMON_DISPLAY_CONTROL=1";
     Restart = "on-failure";
-    RestartSec = "2s";
   };
   Install.WantedBy = [ cfg.target ];
 }) (import ./service-specs.nix)
