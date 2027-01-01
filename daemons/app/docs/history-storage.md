@@ -135,23 +135,24 @@ that show half an hour or more.
 
 ### What a panel has to do to be counted as watching
 
-Subscribe to the stream `applications.resources.changed`, **only while the usage can be
+Watch the stream `applications.resources.changed`, **only while the usage can be
 seen**. That is all.
 
-1. When the panel becomes visible, subscribe to that stream in a subscription of its own.
-   An older daemon refuses a whole subscription in which it does not know a stream.
-2. The daemon reads at once and then every 2 s. After each reading it sends `changed`, with
-   the number of the reading. Then the panel asks for what it shows: `applications.query`
+1. When the panel becomes visible, it takes `another()` line from its `FrameLine` of
+   `ui/client-gpui` and watches the stream with that.
+2. The daemon reads at once and then every 2 s. After each reading the stream has a new
+   state, the number of the reading. Then the panel asks for what it shows: `applications.query`
    for the live values. The history has something new every 15 s.
-3. When the panel is hidden, end the subscription: drop the `Subscription` of `ui/client`,
-   or send `cancel` with its id. Other subscriptions of the same connection stay.
+3. When the panel is hidden, it drops that line, and the watch ends with it. The other watches
+   of the same connection stay.
 4. If the panel is killed, or its connection ends, the daemon does the same by itself.
-5. A panel that hangs, with its connection open, counts as watching for about six minutes
-   more: until 168 events have filled the buffer of the connection and the next one has waited
-   5 s, 351 s in the measurement. Then the daemon ends the connection. **Over D-Bus there is no
-   such end:** the bus takes the events for the panel, so it counts until its connection ends.
+5. A panel that hangs, with its connection open, counts as watching for about ten minutes
+   more: until events have filled the buffer of the connection and the next one has waited
+   5 s, 568 s in the measurement. Then the daemon ends the connection. With lines of JSON it
+   was 351 s: an event is smaller now, so more of them fit. The client of the shell reads
+   whatever its panels do, so this takes a shell that stands still altogether.
 
-A panel that stays connected and subscribed while hidden counts as watching: only the panel
+A panel that goes on watching while it is hidden counts as watching: only the panel
 knows that nobody sees it. `applications.changed` is no sign of watching, because a launcher
 follows it all day. It also says nothing about new figures, only that programs, preferences
 or the set of running applications have changed.
@@ -173,8 +174,9 @@ journal: up to 512 points are lost, and the history goes on. A full disk that is
 sooner costs a gap only.
 
 Without the database measuring goes on and nothing is recorded. `applications.history` and
-`applications.energyOverview` answer `daemon-unavailable` with the reason and never an
-empty history. A wrong window or cursor is a `validation-error`.
+`applications.energyOverview` are refused with `Unavailable` and never have an empty history;
+`applications.persistence` has the reason. A wrong window or a cursor of another application is
+`Invalid`, with the name of the field.
 
 One question or pass runs at a time. A pass after hours of standing still can take
 several seconds, and questions about the past wait for it.
