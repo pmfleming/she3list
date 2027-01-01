@@ -164,8 +164,17 @@ match namespace.recover(found_ms, request).await {
   ask yet, and `ready()` says why.
 - **`TryAgain` never replaces a database that is there.** It is the button for "I have put the
   file back". Only a replacement that has already removed the database is finished.
+- **A file is put back with its own log or with none.** The log is the file with the same name
+  and the ending `-wal`. Whoever puts a backup in the place of the database removes the old log
+  first, or puts the backup's own one there. A log that is left over from the old database would
+  be read into the backup, and its rows would take the place of the backup's. The store notices
+  that in the usual cases, reads neither and asks (`Unclear`, and `detail` says it is the log).
+  Then remove the log, or choose anything but `TryAgain`: the store sets the log aside, checks
+  the file by itself and opens it if it is sound. What it cannot notice is in
+  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
 - **A sound database is never replaced**, whatever was asked: it is checked once more
-  first, and opened if nothing is wrong with it.
+  first, and opened if nothing is wrong with it. If somebody puts another file there after that
+  check, that one is neither deleted nor set aside, and looked at from the beginning.
 - `Ok` means that the namespace can be used. `Unavailable` can also come after the database
   was replaced: a migration may fail on the restored data, or another process may have the
   namespace. A fenced or disabled namespace comes back with an `Ok`, and with nothing less.
@@ -258,7 +267,8 @@ What compiles and is different:
   that is done with the old handle is refused with `Why::Waiting(Waiting::Reopening)`, also
   after a fence or a restore. Call `ready()` for each piece of work, compare `opening()` with
   the number that was kept with the rows in memory, and read them again if it is another one.
-  After a short closing that has nothing to do with this namespace, the handle goes on working.
+  After a short closing that has nothing to do with this namespace, the handle goes on working,
+  but only if the store then opens the same file again.
 - **An empty start that fails, and that nobody was asked about, is not in `broken()`.** With
   `Copies::OnlyDamaged` and `Copies::Never` the store starts empty by itself. If it cannot, for
   example on a full disk, `ready()` fails with `Waiting(Unavailable)` and the reason, and

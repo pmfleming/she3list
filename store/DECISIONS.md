@@ -212,19 +212,14 @@ answer. The README has the types and an example. How it was decided:
   its name, `.unreadable-`, a number, and nothing or the ending of a side file. The path is
   compared as it is written, and no directory is read or emptied through a link. Anything else
   in a report is left alone, and the reason in the report names it.
-- **What was checked is what is opened.** The store notes which file it checks, and looks again
-  at the name after opening it, before anything is written, before copies from before are
-  deleted and before anybody can use it. If the name leads to another file by then, the store
-  closes the old one and begins again. Before, it noted the file only afterwards, and took one
-  that had come in between for the one it had open: the namespace was `Ready`, and what was
-  written went into a file without a name. While the database is in use the same comparison is
-  made every `poll`, 5 s by default. A write that is confirmed between a replacement and the
-  next comparison is lost with the file that was replaced.
+- **What was checked is what is opened, and what is replaced.** See
+  [A file that somebody puts there](#a-file-that-somebody-puts-there).
 - **A handle does not outlive the database.** A `Ready` that a service has kept is refused once
   the database was gone, even if it is back. Otherwise a service that has not noticed writes
   what it remembers into a database that it has never read. The handle survives only what
   queued work survives too: a short closing of the same file, after somebody else's uncertain
-  write in the shared one for example.
+  write in the shared one for example. If another file is found at such a short closing, the
+  handle is refused as well, and so is what was queued.
 - **A question and its answer never part.** If other processes still have the shared file
   open, both stay until those have closed it, for as long as `open_wait`. If another process
   has taken the namespace, or uses another engine, no choice helps: the question goes away
@@ -246,6 +241,61 @@ answer. The README has the types and an example. How it was decided:
 
 The snapshot is only looked for when there is a question, because the check reads all of it.
 The answer is kept until the snapshots change. When it is restored it is checked again.
+
+## A file that somebody puts there
+
+A person may put a backup in the place of the database at any moment: while the store runs, while
+it checks the file, or while it replaces it. This is what the store does about it (1 January
+2027).
+
+- **Which file it is** is told by its number and the time when it was made. The number alone is
+  not enough: ext4 gives a new file the number of the one that was just deleted, so `rm` and `cp`
+  looked like the same file. Nothing can set the other time. Where a file system does not know
+  it, only the number is left.
+- **Between the check and the opening** the store also compares the length, the time of the last
+  write and the time of the last change. After the opening, and before anything is written,
+  deleted or used, it looks at the name once more. If anything is different it closes the file
+  and begins again.
+- **Before a replacement** the same comparison is made. Then the database is renamed, and only
+  then, under the new name, where nobody puts anything, it is compared again and deleted or kept.
+  If it is another one, it gets its name back. The next start does the same if the process is
+  killed in between. So nothing is deleted or set aside that was not judged.
+- **The log of another database is not read.** The engine reads whatever log lies beside the
+  file, and put the rows of the old database over a backup without a word. `.engine` now names
+  the database and the log that were opened together, and `.asked` how both looked when a person
+  was asked. If the database is another one and the log is still that one, the store touches
+  neither and asks. If the person then chooses anything but to try again, only the log is set
+  aside, and the file is checked by itself. A log that the store does not know came with the
+  file, and is read.
+- **After an orderly end there is no log.** With a file for each namespace the store empties it
+  when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
+  way and starts it again is not asked anything.
+- **Who joins others on the shared file** has not checked it himself. He compares it with the
+  file that the first of them wrote into `she3list.engine`. If it is another one, he does not
+  open it and asks for a check, for which everybody closes.
+
+What is left:
+
+- **Replaced while it is in use.** The comparison is made every `poll`, 5 s by default. A write
+  that is confirmed between the replacement and the next comparison is lost with the file that was
+  replaced. It is never written into the other one.
+- **Written over while it is in use.** If something is copied into the same file, without a new
+  one, that comparison does not see it. Garbage shows when the damaged part is read or when the
+  file is checked the next time, at the latest when the first process opens it again. Until then
+  the state is `Ready`. A sound backup that is copied over the database while it is in use is mixed with
+  what the store writes. Stop the service first.
+- **Written over after a kill.** If the process was killed, nobody has been asked, and a backup is
+  copied into the same file while the old log is there, the log is read into it. A backup that is
+  moved there, or copied after the old file was deleted, is noticed.
+- **The first opening after an update.** `.engine` of an earlier version does not name the two
+  files, so a log that is left over is not noticed until the database was opened once.
+
+The small files beside a database (`.engine`, `.asked`, `.recovering`, `last-recovery`, `recover`,
+`.moving`, and `last-attempt` of the snapshots) are lines of `name=value`, written under another
+name, synchronised and renamed. They are not in the database because each of them has to be read
+when the database cannot be. Each line is read into a type of ours, one that is unknown or cannot
+be read counts as missing, and then the store asks or leaves a file alone. None of them is JSON,
+and nothing would be gained by it: no other program reads them, and there is nothing nested.
 
 ## A namespace without copies
 

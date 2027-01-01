@@ -103,9 +103,14 @@ arguments, what was `Chosen` and what the owner of the data laid down for `Damag
   deleted or kept as the person was told, whatever is laid down by then. `deleted_as_laid_down`
   has the same statement and says in its words that it is about what is laid down and told.
 - **New for all kinds**: `asked_is_waited_for`, once a person was asked nothing is replaced
-  before the answer, and `trying_again_leaves_the_file`, which holds whatever was begun
+  before the answer, whatever was begun without him, and `trying_again_leaves_the_file`, which holds whatever was begun
   before. Both are about `choice_now`, which decides what holds when a request, an open
   question and a replacement that was begun come together. That was code outside the core.
+- **Changed again on 1 January 2027**: `asked_is_waited_for` held for an empty start that had
+  begun unasked only while the file was there. If somebody deleted it meanwhile, that start was
+  finished without an answer. Now the statement has no such condition (`b = .No ∨ b = .Unasked`),
+  and `choice_now` has the arm for it. The other two contracts on `choice_now` keep their
+  statements, and have to be proved about the changed function.
 - **New for the owner's "State it for many turns"**: `store.queue.nobody_is_passed_twice`. The
   statement of `turns_go_round` is about one turn. The new one takes any run of turns, in
   which everybody else's work may come and go: if somebody is served twice, whoever had work
