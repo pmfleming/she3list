@@ -510,6 +510,8 @@ async fn the_engine_keeps_strangers_out_as_well() {
         second.namespace("alpha").state() == Some(State::Waiting(Waiting::OwnedElsewhere))
     })
     .await;
+    // First, or it takes the file over before the stranger comes.
+    assert!(second.shutdown(SOON).await);
     assert!(store.shutdown(SOON).await);
     let said = stranger(&main);
     assert!(said.contains("OPENED"), "{said}");

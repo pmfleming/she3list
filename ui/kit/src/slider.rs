@@ -192,8 +192,8 @@ pub struct PairData {
     pub least: f32,
     /// The share at the beginning of the line that cannot be taken.
     pub forbidden: f32,
-    /// The mark that the keys move, while it is being edited.
-    pub held: Option<End>,
+    /// The mark that has the keys, while it is being edited.
+    pub editing: Option<End>,
     /// Shares with their words, shown while it is being edited.
     pub ticks: Vec<(f32, SharedString)>,
 }
@@ -228,7 +228,7 @@ impl Component for Pair {
         };
         Described::new(kind)
             .asleep(data.asleep.clone())
-            .is(State::Editing, data.held.is_some())
+            .is(State::Editing, data.editing.is_some())
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with_line(data.id)
     }
@@ -247,7 +247,7 @@ impl RenderOnce for Pair {
             values: [low, high],
             least,
             forbidden,
-            held,
+            editing,
             ticks,
         } = self.data;
         let part = |from: f32, to: f32, colour: Rgba| {
@@ -260,11 +260,11 @@ impl RenderOnce for Pair {
                 .bg(colour)
         };
         let mark = |end, share| {
-            let width = if held == Some(end) { px(2.) } else { px(4.) };
+            let width = if editing == Some(end) { px(2.) } else { px(4.) };
             handle(share, width, px(28.), px(4.), colours)
         };
         let figure = |end: End, share: f32, words: SharedString| {
-            let ink = match held {
+            let ink = match editing {
                 Some(other) if other != end => colours.ink_soft,
                 _ => colours.ink,
             };
@@ -323,7 +323,7 @@ impl RenderOnce for Pair {
             .child(figure(End::Lower, lower, low.clone()))
             .child(figure(End::Upper, upper, high.clone()))
             .children(
-                (if held.is_some() { ticks } else { Vec::new() })
+                (if editing.is_some() { ticks } else { Vec::new() })
                     .into_iter()
                     .map(|(share, words)| {
                         div()

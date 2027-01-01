@@ -63,7 +63,8 @@ pub struct FieldLook {
     /// the ring.
     pub wide: bool,
     /// Its own picture has all the room of the page, see [`Block::Picture`], or the
-    /// place it has on a [`Block::Stage`].
+    /// place it has on a [`Block::Stage`]. A switch there has its sign beside it and no
+    /// name.
     pub page: bool,
     /// Its options are tiles with a small bar in each, see [`Looks::strip`].
     pub tiles: bool,
@@ -115,7 +116,7 @@ pub struct CommandLook {
     /// holding is a command that it presses and lets go by itself.
     pub on: Option<bool>,
     /// It is the switch in the line over the list, and `on` says how it stands:
-    /// nobody can say, if it is `None`.
+    /// nobody can say, if it is `None`. Unless it sleeps, that is drawn as a warning.
     pub switch: bool,
     /// That switch shows its sign.
     pub signed: bool,
@@ -198,8 +199,10 @@ pub struct HeadLook {
     pub tile: Tile,
     /// Its name.
     pub name: SharedString,
-    /// Its state, with a dot in the colour of the tone, if any.
-    pub state: Option<(SharedString, Option<Tone>)>,
+    /// Its state.
+    pub state: Option<SharedString>,
+    /// A light before its state, in the colour of this tone.
+    pub lamp: Option<Tone>,
 }
 
 /// A line of a card.
@@ -215,8 +218,9 @@ pub enum Line {
         name: SharedString,
         /// What it is.
         value: SharedString,
-        /// It stands among fields, so it is as wide as they are and has a lock.
-        among_fields: bool,
+        /// Why it can only be read, if it stands among fields that can be set: then it is as
+        /// wide as they are and has a lock.
+        locked: Option<Reason>,
         /// The command that copies it.
         copy: Option<CommandId>,
     },
@@ -238,7 +242,7 @@ pub enum Line {
         /// The colour of the sign.
         hue: Hue,
         /// Whose it is, is gone.
-        faded: bool,
+        gone: bool,
         /// What it shows.
         name: SharedString,
     },
@@ -262,7 +266,7 @@ pub enum Line {
         /// Its name.
         name: SharedString,
         /// The keys.
-        parts: Vec<KeyPart>,
+        keys: Vec<KeyPart>,
     },
 }
 
@@ -297,7 +301,7 @@ pub struct StageLook {
     /// How wide and how high it is.
     pub size: (f32, f32),
     /// The fields on it, each with its left, its top, its width and its height. They are
-    /// pictures of the panel with [`FieldLook::page`].
+    /// pictures of the panel with [`FieldLook::page`], or switches with it.
     pub fields: Vec<(FieldId, [f32; 4])>,
     /// The commands whose button stands on it, at the top of its place and in the middle.
     /// Such a one has no other button on the page.
@@ -364,7 +368,7 @@ pub struct PageLook {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QuestionLook {
     /// The picture. A [`Piece::Left`] gets the seconds of the engine's countdown.
-    pub picture: Vec<Piece>,
+    pub pieces: Vec<Piece>,
     /// The words.
     pub text: SharedString,
 }
@@ -437,7 +441,7 @@ pub trait Looks: Host + Texts + 'static {
     /// The question that is open.
     fn question(&self, engine: &Engine) -> QuestionLook {
         QuestionLook {
-            picture: Vec::new(),
+            pieces: Vec::new(),
             text: match engine.view().question {
                 Some(question) => self.text(question.says).into(),
                 None => SharedString::default(),

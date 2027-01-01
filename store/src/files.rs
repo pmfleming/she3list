@@ -39,6 +39,12 @@ const MOVING: &str = ".moving";
 /// between processes.
 pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-tshm"];
 
+/// Which files the engine has open beside a database (`Layout::beside_open`).
+pub(crate) type Beside = [Option<Identity>; 2];
+
+/// How a record of these files calls them, in the same order.
+pub(crate) const BESIDE: [&str; 2] = ["log", "index"];
+
 /// The directory for contents that are too large for rows. Named like a side
 /// file, so that it is moved and deleted together with its database.
 const CONTENTS: &str = "-contents";
@@ -78,6 +84,14 @@ impl Layout {
     }
     pub(crate) fn log(&self) -> PathBuf {
         beside(&self.main(), "-wal")
+    }
+    /// The log, and where several processes share the file, the index of it that
+    /// they share. The engine opens each once, empties the log in its place, and
+    /// never makes another. So as long as the database is open, these are the same
+    /// files, unless somebody else has deleted or replaced them.
+    pub(crate) fn beside_open(&self) -> Beside {
+        let index = self.only.is_none().then(|| beside(&self.main(), "-tshm"));
+        [Some(self.log()), index].map(|path| Identity::of(&path?).ok())
     }
     /// Exclusive, held only while opening or recovering. Shared file only.
     pub(crate) fn gate(&self) -> PathBuf {

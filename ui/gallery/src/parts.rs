@@ -8,7 +8,7 @@ use kit::address::{self, Address, AddressData};
 use kit::because;
 use kit::button::ButtonData;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, REEL_LINE, Reel};
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::PageBody;
 use kit::lines::{LogLine, Note, ReadLine};
@@ -18,7 +18,7 @@ use kit::seam::Reporter;
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
 use kit::status::{StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::toast::{Toast, ToastData};
 use kit::tokens::{Hue, size};
 use kit::{Art, Sign};
@@ -43,7 +43,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     let bare = |id, name| field(id, name, FieldShape::Bare);
     let end = |id, name| field(id, name, FieldShape::End);
     let open = |data| FieldData {
-        marker: Marker::Open,
+        editing: true,
         ..data
     };
     let sliders = [
@@ -95,7 +95,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
             },
         ),
     ];
-    let pair = |id, name: &'static str, held| PairData {
+    let pair = |id, name: &'static str, editing| PairData {
         id,
         name: name.into(),
         asleep: None,
@@ -104,17 +104,17 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
         values: ["70%".into(), "80%".into()],
         least: 0.7,
         forbidden: 0.16,
-        held,
+        editing,
         ticks: vec![(0.16, "40".into()), (0.35, "50".into()), (1., "100".into())],
     };
-    let address = |id, held, wrong| AddressData {
+    let address = |id, editing, invalid| AddressData {
         id,
         name: "Address".into(),
         asleep: None,
         parts: ["198", "51", "100", "7", "24"].map(Into::into),
         network: 24,
-        held,
-        wrong,
+        editing,
+        invalid,
     };
     let tall = |id, name| field(id, name, FieldShape::Tall(PAIR_BAND));
     let place = |id, name| field(id, name, FieldShape::Tall(address::BAND));
@@ -227,7 +227,7 @@ pub fn choices(_: &mut Window, cx: &mut App) -> AnyElement {
         ))
         .child(line(
             FieldData {
-                marker: Marker::Open,
+                editing: true,
                 ..bare(2, "Edited")
             },
             editing,
@@ -274,7 +274,7 @@ pub fn lines(_: &mut Window, cx: &mut App) -> AnyElement {
         name: name.into(),
         value: value.into(),
         name_width: size::FIELD_NAME,
-        locked: true,
+        locked: Some(because!("It comes with the thing").into()),
         end: None,
     };
     let log = |sign, tone, time: &'static str, text: &'static str| LogLine {
@@ -334,7 +334,8 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let cancel = |name| ButtonData::new(1, Sign::Cross, name).key("Esc");
     let switch = SwitchData {
-        part: kit::seam::Part::Field(1, kit::seam::Spot::Whole),
+        id: 1,
+        belongs: Belongs::Field,
         name: "Trusted".into(),
         position: Position::On,
         asleep: None,
@@ -343,8 +344,8 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         lit: false,
     };
     let tile = Piece::Tile(Art::Speaker.into(), Hue::Steel);
-    let ask = |picture, text: &'static str, fields, no, act| Question {
-        picture,
+    let ask = |pieces, text: &'static str, fields, no, act| Question {
+        pieces,
         text: text.into(),
         fields,
         cancel: Some(cancel(no)),
@@ -440,7 +441,7 @@ pub fn stand_ins(_: &mut Window, _: &mut App) -> AnyElement {
         ..Default::default()
     };
     let picked = Picked {
-        things: vec![
+        pieces: vec![
             Piece::Tile(Art::Buds.into(), Hue::Steel),
             Piece::Tile(Art::Phone.into(), Hue::Teal),
             Piece::More("+4".into()),

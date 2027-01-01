@@ -55,7 +55,7 @@ pub struct SeekData {
     /// See [`SeekMark`].
     pub mark: SeekMark,
     /// It moves now.
-    pub lit: bool,
+    pub moving: bool,
     /// The shares of the line at which even times are.
     pub ticks: Vec<f32>,
 }
@@ -145,7 +145,7 @@ impl RenderOnce for Seek {
             length,
             share,
             mark,
-            lit,
+            moving,
             ticks,
         } = self.data;
         let known = length.is_some();
@@ -156,7 +156,7 @@ impl RenderOnce for Seek {
                 let to = bounds.right() - INSET;
                 let middle = bounds.top() + MIDDLE;
                 if !known {
-                    let ink = if lit {
+                    let ink = if moving {
                         colours.selection
                     } else {
                         colours.outline
@@ -184,7 +184,7 @@ impl RenderOnce for Seek {
                 if let Some(now) = now.filter(|now| *now > from + px(0.5)) {
                     // Its round end reaches just as far as the place.
                     let end = now - LINE / 2.;
-                    let ink = if lit {
+                    let ink = if moving {
                         colours.accent
                     } else {
                         colours.ink_faint
@@ -216,7 +216,7 @@ impl RenderOnce for Seek {
                         bar(goal, middle, px(-1.), colours.card, window);
                     }
                 } else if let (Some(now), SeekMark::Here) = (now, mark) {
-                    let ink = if lit {
+                    let ink = if moving {
                         colours.accent_over
                     } else {
                         colours.ink_soft

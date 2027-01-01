@@ -116,7 +116,7 @@ impl Media {
         row.says = self.voice().stand(player).into();
         row.lamp = now.lit.then(|| (row.says.clone(), Tone::Ok));
         row.gone = now.stand == Stand::Closed;
-        row.marks = match now.bar {
+        row.signs = match now.bar {
             OnBar::No => Vec::new(),
             OnBar::Follows => vec![(Sign::Bar, self.words.show("In the bar"), Tone::Plain)],
             OnBar::Kept => vec![(Sign::Pin, self.words.show("Kept in the bar"), Tone::Plain)],
@@ -140,7 +140,7 @@ impl Media {
         let place = now.place.map_or("–".into(), clock);
         row.fact = Fact::Told(sign, place.into(), tone);
         row.work = match now.share {
-            _ if now.busy => Some(Work::Running),
+            _ if now.busy => Some(Work::Busy),
             Some(share) if now.lit => Some(Work::Done(share as f32 / 1000.)),
             Some(share) => Some(Work::Stands(share as f32 / 1000.)),
             None => None,
@@ -171,7 +171,7 @@ impl Media {
     fn clock_line(&self, player: &Player) -> Line {
         let (time, figures, note) = match self.model.figures(player) {
             Figures::Unknown => ("—:—".into(), Large::Unknown, String::new()),
-            Figures::Now(at, true) => (clock(at), Large::Lit, String::new()),
+            Figures::Now(at, true) => (clock(at), Large::Moving, String::new()),
             Figures::Now(at, false) => (clock(at), Large::Still, String::new()),
             Figures::Asked(at) => (clock(at), Large::Asked, self.words.say("Asked for")),
             Figures::Aimed(at, far) => {
@@ -197,7 +197,7 @@ impl Media {
             Line::Artwork {
                 cover: self.cover(player),
                 hue,
-                faded: player.closed,
+                gone: player.closed,
                 name: self
                     .words
                     .fill("Picture of {}", &[&self.voice().name(player)])
@@ -220,14 +220,14 @@ impl Media {
             middle: false,
             on: false,
         };
-        let keys = self.model.keys();
-        let whys = self.why_no_keys(keys);
-        let keys = Self::buttons(keys.unwrap_or(none));
-        let mut parts = vec![KeyPart::Key("Super".into())];
+        let work = self.model.keys();
+        let whys = self.why_no_keys(work);
+        let does = Self::buttons(work.unwrap_or(none));
+        let mut keys = vec![KeyPart::Key("Super".into())];
         let names = ["Home", "End", "Insert"].into_iter();
-        for ((key, (sign, works)), why) in names.zip(keys).zip(whys) {
-            parts.push(KeyPart::Key(key.into()));
-            parts.push(KeyPart::Does(sign, why.filter(|_| !works)));
+        for ((key, (sign, works)), why) in names.zip(does).zip(whys) {
+            keys.push(KeyPart::Key(key.into()));
+            keys.push(KeyPart::Does(sign, why.filter(|_| !works)));
         }
         vec![
             card([FOLLOWS, SHORT_BAR]),
@@ -235,7 +235,7 @@ impl Media {
             Block::Card(vec![Line::Keys {
                 sign: Sign::Key,
                 name: self.words.show("Media keys"),
-                parts,
+                keys,
             }]),
         ]
     }
@@ -310,7 +310,8 @@ impl Media {
             head: Some(HeadLook {
                 tile: Tile::Icon(sign.into(), hue),
                 name: self.words.show(name),
-                state: Some((self.words.show(says), lamp)),
+                state: Some(self.words.show(says)),
+                lamp,
             }),
             blocks: vec![Block::Nothing(
                 vec![Piece::Large(large, hue)],
@@ -457,7 +458,8 @@ impl Looks for Media {
                 head: Some(HeadLook {
                     tile: Tile::Icon(Sign::Gear.into(), Hue::Sage),
                     name: self.words.show("Media"),
-                    state: Some((self.words.show("Settings"), None)),
+                    state: Some(self.words.show("Settings")),
+                    lamp: None,
                 }),
                 blocks: match open {
                     Some(MESSAGES) => self.messages(),
@@ -482,7 +484,8 @@ impl Looks for Media {
             head: Some(HeadLook {
                 tile: Tile::Icon(art.into(), hue),
                 name: voice.name(player).into(),
-                state: Some((says.into(), Some(lamp))),
+                state: Some(says.into()),
+                lamp: Some(lamp),
             }),
             blocks: match open {
                 Some(ON_BAR) => vec![Block::Card(vec![Line::Field(KEEP), Line::Field(BUTTONS)])],
@@ -523,7 +526,7 @@ impl Looks for Media {
                 Mark::Aim(to) => SeekMark::Aim(share(to, length)),
                 Mark::Asked(to) => SeekMark::Asked(share(to, length)),
             },
-            lit: line.lit,
+            moving: line.lit,
             ticks,
         };
         Pictured::component(Seek::new(data, reporter))

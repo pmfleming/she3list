@@ -30,10 +30,10 @@ pub struct AddressData {
     pub parts: [SharedString; 5],
     /// How many bits belong to the network.
     pub network: u32,
-    /// The part that is typed into, while it is being edited.
-    pub held: Option<usize>,
-    /// A part that is empty or too high.
-    pub wrong: Option<usize>,
+    /// The part that has the keys, while it is being edited.
+    pub editing: Option<usize>,
+    /// The part that is empty or too high, if there is one.
+    pub invalid: Option<usize>,
 }
 
 impl AddressData {
@@ -79,8 +79,8 @@ impl Component for Address {
             };
             Described::new(kind)
                 .asleep(data.asleep.clone())
-                .is(State::Editing, data.held == Some(at))
-                .is(State::Invalid, data.wrong == Some(at))
+                .is(State::Editing, data.editing == Some(at))
+                .is(State::Invalid, data.invalid == Some(at))
                 .reports(Reports::Press(Part::Field(data.id, Spot::Part(at as u32))))
         });
         let kind = Kind::Address {
@@ -89,7 +89,7 @@ impl Component for Address {
         };
         Described::new(kind)
             .asleep(data.asleep.clone())
-            .is(State::Editing, data.held.is_some())
+            .is(State::Editing, data.editing.is_some())
             .reports(Reports::Press(Part::Field(data.id, Spot::Whole)))
             .with(parts)
             .with_line(data.id)
@@ -118,7 +118,7 @@ impl RenderOnce for Address {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .text_color(if data.wrong == Some(at) {
+                .text_color(if data.invalid == Some(at) {
                     colours.error
                 } else {
                     colours.ink
@@ -130,15 +130,15 @@ impl RenderOnce for Address {
             } else {
                 shape.flex_none().w(px(72.))
             };
-            let shape = if data.held == Some(at) {
+            let shape = if data.editing == Some(at) {
                 shape.bg(colours.chosen)
             } else {
                 shape
             };
             line.push(said.put_on(shape, Some(&reporter)).into_any_element());
         }
-        let ring = data.held.map(|_| {
-            let colour = if data.wrong.is_some() {
+        let ring = data.editing.map(|_| {
+            let colour = if data.invalid.is_some() {
                 colours.error
             } else {
                 colours.accent_over

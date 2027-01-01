@@ -4,6 +4,7 @@ mod tree;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
@@ -17,17 +18,21 @@ use kit::button::{Button, ButtonData, Place};
 use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports};
+use kit::drawn;
 
-use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::fan::{Fan, FanData, HEIGHT, Hold, Waves};
+use kit::field_row::{FieldData, FieldRow, FieldShape, Trouble};
+use kit::flow::{Column, ColumnData, Seat, Stand};
 use kit::frame::Frame;
 use kit::lane::{self, Lane, LaneData, Shown};
+use kit::lines::ReadLine;
 use kit::list::{Item, List, show_row};
-use kit::row::RowData;
+use kit::row::{Chosen, Row, RowData};
 use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
 use kit::slider::{Slider, SliderData};
-use kit::status::StatusData;
+use kit::status::{StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::tokens::Hue;
@@ -128,9 +133,9 @@ fn a_press_let_go_elsewhere_is_not_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
-        let part = Part::Field(7, Spot::Whole);
         let switch = SwitchData {
-            part,
+            id: 7,
+            belongs: Belongs::Field,
             name: "Example".into(),
             position: Position::Mixed,
             asleep: None,
@@ -142,7 +147,8 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             id: 7,
             sign: Sign::Bell,
             name: "Example".into(),
-            marker: Marker::None,
+            marked: false,
+            editing: false,
             trouble: Trouble::None,
             asleep: None,
             shape: FieldShape::End,
@@ -165,7 +171,7 @@ fn tabs_report_which(cx: &mut TestAppContext) {
             sign: Sign::Home,
             name: "Tab".into(),
             key: None,
-            mark: None,
+            tells: None,
             asleep: asleep.then(|| because!("Empty").into()),
         };
         Tabs::new(
@@ -296,7 +302,8 @@ fn line(id: Id, value: impl IntoElement, reporter: &Reporter) -> AnyElement {
         id,
         sign: Sign::Bell,
         name: "Example".into(),
-        marker: Marker::None,
+        marked: false,
+        editing: false,
         trouble: Trouble::None,
         asleep: None,
         shape: FieldShape::Bare,
@@ -345,8 +352,8 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
             asleep: None,
             parts: ["198", "51", "100", "7", "24"].map(Into::into),
             network: 24,
-            held: None,
-            wrong: None,
+            editing: None,
+            invalid: None,
         };
         let pick = |id, arrangement| Choice::new(choice(id, arrangement), reporter);
         let reel = Reel::new(
@@ -646,9 +653,9 @@ fn things_on_a_picture_are_told_and_pressed_one_by_one(cx: &mut TestAppContext) 
 #[gpui::test]
 fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
     let (_, cx) = show(cx, |reporter, _, _| {
-        let part = Part::Field(7, Spot::Whole);
         let switch = SwitchData {
-            part,
+            id: 7,
+            belongs: Belongs::Field,
             name: "Example".into(),
             position: Position::On,
             asleep: None,
@@ -662,7 +669,7 @@ fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
             name: name.into(),
             key: None,
             asleep: None,
-            mark: None,
+            tells: None,
         };
         let tabs = vec![tab(1, "Radio"), tab(2, "Light")];
         let slider = SliderData {
@@ -752,4 +759,143 @@ fn the_hand_takes_a_field_only_at_its_places_on_a_picture(cx: &mut TestAppContex
     });
     assert!(pointed, "{:?}", heard.borrow());
     assert!(heard.borrow().contains(&Event::Point(whole(2))));
+}
+
+/// What may not be used says why when the pointer rests on it, as what sleeps does. What
+/// lies on it and sleeps itself says its own reason.
+#[gpui::test]
+fn what_is_locked_says_why_under_the_pointer(cx: &mut TestAppContext) {
+    let (_, cx) = show(cx, |reporter, _, _| {
+        let row = |id, name: &'static str| RowData {
+            locked: Some(because!("You shut it out").into()),
+            ..RowData::new(id, Art::Disk, Hue::Sand, name)
+        };
+        let adds = ButtonData {
+            asleep: Some(because!("The list is full").into()),
+            ..ButtonData::new(9, Sign::Plus, "Save Fern")
+        };
+        let rows = [
+            row(1, "Moss"),
+            RowData {
+                adds: Some(adds),
+                ..row(2, "Fern")
+            },
+        ];
+        let rows = rows.map(|data| Row::new(data, Chosen::No, reporter));
+        let line = |name: &'static str, locked| {
+            let line = ReadLine {
+                sign: Sign::Bt,
+                name: name.into(),
+                value: "12".into(),
+                name_width: px(100.),
+                locked,
+                end: None,
+            };
+            div().debug_selector(move || name.to_owned()).child(line)
+        };
+        div()
+            .size_full()
+            .children(rows)
+            .child(line("Number", Some(because!("The thing brings it").into())))
+            .child(line("Radio", None))
+            .into_any_element()
+    });
+    drawn::watch();
+    let mut tip = |over: &'static str| {
+        let at = cx.debug_bounds(over).unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        // The one before goes away.
+        drawn::take();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        let drawn = drawn::take();
+        let tip = (drawn.iter().rev()).find(|it| it.said.component() == "Tip");
+        tip.map(|it| match &it.said.kind {
+            Kind::Words { text, .. } => text.to_string(),
+            kind => panic!("a tip is {kind:?}"),
+        })
+    };
+    assert_eq!(tip("row-1").as_deref(), Some("You shut it out"));
+    assert_eq!(tip("adds-2").as_deref(), Some("The list is full"));
+    assert_eq!(tip("Number").as_deref(), Some("The thing brings it"));
+    assert_eq!(tip("Radio"), None);
+}
+
+/// Both are pictures, which their owner reads: it is told where on them the hand is, also
+/// while it holds nothing and while they sleep.
+#[gpui::test]
+fn a_fan_and_a_column_report_presses_and_the_hand_on_their_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let fan = FanData {
+            id: 3,
+            name: "Level".into(),
+            asleep: Some(because!("Nothing plays").into()),
+            value: "60%".into(),
+            hue: Hue::Teal,
+            share: Some(0.6),
+            waves: Waves::Plain,
+            hold: Hold::Known,
+            was: None,
+            typed: None,
+            sign: None,
+            says: "".into(),
+        };
+        let seat = |name: &'static str| Seat {
+            icon: Sign::Tag.into(),
+            hue: Hue::Teal,
+            live: false,
+            name: name.into(),
+            note: "".into(),
+            sign: None,
+            value: "".into(),
+            tone: Tone::Plain,
+            says: "".into(),
+            stand: Stand::Plain,
+        };
+        let column = ColumnData {
+            id: 4,
+            name: "Programs".into(),
+            asleep: None,
+            places: vec![seat("Fern"), seat("Moss")],
+            before: "".into(),
+            after: "".into(),
+            says: "".into(),
+        };
+        let place = || div().flex_none().w(px(190.)).h(px(HEIGHT));
+        div()
+            .flex()
+            .child(place().child(Fan::new(fan, 190., reporter)))
+            .child(place().child(Column::new(column, 190., reporter)))
+            .into_any_element()
+    });
+    for (id, selector) in [(3, "track-3"), (4, "track-4")] {
+        heard.borrow_mut().clear();
+        press(cx, selector);
+        let whole = Part::Field(id, Spot::Whole);
+        assert_eq!(presses(&heard), [whole]);
+        let at = cx.debug_bounds(selector).unwrap().center();
+        let grabs = heard.borrow().iter().any(|event| {
+            matches!(event, Event::Grab(it, track, place)
+                if *it == id && track.picture && *place == at)
+        });
+        assert!(grabs, "{selector}");
+        heard.borrow_mut().clear();
+        cx.simulate_mouse_move(at + point(px(5.), px(5.)), None, Modifiers::default());
+        let heard = heard.borrow();
+        let over = |event: &&Event| matches!(event, Event::Over(it, ..) if *it == id);
+        assert_eq!(heard.iter().filter(over).count(), 1, "{selector}");
+        assert!(heard.contains(&Event::Point(whole)), "{selector}");
+    }
+    // A seat is where its thing is drawn, also on a picture that is smaller than it was meant.
+    for at in 0..2_u8 {
+        let seat = cx.debug_bounds(["thing-4-0", "thing-4-1"][usize::from(at)]);
+        let picture = cx.debug_bounds("track-4").unwrap();
+        let (y, by) = (
+            seat.unwrap().center().y - picture.top(),
+            picture.size.height / px(HEIGHT),
+        );
+        let seat = kit::flow::seat_at(2, f32::from(y) / by, HEIGHT / 2.);
+        assert_eq!(seat, Some(usize::from(at)));
+    }
 }

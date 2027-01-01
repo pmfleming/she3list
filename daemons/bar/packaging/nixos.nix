@@ -11,6 +11,7 @@ let
     inherit pkgs;
     package = cfg.package;
   };
+  comeBack = import ./come-back.nix;
   sessions = import ./session-services.nix {
     inherit lib cfg;
     idleConfig = cfg.idleConfig;
@@ -46,7 +47,8 @@ in
             wantedBy = [ cfg.target ];
             partOf = [ cfg.target ];
             after = [ cfg.target ];
-            serviceConfig = {
+            unitConfig = comeBack.Unit;
+            serviceConfig = comeBack.Service // {
               Type = "notify";
               NotifyAccess = "main";
               TimeoutStartSec = "8s";

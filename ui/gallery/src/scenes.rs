@@ -8,16 +8,16 @@ use gpui::{
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::{Badge, Chip};
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
 use kit::reason::Because;
 use kit::row::{Ends, Fact, RowData};
 use kit::scroll::ScrollArea;
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::Reporter;
 use kit::status::{Enter, Status, StatusData, Tone};
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::theme::{TextStyled as _, palette};
@@ -32,6 +32,7 @@ use crate::demo::{self, Demo};
 use crate::levels;
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 use crate::playing;
+use crate::sound;
 
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
@@ -98,6 +99,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("levels", 620., 620., |_, cx| view(cx, levels::levels)),
         scene("lanes", 580., 800., |_, cx| view(cx, levels::lanes)),
         scene("picker", 453., 720., |_, cx| view(cx, charts::picker)),
+        scene("fans", 1040., 1040., |_, cx| view(cx, sound::fans)),
+        scene("seats", 400., 640., |_, cx| view(cx, sound::seats)),
+        scene("doubts", 453., 340., |_, cx| view(cx, sound::doubts)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),
         scene("stand-ins", 1040., 815., |_, cx| view(cx, stand_ins)),
@@ -130,13 +134,16 @@ pub fn scenes() -> Vec<Scene> {
     let time = time_weather::SCENES
         .into_iter()
         .map(|name| time_state(name, Instead::new()));
+    let audio = audio::SCENES
+        .into_iter()
+        .map(|name| audio_state(name, Instead::new()));
     let battery = battery::SCENES
         .into_iter()
         .chain(battery::MORE)
         .map(|name| battery_state(name, Instead::new()));
     let low = ["main", "care", "energy", "blocked", "twohealth", "critical"].map(battery_low);
     let battery = battery.chain(low);
-    let panels = states.chain(media).chain(time).chain(battery);
+    let panels = states.chain(media).chain(time).chain(battery).chain(audio);
     parts.into_iter().chain(panels).collect()
 }
 
@@ -161,6 +168,17 @@ fn battery_low(name: &'static str) -> Scene {
     scene.name = format!("low-battery-{name}").into();
     scene.size.height = px(656.);
     scene
+}
+
+/// A state of the Audio panel, as a scene.
+pub fn audio_state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "collapsed" | "search");
+    Scene {
+        name: format!("state-audio-{name}").into(),
+        size: panel_size(narrow),
+        build: Rc::new(move |_, cx| audio::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
 }
 
 /// A state of the Time and weather panel, as a scene.
@@ -366,7 +384,8 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
             id += 1;
             let name = format!("Example {id}");
             let data = SwitchData {
-                part: Part::Field(id, Spot::Whole),
+                id,
+                belongs: Belongs::Field,
                 name: name.into(),
                 position,
                 asleep: asleep.map(Into::into),
@@ -450,15 +469,16 @@ struct Fields {
     texts: Vec<Entity<TextField>>,
 }
 
-/// The names of the fields with a text, and how they stand.
-const FIELDS: [(&str, Marker, Trouble); 7] = [
-    ("At rest", Marker::None, Trouble::None),
-    ("Marked", Marker::On, Trouble::None),
-    ("Editing", Marker::Open, Trouble::None),
-    ("Invalid", Marker::Open, Trouble::Invalid),
-    ("Saving", Marker::None, Trouble::Saving),
-    ("Waiting", Marker::None, Trouble::Waiting),
-    ("Failed", Marker::On, Trouble::Failed),
+/// The names of the fields with a text, whether the marker is on them, whether they are being
+/// edited, and what stands in their way.
+const FIELDS: [(&str, bool, bool, Trouble); 7] = [
+    ("At rest", false, false, Trouble::None),
+    ("Marked", true, false, Trouble::None),
+    ("Editing", false, true, Trouble::None),
+    ("Invalid", false, true, Trouble::Invalid),
+    ("Saving", false, false, Trouble::Saving),
+    ("Waiting", false, false, Trouble::Waiting),
+    ("Failed", true, false, Trouble::Failed),
 ];
 
 fn fields(window: &mut Window, cx: &mut App) -> AnyView {
@@ -476,7 +496,7 @@ fn fields(window: &mut Window, cx: &mut App) -> AnyView {
     let texts = texts.map(|text| {
         let name = names.next().unwrap_or_default();
         cx.new(|cx| {
-            let mut field = TextField::new(cx).label(name);
+            let mut field = TextField::new(cx).name(name);
             field.set_text(text, cx);
             field
         })
@@ -492,7 +512,8 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
         id,
         sign: Sign::Edit,
         name: name.into(),
-        marker: Marker::None,
+        marked: false,
+        editing: false,
         trouble: Trouble::None,
         asleep: None,
         shape,
@@ -503,19 +524,20 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
 impl Render for Fields {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let none = Reporter::none();
-        let data = |id, name, marker, trouble, shape| FieldData {
-            marker,
-            trouble,
-            ..field(id, name, shape)
-        };
         let boxes = FIELDS.into_iter().zip(&self.texts).enumerate();
-        let boxes = boxes.map(|(at, ((name, marker, trouble), field))| {
-            let data = data(at as u32, name, marker, trouble, FieldShape::Box);
+        let boxes = boxes.map(|(at, ((name, marked, editing, trouble), field))| {
+            let data = FieldData {
+                marked,
+                editing,
+                trouble,
+                ..self::field(at as u32, name, FieldShape::Box)
+            };
             FieldRow::new(data, field.clone(), &none)
         });
         let switch = |id, name: &'static str, asleep: Option<Because>| {
             let data = SwitchData {
-                part: Part::Field(id, Spot::Whole),
+                id,
+                belongs: Belongs::Field,
                 name: name.into(),
                 position: Position::On,
                 asleep: asleep.map(Into::into),
@@ -536,13 +558,10 @@ impl Render for Fields {
                 &none,
             ),
             FieldRow::new(
-                data(
-                    21,
-                    "At the end, with a long name",
-                    Marker::On,
-                    Trouble::None,
-                    FieldShape::End,
-                ),
+                FieldData {
+                    marked: true,
+                    ..field(21, "At the end, with a long name", FieldShape::End)
+                },
                 switch(21, "At the end, with a long name", None),
                 &none,
             ),
@@ -570,7 +589,7 @@ type Change = fn(&mut TextField, &mut Window, &mut Context<TextField>);
 fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
     let mut field = |name: &'static str, change: Change| {
         cx.new(|cx| {
-            let mut field = TextField::new(cx).label(name).placeholder("Placeholder");
+            let mut field = TextField::new(cx).name(name).placeholder("Placeholder");
             change(&mut field, window, cx);
             field
         })
@@ -588,13 +607,13 @@ fn texts(window: &mut Window, cx: &mut App, active: Option<usize>) -> AnyView {
         }),
     ];
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx).label("Secret").secret();
+        let mut field = TextField::new(cx).name("Secret").secret();
         field.set_text("example secret", cx);
         field.select(0..7, cx);
         field
     }));
     texts.push(cx.new(|cx| {
-        let mut field = TextField::new(cx).label("Long");
+        let mut field = TextField::new(cx).name("Long");
         let long = "a line that is much longer than the box it stands in, up to here";
         field.set_text(long, cx);
         field.select(usize::MAX..usize::MAX, cx);
@@ -640,7 +659,8 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
     let head = PageHead {
         tile: Tile::Icon(Art::Disk.into(), Hue::Sand),
         name: "A name of more than twenty-four letters is set smaller and may take two lines before it is cut off at the end".into(),
-        state: Some(("Mounted".into(), Some(Tone::Ok))),
+        state: Some("Mounted".into()),
+ lamp: Some(Tone::Ok),
         main: Some(ButtonData {
             asleep: Some(because!("Not now").into()),
             ..ButtonData::new(1, Sign::Open, "Open").key("O")
@@ -671,13 +691,13 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
 fn empty(window: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let search = window.use_keyed_state("search", cx, |_, cx| {
-        let mut field = TextField::new(cx).label("Search").spec(text::SEARCH);
+        let mut field = TextField::new(cx).name("Search").spec(text::SEARCH);
         field.set_text("no such thing", cx);
         field
     });
     let head = ListHead {
         search,
-        searching: true,
+        editing: true,
         asleep: None,
         inside: Vec::new(),
         switch: None,

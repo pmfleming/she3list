@@ -8,7 +8,7 @@ use gpui::{
 use crate::declare::{Component, Declared, Described, Kind, Reports};
 use crate::icons::{Sign, sign};
 use crate::reason::Reason;
-use crate::seam::{Part, Reporter};
+use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
 
@@ -26,13 +26,26 @@ pub enum Position {
     Mixed,
     /// Nobody can say.
     Unknown,
+    /// Nobody can say, and that is a warning: it may be on. All of it is amber.
+    Doubt,
+}
+
+/// What a switch belongs to, and so what a press on it reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Belongs {
+    /// A field: [`Part::Field`], all of it.
+    Field,
+    /// The panel, which it turns on or off: [`Part::Command`].
+    Panel,
 }
 
 /// The data of a switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchData {
-    /// What a press reports: a field, or a command for the switch of a panel.
-    pub part: Part,
+    /// The field, or the command of the panel. Reported as [`Belongs`] says.
+    pub id: Id,
+    /// See [`Belongs`].
+    pub belongs: Belongs,
     /// What it switches, for assistive technology.
     pub name: SharedString,
     /// How it stands.
@@ -64,10 +77,19 @@ impl Switch {
     }
 }
 
+impl SwitchData {
+    fn part(&self) -> Part {
+        match self.belongs {
+            Belongs::Field => Part::Field(self.id, Spot::Whole),
+            Belongs::Panel => Part::Command(self.id),
+        }
+    }
+}
+
 impl Component for Switch {
     type Data = SwitchData;
     const PURPOSE: &'static str = "Turns one thing on or off.";
-    const SCENES: &'static [&'static str] = &["switches"];
+    const SCENES: &'static [&'static str] = &["switches", "doubts"];
 
     fn describe(data: &SwitchData) -> Described {
         let kind = Kind::Switch {
@@ -76,7 +98,7 @@ impl Component for Switch {
         };
         Described::new(kind)
             .asleep(data.asleep.clone())
-            .reports(Reports::Press(data.part))
+            .reports(Reports::Press(data.part()))
     }
 }
 
@@ -85,7 +107,7 @@ impl RenderOnce for Switch {
         use gpui::{AnimationExt as _, SpringAnimation, SpringConfig};
         let colours = palette(cx);
         let said = Self::said(&self.data);
-        let data = self.data;
+        let (part, data) = (self.data.part(), self.data);
         let on = data.position == Position::On;
         let asleep = data.asleep.is_some();
         let (ground, ring, knob, ink) = match data.position {
@@ -107,6 +129,7 @@ impl RenderOnce for Switch {
                 colours.ink_faint,
                 colours.view,
             ),
+            Position::Doubt => (gpui::rgba(0), colours.warn, colours.warn, colours.view),
             Position::Mixed => (
                 colours.control,
                 colours.accent,
@@ -124,6 +147,7 @@ impl RenderOnce for Switch {
             let ink = match data.position {
                 _ if asleep => colours.ink_faint,
                 Position::On => colours.on_accent,
+                Position::Doubt => colours.warn,
                 _ => colours.ink,
             };
             let place = div()
@@ -145,7 +169,7 @@ impl RenderOnce for Switch {
         let inner = size::SWITCH_WIDTH - space::HAIR * 2.;
         let edge = |knob| (size::SWITCH_HEIGHT - knob) / 2. - space::HAIR;
         let left = match data.position {
-            Position::Off => edge(width),
+            Position::Off | Position::Doubt => edge(width),
             Position::On => inner - width - edge(width),
             Position::Mixed | Position::Unknown => (inner - width) / 2.,
         };
@@ -154,8 +178,8 @@ impl RenderOnce for Switch {
         let spring = SpringConfig::new(speed * speed, 1.7 * speed, 1.);
 
         let shape = div()
-            .id(SharedString::from(format!("switch-{:?}", data.part)))
-            .debug_selector(|| format!("switch-{:?}", data.part))
+            .id(SharedString::from(format!("switch-{part:?}")))
+            .debug_selector(|| format!("switch-{part:?}"))
             .relative()
             .flex_none()
             .w(size::SWITCH_WIDTH)
@@ -167,9 +191,9 @@ impl RenderOnce for Switch {
             .children(beside)
             .child(
                 div()
-                    .debug_selector(|| match data.part {
-                        Part::Field(id, _) => format!("shows-{id}-{:?}", data.position),
-                        part => format!("shows-{part:?}-{:?}", data.position),
+                    .debug_selector(|| match data.belongs {
+                        Belongs::Field => format!("shows-{}-{:?}", data.id, data.position),
+                        Belongs::Panel => format!("shows-{part:?}-{:?}", data.position),
                     })
                     .absolute()
                     .top((size::SWITCH_HEIGHT - height) / 2. - space::HAIR)
@@ -188,7 +212,7 @@ impl RenderOnce for Switch {
                     ),
             );
         // One with a key stands over the list, where nothing is dashed.
-        let shape = if asleep && matches!(data.part, Part::Field(..)) {
+        let shape = if asleep && data.belongs == Belongs::Field {
             shape.border_dashed()
         } else {
             shape

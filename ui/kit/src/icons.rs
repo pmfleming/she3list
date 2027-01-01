@@ -1,10 +1,11 @@
 //! The design's icons, generated from `design/icons`.
 //!
 //! No component: it holds the signs and the pictures of the design, and the small battery.
+//! `marks` is drawn by `Column`.
 
 use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, canvas, img, svg};
 
-use crate::chart::{Mark, Paint, Step, paint, scaled};
+use crate::chart::{Mark, Paint, Spot, Step, paint, scaled};
 use crate::tokens::{Hue, battery};
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
@@ -84,14 +85,21 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// On a ground of 32 pixels.
-    fn marks(self) -> Vec<Mark> {
+    /// For a drawing: in a square with this left upper corner and this side.
+    pub(crate) fn marks(self, (left, top): Spot, side: f32) -> Vec<Mark> {
+        // It is drawn on a ground of 32 pixels.
+        let by = side / 32.;
+        let (x, y) = (left / by, top / by);
         let high = 20. * f32::from(self.percent.min(100)) / 100.;
         let fill = Paint::Flat(self.fill.ink());
         let mut marks = vec![
-            Mark::Box([11.5, 1.5, 9., 4.], 1.5, Paint::Flat(battery::CAP)),
-            Mark::Box([6.5, 4., 19., 26.], 4.5, Paint::Flat(battery::CASE)),
-            Mark::Box([9.5, 27. - high, 13., high], high.min(3.) / 2., fill),
+            Mark::Box([x + 11.5, y + 1.5, 9., 4.], 1.5, Paint::Flat(battery::CAP)),
+            Mark::Box([x + 6.5, y + 4., 19., 26.], 4.5, Paint::Flat(battery::CASE)),
+            Mark::Box(
+                [x + 9.5, y + 27. - high, 13., high],
+                high.min(3.) / 2.,
+                fill,
+            ),
         ];
         if self.charges {
             let bolt = [
@@ -100,17 +108,19 @@ impl Cell {
                 (15.5, 17.),
                 (14.5, 23.),
                 (20.5, 15.),
-            ];
+                (16.5, 15.),
+            ]
+            .map(|(right, down)| (x + right, y + down));
             let mut steps: Vec<_> = bolt.into_iter().map(Step::Line).collect();
             steps[0] = Step::To(bolt[0]);
-            steps.extend([Step::Line((16.5, 15.)), Step::Close]);
+            steps.push(Step::Close);
             marks.push(Mark::Fill(steps, Paint::Flat(battery::BOLT)));
         }
-        marks
+        scaled(marks, by)
     }
 
     fn draw(self, size: Pixels) -> gpui::AnyElement {
-        let marks = scaled(self.marks(), f32::from(size) / 32.);
+        let marks = self.marks((0., 0.), f32::from(size));
         let picture = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| paint(&marks, bounds.origin, window, cx),

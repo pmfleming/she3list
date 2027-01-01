@@ -670,6 +670,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio"
+version = "0.1.0"
+dependencies = [
+ "audio-core",
+ "frame",
+ "gpui",
+ "kit",
+ "kit-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "audio-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2899,6 +2919,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-net",
+ "audio",
  "battery",
  "env_logger",
  "frame",
@@ -7252,6 +7273,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-net",
+ "audio",
  "battery",
  "env_logger",
  "frame",

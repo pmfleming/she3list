@@ -256,10 +256,10 @@ impl Live {
     }
 
     /// Stop every read. Returns once nobody but the caller holds the database.
-    pub(crate) fn close(self: Arc<Self>) {
+    pub(crate) fn stop(self: &Arc<Self>) {
         self.closing.store(true, Ordering::Release);
         let mut waited = Duration::ZERO;
-        while Arc::strong_count(&self) > 1 {
+        while Arc::strong_count(self) > 1 {
             for connection in locked(&self.active).iter() {
                 // A `VACUUM INTO` that is interrupted while it begins reports a
                 // busy file (0.8.4), and tries again for as long as it may.
@@ -275,6 +275,11 @@ impl Live {
                 );
             }
         }
+    }
+
+    /// Stop every read and let go of the database.
+    pub(crate) fn close(self: Arc<Self>) {
+        self.stop();
     }
 
     /// The connection for snapshots, which `close` can interrupt. The caller

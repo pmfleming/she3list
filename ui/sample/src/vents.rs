@@ -325,7 +325,7 @@ impl Looks for Vents {
     fn page(&self, engine: &Engine) -> PageLook {
         let w = &self.words;
         let log = engine.state() == LOG;
-        let (state, dot) = if log {
+        let (state, lamp) = if log {
             ("What was said", None)
         } else {
             ("They mind themselves", Some(Tone::Ok))
@@ -333,7 +333,8 @@ impl Looks for Vents {
         let head = Some(HeadLook {
             tile: Tile::Icon(Art::Fan.into(), Hue::Sand),
             name: w.show("Vents"),
-            state: Some((w.show(state), dot)),
+            state: Some(w.show(state)),
+            lamp,
         });
         if log {
             let said = [

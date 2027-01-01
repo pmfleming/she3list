@@ -844,3 +844,196 @@ async fn a_change_whose_file_is_replaced_during_the_commit_is_uncertain() {
         assert!(bodies(&handle, "alpha").await.is_empty());
     }
 }
+
+/// What can become of the log while the store has the database open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LogFate {
+    Deleted,
+    /// An empty file has its name.
+    Empty,
+    /// One with contents, which nobody of the store has written.
+    Strange,
+}
+
+fn meddle(log: &Path, fate: LogFate) {
+    let contents = match fate {
+        LogFate::Deleted => return std::fs::remove_file(log).unwrap(),
+        LogFate::Empty => String::new(),
+        LogFate::Strange => "not a log".repeat(1000),
+    };
+    let other = log.with_extension("other");
+    std::fs::write(&other, contents).unwrap();
+    std::fs::rename(other, log).unwrap();
+}
+
+/// Somebody deletes or replaces the log between two changes. The engine would go on
+/// writing into the one that has no name any more, and all of it would be lost at the
+/// end. So the next change is refused. What was confirmed before is there all the
+/// same: in a file of its own the store saves it into the database, which it still
+/// can. In the shared file it cannot tell whether that is the same database, so a
+/// person hears that changes are missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_confirmed_outlives_the_log() {
+    for fate in [LogFate::Deleted, LogFate::Empty, LogFate::Strange] {
+        for way in ["write", "transaction", "the store's own look", "the end"] {
+            let case = format!("{fate:?}, {way}");
+            let root = tempfile::tempdir().unwrap();
+            let mut slow = config(root.path());
+            if way != "the store's own look" {
+                slow.poll = Duration::from_secs(600);
+            }
+            let mut store = Store::start(slow, alpha());
+            let handle = ready(&store, "alpha").await;
+            for body in ["one", "two"] {
+                add(&handle, "alpha", body).await.unwrap();
+            }
+            let main = main_file(root.path());
+            let log = PathBuf::from(format!("{}-wal", main.display()));
+            meddle(&log, fate);
+            let insert = sql!("INSERT INTO alpha__notes(body) VALUES ('refused')");
+            let refused = || {
+                Err(WriteError::Unavailable(Unavailable {
+                    why: Why::Waiting(Waiting::Recovery),
+                    detail: "the log of the database was deleted or replaced".into(),
+                }))
+            };
+            match way {
+                "write" => {
+                    let written = handle.write(vec![insert]).await.map(drop);
+                    assert_eq!(written, refused(), "{case}");
+                }
+                "transaction" => {
+                    let mut transaction = handle.transaction().await.unwrap();
+                    assert_eq!(transaction.execute(insert).await, Ok(1), "{case}");
+                    let committed = transaction.commit().await.map(drop);
+                    assert_eq!(committed, refused(), "{case}");
+                }
+                "the end" => {
+                    assert!(store.shutdown(SOON).await);
+                    store = start(root.path(), alpha());
+                }
+                _ => {}
+            }
+            let namespace = store.namespace("alpha");
+            let saved = files() == Files::PerNamespace;
+            if !saved || fate == LogFate::Strange {
+                let found = broken(&store, "alpha").await;
+                assert_eq!(found.problem, Problem::Unclear, "{case}");
+                assert!(found.detail.contains("-wal"), "{case}: {}", found.detail);
+            }
+            if fate == LogFate::Strange {
+                // It was not touched, and it does not belong to this database.
+                let theirs = "not a log".repeat(1000);
+                assert!(std::fs::read(&log).unwrap() == theirs.as_bytes(), "{case}");
+                std::fs::remove_file(&log).unwrap();
+            }
+            let now = if saved {
+                until(&format!("{case}: it is open again"), || {
+                    let now = namespace.ready();
+                    now.is_ok_and(|now| now.opening() != handle.opening() || way == "the end")
+                })
+                .await;
+                namespace.ready().unwrap()
+            } else {
+                // Without the log it says the same again, until somebody knows it.
+                until("it asks about the missing log", || {
+                    let found = namespace.broken();
+                    found.is_some_and(|found| found.detail.contains("missing"))
+                })
+                .await;
+                choose(&store, "alpha", Request::TryAgain).await
+            };
+            let there: &[&str] = if saved { &["one", "two"] } else { &[] };
+            assert_eq!(bodies(&now, "alpha").await, there, "{case}");
+            add(&now, "alpha", "after").await.unwrap();
+            assert!(store.shutdown(SOON).await);
+            let store = start(root.path(), alpha());
+            let now = ready(&store, "alpha").await;
+            let there = [there, &["after"]].concat();
+            assert_eq!(bodies(&now, "alpha").await, there, "{case}, later");
+            assert_eq!(store.health().namespaces[0].counts.uncertain, 0, "{case}");
+        }
+    }
+}
+
+/// The log is deleted when the store has looked for the last time and sends the
+/// `COMMIT`. That succeeds, in a log that has no name any more, so nobody is told that
+/// it did. In a file of its own it is there afterwards, because the store saves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_log_is_deleted_during_the_commit_is_uncertain() {
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let mut config = config(root.path()).with_faults(&faults);
+    config.poll = Duration::from_secs(600);
+    let store = Store::start(config, alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "before").await.unwrap();
+    faults.once(Fault::DeleteLogWhileCommitting);
+    let error = add(&handle, "alpha", "during").await;
+    let error = error.expect_err("its log has no name any more");
+    assert!(matches!(error, WriteError::Uncertain(_)), "{error:?}");
+    let namespace = store.namespace("alpha");
+    let why = namespace.ready().err().map(|error| error.why);
+    assert_eq!(why, Some(Why::Fenced));
+    if files() == Files::PerNamespace {
+        until("it was opened again", || store.health().open).await;
+        namespace.reopen();
+        let now = ready(&store, "alpha").await;
+        assert_eq!(bodies(&now, "alpha").await, ["before", "during"]);
+    } else {
+        let found = broken(&store, "alpha").await;
+        assert!(found.detail.contains("missing"), "{}", found.detail);
+    }
+}
+
+/// The process was killed, and its log is deleted before the next start. What was
+/// only there is lost, and no check finds that out: the database is sound, and older.
+/// So a person is asked, and hears what is missing. After an orderly end there is
+/// nothing in the log, and nobody is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_is_missing_after_a_kill_is_a_loss() {
+    for answer_with in [
+        Request::TryAgain,
+        Request::RestoreSnapshot,
+        Request::StartEmpty,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        add(&handle, "alpha", "in the snapshot").await.unwrap();
+        store.snapshot().await.result.unwrap();
+        add(&handle, "alpha", "only in the log").await.unwrap();
+        let main = main_file(root.path());
+        let log = PathBuf::from(format!("{}-wal", main.display()));
+        end_as_if_killed(store, &main).await;
+        std::fs::remove_file(&log).unwrap();
+        // Also at the next start, and whoever looks again by himself finds the same.
+        for _ in 0..2 {
+            let store = start(root.path(), alpha());
+            let found = broken(&store, "alpha").await;
+            assert_eq!(found.problem, Problem::Unclear);
+            assert!(found.detail.contains("missing"), "{}", found.detail);
+            assert!(found.offers(Request::RestoreSnapshot));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(store.namespace("alpha").broken().is_some());
+            assert!(store.shutdown(SOON).await);
+        }
+        let store = start(root.path(), alpha());
+        let now = choose(&store, "alpha", answer_with).await;
+        let there: &[&str] = match answer_with {
+            Request::RestoreSnapshot => &["in the snapshot"],
+            _ => &[],
+        };
+        assert_eq!(bodies(&now, "alpha").await, there, "{answer_with:?}");
+        add(&now, "alpha", "after").await.unwrap();
+        assert!(store.shutdown(SOON).await);
+        // It is known now.
+        if files() == Files::PerNamespace {
+            std::fs::remove_file(&log).unwrap();
+        }
+        let store = start(root.path(), alpha());
+        let now = ready(&store, "alpha").await;
+        let there = [there, &["after"]].concat();
+        assert_eq!(bodies(&now, "alpha").await, there, "{answer_with:?}");
+    }
+}

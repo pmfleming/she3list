@@ -4,8 +4,8 @@ pub fn row(reporter: &Reporter) -> Row {
     let data = RowData {
         tick: Some(true),
         adds: Some(ButtonData::new(9, Sign::Plus, "Save Example disk")),
-        work: Some(Work::Running),
-        quiet: true,
+        work: Some(Work::Busy),
+        away: true,
         note: "the old one".into(),
         buttons: vec![ButtonData::new(5, Sign::Play, "Play")],
         ..RowData::new(2, Art::Disk, Hue::Sand, "Example disk")
@@ -16,7 +16,7 @@ pub fn row(reporter: &Reporter) -> Row {
 #[gpui::test]
 fn a_row_names_what_can_be_pressed_on_it(cx: &mut TestAppContext) {
     let said = Row::describe(&row(&Reporter::none()).marked(true));
-    assert_eq!(said.states, [State::Marked, State::Busy, State::Quiet]);
+    assert_eq!(said.states, [State::Marked, State::Busy, State::Away]);
     assert_eq!(said.reports, Reports::Press(Part::Row(2)));
     let ghost = Row::describe(&row(&Reporter::none()).ghost(true));
     let reports = [&ghost].into_iter().chain(&ghost.parts);
@@ -52,11 +52,11 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
                 ..plain(1, "Moss")
             },
             RowData {
-                quiet: true,
+                away: true,
                 ..plain(2, "Fern")
             },
             RowData {
-                blocked: true,
+                locked: Some(because!("You shut it out").into()),
                 ..plain(3, "Reed")
             },
             RowData {
@@ -72,7 +72,7 @@ fn a_row_is_told_with_all_that_is_true_of_the_thing(cx: &mut TestAppContext) {
         [
             "ListItem label=Moss description=In use selected=false",
             "ListItem label=Fern description=Out of reach selected=false",
-            "ListItem label=Reed description=Not allowed selected=false",
+            "ListItem label=Reed description=You shut it out selected=false",
             "ListItem label=Slate description=Gone selected=false",
         ]
     );
@@ -128,7 +128,7 @@ fn a_row_tells_what_its_signs_say() {
         says: "Paused".into(),
         lamp: Some(("Paused".into(), Tone::Warn)),
         ring: Some(("Not saved".into(), Tone::Busy)),
-        marks: vec![
+        signs: vec![
             (Sign::Pin, "Kept in the bar".into(), Tone::Plain),
             (Sign::Call, "In a call".into(), Tone::Warn),
         ],
@@ -146,7 +146,7 @@ fn a_row_tells_what_its_signs_say() {
 #[should_panic(expected = "a sign on a row does not say what it is")]
 fn a_sign_on_a_row_without_words_is_found() {
     let data = RowData {
-        marks: vec![(Sign::Pin, "".into(), Tone::Plain)],
+        signs: vec![(Sign::Pin, "".into(), Tone::Plain)],
         ..RowData::new(1, Art::Disk, Hue::Sand, "Moss")
     };
     Row::describe(&Row::new(data, Chosen::No, &Reporter::none()));

@@ -150,3 +150,25 @@ fn an_error_that_ends_the_daemon_does_not_say_an_address() {
     }
     assert!(log.contains("/peer-"), "{log}");
 }
+
+/// An end without a failure stays an end. After one with a failure the unit never gives up,
+/// and waits longer each time.
+#[test]
+fn the_unit_starts_it_again_for_as_long_as_it_takes() {
+    let text = include_str!("../packaging/systemd/bt-daemon.service");
+    let (unit, service) = text.split_once("[Service]\n").unwrap();
+    let says = |section: &'static str, name| -> Vec<_> {
+        let lines = section.lines();
+        lines.filter(|line| line.starts_with(name)).collect()
+    };
+    assert_eq!(says(unit, "StartLimit"), ["StartLimitIntervalSec=0"]);
+    assert_eq!(
+        says(service, "Restart"),
+        [
+            "Restart=on-failure",
+            "RestartSec=2",
+            "RestartSteps=4",
+            "RestartMaxDelaySec=30"
+        ]
+    );
+}

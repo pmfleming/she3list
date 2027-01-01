@@ -77,6 +77,10 @@ ancillary helpers, so the entire store closure is not Python-free. `local-build`
 still owns graph discovery/snapshotting; its functionality is not duplicated here. The host owns machine policy, schedules, pinned packaging
 nixpkgs, deployed Pi extensions and fallback packages.
 
+The worker's jobs end by themselves and are not started again. The session service
+`update-daemon.service` is: after an error it is started again for as long as it takes, with
+waits that grow from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+
 ## Safety and compatibility
 
 ### System sources and approval

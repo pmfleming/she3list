@@ -13,13 +13,13 @@ use crate::tokens::{TextSpec, radius, space, text};
 pub(crate) const COMPONENTS: &[fn() -> Declared] =
     &[Declared::of::<Sheet>, Declared::of::<SheetCard>];
 
-/// A card with a title.
+/// A card with a name.
 #[derive(IntoElement)]
 pub struct SheetCard {
-    /// A short mark before the title, such as a number.
-    pub mark: Option<SharedString>,
-    /// The title.
-    pub title: SharedString,
+    /// A short number before the name, as it is drawn.
+    pub number: Option<SharedString>,
+    /// What it is called.
+    pub name: SharedString,
     /// What is in it, one under the other.
     pub content: Vec<AnyElement>,
     /// What it means, in small letters at the end.
@@ -28,12 +28,12 @@ pub struct SheetCard {
 
 impl Component for SheetCard {
     type Data = Self;
-    const PURPOSE: &'static str = "A card with a title.";
+    const PURPOSE: &'static str = "A card with a name.";
     const SCENES: &'static [&'static str] = &["state-sheet"];
 
     fn describe(data: &Self) -> Described {
         Described::new(Kind::Words {
-            name: Some(data.title.clone()),
+            name: Some(data.name.clone()),
             text: data.text.clone().unwrap_or_default(),
         })
     }
@@ -43,7 +43,7 @@ impl RenderOnce for SheetCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let said = Self::said(&self);
         let colours = palette(cx);
-        let title = TextSpec {
+        let large = TextSpec {
             size: px(15.),
             ..text::ROW_LIVE
         };
@@ -62,7 +62,7 @@ impl RenderOnce for SheetCard {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .children(self.mark.map(|mark| {
+                        .children(self.number.map(|number| {
                             div()
                                 .flex()
                                 .flex_none()
@@ -73,9 +73,9 @@ impl RenderOnce for SheetCard {
                                 .bg(colours.chosen)
                                 .text(text::BADGE)
                                 .text_color(colours.on_chosen)
-                                .child(mark)
+                                .child(number)
                         }))
-                        .child(div().text(title).child(self.title)),
+                        .child(div().text(large).child(self.name)),
                 )
                 .children(self.content)
                 .children(self.text.map(|words| self::said(words, cx))),
@@ -94,24 +94,24 @@ pub fn said(words: SharedString, cx: &App) -> Div {
     div().text(small).text_color(ink).child(words)
 }
 
-/// A panel without a list: a title over columns of cards.
+/// A panel without a list: a name over columns of cards.
 #[derive(IntoElement)]
 pub struct Sheet {
-    /// The title.
-    pub title: SharedString,
+    /// What it is called.
+    pub name: SharedString,
     /// The columns, all as wide, each with its cards.
     pub columns: Vec<Vec<AnyElement>>,
 }
 
 impl Component for Sheet {
     type Data = Self;
-    const PURPOSE: &'static str = "A panel without a list: a title over columns of cards.";
+    const PURPOSE: &'static str = "A panel without a list: a name over columns of cards.";
     const SCENES: &'static [&'static str] = &["state-sheet"];
 
     fn describe(data: &Self) -> Described {
         Described::new(Kind::Words {
             name: None,
-            text: data.title.clone(),
+            text: data.name.clone(),
         })
     }
 }
@@ -119,7 +119,7 @@ impl Component for Sheet {
 impl RenderOnce for Sheet {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let said = Self::said(&self);
-        let title = TextSpec {
+        let large = TextSpec {
             size: px(20.),
             ..text::QUESTION
         };
@@ -136,8 +136,8 @@ impl RenderOnce for Sheet {
                         .items_center()
                         .h(px(60.))
                         .px(px(20.))
-                        .text(title)
-                        .child(self.title),
+                        .text(large)
+                        .child(self.name),
                 )
                 .child(
                     div()

@@ -4,14 +4,14 @@ use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, W
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
-use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Trouble};
 use kit::lines::{ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine};
 use kit::picture::{Artwork, Cover, Picture};
 use kit::row::{Fact, Row, RowData, Work};
-use kit::seam::{Part, Reporter, Spot};
+use kit::seam::Reporter;
 use kit::seek::{self, Seek, SeekData, SeekMark};
 use kit::status::Tone;
-use kit::switch::{Position, Switch, SwitchData};
+use kit::switch::{Belongs, Position, Switch, SwitchData};
 use kit::theme::palette;
 use kit::tiles::{Strip, TileData, Tiles};
 use kit::tokens::{Hue, size};
@@ -42,13 +42,13 @@ fn rings(width: u32, height: u32) -> Cover {
 }
 
 pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
-    let picture = |at, cover, faded| {
+    let picture = |at, cover, gone| {
         let name = format!("Example {at}").into();
         // As wide as in a card.
         apart(at).w(px(515.)).child(Artwork {
             cover,
             hue: Hue::Clay,
-            faded,
+            gone,
             name,
         })
     };
@@ -67,7 +67,7 @@ pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
+fn seek(id: u32, share: Option<f32>, mark: SeekMark, moving: bool) -> SeekData {
     SeekData {
         id,
         name: format!("Place {id}").into(),
@@ -76,39 +76,39 @@ fn seek(id: u32, share: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
         length: Some("4:24".into()),
         share,
         mark,
-        lit,
+        moving,
         ticks: vec![0.227, 0.455, 0.682, 0.909],
     }
 }
 
 pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
-    let line = |marker, data: SeekData| {
+    let line = |(marked, editing), data: SeekData| {
         let shape = FieldShape::Wide(seek::HEIGHT);
         let row = FieldData {
-            marker,
+            marked,
+            editing,
             ..field(data.id, "", shape)
         };
         FieldRow::new(row, Seek::new(data, &none), &none)
     };
-    let open = |id, share, mark, lit| SeekData {
+    let open = |id, share, mark, moving| SeekData {
         length: None,
-        ..seek(id, share, mark, lit)
+        ..seek(id, share, mark, moving)
     };
     let here = SeekMark::Here;
+    // Whether the marker is on it, and whether it is being edited.
+    let (rest, marked, edited) = ((false, false), (true, false), (false, true));
     let lines = [
-        line(Marker::None, seek(1, Some(0.22), here, false)),
-        line(Marker::On, seek(2, Some(0.36), here, true)),
-        line(Marker::Open, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
-        line(Marker::Open, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
-        line(
-            Marker::None,
-            seek(5, Some(0.36), SeekMark::Asked(0.57), true),
-        ),
-        line(Marker::None, seek(6, None, SeekMark::Asked(0.57), false)),
-        line(Marker::None, seek(7, Some(1.), SeekMark::None, false)),
-        line(Marker::None, open(8, None, SeekMark::None, false)),
-        line(Marker::None, open(9, Some(0.), SeekMark::None, true)),
+        line(rest, seek(1, Some(0.22), here, false)),
+        line(marked, seek(2, Some(0.36), here, true)),
+        line(edited, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
+        line(edited, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
+        line(rest, seek(5, Some(0.36), SeekMark::Asked(0.57), true)),
+        line(rest, seek(6, None, SeekMark::Asked(0.57), false)),
+        line(rest, seek(7, Some(1.), SeekMark::None, false)),
+        line(rest, open(8, None, SeekMark::None, false)),
+        line(rest, open(9, Some(0.), SeekMark::None, true)),
     ];
     let card = Card::default().children(lines);
     sheet(cx).child(card).into_any_element()
@@ -154,7 +154,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
             known(Sign::Gauge, "1.2×", true),
         ]))
         .child(clock(21, "0:58", Figures::Still, "", aim(1)))
-        .child(clock(22, "1:08:20", Figures::Lit, "", aim(2)))
+        .child(clock(22, "1:08:20", Figures::Moving, "", aim(2)))
         .child(clock(
             23,
             "2:30",
@@ -169,7 +169,7 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     let keys = KeysLine {
         sign: Sign::Key,
         name: "Media keys".into(),
-        parts: vec![
+        keys: vec![
             key("Super"),
             key("Home"),
             KeyPart::Does(Sign::Back30, None),
@@ -215,7 +215,8 @@ pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
     };
     let switch = |id, position, sign, key| {
         let data = SwitchData {
-            part: Part::Field(id, Spot::Whole),
+            id,
+            belongs: Belongs::Field,
             name: format!("Switch {id}").into(),
             position,
             asleep: None,
@@ -263,7 +264,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         live: true,
         says: "Playing".into(),
         lamp: Some(("Playing".into(), Tone::Ok)),
-        marks: vec![(Sign::Bar, "In the bar".into(), Tone::Plain)],
+        signs: vec![(Sign::Bar, "In the bar".into(), Tone::Plain)],
         fact: told(Sign::Playing, "1:35", Tone::Busy),
         work: Some(Work::Done(0.36)),
         ..row(id, Art::Music, Hue::Sage, name)
@@ -274,7 +275,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         (
             RowData {
                 says: "Paused".into(),
-                marks: vec![(Sign::Pin, "Kept in the bar".into(), Tone::Plain)],
+                signs: vec![(Sign::Pin, "Kept in the bar".into(), Tone::Plain)],
                 fact: told(Sign::Pause, "31:08", Tone::Plain),
                 work: Some(Work::Stands(0.53)),
                 ..row(3, Art::Podcast, Hue::Clay, "Paused, and kept there by hand")
@@ -285,7 +286,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
             RowData {
                 says: "Not confirmed".into(),
                 fact: told(Sign::Help, "1:35", Tone::Warn),
-                work: Some(Work::Running),
+                work: Some(Work::Busy),
                 ..row(4, Art::Book, Hue::Lilac, "Nobody knows")
             },
             Chosen::No,

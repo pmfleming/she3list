@@ -13,6 +13,8 @@ Run these from the repository root; see [Building and testing the daemons](../RE
 
 `app-daemon daemon` serves `$XDG_RUNTIME_DIR/app-daemon.sock`, and that is its only door: no D-Bus interface and no lines of JSON. Resource collection is isolated behind an injectable Linux provider so procfs, cgroup, and energy edge cases can be tested without relying on the host.
 
+After an error the unit `app-daemon.service` starts the daemon again. It never gives up, and waits longer each time, from 2 to 30 seconds ([how](../README.md#when-a-daemon-ends-with-an-error)).
+
 The messages of the socket are the crate [`app-api`](../../api/README.md) in `api/app`; its one table, `app_api::applications`, names every method and stream. The daemon is a library, `app_daemon::run(config, stop)`; `src/main.rs` adds the command line, logging and signals. Its data are in the [project store](../../store/README.md); [how it was moved there](docs/move-to-the-project-store.md) also says what works without the database.
 
 `applications.execute` answers as soon as the operation is accepted. What becomes of it follows under the number of the same call: a whole state for `running`, and one for `completed`, `failed`, `cancelled` or `unknown`, and then the end. Whoever wants it later watches `applications.operation` with the `id`, or asks `applications.operation.status`. An operation that is over still has a state there: the latest 256 are kept for up to 15 minutes. An id that is unknown, expired or of another connection is refused with `NoOperation::NotKnown`. `applications.operation.cancel` ends an operation that is under way; to stop watching it does not. There are at most 128 active operations, and 32 for a connection; one more is `NotDone(Busy)`.

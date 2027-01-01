@@ -74,6 +74,8 @@ in
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session-pre.target" ];
       path = [ pkgs.systemd ];
+      # The unit never gives up, and waits longer each time: 2, 4, 8, 15, then 30 seconds.
+      unitConfig.StartLimitIntervalSec = 0;
       environment = {
         BAR_DAEMON_UPDATE_WORKER = "${cfg.package}/bin/update-worker";
         BAR_DAEMON_SHELLLIST = cfg.shelllistCommand;
@@ -84,6 +86,8 @@ in
         ExecStart = "${cfg.package}/bin/update-daemon";
         Restart = "on-failure";
         RestartSec = 2;
+        RestartSteps = 4;
+        RestartMaxDelaySec = 30;
         NoNewPrivileges = true;
         UMask = "0077";
         TimeoutStopSec = 10;

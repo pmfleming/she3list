@@ -13,6 +13,8 @@ pub enum Problem {
     Damaged,
     /// The engine fails on it every time. That proves nothing about the file:
     /// it may be damaged or perfectly sound. The store goes on trying by itself.
+    /// Or the log is not the one that belongs to the file, or is missing, and
+    /// [`Broken::detail`] says so.
     Unclear,
     /// Another version of the engine wrote it, and this one cannot read it.
     /// Perhaps nothing is wrong with it, and going back to that version helps.

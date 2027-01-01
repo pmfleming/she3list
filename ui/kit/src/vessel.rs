@@ -132,8 +132,8 @@ pub struct Level {
     pub on: bool,
     /// It was asked for, and the battery keeps to another one.
     pub asked: bool,
-    /// It is in the hand.
-    pub held: bool,
+    /// The hand or the keys have it.
+    pub editing: bool,
 }
 
 /// A part of the battery where something else holds.
@@ -407,7 +407,7 @@ impl VesselData {
                     false => Pen::dashes(width, (5., 5.), ink),
                 },
             ));
-            let thread = match (level.held, level.on) {
+            let thread = match (level.editing, level.on) {
                 (true, _) => colours.accent_over,
                 (_, true) => level.ink,
                 _ => colours.outline,
@@ -416,7 +416,7 @@ impl VesselData {
                 thread_of((x, y), level.row),
                 Pen::new(2., thread),
             ));
-            let fill = match (level.held, counts) {
+            let fill = match (level.editing, counts) {
                 (true, _) => colours.accent_over,
                 (_, true) => level.ink,
                 _ => colours.control,
@@ -675,7 +675,7 @@ mod tests {
             alarms.sort_unstable();
             let level = |at: &u32| Level {
                 charge: *at, row: 100., ink: Hue::Sand.rgba(),
-                on: true, asked: false, held: false,
+                on: true, asked: false, editing: false,
             };
             let vessel = VesselData {
                 unit,

@@ -53,6 +53,7 @@ fn no_crate_of_the_shell_has_tokio() {
         "gallery",
         "client",
         "client-gpui",
+        "audio-core",
         "media-core",
         "time-weather-core",
         "battery-core",
@@ -77,6 +78,7 @@ fn the_cores_stand_alone() {
     cores.retain(|it| it.ends_with("-core"));
     for known in [
         "kit-core",
+        "audio-core",
         "media-core",
         "time-weather-core",
         "battery-core",

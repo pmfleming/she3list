@@ -148,6 +148,7 @@ mod tests {
             "quit",
             "open media",
             "toggle time-weather",
+            "toggle audio",
         ] {
             let command = Command::parse(text).unwrap();
             assert_eq!(command.text(), text);

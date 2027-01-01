@@ -88,9 +88,15 @@ pub fn fold(path: &Path) {
 }
 
 /// End a store and leave its database as it is after a kill: with the log that an
-/// orderly end would have emptied. Both are still the same files.
+/// orderly end would have emptied, and without the note that it was. Both are still the
+/// same files.
 pub async fn end_as_if_killed(store: Store, main: &Path) {
-    let files = [main.to_owned(), format!("{}-wal", main.display()).into()];
+    let engine = main.with_extension("engine");
+    let files = [
+        main.to_owned(),
+        format!("{}-wal", main.display()).into(),
+        engine,
+    ];
     let left = files.each_ref().map(|path| std::fs::read(path).unwrap());
     assert!(!left[1].is_empty(), "there is something in the log");
     assert!(store.shutdown(SOON).await);
