@@ -141,7 +141,7 @@ fn pins_precede_recent_history_across_pages_search_and_restart() {
 }
 
 #[test]
-fn unicode_literal_search_pagination_and_search_replacement_are_sql_consistent() {
+fn search_pages_are_consistent_and_follow_a_replacement() {
     let (_dir, s) = store();
     let a = s
         .insert(
@@ -214,6 +214,7 @@ fn favorites_revisions_and_retention_limits_are_transactional() {
         max_favorites: 1,
         max_entry_bytes: 8,
         max_total_bytes: 12,
+        collapse_self_echoes: true,
     })
     .unwrap();
     let a = s.insert("text/plain", b"aaaa").unwrap();
@@ -245,6 +246,7 @@ fn favorites_revisions_and_retention_limits_are_transactional() {
         max_favorites: 0,
         max_entry_bytes: 1,
         max_total_bytes: 1,
+        collapse_self_echoes: true,
     })
     .unwrap();
     assert!(s.query(query("", 0, 100)).unwrap().entries.is_empty());
@@ -549,7 +551,6 @@ fn same_version_tampered_schema_is_rejected_without_deleting_data() {
     futures_lite::future::block_on(async {
         let db = turso::Builder::new_local(path.to_str().unwrap())
             .with_io(turso::IoBackend::Syscall)
-            .experimental_index_method(true)
             .build()
             .await
             .unwrap();
@@ -564,7 +565,7 @@ fn same_version_tampered_schema_is_rejected_without_deleting_data() {
 }
 
 #[test]
-fn literal_search_uses_native_trigram_candidates_without_token_semantic_changes() {
+fn any_part_of_any_text_is_found_as_it_stands() {
     let (_dir, s) = store();
     let a = s
         .insert(
@@ -573,12 +574,24 @@ fn literal_search_uses_native_trigram_candidates_without_token_semantic_changes(
         )
         .unwrap();
     s.insert("text/plain", b"need les unrelated").unwrap();
-    for text in ["needle", "edl", "café", "straße", "αλφα", "汉字搜", "!@#"] {
+    for text in [
+        "needle",
+        "edl",
+        "n",
+        "café",
+        "straße",
+        "αλφα",
+        "ιστορια",
+        "汉字搜",
+        "索",
+        "!@#",
+        "  needlepost  ",
+    ] {
         let page = s.query(query(text, 0, 10)).unwrap();
-        assert_eq!(page.total, 1, "{text}");
-        assert_eq!(page.entries[0].id, a.id);
+        assert_eq!(page.total, if text == "n" { 2 } else { 1 }, "{text}");
+        assert_eq!(page.entries.last().unwrap().id, a.id);
     }
-    // Repeated grams / query language operators remain literal.
+    // Nothing in the text is an operator.
     assert_eq!(
         s.query(query("needle OR unrelated", 0, 10)).unwrap().total,
         0
@@ -714,15 +727,18 @@ fn reset_moves_an_unowned_store_aside_and_refuses_an_owned_one() {
 }
 
 #[test]
-fn payload_prefixes_are_read_in_sql_and_length_checked() {
+fn prefixes_of_contents_are_read_alone() {
     let (_dir, s) = store();
-    let bytes: Vec<u8> = (0..=255).cycle().take(100_000).collect();
-    let entry = s.insert("application/octet-stream", &bytes).unwrap();
-    for limit in [0, 1, 4096, 99_999, 100_000, 1 << 20] {
-        let prefix = s.get_prefix(&entry.id, limit).unwrap();
-        assert_eq!(prefix.bytes, bytes[..limit.min(bytes.len())]);
-        assert_eq!(prefix.summary.byte_size, 100_000);
-        assert_eq!(prefix.mime, "application/octet-stream");
+    // One in the database, one in a file.
+    for size in [50_000, 100_000] {
+        let bytes: Vec<u8> = (0..=255).cycle().take(size).collect();
+        let entry = s.insert("application/octet-stream", &bytes).unwrap();
+        for limit in [0, 1, 4096, size - 1, size, 1 << 20] {
+            let prefix = s.get_prefix(&entry.id, limit).unwrap();
+            assert_eq!(prefix.bytes, bytes[..limit.min(size)]);
+            assert_eq!(prefix.summary.byte_size, size as u64);
+            assert_eq!(prefix.mime, "application/octet-stream");
+        }
     }
     assert_eq!(
         s.get_prefix("entry-missing", 10).unwrap_err().kind,

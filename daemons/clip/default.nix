@@ -29,7 +29,6 @@ in
       ./packaging/systemd
       ./packaging/dbus
       ./tools/turso-contract
-      ./vendor
       ../../api/clip
       # Read by the test that rejects the retired clipboard engine.
       (root + "/flake.nix")

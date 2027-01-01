@@ -9,8 +9,12 @@
 //! `CLIP_WIRE_RECORD=<file>` writes what was sent instead of comparing it.
 use super::*;
 use crate::{
-    backend::*, capture::CaptureControl, daemon::subscription::HistoryUpdate,
-    history_store::HistoryStore, model::*, settings::SettingsManager,
+    backend::*,
+    capture::CaptureControl,
+    daemon::subscription::HistoryUpdate,
+    history_store::{HistoryStore, StorePolicy},
+    model::*,
+    settings::SettingsManager,
 };
 use futures_util::StreamExt;
 use serde_json::value::RawValue;
@@ -447,6 +451,15 @@ async fn history(daemon: &mut Recorder) {
     let mut last = first;
     last["cursor"] = page["history"]["next_cursor"].clone();
     daemon.call(&format!("{query} last-page"), last).await;
+    let search = "clipboard.history.search";
+    daemon
+        .call(&format!("{search} nothing"), json!({"query":"absent"}))
+        .await;
+    let first = json!({"generation":LARGE, "limit":2, "query":"\"É\" "});
+    let page = daemon.call(search, first).await;
+    let next =
+        json!({"offset":2, "limit":1, "snapshot_revision":page["search"]["snapshot_revision"]});
+    daemon.call(&format!("{search} next-page"), next).await;
     daemon
         .call("clipboard.history.revision", json!({"any":true}))
         .await;
@@ -643,7 +656,12 @@ async fn refusals(daemon: &mut Recorder) {
                 .refused(&format!("{method} {name}"), "validation-error", params)
                 .await;
         }
-        if !["clipboard.history.query", "clipboard.settings.update"].contains(method) {
+        let without_any = [
+            "clipboard.history.query",
+            "clipboard.history.search",
+            "clipboard.settings.update",
+        ];
+        if !without_any.contains(method) {
             daemon
                 .refused(&format!("{method} empty"), "validation-error", json!({}))
                 .await;
@@ -681,6 +699,26 @@ async fn refusals(daemon: &mut Recorder) {
             "history.query stale",
             "stale-cursor",
             json!({"cursor_mode":true, "cursor":"x"}),
+        ),
+        (
+            "history.search field",
+            "validation-error",
+            json!({"cursor":null}),
+        ),
+        (
+            "history.search limit",
+            "validation-error",
+            json!({"limit":0}),
+        ),
+        (
+            "history.search long",
+            "validation-error",
+            json!({"query":id(4097)}),
+        ),
+        (
+            "history.search stale",
+            "stale-cursor",
+            json!({"offset":1, "snapshot_revision":"1"}),
         ),
         ("history.other", "unsupported-method", json!({})),
         ("history.wipe.other", "unsupported-method", json!({})),
@@ -822,11 +860,6 @@ async fn refusals(daemon: &mut Recorder) {
             json!({"max_entries":0}),
         ),
         (
-            "settings.update store",
-            "settings-error",
-            json!({"max_entries":7, "more":1}),
-        ),
-        (
             "history.wipe.commit word",
             "validation-error",
             json!({"challenge_id":"x", "response":"wipe"}),
@@ -962,6 +995,9 @@ async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
         .await
         .unwrap();
     daemon.keep("reply subscribe bus", &reply);
+    // To its first subscriber the daemon reports the history once more by itself, within its
+    // poll. That must be through before events are counted below; no other follows.
+    next(clip_api::stream::CURRENT, "changed").await;
     let published: String = proxy
         .call("Publish", &("text/plain", b"bytes".to_vec()))
         .await
@@ -1028,7 +1064,7 @@ async fn rare_refusals(fixture: &Fixture, daemon: &mut Recorder) {
     daemon.keep("error owner-unavailable", &gone.to_string());
     let lost = crate::daemon::outcome_unknown();
     daemon.keep("error outcome-unknown", &lost.to_string());
-    for code in ["search-failed", "history-unavailable"] {
+    for code in ["search-failed", "history-unavailable", "superseded"] {
         let error = clip_api::replies::error(
             clip_api::replies::ErrorCode::parse(code).unwrap(),
             format!("Example {code}"),
@@ -1068,7 +1104,11 @@ async fn record(directory: &Path) -> Vec<(String, String)> {
     for name in ["clipboard.history.changed", "clipboard.current.changed"] {
         daemon.event(&format!("{name} unavailable")).await;
     }
-    for name in ["clipboard.history.query", "clipboard.history.revision"] {
+    for name in [
+        "clipboard.history.query",
+        "clipboard.history.revision",
+        "clipboard.history.search",
+    ] {
         daemon
             .refused(&format!("{name} offline"), "backend-unavailable", json!({}))
             .await;
@@ -1110,10 +1150,13 @@ async fn record_gaps() -> Vec<(String, String)> {
 async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     let state = directory.join("state/clip-daemon");
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("settings.json"), "not json").unwrap();
+    std::fs::write(state.join("recording"), "perhaps").unwrap();
     let store = HistoryStore::open(&directory.join("store/history.db")).unwrap();
-    let settings =
-        SettingsManager::with_store(Some(state.join("settings.json")), Arc::new(Dropping), store);
+    let settings = SettingsManager::with_store(
+        Some(state.join("recording")),
+        Arc::new(Dropping),
+        store.clone(),
+    );
     let fixture = Fixture::with_settings(Backend::new(entries()), settings).await;
     let (stop, task) = fixture.listen(config()).await;
     let mut daemon = Recorder::new(&fixture).await;
@@ -1126,6 +1169,19 @@ async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     let none = json!({"max_entries":null});
     daemon.call("clipboard.settings.update nothing", none).await;
     daemon.call("clipboard.settings.get store", json!({})).await;
+    let limits = store.policy().unwrap();
+    let admission = true;
+    store
+        .apply_policy(StorePolicy {
+            admission,
+            ..limits
+        })
+        .unwrap();
+    for text in ["one", "two", "three"] {
+        store.insert("text/plain", text.as_bytes()).unwrap();
+    }
+    let less = json!({"max_entries":1});
+    daemon.call("clipboard.settings.update removed", less).await;
     // Capture says it is still paused, so resuming it cannot be verified.
     daemon
         .refused(

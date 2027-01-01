@@ -288,20 +288,26 @@ async fn emit_event(
 
 /// The whole daemon, from opening the history to closing it, on the session bus and the
 /// socket. Ends in good order once `stop` is ready, and with an error if the history can
-/// no longer be trusted; a restart recovers it.
+/// no longer be trusted; a restart recovers it. One that is damaged at the start is left as
+/// it is, and the daemon runs without.
 ///
 /// `stop` is first looked at when the daemon answers, so it must keep a stop from before.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let folders = config.clone();
     let opened = tokio::task::spawn_blocking(move || HistoryBackend::open(&folders));
-    let backend = Arc::new(opened.await??);
+    let backend = match opened.await? {
+        Err(damage) if damage.kind == crate::backend::BackendErrorKind::Damaged => {
+            return run_without_history(config, damage, stop).await;
+        }
+        opened => Arc::new(opened?),
+    };
     // Opening/validating storage must finish before capture can be admitted.
     let store_backend = backend.clone();
     let store = tokio::task::spawn_blocking(move || store_backend.store()).await??;
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
     let recovery = capture.recovery_required();
     let settings =
-        crate::settings::SettingsManager::with_store(config.settings, capture.clone(), store);
+        crate::settings::SettingsManager::with_store(config.recording, capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
     // An uncertain capture commit latches capture for this process. Shut down
@@ -323,6 +329,21 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let drained = backend.shutdown().await.map_err(anyhow::Error::from);
     result.and(stopped).and(drained)
 }
+/// The person decides what becomes of a damaged history. Until then it stays as it is, and
+/// nothing is recorded. Whoever asks for the history is told why there is none.
+async fn run_without_history(
+    config: Config,
+    damage: crate::backend::BackendError,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let backend = Arc::new(HistoryBackend::without_history(&config, &damage));
+    let reason = backend.store().err().unwrap_or(damage);
+    tracing::error!(%reason, "clip-daemon starts without a history");
+    let settings = crate::settings::SettingsManager::without_history(config.recording, reason);
+    let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
+    let result = serve(api, config.runtime_dir, stop, std::future::pending()).await;
+    result.and(backend.shutdown().await.map_err(Into::into))
+}
 pub async fn run_with_capture(
     config: Config,
     backend: Arc<dyn ClipboardBackend>,
@@ -332,7 +353,7 @@ pub async fn run_with_capture(
     let result = serve(
         Arc::new(ApiService::with_capture(
             backend,
-            config.settings,
+            config.recording,
             capture.clone(),
         )),
         config.runtime_dir,
@@ -400,7 +421,7 @@ async fn serve(
     };
     // Invalidate capture before waiting for client/resource teardown. This
     // barrier also settles clipboard submissions already accepted by capture.
-    let capture_result = api.stop_capture().await.map_err(anyhow::Error::msg);
+    let capture_result = api.stop_capture().await.map_err(anyhow::Error::from);
     let _ = stop_listener.send(());
     let socket_result = if ended {
         Ok(())

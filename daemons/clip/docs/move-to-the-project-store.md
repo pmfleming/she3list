@@ -1,31 +1,35 @@
 # Moving to the project store
 
-What it takes to replace `src/history_store` with a namespace of the
-[`store`](../../../store/README.md) crate. Nothing here is done yet.
+What it takes to replace the database of `src/history_store` with a namespace of the
+[`store`](../../../store/README.md) crate. The move itself is not done. What was decided on 31
+December 2026 and does not need the store is built, so the move has less to do.
 
 In short:
 
-1. **Search does not need the full-text index.** It only makes a plain substring search
-   faster, by 30 ms at a thousand entries, and makes every copy slower to store. Drop it.
-2. **Contents above 64 KiB should become files**, with their digest in the database. As
-   rows, the largest do not fit into a transaction of the store.
-3. **The history needs a store directory of its own.** In the shared file, deleted
-   clipboard content would live on in the snapshots, up to a day and more.
-4. **The daemon has to learn to run without its history.** Today it does not start.
+1. **Search needs nothing from the store** but the entries in their order and the contents of
+   some of them. There is no index any more. **Built.**
+2. **Contents above 64 KiB are files** already, in a folder that can become the
+   `contents()` directory of the namespace. **Built.**
+3. **The history needs a namespace without snapshots**, in a file of its own like every
+   namespace. A store directory of its own is not needed.
+4. **One thing has to change to keep a wipe a wipe**: how everything is deleted at once. The
+   store does not offer that yet. See [Deleted has to mean deleted](#deleted-has-to-mean-deleted).
+5. **The daemon has to learn to get its history back.** It runs without one already, if that is
+   damaged at the start, but only a new start looks again.
 
 ## Today
 
 One file, `$XDG_DATA_HOME/clip-daemon/history/history.db`, owned by this process alone
-through a lock file, `synchronous=FULL`, schema version 2. One thread does all the work;
-32 jobs and 128 MiB of input may wait for it.
+through a lock file, `synchronous=FULL`, schema version 3, and beside it the folder
+`history.db-contents`. One thread does all the work on the database; 32 jobs and 128 MiB of
+input may wait for it. Large contents are read, written and compared by the threads that ask.
 
 | Table | Key | Rows | Kept |
 |---|---|---|---|
 | `store_meta` | `1` | one: identity, revision, sequence | overwritten |
 | `effective_policy` | `1` | one: is recording on, and the limits | overwritten |
-| `entries` | `id` | one per entry: MIME type, kind, size, digest, preview, favorite, `recency` | 1000 and 100 favorites by default; 100,000 and 10,000 at most |
-| `payloads` | `entry_id` | the content, 16 MiB by default, 64 MiB at most | with its entry |
-| `search_content` | `entry_id` | the text in lower case, and again if it is indexed | with its entry |
+| `entries` | `n`, and `id` for callers | one per entry: MIME type, kind, size, digest, preview, favorite, `recency`, whether it can be searched, the name of its content file | 1000 and 100 favorites by default; 100,000 and 10,000 at most |
+| `payloads` | `n` | a content of up to 64 KiB | with its entry |
 | `artifacts` | `path` | images the daemon wrote for an entry, 4096 at most | until the file is cleaned up |
 | `entry_artifacts` | `entry_id, path` | which entries name such a file | with its entry |
 | `inline_echoes` | `image_identity` | images it put on the clipboard itself, 4096 at most | until a wipe |
@@ -35,11 +39,14 @@ entry has a time**.
 
 ### Queries
 
-* **A page** (`query`): favorites first, then the newest, with `LIMIT` and `OFFSET`; the
-  exact number of all matches; the current entry; the revision. Four reads that belong
+* **A page** without a text (`browse`): favorites first, then the newest, with `LIMIT` and `OFFSET`; the
+  exact number of all entries; the current entry; the revision. Four reads that belong
   together, which one thread guarantees today.
 * **One entry** (`get`, `get_prefix`, `summary`): by `id`, and refused if the revision is
   not the one the caller saw.
+* **A search** (`pass`, `texts`, `found`): some entries after a given one, some contents,
+  and the entries found. The revision says whether they still belong together. These are
+  many short reads from a thread in the background.
 * **Insert**: read the policy; look for the same content by digest, then compare the
   bytes; either move the old entry to the front or write a new one; then apply the limits.
 * **Limits** (`retain`): too large, too many, too many favorites, too many bytes together.
@@ -48,91 +55,66 @@ entry has a time**.
 
 ## Search
 
-`history.query` finds the entries that contain the text of the user **literally**, without
-regard to case. No words, no ranking, no word forms. `instr(content, needle)` decides.
+A search finds the entries that contain the text of the user **literally**, without regard to
+case. No words, no ranking, no word forms, no index. `search.rs` goes through the entries in
+the order of a page, on a thread of its own, reads the text of each and remembers only
+whether it has the wanted one. The first page is there as soon as it is full.
 
-The full-text index (`search_grams`, the `fts` index of the engine, all sequences of three
-characters) only picks candidates before `instr` looks. It is not asked at all when
+Measured with `just benchmark-search`: 100,000 made-up entries with 200 MiB of contents, 97 of
+them as files; release build, on a machine that was busy with other work.
 
-* the text of the user has no three letters or digits in a row (the first two
-  keystrokes of every search), or
-* the entry is above 64 KiB: such entries are always read in full.
-
-So without the index the answers are the same, only the time differs. Measured with a
-release build, on a machine that was busy with other work (medians; made-up text):
-
-| | 1000 entries of 16 KiB | 240 entries of 1 MiB |
+| | first page | everything |
 |---|---|---|
-| rare word, with index | 0.8 ms | 460 ms (not indexed) |
-| rare pair, every text read | **34 ms** | 400 ms |
-| common three letters, with index | 29 ms | 300 ms |
-| the same scan over texts in memory | **0.6 ms** | 10 ms |
-| size of the file | 71 MB | 480 MB |
+| a word in two thirds of the entries | 14 ms | 0.9 s |
+| two words in 1600 entries | 60 ms | 0.9 s |
+| a text only the oldest entry has, or none | 0.9 s | 0.9 s |
 
-What the index costs a copy, 330 entries of each kind stored in turns:
+The daemon has 30 MiB of memory before that and at most 54 MiB during it. A debug build shows
+the first page of the common word after 120 ms and needs 25 to 35 s for everything.
 
-| | median | slowest |
-|---|---|---|
-| 65,000 bytes, indexed | **51 ms** | 560 ms |
-| 66,000 bytes, above the limit, not indexed | **10 ms** | 130 ms |
-| 16 KiB, indexed | 29 ms | 680 ms |
-| 1 KiB, indexed | 9 ms | 110 ms |
-
-The slowest single copy seen was 2.7 s, of 16 KiB, indexed; the store allows 1 s. The index
-needs `experimental_index_method`, and is the only reason for `vendor/turso_core` and
-`vendor/tantivy-sstable`.
-
-| Way | For | Against |
-|---|---|---|
-| **A. No index: scan** | Same answers. No experimental feature, no vendored engine, smaller file, faster inserts. | 34 ms instead of 0.8 ms for a rare word at 1000 entries of 16 KiB; grows with the total. |
-| **B. Texts in memory**, scanned there | Fastest for every search. Nothing extra on disk, nothing to keep in step but one map. | Memory: as much as the texts. So only for texts up to 64 KiB, and up to a limit. |
-| **C. An index in a file of its own**, made again from the store | Fast for very long histories. | Two files that can disagree, the experimental feature stays, a rebuild at the start. |
-| **D. Teach the store full-text search** | One place. | Every process that opens the file needs the feature. A fault in an experimental index hits all services. `store/DECISIONS.md` decided against it. |
-
-**Advice: A, and B if it feels slow.** C is worth it only for a history far beyond the
-default. The limit of 100,000 entries can be set today, and there a scan would take
-seconds; either lower the limit or search in steps, newest first.
-
-Entries above 64 KiB are slow today already. With contents as files (below) they are read
-from there, one after another, and never held together.
+**For the move:** `pass`, `texts` and `found` become `query()` with a `LIMIT`. `texts` takes at
+most 1 MiB or 8 ms at a time, so that a copy never waits for a search; the store has readers
+beside the writer, so that may become more. The revision must be read together with each step,
+or a page can mix two states.
 
 ## Large writes
 
 | Write | When | Size of the transaction |
 |---|---|---|
-| **A new entry** | at every copy | the content, **its text in lower case**, and up to 64 KiB once more for the index. 16 MiB of text are 32 MiB of values; 64 MiB are 128 MiB |
+| **A new entry** | at every copy | the row and a content of **at most 64 KiB**. A larger one is a file, written before and outside |
 | **The first pass after the limits were lowered** | settings | deletes up to all entries at once |
-| **Wipe** | user | deletes everything, up to 256 MiB of rows |
-| **Delete many** | user, up to 5000 | short statements, but up to 256 MiB of rows |
+| **Delete many** | user, up to 5000 | one short statement for each |
+| **Wipe** | user | none: a new file takes the place of the old one |
 | Favorite, move to the front | user, copy again | a few hundred bytes |
 
-The store allows 32 MiB and 1 s for one transaction, and **every service waits** while it
-runs. Measured as above:
+So no single write is near the limits of the store, 32 MiB and 1 s. Lowering the limits can
+be: 100,000 entries deleted in one transaction. Do that in steps of a few hundred.
 
-| Content | clip today | one row, nothing else | a file with `fsync` |
-|---|---|---|---|
-| 1 MiB text | 11 ms | 4 ms | 2 ms |
-| 16 MiB text | 240 ms | 100 ms | 9 ms |
-| 64 MiB text | 1.2 s | 1.3 s | 70 ms |
-| 64 MiB binary | 2.1 s | 1.5 s | 370 ms |
+What a copy costs with a full history, median, with the disk and without it:
 
-So 64 MiB are over both limits even as a single row. 16 MiB, the default, are over the
-first one if they are text, because of the copy in lower case.
+| Content | on the disk | in memory |
+|---|---|---|
+| 1,000 bytes | 3 to 19 ms | 0.1 ms |
+| 16,000 bytes | 4 to 18 ms | 0.7 ms |
+| 65,000 bytes | 6 to 19 ms | 1.5 ms |
+| 70,000 bytes, a file | 10 to 58 ms | 1.3 ms |
+
+With the index, 65,000 bytes took 51 ms, of which the index was 41. A file needs three
+`fsync` where a row needs one, so on a busy disk a content just above 64 KiB takes longer
+than one just below. From 1 MiB on files win by far: 16 MiB took 318 ms before and take 38 ms.
 
 ### Contents as files
 
-**Advice: yes, above 64 KiB.** Smaller ones, which is nearly every copy, stay in the row:
-one write, nothing to clean up. For the others:
+Built as described in [the store of today](../src/history_store/README.md#contents):
 
-* `payloads/<sha-256>` in the private directory of the daemon, mode 0600, in a folder of
-  mode 0700. The row has the digest and the size, as `entries` has today.
-* **Write:** a temporary file, `fsync`, rename, `fsync` of the folder, then the row. A
-  crash in between leaves a file without a row, never a row without its content.
-* **Delete:** the row, then the file. At the start and now and then, remove files that no
-  row names, except those just being written.
-* **The same content twice** is one file. Compare the bytes as today, not only the digest.
-* **Read:** a missing file, or one of the wrong size, is an entry that cannot be used any
-  more, with a reason. That can happen after the store went back to a snapshot.
+* The folder holds the content files and nothing else. `Contents::open` gets its path from
+  outside and nothing else knows it, so it can be `ready.contents()`.
+* A file has a random name and mode 0600. It is synced, with its folder, before the row that
+  names it is written, so it needs no temporary name. A name does not tell what is inside, and
+  the same content is not stored twice because the digest is looked up first.
+* `match_files` makes rows and files agree at the start. With the store that has to happen
+  **at every `ready` after a pause**. A row whose file is missing
+  stays; only a file without a row is removed.
 * The limit of all bytes together stays with the daemon; the store counts rows only.
 
 This also opens the way to handing content to a caller as a path or an open file instead
@@ -142,29 +124,35 @@ What clip has on disk already, beside the database:
 
 | Files | Where | Cleaned up |
 |---|---|---|
-| Thumbnails | `$XDG_CACHE_HOME/clip-daemon/thumbnails` | 256 at most |
-| Images made from an entry | `~/Pictures/Screenshots/clipboard-history` | when no entry names them, after 60 s; device, inode and owner must be the recorded ones |
-| Screenshots, images being edited | the runtime directory | with the session |
+| Thumbnails | `$XDG_CACHE_HOME/clip-daemon/thumbnails` | with their entry; 256 at most |
+| Images made from an entry | `~/Pictures/Screenshots/clipboard-history` | with a wipe, and when no entry names them, after 60 s; device, inode and owner must be the recorded ones |
+| Screenshots, images being edited | the runtime directory | after use, with a wipe, and at the start |
 | Content being received | private temporary files | when read |
 
 The careful part, never deleting a file that is not ours, is written and tested in
-`src/history/artifacts.rs`. Contents are easier: they lie in a folder of our own under a
-name that says what is in it. **`artifacts` must not be lost lightly:** without its rows
+`src/history/artifacts.rs`. **`artifacts` must not be lost lightly:** without its rows
 nobody cleans up the images in the user's picture folder.
 
 ## Deleted has to mean deleted
 
-A clipboard history holds passwords and private messages. The store copies its file every
-six hours and keeps five copies. An entry the user deletes, and a whole wiped history,
-would stay in those copies for more than a day, readable for every service of the user.
-Today there are no copies. (Today, too, the freed pages of the database are not
-overwritten; a wipe does not erase the disk.)
+A clipboard history holds passwords and private messages. The store copies the file of a
+namespace every six hours and keeps five copies, unless the namespace asks for none. **Decided:
+the clipboard asks for none.** What becomes of a damaged file is asked each time, see below, so
+neither `Copies::Never` nor `Copies::OnlyDamaged` may decide it alone.
 
-So the history gets a `StoreConfig` with a directory of its own and
-`snapshot_interval: None`. (The copy the store makes before a new version of the engine
-still has to be dealt with: a wipe must remove it.) That also keeps up to 256 MiB of contents, and their
-transactions, out of the file all others share. What is lost is the way back after damage.
-If favorites should have one, they need a copy that a wipe removes as well.
+Turso does not overwrite what it deletes. The text of a deleted row stays in the unused parts
+of the file until something else is written there; `tests/turso_facts.rs` fails once that
+changes. **Decided: only a wipe leaves nothing.** So today:
+
+* **A wipe** makes a new file, renames it into the place of the old one and removes that, its
+  log and all content files. It takes 0.1 to 0.3 s for 100,000 entries.
+* **Deleting one or some, and editing,** leaves the old text in the file until something else is
+  written there. The README and the answer to a deletion say so. This needs nothing from the
+  store.
+
+**What the store has to offer for the wipe:** a way to start a namespace empty on purpose,
+with a new file, also when nothing is wrong with it. Its `StartEmpty` does that only for a
+broken database. Deleting all rows instead would leave their bytes in the file.
 
 ## What has to change
 
@@ -173,52 +161,52 @@ If favorites should have one, they need a copy that a wipe removes as well.
   one order for all rows, and favorites have a number of their own. The daemon goes on
   deleting by itself, and `RefuseBeyond` is only the last barrier. The same for the
   tables that hang on it, or the store would delete a content and leave its entry.
-* **Deleting much:** in steps of a few hundred rows. A wipe must hide everything at once
-  and be finished after a crash: first a mark in the database, then the steps.
+* **Deleting much:** in steps of a few hundred rows, except for a wipe, see above.
 * **Reads before a write:** insert, favorite, replace and delete compare revisions first.
   Each is a `transaction()`, or, since this process is the only writer, the revisions are
-  kept in memory. Work out digest, kind, preview and lower case **before** it begins;
-  today that happens inside.
+  kept in memory. Digest, kind and preview are worked out before it begins, as today.
 * **Reads that belong together:** the page, its total and the revision with `query_all`.
+  The numbers of entries and bytes are kept in memory (`Held`) and counted again at the
+  start; count them again at every `ready` as well.
 * **An uncertain write:** today storage closes, `run` ends with an error and systemd
   starts the daemon again. In the new one, `reopen()` and read again. An insert can be
   repeated, because the same content is found by its digest.
-* **Migrations:** the namespace begins with version 1; the migration from 1 to 2 goes away.
+* **Migrations:** the namespace begins with version 1; `upgrade.rs` goes away.
 * **Allocator:** the store turns on the feature `mimalloc` of `turso`, which changes the
   memory allocator of the whole process. Measure the daemon before and after; it holds
   contents of up to 64 MiB.
 * **Goes away:** ownership lock, identity and schema checks, checkpoints, the
-  private-file checks, `reset-store`, both vendored crates, `tools/turso-contract`.
+  private-file checks, `reset-store`, `replacement.rs`, `tools/turso-contract`.
 
 ## What is lost with the old history
 
-The store never reads the files of the earlier daemons. Starting empty is accepted for
-ordinary entries, which are pushed out sooner or later anyway. Not replaceable are
+The store never reads the files of the earlier daemons. **Decided: nothing is carried over**
+from the old shell, also not the pinned entries, and there is no importer.
 
-* **favorites** (pinned entries, up to 100 by default): chosen by the user, kept for ever,
-  and evicted last. Nothing else has them;
-* the rows of `artifacts`: images already in the picture folder are not cleaned up any more.
+Until the move the daemon keeps its own history: a file of layout 1 or 2 is taken over whole at
+the first start. With the move the new namespace starts empty. Then
 
-There is a way over already: `clip-daemon export-history` writes JSON lines, and
-`import-history` reads them. They keep content, MIME type and favorites, but not ids. So
-the new daemon does not have to know the old file: export with the old version, import
-with the new one. It needs either a step in the update notes or an option that exports
-favorites only; there is none today. The file has everything in plain text and must be
-deleted afterwards.
+* **favorites** are gone, unless their owner uses `clip-daemon export-history` with the old
+  version and `import-history` with the new one. The archive has everything in plain text and
+  must be deleted afterwards;
+* the rows of `artifacts` are gone: images already in the picture folder are not cleaned up
+  any more.
 
-Settings are in `settings.json`, not in the database, and stay.
+The limits are in the database and have to be taken over; whether to record is a file, and stays.
 
 ## What must work without the store
 
-**Today nothing does:** if the history cannot be opened, `run` ends and there is no socket.
-That is the largest change in behaviour. It should be:
+If the history is **damaged** at the start, the daemon runs without it today:
+`HistoryBackend::without_history`. If it cannot be opened for another reason, or an uncertain write
+closed it, `run` ends with an error and systemd starts the daemon again. With the store there is no
+new start in between. It should be:
 
 * **Works:** putting text, images and files on the clipboard (`publishText`,
   `publishFiles`, D-Bus `Publish`), also as sensitive content, which never touches the
   history; screenshots; sessions; settings; status and events. A publication that could
   not be recorded says so; it is not an error of the publication.
 * **Refused with a reason**, never answered as if the history were empty: `history.query`,
-  everything with an entry id, wipe and delete. A wipe that did not happen must not look
+  `history.search`, everything with an entry id, wipe and delete. A wipe that did not happen must not look
   like one.
 * **Recording:** copies made meanwhile are dropped and counted, not queued: contents are
   large and may be private. If the store does not know the policy yet, nothing is recorded.
@@ -230,42 +218,55 @@ In `tests/turso_storage.rs` unless another place is named.
 
 | What | Test |
 |---|---|
-| Search is literal, with and without index | `literal_search_uses_native_trigram_candidates_without_token_semantic_changes`, `unicode_literal_search_pagination_and_search_replacement_are_sql_consistent` |
-| Search finds text far inside a large entry | `multi_megabyte_payload_is_exact_and_searchable_beyond_preview` |
-| Search does not match the MIME type | `history_store::database::failure_tests::search_matches_payload_text_not_mime` |
+| Search is literal, in either case, for every letter | `any_part_of_any_text_is_found_as_it_stands`, and in `history_store::search::tests`: `a_search_agrees_with_looking_at_everything`, `the_case_of_letters_does_not_matter_and_everything_else_does`, `every_letter_is_found_by_its_lower_case` |
+| Search finds text far inside a large entry | `multi_megabyte_payload_is_exact_and_searchable_beyond_preview`, `history_store::search::tests::a_text_across_the_parts_of_a_file_is_found` |
+| The first page comes at once; a search ends when nobody wants it; a change starts it again | `history_store::search::tests`: `the_first_page_is_there_before_the_search_is_over`, `a_dropped_search_stops_and_what_it_knows_is_kept`, `a_change_begins_a_running_search_again` |
+| The same on the socket, and to whom a search belongs | `api::search_tests` |
 | The largest content comes back exactly, one byte more is refused | `maximum_supported_payload_round_trips_and_one_byte_over_is_rejected` |
 | Favorites first, over pages, search and a restart | `pins_precede_recent_history_across_pages_search_and_restart` |
 | Revisions and limits | `favorites_revisions_and_retention_limits_are_transactional` |
 | Only our own images are deleted, also after a restart | `artifact_ownership_references_and_cleanup_survive_restart_and_wipe` |
-| A write that failed leaves nothing | `history_store::database::failure_tests::rollback_restores_payload_search_index_and_catalog_revision` |
-| An uncertain write closes the store | `history_store::database::failure_tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |
+| A write that failed leaves nothing | `history_store::database::tests::a_failed_change_keeps_entries_files_counters_and_revision` |
+| Rows and content files after a start: nothing is deleted but files without a row | `history_store::database::tests::rows_and_files_are_matched_at_the_next_start` |
+| A damaged history is refused, stays as it is, and the daemon runs without | `history_store::database::tests::a_damaged_history_is_refused_and_left_as_it_is`, `history::tests::a_damaged_history_is_no_reason_not_to_publish`, `tests/in_process.rs` |
+| A wipe that was killed is finished by the next start, also on the clipboard | `selection::wipe_tests`, `history::mutation::tests::the_start_after_a_killed_wipe_removes_every_trace_of_the_pictures` |
+| A wipe leaves no byte; a kill in the middle of it, of a deletion or of the takeover leaves all or nothing | all of `tests/turso_wipe.rs` |
+| Pictures made from an entry go with it | `history::mutation::tests::deleting_and_wiping_take_the_pictures_along` |
+| An uncertain write closes the store | `history_store::database::tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |
 | A failed write loses one copy, not the recording | `capture::worker::tests::definite_storage_failure_drops_one_capture_and_keeps_capturing`, `history::capture::tests::rolled_back_insert_is_a_definite_drop_and_the_next_capture_is_stored` |
 | An uncertain one stops the recording | `capture::worker::tests::uncertain_storage_failure_latches_and_requires_restart` |
-| Broken settings: recording stays paused | `settings::tests::corrupt_settings_degrade_to_paused_store_limits_and_save_repairs_them` |
-| Limits cannot be applied: recording stays paused | `settings::tests::retention_is_applied_directly_and_failure_stays_paused` |
+| Broken settings: recording stays paused | `settings::tests::a_file_that_cannot_be_read_pauses_until_a_choice_is_saved` |
+| Limits cannot be applied: nothing changes, recording goes on | `settings::tests::retention_is_applied_directly_and_failure_changes_nothing` |
 | Callers hear of an outage and of its end once | `daemon::subscription::tests::history_state_emits_initial_changes_outages_and_recovery_once` |
 | Killed during a large write, file system full, damaged file | all of `tests/turso_faults.rs` |
 | Export and import | `history_store::archive::tests` |
 
 These go with the file: `corrupt_and_wrong_identity_files_are_never_reinitialized`,
-`reset_moves_an_unowned_store_aside_and_refuses_an_owned_one`, and the tests of the
-migration and of index plans in `history_store::database::failure_tests`.
+`reset_moves_an_unowned_store_aside_and_refuses_an_owned_one`, `history_store::upgrade::tests`,
+and the test of index plans in `history_store::database::tests`.
 
 Not covered yet, to be written before the move: every point of "Works" above with a store
-that never opens; a store that comes back while the daemon runs, also with recording
-paused; a content file that is missing, cut short or without a row; a wipe interrupted
-half way; favorites through export and import into the new store; and the time of a search
-over the largest history that is allowed.
+that never opens, of which only publishing and settings are; a store that comes back while the daemon runs, also with recording
+paused; and favorites through export and import into the new store.
 
 ## Decided by the owner (31 December 2026)
 
 - **The full-text index goes.** Search stays a search for a piece of text, with the same
-  results.
+  results. Built.
 - **Search runs in the background.** It shows the first page at once and goes on behind
-  it. The limit of 100,000 entries stays.
+  it. The limit of 100,000 entries stays. Built.
 - **Contents above 64 KiB are kept as files** beside the database, with their digest in
-  it.
-- **No snapshots for the history.** It has a store directory of its own with snapshots
-  off, so a wipe leaves nothing behind. If the file is damaged, the history starts
-  empty.
-- **Nothing is carried over** from the old history, also not the pinned entries.
+  it. Built.
+- **No snapshots for the history**, so a wipe leaves nothing behind. There are none
+  today. A store directory of its own, as this said before, is
+  not needed: every namespace has a file of its own now.
+- **A damaged history is asked about each time.** Neither deleted nor kept aside by itself:
+  the daemon starts with no history, the panel shows the choice (delete, keep aside, try
+  again), and until then nothing is recorded or replaced. Built is that it starts without one, says
+  why, and touches nothing. The question itself comes with the store.
+- **Nothing is carried over** from the old history, also not the pinned entries. No importer was
+  built. What this daemon itself recorded is kept until the move.
+- **Only a wipe cleans.** Deleting one entry or some takes them out of the history, and
+  their text may stay in the database file until something overwrites it. Built.
+- **A wipe takes everything along**, also what `reset-store` moved aside. Built. Whatever keeps
+  a damaged file under another name in the store has to do the same.

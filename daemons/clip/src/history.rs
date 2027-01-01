@@ -6,16 +6,16 @@ use crate::{
         EntryTarget, FileSelection, HistoryQuery, ScreenshotRegion, invalid_data,
         operation_error as operation_failed,
     },
-    history_store::{HistoryStore, StoredEntry},
+    history_store::{HistoryStore, Search, StoredEntry, searched_text},
     model::{
         BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
-        ReplacementResult,
+        ReplacementResult, SearchPage, SearchRequest,
     },
     selection::SelectionService,
 };
 use async_trait::async_trait;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -34,6 +34,8 @@ mod screenshot;
 use artifacts::ArtifactRegistry;
 use operation::Operations;
 const MAX_DETAILS_BYTES: usize = 256 * 1024;
+/// How long a page of a running search waits to be full.
+const PATIENCE: Duration = Duration::from_millis(250);
 
 /// Single-call reads need no backend transaction: the storage worker already
 /// serializes them against writes, each returning one consistent snapshot.
@@ -58,27 +60,97 @@ macro_rules! run_backend {
     }};
 }
 
+/// The last search of each caller, which ends the one before. The daemon counts the requests
+/// itself: the generation is the caller's own number, and may begin again at any time.
+#[derive(Default)]
+struct Searches {
+    turns: u64,
+    last: HashMap<String, LastSearch>,
+}
+#[derive(Default)]
+struct LastSearch {
+    turn: u64,
+    text: String,
+    search: Option<Search>,
+}
+
+impl Searches {
+    /// `owner` asks for something. Until there is a search for it, the one before is kept, as
+    /// it may be the same. A page that is not the first of its text may come late, when the
+    /// owner wants another text already. That gets no turn and ends nothing.
+    fn arrived(&mut self, owner: &str, query: &HistoryQuery) -> Option<u64> {
+        let text = query.query.trim();
+        let last = self.last.entry(owner.to_owned()).or_default();
+        if query.offset > 0 && last.turn > 0 && last.text != text {
+            return None;
+        }
+        self.turns += 1;
+        last.turn = self.turns;
+        text.clone_into(&mut last.text);
+        Some(self.turns)
+    }
+
+    /// Keep the search of that request, unless another one has arrived since, or the owner is
+    /// gone.
+    fn keep(&mut self, owner: &str, turn: u64, search: Search) {
+        if let Some(last) = self.last.get_mut(owner)
+            && last.turn == turn
+        {
+            last.search = Some(search);
+        }
+    }
+
+    #[cfg(test)]
+    fn of(&self, owner: &str) -> Option<Search> {
+        self.last.get(owner)?.search.clone()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct HistoryBackend {
     config: Arc<Config>,
     transaction: Arc<Mutex<()>>,
     operation_gate: Arc<tokio::sync::Mutex<()>>,
     closed: Arc<AtomicBool>,
-    /// `None` only for a detached backend (tests of operations/selection); it
-    /// never falls back to opening the user's real history.
+    /// `None` if the history is damaged, and for a detached backend (tests of
+    /// operations/selection); it never falls back to opening the user's real history.
     storage: Option<HistoryStore>,
+    /// Why there is no history.
+    damage: Option<Arc<str>>,
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
+    /// There may be something on the clipboard from before the last wipe.
+    uncleared: Arc<AtomicBool>,
+    searches: Arc<Mutex<Searches>>,
 }
 
 impl HistoryBackend {
     pub fn open(config: &Config) -> BackendResult<Self> {
-        Ok(Self {
+        let backend = Self {
             config: Arc::new(config.clone()),
             operations: Arc::new(Operations::new(config.image_editor.clone())),
             ..Self::from_store(HistoryStore::open_configured(config)?)
-        })
+        };
+        // Copies of contents that a crash left, perhaps in the middle of a wipe.
+        if let Err(error) = backend.remove_leftovers() {
+            tracing::warn!(%error, "Files of an earlier run could not be removed");
+        }
+        if let Err(error) = backend.finish_wipe() {
+            tracing::warn!(%error, "A wipe that was cut off is not finished");
+        }
+        Ok(backend)
+    }
+
+    /// For a history that is damaged: everything that needs none works, everything else is
+    /// refused with the reason, and no file of the history is touched.
+    pub fn without_history(config: &Config, damage: &BackendError) -> Self {
+        Self {
+            config: Arc::new(config.clone()),
+            operations: Arc::new(Operations::new(config.image_editor.clone())),
+            damage: Some(damage.to_string().into()),
+            ..Self::default()
+        }
     }
 
     fn ensure_running(&self) -> BackendResult<()> {
@@ -91,13 +163,17 @@ impl HistoryBackend {
     pub async fn shutdown(&self) -> BackendResult<()> {
         let _gate = self.operation_gate.lock().await;
         self.closed.store(true, Ordering::SeqCst);
+        self.searches().last.clear();
         self.operations.stop().await?;
         let backend = self.clone();
         run_blocking(move || {
             let _transaction = backend.transaction.lock().map_err(|_| lock_error())?;
             // Worker shutdown closes submissions, drains accepted requests,
             // persists closed admission and checkpoints. It is idempotent.
-            backend.store()?.shutdown()
+            match &backend.storage {
+                Some(store) => store.shutdown(),
+                None => Ok(()),
+            }
         })
         .await
     }
@@ -113,7 +189,12 @@ impl HistoryBackend {
     pub fn store(&self) -> BackendResult<HistoryStore> {
         self.storage
             .clone()
-            .ok_or_else(|| BackendError::unavailable("No history store is attached"))
+            .ok_or_else(|| match &self.damage {
+                Some(damage) => BackendError::damaged(format!(
+                    "The clipboard history is damaged. Nothing is recorded, and nothing was changed: {damage}"
+                )),
+                None => BackendError::unavailable("No history store is attached"),
+            })
     }
 
     fn artifact_registry(&self) -> BackendResult<ArtifactRegistry> {
@@ -132,36 +213,93 @@ impl HistoryBackend {
         self.store()?.revision()
     }
 
-    fn query_sync(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        // SQL filters and pages before returning metadata; there is no full-history cache.
+    fn browse_sync(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
+        // SQL pages before returning metadata; there is no full-history cache.
         self.store()?.query(query)
     }
 
-    fn reconcile_artifacts(&self) -> BackendResult<usize> {
-        self.artifact_registry()?.reconcile()
+    fn search_sync(&self, query: &HistoryQuery) -> BackendResult<Search> {
+        self.store()?
+            .search(&query.query, query.collapse_self_echoes)
+    }
+
+    /// The page of `query` once the search has filled it, or when `patience` ends.
+    /// Dropping the future gives up the search, unless `keep` has taken it.
+    async fn search_results(
+        &self,
+        query: HistoryQuery,
+        patience: Duration,
+        keep: impl Fn(Search) + Send + Sync,
+        wanted: usize,
+    ) -> BackendResult<SearchPage> {
+        let query = Arc::new(query);
+        loop {
+            let asked = query.clone();
+            let search = run_read!(self, search_sync(&asked))?;
+            keep(search.clone());
+            let _ = tokio::time::timeout(patience, search.found(wanted)).await;
+            let asked = query.clone();
+            // Without a page the history has changed since, and is searched again.
+            if let Some(page) = run_read!(self, search_page_sync(&search, &asked))? {
+                return Ok(page);
+            }
+        }
+    }
+
+    fn search_page_sync(
+        &self,
+        search: &Search,
+        query: &HistoryQuery,
+    ) -> BackendResult<Option<SearchPage>> {
+        self.store()?.search_page(search, query.offset, query.limit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_search(&self, owner: &str) -> Option<Search> {
+        self.searches().of(owner)
+    }
+
+    fn searches(&self) -> std::sync::MutexGuard<'_, Searches> {
+        let searches = self.searches.lock();
+        searches.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn reconcile_artifacts(&self, grace: Duration) -> BackendResult<usize> {
+        let thumbnails = self.remove_lost_thumbnails();
+        thumbnails.and(self.artifact_registry()?.reconcile(grace))
     }
 
     /// Remove generated files that history no longer references. Runs after
     /// history changes, and once more after the grace period that protects
     /// newly generated files, instead of on every query.
     pub async fn maintain_artifacts(self) {
+        self.maintain(artifacts::GRACE).await;
+    }
+    async fn maintain(self, grace: Duration) {
         let Ok(store) = self.store() else { return };
         let mut changes = store.subscribe_changes();
-        let mut retry = Some(tokio::time::Instant::now());
+        let later = || tokio::time::Instant::now() + grace + Duration::from_secs(1);
+        // At the start too: a wipe that was killed may have left a file just generated.
+        let mut again = Some(later());
         loop {
-            let deadline =
-                retry.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+            match run_backend!(self, reconcile_artifacts(grace)) {
+                Ok(_) => {}
+                Err(_) if store.is_closed() => return,
+                Err(error) => {
+                    tracing::warn!(%error, "Generated-file reconciliation failed");
+                    if error.kind == BackendErrorKind::Unavailable {
+                        again = Some(later());
+                    }
+                }
+            }
             tokio::select! {
                 changed = changes.changed() => {
                     if changed.is_err() { return; }
-                    retry = Some(tokio::time::Instant::now() + artifacts::GRACE + Duration::from_secs(1));
+                    again = Some(later());
                 }
-                () = tokio::time::sleep_until(deadline), if retry.is_some() => retry = None,
-            }
-            match run_backend!(self, reconcile_artifacts()) {
-                Ok(_) => {}
-                Err(error) if error.kind == BackendErrorKind::Unavailable => return,
-                Err(error) => tracing::warn!(%error, "Generated-file reconciliation failed"),
+                () = tokio::time::sleep_until(again.unwrap_or_else(later)), if again.is_some() => {
+                    again = None;
+                }
             }
         }
     }
@@ -207,6 +345,7 @@ impl HistoryBackend {
         bytes: &[u8],
     ) -> BackendResult<ReplacementResult> {
         let summary = self.store()?.replace(id, expected, mime, bytes)?;
+        let left = self.remove_former();
         let details = content::entry_details(
             StoredEntry {
                 summary: summary.clone(),
@@ -220,13 +359,17 @@ impl HistoryBackend {
             Some(summary.revision),
             MAX_DETAILS_BYTES as u64,
         );
-        let (selection_published, publication_message) = match publication {
+        let (selection_published, mut publication_message) = match publication {
             Ok(_) => (true, "Replacement published to the clipboard".to_owned()),
             Err(error) => (
                 false,
                 format!("Replacement committed, but clipboard publication failed: {error}"),
             ),
         };
+        publication_message += &format!(". {}", clip_api::LEFT_AFTER_EDITING);
+        if let Some(left) = left {
+            publication_message += &format!(" {left}");
+        }
         Ok(ReplacementResult {
             entry: details,
             selection_published,
@@ -311,13 +454,50 @@ impl ClipboardBackend for HistoryBackend {
         }
     }
     fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        if self.damage.is_some() {
+            // It stays as it is, so there is nothing to look for again and again.
+            return Some(tokio::sync::watch::channel(()).1);
+        }
         self.store().ok().map(|store| store.subscribe_changes())
     }
     async fn change_token(&self) -> BackendResult<u64> {
         run_read!(self, change_token_sync())
     }
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        run_read!(self, query_sync(query))
+        if searched_text(&query.query)?.is_empty() {
+            return run_read!(self, browse_sync(query));
+        }
+        let page = self.search_results(query.clone(), Duration::MAX, drop, usize::MAX);
+        Ok(page.await?.into_history(&query))
+    }
+    async fn search(&self, request: SearchRequest) -> BackendResult<SearchPage> {
+        let SearchRequest { owner, query } = request;
+        if searched_text(&query.query)?.is_empty() {
+            if let Some(owner) = owner {
+                self.end_search(&owner);
+            }
+            return Ok(SearchPage::of_all(run_read!(self, browse_sync(query))?));
+        }
+        // Nobody can end the search of a caller without a name, so it ends with the answer.
+        // What it has found out is remembered for the next question.
+        let owner = owner.and_then(|owner| {
+            let turn = self.searches().arrived(&owner, &query)?;
+            Some((owner, turn))
+        });
+        let keep = |search| {
+            if let Some((owner, turn)) = &owner {
+                self.searches().keep(owner, *turn, search);
+            }
+        };
+        let wanted = query.offset.saturating_add(query.limit);
+        self.search_results(query.clone(), PATIENCE, keep, wanted)
+            .await
+    }
+    fn search_owners(&self) -> Vec<String> {
+        self.searches().last.keys().cloned().collect()
+    }
+    fn end_search(&self, owner: &str) {
+        self.searches().last.remove(owner);
     }
     async fn details(&self, opaque_id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         let id = opaque_id.to_owned();
@@ -468,6 +648,9 @@ mod tests {
             .unwrap();
         assert!(!result.selection_published);
         assert!(result.publication_message.contains("committed"));
+        // Whoever edits is told what that does not do.
+        let left = clip_api::LEFT_AFTER_EDITING;
+        assert!(result.publication_message.ends_with(left));
         assert_eq!(result.entry.entry.id, entry.id);
         assert!(result.entry.preview_truncated);
         assert_eq!(store.get(&entry.id, None).unwrap().bytes, bytes);
@@ -590,12 +773,86 @@ mod tests {
             })
             .collect();
         let removed = backend.remove_many(&targets).await.unwrap();
-        assert_eq!(removed.message, "2 clipboard entries deleted");
+        let expected = format!(
+            "2 clipboard entries deleted. {}",
+            clip_api::LEFT_AFTER_DELETING
+        );
+        assert_eq!(removed.message, expected);
         assert_eq!(
             store.revision().unwrap(),
             backend.change_token().await.unwrap()
         );
         assert!(backend.details(&old.id, 100).await.is_err());
+        backend.shutdown().await.unwrap();
+    }
+
+    /// What needs no history works without one, and what needs it says why there is none.
+    #[tokio::test]
+    async fn a_damaged_history_is_no_reason_not_to_publish() {
+        let damage = BackendError::damaged("made-up damage");
+        let mut backend = HistoryBackend::without_history(&Config::default(), &damage);
+        let recorder = Arc::new(Recorder::default());
+        backend.selection = SelectionService::with_publisher(recorder.clone());
+        let published = backend.publish("text/plain", b"made-up".to_vec(), 1024);
+        assert_eq!(published.await.unwrap().action, "publish");
+        assert_eq!(recorder.0.lock().unwrap().len(), 1);
+        for refused in [
+            backend.change_token().await.map(drop),
+            backend
+                .mutate("", None, BackendMutation::Wipe)
+                .await
+                .map(drop),
+        ] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.kind, BackendErrorKind::Damaged);
+            assert!(refused.to_string().contains("made-up damage"), "{refused}");
+        }
+        assert!(!backend.status().await.available);
+        backend.shutdown().await.unwrap();
+    }
+
+    /// The generation is the caller's own number, and may begin again at any time.
+    #[tokio::test]
+    async fn the_last_search_of_a_caller_is_kept_and_no_other() {
+        let (_directory, backend) = fixture();
+        let store = backend.store().unwrap();
+        store.insert("text/plain", b"orchard and meadow").unwrap();
+        let ask = async |owner: Option<&str>, query: &str, generation| {
+            let query = HistoryQuery {
+                query: query.into(),
+                generation,
+                offset: 0,
+                limit: 10,
+                collapse_self_echoes: false,
+            };
+            let owner = owner.map(str::to_owned);
+            let page = backend.search(SearchRequest { owner, query }).await;
+            assert_eq!(page.unwrap().entries.len(), 1);
+        };
+        let kept = |owner: &str| backend.searches().of(owner);
+        for (query, generation) in [("orchard", 10), ("meadow", 1), ("and", 1), ("orchard", 0)] {
+            ask(Some(":1.1"), query, generation).await;
+            let expected = store.search(query, false).unwrap();
+            assert!(kept(":1.1").is_some_and(|it| it.is(&expected)), "{query}");
+        }
+        // Whoever cannot be told from others does not take their search away.
+        ask(None, "meadow", 11).await;
+        assert_eq!(backend.search_owners(), [":1.1"]);
+        assert!(kept(":1.1").is_some());
+        assert_eq!(backend.searches().last.len(), 1);
+        // What was asked before the caller left is not kept after that.
+        let query = HistoryQuery {
+            query: "meadow".into(),
+            generation: 0,
+            offset: 0,
+            limit: 10,
+            collapse_self_echoes: false,
+        };
+        let turn = backend.searches().arrived(":1.1", &query).unwrap();
+        backend.end_search(":1.1");
+        let late = store.search("meadow", false).unwrap();
+        backend.searches().keep(":1.1", turn, late);
+        assert!(kept(":1.1").is_none());
         backend.shutdown().await.unwrap();
     }
 }

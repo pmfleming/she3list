@@ -114,10 +114,9 @@ Cargo reads these from the root `Cargo.toml` only.
   one package that no daemon uses. `kit-core`, `store-logic` and the cores of the
   panels stop at a number that overflows, in every profile: the proofs of the first two
   assume it, and the cores are written to be proved.
-- **Turso** is pinned there once, for everybody, with two patched crates from
-  `daemons/clip/vendor`.
-- **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that
-  the lens checks as workspaces of their own.
+- **Turso** is pinned there once, for everybody, as it is published.
+- **Outside the workspace** is `lenses/tv/examples`, samples that the lens checks as
+  workspaces of their own.
 
 ## Licence
 
