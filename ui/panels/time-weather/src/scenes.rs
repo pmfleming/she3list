@@ -18,7 +18,7 @@ use crate::panel::{Note, TimeWeather};
 use crate::pretend::{MORNING, Pretend};
 
 /// The states, in the order the design tells them.
-pub const SCENES: [&str; 41] = [
+pub const SCENES: [&str; 42] = [
     "collapsed",
     "main",
     "home",
@@ -42,6 +42,7 @@ pub const SCENES: [&str; 41] = [
     "turn",
     "polar",
     "crowd",
+    "close",
     "search",
     "letter",
     "looking",
@@ -101,6 +102,7 @@ fn chosen(scene: &str) -> Option<&'static str> {
         "warmer" | "night" => "mexico",
         "cold" => "harbin",
         "polar" => "longyearbyen",
+        "close" => "nairobi",
         "unread" => "prague",
         _ => return None,
     })
@@ -131,6 +133,11 @@ fn daemon(scene: &str) -> Pretend {
         }
         "crowd" => {
             for key in ["longyearbyen", "prague", "delhi", "harbin"] {
+                all.add(key);
+            }
+        }
+        "close" => {
+            for key in ["accra", "prague", "cairo", "nairobi"] {
                 all.add(key);
             }
         }
