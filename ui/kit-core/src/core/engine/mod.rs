@@ -352,6 +352,18 @@ module_contract! {
 }
 
 module_contract! {
+    id = "kit.draft.again",
+    promise = "When a field that is open already is opened again, its edit goes on: what was typed stays in the field and counts as typed, and Esc gives the same as before.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (k : Std.Usize) (opened : Bool), e.edit ≠ none → e.field = some k →
+          core.engine.edit.Engine.enter e k = ok (opened, e') →
+            e'.edit = e.edit ∧ e'.field = some k ∧ ∀ v, Shows e k v → Shows e' k v
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
     id = "kit.draft.valid",
     promise = "What the user does never saves a value the field itself knows to be wrong. This takes the names of the fields in one drawing to be different.",
     statement = r#"

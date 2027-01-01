@@ -40,7 +40,7 @@ impl Engine {
             Act::Edit(id, open) => {
                 if let Some(place) = self.view.any_field(id) {
                     if open {
-                        self.enter_again(place);
+                        self.enter(place);
                     } else {
                         // An edit that is open elsewhere is not saved, as in
                         // the original.

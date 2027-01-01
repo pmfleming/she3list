@@ -127,7 +127,11 @@ a_draft_in_place_of_a_value_that_no_longer_fits_is_told|behaviour|The field is d
 a_refused_value_that_is_replaced_is_told|behaviour|When a new drawing takes the place of a value that was refused and still shown, the panel is told.
 a_draft_does_not_come_back_beneath_a_question|behaviour|The log leads back to a state that now asks something. The draft goes on waiting instead of opening beneath the question.
 a_draft_that_comes_back_into_a_mixed_field_can_be_saved|behaviour|A draft comes back into a field that meanwhile stands for several values, and Enter saves it.
-a_field_the_panel_opens_again_is_told|behaviour|The panel opens a field that is open already and changed. The panel is told that the draft became the new starting value.
+a_field_that_is_opened_again_keeps_its_edit|behaviour|A number, a choice and a text are open and changed, and the user presses them again or the panel opens them again. What was typed stays, and Escape gives the old value.
+a_field_that_is_opened_again_has_heard_the_news|behaviour|The same after a new value has come: Escape gives the new value.
+to_open_a_field_again_is_not_typing|behaviour|Nothing was typed, a new value comes, and the field is opened again. Enter still saves nothing.
+a_press_that_cannot_be_saved_leaves_the_old_value_to_escape|behaviour|A number was typed, and its service is busy. A press on plus cannot be saved, and Escape gives the value from before the typing.
+a_mixed_field_that_is_opened_again_is_still_mixed_for_escape|behaviour|A field stood for several values. After typing it is opened again, and Escape gives the several values.
 the_marker_leaves_a_search_that_fell_asleep|behaviour|A command leads to the same state, whose search box is now drawn asleep. The marker goes to the list if it has rows, or else to the first field.
 the_log_gives_no_marker_to_a_field_on_a_closed_tab|behaviour|When the log is left, the marker goes back to its field only if the field can be seen.
 a_countdown_starts_when_the_one_before_it_ran_out|behaviour|One countdown leads to another. With three seconds in one piece or in two, the second has the same seconds left.

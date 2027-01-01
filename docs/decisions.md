@@ -102,6 +102,7 @@ The store's own part of all of these is built
 | When a new value comes under an edit that is open and that nothing covers, the text stays and Escape gives the new value there too. Built; the contract is `kit.draft.news`. | 1 Jan 2027 |
 | An edit in which nothing was typed, and which waited behind something, comes back holding what its field holds now. Enter can then not save an old value that nobody typed. Built; the contract is `kit.draft.untouched`. | 1 Jan 2027 |
 | Enter in an open edit in which nothing was typed, and whose field has come to hold another value, saves nothing: the edit closes and the new value shows. Built; the contract is `kit.draft.enter`. | 1 Jan 2027 |
+| When a field that is open already is opened again, what was typed stays typed, and Escape gives what the field holds now. Built; the contract is `kit.draft.again`. | 1 Jan 2027 |
 | When the field comes to hold exactly the text that was typed, Escape gives the older value until the next news. This is accepted: the engine cannot tell such news from a panel that draws the draft. | 1 Jan 2027 |
 
 ## Every panel

@@ -87,7 +87,7 @@ impl Engine {
             Control::Switch { .. } => self.flip(place),
             Control::Pick { options, .. } => {
                 let Some(option) = option_at(options, spot) else {
-                    self.enter_again(place);
+                    self.enter(place);
                     return;
                 };
                 self.enter(place);
@@ -105,7 +105,7 @@ impl Engine {
                     Spot::Less => now.saturating_sub(*step),
                     Spot::More => now.saturating_add(*step),
                     _ => {
-                        self.enter_again(place);
+                        self.enter(place);
                         return;
                     }
                 };

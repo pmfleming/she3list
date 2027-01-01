@@ -73,15 +73,18 @@ impl Engine {
     }
 
     /// Opens a field for editing. A switch only gets the marker. An edit
-    /// that is open elsewhere is left first.
+    /// that is open elsewhere is left first. One that is open here goes on.
     pub(super) fn enter(&mut self, place: usize) -> bool {
         if !self.is_ready(place) {
             return false;
         }
-        if self.edit.is_some() && !is(self.field, place) {
+        if self.edit.is_some() {
+            if is(self.field, place) {
+                self.enter_again(place);
+                return true;
+            }
             self.leave();
         }
-        let typed = self.is_typed();
         self.focus = Focus::Field;
         self.field = Some(place);
         self.clear_word();
@@ -98,7 +101,7 @@ impl Engine {
         } else {
             None
         };
-        let typed = typed || f.good.is_some();
+        let typed = f.good.is_some();
         f.fresh = true;
         let effect = Effect::Editing(f.id);
         self.edit = Some(Edit {
@@ -110,15 +113,30 @@ impl Engine {
         true
     }
 
-    /// Opens a field that may be open already. The original then takes the
-    /// present draft for the old value: question 14.
-    pub(super) fn enter_again(&mut self, place: usize) -> bool {
-        if is(self.field, place) && self.is_changed() && !self.asks() {
+    /// Opens a field again that is open. What was typed stays typed, and Escape
+    /// gives what the field holds, as before. Only the next digit begins a new
+    /// number, as in any field that was just opened.
+    fn enter_again(&mut self, place: usize) {
+        self.focus = Focus::Field;
+        self.clear_word();
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.fresh = true;
+            let effect = Effect::Editing(f.id);
+            self.out.push(effect);
+        }
+    }
+
+    /// An edit that is open in this place gives way to a carried one.
+    fn give_way(&mut self, place: usize) {
+        if !is(self.field, place) {
+            return;
+        }
+        if self.is_changed() {
             if let Some(id) = self.field_id() {
                 self.tell(Effect::DraftLost(id));
             }
         }
-        self.enter(place)
+        self.edit = None;
     }
 
     /// The last message goes, unless it tells what was left unchanged.
@@ -552,7 +570,8 @@ impl Engine {
             // That is over: it goes now, or the field holds it again.
             self.tell(Effect::DraftLost(c.field));
         }
-        if !self.enter_again(place) {
+        self.give_way(place);
+        if !self.enter(place) {
             return false;
         }
         let Some(e) = &mut self.edit else {

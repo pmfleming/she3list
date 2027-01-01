@@ -1,6 +1,6 @@
 # The keyboard and field engine, in plain language
 
-What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the four places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
+What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the nine places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
 Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
@@ -187,7 +187,7 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 
 ## 14. Where the engine departs from `kit.js`
 
-Decided by the owner, the first four on 31 December 2026 and the last four on 1 January 2027. `kit.js` still does the old thing in all eight. `tests/departures.rs` plays each case.
+Decided by the owner, the first four on 31 December 2026 and the last five on 1 January 2027. `kit.js` still does the old thing in all nine. `tests/departures.rs` plays each case.
 
 | Where | `kit.js` | The engine |
 |---|---|---|
@@ -199,6 +199,7 @@ Decided by the owner, the first four on 31 December 2026 and the last four on 1 
 | **An open edit whose field changes** (`kit.draft.news`) | A new drawing comes under an edit that nothing covers. Escape brings back the value from when the edit began. | The text stays as it is, and Escape gives what the field holds now. |
 | **An edit in which nothing was typed** (`kit.draft.untouched`) | It waits behind the log, the settings or a question while its field gets another value. It comes back with the old text, and Enter saves that. | It comes back with what the field holds now. |
 | **Enter in an edit in which nothing was typed** (`kit.draft.enter`) | Nothing covers the edit, and its field gets another value. The old text stays in sight, and Enter saves it. | Enter saves nothing. The edit closes, and the field shows what it holds now. |
+| **A field that is open already is opened again** (`kit.draft.again`) | By a press on an option, on − or +, or by the panel. What was typed becomes the old value, and Escape gives that. | The edit goes on. What was typed stays typed, and Escape gives what the field holds now. |
 
 Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
 
@@ -216,6 +217,7 @@ What a panel sees and has to do:
 
 - News reach an open edit by every drawing (`Input::Drawn`), by every drawing that is laid over the panel (`Act::Follow`), and by `Act::Set`. What was saved goes before what is drawn. `Engine::edit` has the new value as `before`.
 - **Draw in a field what the service holds, not what is being typed.** If the drawing does show a value that is being typed or moved, tell the engine of that value first, with `Act::Put`, and only then lay the drawing over the panel. In the other order the engine takes the drawing for news: Escape then gives the moved value, and the edit counts as unchanged.
+- If you open a field that is open already (`Act::Edit`), you hear `Editing` again, and no `DraftLost`: the edit goes on, with what was typed in it.
 - When an edit comes back, the panel hears `Editing` for the field, and `Changed` with what the field then shows if it drew another value. Escape tells `Changed` with the new value, then `Discarded`. Enter tells `Save` with the text in the field.
 - If nothing was typed and an old text is in sight, Enter and Tab tell the same as Escape: `Changed` with the new value, then `Discarded`, and no `Save`. This is so even while the service is busy or the old text is wrong by now, for there is nothing to save. No `DraftLost` comes, as the panel hears that the edit is over and what the field shows now. Tab then goes on to the next field.
 - **When you open a field again that holds something typed, open it first and give it the value then**: `Act::Edit`, then `Act::Put`. In the other order the engine believes that nobody typed it, and Enter drops it once news have come.
@@ -246,7 +248,7 @@ Disagreements between the engine and the written design, and places where the en
 | Q11 | The engine looks for a mark `ask` on messages that nothing in the kit ever sets. | Left out. |
 | Q12 | A slider pulled away and let go reports "discard" twice. | Reported once. |
 | Q13 | A settings change that hides the selected row while the marker is on a field leaves `kit.js` with its marker on "field" and no field. | The marker goes to the list. |
-| Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Follows `kit.js`, and reports `DraftLost`. |
+| Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Decided: the edit goes on, and Escape gives what the field holds now. See section 14. |
 | Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
 | Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | It never does. This follows from the decision about the search box (section 14). |
 | Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
@@ -254,9 +256,9 @@ Disagreements between the engine and the written design, and places where the en
 | Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
 | Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
 
-In Q7, Q12, Q13, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
+In Q7, Q12, Q13, Q14, Q15, Q16, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same on the screen.
 
-The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16). The other questions are still with the owner. Most can be judged by trying the gallery.
+The owner has decided Q4 for the list, on 31 December 2026, and with it the marker in a sleeping search (Q16), and Q14 on 1 January 2027. The other questions are still with the owner. Most can be judged by trying the gallery.
 
 ### Small differences without a rule behind them
 

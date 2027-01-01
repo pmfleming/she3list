@@ -40,6 +40,7 @@ A test can show that a promise is false; it cannot show that it is true. The tes
 | `kit.draft.untouched` | `an_edit_in_which_nothing_was_typed_comes_back_with_the_news` |
 | `kit.draft.news` | `escape_gives_the_news_that_came_under_an_open_edit`, `news_under_an_open_edit_are_what_escape_gives` |
 | `kit.draft.enter` | `enter_never_saves_an_old_text_that_nobody_typed`, `enter_saves_nothing_if_the_field_has_come_to_stand_for_several_values`, `nobody_saves_an_old_text_that_nobody_typed` |
+| `kit.draft.again` | `a_field_that_is_opened_again_keeps_its_edit`, `a_field_that_is_opened_again_has_heard_the_news`, `a_mixed_field_that_is_opened_again_is_still_mixed_for_escape` |
 | `kit.draft.valid` | `no_wrong_value_is_saved` |
 | `kit.draft.owner` | `what_is_kept_for_one_thing_stays_with_it` |
 | `kit.save.ends` | `every_save_comes_to_an_end` |
@@ -89,7 +90,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 ## What is deliberately not promised
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).
-- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
+- **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
 - **That Escape gives the news when they are exactly the text that was typed.** The engine cannot tell them from a panel that draws the draft, so Escape gives the older value until the next news. Accepted by the owner on 1 January 2027; `a_draft_that_its_field_holds_already_keeps_the_older_value` shows it.
 - **That every way back to a waiting edit is the one in the contracts.** `kit.draft.waited`, `kit.draft.untouched` and the first half of `kit.draft.news` speak of the one function that opens a carried edit again. That the log, the settings, a question and a new drawing all use it is for the tests in `tests/departures.rs`.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
