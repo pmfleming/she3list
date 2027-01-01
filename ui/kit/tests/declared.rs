@@ -5,6 +5,7 @@ use gpui::{
     ParentElement as _, Render, ScrollHandle, Styled as _, TestAppContext, Window, div, px,
 };
 use kit::address::{Address, AddressData};
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chart::{Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
@@ -140,21 +141,13 @@ fn a_switch_is_told_with_its_name_and_position(cx: &mut TestAppContext) {
 fn a_switch_that_sleeps_is_told_with_its_reason(cx: &mut TestAppContext) {
     let told = told(cx, |reporter, _| {
         let asleep = SwitchData {
-            asleep: Some("No city found".into()),
+            asleep: Some(because!("No city found").into()),
             ..switch(1, Position::Off)
         };
         vec![Switch::new(asleep, reporter).into_any_element()]
     });
     let wanted = "Switch label=Wi-Fi description=No city found toggled=False";
     assert_eq!(told, [wanted]);
-}
-
-#[test]
-fn an_empty_reason_is_none() {
-    assert_eq!(Asleep::from(None), Asleep::No);
-    assert_eq!(Asleep::from(Some("".into())), Asleep::Untold);
-    let why = Asleep::from(Some("Not now".into()));
-    assert_eq!(why, Asleep::Because("Not now".into()));
 }
 
 #[gpui::test]
@@ -170,7 +163,7 @@ fn a_button_is_told_with_its_reason(cx: &mut TestAppContext) {
     assert_eq!(said.part, Some(Part::Command(3)));
     let told = told(cx, |reporter, _| {
         let asleep = ButtonData {
-            asleep: Some("Not now".into()),
+            asleep: Some(because!("Not now").into()),
             ..ButtonData::new(1, Sign::Play, "Play")
         };
         let held = ButtonData {
@@ -203,7 +196,7 @@ fn tabs(reporter: &Reporter) -> Tabs {
         ..tab(2, "Settings")
     };
     let third = TabData {
-        asleep: Some("Pick one first".into()),
+        asleep: Some(because!("Pick one first").into()),
         mark: Some(Mark::Error),
         ..tab(3, "About")
     };
@@ -654,7 +647,7 @@ fn a_reason_takes_no_other_words_away(cx: &mut TestAppContext) {
             text: "It is full".into(),
             tone: Tone::Warn,
         };
-        let said = Described::new(kind).asleep(Some("Not now".into()));
+        let said = Described::new(kind).asleep(Some(because!("Not now").into()));
         vec![said.put_on(div().id("both"), None).into_any_element()]
     });
     let wanted = "Alert label=Example disk description=It is full · Not now";

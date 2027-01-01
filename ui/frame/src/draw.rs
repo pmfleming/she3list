@@ -18,6 +18,7 @@ use kit::list::{Item, List, show_row};
 use kit::page::{Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, StandIn};
 use kit::picture::Artwork;
 use kit::question::{Piece, Question};
+use kit::reason::{self, Reason};
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
@@ -32,14 +33,29 @@ use kit::tokens::{FAMILY, TextSpec, size, space};
 use kit_core::core::engine::Focus;
 use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, Zone};
 use kit_core::core::fit;
-use kit_core::core::ids::CommandId;
-use kit_core::core::say::{Source, Spoken, Tone, spoken};
+use kit_core::core::ids::{CommandId, Label};
+use kit_core::core::say::{Say, Source, Spoken, Tone, spoken};
 use kit_core::core::view::{Chord, Command, Place, Role};
 use kit_core::core::{ruler, text::Letter};
-use kit_core::desk::words;
+use kit_core::desk::words::{self, Texts};
 
 use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
+use crate::unsaid;
 use crate::view::PanelView;
+
+/// Every text is one word, so that the words of a sentence can be counted without the
+/// names in it.
+struct Nameless;
+
+impl Texts for Nameless {
+    fn text(&self, _: Label) -> String {
+        "{}".into()
+    }
+
+    fn title(&self) -> String {
+        "{}".into()
+    }
+}
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
 /// a button that Alt lights.
@@ -73,18 +89,43 @@ impl<P: Looks> PanelView<P> {
         self.engine.view().commands.iter()
     }
 
-    fn words(&self, label: kit_core::core::ids::Label) -> SharedString {
+    fn words(&self, label: Label) -> SharedString {
         self.panel.text(label).into()
     }
 
-    /// Why something sleeps, for a component. Without words if it sleeps and nobody says
-    /// why.
-    fn asleep(
-        &self,
-        asleep: bool,
-        why: Option<kit_core::core::ids::Label>,
-    ) -> Option<SharedString> {
-        asleep.then(|| why.map_or_else(SharedString::default, |why| self.words(why)))
+    /// Why the thing of this name sleeps, for a component. If the panel gives no reason,
+    /// the engine has a sentence for it, and [`unsaid`] keeps that there was none.
+    fn asleep(&self, asleep: bool, why: Option<Label>, name: Label) -> Option<Reason> {
+        asleep.then(|| self.because(why, name))
+    }
+
+    fn because(&self, why: Option<Label>, name: Label) -> Reason {
+        let wrong = |what: String| unsaid::keep(format!("{:?} sleeps {what}", self.words(name)));
+        let Some(why) = why else {
+            wrong("without a reason".into());
+            return self.engine_says(&Say::NotAvailable(name));
+        };
+        let Some(reason) = self.panel.reason(why) else {
+            let text = self.words(why);
+            wrong(format!(
+                "because {text:?}, which was not made with `Words::why`"
+            ));
+            let words = reason::words(&text);
+            return Reason::counted(text, words);
+        };
+        if reason.words() > reason::MOST {
+            wrong(format!(
+                "because {reason:?}, and {} words are the most",
+                reason::MOST
+            ));
+        }
+        reason
+    }
+
+    /// A sentence of the engine as a reason.
+    fn engine_says(&self, say: &Say) -> Reason {
+        let words = reason::words(&words::sentence(&Nameless, say));
+        Reason::counted(words::sentence(&self.panel, say), words)
     }
 
     /// A command as a button.
@@ -103,7 +144,7 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: self.asleep(command.asleep || look.dim, command.why),
+            asleep: self.asleep(command.asleep || look.dim, command.why, name),
             on,
             danger: look.danger,
             busy: look.busy,
@@ -137,7 +178,7 @@ impl<P: Looks> PanelView<P> {
             let data = self.button(command);
             match command.role {
                 Role::Look => head.inside.push(ButtonData {
-                    asleep: self.asleep(look.asleep, self.engine.view().bar.look.why),
+                    asleep: self.asleep(look.asleep, self.engine.view().bar.look.why, command.name),
                     busy: look.turning,
                     tone: if look.old {
                         KitTone::Warn
@@ -162,7 +203,7 @@ impl<P: Looks> PanelView<P> {
                         part: Part::Command(command.id.0),
                         name: data.name,
                         position: data.on.map_or(Position::Unknown, position),
-                        asleep: self.asleep(command.asleep, command.why),
+                        asleep: self.asleep(command.asleep, command.why, command.name),
                         key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
@@ -369,7 +410,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 tab.marked.then_some(Mark::Unsaved)
             },
-            asleep: tab.asleep.map(|why| self.words(why)),
+            asleep: tab.asleep.map(|why| self.because(Some(why), tab.name)),
         });
         let open = view.open_tab.map(|tab| tab.0);
         Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
@@ -542,7 +583,7 @@ impl<P: Looks> PanelView<P> {
                     } else {
                         position(*on)
                     },
-                    asleep: self.asleep(field.off, field.why),
+                    asleep: self.asleep(field.off, field.why, field.name),
                     key: None,
                     sign: None,
                     lit: false,

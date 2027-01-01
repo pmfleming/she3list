@@ -10,6 +10,7 @@ use kit::lines::{Figures as Large, KeyPart, Known};
 use kit::page::Stand as Places;
 use kit::picture::Cover;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Fact, RowData, Work};
 use kit::seam::Reporter;
 use kit::seek::{self, Seek, SeekData, SeekMark};
@@ -20,7 +21,7 @@ use kit::{Art, Sign};
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::Field;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, StateId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, StateId, TabId};
 use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
@@ -289,6 +290,10 @@ impl Media {
 }
 
 impl Looks for Media {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Search players")
     }

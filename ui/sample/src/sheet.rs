@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement as _, Rgba, SharedString, Styled as _, div, px,
     relative,
 };
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::Chip;
 use kit::row::wave;
@@ -175,7 +176,7 @@ fn top(words: &Words, cx: &App) -> Vec<AnyElement> {
     let mut drops = button(6, Sign::Trash, "D", Place::Seat);
     drops.0.danger = true;
     let mut asleep = button(7, Sign::Ban, "B", Place::Seat);
-    asleep.0.asleep = Some(SharedString::default());
+    asleep.0.asleep = Some(words.because(because!("It is not near by"), &[]));
     let pressed = line(4.)
         .justify_center()
         .w(size::SEAT_WIDTH)

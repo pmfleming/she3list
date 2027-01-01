@@ -10,6 +10,7 @@ use gpui::{
 };
 use kit::head::Tile;
 use kit::page::Gauge;
+use kit::reason::Reason;
 use kit::seam::Reporter;
 use kit::status::Tone;
 use kit::theme::{TextStyled as _, palette};
@@ -282,6 +283,10 @@ impl Host for Vents {
 }
 
 impl Looks for Vents {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn field(&self, id: FieldId) -> FieldLook {
         match id {
             CURVE => FieldLook {

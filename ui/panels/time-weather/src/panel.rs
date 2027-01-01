@@ -12,6 +12,8 @@ use std::cell::Cell;
 use frame::parts::*;
 use frame::text::{folded, folded_letters};
 use frame::words::{Instead, Words};
+use kit::because;
+use kit::reason::Reason;
 use kit::seam::Grip as Over;
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Value, Zone};
@@ -351,8 +353,8 @@ impl TimeWeather {
     /// Why the core says no, for a label.
     fn why(&mut self, wish: Wish) -> Option<Label> {
         let why = self.model.why(wish)?;
-        let text = self.voice().why(why);
-        Some(self.words.keep(text))
+        let why = self.voice().why(why);
+        Some(self.words.keep_reason(why))
     }
 
     /// The same, but not because something else is under way: that passes, and a
@@ -365,7 +367,7 @@ impl TimeWeather {
     }
 
     /// Why the large button does nothing now.
-    pub(crate) fn why_not_go(&self) -> Option<String> {
+    pub(crate) fn why_not_go(&self) -> Option<Reason> {
         let voice = self.voice();
         if self.home() == DOWN {
             return None;
@@ -380,24 +382,24 @@ impl TimeWeather {
     }
 
     /// Why the picture cannot be opened.
-    fn why_not_move(&self) -> Option<String> {
+    fn why_not_move(&self) -> Option<Reason> {
         if self.home() == DOWN {
             return Some(self.voice().why(Why::Down));
         }
         let Some(city) = self.model.this() else {
             return self.model.why(Wish::Now).map(|why| self.voice().why(why));
         };
-        let says = match self.model.tab {
+        let because = match self.model.tab {
             _ if self.model.can_move() => return None,
-            Tab::Time => "Its clock is not known",
-            Tab::Weather if self.model.is_found(city.id) => "Save it first: Alt A",
+            Tab::Time => because!("Its clock is not known"),
+            Tab::Weather if self.model.is_found(city.id) => because!("Save it first: Alt A"),
             Tab::Weather if has_weather(city, self.model.minute()) => return None,
             Tab::Weather => match time_weather_core::sky::forecast(&city.told) {
-                Some(_) => "No hours known to move along",
-                None => "No forecast yet",
+                Some(_) => because!("No hours known to move along"),
+                None => because!("No forecast yet"),
             },
         };
-        Some(self.words.say(says))
+        Some(self.words.because(because, &[]))
     }
 
     fn see(&mut self, state: StateId) -> View {
@@ -497,7 +499,7 @@ impl TimeWeather {
         let automatic = self.model.is_automatic();
         let errand = self.model.errand.as_ref().map(|it| it.doing);
         let switch = match errand {
-            Some(doing) => self.voice().doing(doing),
+            Some(doing) => self.voice().doing(doing).to_string(),
             None if place.paused || place.doubt.is_some() => {
                 self.words.say("Find your place by itself again")
             }
@@ -509,15 +511,17 @@ impl TimeWeather {
             }
         };
         let down = self.home() == DOWN;
-        let old = self.words.label("The service does not answer");
+        let old = self.words.why(because!("The service does not answer"));
         let where_ = match down {
             true => old,
-            false => self.words.label("Search and save a place, then Alt C"),
+            false => self
+                .words
+                .why(because!("Search and save a place, then Alt C")),
         };
         let resume = match (down, automatic) {
             (true, _) => old,
-            (_, true) => self.words.label("Already found by itself"),
-            _ => self.words.label("Alt W finds your place by itself"),
+            (_, true) => self.words.why(because!("Already found by itself")),
+            _ => self.words.why(because!("Alt W finds your place by itself")),
         };
         let w = &mut self.words;
         let switch = w.keep(switch);
@@ -566,17 +570,17 @@ impl TimeWeather {
         // The search keeps the city it was begun on; the page shows none.
         let looking = self.model.find.net == Net::Looking;
         let none = match (down, nothing, looking) {
-            (true, ..) => Some("The service does not answer"),
-            (_, true, true) => Some("Still looking"),
-            (_, true, false) => Some("No city found"),
+            (true, ..) => Some(because!("The service does not answer")),
+            (_, true, true) => Some(because!("Still looking")),
+            (_, true, false) => Some(because!("No city found")),
             _ => None,
         };
-        let none = none.map(|text| self.words.label(text));
+        let none = none.map(|because| self.words.why(because));
         if nothing && !down {
             let w = &mut self.words;
             let mut clear = command(w, CLEAR, Chord::None, page, "Clear the search")
                 .role(Role::ClearSearch)
-                .asleep(looking.then(|| w.label("Still looking")))
+                .asleep(looking.then(|| w.why(because!("Still looking"))))
                 .main();
             clear.on_esc = true;
             view.commands.push(clear);
@@ -622,18 +626,21 @@ impl TimeWeather {
         let page = Place::Page;
         let move_it = none.or_else(|| {
             let why = self.why_not_move()?;
-            Some(self.words.keep(why))
+            Some(self.words.keep_reason(why))
         });
         let save = none.or_else(|| {
             // What is saved needs no second saving.
-            (!found).then(|| self.words.label("Type a name, then save what is found"))
+            (!found).then(|| {
+                self.words
+                    .why(because!("Type a name, then save what is found"))
+            })
         });
         let again = (!down).then(|| {
             let automatic = self.model.is_automatic();
-            self.words.label(if automatic {
-                "Already found by itself"
+            self.words.why(if automatic {
+                because!("Already found by itself")
             } else {
-                "Alt W finds your place by itself"
+                because!("Alt W finds your place by itself")
             })
         });
         let w = &mut self.words;
@@ -963,7 +970,7 @@ impl TimeWeather {
     /// Opens the picture of the open tab.
     fn take(&mut self) -> Vec<Act> {
         if let Some(why) = self.why_not_move() {
-            return vec![self.say(why, Tone::Why)];
+            return vec![self.say(why.to_string(), Tone::Why)];
         }
         let (tab, field) = match self.model.tab {
             Tab::Time => (TIME, CLOCK),

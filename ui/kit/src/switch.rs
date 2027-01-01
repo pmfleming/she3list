@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::declare::{Component, Described, Kind};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
@@ -34,7 +35,7 @@ pub struct SwitchData {
     /// How it stands.
     pub position: Position,
     /// Why it cannot be used now. It still reports presses.
-    pub asleep: Option<SharedString>,
+    pub asleep: Option<Reason>,
     /// The key that flips it, drawn in the knob.
     pub key: Option<SharedString>,
     /// What it is about, drawn beside the knob.

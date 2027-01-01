@@ -5,6 +5,7 @@ use gpui::{
     px,
 };
 use kit::address::{self, Address, AddressData};
+use kit::because;
 use kit::button::ButtonData;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, REEL_LINE, Reel};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
@@ -339,7 +340,7 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         ..ButtonData::new(2, Sign::Trash, "Forget").key("↵")
     };
     let pair = ButtonData {
-        asleep: Some("Type the code first".into()),
+        asleep: Some(because!("Type the code first").into()),
         ..ButtonData::new(3, Sign::Plus, "Pair").key("↵")
     };
     let first = ask(

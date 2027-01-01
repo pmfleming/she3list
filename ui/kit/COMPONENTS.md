@@ -169,7 +169,7 @@ Does something when it is pressed. Draws a `ButtonData`.
 | `sign` | `Sign` | Its sign. |
 | `name` | `SharedString` | What it does, for the tooltip and for assistive technology. |
 | `key` | `Option<SharedString>` | The key that presses it. |
-| `asleep` | `Option<SharedString>` | Why it cannot be used now. It still reports presses. |
+| `asleep` | `Option<Reason>` | Why it cannot be used now. It still reports presses. |
 | `on` | `Option<bool>` | Whether it is held down, for a button that stays down. |
 | `danger` | `bool` | It removes something. |
 | `busy` | `bool` | It is working on the last press. |
@@ -1139,7 +1139,7 @@ Turns one thing on or off. Draws a `SwitchData`.
 | `part` | `Part` | What a press reports: a field, or a command for the switch of a panel. |
 | `name` | `SharedString` | What it switches, for assistive technology. |
 | `position` | `Position` | How it stands. |
-| `asleep` | `Option<SharedString>` | Why it cannot be used now. It still reports presses. |
+| `asleep` | `Option<Reason>` | Why it cannot be used now. It still reports presses. |
 | `key` | `Option<SharedString>` | The key that flips it, drawn in the knob. |
 | `sign` | `Option<Sign>` | What it is about, drawn beside the knob. |
 | `lit` | `bool` | Alt is held, so the key lights up. |
@@ -1175,7 +1175,7 @@ The line of tabs under a page.
 | `name` | `SharedString` | Its name. |
 | `key` | `Option<SharedString>` | A key that opens it. |
 | `mark` | `Option<Mark>` | See `Mark`. |
-| `asleep` | `Option<SharedString>` | Why it cannot be opened. |
+| `asleep` | `Option<Reason>` | Why it cannot be opened. |
 
 **`Mark`** What a tab wants to tell while another one is open.
 

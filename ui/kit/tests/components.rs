@@ -10,6 +10,7 @@ use gpui::{
     px, size,
 };
 use kit::address::{Address, AddressData};
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
@@ -78,7 +79,7 @@ fn presses(heard: &Heard) -> Vec<Part> {
 fn a_button_reports_presses_and_the_pointer_even_asleep(cx: &mut TestAppContext) {
     let (heard, cx) = show(cx, |reporter, _, _| {
         let asleep = ButtonData {
-            asleep: Some("Not now".into()),
+            asleep: Some(because!("Not now").into()),
             ..ButtonData::new(2, Sign::Play, "Play")
         };
         let ready = ButtonData::new(1, Sign::Play, "Play");
@@ -156,7 +157,7 @@ fn tabs_report_which(cx: &mut TestAppContext) {
             name: "Tab".into(),
             key: None,
             mark: None,
-            asleep: asleep.then(|| "Empty".into()),
+            asleep: asleep.then(|| because!("Empty").into()),
         };
         Tabs::new(
             vec![tab(1, false), tab(2, false), tab(3, true)],

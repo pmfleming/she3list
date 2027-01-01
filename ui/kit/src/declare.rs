@@ -12,6 +12,7 @@
 
 use gpui::{Div, Role, SharedString, Stateful, StatefulInteractiveElement as _, Toggled};
 
+use crate::reason::Reason;
 use crate::seam::{Part, Reporter};
 use crate::status::Tone;
 use crate::switch::Position;
@@ -246,16 +247,15 @@ pub enum Asleep {
     #[default]
     No,
     /// It cannot, and this is why.
-    Because(SharedString),
+    Because(Reason),
     /// It cannot, and nobody told the kit why.
     Untold,
 }
 
-impl From<Option<SharedString>> for Asleep {
-    fn from(asleep: Option<SharedString>) -> Self {
+impl From<Option<Reason>> for Asleep {
+    fn from(asleep: Option<Reason>) -> Self {
         match asleep {
             None => Self::No,
-            Some(why) if why.is_empty() => Self::Untold,
             Some(why) => Self::Because(why),
         }
     }
@@ -419,7 +419,7 @@ impl Described {
             _ => None,
         };
         let why = match &self.asleep {
-            Asleep::Because(why) => Some(why),
+            Asleep::Because(why) => Some(why.text()),
             Asleep::No | Asleep::Untold => None,
         };
         let element = match (text, why) {
@@ -535,6 +535,7 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ("declare.rs", "what a component says of itself"),
     ("icons.rs", "the signs and the pictures of the design"),
     ("lib.rs", "the names of the kit"),
+    ("reason.rs", "why something sleeps"),
     ("seam.rs", "what the kit reports"),
     ("theme.rs", "colours and letters, as GPUI takes them"),
     ("tokens.rs", "the numbers of the design"),

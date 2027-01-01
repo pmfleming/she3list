@@ -5,12 +5,14 @@ use gpui::{
     Focusable as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, Size,
     Styled as _, Window, div, px, rgb, size,
 };
+use kit::because;
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::{Badge, Chip};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageHead, Tile};
 use kit::list::List;
+use kit::reason::Because;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot};
 use kit::status::{Status, StatusData, Tone};
@@ -244,7 +246,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
                 ..data(3, "Busy")
             },
             ButtonData {
-                asleep: Some("Not now".into()),
+                asleep: Some(because!("Not now").into()),
                 ..data(4, "Asleep")
             },
         ]
@@ -292,7 +294,7 @@ fn buttons(_: &mut Window, cx: &mut App) -> AnyElement {
 fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let mut id = 0;
-    let mut switches = |asleep: Option<&'static str>, key: Option<&'static str>| {
+    let mut switches = |asleep: Option<Because>, key: Option<&'static str>| {
         let positions = [Position::Off, Position::On, Position::Mixed];
         line().children(positions.map(|position| {
             id += 1;
@@ -311,7 +313,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
     sheet(cx)
         .child(switches(None, None))
         .child(switches(None, Some("W")))
-        .child(switches(Some("Not now"), None))
+        .child(switches(Some(because!("Not now")), None))
         .into_any_element()
 }
 
@@ -422,7 +424,7 @@ impl Render for Fields {
             let data = data(at as u32, name, marker, trouble, FieldShape::Box);
             FieldRow::new(data, field.clone(), &none)
         });
-        let switch = |id, asleep: Option<&'static str>| {
+        let switch = |id, asleep: Option<Because>| {
             let data = SwitchData {
                 part: Part::Field(id, Spot::Whole),
                 name: "Example".into(),
@@ -459,7 +461,7 @@ impl Render for Fields {
                     Trouble::Absent,
                     FieldShape::End,
                 ),
-                switch(2, Some("It is not there")),
+                switch(2, Some(because!("It is not there"))),
                 &none,
             ),
         ];
@@ -547,7 +549,7 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
         name: "A name of more than twenty-four letters is set smaller and may take two lines before it is cut off at the end".into(),
         state: Some(("Mounted".into(), Some(Tone::Ok))),
         main: Some(ButtonData {
-            asleep: Some("Not now".into()),
+            asleep: Some(because!("Not now").into()),
             ..ButtonData::new(1, Sign::Open, "Open").key("O")
         }),
         enter: false,

@@ -7,6 +7,8 @@ mod hours;
 
 use frame::parts::*;
 use frame::words::{Instead, Words};
+use kit::because;
+use kit::reason::{Because, Reason};
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::Engine;
@@ -320,13 +322,13 @@ impl Gear {
     }
 
     /// Why nothing can be done with a thing, while there is none.
-    fn why_not(&self, state: StateId) -> Option<&'static str> {
+    fn why_not(&self, state: StateId) -> Option<Because> {
         Some(match state {
-            OFF => "The radio is off",
-            DOWN => "The radio service has stopped",
-            LOADING => "Still looking around",
-            EMPTY => "Nothing is here yet",
-            NOTHING => "Nothing was found",
+            OFF => because!("The radio is off"),
+            DOWN => because!("The radio service has stopped"),
+            LOADING => because!("Still looking around"),
+            EMPTY => because!("Nothing is here yet"),
+            NOTHING => because!("Nothing was found"),
             _ => return None,
         })
     }
@@ -502,10 +504,10 @@ impl Gear {
             self.settings(&mut view);
             return view;
         }
-        let why = why.map(|why| self.words.label(why));
+        let why = why.map(|why| self.words.why(why));
         let picking = self
             .many
-            .then(|| self.words.label("Pick one thing for this"));
+            .then(|| self.words.why(because!("Pick one thing for this")));
         for (id, name) in [(HOME, "Thing"), (SET, "Its settings"), (INFO, "About it")] {
             let why = why.or(picking.filter(|_| id != HOME));
             view.tabs
@@ -575,7 +577,7 @@ impl Gear {
         };
         let asleep = match from {
             OFF | DOWN | LOADING => self.why_not(from),
-            COUNTDOWN => Some("Answer the question first"),
+            COUNTDOWN => Some(because!("Answer the question first")),
             _ => None,
         };
         let goto = match from {
@@ -591,7 +593,7 @@ impl Gear {
             told: false,
             look: Look {
                 asleep: asleep.is_some(),
-                why: asleep.map(|why| self.words.label(why)),
+                why: asleep.map(|why| self.words.why(why)),
                 goto: Some(Goto::State(goto)),
             },
             own_keys: false,
@@ -607,7 +609,9 @@ impl Gear {
             "Turn the radio off"
         };
         let to = if self.off { MAIN } else { OFF };
-        let down = self.down.then(|| w.label("The radio service has stopped"));
+        let down = self
+            .down
+            .then(|| w.why(because!("The radio service has stopped")));
         vec![
             command(w, LOOK, Chord::F(5), Place::Top, "Look around").role(Role::Look),
             command(w, POWER, alt('w'), Place::Top, name)
@@ -625,7 +629,7 @@ impl Gear {
     }
 
     /// What Enter does with a thing: the sign, the word, and why it cannot.
-    fn enter(&self, at: usize) -> (Sign, &'static str, Option<String>) {
+    fn enter(&self, at: usize) -> (Sign, &'static str, Option<Reason>) {
         let it = &self.things[at];
         let (sign, word) = match (it.known, it.joined) {
             (false, _) => (Sign::Plus, "Meet"),
@@ -633,9 +637,12 @@ impl Gear {
             (true, false) => (Sign::Bt, "Join"),
         };
         let why = if it.turning.is_some() {
-            Some(format!("{} {}", self.words.say(self.word(at)), it.name))
+            {
+                let word = self.words.say(self.word(at));
+                Some(self.words.because(because!("{} {}"), &[&word, &it.name]))
+            }
         } else if it.shut_out {
-            Some(self.words.fill("Let {} in first", &[&it.name]))
+            Some(self.words.because(because!("Let {} in first"), &[&it.name]))
         } else {
             None
         };
@@ -650,15 +657,15 @@ impl Gear {
         let w = &mut self.words;
         let name = format!("{} {}", w.say(word), it.name);
         let mut join = named(JOIN, alt('c'), at, w.keep(name)).main();
-        let why = why.map(|why| w.keep(why));
+        let why = why.map(|why| w.keep_reason(why));
         join = join.asleep(why);
         if !it.known && why.is_none() {
             join = join.to(Goto::State(FORM));
         }
         let of = |w: &mut Words, sentence: &str| w.sentence(sentence, &[&it.name]);
-        let no_sound = (!it.sound).then(|| of(w, "{} makes no sound"));
-        let no_mic = (!it.mic).then(|| of(w, "{} cannot hear"));
-        let stranger = (!it.known).then(|| of(w, "{} is no friend yet"));
+        let no_sound = (!it.sound).then(|| w.why_of(because!("{} makes no sound"), &[&it.name]));
+        let no_mic = (!it.mic).then(|| w.why_of(because!("{} cannot hear"), &[&it.name]));
+        let stranger = (!it.known).then(|| w.why_of(because!("{} is no friend yet"), &[&it.name]));
         let block = if it.shut_out {
             "Let {} in"
         } else {
@@ -731,7 +738,7 @@ impl Gear {
             });
         }
         let w = &mut self.words;
-        let absent = editing.then(|| w.sentence("{} is not joined", &[&it.name]));
+        let absent = editing.then(|| w.why_of(because!("{} is not joined"), &[&it.name]));
         let kinds = KINDS.map(|(_, name)| name);
         let kind = pick(w, &kinds, if editing { 2 } else { it.kind }, Layout::Line);
         let mut kind = field(w, KIND, "Sort", zone, kind).help(w, "The picture it has here");
@@ -826,8 +833,8 @@ impl Gear {
         let w = &mut self.words;
         let why = ready
             .is_empty()
-            .then(|| w.label("None of them can be joined"));
-        let one = w.label("Pick one thing for this");
+            .then(|| w.why(because!("None of them can be joined")));
+        let one = w.why(because!("Pick one thing for this"));
         let (word, n) = if to_join > 0 || ready.is_empty() {
             ("Join {}", to_join)
         } else {
@@ -835,7 +842,7 @@ impl Gear {
         };
         let shown = |n: usize| n.to_string();
         let at = Place::Page;
-        let stranger = (known == 0).then(|| w.label("None of them is known"));
+        let stranger = (known == 0).then(|| w.why(because!("None of them is known")));
         let block = if all_out { "Let {} in" } else { "Shut {} out" };
         let things = w.fill("{} things", &[&shown(count)]);
         let pick = if is_picked { "Put {} back" } else { "Pick {}" };
@@ -883,7 +890,7 @@ impl Gear {
         }
         view.commands.extend(commands);
         let zone = Zone::Tab(HOME);
-        let silent = silent.then(|| w.label("None of them makes a sound"));
+        let silent = silent.then(|| w.why(because!("None of them makes a sound")));
         let mixed = count > 1;
         let mut trust = field(w, ALL_TRUST, "Welcome", zone, switch(true)).help(
             w,
@@ -956,7 +963,7 @@ impl Gear {
         let home = self.home();
         let stopped = matches!(home, OFF | DOWN);
         let why = self.why_not(home).filter(|_| stopped);
-        let why = why.map(|why| self.words.label(why));
+        let why = why.map(|why| self.words.why(why));
         let down = why.filter(|_| home == DOWN);
         let (shut_out, before) = (self.show_shut_out, self.show_before);
         let w = &mut self.words;
@@ -1066,7 +1073,7 @@ impl Gear {
                 let act = act
                     .done(w.sentence("{} is known now", &[&name]))
                     .to(Goto::State(MAIN));
-                let act = act.asleep(Some(w.label("Type all six figures first")));
+                let act = act.asleep(Some(w.why(because!("Type all six figures first"))));
                 let zone = Zone::Question;
                 let mut code = field(w, CODE, "Figures", zone, text("", false))
                     .help(w, "Six of them, on the thing itself")

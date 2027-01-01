@@ -12,6 +12,7 @@ use kit::list::Item;
 use kit::page::{Gauge, Stand};
 use kit::picture::Cover;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::RowData;
 use kit::seam::{Grip, Reporter};
 use kit::status::Tone;
@@ -21,7 +22,7 @@ use kit::{Icon, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::field::Field;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::input::Act;
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
@@ -280,6 +281,12 @@ pub struct QuestionLook {
 
 /// How a panel looks, beside what the engine asks of it.
 pub trait Looks: Host + Texts + 'static {
+    /// The reason behind a label. A panel answers with [`Words::reason`], which knows the
+    /// sentences that were made to be one.
+    ///
+    /// [`Words::reason`]: crate::words::Words::reason
+    fn reason(&self, why: Label) -> Option<Reason>;
+
     /// Said in the empty search.
     fn search_hint(&self) -> SharedString {
         "Search".into()

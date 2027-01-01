@@ -8,6 +8,7 @@ use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile as HeadTile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Fact as RowFact, RowData, There};
 use kit::seam::{Grip, Reporter};
 use kit::status::Tone;
@@ -16,7 +17,7 @@ use kit::{Art, Sign};
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::Field;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, StateId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, StateId, TabId};
 use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
@@ -492,6 +493,10 @@ impl TimeWeather {
 }
 
 impl Looks for TimeWeather {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Search or add a city")
     }

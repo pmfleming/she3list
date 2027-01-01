@@ -24,7 +24,7 @@ The type is that of a public field. A field that may be missing has it in an `Op
 | `hue` | `Hue` | The colour of the thing itself. It means nothing else. |
 | `tone` | `Tone` | How something sounds: plain, done, waiting, failed, at work, or a reason. |
 | `key` | `SharedString` | The key that presses it, as it is drawn: "D" for Alt D, "F5", "↵". |
-| `asleep` | `SharedString` | Why it cannot be used now. Without a reason it is awake. It still reports presses. |
+| `asleep` | `Reason` | Why it cannot be used now. Without a reason it is awake. It still reports presses. |
 | `buttons` | `Vec<ButtonData>` | Its buttons, from left to right. |
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |

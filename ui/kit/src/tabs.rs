@@ -8,6 +8,7 @@ use gpui::{
 use crate::chip::Chip;
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
@@ -36,7 +37,7 @@ pub struct TabData {
     /// See [`Mark`].
     pub mark: Option<Mark>,
     /// Why it cannot be opened.
-    pub asleep: Option<SharedString>,
+    pub asleep: Option<Reason>,
 }
 
 /// The line of tabs under a page.
@@ -151,7 +152,10 @@ impl RenderOnce for Tabs {
                 pill
             };
             let tip = Tip {
-                text: tab.asleep.unwrap_or_else(|| tab.name.clone()),
+                text: match &tab.asleep {
+                    Some(why) => why.text().clone(),
+                    None => tab.name.clone(),
+                },
                 key: tab.key.clone(),
             };
             let place = div()

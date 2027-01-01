@@ -6,6 +6,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, Styled as _, Window, div,
 };
+use kit::because;
 use kit::button::ButtonData;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -263,7 +264,7 @@ pub fn tabs() -> Vec<TabData> {
             ..tab(3, Sign::Info, "Details")
         },
         TabData {
-            asleep: Some("Nothing was logged".into()),
+            asleep: Some(because!("Nothing was logged").into()),
             ..tab(4, Sign::Lines, "Log")
         },
     ]
@@ -413,7 +414,7 @@ pub fn seats() -> Vec<ButtonData> {
             ..ButtonData::new(12, Sign::Mic, "Use the microphone").key("I")
         },
         ButtonData {
-            asleep: Some("It is connected".into()),
+            asleep: Some(because!("It is connected").into()),
             ..ButtonData::new(13, Sign::Ban, "Block").key("B")
         },
         ButtonData {

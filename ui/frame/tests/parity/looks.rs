@@ -3,17 +3,23 @@
 use frame::Looks;
 use frame::looks::{CommandLook, FieldLook, HeadLook, HeadingLook, ListLook, PageLook};
 use kit::head::Tile;
+use kit::reason::Reason;
 use kit::row::RowData;
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::field::Control;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId};
+use kit_core::core::ids::{CommandId, FieldId, Label};
+use kit_core::desk::words::Texts as _;
 
 use crate::garden::{COMMANDS, FIELDS, Garden};
 
 impl Looks for Garden {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        Some(Reason::counted(self.text(why), 1))
+    }
+
     fn field(&self, id: FieldId) -> FieldLook {
         FieldLook {
             ticks: if FIELDS[id.0 as usize] == "span" {

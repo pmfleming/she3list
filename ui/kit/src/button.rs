@@ -8,6 +8,7 @@ use gpui::{
 use crate::chip::Chip;
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::row::tone_colour;
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
@@ -53,7 +54,7 @@ pub struct ButtonData {
     /// The key that presses it.
     pub key: Option<SharedString>,
     /// Why it cannot be used now. It still reports presses.
-    pub asleep: Option<SharedString>,
+    pub asleep: Option<Reason>,
     /// Whether it is held down, for a button that stays down.
     pub on: Option<bool>,
     /// It removes something.
@@ -218,7 +219,10 @@ impl RenderOnce for Button {
             "button"
         };
         let tip = Tip {
-            text: data.asleep.clone().unwrap_or_else(|| data.name.clone()),
+            text: match &data.asleep {
+                Some(why) => why.text().clone(),
+                None => data.name.clone(),
+            },
             key: data.key.clone().filter(|_| !asleep).map(whole_key),
         };
         let shape = div()

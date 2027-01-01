@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use gpui::SharedString;
+use kit::reason::{Because, Reason};
 use kit_core::core::ids::Label;
 
 /// Words that are said instead of the panel's own. A picture of the same panel in
@@ -13,6 +14,7 @@ pub type Instead = HashMap<String, String>;
 #[derive(Debug, Clone)]
 pub struct Words {
     texts: Vec<String>,
+    reasons: HashMap<u32, Reason>,
     instead: Instead,
 }
 
@@ -21,6 +23,7 @@ impl Words {
     pub fn new(instead: Instead) -> Self {
         Self {
             texts: vec![String::new()],
+            reasons: HashMap::new(),
             instead,
         }
     }
@@ -65,6 +68,34 @@ impl Words {
     pub fn sentence(&mut self, sentence: &str, parts: &[&str]) -> Label {
         let text = self.fill(sentence, parts);
         self.keep(text)
+    }
+
+    /// Why something cannot be used now, with these names in place of every `{}`.
+    pub fn because(&self, because: Because, names: &[&str]) -> Reason {
+        Reason::counted(self.fill(because.sentence(), names), because.words())
+    }
+
+    /// A label for a reason. Only such a label can be given as the reason of something
+    /// that sleeps, see [`Words::reason`].
+    pub fn keep_reason(&mut self, reason: Reason) -> Label {
+        let label = self.keep(reason.to_string());
+        self.reasons.insert(label.0, reason);
+        label
+    }
+
+    /// A label for why something cannot be used now.
+    pub fn why(&mut self, because: Because) -> Label {
+        self.why_of(because, &[])
+    }
+
+    /// The same with names in it.
+    pub fn why_of(&mut self, because: Because, names: &[&str]) -> Label {
+        self.keep_reason(self.because(because, names))
+    }
+
+    /// The reason behind a label, if it was made to be one.
+    pub fn reason(&self, label: Label) -> Option<Reason> {
+        self.reasons.get(&label.0).cloned()
     }
 
     /// The text behind a label.

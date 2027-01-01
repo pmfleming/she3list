@@ -9,6 +9,7 @@ use kit::head::Tile;
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Fact, RowData, Work as Bar};
 use kit::seam::Reporter;
 use kit::status::Tone;
@@ -16,7 +17,7 @@ use kit::tokens::Hue;
 use kit::{Art, Icon, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, OptionId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, TabId};
 use kit_core::core::input::Act;
 
 use super::{Gear, KINDS, MANNERS, TRIAL};
@@ -164,6 +165,10 @@ impl Gear {
 }
 
 impl Looks for Gear {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Find a thing here")
     }

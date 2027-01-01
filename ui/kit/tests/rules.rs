@@ -377,7 +377,7 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
 fn fields_keep_to_the_words() {
     let words = Words::read();
     // The tables are found.
-    assert_eq!(words.types["asleep"], "SharedString");
+    assert_eq!(words.types["asleep"], "Reason");
     assert_eq!(words.instead["letter"], "`key`");
     assert_eq!(words.other["OptionData::asleep"], "bool");
     nothing(other_words(&kit(), &words));
@@ -394,7 +394,7 @@ fn a_word_that_is_not_used_is_found() {
         &[
             "ui/kit/src/fan.rs: the field `FanData::letter` has a word that the kit does not \
              use. Call it `key`",
-            "`FanData::asleep` is `bool`, but `asleep` is `SharedString`",
+            "`FanData::asleep` is `bool`, but `asleep` is `Reason`",
             "`Fan::disabled` says `disabled`",
             "`Fan::disabled` says `actions`",
         ],
