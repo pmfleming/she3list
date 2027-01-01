@@ -110,8 +110,8 @@ struct Asked {
 #[derive(Clone, Copy)]
 pub struct Since(u64);
 
-/// Something BlueZ is asked for. Until this is dropped, no observation changes what is saved
-/// of it.
+/// Something BlueZ is asked for. Until this is gone, no observation changes what is saved
+/// of it. If it goes without an answer, BlueZ may still do it.
 #[must_use = "what was asked is open only as long as this lives"]
 pub struct Expected<'a> {
     store: &'a ManagementStore,
@@ -119,9 +119,20 @@ pub struct Expected<'a> {
     facts: Vec<Fact>,
 }
 
+impl Expected<'_> {
+    /// With the answer of BlueZ. After a refusal it is again as somebody else has asked who
+    /// still waits, perhaps for the opposite.
+    pub fn answered<T>(self, answer: Result<T>) -> Result<T> {
+        if answer.is_err() {
+            self.store.refused(self.request, &self.facts);
+        }
+        answer
+    }
+}
+
 impl Drop for Expected<'_> {
     fn drop(&mut self) {
-        self.store.answered(self.request, &self.facts);
+        self.store.ended(self.request, &self.facts);
     }
 }
 
@@ -296,21 +307,28 @@ impl ManagementStore {
         }
     }
 
-    fn answered(&self, request: u64, facts: &[Fact]) {
+    fn refused(&self, request: u64, facts: &[Fact]) {
         let mut runtime = self.runtime_lock();
-        runtime.answers += 1;
-        let answered = runtime.answers;
         let mut saved = runtime.saved.clone();
         for fact in facts {
             let asked = runtime.asked.entry(fact.clone()).or_default();
-            asked.answered = answered;
             asked.open.retain(|(open, _)| *open != request);
-            // Somebody else still waits for the same, and may have asked for the opposite.
             if let Some((_, value)) = asked.open.last() {
                 saved.set(fact, Some(*value));
             }
         }
         self.remember(&mut runtime.saved, saved);
+    }
+
+    fn ended(&self, request: u64, facts: &[Fact]) {
+        let mut runtime = self.runtime_lock();
+        runtime.answers += 1;
+        let answered = runtime.answers;
+        for fact in facts {
+            let asked = runtime.asked.entry(fact.clone()).or_default();
+            asked.answered = answered;
+            asked.open.retain(|(open, _)| *open != request);
+        }
     }
 
     fn remember(&self, current: &mut RuntimeState, runtime: RuntimeState) {
@@ -564,11 +582,15 @@ mod tests {
         store.remember_snapshot(store.observe(), seen(true, true));
         assert_eq!(store.runtime(), seen(false, false));
 
-        // Two who ask for opposite things: the last one that is open counts.
+        // Two who ask for opposite things: the last one counts, unless it is refused.
         let on = store.expect_power(&adapter, true);
         assert_eq!(store.runtime(), seen(true, false));
-        drop(on);
+        assert!(on.answered::<()>(Err(anyhow::anyhow!("no"))).is_err());
         assert_eq!(store.runtime(), seen(false, false));
+        // Nobody waits for the last one any more, as at a stop. BlueZ may still do it.
+        drop(store.expect_power(&adapter, true));
+        assert_eq!(store.runtime(), seen(true, false));
+        drop(store.expect_power(&adapter, false));
 
         // Who began to look before the answer came has nothing to say about it.
         drop((off, apart));

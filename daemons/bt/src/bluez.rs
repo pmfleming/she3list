@@ -404,22 +404,18 @@ impl BluezBackend {
                 .error("Bluetooth is disabled by a hardware radio switch"));
         }
         self.unblock_rfkill(&before, false)?;
-        let _asked = self
+        let asked = self
             .management
             .expect_power(&[adapter_key(adapter).await?], true);
-        adapter
-            .set_powered(true)
-            .await
-            .backend_context("power adapter for Bluetooth device operation")
+        let set = adapter.set_powered(true).await;
+        asked.answered(set.backend_context("power adapter for Bluetooth device operation"))
     }
 
     async fn set_one_adapter_power(&self, key: &str, powered: bool) -> Result<()> {
         let adapter = self.find_adapter(key).await?;
-        let _asked = self.management.expect_power(&[key.to_owned()], powered);
-        adapter
-            .set_powered(powered)
-            .await
-            .backend_context("set adapter power")?;
+        let asked = self.management.expect_power(&[key.to_owned()], powered);
+        let set = adapter.set_powered(powered).await;
+        asked.answered(set.backend_context("set adapter power"))?;
         if !powered {
             self.stop_discovery(Some(adapter.name())).await;
         }
@@ -440,8 +436,8 @@ impl BluezBackend {
         for adapter in &adapters {
             keys.push(adapter_key(adapter).await?);
         }
-        let _asked = self.management.expect_power(&keys, powered);
-        set_adapters_power(adapters, powered).await?;
+        let asked = self.management.expect_power(&keys, powered);
+        asked.answered(set_adapters_power(adapters, powered).await)?;
         self.update_rfkill(&before, powered);
         if !powered {
             self.stop_discovery(None).await;
@@ -750,7 +746,10 @@ impl BluetoothBackend for BluezBackend {
         }
         .execute(plan)
         .await;
-        drop(asked);
+        let done = match asked {
+            Some(asked) => asked.answered(done),
+            None => done,
+        };
         if let Err(error) = done {
             self.remember_what_is_true().await;
             return Err(error);
