@@ -25,7 +25,7 @@ pub enum Fact {
     None,
     /// A few words, in the colour of their tone.
     Text(SharedString, Tone),
-    /// How full something is, 0 to 1, and the same in words.
+    /// How full something is: the share of it, 0 to 1, and the same in words.
     Level(f32, SharedString),
     /// Something new, counted.
     Count(SharedString),
@@ -55,9 +55,9 @@ pub struct There {
 pub enum Work {
     /// It is busy and nobody knows for how long.
     Running,
-    /// This much is done, 0 to 1.
+    /// So much is done: the share of it, 0 to 1.
     Done(f32),
-    /// The same, but it does not go on now.
+    /// The same share, but it does not go on now.
     Stands(f32),
 }
 
@@ -401,13 +401,13 @@ impl RenderOnce for Row {
                     .into_any_element(),
             ),
             Fact::Text(text, tone) => Some(words(text, tone).into_any_element()),
-            Fact::Level(level, text) => Some(
+            Fact::Level(share, text) => Some(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(gauge(level, ink(Tone::Plain)))
+                    .child(gauge(share, ink(Tone::Plain)))
                     .child(words(text, Tone::Plain))
                     .into_any_element(),
             ),
@@ -547,7 +547,7 @@ impl RenderOnce for Row {
             .children(data.work.map(|work| {
                 let line = div().absolute().left(px(24.)).right(px(24.)).bottom(px(5.));
                 match work {
-                    Work::Done(done) | Work::Stands(done) => line.bottom(px(7.)).child(
+                    Work::Done(share) | Work::Stands(share) => line.bottom(px(7.)).child(
                         div()
                             .h(size::PROGRESS)
                             .rounded_full()
@@ -556,7 +556,7 @@ impl RenderOnce for Row {
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .w(relative(done.clamp(0., 1.)))
+                                    .w(relative(share.clamp(0., 1.)))
                                     .bg(match work {
                                         Work::Stands(_) => colours.ink_faint,
                                         _ => colours.accent,
@@ -638,7 +638,7 @@ fn arrow(left: bool, colour: Rgba) -> gpui::Div {
 }
 
 /// A small battery-shaped glyph.
-fn gauge(level: f32, ink: Rgba) -> impl IntoElement + use<> {
+fn gauge(share: f32, ink: Rgba) -> impl IntoElement + use<> {
     div()
         .w(px(22.))
         .h(px(10.))
@@ -650,7 +650,7 @@ fn gauge(level: f32, ink: Rgba) -> impl IntoElement + use<> {
         .child(
             div()
                 .h_full()
-                .w(relative(level.clamp(0.12, 1.)))
+                .w(relative(share.clamp(0.12, 1.)))
                 .rounded_full()
                 .bg(ink),
         )

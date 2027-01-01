@@ -33,7 +33,7 @@ pub enum Piece {
     Cut,
     /// The one before it goes into the one after it.
     Into,
-    /// How many seconds are left, and which share of all.
+    /// How many seconds are left, and which share of all, 0 to 1.
     Left(u32, f32),
     /// More of the same: `+2`.
     More(SharedString),

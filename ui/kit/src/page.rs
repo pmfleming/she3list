@@ -20,7 +20,7 @@ use crate::tokens::{Hue, TextSpec, radius, size, space, text};
 /// How full something is, with its picture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gauge {
-    /// 0 to 1, or nothing while nobody knows.
+    /// The share of it that is full, 0 to 1. Nothing while nobody knows.
     pub share: Option<f32>,
     /// What it is.
     pub art: Art,
