@@ -209,21 +209,43 @@ struct ProfileChange {
     written: Cell<bool>,
 }
 
-impl ProfileChange {
-    /// Returns whether to ask the device for its profile: the session manager has it in a
-    /// process of its own, and then PipeWire says only that something changed. The new value
-    /// never reaches those who subscribed to it.
-    fn info(&self, properties: Option<&DictRef>, write: impl FnOnce() -> Result<()>) -> bool {
-        if self.completion.failed() {
-            return false;
-        }
-        if let Some(properties) = told(properties) {
-            self.identified(properties, write);
-        }
-        self.written.get() && !self.completion.failed()
+/// What a change does with the device.
+trait ProfileDevice {
+    fn write(&self, profile: &[u8]) -> Result<()>;
+    /// It says its profile then, and not before.
+    fn ask(&self);
+}
+
+impl ProfileDevice for Device {
+    fn write(&self, profile: &[u8]) -> Result<()> {
+        let pod = pw::spa::pod::Pod::from_bytes(profile)
+            .context("decode serialized PipeWire profile parameter")?;
+        self.set_param(pw::spa::param::ParamType::Profile, 0, pod);
+        Ok(())
     }
 
-    fn identified(&self, properties: &DictRef, write: impl FnOnce() -> Result<()>) {
+    fn ask(&self) {
+        self.enum_params(0, Some(pw::spa::param::ParamType::Profile), 0, 1);
+    }
+}
+
+impl ProfileChange {
+    /// The session manager has the profile in a process of its own, and then PipeWire says
+    /// only that something changed. The new value never reaches those who subscribed to it,
+    /// so this asks.
+    fn info(&self, properties: Option<&DictRef>, device: &impl ProfileDevice) {
+        if self.completion.failed() {
+            return;
+        }
+        if let Some(properties) = told(properties) {
+            self.identified(properties, device);
+        }
+        if self.written.get() && !self.completion.failed() {
+            device.ask();
+        }
+    }
+
+    fn identified(&self, properties: &DictRef, device: &impl ProfileDevice) {
         if !device_properties_match(&self.target.adapter, &self.target.address, properties) {
             self.completion
                 .fail("PipeWire Bluetooth device changed identity");
@@ -232,7 +254,7 @@ impl ProfileChange {
         if self.written.get() {
             return;
         }
-        match write() {
+        match device.write(&self.bytes) {
             Ok(()) => self.written.set(true),
             Err(error) => self
                 .completion
@@ -269,17 +291,8 @@ fn apply_profile(
     let listener = device
         .add_listener_local()
         .info(move |info| {
-            let Some(device) = weak.upgrade() else {
-                return;
-            };
-            let ask = checked.info(info.props(), || {
-                let pod = pw::spa::pod::Pod::from_bytes(&checked.bytes)
-                    .context("decode serialized PipeWire profile parameter")?;
-                device.set_param(pw::spa::param::ParamType::Profile, 0, pod);
-                Ok(())
-            });
-            if ask {
-                device.enum_params(0, Some(pw::spa::param::ParamType::Profile), 0, 1);
+            if let Some(device) = weak.upgrade() {
+                checked.info(info.props(), &*device);
             }
         })
         .param(move |_, parameter, _, _, pod| applied.observe(parameter, pod))

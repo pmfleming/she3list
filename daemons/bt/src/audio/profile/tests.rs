@@ -1,8 +1,15 @@
-use super::parse_profile;
-use pipewire::spa::{
-    pod::{Object, Pod, Property, Value, serialize::PodSerializer},
-    sys,
-    utils::Id,
+use super::{
+    Cell, Completion, DeviceIdentity, ProfileChange, ProfileDevice, parse_profile,
+    profile_parameter,
+};
+use pipewire::{
+    main_loop::MainLoopRc,
+    spa::{
+        param::ParamType,
+        pod::{Object, Pod, Property, Value, serialize::PodSerializer},
+        sys,
+        utils::Id,
+    },
 };
 use std::io::Cursor;
 
@@ -98,13 +105,36 @@ fn profile_pods_expose_typed_metadata_and_reject_invalid_shapes() {
     assert!(parse_value(Value::Int(3)).is_none());
 }
 
+/// A device whose profile is in the process of the session manager.
+#[derive(Default)]
+struct MadeUp {
+    refuses: bool,
+    writes: Cell<u32>,
+    asked: Cell<bool>,
+}
+
+impl ProfileDevice for MadeUp {
+    fn write(&self, _: &[u8]) -> anyhow::Result<()> {
+        self.writes.set(self.writes.get() + 1);
+        anyhow::ensure!(!self.refuses, "write unavailable");
+        Ok(())
+    }
+    fn ask(&self) {
+        self.asked.set(true);
+    }
+}
+
+impl MadeUp {
+    /// It says the new profile, but only if it was asked.
+    fn answers(&self, change: &ProfileChange) {
+        if self.asked.take() {
+            change.observe(ParamType::Profile, Pod::from_bytes(&change.bytes));
+        }
+    }
+}
+
 #[test]
 fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyhow::Result<()> {
-    use super::{Cell, Completion, DeviceIdentity, ProfileChange, profile_parameter};
-    use pipewire::{
-        main_loop::MainLoopRc,
-        spa::{param::ParamType, pod::Pod},
-    };
     use std::time::Duration;
 
     crate::audio::initialize();
@@ -132,16 +162,12 @@ fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyh
         !change.completion.wait(deadline)?,
         "pre-write observation is not confirmation"
     );
-    let writes = Cell::new(0);
-    let write = || {
-        writes.set(writes.get() + 1);
-        Ok(())
-    };
-    change.info(None, write);
-    assert_eq!(writes.get(), 0);
-    change.info(Some(valid.dict()), write);
-    change.info(Some(valid.dict()), write);
-    assert_eq!(writes.get(), 1);
+    let device = MadeUp::default();
+    change.info(None, &device);
+    assert_eq!(device.writes.get(), 0);
+    change.info(Some(valid.dict()), &device);
+    change.info(Some(valid.dict()), &device);
+    assert_eq!(device.writes.get(), 1);
     change.observe(ParamType::EnumProfile, Some(matching));
     change.observe(ParamType::Profile, None);
     let other = profile_parameter(3)?;
@@ -149,38 +175,35 @@ fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyh
     assert!(!change.completion.wait(deadline)?);
     change.observe(ParamType::Profile, Some(matching));
     assert!(change.completion.wait(deadline)?);
-    change.info(Some(wrong.dict()), write);
-    change.info(Some(valid.dict()), write);
+    change.info(Some(wrong.dict()), &device);
+    change.info(Some(valid.dict()), &device);
     change.observe(ParamType::Profile, Some(matching));
     assert!(
         change.completion.failed(),
         "late identity failure overrides success"
     );
-    assert_eq!(writes.get(), 1);
+    assert_eq!(device.writes.get(), 1);
 
-    for (properties, write_ok, pre_failed, expected_writes) in [
-        (valid.dict(), false, false, 1),
-        (wrong.dict(), true, false, 0),
-        (valid.dict(), true, true, 0),
+    for (properties, refuses, pre_failed, expected_writes) in [
+        (valid.dict(), true, false, 1),
+        (wrong.dict(), false, false, 0),
+        (valid.dict(), false, true, 0),
     ] {
         let failed = new_change();
-        let attempts = Cell::new(0);
+        let device = MadeUp {
+            refuses,
+            ..MadeUp::default()
+        };
         if pre_failed {
             failed
                 .completion
                 .fail("core disconnected or target removed");
         }
-        failed.info(Some(properties), || {
-            attempts.set(attempts.get() + 1);
-            anyhow::ensure!(write_ok, "write unavailable");
-            Ok(())
-        });
-        failed.info(Some(valid.dict()), || {
-            attempts.set(attempts.get() + 1);
-            Ok(())
-        });
+        failed.info(Some(properties), &device);
+        failed.info(Some(valid.dict()), &device);
         failed.observe(ParamType::Profile, Some(matching));
-        assert_eq!(attempts.get(), expected_writes);
+        assert_eq!(device.writes.get(), expected_writes);
+        assert!(!device.asked.get());
         assert!(!failed.written.get());
         assert!(failed.completion.failed());
     }
@@ -192,9 +215,6 @@ fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyh
 /// before. That says nothing of which device it is, only that it is time to ask.
 #[test]
 fn a_profile_that_was_set_is_answered_as_a_success() -> anyhow::Result<()> {
-    use super::{Cell, Completion, DeviceIdentity, ProfileChange, profile_parameter};
-    use pipewire::{main_loop::MainLoopRc, spa::param::ParamType};
-
     crate::audio::initialize();
     let main_loop = MainLoopRc::new(None)?;
     let change = ProfileChange {
@@ -210,12 +230,17 @@ fn a_profile_that_was_set_is_answered_as_a_success() -> anyhow::Result<()> {
     };
     let unchanged = pipewire::properties::PropertiesBox::new();
     // Nothing is written to a device that has not said which one it is.
-    assert!(!change.info(Some(unchanged.dict()), || unreachable!()));
-    assert!(change.info(Some(whole.dict()), || Ok(())));
+    let device = MadeUp::default();
+    change.info(Some(unchanged.dict()), &device);
+    assert!(!device.asked.get());
+    change.info(Some(whole.dict()), &device);
     assert!(change.written.get());
+    // What it says so soon may still be the old one.
+    device.asked.set(false);
 
-    assert!(change.info(Some(unchanged.dict()), || unreachable!()));
-    change.observe(ParamType::Profile, Pod::from_bytes(&change.bytes));
+    change.info(Some(unchanged.dict()), &device);
+    device.answers(&change);
+    assert_eq!(device.writes.get(), 1);
     let deadline = std::time::Duration::from_secs(1);
     assert!(change.completion.wait(deadline)?);
     Ok(())
