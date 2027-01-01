@@ -171,18 +171,18 @@ line.ask_then::<Execute>(&params, patience, |answer| …, |line, update| …);
 
 ```rust
 // In the shell, once for each daemon. The daemons take few connections: share it.
-let clipboard = Daemon::start(Options::session(ClipDaemon)?, cx);
+let activity = Daemon::start(Options::session(ActivityDaemon)?, cx);
 
 // Where the panel's view is made. `tell` is the panel's own function for news.
 let view = cx.weak_entity();
 let tell = move |news, cx: &mut App| {
     let _ = view.update(cx, |view, cx| panel::tell(view, &news, cx));
 };
-let line: Line<ClipDaemon, News> = Line::new(&clipboard, tell, cx);
+let line: Line<ActivityDaemon, News> = Line::new(&activity, tell, cx);
 
 // In the source. Neither waits.
-line.follow(&[stream::HISTORY], Event::parse, |line, update| …);
-line.ask::<methods::HistoryRevision>(&params, Duration::from_secs(5), |result| Some(News::…));
+line.follow(&[stream::ACTIVITY], Event::parse, |line, update| …);
+line.ask::<activity::Refresh>(&params, Duration::from_secs(5), |result| Some(News::…));
 ```
 
 `ui/client-gpui/tests/source.rs` is a whole panel with such a source, to copy from.
@@ -193,8 +193,8 @@ GPUI's thread. A flood of events leaves time for everything else there.
 who answers it (`CallTo`), and `ask` and `Client::call` take no other:
 
 ```rust
-line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
-// error[E0277]: `BarDaemon` does not answer the method `clip_api::methods::HistoryRevision`
+line.ask::<bar_api::activity::Refresh>(&params, wait, |_| None);
+// error[E0277]: `BarDaemon` does not answer the method `bar_api::activity::Refresh`
 ```
 
 Bar's five daemons share one protocol and are five types: `bar_api::BarDaemon`,

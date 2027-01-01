@@ -1596,7 +1596,6 @@ dependencies = [
  "app-api",
  "async-io",
  "bar-api",
- "clip-api",
  "futures",
  "futures-lite",
  "log",
