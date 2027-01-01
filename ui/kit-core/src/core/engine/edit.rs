@@ -38,6 +38,20 @@ impl Engine {
         }
     }
 
+    /// Does the open edit show an old text that nobody typed? News have come, and
+    /// the text stayed in sight because it never changes beneath the caret.
+    fn is_old(&self) -> bool {
+        match (&self.edit, self.field) {
+            (Some(e), Some(i)) => match self.view.fields.get(i) {
+                Some(f) => {
+                    !e.typed && (f.control.value() != e.before || f.mixed != e.mixed.is_some())
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Remembers whether anything was typed into the open edit.
     pub(super) fn mark_typed(&mut self, typed: bool) {
         if let Some(e) = &mut self.edit {
@@ -245,8 +259,14 @@ impl Engine {
         }
     }
 
-    /// Enter: saves the open edit. It stays open if the service is busy.
+    /// Enter: saves the open edit. It stays open if the service is busy. An old
+    /// text that nobody typed is not saved: the field shows what it holds now, as
+    /// after Escape.
     pub(super) fn save(&mut self) {
+        if self.is_old() {
+            self.drop_edit();
+            return;
+        }
         let Some(place) = self.field else {
             return;
         };

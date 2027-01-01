@@ -110,6 +110,11 @@ a_text_that_is_looked_at_stays_when_news_come|behaviour|The same when nothing wa
 what_nobody_typed_is_not_kept_for_having_seen_news|behaviour|The same edit is then covered and comes back: now it shows the new value, and the panel is told that the old text is gone.
 escape_gives_several_values_if_the_field_has_come_to_stand_for_them|behaviour|The news are that the field stands for several values. Escape gives those, and after news of one value again that one.
 escape_gives_what_the_panel_has_set|behaviour|The panel sets the value of the field that is open. Escape gives that value.
+enter_never_saves_an_old_text_that_nobody_typed|behaviour|Nothing was typed, and a new value comes while the old text is in sight. Enter, Tab, Shift Tab and the panel's own wish to save all save nothing; the edit closes and the field shows the new value.
+an_old_text_that_nobody_typed_waits_for_nothing|behaviour|The same while the service is busy or the old text is wrong by now: Enter closes the edit all the same.
+enter_saves_nothing_if_the_field_has_come_to_stand_for_several_values|behaviour|The field comes to stand for several values, one of which is in sight. Enter does not give that one to all of them.
+enter_saves_what_was_typed_over_news|behaviour|What was typed is saved by the same four, also over a newer value.
+nobody_saves_an_old_text_that_nobody_typed|invariant|On made-up panels and sessions: from every state with an open edit in which nothing was typed, Enter, Tab, letting go and the panel's own wish to save never save another value than the one the field holds.
 a_touch_without_a_change_saves_nothing_over_news|behaviour|The hand touches a picture that the panel draws itself, news come, and it lets go without having changed anything. Nothing is saved, and the picture shows the new value.
 whatever_changes_an_open_edit_counts_as_typing|invariant|On made-up panels and sessions: whenever a step changes the value in an edit that stays open in the same drawing, the edit counts as typed afterwards, unless the panel set the value as saved.
 news_under_an_open_edit_are_what_escape_gives|behaviour|On made-up panels and sessions: news are laid over an open edit, and Escape then gives them, unless they are the very text that was typed.

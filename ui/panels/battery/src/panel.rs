@@ -1785,10 +1785,11 @@ impl Battery {
         };
         if let Some(why) = waits.filter(|_| is_own(id) || id == WARN) {
             // It stays in the hand. A field that waits (`Field::wait`) would do the same,
-            // but the engine keeps that as it was when the field was opened.
+            // but the engine keeps that as it was when the field was opened. The value is put
+            // in once the field is open, so that the engine knows it for one that was typed.
             let why = self.words.say(why);
             let said = self.say(why, Tone::Why);
-            return vec![Act::Put(id, value.clone()), Act::Edit(id, true), said];
+            return vec![Act::Edit(id, true), Act::Put(id, value.clone()), said];
         }
         self.open = None;
         self.held = None;

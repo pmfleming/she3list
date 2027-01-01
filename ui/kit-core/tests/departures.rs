@@ -829,6 +829,92 @@ fn a_text_that_is_looked_at_stays_when_news_come() {
     });
 }
 
+/// The keys that save what is open, and the panel that asks for it.
+fn saving() -> [Input; 4] {
+    let shift_tab = Input::Key(Press {
+        key: Key::Tab,
+        alt: false,
+        ctrl: false,
+        shift: true,
+        meta: false,
+    });
+    [
+        key(Key::Enter),
+        key(Key::Tab),
+        shift_tab,
+        Input::Act(Act::Save),
+    ]
+}
+
+/// Was nothing saved, and was the panel told that the edit is over?
+fn is_dropped(told: &[Effect]) -> bool {
+    told.contains(&Effect::Discarded(FIELD)) && !told.iter().any(|x| matches!(x, Effect::Save(..)))
+}
+
+/// Nothing was typed, and the field has come to hold another value than the one in
+/// sight. Enter closes the edit and the news show. The old text is saved by nobody.
+#[test]
+fn enter_never_saves_an_old_text_that_nobody_typed() {
+    news_under(false, holding(67), |e, draw| {
+        for input in saving() {
+            let mut e = e.clone();
+            let told = turn(&mut e, 3, input, draw);
+            assert!(is_dropped(&told), "{told:?}");
+            assert!(told.contains(&Effect::Changed(FIELD, text(67))));
+            assert_eq!((shown(&e), e.edit()), (Some(text(67)), None));
+            assert!(e.message().is_none());
+        }
+    });
+}
+
+/// It closes too if the service is busy or the old text is wrong by now: there is
+/// nothing to save, and so nothing to wait for or to refuse.
+#[test]
+fn an_old_text_that_nobody_typed_waits_for_nothing() {
+    let busy = Field {
+        wait: Some(NAME),
+        ..holding(65)
+    };
+    let draw = |state| covered_by(state, busy.clone());
+    let mut e = start(panel(true, false), &draw);
+    turn(&mut e, 1, press(), &draw);
+    turn(&mut e, 2, follow(holding(67)), &draw);
+    for act in [Act::Wrong(FIELD, false), Act::Wrong(FIELD, true)] {
+        let mut e = e.clone();
+        turn(&mut e, 3, Input::Act(act), &draw);
+        let told = turn(&mut e, 4, key(Key::Enter), &draw);
+        assert!(is_dropped(&told), "{told:?}");
+        assert_eq!((shown(&e), e.edit()), (Some(text(67)), None));
+    }
+}
+
+/// The news are that the field stands for several values, one of which is in sight.
+/// Nobody has asked for it to be given to all of them.
+#[test]
+fn enter_saves_nothing_if_the_field_has_come_to_stand_for_several_values() {
+    let several = |letter| Field {
+        mixed: true,
+        ..holding(letter)
+    };
+    news_under(false, several(65), |e, draw| {
+        let told = turn(e, 3, key(Key::Enter), draw);
+        assert!(is_dropped(&told), "{told:?}");
+        let mixed = e.view().fields.first().map(|f| f.mixed);
+        assert_eq!((shown(e), mixed), (Some(text(65)), Some(true)));
+    });
+}
+
+/// What was typed is saved, over the news too.
+#[test]
+fn enter_saves_what_was_typed_over_news() {
+    news_under(true, holding(67), |e, draw| {
+        for input in saving() {
+            let told = turn(&mut e.clone(), 3, input, draw);
+            assert!(told.contains(&Effect::Save(FIELD, text(66))));
+        }
+    });
+}
+
 /// But once it has been out of sight it shows the news, as nothing was typed.
 #[test]
 fn what_nobody_typed_is_not_kept_for_having_seen_news() {

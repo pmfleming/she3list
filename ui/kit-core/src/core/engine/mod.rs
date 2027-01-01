@@ -334,6 +334,24 @@ module_contract! {
 }
 
 module_contract! {
+    id = "kit.draft.enter",
+    promise = "In an open edit in which nothing was typed, neither Enter nor Tab nor the panel can save an old text: what they save is what the field holds now. If another value than that is in sight, Enter saves nothing and closes the edit, and the field shows what it holds now. This leaves out the short pause after a question, in which a second Enter does nothing.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field), Rest e → ¬ Asking e → e.edit = some d →
+            d.typed = false → e.field = some k → e.view.fields.val[k.val]? = some f → SavesEdit i →
+              Turn AnyDrawing NoAct now e i es e' →
+                (∀ id v, .Save id v ∈ es →
+                  id = f.id ∧ Shows e k v ∧ HoldsNow e k v ∧ f.mixed = false ∧ d.mixed = none) ∧
+                (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val → ¬ Shows e k (Began d) →
+                  e'.edit = none ∧ e'.field = some k ∧ (∀ id v, .Save id v ∉ es) ∧
+                    (CanShow e k (Began d) → Shows e' k (Began d)))
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
     id = "kit.draft.valid",
     promise = "What the user does never saves a value the field itself knows to be wrong. This takes the names of the fields in one drawing to be different.",
     statement = r#"

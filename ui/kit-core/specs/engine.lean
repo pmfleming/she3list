@@ -119,6 +119,12 @@ def Brings (e : core.engine.Engine) (n : core.field.Field) (v : core.field.Value
     core.engine.draw.Engine.kept e owner n.id settings = ok saved ∧
     (saved = some v ∨ (saved = none ∧ core.field.Control.value n.control = ok v))
 
+/-- This saves the open edit: Enter, Tab, Shift Tab, or the panel by itself. -/
+def SavesEdit : core.input.Input → Prop
+  | .Key press => press.alt = false ∧ (press.key = .Enter ∧ press.shift = false ∨ press.key = .Tab ∧ press.ctrl = false)
+  | .Act .Save => True
+  | _ => False
+
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=
   match e.focus with

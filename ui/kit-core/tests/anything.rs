@@ -961,6 +961,51 @@ fn news_under_an_open_edit_are_what_escape_gives() {
     });
 }
 
+/// An open edit in which nothing was typed is never saved with another value than
+/// the one its field holds, whatever the user or the panel does.
+#[test]
+fn nobody_saves_an_old_text_that_nobody_typed() {
+    let old = std::sync::atomic::AtomicU64::new(0);
+    walk(400_000, |before, _, _, _| {
+        let (Some(edit), Some(place)) = (before.edit(), before.field_place()) else {
+            return Ok(());
+        };
+        if edit.typed || before.awaits() != Awaits::Nothing {
+            return Ok(());
+        }
+        let Some(field) = before.view().fields.get(place) else {
+            return Ok(());
+        };
+        let holds = edit.mixed.clone().unwrap_or_else(|| edit.before.clone());
+        if field.control.value() != holds {
+            old.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        for input in [
+            key(Key::Enter),
+            key(Key::Tab),
+            Input::DragEnd,
+            Input::Act(Act::Save),
+        ] {
+            let told = before.clone().handle(0, input).effects;
+            for effect in &told {
+                let Effect::Save(id, value) = effect else {
+                    continue;
+                };
+                so(
+                    *id != field.id || *value == holds,
+                    &format!("{value:?} was saved, and the field holds {holds:?}"),
+                )?;
+                so(
+                    edit.mixed.is_none(),
+                    "one value was saved for several, and nobody has typed",
+                )?;
+            }
+        }
+        Ok(())
+    });
+    assert!(old.into_inner() > 100, "no old text was ever in sight");
+}
+
 // ---- the marker ----
 
 fn is_in_sight(e: &Engine) -> bool {
