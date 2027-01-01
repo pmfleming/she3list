@@ -27,7 +27,7 @@ pub use drawing::{
     under, wide,
 };
 pub use fitted::{Fitted, fit, scaled};
-pub use graph::{Chart, ChartData, Joined, Looked, Margins, Plan, Present, bands, low_high, trace};
-pub use label::{Area, Taken};
+pub use graph::{Chart, ChartData, Joined, Looked, Plan, Present, bands, low_high, trace};
+pub use label::{Area, Margins, Taken};
 pub use line::{Curve, curves};
 pub use scale::{Scale, at_least, extent, round_step, ticks};

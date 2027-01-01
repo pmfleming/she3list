@@ -3,11 +3,21 @@
 //!
 //! The times are far apart, so the line has a [`Ruler`] that is not even. A handle that
 //! never comes stands at the right end.
+//!
+//! [`Handles`] has all of its geometry, as plain functions that need no window. [`Lane`]
+//! draws it and is the field.
 
-use gpui::{Rgba, SharedString};
+use gpui::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString,
+    Styled as _, Window, div, px,
+};
 
-use crate::chart::{Area, From, Letters, Mark, Paint, Pen, Wide, slice};
+use crate::chart::{Area, Drawing, From, Letters, Mark, Paint, Pen, Wide, measured, slice};
+use crate::declare::{Component, Described, Kind, Reports};
 use crate::icons::Sign;
+use crate::reason::Reason;
+use crate::seam::{Id, Part, Reporter, Spot as On};
+use crate::theme::palette;
 use crate::tokens::Palette;
 
 /// How large the picture is.
@@ -91,11 +101,9 @@ pub struct Aside {
     pub wrong: bool,
 }
 
-/// The line with its handles.
+/// What a line holds: its handles and the parts between them.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Lane {
-    /// The sign before it.
-    pub sign: Sign,
+pub struct Handles {
     /// Its measure.
     pub ruler: Ruler,
     /// The signs and the colours of its three parts.
@@ -106,8 +114,33 @@ pub struct Lane {
     pub second: Option<Handle>,
     /// Said at the left, over the line.
     pub aside: Option<Aside>,
-    /// It does not count now.
-    pub off: bool,
+}
+
+/// What is drawn of a line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    /// Its handles.
+    Handles(Handles),
+    /// Only its edge and this sign, for a line that has no values of its own: the same as
+    /// another one's, or not known.
+    Empty(Sign),
+}
+
+/// The data of a line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneData {
+    /// Reported as [`Part::Field`], and as what is dragged.
+    pub id: Id,
+    /// What it sets, for assistive technology.
+    pub name: SharedString,
+    /// Its values in words, for the same.
+    pub value: SharedString,
+    /// Why it does not count now. It is drawn in grey then.
+    pub asleep: Option<Reason>,
+    /// The sign before it.
+    pub sign: Sign,
+    /// What is drawn of it.
+    pub shown: Shown,
 }
 
 /// The middles of two names over their places: they do not touch, and stay inside.
@@ -130,7 +163,7 @@ pub fn apart((first, second): (f32, f32), (wide, other): (f32, f32)) -> (f32, f3
     (one, two)
 }
 
-impl Lane {
+impl Handles {
     /// Where the handles are.
     pub fn places(&self) -> (f32, Option<f32>) {
         let at = |handle: &Handle| self.ruler.at(handle.at);
@@ -150,23 +183,13 @@ impl Lane {
         (far.min(near) <= NEAR).then_some(usize::from(second))
     }
 
-    /// Has the hand gone so far up or down that it lets the handle go?
-    pub fn is_beside(y: f32) -> bool {
-        !(-60. ..=SIZE.1 + 60.).contains(&y)
-    }
-
-    /// Everything that is drawn.
-    pub fn marks(&self, colours: &Palette, wide: Wide) -> Vec<Mark> {
+    /// Everything that is drawn of it, in grey if it `sleeps`.
+    fn marks(&self, sleeps: bool, colours: &Palette, wide: Wide) -> Vec<Mark> {
         let (high, middle) = (LINE.bottom - LINE.top, (LINE.top + LINE.bottom) / 2.);
         let (first, second) = self.places();
-        let quiet = |ink, off| if self.off { off } else { ink };
+        let quiet = |ink, off| if sleeps { off } else { ink };
         let end = second.unwrap_or(LINE.right);
-        let mut marks = vec![Mark::Sign(
-            self.sign,
-            (0., middle - 13.),
-            26.,
-            quiet(colours.ink_strong, colours.ink_faint),
-        )];
+        let mut marks = Vec::new();
         let parts = [(LINE.left, first), (first, end), (end, LINE.right)];
         let inside = [LINE.left, LINE.top, LINE.right - LINE.left, high];
         for ((from, to), (_, ink)) in parts.into_iter().zip(self.parts) {
@@ -176,7 +199,7 @@ impl Lane {
                 marks.push(Mark::Fill(part, paint));
             }
         }
-        if self.off {
+        if sleeps {
             marks.push(outline(colours));
         }
         for ((from, to), (sign, _)) in parts.into_iter().zip(self.parts) {
@@ -196,64 +219,70 @@ impl Lane {
             }
         };
         if let (Some(handle), Some(x)) = (&self.second, second) {
-            marks.extend(self.handle(handle, x, two, colours));
+            marks.extend(handle.marks((x, two), sleeps, colours));
         }
-        marks.extend(self.handle(&self.first, first, one, colours));
+        marks.extend(self.first.marks((first, one), sleeps, colours));
         if let Some(aside) = &self.aside {
-            marks.extend(self.beside(aside, colours));
+            marks.extend(aside.marks(sleeps, colours));
         }
         marks
     }
+}
 
-    fn ink(&self, wrong: bool, colours: &Palette) -> Rgba {
-        match (wrong, self.off) {
-            (true, _) => colours.error_soft,
-            (_, true) => colours.ink_strong,
-            _ => colours.ink,
-        }
+/// The colour of words over the line.
+fn ink(wrong: bool, sleeps: bool, colours: &Palette) -> Rgba {
+    match (wrong, sleeps) {
+        (true, _) => colours.error_soft,
+        (_, true) => colours.ink_strong,
+        _ => colours.ink,
     }
+}
 
-    fn handle(&self, handle: &Handle, x: f32, middle: f32, colours: &Palette) -> [Mark; 2] {
-        let (width, ink) = match (handle.held, self.off) {
+impl Handle {
+    /// Its stroke at `x`, and its name with its middle there.
+    fn marks(&self, (x, middle): (f32, f32), sleeps: bool, colours: &Palette) -> [Mark; 2] {
+        let (width, stroke) = match (self.held, sleeps) {
             (true, _) => (6., colours.accent_over),
             (_, true) => (4., colours.ink_faint),
             _ => (4., colours.ink),
         };
         let line = vec![(x, LINE.top - 9.), (x, LINE.bottom + 9.)];
-        let words = match (handle.wrong, handle.held) {
+        let words = match (self.wrong, self.held) {
             (false, true) => colours.accent_over,
-            (wrong, _) => self.ink(wrong, colours),
+            (wrong, _) => ink(wrong, sleeps, colours),
         };
         [
-            Mark::Line(line, Pen::new(width, ink)),
+            Mark::Line(line, Pen::new(width, stroke)),
             Mark::Words {
                 at: (middle, LINE.top - 18.),
                 from: From::Middle,
-                text: handle.name.clone(),
+                text: self.name.clone(),
                 letters: NAME,
                 ink: words,
             },
         ]
     }
+}
 
-    fn beside(&self, aside: &Aside, colours: &Palette) -> Vec<Mark> {
-        let ink = if self.off {
+impl Aside {
+    fn marks(&self, sleeps: bool, colours: &Palette) -> Vec<Mark> {
+        let quiet = if sleeps {
             colours.ink_faint
         } else {
             colours.ink_soft
         };
         let mut x = LINE.left + 2.;
         let mut marks = Vec::new();
-        for sign in &aside.signs {
-            marks.push(Mark::Sign(*sign, (x, 9.), 18., ink));
+        for sign in &self.signs {
+            marks.push(Mark::Sign(*sign, (x, 9.), 18., quiet));
             x += 23.;
         }
         marks.push(Mark::Words {
             at: (x + 2., LINE.top - 18.),
             from: From::Start,
-            text: aside.text.clone(),
+            text: self.text.clone(),
             letters: Letters::new(14., 620.),
-            ink: self.ink(aside.wrong, colours),
+            ink: ink(self.wrong, sleeps, colours),
         });
         marks
     }
@@ -266,15 +295,83 @@ fn outline(colours: &Palette) -> Mark {
     Mark::Frame(area, ROUND, Pen::dashes(1.4, (4., 5.), colours.outline))
 }
 
-/// A line that is the same as another one: only its edge, and a sign that says so.
-pub fn like_another(sign: Sign, same: Sign, colours: &Palette) -> Vec<Mark> {
-    let middle = (LINE.top + LINE.bottom) / 2.;
-    let across = (LINE.left + LINE.right) / 2.;
-    vec![
-        Mark::Sign(sign, (0., middle - 13.), 26., colours.ink_faint),
-        outline(colours),
-        Mark::Sign(same, (across - 12., middle - 12.), 24., colours.ink_faint),
-    ]
+/// Has the hand gone so far up or down that it lets the handle go?
+pub fn is_beside(y: f32) -> bool {
+    !(-60. ..=SIZE.1 + 60.).contains(&y)
+}
+
+impl LaneData {
+    /// Everything that is drawn, in pixels.
+    pub fn marks(&self, colours: &Palette, wide: Wide) -> Vec<Mark> {
+        let middle = (LINE.top + LINE.bottom) / 2.;
+        let sleeps = self.asleep.is_some();
+        let (ink, more) = match &self.shown {
+            Shown::Handles(handles) => {
+                let ink = match sleeps {
+                    true => colours.ink_faint,
+                    false => colours.ink_strong,
+                };
+                (ink, handles.marks(sleeps, colours, wide))
+            }
+            Shown::Empty(sign) => {
+                let corner = ((LINE.left + LINE.right) / 2. - 12., middle - 12.);
+                let sign = Mark::Sign(*sign, corner, 24., colours.ink_faint);
+                (colours.ink_faint, vec![outline(colours), sign])
+            }
+        };
+        let mut marks = vec![Mark::Sign(self.sign, (0., middle - 13.), 26., ink)];
+        marks.extend(more);
+        marks
+    }
+}
+
+/// A stretch of time with up to two handles on it. Draws a [`LaneData`]. The hand takes it
+/// anywhere on its picture; which handle that is, [`Handles::taken`] knows.
+#[derive(IntoElement)]
+pub struct Lane {
+    data: LaneData,
+    reporter: Reporter,
+}
+
+impl Lane {
+    /// It is as large as [`SIZE`].
+    pub fn new(data: LaneData, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            reporter: reporter.clone(),
+        }
+    }
+}
+
+impl Component for Lane {
+    type Data = LaneData;
+    const PURPOSE: &'static str =
+        "A long stretch of time with up to two handles: when one thing ends and the next begins.";
+    const SCENES: &'static [&'static str] = &["lanes"];
+
+    fn describe(data: &LaneData) -> Described {
+        Described::new(Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        })
+        .asleep(data.asleep.clone())
+        .reports(Reports::Press(Part::Field(data.id, On::Whole)))
+        .with_picture(data.id)
+    }
+}
+
+impl RenderOnce for Lane {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self.data);
+        let Self { data, reporter } = self;
+        let marks = data.marks(palette(cx), &measured(cx));
+        let place = div().id(("lane", data.id)).relative().flex_none();
+        let place = place.w(px(SIZE.0)).h(px(SIZE.1));
+        let place = place
+            .child(Drawing::new(marks))
+            .child(said.track(&reporter));
+        said.put_on(place, Some(&reporter))
+    }
 }
 
 #[cfg(test)]
@@ -293,21 +390,19 @@ mod tests {
         text.chars().count() as f32 * letters.size / 2.
     }
 
-    fn lane(first: u32, second: Option<u32>) -> Lane {
+    fn handles(first: u32, second: Option<u32>) -> Handles {
         let handle = |at: u32| Handle {
             at,
             name: at.to_string().into(),
             wrong: false,
             held: false,
         };
-        Lane {
-            sign: Sign::Clock,
+        Handles {
             ruler: RULER,
             parts: [Hue::Sage, Hue::Lilac, Hue::Teal].map(|hue| (Sign::Clock, hue.rgba())),
             first: handle(first),
             second: second.map(handle),
             aside: None,
-            off: false,
         }
     }
 
@@ -343,22 +438,22 @@ mod tests {
         /// `slider.grips.apart`, for the handles of a line.
         #[test]
         fn each_handle_is_taken_on_its_own_side(first in 1u32..5000, more in 0u32..5000) {
-            let lane = lane(first, Some(first + more));
-            let (one, two) = lane.places();
+            let handles = handles(first, Some(first + more));
+            let (one, two) = handles.places();
             let two = two.unwrap();
-            prop_assert_eq!(lane.taken((one - 9., 60.)), Some(0));
-            prop_assert_eq!(lane.taken((two + 9., 60.)), Some(1));
-            prop_assert_eq!(lane.taken((one, 5.)), None);
-            prop_assert!(!lane.marks(&DARK, &half).is_empty());
+            prop_assert_eq!(handles.taken((one - 9., 60.)), Some(0));
+            prop_assert_eq!(handles.taken((two + 9., 60.)), Some(1));
+            prop_assert_eq!(handles.taken((one, 5.)), None);
+            prop_assert!(!handles.marks(false, &DARK, &half).is_empty());
         }
     }
 
     #[test]
     fn nothing_is_taken_beside_a_handle() {
-        let lane = lane(40, None);
-        let (x, _) = lane.places();
-        assert_eq!(lane.taken((x, 60.)), Some(0));
-        assert_eq!(lane.taken((x + 27., 60.)), None);
-        assert!(Lane::is_beside(-61.) && Lane::is_beside(200.) && !Lane::is_beside(0.));
+        let handles = handles(40, None);
+        let (x, _) = handles.places();
+        assert_eq!(handles.taken((x, 60.)), Some(0));
+        assert_eq!(handles.taken((x + 27., 60.)), None);
+        assert!(is_beside(-61.) && is_beside(200.) && !is_beside(0.));
     }
 }

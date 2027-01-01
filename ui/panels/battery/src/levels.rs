@@ -6,10 +6,10 @@ use battery_core::levels::Line;
 use battery_core::model::Model;
 use battery_core::seam::{Does, Mode};
 use kit::Sign;
-use kit::chart::{Area, From, Letters, Mark, Paint, Pen, Wide};
+use kit::chart::{Area, From, Letters, Mark, Paint, Pen};
 use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, Palette};
-use kit::vessel::{self, Level, Stamp, Vessel, Zone as Part};
+use kit::vessel::{self, Level, Stamp, VesselData, Zone as Part};
 
 use crate::board::{Spot, WIDE, between, holds, tile, words};
 use crate::ids::{self, LIMITS, LOW, RESERVE_AT};
@@ -141,7 +141,7 @@ pub fn number_box(line: Line, rows: &Rows) -> Spot {
 pub fn places(model: &Model, id: FieldId, high: f32) -> Vec<(Line, Area)> {
     let rows = rows(model.has_several(), high);
     let lines = lines(model);
-    let charges: Vec<_> = lines.iter().map(|(_, at)| *at as f32).collect();
+    let charges: Vec<_> = lines.iter().map(|it| it.1).collect();
     let mut all = Vec::new();
     for ((line, _), areas) in lines
         .iter()
@@ -197,7 +197,7 @@ pub fn taken(model: &Model, id: FieldId, at: (f32, f32), high: f32) -> Option<Ta
     let charge = model.line_at(*line)?;
     Some(Taken::Line(
         *line,
-        at.1 - vessel::height(charge as f32, vessel::unit_in(high)),
+        at.1 - vessel::height(charge, vessel::unit_in(high)),
     ))
 }
 
@@ -211,17 +211,19 @@ pub fn mode_sign(mode: Mode) -> Sign {
 }
 
 /// The battery as the record has it, with the number in the hand.
-fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
+pub fn vessel(voice: Voice) -> Option<VesselData> {
+    let (model, high) = (voice.model, voice.high);
+    let rows = rows(model.has_several(), high);
     let battery = model.battery.as_ref()?;
     let levels = model.levels()?;
-    let at = |line| model.line_at(line).unwrap_or(0) as f32;
+    let at = |line| model.line_at(line).unwrap_or(0);
     let held = model.line_held();
     let count = model.limits_count();
     let reserve = model.reserve();
     let hibernates = reserve.is_some_and(|it| it.on) && !model.cannot_hibernate();
     let asked = count && model.holds().is_some();
     let level = |line, ink, on, asked| Level {
-        at: at(line),
+        charge: at(line),
         row: rows.of(line),
         ink,
         on,
@@ -250,24 +252,19 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
         }
     };
     part(levels.low.on, critical, low, sand, 0.5, 0.42);
-    part(levels.critical.on, 0., critical, CRITICAL, 0.6, 0.5);
-    part(hibernates, 0., hibernate, steel, 0.4, 0.75);
+    part(levels.critical.on, 0, critical, CRITICAL, 0.6, 0.5);
+    part(hibernates, 0, hibernate, steel, 0.4, 0.75);
     let holds = model.holds().filter(|_| count);
-    let holds = holds.map(|(resume, stop)| (resume as f32, stop as f32));
     let (from, to) = holds.unwrap_or((at(Line::Resume), at(Line::Stop)));
-    let share = if battery.percent as f32 >= to {
-        0.35
-    } else {
-        0.28
-    };
+    let share = if battery.percent >= to { 0.35 } else { 0.28 };
     part(count, from, to, Hue::Teal.rgba(), share, 0.);
     let mode = |level: battery_core::seam::Level| match level.does {
         Does::Use(mode) if level.on => Some(mode_sign(mode)),
         _ => None,
     };
-    let below = |edge: f32| if hibernates { hibernate.min(edge) } else { 0. };
+    let below = |edge: u32| if hibernates { hibernate.min(edge) } else { 0 };
     let mut stamps = Vec::new();
-    let mut stamp = |sign, from: f32, to: f32, aside| {
+    let mut stamp = |sign, from: u32, to: u32, aside| {
         if to > from {
             stamps.push(Stamp {
                 sign,
@@ -280,7 +277,7 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     if let Some(sign) = mode(levels.low) {
         stamp(
             sign,
-            critical.max(if hibernates { hibernate } else { 0. }),
+            critical.max(if hibernates { hibernate } else { 0 }),
             low,
             0.,
         );
@@ -288,14 +285,14 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     // Where both begin at one place their signs stand side by side.
     let both = hibernates && hibernate >= critical;
     if let Some(sign) = mode(levels.critical) {
-        let from = if both { 0. } else { below(critical) };
+        let from = if both { 0 } else { below(critical) };
         stamp(sign, from, critical, if both { -24. } else { 0. });
-        let aside = if both && critical >= 4. { 24. } else { 0. };
+        let aside = if both && critical >= 4 { 24. } else { 0. };
         if hibernates {
-            stamp(Sign::Flake, 0., hibernate, aside);
+            stamp(Sign::Flake, 0, hibernate, aside);
         }
     } else if hibernates {
-        stamp(Sign::Flake, 0., hibernate, 0.);
+        stamp(Sign::Flake, 0, hibernate, 0.);
     }
     let mut alarms = vec![
         level(Line::Low, sand, levels.low.on, false),
@@ -304,7 +301,9 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     if reserve.is_some() {
         alarms.push(level(Line::Hibernate, steel, hibernates, false));
     }
-    Some(Vessel {
+    Some(VesselData {
+        name: voice.say("Charge").into(),
+        value: format!("{}%", battery.percent).into(),
         unit: vessel::unit_in(high),
         charge: battery.percent,
         limits,
@@ -321,14 +320,11 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
 
 const NAME: Letters = Letters::new(14., 400.);
 
-/// The tile, the battery, and the names of its lines.
-pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> Vec<Mark> {
+/// The tile, and the names of the lines of the battery.
+pub fn ground(voice: Voice, colours: &Palette) -> Vec<Mark> {
     let model = voice.model;
     let rows = rows(model.has_several(), voice.high);
     let mut marks = vec![tile([0., 0., WIDE, voice.high], colours)];
-    if let Some(vessel) = vessel(model, &rows, voice.high) {
-        marks.extend(vessel.marks(colours, wide));
-    }
     let count = model.limits_count();
     let quiet = |hue: Hue| if count { hue.rgba() } else { colours.ink_faint };
     let names = [

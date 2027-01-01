@@ -6,11 +6,13 @@ use battery_core::idle::{Hand, Pair, STEPS, pair, stands, total};
 use battery_core::model::{Kind, Model};
 use battery_core::seam::{Can, Lid, Rest, Want};
 use battery_core::show::Why;
-use gpui::Rgba;
+use gpui::{Rgba, SharedString};
 use kit::Sign;
 use kit::chart::{From, Letters, Mark, Wide};
-use kit::lane::{self, Aside, Handle, Lane, Ruler, like_another};
+use kit::lane::{self, Aside, Handle, Handles, LaneData, Ruler, Shown};
 use kit::letters::first;
+use kit::reason::Reason;
+use kit::seam::Id;
 use kit::theme::mix;
 use kit::tokens::{Hue, Palette};
 
@@ -116,8 +118,8 @@ pub fn is_twin(model: &Model) -> bool {
     model.battery.is_some() && same
 }
 
-/// A line. `off` says that it does not count.
-pub fn lane(voice: Voice, plugged: bool, off: bool, colours: &Palette) -> Option<Lane> {
+/// What a line holds, if its times are known.
+pub fn handles(voice: Voice, plugged: bool, colours: &Palette) -> Option<Handles> {
     let model = voice.model;
     let held = match &model.draft {
         Some(Draft::Idle(draft)) if draft.plugged == plugged => Some(draft),
@@ -150,7 +152,7 @@ pub fn lane(voice: Voice, plugged: bool, off: bool, colours: &Palette) -> Option
             voice.briefly(time)
         }
     };
-    let handles = Handle {
+    let suspends = Handle {
         at: at(on.suspend),
         name: minutes(first, wrong).into(),
         wrong,
@@ -179,39 +181,46 @@ pub fn lane(voice: Voice, plugged: bool, off: bool, colours: &Palette) -> Option
         wrong,
     });
     let part = |sign, hue: Hue, share| (sign, mix(hue.rgba(), share, colours.card));
-    Some(Lane {
-        sign: if plugged { Sign::Plug } else { Sign::Cell },
+    Some(Handles {
         ruler: RULER,
         parts: [
             part(Sign::Cup, Hue::Sage, 0.34),
             part(Sign::Moon, Hue::Lilac, 0.52),
             part(Sign::Flake, Hue::Teal, 0.48),
         ],
-        first: handles,
+        first: suspends,
         second,
         aside,
-        off,
     })
 }
 
-/// The picture of a line.
-pub fn marks(voice: Voice, plugged: bool, off: bool, colours: &Palette, w: Wide) -> Vec<Mark> {
-    if plugged && is_twin(voice.model) {
-        return like_another(Sign::Plug, Sign::Linked, colours);
-    }
-    if voice.model.times().is_none() {
+/// A line as it is drawn. `field` is its field: its number, its name, its times in words,
+/// and why it does not count now.
+pub fn lane(
+    voice: Voice,
+    plugged: bool,
+    (id, name, value, asleep): (Id, SharedString, SharedString, Option<Reason>),
+    colours: &Palette,
+) -> LaneData {
+    let shown = if plugged && is_twin(voice.model) {
+        Shown::Empty(Sign::Linked)
+    } else {
         // Nobody knows them, which is not the same as never.
-        let sign = if plugged { Sign::Plug } else { Sign::Cell };
-        return like_another(sign, Sign::Moon, colours);
+        handles(voice, plugged, colours).map_or(Shown::Empty(Sign::Moon), Shown::Handles)
+    };
+    LaneData {
+        id,
+        name,
+        value,
+        asleep,
+        sign: if plugged { Sign::Plug } else { Sign::Cell },
+        shown,
     }
-    let lane = lane(voice, plugged, off, colours);
-    lane.map_or_else(Vec::new, |lane| lane.marks(colours, w))
 }
 
 /// Which handle is taken there.
 pub fn taken(voice: Voice, plugged: bool, colours: &Palette, at: (f32, f32)) -> Option<Hand> {
-    let lane = lane(voice, plugged, false, colours)?;
-    Some(match lane.taken(at)? {
+    Some(match handles(voice, plugged, colours)?.taken(at)? {
         0 => Hand::Suspend,
         _ => Hand::Hibernate,
     })

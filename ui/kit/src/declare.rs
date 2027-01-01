@@ -684,6 +684,7 @@ pub fn components() -> Vec<Declared> {
         Declared::of::<head::ListHead>(),
         Declared::of::<head::PageBody>(),
         Declared::of::<head::PageHead>(),
+        Declared::of::<lane::Lane>(),
         Declared::of::<lines::ClockLine>(),
         Declared::of::<lines::KeysLine>(),
         Declared::of::<lines::KnownLine>(),
@@ -718,6 +719,8 @@ pub fn components() -> Vec<Declared> {
         Declared::of::<tiles::Tiles>(),
         Declared::of::<tip::Tip>(),
         Declared::of::<toast::Toast>(),
+        Declared::of::<vessel::Grips>(),
+        Declared::of::<vessel::Vessel>(),
     ]
 }
 
@@ -727,7 +730,12 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ("assets.rs", "the font and the pictures, as GPUI loads them"),
     ("behind.rs", "what lies behind a question"),
     ("buffer.rs", "the text of a text field, without a window"),
-    ("chart/label.rs", "room for words on a chart"),
+    (
+        "chart/ahead.rs",
+        "what comes after the last value of a chart",
+    ),
+    ("chart/bars.rs", "a second measure on a chart"),
+    ("chart/label.rs", "room for words on a chart, and around it"),
     ("chart/line.rs", "a line through values"),
     ("chart/mod.rs", "the names of the charts"),
     ("chart/scale.rs", "values as places"),
@@ -738,6 +746,7 @@ pub const NO_COMPONENTS: &[(&str, &str)] = &[
     ),
     ("drawn.rs", "what was drawn, for tests"),
     ("icons.rs", "the signs and the pictures of the design"),
+    ("letters.rs", "letters as they are seen"),
     ("lib.rs", "the names of the kit"),
     ("reason.rs", "why something sleeps"),
     ("seam.rs", "what the kit reports"),

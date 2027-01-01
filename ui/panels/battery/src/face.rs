@@ -17,6 +17,7 @@ use gpui::{
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
 use kit::declare::{Described, Kind as Told, Reports};
 use kit::head::Tile as HeadTile;
+use kit::lane::{self, Lane};
 use kit::page::Stand as Places;
 use kit::question::Piece;
 use kit::reason::Reason;
@@ -26,7 +27,7 @@ use kit::status::Tone;
 use kit::theme::palette;
 use kit::tip::Tip;
 use kit::tokens::{Hue, Palette};
-use kit::vessel::{Grips, GripsData};
+use kit::vessel::{Grips, GripsData, Vessel};
 use kit::{Art, Cell, Fill, Icon, Sign};
 use kit_core::core::engine::Engine;
 use kit_core::core::field::{Control, Field};
@@ -477,7 +478,7 @@ impl Looks for Battery {
         look.height = match id {
             MOMENT => history::chart_at(self.high.get())[3],
             APPS => energy::apps_at(self.high.get())[3],
-            ON_BATTERY | PLUGGED => kit::lane::SIZE.1,
+            ON_BATTERY | PLUGGED => lane::SIZE.1,
             _ => look.height,
         };
         look
@@ -707,9 +708,8 @@ impl Looks for Battery {
             }
             ON_BATTERY | PLUGGED => {
                 let plugged = id == PLUGGED;
-                let marks = sleep::marks(voice, plugged, field.off, colours, &wide);
-                let place = drawn(marks, kit::lane::SIZE);
-                dragged(Told::Slider { name, value }, id, asleep, reporter, place)
+                let data = sleep::lane(voice, plugged, (id.0, name, value, asleep), colours);
+                Lane::new(data, reporter).into_any_element()
             }
             _ => {
                 let how = Boxed {
@@ -752,8 +752,12 @@ impl Looks for Battery {
             cuts = cut;
             marks
         };
+        let mut vessel = None;
         let marks = match (self.model.page, row) {
-            (Sheet::Levels, _) => levels::ground(voice, colours, &wide),
+            (Sheet::Levels, _) => {
+                vessel = levels::vessel(voice).map(Vessel::new);
+                levels::ground(voice, colours)
+            }
             (Sheet::Used, _) => match self.model.sums() {
                 Sums::Known(sum) => energy::ground(voice, sum, colours, &wide),
                 _ => Vec::new(),
@@ -770,6 +774,7 @@ impl Looks for Battery {
             }
         };
         let place = div().relative().size_full().child(Drawing::new(marks));
+        let place = place.children(vessel);
         place.children(tips(cuts)).into_any_element()
     }
 

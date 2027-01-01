@@ -9,7 +9,7 @@ use gpui::{
 use super::ahead::{Ahead, Place, Way};
 use super::bars::{Bars, Upright};
 use super::drawing::{From, Letters, Mark, Paint, Pen, Spot, Wide, paint, under, wide};
-use super::label::{Area, Taken};
+use super::label::{Area, Margins, Taken};
 use super::line::{Curve, curves};
 use super::scale::{Scale, at_least, extent};
 use crate::declare::{Component, Described, Kind, Reports};
@@ -60,21 +60,6 @@ pub struct Looked {
     pub at: (f64, f64),
     /// The other end of an upright stroke.
     pub from: Option<f64>,
-}
-
-/// Room around the ground, and what is on it. Without one a chart finds its own.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Margins {
-    /// At the left, for the names of the heights.
-    pub left: f32,
-    /// Above.
-    pub top: f32,
-    /// At the right, after what comes.
-    pub right: f32,
-    /// At the foot, for the names of the times.
-    pub foot: f32,
-    /// For what comes, between the ground and the right margin.
-    pub ahead: f32,
 }
 
 /// The data of a chart.
@@ -594,7 +579,7 @@ impl Component for Chart {
     type Data = ChartData;
     const PURPOSE: &'static str =
         "One kind of value over time, or over anything else that goes on to the right.";
-    const SCENES: &'static [&'static str] = &["charts"];
+    const SCENES: &'static [&'static str] = &["charts", "histories"];
 
     fn describe(data: &ChartData) -> Described {
         Described::new(Kind::Picture {

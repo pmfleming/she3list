@@ -12,9 +12,11 @@ use gpui::{
 use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
+use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
+use kit::lane::{self, Lane, LaneData, Shown};
 use kit::list::{Item, List, show_row};
 use kit::row::RowData;
 use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
@@ -25,6 +27,7 @@ use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
 use kit::tokens::Hue;
+use kit::vessel::{Grips, GripsData};
 use kit::{Art, Sign};
 
 type Draw = Box<dyn Fn(&Reporter, &mut Window, &mut App) -> AnyElement>;
@@ -439,6 +442,88 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
         [Part::Search, Part::Field(7, Spot::Whole)],
         "the end comes first"
     );
+}
+
+/// Two fields lie on one picture: each hears only of its own places, and for both the hand
+/// is counted from the corner of the picture.
+#[gpui::test]
+fn the_hand_takes_a_field_only_at_its_places_on_a_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let place = |left: f32, top: f32| Area {
+            left,
+            top,
+            right: left + 40.,
+            bottom: top + 20.,
+        };
+        let grips = |id, top| GripsData {
+            id,
+            name: format!("Example {id}").into(),
+            value: "5%".into(),
+            asleep: (id == 2).then(|| because!("Not now").into()),
+            editing: false,
+            seat: place(200., top),
+            places: vec![place(0., top), place(100., top)],
+            whole: (300., 400.),
+        };
+        let picture = div().absolute().left(px(50.)).top(px(30.));
+        let picture = picture.w(px(300.)).h(px(400.));
+        let fields = [grips(1, 20.), grips(2, 60.)];
+        let fields = fields.map(|it| Grips::new(it, reporter));
+        picture.children(fields).into_any_element()
+    });
+    press(cx, "grip-1-0");
+    press(cx, "grip-2-1");
+    let whole = |id| Part::Field(id, Spot::Whole);
+    assert_eq!(presses(&heard), [whole(1), whole(2)]);
+    let grabs = |heard: &Heard| {
+        let heard = heard.borrow();
+        let grabs = heard.iter().filter_map(|it| match it {
+            Event::Grab(id, track, at) => Some((*id, track.grip(*at))),
+            _ => None,
+        });
+        grabs.collect::<Vec<_>>()
+    };
+    let taken = grabs(&heard);
+    let taken: Vec<_> = taken
+        .iter()
+        .map(|(id, grip)| (*id, grip.x, grip.y))
+        .collect();
+    assert_eq!(taken, [(1, 20, 30), (2, 120, 70)]);
+    heard.borrow_mut().clear();
+    // Between them there is nothing, and the pointer is told of where it is.
+    cx.simulate_click(point(px(120.), px(60.)), Modifiers::default());
+    assert_eq!(*heard.borrow(), []);
+    let over = point(px(50. + 110.), px(30. + 65.));
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    let pointed = heard.borrow().iter().any(|it| match it {
+        Event::Over(2, track, at) => (track.grip(*at).x, track.grip(*at).y) == (110, 65),
+        _ => false,
+    });
+    assert!(pointed, "{:?}", heard.borrow());
+}
+
+/// Anywhere on its picture, also while it sleeps.
+#[gpui::test]
+fn the_hand_takes_a_line_of_time_anywhere(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let data = LaneData {
+            id: 3,
+            name: "Example".into(),
+            value: "5 min".into(),
+            asleep: Some(because!("Not now").into()),
+            sign: Sign::Cell,
+            shown: Shown::Empty(Sign::Linked),
+        };
+        Lane::new(data, reporter).into_any_element()
+    });
+    let corner = point(px(lane::SIZE.0 - 4.), px(4.));
+    cx.simulate_click(corner, Modifiers::default());
+    assert_eq!(presses(&heard), [Part::Field(3, Spot::Whole)]);
+    let grabbed = heard
+        .borrow()
+        .iter()
+        .any(|it| matches!(it, Event::Grab(3, track, _) if track.picture));
+    assert!(grabbed);
 }
 
 struct Typing {

@@ -26,7 +26,7 @@ use frame::parts::*;
 use frame::text::{folded, folded_letters};
 use frame::words::{Instead, Words};
 use kit::because;
-use kit::lane::Lane;
+use kit::lane;
 use kit::reason::Reason;
 use kit::seam::Grip as Over;
 use kit::tokens::DARK;
@@ -1880,7 +1880,7 @@ impl Battery {
                     vessel::unit_in(self.high.get()),
                 ));
             }
-            Some(Held::Handle(_)) if Lane::is_beside(at.1) => self.model.put_back(),
+            Some(Held::Handle(_)) if lane::is_beside(at.1) => self.model.put_back(),
             Some(Held::Handle(off)) => {
                 self.model.drag_idle(sleep::step_at(at.0 - off));
             }
@@ -1899,8 +1899,8 @@ impl Battery {
                 let Some(hand) = sleep::taken(voice, plugged, &DARK, at) else {
                     return Held::Dead;
                 };
-                let lane = sleep::lane(voice, plugged, false, &DARK);
-                let (one, two) = lane.map_or((at.0, None), |it| it.places());
+                let handles = sleep::handles(voice, plugged, &DARK);
+                let (one, two) = handles.map_or((at.0, None), |it| it.places());
                 let x = match hand {
                     Hand::Suspend => one,
                     Hand::Hibernate => two.unwrap_or(one),

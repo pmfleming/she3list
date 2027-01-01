@@ -5,16 +5,15 @@ use gpui::{
     AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
     px,
 };
-use kit::chart::{
-    Ahead, Bars, Chart, ChartData, Drawing, Joined, Looked, Margins, Mile, Present, wide,
-};
-use kit::lane::{self, Aside, Handle, Lane, Ruler, like_another};
+use kit::because;
+use kit::chart::{Ahead, Area, Bars, Chart, ChartData, Joined, Looked, Margins, Mile, Present};
+use kit::lane::{Aside, Handle, Handles, Lane, LaneData, Ruler, Shown};
 use kit::question::{Picture, Piece};
 use kit::seam::Reporter;
 use kit::theme::{mix, palette};
 use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, radius};
-use kit::vessel::{Level, Stamp, UNIT, Vessel, Zone, unit_in};
+use kit::vessel::{Grips, GripsData, Level, Stamp, UNIT, Vessel, VesselData, Zone, grips, unit_in};
 use kit::{Art, Cell, Fill, Sign};
 
 use crate::scenes::sheet;
@@ -122,6 +121,7 @@ pub fn histories(_: &mut Window, cx: &mut App) -> AnyElement {
         ..present
     });
     let two = ChartData {
+        name: "How full it was, and will be".into(),
         present,
         looked: Some(Looked {
             at: (-2.6, 66.),
@@ -140,9 +140,9 @@ pub fn histories(_: &mut Window, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn level(at: f32, row: f32, ink: gpui::Rgba) -> Level {
+fn level(charge: u32, row: f32, ink: gpui::Rgba) -> Level {
     Level {
-        at,
+        charge,
         row,
         ink,
         on: true,
@@ -151,8 +151,9 @@ fn level(at: f32, row: f32, ink: gpui::Rgba) -> Level {
     }
 }
 
-/// A battery with its levels: as they are, and while others are asked for.
-pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
+/// A battery with its levels: as they are, with the places where the hand takes one of them,
+/// and while others are asked for.
+pub fn levels(_: &mut Window, cx: &mut App) -> AnyElement {
     let colours = *palette(cx);
     let zone = |from, to, ink, share, dark| Zone {
         from,
@@ -163,42 +164,44 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
     };
     let sand = Hue::Sand.rgba();
     let steel = Hue::Steel.rgba();
-    let one = Vessel {
+    let one = VesselData {
+        name: "Battery".into(),
+        value: "64%".into(),
         unit: UNIT,
         charge: 64,
         limits: vec![
-            level(80., 42., Hue::Teal.rgba()),
-            level(70., 88., Hue::Sage.rgba()),
+            level(80, 42., Hue::Teal.rgba()),
+            level(70, 88., Hue::Sage.rgba()),
         ],
         alarms: vec![
-            level(22., 326., sand),
+            level(22, 326., sand),
             Level {
                 held: true,
-                ..level(10., 424., CRITICAL)
+                ..level(10, 424., CRITICAL)
             },
-            level(8., 524., steel),
+            level(8, 524., steel),
         ],
         zones: vec![
-            zone(10., 22., sand, 0.5, 0.42),
-            zone(0., 10., CRITICAL, 0.6, 0.5),
-            zone(0., 8., steel, 0.4, 0.75),
-            zone(70., 80., Hue::Teal.rgba(), 0.28, 0.),
+            zone(10, 22, sand, 0.5, 0.42),
+            zone(0, 10, CRITICAL, 0.6, 0.5),
+            zone(0, 8, steel, 0.4, 0.75),
+            zone(70, 80, Hue::Teal.rgba(), 0.28, 0.),
         ],
         stamps: vec![
             Stamp {
                 sign: Sign::Scales,
-                from: 10.,
-                to: 22.,
+                from: 10,
+                to: 22,
                 aside: 0.,
             },
             Stamp {
                 sign: Sign::Flake,
-                from: 0.,
-                to: 8.,
+                from: 0,
+                to: 8,
                 aside: 24.,
             },
         ],
-        shut: Some(80.),
+        shut: Some(80),
         holds: Vec::new(),
     };
     let asked = |level: Level| Level {
@@ -207,34 +210,54 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
     };
     let off = |level: Level| Level { on: false, ..level };
     // The second one as on a low screen.
-    let two = Vessel {
+    let two = VesselData {
+        name: "Battery on a low screen".into(),
+        value: "88%".into(),
         unit: unit_in(459.),
         charge: 88,
         limits: vec![
-            asked(level(75., 42., Hue::Teal.rgba())),
-            asked(level(60., 88., Hue::Sage.rgba())),
+            asked(level(75, 42., Hue::Teal.rgba())),
+            asked(level(60, 88., Hue::Sage.rgba())),
         ],
         alarms: vec![
-            off(level(20., 326., sand)),
-            off(level(20., 424., CRITICAL)),
-            off(level(4., 524., steel)),
+            off(level(20, 326., sand)),
+            off(level(20, 424., CRITICAL)),
+            off(level(4, 524., steel)),
         ],
-        shut: Some(90.),
-        holds: vec![90., 85.],
-        ..Vessel::default()
+        shut: Some(90),
+        holds: vec![90, 85],
+        ..VesselData::default()
     };
-    let wide = |text: &str, letters| wide(text, letters, window);
-    let marks = [one, two].map(|it| it.marks(&colours, &wide));
-    let place = |marks| {
-        let place = div().flex_1().h(px(600.)).rounded(radius::CORNER);
-        place.bg(colours.tile).child(Drawing::new(marks))
+    // The one that is in the hand. Nothing is seen of what lies over it.
+    let high = 600.;
+    let critical = grips(&[80, 70, 22, 10, 8], UNIT).swap_remove(3);
+    let critical = GripsData {
+        id: 1,
+        name: "Critical level".into(),
+        value: "10%".into(),
+        asleep: None,
+        editing: true,
+        seat: Area {
+            left: 208.,
+            top: 406.,
+            right: 268.,
+            bottom: 442.,
+        },
+        places: critical,
+        whole: (300., high),
     };
-    let both = div().flex().gap(px(12.)).children(marks.map(place));
+    let place = |vessel| {
+        let place = div().relative().flex_1().h(px(high));
+        let place = place.rounded(radius::CORNER).bg(colours.tile);
+        place.child(Vessel::new(vessel))
+    };
+    let one = place(one).child(Grips::new(critical, &Reporter::none()));
+    let both = div().flex().gap(px(12.)).child(one).child(place(two));
     sheet(cx).child(both).into_any_element()
 }
 
 /// Lines of time with handles on them, and small batteries.
-pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
     const RULER: Ruler = Ruler {
         stops: &[(0, 0.), (30, 30.), (120, 56.), (720, 89.)],
         last: (10_080, 97.),
@@ -247,8 +270,7 @@ pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
         wrong: false,
         held: false,
     };
-    let both = Lane {
-        sign: Sign::Cell,
+    let both = Handles {
         ruler: RULER,
         parts: [
             part(Sign::Cup, Hue::Sage, 0.34),
@@ -261,9 +283,8 @@ pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
             ..handle(120, "2 h")
         }),
         aside: None,
-        off: false,
     };
-    let near = Lane {
+    let near = Handles {
         first: Handle {
             wrong: true,
             ..handle(690, "11:30 h")
@@ -271,7 +292,7 @@ pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
         second: Some(handle(0, "Never")),
         ..both.clone()
     };
-    let never = Lane {
+    let never = Handles {
         first: handle(0, "Never"),
         second: None,
         aside: Some(Aside {
@@ -281,19 +302,31 @@ pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
         }),
         ..both.clone()
     };
-    let off = Lane {
-        off: true,
-        ..both.clone()
+    let lane = |id, name: &'static str, value: &'static str, shown| LaneData {
+        id,
+        name: name.into(),
+        value: value.into(),
+        asleep: None,
+        sign: Sign::Cell,
+        shown,
     };
-    let wide = |text: &str, letters| wide(text, letters, window);
-    let mut marks: Vec<_> = [both, near, never, off]
-        .map(|it| it.marks(&colours, &wide))
-        .into();
-    marks.push(like_another(Sign::Plug, Sign::Linked, &colours));
-    let line = |marks| {
-        let line = div().flex_none().w(px(lane::SIZE.0)).h(px(lane::SIZE.1));
-        line.child(Drawing::new(marks))
+    let off = LaneData {
+        asleep: Some(because!("Only the lid does it").into()),
+        ..lane(4, "Off", "30 min, 2 h", Shown::Handles(both.clone()))
     };
+    let same = LaneData {
+        asleep: Some(because!("Same as on battery").into()),
+        sign: Sign::Plug,
+        ..lane(5, "The same", "30 min, 2 h", Shown::Empty(Sign::Linked))
+    };
+    let all = [
+        lane(1, "On battery", "30 min, 2 h", Shown::Handles(both)),
+        lane(2, "Late", "11:30 h", Shown::Handles(near)),
+        lane(3, "Never", "Never", Shown::Handles(never)),
+        off,
+        same,
+    ];
+    let none = Reporter::none();
     let cell = |percent, fill, charges, name: &'static str| {
         let cell = Cell {
             percent,
@@ -313,7 +346,7 @@ pub fn lanes(window: &mut Window, cx: &mut App) -> AnyElement {
     let card = div().flex().flex_col().p(px(12.)).gap(px(4.));
     let card = card.rounded(radius::CORNER).bg(colours.card);
     sheet(cx)
-        .child(card.children(marks.into_iter().map(line)))
+        .child(card.children(all.map(|it| Lane::new(it, &none))))
         .child(Picture { pieces, big: false })
         .into_any_element()
 }

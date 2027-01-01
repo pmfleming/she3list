@@ -7,13 +7,14 @@ use gpui::{
 use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
-use kit::chart::{Chart, ChartData, Drawing, Fitted};
+use kit::chart::{Area, Chart, ChartData, Drawing, Fitted};
 use kit::chip::{Badge, Chip};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::declare::{Component, Described, Kind, Reports, State, Typed, components};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead, Tile};
+use kit::lane::{Handle, Handles, Lane, LaneData, Ruler, Shown};
 use kit::lines::{
     ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine, LogLine, Note, ReadLine,
 };
@@ -21,6 +22,7 @@ use kit::list::{Item, List};
 use kit::page::{Gauge, Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, Stand, StandIn};
 use kit::picture::{Artwork, Cover};
 use kit::question::{Picture, Question};
+use kit::reason::Reason;
 use kit::ring::Ring;
 use kit::row::{Chosen, Heading, Row, RowData, Work};
 use kit::scroll::ScrollArea;
@@ -37,6 +39,7 @@ use kit::tiles::{Strip, TileData, Tiles};
 use kit::tip::Tip;
 use kit::toast::{Toast, ToastData};
 use kit::tokens::Hue;
+use kit::vessel::{Grips, GripsData, Vessel, VesselData};
 use kit::{Art, Sign};
 
 type Draw = dyn Fn(&Reporter, &mut App) -> Vec<AnyElement>;
@@ -376,6 +379,114 @@ fn a_value_on_a_line_is_told_in_words(cx: &mut TestAppContext) {
             "Slider label=Loudness value= description=Several values",
             "Slider label=Charge value=20% to 80%",
             "Slider label=Place value=1:20",
+        ]
+    );
+}
+
+fn lane(id: Id, asleep: Option<Reason>, shown: Shown) -> LaneData {
+    LaneData {
+        id,
+        name: format!("Idle {id}").into(),
+        value: "30 min, 2 h".into(),
+        asleep,
+        sign: Sign::Cell,
+        shown,
+    }
+}
+
+fn handles() -> Handles {
+    let handle = |at, name: &'static str| Handle {
+        at,
+        name: name.into(),
+        wrong: false,
+        held: false,
+    };
+    Handles {
+        ruler: Ruler {
+            stops: &[(0, 0.), (60, 50.)],
+            last: (600, 90.),
+        },
+        parts: [Hue::Sage, Hue::Lilac, Hue::Teal].map(|hue| (Sign::Clock, hue.rgba())),
+        first: handle(30, "30 min"),
+        second: Some(handle(120, "2 h")),
+        aside: None,
+    }
+}
+
+/// Also when it is the same as another line, and only its edge is drawn.
+#[gpui::test]
+fn a_line_with_two_handles_is_one_value(cx: &mut TestAppContext) {
+    let same = || Some(because!("Same as on battery").into());
+    let said = Lane::describe(&lane(1, same(), Shown::Empty(Sign::Linked)));
+    assert_eq!(said.asleep, same());
+    assert_eq!(said.reports, Reports::Press(Part::Field(1, Spot::Whole)));
+    let tracks: Vec<_> = said.parts.iter().map(|it| it.reports).collect();
+    assert_eq!(tracks, [Reports::Picture(1)]);
+    let told = told(cx, move |reporter, _| {
+        let all = [
+            lane(1, None, Shown::Handles(handles())),
+            lane(2, same(), Shown::Empty(Sign::Linked)),
+        ];
+        let all = all.map(|it| Lane::new(it, reporter).into_any_element());
+        all.into()
+    });
+    assert_eq!(
+        told,
+        [
+            "Slider label=Idle 1 value=30 min, 2 h",
+            "Slider label=Idle 2 value=30 min, 2 h description=Same as on battery",
+        ]
+    );
+}
+
+/// The picture has the charge, and each field on it its own value, once.
+#[gpui::test]
+fn a_battery_and_what_is_set_on_it_are_told_apart(cx: &mut TestAppContext) {
+    let low = |asleep| {
+        let place = |top: f32| Area {
+            left: 10.,
+            top,
+            right: 30.,
+            bottom: top + 20.,
+        };
+        GripsData {
+            id: 7,
+            name: "Low level".into(),
+            value: "20%".into(),
+            asleep,
+            editing: true,
+            seat: place(0.),
+            places: vec![place(100.), place(200.)],
+            whole: (300., 600.),
+        }
+    };
+    let said = Grips::describe(&low(None));
+    assert_eq!(said.states, [State::Editing]);
+    assert_eq!(said.reports, Reports::Press(Part::Field(7, Spot::Whole)));
+    assert_eq!(said.parts.len(), 2);
+    let pieces = said.parts.iter().all(|it| {
+        let is_piece = matches!(it.reports, Reports::Piece { id: 7, .. });
+        is_piece && it.kind == Kind::Track
+    });
+    assert!(pieces, "{said:?}");
+    let told = told(cx, move |reporter, _| {
+        let vessel = VesselData {
+            name: "Charge".into(),
+            value: "64%".into(),
+            charge: 64,
+            ..VesselData::default()
+        };
+        let asleep = Some(because!("Nobody knows it").into());
+        vec![
+            Vessel::new(vessel).into_any_element(),
+            Grips::new(low(asleep), reporter).into_any_element(),
+        ]
+    });
+    assert_eq!(
+        told,
+        [
+            "Image label=Charge value=64%",
+            "Slider label=Low level value=20% description=Nobody knows it",
         ]
     );
 }

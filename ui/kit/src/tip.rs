@@ -84,6 +84,7 @@ impl Tip {
             .w(px(w))
             .h(px(h));
         let whole = Self { text, key: None };
+        let place = Self::said(&whole).put_plain(place);
         place.tooltip(whole.build()).into_any_element()
     }
 
