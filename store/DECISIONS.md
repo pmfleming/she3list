@@ -270,20 +270,42 @@ it checks the file, or while it replaces it. This is what the store does about i
 - **After an orderly end there is no log.** With a file for each namespace the store empties it
   when it ends, if nobody is reading. So whoever stops the service, puts a backup there in any
   way and starts it again is not asked anything.
+- **Nothing is confirmed in a file that has lost its place.** Decided by the owner on 1 January
+  2027: the store compares its file before every commit. It looks which file has the name when a
+  transaction has run and nothing of it is stored yet. If that is another one, or none, the
+  transaction is rolled back, and the caller is refused with `Waiting(Recovery)`, which is what
+  everybody hears when the store has found the same by itself. After the `COMMIT` it looks once more.
+  If the file was replaced in between, the change is in a file that has no name any more or a new
+  one, so the answer is `Uncertain` and the namespace is fenced. Only this second look makes "stored"
+  true: the change was on disk in the database when the store looked, and whoever replaces the file
+  after that replaces one that has the change. The first look alone would leave a window as long as
+  the `COMMIT`. The second alone would be enough for that, but every change after a replacement would
+  be uncertain, although it is known that nothing was stored.
+- **The store also looks every `poll`**, 5 s by default, for a database that nobody writes to.
+  Until it has looked, whoever reads gets the rows of the old file.
 - **Who joins others on the shared file** has not checked it himself. He compares it with the
   file that the first of them wrote into `she3list.engine`. If it is another one, he does not
   open it and asks for a check, for which everybody closes.
 
 What is left:
 
-- **Replaced while it is in use.** The comparison is made every `poll`, 5 s by default. A write
-  that is confirmed between the replacement and the next comparison is lost with the file that was
-  replaced. It is never written into the other one.
+- **The log deleted while the database is in use.** The store compares the database and not the log
+  beside it. If somebody deletes the log and leaves the database, the engine goes on writing into the
+  deleted one. The state stays `Ready`, and everything since the log was emptied last is lost when the
+  store ends, also what is confirmed after the deletion. In a trial that was all 102 rows, in both
+  layouts. The README says to remove the log before a backup is put there, so what is confirmed
+  between these two steps is lost as well. Stop the service first.
+- **A migration** is not compared with the file at its `COMMIT`. It confirms nothing to anybody, and
+  the first change after it is compared.
 - **Written over while it is in use.** If something is copied into the same file, without a new
-  one, that comparison does not see it. Garbage shows when the damaged part is read or when the
+  one, neither look sees it. Garbage shows when the damaged part is read or when the
   file is checked the next time, at the latest when the first process opens it again. Until then
   the state is `Ready`. A sound backup that is copied over the database while it is in use is mixed with
-  what the store writes. Stop the service first.
+  what the store writes. Stop the service first. With a file for each namespace the look before a
+  commit could see a part of this at no extra cost: only this process writes into the database, and
+  only when it empties the log (no change in 100 commits), so the time of the last change would tell.
+  It would also take a changed name or changed rights for it, and it says nothing in the shared file,
+  where others empty the log as well. This is not built.
 - **Written over after a kill.** If the process was killed, nobody has been asked, and a backup is
   copied into the same file while the old log is there, the log is read into it. A backup that is
   moved there, or copied after the old file was deleted, is noticed.
@@ -702,6 +724,13 @@ log is emptied.
 - When the file stays busy, a `submit` in a drop-oldest namespace is queued again;
   everything else is reported.
 - `synchronous=FULL`: a confirmed write is meant to survive a power cut.
+- The file is compared before and after each `COMMIT` ("A file that somebody puts there"). One look
+  takes 2.2 µs, so both take less than 5 µs of a commit. On a RAM disk, where nothing waits for a
+  disk, a small change takes about 250 µs: 4,177 changes a second without the looks and 4,082 with
+  them in a file for one namespace, 3,265 and 3,298 in the shared file (medians of 44 rounds of 1,000
+  changes each, in turns, 1 January 2027). That differs by less than the rounds among themselves, half
+  of which lie between 3,500 and 5,500 in a file for one namespace. On an SSD under load there
+  were 40 to 260 changes a second, and no difference can be seen (`measure_small_changes` in `tests/writer.rs`).
 - Uncommitted pages stay in memory (`cache_spill=OFF`), so a transaction has a byte
   limit, 32 MiB by default.
 

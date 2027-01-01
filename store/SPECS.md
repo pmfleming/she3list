@@ -14,8 +14,8 @@ tv explain <id>      one contract, its evidence and its history
 
 | Contract | On | Draft |
 |---|---|---|
-| `store.commit.committed` | `commit::settle` | STORE-COMMIT-1 |
-| `store.commit.rolled_back` | `commit::settle` | STORE-COMMIT-2, stronger |
+| `store.commit.committed` | `commit::settle` | STORE-COMMIT-1, changed |
+| `store.commit.rolled_back` | `commit::settle` | STORE-COMMIT-2, stronger, changed |
 | `store.life.usable_needs_ownership` | `lifecycle::usable` | STORE-LIFE-1 |
 | `store.life.fenced_stays` | `lifecycle::apply` | STORE-LIFE-2 |
 | `store.life.disabled_stays` | `lifecycle::apply` | STORE-LIFE-3 |
@@ -135,7 +135,21 @@ All of this was proved or checked again on 1 January 2027, about the code as it 
 | `engine_rule`: one more case for `MainFile` | `recovery.rs` | `store.engine.same_or_out`, `store.engine.copy_before_upgrade`, same statements |
 | the type `Waiting` (`Choice`) | `lifecycle.rs` | the five `store.life` contracts, same statements and functions |
 
+## Changed on 1 January 2027
+
+The owner decided that the store compares its file before every commit. It does so after the commit
+as well, and `commit::settle` has one more argument for that: whether the file was still in its
+place.
+
+- **`store.commit.committed`** promises more than before: "stored" is said only if the `COMMIT`
+  succeeded **and** the file it was sent to was still the database afterwards.
+- **`store.commit.rolled_back`** has the same words. Its statement counts a `COMMIT` that succeeded
+  in a file which has lost its place among what is uncertain.
+
+Both have to be approved in the new wording.
+
 ## What no contract covers
 
-That the I/O layer asks these functions at the right moment and does what they say,
-that Turso keeps its promises, and that file locks work. Tests cover those.
+That the I/O layer asks these functions at the right moment and does what they say, that it
+compares the file before and after a commit, that Turso keeps its promises, and that file locks
+work. Tests cover those.
