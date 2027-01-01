@@ -1,5 +1,9 @@
 //! Display only. Reading status never acquires mutation locks or authorizes work.
 mod git;
+#[expect(
+    clippy::disallowed_types,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod inputs;
 mod print;
 pub use print::print;

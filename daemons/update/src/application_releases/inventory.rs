@@ -112,6 +112,11 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
     Ok(inventory)
 }
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_types,
+    reason = "Nix writes the inventory as JSON"
+)]
 mod tests {
     use super::{MANIFEST, MAX_BYTES, read, software};
     use serde_json::json;

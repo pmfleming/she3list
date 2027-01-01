@@ -538,6 +538,10 @@ pub fn advance(lock: &mut Value, name: &str, observation: &Observation) -> Resul
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests {
     use super::{Channel, Ledger, advance, describe, root_inputs};
     use serde_json::json;

@@ -194,6 +194,10 @@ where
 fn local_jobs(path: &Path) -> Result<Option<Vec<LaneJob>>> {
     Ok(Store::read_namespace(path, "jobs", true)?.map(|rows| lanes(&rows)))
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rows of the ledger are JSON until \"state into the store\""
+)]
 fn local_releases(path: &Path) -> Result<Option<Vec<CheckedRelease>>> {
     let rows = Store::read_namespace(path, "releases", true)?;
     let decode = |(_, payload): &(String, String)| Ok(serde_json::from_str(payload)?);
@@ -311,4 +315,8 @@ impl Handler for Reader {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rows of the ledger are JSON until \"state into the store\""
+)]
 mod tests;

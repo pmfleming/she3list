@@ -890,4 +890,8 @@ pub async fn capture(config: &Config, runner: &Runner, system: &Path) -> Result<
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests;

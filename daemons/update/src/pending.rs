@@ -400,6 +400,12 @@ pub(crate) fn finish(config: &Config, status: &mut Status, errors: Vec<String>) 
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests {
     use super::{CheckRecord, compute, due, record_check};
     use crate::test_packages::{candidate, record, register};

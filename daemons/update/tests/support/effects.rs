@@ -1,5 +1,11 @@
 //! Rust-only subprocess doubles. Unexpected commands fail closed; nothing
 //! falls through to real Nix. Sidecar metadata confines effects to each fixture.
+#![expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "it plays nix, systemctl and the vendors, which all answer in JSON"
+)]
 mod metadata;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;

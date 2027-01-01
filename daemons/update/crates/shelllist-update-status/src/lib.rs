@@ -34,6 +34,10 @@ impl std::error::Error for InvalidRecord {}
 
 /// A record that is kept as JSON. Whoever writes it and whoever reads it use the same bound
 /// and the same rules.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a record is kept as JSON until \"state into the store\""
+)]
 pub trait Stored: Serialize + DeserializeOwned {
     /// What it is called when something is wrong with it.
     const WHAT: &'static str;

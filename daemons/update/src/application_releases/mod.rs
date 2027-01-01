@@ -1,8 +1,18 @@
 //! Finite metadata-only checks. What is shown is only what the last of them found.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the catalogues of the vendors are JSON"
+)]
 mod catalogue;
 pub(crate) mod inventory;
+#[expect(clippy::disallowed_types, reason = "the vendors answer in JSON")]
 mod source;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_types,
+    reason = "the vendors answer in JSON, and Nix writes the inventory as JSON"
+)]
 mod tests;
 use crate::{
     config::Config,

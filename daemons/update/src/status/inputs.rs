@@ -82,6 +82,10 @@ pub(super) fn report(config: &Config) -> Inputs {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests {
     use super::{InputPolicy, Inputs, Result, report};
     use serde_json::json;

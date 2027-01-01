@@ -1,7 +1,25 @@
 //! Independent vendor updates: no Git, host flake, or local project dependency.
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "the vendors answer in JSON"
+)]
 pub mod discovery;
 pub mod failure;
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "nix takes the inputs of a recipe as JSON, and its fingerprint is of them"
+)]
 mod model;
+#[expect(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "nix reads the release as JSON, and the state of a tool is JSON until \"state into the store\""
+)]
 pub mod profiles;
 pub use model::{
     Asset, Comparison, Hold, Operation, Release, Tool, ToolPhase, ToolState, VendorConfig, Version,
@@ -452,6 +470,10 @@ pub fn tool_reports(config: &Config) -> Vec<update_api::software::ToolReport> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the state of a tool is JSON until \"state into the store\""
+)]
 mod notification_tests {
     use super::{NotificationState, Tool, ToolPhase, ToolState, incident_keys};
     #[test]

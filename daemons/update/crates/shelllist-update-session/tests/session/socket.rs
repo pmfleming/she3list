@@ -37,7 +37,7 @@ async fn a_watch_begins_with_the_whole_state_and_hears_of_each_run() -> Result<(
     };
     let state = timeout(PATIENCE, wait).await??;
     assert_eq!(state.jobs.len(), 1);
-    assert_eq!(state.jobs[0].finished_at.is_some(), true, "{run}");
+    assert!(state.jobs[0].finished_at.is_some(), "{run}");
     // Who comes later begins with the same.
     let mut other = session.peer().await?;
     let begins = other.watch::<Changed>(&()).await?.state().await?;
