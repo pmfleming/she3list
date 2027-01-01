@@ -142,29 +142,22 @@ pub struct LidState {
 }
 
 /// Hibernate when the battery is almost empty.
-pub use critical_policy::Policy as CriticalPolicy;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CriticalPolicy {
+    pub enabled: bool,
+    /// From 1 to 20.
+    pub percent: u8,
+    /// From 30 to 300: the time in which it can be cancelled.
+    pub grace_seconds: u32,
+}
 
-// Refusals name this type.
-mod critical_policy {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    pub struct Policy {
-        pub enabled: bool,
-        /// From 1 to 20.
-        pub percent: u8,
-        /// From 30 to 300: the time in which it can be cancelled.
-        pub grace_seconds: u32,
-    }
-
-    impl Default for Policy {
-        fn default() -> Self {
-            Self {
-                enabled: false,
-                percent: 5,
-                grace_seconds: 60,
-            }
+impl Default for CriticalPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            percent: 5,
+            grace_seconds: 60,
         }
     }
 }

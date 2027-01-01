@@ -41,34 +41,25 @@ pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
     }
 }
 
-/// The answer to a call that is no request of `bar-api`.
+/// The answer to a call that is no request of `bar-api`. Some families have a code of their
+/// own for everything.
 pub(crate) fn refuse(method: &str, error: CallError) -> Value {
-    match error {
-        CallError::UnknownMethod => unsupported_method(method),
-        CallError::Params(error) if method.starts_with("location") => {
-            bar_api::replies::error(ErrorCode::LocationError, error.to_string())
-        }
-        CallError::Params(error)
-            if method.starts_with("displayLayout.") || method.starts_with("displayProfiles.") =>
-        {
-            bar_api::replies::error(ErrorCode::DisplayLayoutFailed, error.to_string())
-        }
-        CallError::Params(error) if method.starts_with("displayFocus.") => {
-            bar_api::replies::error(ErrorCode::DisplayFocusFailed, error.to_string())
-        }
-        CallError::Params(error) if method.starts_with("agenda.") => {
-            bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
-        }
-        CallError::Params(error)
-            if method.starts_with("audio.") || method.starts_with("battery.operation.") =>
-        {
-            bar_api::replies::error(ErrorCode::ValidationError, error.to_string())
-        }
-        CallError::Params(error) => bar_api::replies::error(
-            ErrorCode::ValidationError,
-            format!("{method} parameters are invalid: {error}"),
-        ),
-    }
+    let CallError::Params(error) = error else {
+        return unsupported_method(method);
+    };
+    let code = match method.split('.').next() {
+        Some("location" | "locations") => ErrorCode::LocationError,
+        Some("displayLayout" | "displayProfiles") => ErrorCode::DisplayLayoutFailed,
+        Some("displayFocus") => ErrorCode::DisplayFocusFailed,
+        Some("agenda") => ErrorCode::AgendaError,
+        _ => ErrorCode::ValidationError,
+    };
+    invalid_params(method, code, &error)
+}
+
+fn invalid_params(method: &str, code: ErrorCode, error: &serde_json::Error) -> Value {
+    let message = format!("{method} parameters are invalid: {error}");
+    bar_api::replies::error(code, message)
 }
 
 /// Serialize typed wire DTOs at the protocol boundary, not in transport handlers.
@@ -80,37 +71,23 @@ pub(crate) fn decode_request<T: serde::de::DeserializeOwned>(
     params: Value,
     method: &str,
 ) -> Result<T, Value> {
-    serde_json::from_value(params).map_err(|value| {
-        error(
-            "validation-error",
-            format!("{method} parameters are invalid: {value}"),
-        )
-    })
+    serde_json::from_value(params)
+        .map_err(|error| invalid_params(method, ErrorCode::ValidationError, &error))
 }
+
 /// Malformed parameter text, reported before any method decodes it.
 pub(crate) fn invalid_params_json(error: &serde_json::Error) -> Value {
     self::error("validation-error", format!("invalid params JSON: {error}"))
 }
 
-/// `decode_request` for parameters still in their JSON text: the request is
-/// read straight from the text, never through a value tree. Replies match the
-/// value path: malformed text first, then the typed error without a position.
+/// `decode_request` for parameters still in their text: they are read straight from it,
+/// never through a value tree.
 pub(crate) fn decode_request_text<T: serde::de::DeserializeOwned>(
     params_json: &str,
     method: &str,
 ) -> Result<T, Value> {
-    serde_json::from_str(params_json).map_err(|error| {
-        if let Err(malformed) = serde_json::from_str::<serde::de::IgnoredAny>(params_json) {
-            return invalid_params_json(&malformed);
-        }
-        let message = error.to_string();
-        let position = format!(" at line {} column {}", error.line(), error.column());
-        let message = message.strip_suffix(&position).unwrap_or(&message);
-        self::error(
-            "validation-error",
-            format!("{method} parameters are invalid: {message}"),
-        )
-    })
+    serde_json::from_str(params_json)
+        .map_err(|error| invalid_params(method, ErrorCode::ValidationError, &error))
 }
 
 pub(crate) fn error(code: &str, message: impl Into<String>) -> Value {
@@ -123,7 +100,7 @@ pub(crate) fn unsupported_method(method: &str) -> Value {
     )
 }
 
-/// Complete ordered method registry for protocol version 1.
+/// Every method, in the order of the registry.
 pub const METHODS: &[&str] = &[
     "search.catalog",
     "search.query",

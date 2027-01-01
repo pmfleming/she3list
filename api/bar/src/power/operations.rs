@@ -8,32 +8,17 @@ use crate::API;
 
 /// A change that may ask for a password, so its answer does not wait for the end. `method`
 /// is one of those that change the battery, except `battery.setAlertPolicy`.
-pub use start_operation::Start as StartOperation;
-
-// Refusals name this type.
-mod start_operation {
-    use serde::{Deserialize, Serialize};
-    use serde_json::Value;
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Start {
-        pub method: String,
-        pub params: Value,
-    }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartOperation {
+    pub method: String,
+    pub params: Value,
 }
 
-pub use lookup_operation::Lookup as LookupOperation;
-
-// Refusals name this type.
-mod lookup_operation {
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Lookup {
-        pub operation_id: String,
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookupOperation {
+    pub operation_id: String,
 }
 
 /// A started change. It belongs to the connection that started it, and ends with it.
