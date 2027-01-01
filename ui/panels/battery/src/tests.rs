@@ -22,7 +22,7 @@ use gpui::{
     VisualTestContext, point, px, size,
 };
 use kit::tokens::DARK;
-use kit_core::core::engine::Focus;
+use kit_core::core::engine::{Focus, SPENT_MS};
 use kit_core::core::field::{Choice, Control, Value};
 use kit_core::core::ids::{FieldId, Label, RowId, StateId};
 use kit_core::core::input::Act;
@@ -118,6 +118,8 @@ struct Large {
     since: u64,
     /// When something else than the owner changed that last.
     news: Option<u64>,
+    /// The hand has let go of something then. The engine takes no click right after that.
+    let_go: Option<u64>,
 }
 
 impl Large {
@@ -147,7 +149,10 @@ impl Large {
 
     /// Must it do what the button says?
     fn allows(&self, now: u64) -> bool {
-        self.does.is_some() && self.news.is_none_or(|at| now >= at + STILL)
+        let soon = |at, by| now < at + by;
+        self.does.is_some()
+            && !self.news.is_some_and(|at| soon(at, STILL))
+            && !self.let_go.is_some_and(|at| soon(at, SPENT_MS))
     }
 }
 
@@ -208,7 +213,9 @@ impl Onlooker {
 
     /// Something has come, or time has passed.
     fn news(&mut self, is: Under, now: u64) {
-        if !self.forbids(now) {
+        // Where a row was and none is for a moment, the row is still what the owner means.
+        let none = matches!(self.meant.0, Meant::Row(_)) && self.under.0 == Meant::Row(None);
+        if !self.forbids(now) && !(none && now - self.since < STILL) {
             (self.meant, self.loss) = (self.under.clone(), None);
         }
         if is == self.under {
@@ -679,6 +686,7 @@ impl Desk {
         self.cx().simulate_mouse_up(at(1.), left, none);
         self.app.run_until_parked();
         self.check("letting go");
+        self.large.let_go = Some(self.now());
         self.hand_did();
         self
     }
