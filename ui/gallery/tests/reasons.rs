@@ -9,29 +9,25 @@ mod source;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use source::{Token, end_of, files, named, tokens};
+use source::{Token, end_of, files, named, tokens, ui};
 
 /// So many words at most. A name that is filled in counts as one.
 const MOST: usize = 8;
 
-/// Where panels and the gallery write their sentences.
-const FOLDERS: [&str; 4] = [
-    "gallery/src",
-    "panels/media/src",
-    "panels/time-weather/src",
-    "sample/src",
-];
+/// Where sentences are written: the gallery, the sample, and every panel there is.
+fn folders() -> Vec<String> {
+    let panels = std::fs::read_dir(ui().join("panels")).unwrap();
+    let panels = panels.map(|it| it.unwrap().file_name());
+    let mut folders: Vec<String> = panels
+        .map(|it| format!("panels/{}/src", it.display()))
+        .collect();
+    folders.sort();
+    folders.extend(["gallery/src", "sample/src"].map(str::to_owned));
+    folders
+}
 
 /// The functions that give a reason are called `why…`, and these.
 const GIVE_ONE: [&str; 2] = ["doing", "enter"];
-
-/// Sentences that were longer before there was the rule. None is added; one that is made
-/// shorter is taken away here.
-const LONGER: [&str; 3] = [
-    "Set by hand: Alt W finds it by itself",
-    "Type a name: what is found can be saved",
-    "{} plays since a moment ago · press again to pause",
-];
 
 /// The sentences in the files of one folder, each with its file.
 struct Search {
@@ -107,7 +103,9 @@ impl Search {
 /// Every reason that is written in a folder, with its file.
 fn reasons(folder: &str) -> BTreeMap<String, String> {
     let code = files(folder).into_iter();
-    let code = code.filter(|(path, _)| !path.ends_with("tests.rs"));
+    // What a made-up daemon tells is not said by the panel.
+    let others = ["tests.rs", "pretend.rs"];
+    let code = code.filter(|(path, _)| !others.iter().any(|it| path.ends_with(it)));
     let mut search = Search {
         code: code
             .map(|(path, code)| (named(&path), tokens(&code)))
@@ -168,24 +166,16 @@ fn the_search_finds_what_is_there() {
 
 #[test]
 fn a_reason_has_at_most_8_words() {
-    let found: BTreeMap<_, _> = FOLDERS.iter().flat_map(|it| reasons(it)).collect();
-    let long = |sentence: &str| words(sentence) > MOST;
-    let new: Vec<String> = found
+    let found: BTreeMap<_, _> = folders().iter().flat_map(|it| reasons(it)).collect();
+    let long: Vec<String> = found
         .iter()
-        .filter(|(sentence, _)| long(sentence) && !LONGER.contains(&sentence.as_str()))
+        .filter(|(sentence, _)| words(sentence) > MOST)
         .map(|(sentence, file)| format!("{file}: {sentence:?} has {} words", words(sentence)))
         .collect();
     assert!(
-        new.is_empty(),
+        long.is_empty(),
         "why something sleeps is said in at most {MOST} words, and a name that is filled \
          in counts as one. Say these shorter where they are written:\n{}",
-        new.join("\n")
+        long.join("\n")
     );
-    for sentence in LONGER {
-        assert!(
-            long(sentence) && found.contains_key(sentence),
-            "{sentence:?} is no longer written, or no longer too long: take it out of \
-             LONGER in ui/gallery/tests/reasons.rs"
-        );
-    }
 }

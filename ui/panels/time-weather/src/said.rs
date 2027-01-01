@@ -233,7 +233,7 @@ impl Voice<'_> {
             Why::HereNotSaved(id) => named("{} is not saved yet", id),
             Why::Paused => self.say("Automatic is paused: Alt W resumes it"),
             Why::IsByHand(id) => named("{} is set by hand", id),
-            Why::ByHand => self.say("Set by hand: Alt W finds it by itself"),
+            Why::ByHand => self.say("Set by hand: Alt W makes it automatic"),
             Why::NoPlace(id) => named("Nobody told where {} is", id),
             Why::NoHours => self.say("No hours known"),
             Why::NoDays => self.say("No days known"),

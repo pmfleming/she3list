@@ -168,7 +168,7 @@ impl Voice<'_> {
             Why::Quiet => self.say("Nothing plays"),
             Why::NoDoubt => self.say("Nothing waits for an answer"),
             Why::JustPaused => self.say("Paused just now · press again to play"),
-            Why::JustPlayed(id) => named("{} plays since a moment ago · press again to pause", id),
+            Why::JustPlayed(id) => named("{} has just begun · press again to pause", id),
             Why::JustEnded(id) => named("{} has just ended · press again", id),
             Why::JustTook(id) => named("{} has just taken the bar", id),
         }

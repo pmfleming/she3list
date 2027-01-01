@@ -626,7 +626,7 @@ impl TimeWeather {
         });
         let save = none.or_else(|| {
             // What is saved needs no second saving.
-            (!found).then(|| self.words.label("Type a name: what is found can be saved"))
+            (!found).then(|| self.words.label("Type a name, then save what is found"))
         });
         let again = (!down).then(|| {
             let automatic = self.model.is_automatic();
