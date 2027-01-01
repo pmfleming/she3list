@@ -138,19 +138,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_file_of_this_module_counts() -> io::Result<()> {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/socket");
+    fn every_file_of_this_crate_counts() -> io::Result<()> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = Vec::new();
         collect("", &folder, &mut found)?;
-        found.sort();
-        let listed: Vec<File> = SOCKET
-            .iter()
-            .map(|(path, text)| (String::new(), (*path).into(), (*text).into()))
-            .collect();
-        assert!(
-            found == listed,
-            "`SOCKET` lists the files of src/socket, sorted"
-        );
+        for (_, path, content) in found {
+            let listed = SOCKET.iter().any(|(listed, text)| {
+                format!("socket/{listed}") == path && text.as_bytes() == content
+            });
+            assert!(listed, "src/{path} can change and the fingerprint does not");
+        }
         Ok(())
     }
 
