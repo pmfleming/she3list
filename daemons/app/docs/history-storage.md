@@ -75,6 +75,10 @@ when almost each one became a point of its own.
 | Written | 178 MB | 39 MB | 4 MB |
 | Processor time of the whole daemon | 109 s | 121 s | 10 s |
 
+The made-up applications ended after 15 of the 20 minutes. So in the 20 minutes
+the processor time is about 15 % too low (some 144 s by proportion), and what was written can
+be a little too low; the points are right. The measurement keeps them alive now.
+
 In the first 75 s it was 20 MB for each hour instead of 178 MB. More is written when the file
 is larger, so these are the figures of a new file. Reading is most of the processor time while
 somebody watches, and joining the points does not change that.

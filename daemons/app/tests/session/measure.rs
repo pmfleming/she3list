@@ -241,7 +241,8 @@ impl Busy {
         for index in 0..BUSY {
             let entry = format!("[Desktop Entry]\nType=Application\nName=App {index}\nExec=true\n");
             fs::write(entries.join(format!("busy-{index}.desktop")), entry)?;
-            let many = "for i in 1 2 3 4 5 6; do sleep 900 & done; wait";
+            // Longer than any measurement: what has ended costs nothing to read.
+            let many = "for i in 1 2 3 4 5 6; do sleep 7200 & done; wait";
             let mut command = tokio::process::Command::new(tool("sh")?);
             command
                 .args(["-c", many])
