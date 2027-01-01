@@ -92,7 +92,7 @@ gawk -f "$MODELS_AWK" -v table="$out/models.tsv" -v left="$out/unmodelled.txt" "
 rm -r "$out/aeneas" "$out/models.tsv"
 
 # --- 3. The statements compile, and what they rest on, before any proof is near -
-# The Lake files come from the toolchain, not from the proof repository.
+# The Lake files come from the toolchain, not from the folder with the proofs.
 workspace() { # folder
   mkdir -p "$1/$module" "$1/.lake"
   sed "s/@MODULE@/$module/g" "$WORKSPACE/lakefile.toml" >"$1/lakefile.toml"

@@ -9,7 +9,7 @@ async fn operation_status_and_streams_are_owned_on_socket_and_bus() -> anyhow::R
     for peer in [&mut owner, &mut foreign] {
         send(
             peer,
-            json!({"op":"subscribe", "id":"sub", "streams":[api_daemon::OPERATION_STREAM]}),
+            json!({"op":"subscribe", "id":"sub", "streams":[stream::OPERATION]}),
         )
         .await?;
         assert_eq!(next(peer).await?["response"]["ok"], true);

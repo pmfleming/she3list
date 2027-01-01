@@ -1,6 +1,8 @@
 //! A file for each namespace. First the tests about behaviour that both
 //! layouts must pass, then what only this one does.
 #![allow(clippy::duplicate_mod)] // `common` belongs to each of them.
+#[path = "choice.rs"]
+mod choice;
 #[path = "engine.rs"]
 mod engine;
 #[path = "namespaces.rs"]
@@ -19,7 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Files, Overflow, ReadError, ReadOnly, State, Store, Waiting, Why, sql,
+    Files, NotDone, Overflow, Problem, ReadError, ReadOnly, Request, State, Store, Waiting, Why,
+    sql,
     testing::{Fault, Faults, damage_file, quick_config},
 };
 use turso::core::{Database, DatabaseOpts, OpenOptions, SqliteDialect, UnixIO};
@@ -52,6 +55,22 @@ fn bare(path: &Path, multiprocess: bool) -> Result<Arc<Database>, String> {
     Database::open(io, path.to_str().unwrap(), options).map_err(|error| error.to_string())
 }
 
+/// Whoever sets nothing gets a file for each namespace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_for_each_namespace_is_the_default() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::start(store::StoreConfig::new(root.path()), both());
+    for name in ["alpha", "beta"] {
+        add(&ready(&store, name).await, name, "one").await.unwrap();
+        assert!(root.path().join(format!("she3list.{name}.db")).exists());
+    }
+    assert!(!root.path().join("she3list.db").exists());
+    let test = store::testing::TestStore::new(alpha());
+    ready(&test.store, "alpha").await;
+    let path = test.store.health().files[0].path.clone();
+    assert!(path.ends_with("she3list.alpha.db"), "{path:?}");
+}
+
 /// Two copies of a service: one has the file, the other is told who, touches
 /// nothing, and takes over when the first ends.
 #[tokio::test(flavor = "multi_thread")]
@@ -82,7 +101,7 @@ async fn one_owner_and_a_clear_answer_for_the_second() {
         .unwrap();
     // It keeps the file while it closes and opens it again.
     for round in 0..5 {
-        owner.request_recovery("a look").unwrap();
+        owner.request_check("a look").unwrap();
         until("it is looked at", || !owner.health().open).await;
         add(&ready(&owner, "alpha").await, "alpha", &format!("r{round}"))
             .await
@@ -165,7 +184,13 @@ async fn a_lost_file_concerns_its_namespace_alone() {
             .await
             .expect("beta is not disturbed");
         assert_eq!(store.namespace("beta").state(), Some(State::Ok));
+        assert_eq!(store.namespace("beta").broken(), None);
         changes += 1;
+        if let Some(found) = store.namespace("alpha").broken() {
+            answer(&store, "alpha", found.found_ms, Request::RestoreSnapshot)
+                .await
+                .unwrap();
+        }
     }
     assert!(changes > 0);
     let handle = ready(&store, "alpha").await;
@@ -188,9 +213,38 @@ async fn a_lost_file_concerns_its_namespace_alone() {
     assert_eq!(std::fs::metadata(file("beta")).unwrap().ino(), before);
     // And then it has neither a file nor a sound snapshot.
     std::fs::remove_file(file("alpha")).unwrap();
-    let handle = ready(&store, "alpha").await;
+    let found = broken(&store, "alpha").await;
+    assert_eq!((found.problem, found.snapshot_ms), (Problem::Missing, None));
+    let handle = choose(&store, "alpha", Request::StartEmpty).await;
     assert!(bodies(&handle, "alpha").await.is_empty());
     assert_eq!(bodies(&other, "beta").await.len(), changes + 2);
+}
+
+/// While one process waits for a choice, the file is still its own: a second
+/// copy of the service has nothing to choose, and is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_is_asked() {
+    let root = tempfile::tempdir().unwrap();
+    let first = start(root.path(), alpha());
+    let handle = ready(&first, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    std::fs::remove_file(main_file(root.path(), "alpha")).unwrap();
+    let found = broken(&first, "alpha").await;
+    let second = start(root.path(), alpha());
+    until("it is refused", || {
+        second.namespace("alpha").state() == Some(State::Waiting(Waiting::OwnedElsewhere))
+    })
+    .await;
+    assert_eq!(second.namespace("alpha").broken(), None);
+    let asked = second.namespace("alpha");
+    let refused = asked.recover(found.found_ms, Request::StartEmpty).await;
+    let Err(NotDone::Unavailable(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(why.why, Why::Waiting(Waiting::OwnedElsewhere));
+    assert_eq!(broken(&first, "alpha").await, found);
+    let handle = choose(&first, "alpha", Request::StartEmpty).await;
+    assert!(bodies(&handle, "alpha").await.is_empty());
 }
 
 /// Each file has its own snapshots, at its own interval and up to its own
@@ -348,7 +402,10 @@ async fn the_two_layouts_do_not_mix() {
             assert!(second.shutdown(SOON).await);
             assert_eq!(list(), before);
             let third = with(files);
-            let handle = ready(&third, "alpha").await;
+            let handle = match only_snapshots {
+                true => choose(&third, "alpha", Request::RestoreSnapshot).await,
+                false => ready(&third, "alpha").await,
+            };
             assert_eq!(bodies(&handle, "alpha").await, ["one"]);
         }
     }
@@ -367,7 +424,9 @@ async fn the_two_layouts_do_not_mix() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_of_the_shared_file_serves_one_namespace() {
     let old = tempfile::tempdir().unwrap();
-    let store = Store::start(quick_config(old.path()), both());
+    let mut shared = quick_config(old.path());
+    shared.files = Files::Shared;
+    let store = Store::start(shared, both());
     add(&ready(&store, "alpha").await, "alpha", "a")
         .await
         .unwrap();
@@ -514,4 +573,50 @@ async fn the_log_is_emptied_without_disturbing_readers() {
         .unwrap();
     assert_eq!(rows[0].integer(0), Some(40 * (round as i64 + 2)));
     assert!(store.health().last_recovery.is_none());
+}
+
+/// Two stores in one process, each with a namespace of its own, as a daemon has
+/// that wants to keep two kinds of data apart. One goes, breaks and ends without
+/// the other. A third one with a namespace that is taken waits for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_process_may_have_a_store_for_each_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    // What a daemon has: the settings for tests let more pass.
+    let start = |name| {
+        let mut config = store::StoreConfig::new(root.path());
+        (config.retry, config.poll) = (Duration::from_millis(50), Duration::from_millis(50));
+        config.snapshot_interval = None;
+        Store::start(config, vec![notes(name, Overflow::Refuse)])
+    };
+    let (first, second) = (start("alpha"), start("beta"));
+    let alpha = ready(&first, "alpha").await;
+    let beta = ready(&second, "beta").await;
+    add(&alpha, "alpha", "one").await.unwrap();
+    add(&beta, "beta", "two").await.unwrap();
+    assert_eq!(first.health().files.len(), 1);
+    let not_here = second.namespace("alpha").ready().err().unwrap();
+    assert_eq!(not_here.why, Why::NotRegistered);
+
+    // A snapshot, a question and an end are each store's own.
+    first.snapshot().await.result.unwrap();
+    assert!(snapshots(root.path(), "beta").is_empty());
+    let garbage = root.path().join("garbage");
+    std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+    std::fs::rename(&garbage, main_file(root.path(), "alpha")).unwrap();
+    broken(&first, "alpha").await;
+    assert_eq!(second.namespace("beta").broken(), None);
+    add(&beta, "beta", "three").await.unwrap();
+
+    // The same namespace twice: the second one waits until the first has ended.
+    let third = start("beta");
+    until("it is refused", || {
+        let state = third.namespace("beta").state();
+        state == Some(State::Waiting(Waiting::OwnedElsewhere))
+    })
+    .await;
+    assert!(first.shutdown(SOON).await);
+    add(&beta, "beta", "four").await.unwrap();
+    assert!(second.shutdown(SOON).await);
+    let handle = ready(&third, "beta").await;
+    assert_eq!(bodies(&handle, "beta").await, ["two", "three", "four"]);
 }

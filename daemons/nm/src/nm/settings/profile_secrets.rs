@@ -171,11 +171,12 @@ fn validate_replacement(
     value: &str,
 ) -> Result<()> {
     if !spec.secret_keys.contains(&key) {
+        // The name is not said: it is the secret itself when a caller swaps the two.
         return Err(DomainError::validation(
             ErrorOperation::ProfileOperation,
-            format!("secret '{key}' is not valid for this Wi-Fi profile"),
+            "`secrets` has a name that is not valid for this Wi-Fi profile",
         )
-        .with_detail("field", format!("secrets.{key}"))
+        .with_detail("field", "secrets")
         .with_detail("allowed_secret_keys", spec.secret_keys.to_vec())
         .into());
     }
@@ -283,4 +284,22 @@ fn secret_flags(settings: &ConnectionSettings, setting_name: &str, flags_key: &s
         .and_then(|section| section.get(flags_key))
         .and_then(setting_u32)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+#[test]
+fn a_secret_in_the_place_of_its_name_is_not_repeated() {
+    use crate::error::ErrorReport;
+    let section = crate::variant::value_map([("key-mgmt", "wpa-psk".into())]).unwrap();
+    let mut settings = ConnectionSettings::from([("802-11-wireless-security".to_owned(), section)]);
+    let update = WifiProfileUpdate {
+        secrets: [("hunter2".to_owned(), "psk".to_owned())].into(),
+        ..Default::default()
+    };
+    let error = update_profile_secrets(&mut settings, &update).unwrap_err();
+    let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+    let said = crate::output::api_error_value_for(&report);
+    assert!(!said.to_string().contains("hunter2"), "{said}");
+    assert_eq!(said["error"]["details"]["field"], "secrets");
+    assert_eq!(said["error"]["details"]["allowed_secret_keys"][0], "psk");
 }

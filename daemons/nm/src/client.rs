@@ -3,10 +3,9 @@ use serde_json::Value;
 use shelllist_daemon_core::DaemonEndpoint;
 use shelllist_daemon_tokio::{CorrelationPolicy, JsonlClientConfig, run_jsonl_client};
 
-use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH};
+use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
-const ENDPOINT: DaemonEndpoint =
-    DaemonEndpoint::new("nm-daemon", DBUS_BUS_NAME, DBUS_OBJECT_PATH, DBUS_INTERFACE);
+const ENDPOINT: DaemonEndpoint = DaemonEndpoint::new("nm-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NmCorrelation;

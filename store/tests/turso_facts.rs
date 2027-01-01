@@ -707,3 +707,45 @@ fn closing_any_handle_drops_the_engines_lock() {
     drop(std::fs::File::open(&path).unwrap());
     assert!(!locked(), "opening and closing is not");
 }
+
+/// What was deleted stays in the file until something else happens to be written
+/// over it, and 0.8.4 has no `secure_delete`. To overwrite a value with one as long
+/// first is not enough: parts of long ones are left. Only a new file is rid of
+/// them. When `DELETE` clears what it frees, say so in DECISIONS.md.
+#[test]
+fn canary_deleted_contents_stay_in_the_file() {
+    for length in [300, 20_000] {
+        for overwrite in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("a.db");
+            let database = open(&path, OpenFlags::default(), false).unwrap();
+            let connection = database.connect().unwrap();
+            let run = |sql: &str| drop(rows(&connection, sql).unwrap());
+            run("CREATE TABLE a__t(id INTEGER PRIMARY KEY, v TEXT NOT NULL) STRICT");
+            run("BEGIN IMMEDIATE");
+            for index in 0..200 {
+                let text = "wiped".repeat(length / 5);
+                run(&format!("INSERT INTO a__t VALUES({index},'{text}')"));
+            }
+            run("COMMIT");
+            run("PRAGMA wal_checkpoint(TRUNCATE)");
+            let held = |path: &Path| {
+                let bytes = std::fs::read(path).unwrap();
+                bytes
+                    .windows(10)
+                    .filter(|part| part == b"wipedwiped")
+                    .count()
+            };
+            assert!(held(&path) > 0);
+            run("BEGIN IMMEDIATE");
+            if overwrite {
+                run("UPDATE a__t SET v = replace(v, 'wiped', '-----')");
+            }
+            run("DELETE FROM a__t");
+            run("COMMIT");
+            run("PRAGMA wal_checkpoint(TRUNCATE)");
+            let left = held(&path) > 0;
+            assert_eq!(left, !overwrite || length > 4096, "{length} {overwrite}");
+        }
+    }
+}

@@ -4,7 +4,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use serde_json::Value;
+use nm_api::events::{ConnectEvent, Data, Event};
+use nm_api::registry::Stream;
+use nm_api::replies::{RequestStatus, StatusReading};
 use shelllist_daemon_core::RecentResults;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -12,9 +14,9 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use crate::application::{Application, BackgroundScanScheduler, ScanRequest};
 use crate::error::{DomainError, ErrorOperation, recover_lock};
 use crate::generated::{CONTROL_QUEUE_CAPACITY, WORK_QUEUE_CAPACITY, WORKER_COUNT};
+use crate::model::ConnectPhase;
 use crate::nm::Nm;
-use crate::output::api_data_value;
-use crate::protocol::{Method, Stream};
+use crate::protocol::{Method, MethodExt};
 
 mod admission;
 mod health_feedback;
@@ -88,7 +90,7 @@ impl CancelOutcome {
 struct TaskHandle {
     nm: Arc<Nm>,
     started: Instant,
-    progress: Option<Value>,
+    progress: Option<Event>,
     // Ordered only within this owned request, never a cross-stream clock.
     observation_revision: u64,
     terminal: bool,
@@ -111,8 +113,7 @@ impl TaskHandle {
 }
 
 struct TerminalRequestResult {
-    stream: Stream,
-    event: Value,
+    event: Event,
     observation_revision: u64,
 }
 
@@ -120,16 +121,15 @@ fn terminal_request_status(
     results: &mut RecentResults<TerminalRequestResult>,
     request_id: &str,
     owner: Option<&str>,
-) -> Option<Value> {
-    results.get_owned(request_id, owner).map(|result| {
-        serde_json::json!({
-            "request_id": request_id,
-            "status": "finished",
-            "stream": result.stream,
-            "event": result.event,
-            "operation_revision": result.observation_revision,
+) -> Option<RequestStatus> {
+    results
+        .get_owned(request_id, owner)
+        .map(|result| RequestStatus::Finished {
+            request_id: request_id.into(),
+            stream: result.event.data.stream(),
+            event: result.event.clone().into_value(),
+            operation_revision: result.observation_revision,
         })
-    })
 }
 
 struct TaskRegistration {
@@ -207,9 +207,22 @@ pub(crate) struct DaemonRuntime {
     connect_attempts: ConnectAttempts,
     status_observations: crate::daemon_status::observation::StatusObservations,
     cache_refresh_pending: AtomicBool,
+    portal_ledger: crate::portal::PortalLedger,
 }
 
 impl DaemonRuntime {
+    pub(crate) fn config(&self) -> &crate::Config {
+        self.nm.config()
+    }
+
+    pub(crate) fn with_portal_ledger<T>(
+        &self,
+        action: impl FnOnce(&mut crate::portal::ledger::Ledger) -> Result<T>,
+    ) -> Result<T> {
+        let path = self.config().portal_ledger.as_deref();
+        self.portal_ledger.with(path, action)
+    }
+
     pub(crate) fn start(nm: Nm, tokio: tokio::runtime::Handle) -> Result<Arc<Self>> {
         let nm = Arc::new(nm);
         // start() runs off the async executor. Absence is supported; the owner
@@ -238,6 +251,7 @@ impl DaemonRuntime {
             connect_attempts: ConnectAttempts::default(),
             status_observations: Default::default(),
             cache_refresh_pending: AtomicBool::new(false),
+            portal_ledger: Default::default(),
         });
         subscriptions::start(&tokio, Arc::downgrade(&runtime), control_rx);
         let control = runtime.control.clone();
@@ -322,14 +336,13 @@ impl DaemonRuntime {
         &self,
         request_id: &str,
         owner: Option<String>,
-        stream: Stream,
-        mut event: Value,
-    ) -> Option<Value> {
+        mut event: Event,
+    ) -> Option<Event> {
         // Check outside the task lock: a D-Bus owner lookup must not block cancel.
         let bound_nm = recover_lock(&self.tasks, "daemon task map")
             .get(request_id)
             .map(|task| Arc::clone(&task.nm));
-        let owner_changed = event["event"] == "succeeded"
+        let owner_changed = connect_succeeded(&event)
             && bound_nm.is_some_and(|nm| nm.ensure_current_owner().is_err());
         // Completion and cancellation share one linearization point. If the
         // cancellation won, a just-computed success cannot authorize portal
@@ -347,23 +360,22 @@ impl DaemonRuntime {
         if let Some(task) = task.as_ref()
             && task.kind == TaskKind::Connect
             && (owner_changed || task.cancellation.load(Ordering::Acquire))
-            && event["event"] == "succeeded"
+            && connect_succeeded(&event)
         {
             demote_to_cancelled(&mut event, task.timed_out);
         }
-        let observation_revision =
-            task.filter(|task| task.kind.stream() == stream)
-                .map_or(1, |task| {
-                    task.terminal = true;
-                    task.observation_revision = task.observation_revision.saturating_add(1);
-                    task.observation_revision
-                });
-        event["operation_revision"] = serde_json::json!(observation_revision);
+        let observation_revision = task
+            .filter(|task| task.kind.stream() == event.data.stream())
+            .map_or(1, |task| {
+                task.terminal = true;
+                task.observation_revision = task.observation_revision.saturating_add(1);
+                task.observation_revision
+            });
+        event.operation_revision = Some(observation_revision);
         results.record(
             request_id.to_string(),
             owner,
             TerminalRequestResult {
-                stream,
                 event: event.clone(),
                 observation_revision,
             },
@@ -371,7 +383,7 @@ impl DaemonRuntime {
         Some(event)
     }
 
-    pub(crate) fn request_status(&self, request_id: &str, owner: Option<&str>) -> Value {
+    pub(crate) fn request_status(&self, request_id: &str, owner: Option<&str>) -> RequestStatus {
         // Use the publication/teardown lock order. Checking results and tasks
         // separately can return running (or unknown) after terminal publication.
         let tasks = recover_lock(&self.tasks, "daemon task map");
@@ -383,21 +395,19 @@ impl DaemonRuntime {
             .get(request_id)
             .filter(|task| task.owner.as_deref() == owner && !task.terminal)
         {
-            return serde_json::json!({
-                "request_id": request_id,
-                "status": "running",
-                "stream": task.kind.stream(),
-                "elapsed_ms": crate::deadline::duration_ms(task.started.elapsed()),
-                "event": task.progress,
-                "operation_revision": task.observation_revision,
-                "cancellation_requested": task.cancellation.load(Ordering::Acquire),
-                "timed_out": task.timed_out,
-            });
+            return RequestStatus::Running {
+                request_id: request_id.into(),
+                stream: task.kind.stream(),
+                elapsed_ms: crate::deadline::duration_ms(task.started.elapsed()),
+                event: task.progress.clone().map(Event::into_value),
+                operation_revision: task.observation_revision,
+                cancellation_requested: task.cancellation.load(Ordering::Acquire),
+                timed_out: task.timed_out,
+            };
         }
-        serde_json::json!({
-            "request_id": request_id,
-            "status": "unknown",
-        })
+        RequestStatus::Unknown {
+            request_id: request_id.into(),
+        }
     }
 
     fn owner_is_connecting(&self, owner: &str) -> bool {
@@ -410,8 +420,8 @@ impl DaemonRuntime {
         &self,
         request_id: &str,
         owner: Option<&str>,
-        mut event: Value,
-    ) -> Option<Value> {
+        mut event: Event,
+    ) -> Option<Event> {
         let mut tasks = recover_lock(&self.tasks, "daemon task map");
         if let Some(task) = tasks.get_mut(request_id)
             && task.owner.as_deref() == owner
@@ -425,7 +435,7 @@ impl DaemonRuntime {
                 return None; // Retention expired; never publish progress after completion.
             }
             task.observation_revision = task.observation_revision.saturating_add(1);
-            event["operation_revision"] = serde_json::json!(task.observation_revision);
+            event.operation_revision = Some(task.observation_revision);
             task.progress = Some(event.clone());
             return Some(event);
         }
@@ -477,21 +487,14 @@ impl DaemonRuntime {
         );
     }
 
-    /// Serialize application results at the transport boundary. Preserve the
-    /// read lane for the existing read-only methods; other calls stay serialized.
-    pub(crate) fn call_application<T: serde::Serialize>(
+    /// Runs the work of a method. The read-only methods have the read lane;
+    /// other calls stay serialized.
+    pub(crate) fn call_application<T: Send + 'static>(
         self: &Arc<Self>,
         method: Method,
         action: impl FnOnce(&Application<'_>) -> Result<T> + Send + 'static,
-    ) -> Result<Value> {
-        let spec = method.spec();
-        let call = move |nm: &Nm| {
-            api_data_value(
-                spec.response_key,
-                &action(&Application::new(nm))?,
-                "serialize daemon method response JSON",
-            )
-        };
+    ) -> Result<T> {
+        let call = move |nm: &Nm| action(&Application::new(nm));
         if matches!(
             method,
             Method::NetworkConnectivity
@@ -502,32 +505,26 @@ impl DaemonRuntime {
                 | Method::DiscoveryServices
                 | Method::WifiSaved
         ) {
-            self.call_read(spec.operation, call)
+            self.call_read(method.operation(), call)
         } else {
-            self.call(spec.operation, call)
+            self.call(method.operation(), call)
         }
     }
 
-    pub(crate) fn call_status(self: &Arc<Self>) -> Result<Value> {
+    pub(crate) fn call_status(self: &Arc<Self>) -> Result<StatusReading> {
         let runtime = Arc::clone(self);
-        self.read_work.call(ErrorOperation::Status, move || {
-            api_data_value(
-                Method::WifiStatus.spec().response_key,
-                &runtime.observe_status()?,
-                "serialize daemon method response JSON",
-            )
-        })
+        self.read_work
+            .call(ErrorOperation::Status, move || runtime.observe_status())
     }
 
-    fn observe_status(&self) -> Result<Value> {
+    fn observe_status(&self) -> Result<StatusReading> {
         self.status_observations.observe(|| {
             let nm = self.nm.scoped()?;
             let application = Application::new(&nm);
             let status = application.status_snapshot()?;
-            let value = serde_json::to_value(&status)?;
             application.persist_status(&status);
             nm.ensure_current_owner()?;
-            Ok(value)
+            Ok(status)
         })
     }
 
@@ -871,19 +868,13 @@ impl DaemonRuntime {
         reply_rx.blocking_recv().unwrap_or_default()
     }
 
-    pub(crate) fn emit_external(
-        &self,
-        stream: Stream,
-        request_id: String,
-        event: &'static str,
-        data: Value,
-    ) {
-        if let Err(error) = self.control.try_send(Control::ExternalEvent {
-            stream,
-            request_id,
-            event,
-            data,
-        }) {
+    /// Sends an event to each owner that watches its stream.
+    pub(crate) fn emit_external(&self, request_id: String, data: impl Into<Data>) {
+        let data = data.into();
+        if let Err(error) = self
+            .control
+            .try_send(Control::ExternalEvent { request_id, data })
+        {
             tracing::warn!(?error, "could not queue external daemon event");
         }
     }
@@ -972,19 +963,29 @@ impl BackgroundScanScheduler for Arc<DaemonRuntime> {
     }
 }
 
+fn connect_succeeded(event: &Event) -> bool {
+    matches!(
+        event.data,
+        Data::WifiConnect(ConnectEvent::Succeeded { .. })
+    )
+}
+
 /// A connect success that lost the race with cancellation is published as
 /// cancelled, without the result that could authorize a portal launch.
-fn demote_to_cancelled(event: &mut Value, timed_out: bool) {
-    event["event"] = serde_json::json!("cancelled");
-    event["data"]["phase"] = serde_json::json!("cancelled");
-    event["data"]["message"] = serde_json::json!(if timed_out {
+fn demote_to_cancelled(event: &mut Event, timed_out: bool) {
+    let Data::WifiConnect(ConnectEvent::Succeeded { target, .. }) = &event.data else {
+        return;
+    };
+    let message = if timed_out {
         "Connection attempt timed out and was cancelled"
     } else {
         "Connection cancelled"
+    };
+    event.data = Data::WifiConnect(ConnectEvent::Cancelled {
+        phase: ConnectPhase::Cancelled,
+        target: target.clone(),
+        message: message.into(),
     });
-    if let Some(object) = event["data"].as_object_mut() {
-        object.remove("result");
-    }
 }
 
 fn pending_task_ids(tasks: &HashMap<String, TaskHandle>, request_ids: &[String]) -> Vec<String> {
@@ -999,7 +1000,7 @@ fn pending_task_ids(tasks: &HashMap<String, TaskHandle>, request_ids: &[String])
 
 fn log_activation_abort(request_id: &str, result: Result<crate::model::DisconnectResult>) {
     match result {
-        Ok(result) if result.status == "disconnected" => {
+        Ok(result) if result.status == crate::model::DisconnectStatus::Disconnected => {
             tracing::info!(%request_id, message = %result.message, "aborted NetworkManager activation after cancellation")
         }
         Ok(result) => {
@@ -1031,8 +1032,10 @@ fn runtime_stopped(operation: ErrorOperation) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use crate::protocol::Stream;
-    use serde_json::json;
+    use crate::test_support::messages::{
+        as_json, connect_failed, connect_progress, connect_succeeded,
+    };
+    use nm_api::replies::RequestStatus;
 
     #[test]
     fn only_changes_the_status_can_show_invalidate_it() -> anyhow::Result<()> {
@@ -1051,7 +1054,7 @@ mod tests {
                 fake.state.lock().unwrap().current = Some(Outcome::Connected);
                 let runtime =
                     super::DaemonRuntime::start(fake.nm, tokio::runtime::Handle::current())?;
-                let status = runtime.call_status()?["data"]["status"].clone();
+                let status = as_json(&runtime.call_status()?);
                 assert_eq!(status["access_point"]["path"], SHOWN);
                 let generation = || runtime.status_observations.generation();
                 let before = generation();
@@ -1146,36 +1149,34 @@ mod tests {
                         let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
                     },
                 )?;
-                let progress = json!({"request_id":id, "event":"progress", "data":{"phase":"verifying", "message":"Verifying Wi-Fi activation"}});
+                let progress = connect_progress(&id);
                 assert!(
                     runtime
                         .store_connect_progress(&id, Some("other"), progress.clone())
                         .is_none()
                 );
-                assert!(runtime.request_status(&id, Some("owner"))["event"].is_null());
+                assert!(as_json(&runtime.request_status(&id, Some("owner")))["event"].is_null());
                 let progress = runtime
                     .store_connect_progress(&id, Some("owner"), progress)
                     .unwrap();
-                assert_eq!(progress["operation_revision"], 2);
+                assert_eq!(progress.operation_revision, Some(2));
                 assert_eq!(
-                    runtime.request_status(&id, Some("owner"))["event"],
-                    progress
+                    as_json(&runtime.request_status(&id, Some("owner")))["event"],
+                    progress.into_value()
                 );
                 assert_eq!(
-                    runtime.request_status(&id, Some("other"))["status"],
+                    as_json(&runtime.request_status(&id, Some("other")))["status"],
                     "unknown"
                 );
                 runtime.expire_connect(&id);
-                let status = runtime.request_status(&id, Some("owner"));
+                let status = as_json(&runtime.request_status(&id, Some("owner")));
                 assert_eq!(status["status"], "running");
                 assert_eq!(status["timed_out"], true);
                 assert_eq!(status["cancellation_requested"], true);
-                let terminal = runtime.store_terminal_result(
-                    &id,
-                    Some("owner".into()),
-                    Stream::WifiConnect,
-                    json!({"request_id":id, "event":"succeeded", "data":{"result":{"suggest_open_portal":true}}}),
-                ).unwrap();
+                let terminal = runtime
+                    .store_terminal_result(&id, Some("owner".into()), connect_succeeded(&id))
+                    .unwrap()
+                    .into_value();
                 assert_eq!(
                     terminal["event"], "cancelled",
                     "deadline won the completion race"
@@ -1186,7 +1187,7 @@ mod tests {
                 );
                 runtime.expire_connect(&id);
                 assert_eq!(
-                    runtime.request_status(&id, Some("owner"))["status"],
+                    as_json(&runtime.request_status(&id, Some("owner")))["status"],
                     "finished"
                 );
                 release.send(())?;
@@ -1206,8 +1207,7 @@ mod tests {
                 let _ = runtime.store_terminal_result(
                     &completed,
                     Some("owner".into()),
-                    Stream::WifiConnect,
-                    json!({"request_id":completed, "event":"succeeded", "data":{}}),
+                    connect_succeeded(&completed),
                 );
                 runtime.expire_connect(&completed);
                 assert!(runtime.cancel_task(&completed, Some("owner")).is_none());
@@ -1260,7 +1260,7 @@ mod tests {
                     None,
                     runtime.nm.scoped()?,
                 );
-                let initial = runtime.request_status("owned", Some("owner"));
+                let initial = as_json(&runtime.request_status("owned", Some("owner")));
                 assert_eq!(initial["operation_revision"], 1);
                 assert!(initial["event"].is_null());
                 let readers = (0..4)
@@ -1270,7 +1270,8 @@ mod tests {
                             let mut revision = 0;
                             let mut finished = false;
                             for _ in 0..300 {
-                                let status = runtime.request_status("owned", Some("owner"));
+                                let status =
+                                    as_json(&runtime.request_status("owned", Some("owner")));
                                 let next = status["operation_revision"].as_u64().unwrap();
                                 assert!(next >= revision, "owned observations cannot go backwards");
                                 if !status["event"].is_null() {
@@ -1285,30 +1286,38 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 for _ in 0..100 {
-                    assert!(runtime.store_connect_progress("owned", Some("owner"), json!({
-                        "stream":"wifi.connect", "request_id":"owned", "event":"progress", "data":{}
-                    })).is_some());
+                    assert!(
+                        runtime
+                            .store_connect_progress(
+                                "owned",
+                                Some("owner"),
+                                connect_progress("owned")
+                            )
+                            .is_some()
+                    );
                 }
-                let terminal = runtime.store_terminal_result("owned", Some("owner".into()), Stream::WifiConnect,
-                    json!({"stream":"wifi.connect", "request_id":"owned", "event":"failed", "data":{}})).unwrap();
-                assert_eq!(terminal["operation_revision"], 102);
+                let terminal = runtime
+                    .store_terminal_result("owned", Some("owner".into()), connect_failed("owned"))
+                    .unwrap();
+                assert_eq!(terminal.operation_revision, Some(102));
                 for reader in readers {
                     reader.join().unwrap();
                 }
                 assert_eq!(
-                    runtime.request_status("owned", Some("owner"))["event"],
-                    terminal
+                    as_json(&runtime.request_status("owned", Some("owner")))["event"],
+                    terminal.clone().into_value()
                 );
                 assert_eq!(
                     runtime.request_status("owned", Some("foreign")),
-                    json!({"request_id":"owned", "status":"unknown"})
+                    RequestStatus::Unknown {
+                        request_id: "owned".into()
+                    }
                 );
                 assert_eq!(
                     runtime.store_terminal_result(
                         "owned",
                         Some("owner".into()),
-                        Stream::WifiConnect,
-                        json!({"event":"succeeded", "data":{}})
+                        connect_succeeded("owned")
                     ),
                     Some(terminal.clone()),
                     "terminal evidence is immutable"
@@ -1317,7 +1326,7 @@ mod tests {
                     runtime.store_connect_progress(
                         "owned",
                         Some("owner"),
-                        json!({"event":"progress"})
+                        connect_progress("owned")
                     ),
                     Some(terminal)
                 );
@@ -1327,7 +1336,7 @@ mod tests {
                 *super::recover_lock(&runtime.terminal_results, "test terminal results") =
                     shelllist_daemon_core::RecentResults::new(1, None);
                 assert_eq!(
-                    runtime.request_status("owned", Some("owner"))["status"],
+                    as_json(&runtime.request_status("owned", Some("owner")))["status"],
                     "unknown"
                 );
                 assert!(
@@ -1335,14 +1344,13 @@ mod tests {
                         .store_terminal_result(
                             "owned",
                             Some("owner".into()),
-                            Stream::WifiConnect,
-                            json!({"event":"succeeded", "data":{}})
+                            connect_succeeded("owned")
                         )
                         .is_none()
                 );
                 assert!(
                     runtime
-                        .store_connect_progress("owned", Some("owner"), json!({"event":"progress"}))
+                        .store_connect_progress("owned", Some("owner"), connect_progress("owned"))
                         .is_none()
                 );
                 assert!(runtime.cancel_task("owned", Some("owner")).is_none());
@@ -1381,7 +1389,10 @@ mod tests {
         let stale = register();
         let current = register();
         drop(stale);
-        assert_eq!(runtime.request_status("reused", None)["status"], "running");
+        assert_eq!(
+            as_json(&runtime.request_status("reused", None))["status"],
+            "running"
+        );
         assert!(runtime.cancel_task("reused", Some("other")).is_none());
         assert!(
             !current
@@ -1403,6 +1414,9 @@ mod tests {
             }))
             .is_err()
         );
-        assert_eq!(runtime.request_status("reused", None)["status"], "unknown");
+        assert_eq!(
+            as_json(&runtime.request_status("reused", None))["status"],
+            "unknown"
+        );
     }
 }

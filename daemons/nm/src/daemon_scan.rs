@@ -3,50 +3,33 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use nm_api::events::ScanEvent;
+use nm_api::params::ScanParams;
+use nm_api::registry::Stream;
+use nm_api::replies::Started;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
-use crate::application::{Application, PreparedScanRequest, ScanEvent, ScanRequest};
-use crate::daemon_event::{OperationEvents, emit_json_event, started_response};
+use crate::application::{Application, PreparedScanRequest, ScanRequest, ScanStep};
+use crate::daemon_event::{Endings, OperationEvents, request_event, send, started};
 use crate::daemon_runtime::{DaemonRuntime, TaskKind};
 use crate::error::ErrorOperation;
 use crate::generated::SCAN_DEFAULT_TIMEOUT;
 use crate::nm::Nm;
-use crate::protocol::{Method, Stream};
 
-const STREAM: Stream = Stream::WifiScan;
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct DbusScanParams {
-    timeout: Option<u64>,
-    strict: bool,
-    cache: bool,
-    ifname: Option<crate::model::InterfaceName>,
-    #[serde(alias = "ssid")]
-    ssids: Vec<String>,
-}
-
-impl From<DbusScanParams> for ScanRequest {
-    fn from(params: DbusScanParams) -> Self {
-        Self {
-            timeout: Duration::from_secs(params.timeout.unwrap_or(SCAN_DEFAULT_TIMEOUT.as_secs())),
-            strict: params.strict,
-            cache: params.cache,
-            ifname: params.ifname,
-            ssids: params.ssids,
-        }
-    }
-}
+const ENDINGS: Endings<ScanEvent> = Endings {
+    operation: ErrorOperation::Scan,
+    failed: ScanEvent::Failed,
+    cancelled: ScanEvent::Cancelled,
+    cancellation_message: "Wi-Fi scan was cancelled",
+};
 
 pub(crate) fn start_scan(
     runtime: &Arc<DaemonRuntime>,
-    params: DbusScanParams,
+    params: ScanParams,
     owner: Option<String>,
     emitter: SignalEmitter<'static>,
-) -> Result<Value> {
-    let request = ScanRequest::from(params).prepare()?;
+) -> Result<Started> {
+    let request = scan_request(params).prepare()?;
     let request_owner = owner.clone();
     let request_id = runtime.start_cancellable(
         "scan",
@@ -55,22 +38,26 @@ pub(crate) fn start_scan(
         None,
         move |nm, cancellation, request_id| {
             if let Err(error) = run_scan_events(nm, request_id, request, cancellation, &emitter) {
-                OperationEvents::new(&emitter, STREAM, request_id).error(
-                    &error,
-                    ErrorOperation::Scan,
-                    "Wi-Fi scan was cancelled",
-                );
+                OperationEvents::new(&emitter, request_id).error(&error, &ENDINGS);
             }
         },
     )?;
     tracing::info!(%request_id, owner = ?request_owner, trigger = "explicit", "accepted Wi-Fi scan request");
-    started_response(
-        Method::WifiScan,
-        STREAM,
-        &request_id,
+    Ok(started(
+        Stream::WifiScan,
+        request_id,
         "Wi-Fi scan started; listen for Event('wifi.scan', event_json) signals",
-        json!({}),
-    )
+    ))
+}
+
+fn scan_request(params: ScanParams) -> ScanRequest {
+    ScanRequest {
+        timeout: Duration::from_secs(params.timeout.unwrap_or(SCAN_DEFAULT_TIMEOUT.as_secs())),
+        strict: params.strict,
+        cache: params.cache,
+        ifname: params.ifname,
+        ssids: params.ssids,
+    }
 }
 
 fn run_scan_events(
@@ -82,64 +69,47 @@ fn run_scan_events(
 ) -> Result<()> {
     let application = Application::new(nm);
     application
-        .scan_prepared(request, Some(cancellation), |event| {
+        .scan_prepared(request, Some(cancellation), |step| {
             nm.ensure_current_owner()?;
-            emit_scan_event(&application, emitter, request_id, event)
+            emit_scan_step(&application, emitter, request_id, step)
         })
         .map(|_| ())
 }
 
-fn emit_scan_event(
+fn emit_scan_step(
     application: &Application<'_>,
     emitter: &SignalEmitter<'static>,
     request_id: &str,
-    event: &ScanEvent,
+    step: &ScanStep,
 ) -> Result<()> {
-    let (name, data) = match event {
-        ScanEvent::Status { message } => (
-            "status",
-            json!({ "request_id": request_id, "message": message }),
-        ),
-        ScanEvent::Warning { error } => (
-            "warning",
-            json!({
-                "request_id": request_id,
-                "code": error.code,
-                "message": error.message,
-                "details": error.api_details(),
-            }),
-        ),
-        ScanEvent::Snapshot {
+    let event = match step {
+        ScanStep::Status { message } => ScanEvent::Status {
+            message: (*message).into(),
+        },
+        ScanStep::Warning { error } => ScanEvent::Warning(error.failure()),
+        ScanStep::Snapshot {
             networks_found,
             access_points,
         } => {
             let snapshot = application.network_snapshot(access_points.to_vec())?;
-            (
-                "snapshot",
-                json!({
-                    "request_id": request_id,
-                    "scanning": false,
-                    "networks_found": networks_found,
-                    "networks": snapshot.networks,
-                    "snapshot": snapshot.snapshot,
-                }),
-            )
+            ScanEvent::Snapshot {
+                scanning: false,
+                networks_found: *networks_found,
+                networks: snapshot.networks,
+                snapshot: snapshot.snapshot,
+            }
         }
-        ScanEvent::Complete { networks_found } => (
-            "complete",
-            json!({
-                "request_id": request_id,
-                "timed_out": false,
-                "networks_found": networks_found,
-            }),
-        ),
+        ScanStep::Complete { networks_found } => ScanEvent::Complete {
+            timed_out: false,
+            networks_found: *networks_found,
+        },
     };
-    emit_json_event(emitter, STREAM, Some(request_id), name, data)?;
-    match event {
-        ScanEvent::Warning { error } => {
+    send(emitter, request_event(request_id, event))?;
+    match step {
+        ScanStep::Warning { error } => {
             tracing::warn!(%request_id, code = ?error.code, message = %error.message, "emitted Wi-Fi scan warning");
         }
-        ScanEvent::Complete { networks_found } => {
+        ScanStep::Complete { networks_found } => {
             tracing::info!(%request_id, networks_found, "emitted terminal Wi-Fi scan event");
         }
         _ => {}

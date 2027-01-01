@@ -122,7 +122,7 @@ async fn startup_recovery_and_policy_changes_reach_existing_clients() {
             &client,
             "org.laufan.BluetoothDaemon",
             "/org/laufan/BluetoothDaemon",
-            bt_daemon::daemon::INTERFACE,
+            bt_api::INTERFACE,
         )
         .await
         .unwrap();

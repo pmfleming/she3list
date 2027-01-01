@@ -1,5 +1,5 @@
 # The Lake files of the workspace that a check runs in. The checker supplies
-# them, because the proof repository's own are writable by whoever writes the
+# them, because the ones beside the proofs are writable by whoever writes the
 # proofs. @MODULE@ stands for the library being checked.
 {
   runCommand,

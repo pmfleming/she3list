@@ -27,7 +27,6 @@ Only the GeoClue files carry a notice of their own; the Hypridle, Satty and Netw
 | `ui/platform/protocols/hyprland-global-shortcuts-v1.xml` | Hyprland protocol, © 2022 Vaxry | BSD-3-Clause, in the file |
 | `design/font/*.ttf` | Roboto Flex, and fixed weights cut from it | OFL-1.1, [design/font/OFL.txt](design/font/OFL.txt) |
 | `design/icons/sign`: `arrow`, `cross`, `up`, `down`, `plus`, `minus` | The same lines as in Lucide and Tabler; see [design/README.md](design/README.md) | ISC and MIT |
-| `daemons/clip/vendor` | `tantivy-sstable` 0.7.0 and `turso_core` 0.8.4, both changed | MIT, licence files inside |
 
 The two files in `ui/platform/protocols` are compiled into the shell. Their notice asks
 that the source keeps the copyright line, the conditions and the disclaimer, which it

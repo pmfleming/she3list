@@ -1,3 +1,7 @@
+use crate::model::{
+    ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ConnectResultExt,
+    ScanRequestOptions, WepKeyType, WifiConnectTarget, WifiConnectTargetExt, WifiStatus,
+};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -10,10 +14,6 @@ use crate::connect_error::{connect_failure, connect_failure_from_error};
 use crate::deadline::Deadline;
 use crate::error::{ErrorOperation, best_effort, ensure_domain};
 use crate::generated::{NOT_FOUND_RESCAN_TIMEOUT, POST_CONNECT_STATUS_WAIT};
-use crate::model::{
-    ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ScanRequestOptions,
-    WepKeyType, WifiConnectTarget, WifiStatus,
-};
 use crate::nm::Nm;
 
 pub(crate) use crate::connect_error::connect_failure_reason;
@@ -120,7 +120,9 @@ impl<'a> ConnectionMachine<'a> {
         })?;
         self.log_start();
         best_effort("failed to write Wi-Fi cache status", || {
-            cache::write_status("connecting", format!("Connecting to {}…", self.target.ssid))
+            self.nm
+                .cache()
+                .write_status("connecting", format!("Connecting to {}…", self.target.ssid))
         });
         let started_at = Instant::now();
 
@@ -338,7 +340,7 @@ impl<'a> ConnectionMachine<'a> {
     ) -> Result<ConnectResult> {
         tracing::info!(ssid = %self.target.ssid, message = %outcome.message, path = ?outcome.path, "Wi-Fi connection succeeded");
         best_effort("failed to write Wi-Fi cache status", || {
-            cache::write_status("connected", &outcome.message)
+            self.nm.cache().write_status("connected", &outcome.message)
         });
         best_effort("failed to refresh Wi-Fi cache after connect", || {
             refresh_cached_networks(self.nm)
@@ -378,7 +380,7 @@ impl<'a> ConnectionMachine<'a> {
             tracing::info!(
                 ssid = %self.target.ssid,
                 connectivity_code = status.code,
-                connectivity_state = status.state,
+                connectivity_state = status.state.as_str(),
                 captive_portal = status.captive_portal,
                 suggest_open_portal = result.suggest_open_portal,
                 "classified connectivity after successful Wi-Fi activation"
@@ -390,7 +392,7 @@ impl<'a> ConnectionMachine<'a> {
                 "successful Wi-Fi activation had no connectivity result"
             );
         }
-        record_connect_attempt(self.target, &result, started_at);
+        record_connect_attempt(self.nm, self.target, &result, started_at);
         Ok(result)
     }
 
@@ -402,12 +404,12 @@ impl<'a> ConnectionMachine<'a> {
     ) -> Result<ConnectResult> {
         let error = ensure_domain(ErrorOperation::Connect, error);
         if publish_failure {
-            publish_final_connect_failure(self.target, &error);
+            publish_final_connect_failure(self.nm, self.target, &error);
         } else {
             tracing::warn!(ssid = %self.target.ssid, error = %crate::error::err_chain(&error), "Wi-Fi access-point candidate failed");
         }
         let result = failed_result(self.target, &error);
-        record_connect_attempt(self.target, &result, started_at);
+        record_connect_attempt(self.nm, self.target, &result, started_at);
         Err(error)
     }
 
@@ -440,10 +442,14 @@ pub(crate) fn connect_target(
         .run(publish_failure)
 }
 
-pub(crate) fn publish_final_connect_failure(target: &WifiConnectTarget, error: &anyhow::Error) {
+pub(crate) fn publish_final_connect_failure(
+    nm: &Nm,
+    target: &WifiConnectTarget,
+    error: &anyhow::Error,
+) {
     tracing::error!(ssid = %target.ssid, error = %crate::error::err_chain(error), "Wi-Fi connection failed");
     best_effort("failed to write Wi-Fi cache status", || {
-        cache::write_status(
+        nm.cache().write_status(
             "error",
             format!("Connection failed for {}: {error:#}", target.ssid),
         )
@@ -458,17 +464,22 @@ fn failed_result(target: &WifiConnectTarget, error: &anyhow::Error) -> ConnectRe
     )
 }
 
-fn record_connect_attempt(target: &WifiConnectTarget, result: &ConnectResult, started_at: Instant) {
+fn record_connect_attempt(
+    nm: &Nm,
+    target: &WifiConnectTarget,
+    result: &ConnectResult,
+    started_at: Instant,
+) {
     let record = cache::ConnectAttemptRecord::new(
         target,
-        result.status,
+        result.status.as_str(),
         result.reason,
         result.path,
         &result.message,
-        started_at.elapsed().as_millis(),
+        crate::deadline::duration_ms(started_at.elapsed()),
     );
     best_effort("failed to append persistent connect history", || {
-        cache::append_connect_attempt(&record)
+        nm.cache().append_connect_attempt(&record)
     });
 }
 
@@ -477,7 +488,7 @@ fn cache_active_status(nm: &Nm, cancellation: Option<&AtomicBool>) -> Option<Wif
         read_active_status_after_connect(nm, cancellation)
     })?;
     best_effort("failed to cache active Wi-Fi details after connect", || {
-        cache::cache_connected_network_status(&status)
+        nm.cache().cache_connected_network_status(&status)
     });
     Some(status)
 }
@@ -508,6 +519,6 @@ fn status_has_network_details(status: &WifiStatus) -> bool {
 
 fn refresh_cached_networks(nm: &Nm) -> Result<()> {
     let networks = nm.list_access_points()?;
-    cache::write_snapshot(false, &networks)?;
-    cache::write_complete(networks.len())
+    nm.cache().write_snapshot(false, &networks)?;
+    nm.cache().write_complete(networks.len())
 }

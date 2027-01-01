@@ -15,7 +15,7 @@ use tokio::{
 };
 
 use super::{BluezBackend, CACHE_TTL};
-use crate::model::RssiKind;
+use bt_api::model::RssiKind;
 
 use crate::rssi_helper::client as mgmt;
 
@@ -254,8 +254,8 @@ async fn poll_peer<F>(
 #[cfg(test)]
 mod tests {
     use super::{CACHE_TTL, FAILURE_BACKOFF, LIVE_TTL, POLL_INTERVAL, Signals, poll};
-    use crate::model::RssiKind;
     use bluer::Address;
+    use bt_api::model::RssiKind;
     use std::{io, time::Duration};
     use tokio::{sync::Mutex, time::Instant};
 

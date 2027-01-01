@@ -1,7 +1,7 @@
 use std::{
     sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        Arc, RwLock, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -9,24 +9,27 @@ use std::{
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use bluer::agent::AgentHandle;
+use bt_api::{
+    model::Snapshot,
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+};
 use futures::StreamExt;
-use serde_json::Value;
 use tokio::sync::{Mutex, broadcast};
 
 use crate::{
-    backend::{
-        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
-        ObexTarget, OperationProgress,
-    },
+    Config,
+    backend::{BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress},
     identity::DeviceIdentityRegistry,
     management::ManagementStore,
-    model::Snapshot,
     pairing::PairingBroker,
+    task::{Stopping, within},
 };
 
 use super::BluezBackend;
 
 mod owner;
+#[cfg(test)]
+mod tests;
 
 // A candidate owns workers before publication. Cancellation while registering
 // its agent or restoring startup policy must not leave Arc-owned workers alive.
@@ -38,43 +41,66 @@ struct Candidate {
 impl Drop for Candidate {
     fn drop(&mut self) {
         if !self.installed {
-            self.backend.tasks.abort();
-            if let Some(provider) = &self.backend.fast_pair {
-                provider.abort();
-            }
-            if let Some(provider) = &self.backend.sony {
-                provider.abort();
-            }
-            if let Some(provider) = &self.backend.maestro {
-                provider.abort();
-            }
+            self.backend.abort();
         }
     }
 }
 
+/// How long the end of the daemon waits for BlueZ.
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+/// The same for its own tasks, which take no time to end, and for the disk.
+const QUICK: Duration = Duration::from_secs(1);
+const SAVE_LIMIT: Duration = Duration::from_secs(5);
+
 /// Rebuilds the BlueZ backend and pairing agent when the BlueZ bus owner changes.
 /// Callers receive typed unavailability errors while recovery is in progress.
 pub struct RecoveringBackend {
+    config: Config,
     current: RwLock<Option<Arc<BluezBackend>>>,
     identities: Arc<DeviceIdentityRegistry>,
     management: Arc<ManagementStore>,
     changes: broadcast::Sender<()>,
     agent: Mutex<Option<AgentHandle>>,
     available: AtomicBool,
+    recovery: crate::task::TaskGroup,
+    /// Those that were begun, and those that were there.
+    begun: AtomicUsize,
+    opened: AtomicUsize,
+    generations: std::sync::Mutex<Vec<Weak<BluezBackend>>>,
 }
 
 impl RecoveringBackend {
     /// Load durable state without contacting BlueZ. Recovery initializes the first generation.
-    pub fn load_default() -> Result<Arc<Self>> {
+    pub fn load(config: &Config) -> Result<Arc<Self>> {
         let (changes, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
             current: RwLock::new(None),
-            identities: DeviceIdentityRegistry::load_default()?,
-            management: Arc::new(ManagementStore::load_default()?),
+            identities: DeviceIdentityRegistry::configured(config)?,
+            management: Arc::new(ManagementStore::configured(config)?),
+            config: config.clone(),
             changes,
             agent: Mutex::new(None),
             available: AtomicBool::new(false),
+            recovery: crate::task::TaskGroup::default(),
+            begun: AtomicUsize::new(0),
+            opened: AtomicUsize::new(0),
+            generations: Default::default(),
         }))
+    }
+
+    /// How many sessions with BlueZ were there so far, and how many were given up before.
+    pub(crate) fn sessions(&self) -> (usize, usize) {
+        let opened = self.opened.load(Ordering::Relaxed);
+        (opened, self.begun.load(Ordering::Relaxed) - opened)
+    }
+
+    fn known_generations(&self) -> std::sync::MutexGuard<'_, Vec<Weak<BluezBackend>>> {
+        self.generations.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What was made of these sessions, and may still be there.
+    pub(crate) fn generations(&self) -> Vec<Weak<BluezBackend>> {
+        std::mem::take(&mut *self.known_generations())
     }
 
     pub fn identity_registry(&self) -> Arc<DeviceIdentityRegistry> {
@@ -107,19 +133,63 @@ impl RecoveringBackend {
         );
     }
 
-    pub fn start_recovery(self: &Arc<Self>, pairing: Arc<PairingBroker>) {
+    /// Until the daemon stops. From then on nothing is written to BlueZ or to a device that
+    /// only the daemon wants.
+    pub(crate) fn start_recovery(
+        self: &Arc<Self>,
+        pairing: Arc<PairingBroker>,
+        stopping: Stopping,
+    ) {
         let backend = Arc::clone(self);
-        crate::task::spawn("bluez-session-recovery", async move {
-            loop {
-                if let Err(error) = backend.monitor_owner(Arc::clone(&pairing)).await {
-                    // Setup/stream failure is not proof that the last backend is live.
-                    backend.invalidate(&pairing);
-                    backend.stop_generation().await;
-                    tracing::warn!(%error, "BlueZ recovery monitor is retrying");
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+        self.recovery.spawn("bluez-session-recovery", async move {
+            let recovering = backend.recover_until_dropped(&pairing);
+            stopping.unless(recovering).await;
+            pairing.close();
+            // Also one that is being replaced.
+            let current = backend.current.read().unwrap_or_else(|p| p.into_inner());
+            if let Some(current) = current.as_ref() {
+                current.close();
             }
         });
+    }
+
+    async fn recover_until_dropped(&self, pairing: &Arc<PairingBroker>) {
+        loop {
+            if let Err(error) = self.monitor_owner(Arc::clone(pairing)).await {
+                // Setup/stream failure is not proof that the last backend is live.
+                self.invalidate(pairing);
+                self.stop_generation().await;
+                tracing::warn!(%error, "BlueZ recovery monitor is retrying");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Ends the watch over BlueZ and everything that runs for it.
+    pub(crate) async fn shutdown(&self, pairing: &PairingBroker) -> Result<()> {
+        // First: BlueZ still hears that nobody will confirm.
+        within(QUICK, "the prompts", pairing.shutdown()).await;
+        within(QUICK, "the watch over BlueZ", self.recovery.shutdown()).await;
+        self.available.store(false, Ordering::Release);
+        let stopped = tokio::time::timeout(STOP_LIMIT, self.stop_generation()).await;
+        if stopped.is_err() {
+            tracing::warn!("BlueZ did not answer while bt-daemon stops; leaving it");
+            let previous = self
+                .current
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take();
+            if let Some(previous) = previous {
+                previous.abort();
+            }
+            if let Ok(mut agent) = self.agent.try_lock() {
+                agent.take();
+            }
+        }
+        // Last: until here something may have been learned. The disk may be busy.
+        within(SAVE_LIMIT, "the known devices", self.identities.flush())
+            .await
+            .context("the known devices were not saved in time")?
     }
 
     fn invalidate(&self, pairing: &PairingBroker) {
@@ -219,16 +289,27 @@ impl RecoveringBackend {
     }
 
     async fn replacement(&self, pairing: &Arc<PairingBroker>) -> Result<(Candidate, AgentHandle)> {
+        // Before it is there: one that is given up halfway counts too.
+        self.begun.fetch_add(1, Ordering::Relaxed);
+        let session = super::open_session().await?;
+        self.opened.fetch_add(1, Ordering::Relaxed);
         let replacement = Candidate {
             backend: Arc::new(
                 BluezBackend::with_state(
+                    session,
                     Arc::clone(&self.identities),
                     Arc::clone(&self.management),
+                    &self.config,
                 )
                 .await?,
             ),
             installed: false,
         };
+        {
+            let mut generations = self.known_generations();
+            generations.retain(|it| it.strong_count() > 0);
+            generations.push(Arc::downgrade(&replacement.backend));
+        }
         let agent = replacement
             .backend
             .register_agent(pairing.agent())
@@ -264,10 +345,10 @@ impl_recovering_backend! {
     fn snapshot() -> Snapshot;
     fn set_powered(adapter_key: Option<&str>, powered: bool) -> Snapshot;
     fn set_scanning(adapter_key: Option<&str>, enabled: bool) -> Snapshot;
-    fn adapter_operation(adapter_key: &str, operation: AdapterOperation, params: &Value) -> ();
-    fn update_management(params: &Value) -> Snapshot;
-    fn update_device_policy(device_key: &str, params: &Value) -> Snapshot;
+    fn adapter_operation(adapter_key: &str, operation: &AdapterOperation) -> ();
+    fn update_management(change: &Param<ManagementChange>) -> Snapshot;
+    fn update_device_policy(device_key: &str, change: &Param<DevicePolicyChange>) -> Snapshot;
     fn obex_target(device_key: &str) -> ObexTarget;
     fn obex_remote(source: &str, destination: &str) -> ObexRemote;
-    fn device_operation(device_key: &str, operation: DeviceOperation, params: &Value, progress: OperationProgress) -> Snapshot;
+    fn device_operation(device_key: &str, operation: &DeviceOperation, progress: OperationProgress) -> Snapshot;
 }

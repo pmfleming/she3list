@@ -1,3 +1,7 @@
+use crate::model::{
+    BandSelectionStatus, InterfaceName, NmObjectPath, WifiBand, WifiBandExt,
+    WifiBandSelectionResult, WifiBandStatus, WifiDevice, connect_target_for_network_key, ssid_hex,
+};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
@@ -7,10 +11,6 @@ use zbus::OwnedObjectPath;
 use super::{ACTIVE_CONNECTION_IFACE, ConnectionSettings, DEVICE_IFACE, Nm};
 use crate::connect_wait::wait_for_active_target;
 use crate::error::{DomainError, ErrorOperation, cancellation_requested, check_cancellation};
-use crate::model::{
-    InterfaceName, NmObjectPath, WifiBand, WifiBandSelectionResult, WifiBandStatus, WifiDevice,
-    connect_target_for_network_key, ssid_hex,
-};
 use crate::variant::value_string;
 
 struct BandChange {
@@ -94,7 +94,7 @@ impl Nm {
         self.commit_band_change(change, requested, cancellation)?;
         let after = self.wifi_band_status(path)?;
         Ok(WifiBandSelectionResult {
-            status: "selected",
+            status: BandSelectionStatus::Selected,
             changed: true,
             message: format!("Wi-Fi band selection updated for {}", after.ssid),
             band: after,
@@ -351,7 +351,7 @@ fn band_selection_is_unchanged(before: &WifiBandStatus, requested: WifiBand) -> 
 
 fn unchanged_band_selection(before: WifiBandStatus) -> WifiBandSelectionResult {
     WifiBandSelectionResult {
-        status: "unchanged",
+        status: BandSelectionStatus::Unchanged,
         changed: false,
         message: format!("Wi-Fi band selection for {} is unchanged", before.ssid),
         band: before,

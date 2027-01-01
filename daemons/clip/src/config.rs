@@ -21,8 +21,8 @@ pub struct Config {
     pub runtime_dir: Option<PathBuf>,
     /// The database. Without it the daemon does not start.
     pub history: Option<PathBuf>,
-    /// Without it settings are kept only as long as the daemon runs.
-    pub settings: Option<PathBuf>,
+    /// Says whether to record. Without it that is known only as long as the daemon runs.
+    pub recording: Option<PathBuf>,
     /// Holds the thumbnails and may be deleted at any time. Without it there are none.
     pub cache_dir: Option<PathBuf>,
     /// Gets the images that are pasted as files. Without it they cannot be.
@@ -38,7 +38,7 @@ impl Config {
         Self {
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").map(Into::into),
             history: data.map(|it| it.join("clip-daemon/history/history.db")),
-            settings: resolve_xdg_path(XdgRoot::State, "clip-daemon", Path::new("settings.json")),
+            recording: resolve_xdg_path(XdgRoot::State, "clip-daemon", Path::new("recording")),
             cache_dir: resolve_xdg_root(XdgRoot::Cache).map(|it| it.join("clip-daemon")),
             generated_images: home.map(|it| it.join("Pictures/Screenshots/clipboard-history")),
             image_editor: image_editor(),

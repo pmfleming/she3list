@@ -1,12 +1,20 @@
 //! The store's directory: names, safe opening, locks and small records.
-use crate::error::EngineError;
+use crate::{
+    error::EngineError,
+    faults::{Fault, Faults},
+};
 use std::{
+    fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write as _},
+    num::ParseIntError,
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    str::FromStr,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use store_logic::recovery::Copies;
 
 /// Where everything is. The only place that knows the physical layout: which
 /// namespaces are in which file, and what lies beside it.
@@ -15,6 +23,10 @@ pub(crate) struct Layout {
     pub(crate) directory: PathBuf,
     /// The namespace that has this file to itself. `None`: all of them share it.
     pub(crate) only: Option<&'static str>,
+    /// What may be kept beside it.
+    pub(crate) copies: Copies,
+    /// The namespace has a directory for large contents.
+    pub(crate) with_contents: bool,
 }
 
 /// Part of the name of every file that was rejected and kept.
@@ -26,6 +38,16 @@ const MOVING: &str = ".moving";
 /// What Turso puts beside a database: the log, and the memory it shares
 /// between processes.
 pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-tshm"];
+
+/// The directory for contents that are too large for rows. Named like a side
+/// file, so that it is moved and deleted together with its database.
+const CONTENTS: &str = "-contents";
+
+/// Everything that may belong to a database, in the order in which it is moved
+/// or deleted.
+fn whole_set() -> impl Iterator<Item = &'static str> {
+    std::iter::once("").chain(SIDE_FILES).chain([CONTENTS])
+}
 
 impl Layout {
     /// What the names of this file and of everything that belongs to it begin
@@ -50,6 +72,9 @@ impl Layout {
     }
     pub(crate) fn main(&self) -> PathBuf {
         self.named("db")
+    }
+    pub(crate) fn contents(&self) -> PathBuf {
+        beside(&self.main(), CONTENTS)
     }
     pub(crate) fn log(&self) -> PathBuf {
         beside(&self.main(), "-wal")
@@ -87,6 +112,11 @@ impl Layout {
     pub(crate) fn recovering(&self) -> PathBuf {
         self.named("recovering")
     }
+    /// Exists from the moment when a person is asked about the database until it
+    /// can be opened again.
+    pub(crate) fn asked(&self) -> PathBuf {
+        self.named("asked")
+    }
     /// Exclusive, held by the process that writes the namespace. If the
     /// namespace has a file to itself, this is what keeps everybody else out
     /// of it.
@@ -99,6 +129,14 @@ impl Layout {
     /// The name of a finished snapshot begins with this.
     pub(crate) fn snapshot_prefix(&self) -> String {
         format!("{}-", self.stem())
+    }
+    /// What the name of a finished snapshot says between that and its end.
+    pub(crate) fn snapshot_named<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let named = name.strip_prefix(&self.snapshot_prefix())?;
+        let named = named.strip_suffix(".db")?;
+        named
+            .starts_with(|first: char| first.is_ascii_digit())
+            .then_some(named)
     }
     pub(crate) fn partial_snapshot(&self) -> PathBuf {
         self.plain(&self.snapshots(), "partial.db")
@@ -142,6 +180,153 @@ pub(crate) fn length(path: &Path) -> u64 {
     fs::symlink_metadata(path).map_or(0, |meta| meta.len())
 }
 
+/// What is in a directory of the store: nothing if it is missing. Never through
+/// a link, because then the names in it are not the store's, whatever they look
+/// like.
+pub(crate) fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    if !present(directory)? {
+        return Ok(Vec::new());
+    }
+    own_directory(directory)?;
+    let entries = fs::read_dir(directory)?;
+    entries.map(|entry| Ok(entry?.path())).collect()
+}
+
+/// Which of the files that were ever in the store's directory has a name. The
+/// number alone does not say that: a file system may give a new file the number
+/// of the one that was just deleted. When a file was made belongs to it for as
+/// long as it exists, whatever is written into it, and nothing can set it.
+///
+/// The device is left out. It can have another number after a restart of the
+/// machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    number: u64,
+    /// In nanoseconds since 1970. 0 where the file system does not know it.
+    made: u64,
+}
+
+impl Identity {
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        fs::symlink_metadata(path).map(|meta| Self::from(&meta))
+    }
+}
+
+/// As a line of a record has it.
+impl fmt::Display for Identity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} {}", self.number, self.made)
+    }
+}
+
+impl FromStr for Identity {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (number, made) = text.split_once(' ').unwrap_or((text, ""));
+        Ok(Self {
+            number: number.parse()?,
+            made: made.parse()?,
+        })
+    }
+}
+
+impl From<&fs::Metadata> for Identity {
+    fn from(meta: &fs::Metadata) -> Self {
+        let made = meta.created().ok();
+        let made = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok());
+        Self {
+            number: meta.ino(),
+            made: made
+                .and_then(|made| u64::try_from(made.as_nanos()).ok())
+                .unwrap_or(0),
+        }
+    }
+}
+
+/// Which file has a name, and how it looks. Enough to notice that it was
+/// replaced or changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    pub(crate) identity: Identity,
+    length: u64,
+    modified: (i64, i64),
+}
+
+impl Mark {
+    /// `None` if there is nothing.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some(Self::from(&meta))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+}
+
+impl From<&fs::Metadata> for Mark {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            identity: meta.into(),
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        }
+    }
+}
+
+/// The same for a time in which nobody is to touch the file, the store included.
+/// Any change shows, also one that hides itself: nothing can set the time of the
+/// last change, but a new name or the rights of a file change it too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sight {
+    pub(crate) mark: Mark,
+    changed: (i64, i64),
+}
+
+impl Sight {
+    /// `None` if there is nothing.
+    pub(crate) fn of(path: &Path) -> io::Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(Self {
+                mark: (&meta).into(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// As a line of a record has it.
+impl fmt::Display for Mark {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (seconds, rest) = self.modified;
+        write!(
+            formatter,
+            "{} {} {seconds} {rest}",
+            self.identity, self.length
+        )
+    }
+}
+
+impl FromStr for Mark {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut parts = text.split(' ').chain(std::iter::repeat(""));
+        let mut next = || parts.next().unwrap_or_default();
+        Ok(Self {
+            identity: Identity {
+                number: next().parse()?,
+                made: next().parse()?,
+            },
+            length: next().parse()?,
+            modified: (next().parse()?, next().parse()?),
+        })
+    }
+}
+
 fn unsafe_file(path: &Path, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -155,6 +340,11 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    own_directory(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+fn own_directory(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
         return Err(unsafe_file(
@@ -162,7 +352,7 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
             "must be a directory owned by this user, not a symlink",
         ));
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -184,8 +374,12 @@ pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
-    check_private(path, &file.metadata()?)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let meta = file.metadata()?;
+    check_private(path, &meta)?;
+    // Only if it is needed: this counts as a change of the file (`Sight`).
+    if meta.mode() & 0o777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     Ok(file)
 }
 
@@ -258,6 +452,23 @@ pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(Into::into)
 }
 
+pub(crate) fn only_present(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for path in paths {
+        if present(path)? {
+            found.push(path.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether anything is there of a database and of what belongs to it.
+pub(crate) fn anything(main: &Path, contents_too: bool) -> io::Result<bool> {
+    let suffixes = whole_set().filter(|suffix| contents_too || *suffix != CONTENTS);
+    let all: Vec<_> = suffixes.map(|suffix| beside(main, suffix)).collect();
+    Ok(!only_present(&all)?.is_empty())
+}
+
 /// The new name of one file of a set: that of the database, then the suffix.
 /// The engine finds a log by the name of its database, so a set only opens
 /// together if it is renamed together.
@@ -265,10 +476,52 @@ fn aside(main: &Path, stamp: i64, suffix: &str) -> PathBuf {
     beside(main, &format!("{SET_ASIDE}{stamp}{suffix}"))
 }
 
+/// Of what a name is that `aside` has made: of a database or a snapshot.
+fn set_aside_from(name: &str) -> Option<&str> {
+    let (main, rest) = name.rsplit_once(SET_ASIDE)?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let known = digits > 0 && whole_set().any(|suffix| suffix == &rest[digits..]);
+    known.then_some(main)
+}
+
+/// Whether this is the database itself of a set that was moved aside, and not
+/// what belongs to it.
+pub(crate) fn is_database_aside(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let stamp = name.and_then(|name| Some(name.rsplit_once(SET_ASIDE)?.1));
+    stamp.is_some_and(|stamp| stamp.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
+/// Whether the store itself has given this name to something that it moved
+/// aside for this layout, in the place where it does that. A path that was read
+/// from anywhere is deleted only if this holds. The path is compared as it is
+/// written: nothing is looked up, so no link can lead away from there.
+pub(crate) fn is_set_aside(layout: &Layout, path: &Path) -> bool {
+    is_database_set_aside(layout, path) || is_snapshot_set_aside(layout, path)
+}
+
+/// The database or what belongs to it. They are in the store's own directory,
+/// which is never a link.
+pub(crate) fn is_database_set_aside(layout: &Layout, path: &Path) -> bool {
+    let main = layout.main();
+    path.parent() == Some(&layout.directory)
+        && set_aside_name(path).is_some_and(|from| main.file_name() == Some(from.as_ref()))
+}
+
+/// A snapshot. Their directory is looked at before anything in it is deleted.
+pub(crate) fn is_snapshot_set_aside(layout: &Layout, path: &Path) -> bool {
+    path.parent() == Some(&layout.snapshots())
+        && set_aside_name(path).is_some_and(|from| layout.snapshot_named(from).is_some())
+}
+
+fn set_aside_name(path: &Path) -> Option<&str> {
+    set_aside_from(path.file_name()?.to_str()?)
+}
+
 /// What exists of a set that was moved aside.
 fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for suffix in std::iter::once("").chain(SIDE_FILES) {
+    for suffix in whole_set() {
         let path = aside(main, stamp, suffix);
         if present(&path)? {
             found.push(path);
@@ -277,19 +530,26 @@ fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// The name of the set whose move was begun and not finished.
+fn begun_move(main: &Path) -> io::Result<Option<i64>> {
+    let mut lines = read_record(&beside(main, MOVING))?.into_iter();
+    let stamp = lines.find_map(|(name, value)| (name == "stamp").then(|| value.parse().ok())?);
+    Ok(stamp.filter(|stamp: &i64| *stamp >= 0))
+}
+
 /// Choose the name of a set, and write it down until all of it has moved. If
 /// an earlier move was interrupted, its name is used again for the rest.
 fn begin_move(main: &Path) -> io::Result<i64> {
     let record = beside(main, MOVING);
-    let begun = read_record(&record)
-        .into_iter()
-        .find_map(|(name, value)| (name == "stamp").then(|| value.parse::<i64>().ok())?);
+    let begun = begun_move(main)?;
+    // The database itself may have been gone already, so any file will do that
+    // has the name. No other set can have it: it was free when it was chosen.
     if let Some(stamp) = begun
         && !present(main)?
-        && present(&aside(main, stamp, ""))?
+        && !set_aside(main, stamp)?.is_empty()
     {
         let mut free = true;
-        for suffix in SIDE_FILES {
+        for suffix in whole_set().skip(1) {
             let both = present(&beside(main, suffix))? && present(&aside(main, stamp, suffix))?;
             free &= !both;
         }
@@ -305,12 +565,100 @@ fn begin_move(main: &Path) -> io::Result<i64> {
     Ok(stamp)
 }
 
-fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
-    let source = beside(main, suffix);
-    if present(&source)? {
-        rename_new(&source, &aside(main, stamp, suffix))?;
+/// Take a database out of its place, and look at it only then: whatever had the
+/// name until that moment is what would be lost. `expected` says what it has to
+/// be; `None` means that there is no database, only what belonged to one. Anything
+/// else gets its name back, and the answer is `None`. Otherwise it is the number
+/// under which the rest has to follow.
+///
+/// If the process is killed in between, the next one does the same
+/// (`return_strangers`).
+pub(crate) fn take(
+    main: &Path,
+    expected: Option<Mark>,
+    faults: &Faults,
+) -> io::Result<Option<i64>> {
+    let stamp = begin_move(main)?;
+    let taken = move_one(main, stamp, "")?;
+    if taken {
+        interruption(faults);
+    }
+    let found = if taken {
+        Mark::of(&aside(main, stamp, ""))
+    } else {
+        None
+    };
+    if found == expected {
+        return Ok(Some(stamp));
+    }
+    if taken {
+        give_back(main, stamp)?;
+    }
+    forget_move(main)?;
+    Ok(None)
+}
+
+fn give_back(main: &Path, stamp: i64) -> io::Result<()> {
+    let taken = aside(main, stamp, "");
+    match rename_new(&taken, main) {
+        // Somebody has put yet another one there, which would have replaced this
+        // one if it had not been taken away for a moment.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            tracing::error!(path = %taken.display(), "another file has its name");
+        }
+        result => result?,
+    }
+    main.parent().map_or(Ok(()), sync_directory)
+}
+
+/// The process was killed when it had just taken a database out of its place. If
+/// that is not the one which was to be replaced, it gets its name back.
+pub(crate) fn return_strangers(main: &Path, expected: Option<Mark>) -> io::Result<()> {
+    let Some(stamp) = begun_move(main)? else {
+        return Ok(());
+    };
+    let taken = aside(main, stamp, "");
+    // The rest follows only when it was the right one.
+    let alone = set_aside(main, stamp)? == [taken.clone()];
+    if alone && !present(main)? && Mark::of(&taken) != expected {
+        give_back(main, stamp)?;
+        forget_move(main)?;
     }
     Ok(())
+}
+
+/// Whether there was anything to move.
+fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<bool> {
+    let source = beside(main, suffix);
+    let there = present(&source)?;
+    if there {
+        rename_new(&source, &aside(main, stamp, suffix))?;
+    }
+    Ok(there)
+}
+
+/// Snapshots whose move has begun and was not finished. It may not even have
+/// moved the first file.
+fn begun_moves(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let moving = |path: PathBuf| {
+        let name = path.file_name()?.to_str()?.strip_suffix(MOVING)?;
+        layout.snapshot_named(name)?;
+        Some(path.with_file_name(name))
+    };
+    let all = entries(&layout.snapshots())?;
+    Ok(all.into_iter().filter_map(moving).collect())
+}
+
+/// Those that were moved aside by a process that was killed before it had said
+/// so.
+pub(crate) fn interrupted_moves(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for path in begun_moves(layout)? {
+        if !present(&path)? {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// Rename a database to `<name>.unreadable-<ms>` and its side files to match.
@@ -318,16 +666,141 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<()> {
 /// goes first: if this is interrupted, side files without a database are
 /// recognised and follow it the next time, while a database without its log
 /// would open and silently miss its last writes.
-pub(crate) fn move_aside(main: &Path) -> io::Result<Vec<PathBuf>> {
+///
+/// The large contents go along if there will be no row any more that names them.
+/// A snapshot has such rows, so when one is restored they stay.
+///
+/// `note` is told the new names while it is still written down that a move is
+/// under way. If it is interrupted, the next one is told them again.
+pub(crate) fn move_aside(
+    main: &Path,
+    contents_too: bool,
+    faults: &Faults,
+    note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
+) -> io::Result<()> {
     let stamp = begin_move(main)?;
-    for suffix in std::iter::once("").chain(SIDE_FILES) {
-        move_one(main, stamp, suffix)?;
+    if move_one(main, stamp, "")? {
+        interruption(faults);
+    }
+    move_rest(main, stamp, contents_too, faults, note)
+}
+
+/// What follows a database that `take` has taken.
+fn side_suffixes(contents_too: bool) -> impl Iterator<Item = &'static str> {
+    let all = whole_set().skip(1);
+    all.filter(move |suffix| contents_too || *suffix != CONTENTS)
+}
+
+/// The second half of `move_aside`.
+pub(crate) fn move_rest(
+    main: &Path,
+    stamp: i64,
+    contents_too: bool,
+    faults: &Faults,
+    note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
+) -> io::Result<()> {
+    for suffix in side_suffixes(contents_too) {
+        if move_one(main, stamp, suffix)? {
+            interruption(faults);
+        }
     }
     if let Some(directory) = main.parent() {
         sync_directory(directory)?;
     }
-    fs::remove_file(beside(main, MOVING))?;
+    note(&set_aside(main, stamp)?)?;
+    fs::remove_file(beside(main, MOVING))
+}
+
+/// Delete a database that may not be kept and that `take` has taken, and whatever
+/// belongs to it. The database itself goes first, for the same reason.
+pub(crate) fn delete_taken(
+    main: &Path,
+    stamp: i64,
+    contents_too: bool,
+    faults: &Faults,
+) -> io::Result<()> {
+    let rest = side_suffixes(contents_too).map(|suffix| beside(main, suffix));
+    for path in std::iter::once(aside(main, stamp, "")).chain(rest) {
+        let there = present(&path)?;
+        remove_member(&path)?;
+        if let Some(directory) = main.parent() {
+            sync_directory(directory)?;
+        }
+        if there {
+            interruption(faults);
+        }
+    }
+    Ok(())
+}
+
+/// Move aside what belongs to a database without the database itself, because it
+/// belongs to another one. The answer is the new names.
+pub(crate) fn part(main: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut stamp = now_ms();
+    while !set_aside(main, stamp)?.is_empty() {
+        stamp += 1;
+    }
+    for suffix in SIDE_FILES {
+        move_one(main, stamp, suffix)?;
+    }
+    main.parent().map_or(Ok(()), sync_directory)?;
     set_aside(main, stamp)
+}
+
+/// What a move that was not finished has moved. Its name was free when it was
+/// chosen, so nothing else has it.
+pub(crate) fn half_moved(main: &Path) -> io::Result<Vec<PathBuf>> {
+    begun_move(main)?.map_or(Ok(Vec::new()), |stamp| set_aside(main, stamp))
+}
+
+/// Where a process may be killed between two files of a set.
+fn interruption(faults: &Faults) {
+    let fault = Fault::RecoveryPanicsBetweenFiles;
+    assert!(!faults.strikes(fault), "injected fault: {fault:?}");
+}
+
+/// Delete a file that may be missing.
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    may_be_missing(fs::remove_file(path))
+}
+
+/// Delete one member of a set. The large contents are a directory with files;
+/// links in it are not followed.
+pub(crate) fn remove_member(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => may_be_missing(fs::remove_dir_all(path)),
+        Ok(_) => remove(path),
+        Err(error) => may_be_missing(Err(error)),
+    }
+}
+
+fn may_be_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// What was moved aside in one of the two directories where that is done, now or
+/// earlier: databases and their side files, or snapshots.
+pub(crate) fn set_aside_in(layout: &Layout, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = entries(directory)?;
+    found.retain(|path| is_set_aside(layout, path));
+    Ok(found)
+}
+
+/// A move that was not finished will not be: there is a database again. What
+/// comes later must not get the name of that set.
+pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
+    remove(&beside(main, MOVING))
+}
+
+/// The same for the snapshots.
+pub(crate) fn forget_moves(layout: &Layout) -> io::Result<()> {
+    for path in begun_moves(layout)? {
+        forget_move(&path)?;
+    }
+    Ok(())
 }
 
 /// An advisory lock on a file, let go when dropped.
@@ -353,8 +826,13 @@ impl Lock {
         Self::within(path, limit, cancelled, File::try_lock)
     }
 
-    pub(crate) fn shared_within(path: &Path, limit: Duration) -> io::Result<Option<Self>> {
-        Self::within(path, limit, || false, File::try_lock_shared)
+    /// The same, together with others.
+    pub(crate) fn shared_within(
+        path: &Path,
+        limit: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Option<Self>> {
+        Self::within(path, limit, cancelled, File::try_lock_shared)
     }
 
     /// The pauses are short and uneven, so that a process that takes the lock
@@ -442,43 +920,70 @@ pub(crate) fn noted(path: &Path) -> io::Result<bool> {
 
 /// Write a small record so that readers see the old one or the new one.
 pub(crate) fn write_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
-    let temporary = draft_record(path, lines)?;
-    fs::rename(&temporary, path)?;
-    path.parent().map_or(Ok(()), sync_directory)
+    place_record(path, lines, |draft| fs::rename(draft, path))
 }
 
 /// Write a record that nobody has written yet. Whoever is first decides.
 pub(crate) fn write_first_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
-    let temporary = draft_record(path, lines)?;
-    match rename_new(&temporary, path) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => fs::remove_file(&temporary),
-        Err(error) => Err(error),
-        Ok(()) => path.parent().map_or(Ok(()), sync_directory),
+    match place_record(path, lines, |draft| rename_new(draft, path)) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
     }
 }
 
-fn draft_record(path: &Path, lines: &[(&str, String)]) -> io::Result<PathBuf> {
-    let temporary = beside(path, &format!(".{}.tmp", std::process::id()));
-    // Our own leftover of an interrupted write.
-    match fs::remove_file(&temporary) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+/// Write a record under a name that nobody else has, also no other thread of
+/// this process, and then give it its own.
+fn place_record(
+    path: &Path,
+    lines: &[(&str, String)],
+    place: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let draft = beside(path, &format!(".{}-{number}.tmp", std::process::id()));
+    // Left by a process that was killed and had the same number.
+    remove(&draft)?;
+    let placed = write_lines(&draft, lines).and_then(|()| place(&draft));
+    if placed.is_err() {
+        // The first error is the one that says what is wrong.
+        let _ = remove(&draft);
     }
-    let mut file = private_file(&temporary, Create::New)?;
+    placed?;
+    path.parent().map_or(Ok(()), sync_directory)
+}
+
+fn write_lines(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
+    let mut file = private_file(path, Create::New)?;
     for (name, value) in lines {
         writeln!(file, "{name}={}", value.replace('\n', " "))?;
     }
-    file.sync_all()?;
-    Ok(temporary)
+    file.sync_all()
 }
 
-pub(crate) fn read_record(path: &Path) -> Vec<(String, String)> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
+/// The value of a line that appears once. `None` as well if it is not what such a
+/// line has.
+pub(crate) fn read_line<T: FromStr>(path: &Path, name: &str) -> io::Result<Option<T>> {
+    let mut lines = read_record(path)?.into_iter();
+    let line = lines.find(|(found, _)| found == name);
+    Ok(line.and_then(|(_, value)| value.parse().ok()))
+}
+
+/// A record that is not there is an empty one, and what cannot be understood is
+/// left out. Any other error may pass, and nobody may take it for either.
+pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
+    let text = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            let detail = format!("{} cannot be read: {error}", path.display());
+            return Err(io::Error::new(error.kind(), detail));
+        }
+        Ok(text) => text,
+    };
+    Ok(String::from_utf8_lossy(&text)
         .lines()
         .filter_map(|line| line.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+        .collect())
 }
 
 impl From<io::Error> for EngineError {
@@ -517,13 +1022,66 @@ mod tests {
         Ok(())
     }
 
+    /// Also where the file system gives it the number of the one before. And what
+    /// is written into a file, or its name, does not make another one of it.
+    #[test]
+    fn a_new_file_is_another_one() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("a.db");
+        let pause = || std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "one")?;
+        let first = Identity::of(&path)?;
+        pause();
+        fs::write(&path, "another length")?;
+        fs::rename(&path, root.path().join("b.db"))?;
+        fs::rename(root.path().join("b.db"), &path)?;
+        assert_eq!(Identity::of(&path)?, first);
+        fs::remove_file(&path)?;
+        fs::write(&path, "one")?;
+        assert_ne!(Identity::of(&path)?, first);
+        let mark = Mark::of(&path).expect("there");
+        assert_eq!(mark.to_string().parse(), Ok(mark));
+        Ok(())
+    }
+
+    /// Another database is copied over the file, which keeps its number, and is as
+    /// long as the one before. Then the time of the last write is set back, as some
+    /// tools that copy do. Only the time of the last change tells.
+    #[test]
+    fn a_file_that_was_written_over_in_secret_is_noticed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("a.db");
+        fs::write(&path, "one")?;
+        let written = fs::metadata(&path)?.modified()?;
+        let before = Sight::of(&path)?.expect("there");
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "two")?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(written)?;
+        let after = Sight::of(&path)?.expect("there");
+        assert_eq!(after.mark, before.mark, "nothing else tells");
+        assert_ne!(after, before);
+        Ok(())
+    }
+
+    fn moved(main: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut told = Vec::new();
+        move_aside(main, true, &Faults::default(), |moved| {
+            told.extend_from_slice(moved);
+            Ok(())
+        })?;
+        Ok(told)
+    }
+
     #[test]
     fn moving_aside_keeps_every_byte_and_replaces_nothing() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let main = root.path().join("a.db");
         fs::write(&main, "main")?;
         fs::write(beside(&main, "-wal"), "log")?;
-        let moved = move_aside(&main)?;
+        let moved = moved(&main)?;
         assert_eq!(moved.len(), 2);
         assert_eq!(fs::read_to_string(&moved[0])?, "main");
         assert_eq!(fs::read_to_string(&moved[1])?, "log");
@@ -553,7 +1111,7 @@ mod tests {
             for stamp in now..now + 2000 {
                 fs::write(aside(&main, stamp, taken), "older")?;
             }
-            let moved = move_aside(&main)?;
+            let moved = moved(&main)?;
             assert_eq!(moved.len(), 2, "{taken}: {moved:?}");
             assert_eq!(fs::read_to_string(&moved[0])?, "main");
             assert_eq!(fs::read_to_string(beside(&moved[0], "-wal"))?, "log");
@@ -580,7 +1138,7 @@ mod tests {
             for suffix in ["", "-wal", "-shm", "-tshm"].into_iter().take(done) {
                 move_one(&main, stamp, suffix)?;
             }
-            let moved = move_aside(&main)?;
+            let moved = moved(&main)?;
             assert_eq!(moved.len(), 4, "after {done}: {moved:?}");
             for (path, suffix) in moved.iter().zip(["", "-wal", "-shm", "-tshm"]) {
                 assert_eq!(*path, beside(&moved[0], suffix));
@@ -592,15 +1150,92 @@ mod tests {
         Ok(())
     }
 
+    /// Everything has moved, but whoever wanted to know the names is gone.
+    #[test]
+    fn the_names_are_told_until_they_were_heard() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let main = root.path().join("a.db");
+        fs::write(&main, "main")?;
+        fs::write(beside(&main, "-wal"), "log")?;
+        let mut first = Vec::new();
+        let unheard = move_aside(&main, true, &Faults::default(), |moved| {
+            first.extend_from_slice(moved);
+            Err(io::Error::other("killed"))
+        });
+        assert!(unheard.is_err() && !present(&main)?);
+        assert_eq!((moved(&main)?, moved(&main)?), (first, Vec::new()));
+        Ok(())
+    }
+
+    /// Whatever has a name that the store gives, where the store gives it, and
+    /// nothing else.
+    #[test]
+    fn the_store_knows_what_it_has_set_aside() {
+        let layout = |only| Layout {
+            directory: "/data/store".into(),
+            only,
+            copies: Copies::Never,
+            with_contents: true,
+        };
+        for only in [None, Some("alpha")] {
+            let layout = layout(only);
+            let main = layout.main();
+            let snapshot = layout.snapshots().join(format!(
+                "{}0000000000005-before-turso-0.7.0.db",
+                layout.snapshot_prefix()
+            ));
+            for path in [&main, &snapshot] {
+                for suffix in whole_set() {
+                    assert!(is_set_aside(&layout, &aside(path, 5, suffix)));
+                }
+                for wrong in [
+                    "",
+                    "-wal",
+                    ".moving",
+                    ".unreadable-",
+                    ".unreadable--5",
+                    ".unreadable-x",
+                    ".unreadable-5.txt",
+                    ".unreadable-5-walk",
+                    ".unreadable-5/inside",
+                    ".unreadable-5/..",
+                    ".old.unreadable-5",
+                ] {
+                    let path = beside(path, wrong);
+                    assert!(!is_set_aside(&layout, &path), "{}", path.display());
+                }
+            }
+            for (from, to) in [
+                (&main, layout.snapshots()),
+                (&snapshot, "/data/store".into()),
+            ] {
+                let name = aside(from, 5, "");
+                let elsewhere = to.join(name.file_name().expect("a name"));
+                assert!(!is_set_aside(&layout, &elsewhere));
+            }
+            for path in [
+                "/data/store/.unreadable-5",
+                "/data/store/she3list.beta.db.unreadable-5",
+                "/data/store/snapshots/../she3list.alpha.db.unreadable-5",
+                "/data/other/she3list.alpha.db.unreadable-5",
+                "she3list.alpha.db.unreadable-5",
+                "",
+                "/",
+            ] {
+                assert!(!is_set_aside(&layout, path.as_ref()), "{path}");
+            }
+        }
+    }
+
     /// The name of a finished move is not given to files that came later.
     #[test]
     fn a_later_log_does_not_join_an_earlier_set() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let main = root.path().join("a.db");
         fs::write(&main, "first")?;
-        let first = move_aside(&main)?;
+        let first = moved(&main)?;
         fs::write(beside(&main, "-wal"), "of another database")?;
-        let second = move_aside(&main)?;
+        let second = moved(&main)?;
         assert_eq!((first.len(), second.len()), (1, 1));
         assert!(!present(&beside(&first[0], "-wal"))?);
         Ok(())
@@ -617,6 +1252,65 @@ mod tests {
         assert!(Lock::exclusive(&path)?.is_none());
         drop((first, second));
         assert!(Lock::exclusive(&path)?.is_some());
+        Ok(())
+    }
+
+    /// A service's thread and the writer may leave the same note at once.
+    #[test]
+    fn a_record_is_written_whole_by_several_threads() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("note");
+        let work = |thread: usize| {
+            let lines: Vec<_> = (0..20 * (thread + 1))
+                .map(|_| ("thread", thread.to_string()))
+                .collect();
+            for _ in 0..200 {
+                write_record(&path, &lines)?;
+                let found = read_record(&path)?;
+                let first = found.first().map_or("", |(_, value)| value.as_str());
+                let thread: usize = first.parse().expect("a whole line");
+                assert_eq!(found.len(), 20 * (thread + 1));
+            }
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|thread| scope.spawn(move || work(thread)))
+                .collect();
+            let ended = threads
+                .into_iter()
+                .map(|thread| thread.join().expect("no panic"));
+            ended.collect::<io::Result<()>>()
+        })?;
+        assert_eq!(
+            fs::read_dir(root.path())?.count(),
+            1,
+            "nothing else is left"
+        );
+        Ok(())
+    }
+
+    /// The database itself was gone already, and the process dies between the
+    /// log and the large contents. They stay together all the same.
+    #[test]
+    fn what_is_left_of_a_set_keeps_one_name() -> io::Result<()> {
+        for done in 0..=3 {
+            let root = tempfile::tempdir()?;
+            let main = root.path().join("a.db");
+            fs::write(beside(&main, "-wal"), "log")?;
+            fs::write(beside(&main, "-tshm"), "index")?;
+            fs::create_dir(beside(&main, CONTENTS))?;
+            let stamp = begin_move(&main)?;
+            for suffix in ["-wal", "-tshm", CONTENTS].into_iter().take(done) {
+                move_one(&main, stamp, suffix)?;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            let moved = moved(&main)?;
+            assert_eq!(moved.len(), 3, "after {done}: {moved:?}");
+            let log = moved[0].to_string_lossy().into_owned();
+            let name = log.strip_suffix("-wal").expect("the log");
+            assert_eq!(moved[2], PathBuf::from(format!("{name}{CONTENTS}")));
+        }
         Ok(())
     }
 }

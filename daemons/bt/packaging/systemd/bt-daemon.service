@@ -11,6 +11,8 @@ StateDirectory=bt-daemon
 StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=2s
+# The daemon ends within 30 seconds, and says what did not end in time.
+TimeoutStopSec=40s
 
 [Install]
 WantedBy=default.target

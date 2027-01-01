@@ -22,8 +22,8 @@ impl Service {
         let interface = NmDaemonInterface::new(Arc::clone(&runtime), &Handle::current());
         let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
         let connection = crate::sync_dbus::connection::Builder::address(bus.address())
-            .name(DBUS_BUS_NAME)
-            .serve_at(DBUS_OBJECT_PATH, interface)
+            .name(BUS_NAME)
+            .serve_at(OBJECT_PATH, interface)
             .build()?;
         Ok(Self {
             bus,
@@ -68,7 +68,7 @@ impl Service {
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
         )?
-        .call("NameHasOwner", &(DBUS_BUS_NAME,))?;
+        .call("NameHasOwner", &(BUS_NAME,))?;
         ensure!(!owned, "the session connection is still open");
         result.err().context("the failure was not reported")
     }
@@ -96,7 +96,7 @@ fn failed_disconnect() -> Result<()> {
             answered(&runtime.join("nm-daemon.sock")).await;
             connection
                 .object_server()
-                .remove::<NmDaemonInterface, _>(DBUS_OBJECT_PATH)
+                .remove::<NmDaemonInterface, _>(OBJECT_PATH)
                 .await
                 .unwrap();
         };

@@ -458,7 +458,7 @@ built unless a line says so, and where. The full list is in `docs/decisions.md`.
 - **A daemon that goes away:** the panel keeps its last data for about a second and
   only then says that the data is not available, so a quick restart is not seen. Audio does
   this (`LOST` in its core).
-- **Escape** in a panel's list closes the panel.
+- **Escape** in a panel's list closes the panel. Built: it folds an open page away first.
 - **A warning** has an amber ground and words in their normal colour. That is what a
   panel gets; Audio does. Media and Time and weather still ask for amber words with
   `Looks::amber`, which can go then.
@@ -479,7 +479,6 @@ built unless a line says so, and where. The full list is in `docs/decisions.md`.
 
 | Gap | What it needs |
 |---|---|
-| Closing with Escape from the list | Decided: Escape in the list closes the panel. Not built: in the list the engine keeps Escape, folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
 | Multi-line editor | A note is shown in lines, and written on one line with `¶` for the ends. The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
 | The fans' curve | `ui/sample/src/vents.rs` still draws it by itself. It could be made with `kit::chart`. |
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
@@ -489,7 +488,7 @@ built unless a line says so, and where. The full list is in `docs/decisions.md`.
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends, and Audio "Show empty sockets". |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
-| Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`; that question is still with the owner. |
+| Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in section 15 of `ui/kit-core/ENGINE.md`; that question is still with the owner. |
 | Dragging the scrollbar | The design has an indicator only. |
 | Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
@@ -519,11 +518,11 @@ SHE3LIST_KEYBOARD=take target/debug/she3list
 
 A strip with a button for each panel now lies over the lower edge of every monitor, and over a
 bar that is there. It moves no window. The panel takes the keyboard while it is
-open. A press outside closes it; so does Escape in the empty search (press Up on
-the first row to get there).
+open. A press outside closes it; so does Escape in the list, once its page is
+folded, and in the empty search.
 
 1. Work the Media panel and the sample (the first button) by keyboard alone. `ui/kit-core/ENGINE.md` has the rules,
-   and its section 14 the questions that only its owner can answer by trying.
+   and its section 15 the questions that only its owner can answer by trying.
 2. Type with the real keyboard, also dead keys and an input method if you use one.
 3. Press outside. The window there gets the keyboard back.
 4. Plug a monitor in and out. It gets a bar, and loses it.

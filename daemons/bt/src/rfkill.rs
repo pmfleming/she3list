@@ -1,20 +1,46 @@
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
 
-use crate::model::RadioState;
+use bt_api::model::RadioState;
 
 const RFKILL_TYPE_BLUETOOTH: u8 = 2;
 const RFKILL_OP_CHANGE_ALL: u8 = 3;
 
+/// The switch of the radios of a machine, by the files of Linux for it.
+#[derive(Debug, Clone)]
+pub struct RadioSwitch {
+    /// Turns all radios of one kind off, or lets them go on.
+    pub device: PathBuf,
+    /// Says for each radio how its switch stands.
+    pub radios: PathBuf,
+}
+
+impl RadioSwitch {
+    /// The one of this machine.
+    pub(crate) fn of_this_machine() -> Self {
+        Self {
+            device: "/dev/rfkill".into(),
+            radios: "/sys/class/rfkill".into(),
+        }
+    }
+}
+
 /// Combine adapter availability/power with readable Bluetooth rfkill entries.
 /// Missing or unreadable sysfs state is reported as unavailable rfkill evidence.
-pub fn radio_state(adapter_count: usize, powered: bool) -> RadioState {
-    let (rfkill_present, soft_blocked, hard_blocked) = read_bluetooth_state("/sys/class/rfkill")
+pub fn radio_state(
+    switch: Option<&RadioSwitch>,
+    adapter_count: usize,
+    powered: bool,
+) -> RadioState {
+    let (rfkill_present, soft_blocked, hard_blocked) = switch
+        .map_or(Ok((false, false, false)), |switch| {
+            read_bluetooth_state(&switch.radios)
+        })
         .unwrap_or_else(|error| {
             tracing::debug!(%error, "Bluetooth rfkill state is unavailable");
             (false, false, false)
@@ -30,13 +56,14 @@ pub fn radio_state(adapter_count: usize, powered: bool) -> RadioState {
     }
 }
 
-/// Change the Bluetooth software radio block through `/dev/rfkill`.
+/// Change the Bluetooth software radio block.
 /// Requires write permission and never overrides a hardware radio block.
-pub fn set_bluetooth_soft_blocked(blocked: bool) -> Result<()> {
+pub fn set_bluetooth_soft_blocked(switch: Option<&RadioSwitch>, blocked: bool) -> Result<()> {
+    let path = &switch.context("there is no radio switch")?.device;
     let mut device = fs::OpenOptions::new()
         .write(true)
-        .open("/dev/rfkill")
-        .context("open /dev/rfkill to update Bluetooth radio state")?;
+        .open(path)
+        .with_context(|| format!("open {} to update Bluetooth radio state", path.display()))?;
     // Linux struct rfkill_event: native u32 index followed by type, operation, soft and hard bytes.
     let event = [
         0,

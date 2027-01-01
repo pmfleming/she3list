@@ -5,12 +5,8 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use bt_daemon::{
-    api, audio,
-    backend::BluetoothBackend,
-    bluez::{BluezBackend, RecoveringBackend},
-    client, daemon,
-    pairing::PairingBroker,
-    protocol,
+    Config, api, audio, backend::BluetoothBackend, bluez::BluezBackend, client, daemon,
+    log::WithoutAddresses,
 };
 
 #[derive(Debug, Parser)]
@@ -42,10 +38,11 @@ enum DebugCommand {
     AudioProbe,
 }
 
-#[tokio::main]
+// The daemon has threads of its own.
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(|| WithoutAddresses(std::io::stderr()))
         .with_target(true)
         .with_ansi(std::io::stderr().is_terminal())
         .with_thread_ids(true)
@@ -67,31 +64,22 @@ async fn run() -> Result<()> {
     match cli.command {
         Command::Daemon => {
             let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
-            let recovering = RecoveringBackend::load_default()?;
-            let identities = recovering.identity_registry();
-            let pairing = PairingBroker::new(Arc::clone(&identities));
-            recovering.start_recovery(Arc::clone(&pairing));
-            let backend: Arc<dyn BluetoothBackend> = recovering;
-            let result = daemon::run(backend, pairing, shutdown).await;
-            identities.flush().await?;
-            result
+            bt_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
         Command::Client => client::run().await,
         Command::ProbeBluez => {
-            let bluez = Arc::new(BluezBackend::new().await?);
+            let bluez = Arc::new(BluezBackend::new(&Config::from_environment()).await?);
             bluez.start_monitoring();
             let backend: Arc<dyn BluetoothBackend> = bluez;
             println!(
                 "{}",
-                serde_json::to_string_pretty(
-                    &api::dispatch(backend, "bluetooth.snapshot", serde_json::json!({})).await
-                )?
+                serde_json::to_string_pretty(&api::probe(&*backend).await)?
             );
             Ok(())
         }
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::ProtocolRegistry => protocol::registry(),
+                DebugCommand::ProtocolRegistry => bt_api::registry(),
                 DebugCommand::ContractFixture => daemon::contract_fixture()?,
                 DebugCommand::AudioProbe => serde_json::to_value(audio::probe()?)?,
             };

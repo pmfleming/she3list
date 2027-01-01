@@ -1,7 +1,7 @@
 //! The panel's settings and the log, which lie over everything and give it
 //! back.
 
-use super::{BehindLog, Effect, Engine, Focus, Goto, Left, Say, TabId, Then, Tone, WasAt};
+use super::{BehindLog, Carried, Effect, Engine, Focus, Goto, Left, Say, TabId, Then, Tone, WasAt};
 use crate::core::memory::BehindSettings;
 use crate::core::plain::{alike, at, is};
 use crate::core::view::Role;
@@ -65,24 +65,16 @@ impl Engine {
     /// An edit that still waits behind settings that were left some other way
     /// is overwritten now.
     fn give_up_waiting(&mut self) {
-        if let Some(c) = self.memory.settings.open.take() {
-            if c.draft != c.before {
-                self.tell(Effect::DraftLost(c.field));
-            }
-        }
+        let open = self.memory.settings.open.take();
+        self.tell_lost(&open);
     }
 
     /// Shows a tab of the settings.
     pub(super) fn settings_tab(&mut self, tab: TabId) {
-        // The original takes the marker away from an open edit: question 19.
-        if self.is_changed() {
-            if let Some(id) = self.field_id() {
-                self.tell(Effect::DraftLost(id));
-            }
-        }
         let owner = self.owner();
         self.memory.keep_tab(owner, tab);
         self.view.open_tab = Some(tab);
+        // The original takes the marker away from an open edit: question 19.
         self.focus_first_stop();
     }
 
@@ -99,7 +91,7 @@ impl Engine {
         let shut = is(self.memory.shut, true);
         let mut resumed = false;
         if let Some(c) = &open {
-            resumed = !shut && self.resume(c);
+            resumed = !shut && self.resume(c, true);
         }
         if !resumed {
             match self.memory.settings.at {
@@ -108,11 +100,7 @@ impl Engine {
                     None => self.focus_search(),
                 },
                 Some(WasAt::Field(Some(id))) if !shut => {
-                    if let Some(place) = self.view.any_field(id) {
-                        if self.field_seen(place) {
-                            self.focus_field(Some(place));
-                        }
-                    }
+                    self.focus_seen(id);
                 }
                 _ => {}
             }
@@ -127,8 +115,15 @@ impl Engine {
                     });
                 }
             }
-            (_, Some(l)) => self.say_left(l),
-            _ => {}
+            (open, said) => {
+                // A question lies here now, and the draft is not in it.
+                if !resumed {
+                    self.tell_lost(&open);
+                }
+                if let Some(l) = said {
+                    self.say_left(l);
+                }
+            }
         }
     }
 
@@ -145,10 +140,18 @@ impl Engine {
                 } else {
                     None
                 };
-                self.memory.log = Some(BehindLog {
-                    open: self.grab(),
-                    field,
-                });
+                let open = match self.draft_behind_the_log() {
+                    // It was there first. What is open now is left, with a word.
+                    Some(c) => {
+                        self.leave();
+                        if let Some(l) = self.left_word() {
+                            self.todo.push(Then::SayLeft(l));
+                        }
+                        Some(c)
+                    }
+                    None => self.grab(),
+                };
+                self.memory.log = Some(BehindLog { open, field });
                 self.edit = None;
                 self.go(Goto::State(state));
             }
@@ -156,6 +159,14 @@ impl Engine {
                 self.tell(Effect::OpenLog);
                 self.say(Say::LogOpens, Tone::Ok);
             }
+        }
+    }
+
+    /// Takes the changed draft that still waits behind the log, if there is one.
+    fn draft_behind_the_log(&mut self) -> Option<Carried> {
+        match self.memory.log.take() {
+            Some(BehindLog { open: Some(c), .. }) if c.draft != c.before => Some(c),
+            _ => None,
         }
     }
 
@@ -172,17 +183,21 @@ impl Engine {
             return;
         };
         if let Some(c) = &b.open {
-            if self.resume(c) {
+            if self.resume(c, true) {
                 return;
             }
-            if c.draft != c.before {
-                self.tell(Effect::DraftLost(c.field));
-            }
         }
-        if let Some(id) = b.field {
-            if let Some(place) = self.view.any_field(id) {
-                self.focus_field(Some(place));
-            }
+        // An edit that came along from the log keeps the marker.
+        if let (Some(id), None) = (b.field, &self.edit) {
+            self.focus_seen(id);
         }
+        // It cannot come back here, so it goes on waiting. Nothing else can
+        // have come to wait there meanwhile; the panel would hear of it.
+        let there = self.draft_behind_the_log();
+        self.tell_lost(&there);
+        self.memory.log = Some(BehindLog {
+            open: b.open,
+            field: None,
+        });
     }
 }

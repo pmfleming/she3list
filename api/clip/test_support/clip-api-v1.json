@@ -72,6 +72,24 @@
         "stream": "clipboard.history.changed"
       },
       {
+        "name": "clipboard.history.search",
+        "params_example": {
+          "generation": 1,
+          "limit": 100,
+          "query": "invoice"
+        },
+        "pagination": {
+          "kind": "offset",
+          "request_field": "offset",
+          "revision_field": "snapshot_revision",
+          "stale_error": "stale-cursor",
+          "max_page_entries": 200,
+          "complete_field": "complete"
+        },
+        "response_key": "search",
+        "stream": "clipboard.history.changed"
+      },
+      {
         "name": "clipboard.history.revision",
         "params_example": {},
         "response_key": "revision",

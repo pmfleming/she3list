@@ -916,7 +916,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     );
     ensure!(
         api.history("orchard").await?["total"] == 1,
-        "FTS query missed captured text"
+        "the search missed captured text"
     );
     api.action(&entry, "favorite").await?;
     let favorite = api.entry("acceptance orchard").await?;
@@ -1154,7 +1154,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
     api.action(&selected, "delete").await?;
     ensure!(
         api.history("orchard").await?["total"] == 0,
-        "delete left indexed text"
+        "a deleted entry is still found"
     );
     if let Some(old) = daemon.take() {
         drop(api);

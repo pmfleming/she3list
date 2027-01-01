@@ -99,8 +99,9 @@ impl Fixture {
         fixture
     }
 
-    /// One of the sample crates, with the toolchain and an empty proof repository,
-    /// in the same places as in the real repository. Slow to use: the checkers run.
+    /// One of the sample crates, with the toolchain and a folder for proofs that
+    /// has none yet, in the same places as in the real repository. Slow to use:
+    /// the checkers run.
     pub fn sample(name: &str) -> Self {
         let lens = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fixture = Self {
@@ -125,7 +126,12 @@ impl Fixture {
                 copy(&from, &fixture.path(&fixture.workspace).join(part));
             }
         }
-        std::fs::create_dir(fixture.path("she3list-proofs")).expect("proof repository");
+        copy(
+            &lens.join("../../proofs/lakefile.toml"),
+            &fixture.path("proofs/lakefile.toml"),
+        );
+        // The proofs are looked for up to the root of a repository.
+        fixture.write(".git/HEAD", "");
         fixture.keys();
         fixture
     }
@@ -203,6 +209,11 @@ impl Fixture {
     }
 
     pub fn tv(&self, arguments: &[&str]) -> Run {
+        self.tv_with(arguments, &[])
+    }
+
+    /// The same with more in the environment.
+    pub fn tv_with(&self, arguments: &[&str], more: &[(&str, &std::ffi::OsStr)]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tv"));
         command
             .args(arguments)
@@ -218,6 +229,7 @@ impl Fixture {
         if let Some(target) = &self.target {
             command.env("CARGO_TARGET_DIR", target);
         }
+        command.envs(more.iter().copied());
         Run::from(command.output().expect("tv"))
     }
 
@@ -285,7 +297,18 @@ impl Run {
     /// Fails with a verdict, not with a crash, and says why.
     #[track_caller]
     pub fn fails_with(self, reason: &str) -> String {
-        assert_eq!(self.code, Some(1), "{}", self.text);
+        self.ends_with(1, reason)
+    }
+
+    /// Gives no verdict, and says why.
+    #[track_caller]
+    pub fn breaks_with(self, reason: &str) -> String {
+        self.ends_with(2, reason)
+    }
+
+    #[track_caller]
+    fn ends_with(self, code: i32, reason: &str) -> String {
+        assert_eq!(self.code, Some(code), "{}", self.text);
         assert!(
             self.text.contains(reason),
             "no {reason:?} in:\n{}",

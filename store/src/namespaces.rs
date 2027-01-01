@@ -164,7 +164,7 @@ pub(crate) fn prepare(
     deadline: Instant,
 ) -> Result<(), NotPrepared> {
     {
-        let _reading = turns::reading(layout, busy_wait)?;
+        let _reading = turns::reading(layout, busy_wait, || false)?;
         if missing(connection, registration)? == registration.migrations.len() {
             return check_tables(connection, registration);
         }

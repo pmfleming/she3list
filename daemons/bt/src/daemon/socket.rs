@@ -1,6 +1,8 @@
 //! In-process adapter to the exact object exported on D-Bus. No proxy/bus call.
-use super::{BluetoothDaemon, OBJECT_PATH, subscription};
-use anyhow::Result;
+use super::{BluetoothDaemon, STOPPED, subscription};
+use crate::task::Stopping;
+use anyhow::{Context, Result, bail};
+use bt_api::{OBJECT_PATH, SOCKET};
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
 };
@@ -36,20 +38,8 @@ impl TextJsonlService for Service {
             Ok(admitted) => admitted,
             Err(response) => return Ok(response),
         };
-        let params = match serde_json::from_str(params_json) {
-            Ok(params) => params,
-            Err(error) => {
-                let response =
-                    crate::api::error("validation-error", format!("invalid params JSON: {error}"));
-                crate::api::log_response(method, &response);
-                return Ok(response.to_string());
-            }
-        };
-        let response = daemon
-            .dispatch_call(method, params, Some(session.owner()), None)
-            .await;
-        crate::api::log_response(method, &response);
-        Ok(admitted.encode(&response))
+        let response = daemon.answer_text(method, params_json, Some(session.owner()), None);
+        Ok(admitted.encode(&daemon.unless_stopped(response).await?))
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<String> {
         let daemon = self.daemon.get().await;
@@ -57,7 +47,8 @@ impl TextJsonlService for Service {
             Ok(admitted) => admitted,
             Err(response) => return Ok(response),
         };
-        Ok(admitted.encoded(subscription::start_socket(&daemon, streams, session).await))
+        let response = subscription::start_socket(&daemon, streams, session);
+        Ok(admitted.encoded(daemon.unless_stopped(response).await?))
     }
     async fn cancel(&self, session: &SocketSession, id: &str) -> Result<String> {
         let daemon = self.daemon.get().await;
@@ -65,31 +56,49 @@ impl TextJsonlService for Service {
             Ok(admitted) => admitted,
             Err(response) => return Ok(response),
         };
-        Ok(admitted.encoded(daemon.cancel_owned(id, Some(session.owner())).await))
+        let response = daemon.cancel_owned(id, Some(session.owner()));
+        Ok(admitted.encoded(daemon.unless_stopped(response).await?))
     }
     async fn disconnected(&self, session: &SocketSession) {
         let daemon = self.daemon.get().await;
         // Subscription tasks already observe session.closed(). No D-Bus
         // watcher and no global cancellation of somebody else's work.
-        daemon.operations.cancel_owner(session.owner()).await;
-        daemon.obex.outgoing.cancel_owner(session.owner()).await;
-        daemon.scans.stop_owner(session.owner()).await;
+        let released = async {
+            daemon.operations.cancel_owner(session.owner()).await;
+            daemon.obex.outgoing.cancel_owner(session.owner()).await;
+            daemon.scans.stop_owner(session.owner()).await;
+        };
+        // The daemon still does this while it stops, but not for as long as it takes.
+        daemon.leaving.unless(released).await;
+    }
+}
+
+impl BluetoothDaemon {
+    /// The answer, unless the daemon stops first. Then the caller hears nothing more: it
+    /// sees the end of its connection, and this waits for that.
+    async fn unless_stopped<T>(&self, answer: impl Future<Output = T>) -> Result<T> {
+        if let Some(answer) = self.stopping.unless(answer).await {
+            return Ok(answer);
+        }
+        self.leaving.begun().await;
+        bail!(STOPPED)
     }
 }
 
 pub(super) async fn listen(
     connection: zbus::Connection,
-    stop: impl std::future::Future<Output = ()>,
+    runtime_dir: Option<std::path::PathBuf>,
+    stopping: Stopping,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the Bluetooth socket"))?;
-    let listener = JsonlListener::bind(std::path::Path::new(&runtime), "bt-daemon").await?;
+    let runtime_dir =
+        runtime_dir.context("XDG_RUNTIME_DIR is required for the Bluetooth socket")?;
+    let listener = JsonlListener::bind(&runtime_dir, SOCKET).await?;
     listener
         .serve(
             Arc::new(Service::new(&connection).await?),
             crate::client::BluetoothCorrelation,
             JsonlSocketConfig::default(),
-            stop,
+            async move { stopping.begun().await },
         )
         .await
 }

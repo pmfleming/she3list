@@ -216,11 +216,10 @@ module_contract! {
 
 module_contract! {
     id = "kit.focus.search",
-    promise = "The marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only if there is one.",
+    promise = "The marker is in the search only while there is one that can be used, and never while a question is open.",
     statement = r#"
-        (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
-          (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
-            core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none)
+        ∀ (e : core.engine.Engine), Rest e → e.focus = .Search →
+          core.engine.focus.Engine.search_open e = ok true ∧ ¬ Asking e
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -228,11 +227,27 @@ module_contract! {
 
 module_contract! {
     id = "kit.focus.in_sight",
-    promise = "What the user does never takes the marker out of sight.",
+    promise = "What the user does never takes the marker out of sight, if no question was open. This is for a panel that does nothing of its own before it has answered, and for a last drawing that asks for no field to be opened at once. A marker that is on the fields where there is none counts as in sight.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
-          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none →
-            ¬ (e'.state ≠ e.state ∧ e'.focus = .Search) → InSight e'
+          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e'
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.escape",
+    promise = "Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else changes: the waiting drafts, the search and the bar's message stay as they are, and only what every key ends is over, such as the bar's words about what the pointer is on. This is for a list that no question, settings or log lies over, and where no command is marked for Escape.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
+          e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
+            press.key = .Escape → press.alt = false → press.ctrl = false →
+              core.engine.Engine.handle e now (.Key press) = ok (o, e') →
+                o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
+                  e'.selected = e.selected ∧ OnlyAKey e e' ∧
+                  (FoldsAway e → o.handled = .Used ∧ e'.shut = true ∧ e'.memory = WithShut e.memory true) ∧
+                  (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut ∧ e'.memory = e.memory)
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -240,7 +255,7 @@ module_contract! {
 
 module_contract! {
     id = "kit.draft.not_lost",
-    promise = "A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open, waits behind something, is shown as refused, was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost.",
+    promise = "A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open or waits behind something, in both cases with the value it had, or it is shown as refused, or the panel was told of a newer value of the field, or its field was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
           (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
@@ -523,11 +538,11 @@ impl Engine {
     )]
     #[contract(
         id = "kit.step.not_now",
-        promise = "An input the engine cannot take now is refused, and nothing changes but the clock.",
+        promise = "An input the engine cannot take now is refused, and nothing changes, not even the clock.",
         statement = r#"
             ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
               core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
-                o.effects.val = [] ∧ e' = AtTime e now
+                o.effects.val = [] ∧ e' = e
         "#,
         definitions = "specs/engine.lean",
         tier = T4,
@@ -560,11 +575,13 @@ impl Engine {
     )]
     pub fn handle(&mut self, now: u64, input: Input) -> Outcome {
         let before = self.now;
-        if now > self.now {
-            self.now = now;
-        }
+        // While the engine waits, its clock stands still: what it does then
+        // belongs to the moment of the input it is still busy with.
         if matches!(self.awaits(), Awaits::Nothing) {
             self.just_left = None;
+            if now > self.now {
+                self.now = now;
+            }
         }
         let handled = match (self.awaits(), input) {
             (Awaits::Drawing(state), Input::Drawn(view)) => {
@@ -749,7 +766,7 @@ impl Engine {
                 bad,
             } => self.looked(state, drawing, words, service, bad),
             Then::PointerOff => self.pointed = None,
-            Then::Until(time) => self.until(time),
+            Then::Until(time) => self.time_goes_on(time),
             Then::SayLater(say, tone) => {
                 if self.word.is_none() {
                     self.say(say, tone);
@@ -859,7 +876,17 @@ impl Engine {
         self.gesture
     }
 
-    /// An open edit that is kept somewhere and can still come back.
+    /// An open edit that the open question lies over. `carried` does not name it
+    /// while a command has another one in hand.
+    pub fn covered(&self) -> Option<&Carried> {
+        match &self.behind {
+            Some(Behind { open: Some(c), .. }) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// An open edit that is kept somewhere and can still come back: the first of
+    /// what is in hand, behind a question, the settings and the log.
     pub fn carried(&self) -> Option<&Carried> {
         if let Some(c) = &self.in_hand {
             return Some(c);

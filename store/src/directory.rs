@@ -5,7 +5,11 @@ use crate::{
     live::locked,
     session::NotOpened,
 };
-use std::{fs, io, path::Path, sync::Mutex};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use store_logic::{
     directory::{Entry, Files, enter},
     lifecycle::Waiting,
@@ -31,18 +35,12 @@ fn layout_of(file: &str, end: &str) -> Option<Files> {
 }
 
 fn there(directory: &Path, end: &str, wanted: Files) -> io::Result<bool> {
-    let entries = match fs::read_dir(directory) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        entries => entries?,
+    let ours = |path: &PathBuf| {
+        let file = path.file_name().and_then(|file| file.to_str());
+        let file = file.filter(|file| file.ends_with(".db"));
+        file.is_some_and(|file| layout_of(file, end) == Some(wanted))
     };
-    for entry in entries {
-        let file = entry?.file_name();
-        let file = file.to_str().filter(|file| file.ends_with(".db"));
-        if file.is_some_and(|file| layout_of(file, end) == Some(wanted)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(files::entries(directory)?.iter().any(ours))
 }
 
 /// Make sure that this directory has the layout this process is set to use. The
@@ -61,7 +59,7 @@ pub(crate) fn agree(layout: &Layout) -> Result<(), NotOpened> {
     for _ in 0..3 {
         let mut recorded = None;
         if files::present(&path)? {
-            let found = files::read_record(&path);
+            let found = files::read_record(&path)?;
             let found = found.iter().find(|(name, _)| name == "files");
             let found = found.map_or("", |(_, value)| value.as_str());
             recorded = [Files::Shared, Files::PerNamespace]

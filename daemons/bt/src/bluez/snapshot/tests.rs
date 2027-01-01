@@ -1,5 +1,5 @@
 use super::{device_capabilities, fast_pair_capabilities, signal_level, supplement_components};
-use crate::model::{
+use bt_api::model::{
     Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl, NoiseControl, RssiKind,
 };
 

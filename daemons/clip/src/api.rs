@@ -12,12 +12,12 @@ use clip_api::{
     params::{
         ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
         FileSelection, InteractiveScreenshot, OperationStatusParams, PauseParams,
-        PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams, SessionParams,
-        SettingsUpdate, WipeParams,
+        PublishTextParams, QueryParams, ScreenshotRegion, SearchParams, SensitiveTextParams,
+        SessionParams, SettingsUpdate, WipeParams,
     },
     replies::{
-        self, Capture, Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, ErrorCode,
-        HistoryReply, PauseReply, Reply, RevisionReply, Session, SettingsReply,
+        self, Challenge, CommitReply, Edit, EditCancelled, ErrorCode, HistoryReply, PauseReply,
+        Reply, RevisionReply, SearchReply, Session, SettingsReply, UpdatedSettings,
     },
     stream,
 };
@@ -36,6 +36,11 @@ mod history;
 mod operations;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod search_tests;
+
+/// How often a search is repeated because the history changed before its page was labelled.
+const UNLOCKED_TRIES: usize = 3;
 
 /// An event before a subscription is known.
 #[derive(Clone, Debug)]
@@ -138,22 +143,39 @@ impl ApiService {
     /// Inject capture ownership without opening Wayland in API/unit-test constructors.
     pub fn with_capture(
         backend: actions::Backend,
-        settings: Option<std::path::PathBuf>,
+        recording: Option<std::path::PathBuf>,
         capture: Arc<dyn crate::capture::CaptureControl>,
     ) -> Self {
-        Self::with_settings(backend, SettingsManager::with_capture(settings, capture))
+        Self::with_settings(backend, SettingsManager::with_capture(recording, capture))
     }
 
     pub(crate) async fn initialize(&self) {
-        if let Err(error) = self.settings.initialize_retention().await {
-            tracing::warn!(%error, "Saved retention is not verified against the history store");
+        if let Err(error) = self.settings.initialize().await {
+            tracing::warn!(%error, "The settings of the clipboard history could not be read");
         }
         if let Err(error) = self.settings.reconcile_capture().await {
             tracing::warn!(%error, "Capture preference could not be verified; privacy is not asserted");
         }
     }
 
-    pub(crate) async fn stop_capture(&self) -> Result<(), String> {
+    /// What a caller gets that reads the answer as its type. A field that the type has not is
+    /// no question a test could ask.
+    #[cfg(test)]
+    pub(crate) async fn ask<C: clip_api::Call>(
+        &self,
+        owner: &str,
+        params: &C::Params,
+    ) -> Result<C::Result, shelllist_daemon_core::WireError>
+    where
+        C::Params: serde::Serialize,
+        C::Result: serde::de::DeserializeOwned,
+    {
+        let params = serde_json::to_value(params).unwrap();
+        let answer = self.dispatch_owned(C::NAME, params, Some(owner.into()));
+        clip_api::read_result::<C>(clip_api::API, &answer.await.to_string())
+    }
+
+    pub(crate) async fn stop_capture(&self) -> crate::backend::BackendResult<()> {
         self.settings.stop_capture().await
     }
 
@@ -178,6 +200,15 @@ impl ApiService {
         };
         let revision = clock.observe(token)?;
         Ok((token, self.seal(revision)))
+    }
+
+    /// The seal of a page of the history at `token`, unless that has changed since.
+    async fn seal_if_current(&self, token: u64) -> Result<Option<Seal>, ApiError> {
+        let mut clock = self.history.lock().await;
+        if self.actions.change_token().await? != token {
+            return Ok(None);
+        }
+        Ok(Some(self.seal(clock.observe(token)?)))
     }
 
     fn seal(&self, revision: u64) -> Seal {
@@ -452,7 +483,11 @@ impl ApiService {
     }
 
     fn max_entry_bytes(&self) -> Result<u64, ApiError> {
-        Ok(self.settings.get().map_err(settings_error)?.max_entry_bytes)
+        self.settings.max_entry_bytes().map_err(settings_error)
+    }
+
+    fn collapse_self_echoes(&self) -> Result<bool, ApiError> {
+        self.settings.collapse_self_echoes().map_err(settings_error)
     }
 }
 
@@ -498,13 +533,21 @@ impl Handler for ApiService {
         params: QueryParams,
         owner: Option<String>,
     ) -> Result<HistoryReply, ApiError> {
-        let collapse = self
-            .settings
-            .get()
-            .map_err(settings_error)?
-            .collapse_self_echoes;
-        // The lock orders clock observations with the snapshots they label. It is
-        // held for one storage round trip: the page carries its own revision.
+        let collapse = self.collapse_self_echoes()?;
+        // The lock orders clock observations with the snapshots they label: the page
+        // carries its own revision. A search takes long, and must not keep every other
+        // observation waiting. So its page is labelled afterwards, if it is still true.
+        if !params.query.trim().is_empty() {
+            for _ in 0..UNLOCKED_TRIES {
+                let history = self
+                    .actions
+                    .query(params.clone(), collapse, owner.as_deref())
+                    .await?;
+                if let Some(seal) = self.seal_if_current(history.revision).await? {
+                    return Ok(HistoryReply { history, seal });
+                }
+            }
+        }
         let mut clock = self.history.lock().await;
         let history = self
             .actions
@@ -512,6 +555,30 @@ impl Handler for ApiService {
             .await?;
         let seal = self.seal(clock.observe(history.revision)?);
         Ok(HistoryReply { history, seal })
+    }
+
+    async fn history_search(
+        &self,
+        params: SearchParams,
+        owner: Option<String>,
+    ) -> Result<SearchReply, ApiError> {
+        let collapse = self.collapse_self_echoes()?;
+        let search = async || {
+            self.actions
+                .search(params.clone(), collapse, owner.as_deref())
+                .await
+        };
+        // As above. The search goes on meanwhile, so another try costs little.
+        for _ in 0..UNLOCKED_TRIES {
+            let search = search().await?;
+            if let Some(seal) = self.seal_if_current(search.revision).await? {
+                return Ok(SearchReply { search, seal });
+            }
+        }
+        let mut clock = self.history.lock().await;
+        let search = search().await?;
+        let seal = self.seal(clock.observe(search.revision)?);
+        Ok(SearchReply { search, seal })
     }
 
     async fn history_revision(
@@ -597,18 +664,12 @@ impl Handler for ApiService {
         params: PauseParams,
         _: Option<String>,
     ) -> Result<PauseReply, ApiError> {
-        let settings = self
+        let capture = self
             .settings
             .set_paused(params.paused, params.private_mode)
             .await
             .map_err(settings_error)?;
-        let reply = PauseReply {
-            capture: Capture {
-                paused: settings.capture_paused,
-                private_mode: settings.private_mode,
-            },
-            settings,
-        };
+        let reply = PauseReply { capture };
         self.emit(LifecycleEvent::paused(reply));
         Ok(reply)
     }
@@ -664,14 +725,12 @@ impl Handler for ApiService {
 
     async fn get_settings(&self, _: Value, _: Option<String>) -> Result<SettingsReply, ApiError> {
         let _ = self.settings.refresh_capture().await;
+        let limits = self.settings.limits().await.map_err(settings_error)?;
         Ok(SettingsReply {
-            settings: self.settings.get().map_err(settings_error)?,
+            settings: limits.settings,
+            excess: limits.excess,
+            error: limits.error,
             capture: self.settings.capture_state().map_err(settings_error)?,
-            retention: self
-                .settings
-                .retention_state()
-                .await
-                .map_err(settings_error)?,
             load_error: self.settings.load_error(),
         })
     }
@@ -680,7 +739,7 @@ impl Handler for ApiService {
         &self,
         params: SettingsUpdate,
         _: Option<String>,
-    ) -> Result<ClipboardSettings, ApiError> {
+    ) -> Result<UpdatedSettings, ApiError> {
         self.settings.update(params).await.map_err(settings_error)
     }
 
@@ -724,12 +783,23 @@ impl Handler for ApiService {
         }
         let capture = self.settings.quiesce().await.map_err(settings_error)?;
         self.actions.clear().await;
-        let mut result = self.actions.wipe().await?;
-        if let Err(error) = capture.resume().await {
+        let wiped = self.actions.wipe().await;
+        // Also if the wipe did not happen, or left something: the person has switched recording
+        // on, and what is copied from now on is not what they wanted gone.
+        let resumed = capture.resume().await;
+        let mut result = wiped.map_err(|mut error| {
+            if let Err(stopped) = &resumed {
+                error.message += &format!(". Capture remains stopped: {stopped}");
+            }
+            error
+        })?;
+        if let Err(error) = resumed {
             // Wipe has committed. Report failed capture recovery separately.
-            result.warning = Some(format!(
-                "History was wiped; capture remains stopped: {error}"
-            ));
+            let stopped = format!("History was wiped; capture remains stopped: {error}");
+            result.warning = Some(match result.warning {
+                Some(left) => format!("{left}. {stopped}"),
+                None => stopped,
+            });
         }
         self.settle(result, owner.as_deref(), None)
     }
@@ -755,8 +825,13 @@ fn unsupported(method: &str) -> String {
     }
 }
 
-fn settings_error(message: String) -> ApiError {
-    ApiError::new(ErrorCode::SettingsError, message)
+/// A refusal of the store keeps its code: to be asked again, or that there is no history.
+fn settings_error(error: crate::backend::BackendError) -> ApiError {
+    use crate::backend::BackendErrorKind::{Busy, Damaged, Unavailable};
+    match error.kind {
+        Unavailable | Busy | Damaged => error.into(),
+        _ => ApiError::new(ErrorCode::SettingsError, error.to_string()),
+    }
 }
 
 fn finish_request(method: &str, result: Result<Reply, ApiError>) -> Value {
@@ -887,7 +962,6 @@ mod tests {
                 paused: true,
                 private_mode: false,
             },
-            settings: replies::ClipboardSettings::default(),
         });
         assert!(configuration.visible_to(Some(":1.2")));
         assert!(configuration.visible_to(None));

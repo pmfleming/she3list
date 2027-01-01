@@ -1,6 +1,8 @@
+use crate::model::{SavedWifiConnection, WifiConnectTarget, WifiConnectTargetExt};
 use std::sync::Arc;
 
 use anyhow::Result;
+use nm_api::replies::{ForgetProfile, ForgetProfileFailure, ForgetResult, ForgetStatus};
 use serde::Serialize;
 
 use crate::cache;
@@ -10,7 +12,6 @@ use crate::error::{ErrorOperation, best_effort};
 use crate::generated::{
     FORGET_CANCELLATION_TIMEOUT, FORGET_DEACTIVATION_TIMEOUT, FORGET_EVENT_POLL_INTERVAL,
 };
-use crate::model::{SavedWifiConnection, WifiConnectTarget};
 use crate::nm::Nm;
 
 #[cfg(test)]
@@ -48,19 +49,14 @@ pub(crate) fn execute(
     );
 
     if !pending.is_empty() {
-        let result = ForgetResult::cancellation_pending(
-            request_id,
-            target.ssid.to_string(),
-            cancelled,
-            pending,
-        );
+        let result = cancellation_pending(request_id, target.ssid.to_string(), cancelled, pending);
         tracing::warn!(
             request_id = %result.request_id,
             ssid = %result.ssid,
             pending_connect_requests = ?result.pending_connect_requests,
             "forget blocked while connection cancellation remains pending"
         );
-        audit(&result);
+        audit(runtime.config(), &result);
         return Ok(result);
     }
 
@@ -71,7 +67,7 @@ pub(crate) fn execute(
     });
     match result {
         Ok(result) => {
-            audit(&result);
+            audit(runtime.config(), &result);
             Ok(result)
         }
         Err(error) => {
@@ -117,7 +113,7 @@ impl ForgetService<'_> {
             false
         };
         if was_active && !disconnected {
-            return Ok(ForgetResult::disconnect_pending(
+            return Ok(disconnect_pending(
                 request_id,
                 target.ssid.to_string(),
                 profiles.len(),
@@ -128,7 +124,7 @@ impl ForgetService<'_> {
 
         let (deleted_profiles, failed_profiles) = self.delete_profiles(&request_id, profiles);
         self.refresh_caches(&request_id, disconnected);
-        let result = ForgetResult::completed(ForgetCompletion {
+        let result = completed(ForgetCompletion {
             request_id,
             ssid: target.ssid.to_string(),
             was_active,
@@ -138,7 +134,7 @@ impl ForgetService<'_> {
             failed_profiles,
             warnings,
         });
-        result.log_completion();
+        log_completion(&result);
         Ok(result)
     }
 
@@ -211,7 +207,7 @@ impl ForgetService<'_> {
     ) -> Result<bool> {
         tracing::info!(%request_id, ssid = %target.ssid, "disconnecting active network before forget");
         let result = self.nm.disconnect_wifi_for_ssid(target.ssid_bytes())?;
-        tracing::info!(%request_id, ssid = %target.ssid, status = result.status, message = %result.message, "NetworkManager accepted disconnect before forget");
+        tracing::info!(%request_id, ssid = %target.ssid, status = result.status.as_str(), message = %result.message, "NetworkManager accepted disconnect before forget");
         let deadline = Deadline::from_now(FORGET_DEACTIVATION_TIMEOUT)?;
         let mut generation = self.nm.event_generation();
         while !deadline.expired() {
@@ -245,7 +241,10 @@ impl ForgetService<'_> {
             match self.nm.ensure_connection_deleted(&profile.path) {
                 Ok(()) => {
                     tracing::info!(%request_id, profile_id = %profile.id, profile_path = %profile.path, "deleted saved profile during forget");
-                    deleted.push(ForgetProfile::from(&profile));
+                    deleted.push(ForgetProfile {
+                        id: profile.id.clone(),
+                        path: profile.path.clone(),
+                    });
                 }
                 Err(error) => {
                     let message = crate::error::err_chain(&error).to_string();
@@ -264,66 +263,16 @@ impl ForgetService<'_> {
     fn refresh_caches(&self, request_id: &str, disconnected: bool) {
         if disconnected {
             best_effort("failed to clear active Wi-Fi cache after forget", || {
-                cache::clear_active_connection_cache()
+                self.nm.cache().clear_active_connection_cache()
             });
         }
         best_effort("failed to refresh Wi-Fi status cache after forget", || {
-            cache::cache_connected_network_status(&self.nm.wifi_status()?)
+            self.nm
+                .cache()
+                .cache_connected_network_status(&self.nm.wifi_status()?)
         });
         tracing::info!(%request_id, "refreshed Wi-Fi cache state after forget");
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum ForgetStatus {
-    Forgotten,
-    Partial,
-    Failed,
-    NotSaved,
-    DisconnectPending,
-    CancellationPending,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ForgetResult {
-    pub(crate) operation: &'static str,
-    pub(crate) status: ForgetStatus,
-    pub(crate) request_id: String,
-    pub(crate) ssid: String,
-    pub(crate) message: String,
-    pub(crate) was_active: bool,
-    pub(crate) disconnected: bool,
-    pub(crate) profiles_found: usize,
-    pub(crate) deleted_profiles: Vec<ForgetProfile>,
-    pub(crate) failed_profiles: Vec<ForgetProfileFailure>,
-    pub(crate) cancelled_connect_requests: Vec<String>,
-    pub(crate) pending_connect_requests: Vec<String>,
-    pub(crate) warnings: Vec<String>,
-    pub(crate) portal_session_reset: bool,
-    pub(crate) portal_note: &'static str,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ForgetProfile {
-    pub(crate) id: String,
-    pub(crate) path: String,
-}
-
-impl From<&SavedWifiConnection> for ForgetProfile {
-    fn from(profile: &SavedWifiConnection) -> Self {
-        Self {
-            id: profile.id.clone(),
-            path: profile.path.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct ForgetProfileFailure {
-    pub(crate) id: String,
-    pub(crate) path: String,
-    pub(crate) message: String,
 }
 
 struct ForgetCompletion {
@@ -337,99 +286,97 @@ struct ForgetCompletion {
     warnings: Vec<String>,
 }
 
-impl ForgetResult {
-    fn completed(completion: ForgetCompletion) -> Self {
-        let profiles_found = completion.deleted_profiles.len() + completion.failed_profiles.len();
-        let status = match (profiles_found, completion.failed_profiles.len()) {
-            (0, _) => ForgetStatus::NotSaved,
-            (_, 0) => ForgetStatus::Forgotten,
-            (found, failed) if found == failed => ForgetStatus::Failed,
-            _ => ForgetStatus::Partial,
-        };
-        let message = completion_message(&completion);
-        Self {
-            was_active: completion.was_active,
-            disconnected: completion.disconnected,
-            profiles_found,
-            deleted_profiles: completion.deleted_profiles,
-            failed_profiles: completion.failed_profiles,
-            cancelled_connect_requests: completion.cancelled_connect_requests,
-            warnings: completion.warnings,
-            ..Self::base(status, completion.request_id, completion.ssid, message)
-        }
+fn completed(completion: ForgetCompletion) -> ForgetResult {
+    let profiles_found = completion.deleted_profiles.len() + completion.failed_profiles.len();
+    let status = match (profiles_found, completion.failed_profiles.len()) {
+        (0, _) => ForgetStatus::NotSaved,
+        (_, 0) => ForgetStatus::Forgotten,
+        (found, failed) if found == failed => ForgetStatus::Failed,
+        _ => ForgetStatus::Partial,
+    };
+    let message = completion_message(&completion);
+    ForgetResult {
+        was_active: completion.was_active,
+        disconnected: completion.disconnected,
+        profiles_found,
+        deleted_profiles: completion.deleted_profiles,
+        failed_profiles: completion.failed_profiles,
+        cancelled_connect_requests: completion.cancelled_connect_requests,
+        warnings: completion.warnings,
+        ..base(status, completion.request_id, completion.ssid, message)
     }
+}
 
-    fn cancellation_pending(
-        request_id: String,
-        ssid: String,
-        cancelled_connect_requests: Vec<String>,
-        pending_connect_requests: Vec<String>,
-    ) -> Self {
-        Self {
-            cancelled_connect_requests,
-            pending_connect_requests,
-            ..Self::base(
-                ForgetStatus::CancellationPending,
-                request_id,
-                ssid,
-                "Connection cancellation is still pending; try Forget again when the connection action finishes".to_string(),
-            )
-        }
-    }
-
-    fn disconnect_pending(
-        request_id: String,
-        ssid: String,
-        profiles_found: usize,
-        cancelled_connect_requests: Vec<String>,
-        warnings: Vec<String>,
-    ) -> Self {
-        let message =
-            format!("Could not confirm disconnection from {ssid}; no saved profiles were deleted");
-        Self {
-            was_active: true,
-            profiles_found,
-            cancelled_connect_requests,
-            warnings,
-            ..Self::base(ForgetStatus::DisconnectPending, request_id, ssid, message)
-        }
-    }
-
-    fn base(status: ForgetStatus, request_id: String, ssid: String, message: String) -> Self {
-        Self {
-            operation: "forget",
-            status,
+fn cancellation_pending(
+    request_id: String,
+    ssid: String,
+    cancelled_connect_requests: Vec<String>,
+    pending_connect_requests: Vec<String>,
+) -> ForgetResult {
+    ForgetResult {
+        cancelled_connect_requests,
+        pending_connect_requests,
+        ..base(
+            ForgetStatus::CancellationPending,
             request_id,
             ssid,
-            message,
-            was_active: false,
-            disconnected: false,
-            profiles_found: 0,
-            deleted_profiles: Vec::new(),
-            failed_profiles: Vec::new(),
-            cancelled_connect_requests: Vec::new(),
-            pending_connect_requests: Vec::new(),
-            warnings: Vec::new(),
-            portal_session_reset: false,
-            portal_note: PORTAL_NOTE,
-        }
+            "Connection cancellation is still pending; try Forget again when the connection action finishes".to_string(),
+        )
     }
+}
 
-    fn log_completion(&self) {
-        tracing::info!(
-            request_id = %self.request_id,
-            ssid = %self.ssid,
-            status = ?self.status,
-            was_active = self.was_active,
-            disconnected = self.disconnected,
-            profiles_found = self.profiles_found,
-            profiles_deleted = self.deleted_profiles.len(),
-            profiles_failed = self.failed_profiles.len(),
-            warnings = ?self.warnings,
-            portal_session_reset = self.portal_session_reset,
-            "disconnect-and-forget workflow completed"
-        );
+fn disconnect_pending(
+    request_id: String,
+    ssid: String,
+    profiles_found: usize,
+    cancelled_connect_requests: Vec<String>,
+    warnings: Vec<String>,
+) -> ForgetResult {
+    let message =
+        format!("Could not confirm disconnection from {ssid}; no saved profiles were deleted");
+    ForgetResult {
+        was_active: true,
+        profiles_found,
+        cancelled_connect_requests,
+        warnings,
+        ..base(ForgetStatus::DisconnectPending, request_id, ssid, message)
     }
+}
+
+fn base(status: ForgetStatus, request_id: String, ssid: String, message: String) -> ForgetResult {
+    ForgetResult {
+        operation: "forget".into(),
+        status,
+        request_id,
+        ssid,
+        message,
+        was_active: false,
+        disconnected: false,
+        profiles_found: 0,
+        deleted_profiles: Vec::new(),
+        failed_profiles: Vec::new(),
+        cancelled_connect_requests: Vec::new(),
+        pending_connect_requests: Vec::new(),
+        warnings: Vec::new(),
+        portal_session_reset: false,
+        portal_note: PORTAL_NOTE.into(),
+    }
+}
+
+fn log_completion(result: &ForgetResult) {
+    tracing::info!(
+        request_id = %result.request_id,
+        ssid = %result.ssid,
+        status = ?result.status,
+        was_active = result.was_active,
+        disconnected = result.disconnected,
+        profiles_found = result.profiles_found,
+        profiles_deleted = result.deleted_profiles.len(),
+        profiles_failed = result.failed_profiles.len(),
+        warnings = ?result.warnings,
+        portal_session_reset = result.portal_session_reset,
+        "disconnect-and-forget workflow completed"
+    );
 }
 
 fn completion_message(completion: &ForgetCompletion) -> String {
@@ -481,17 +428,17 @@ fn normalized_request_id(request_id: String) -> String {
 #[derive(Serialize)]
 struct ForgetAuditRecord<'a> {
     version: u32,
-    timestamp_ms: u128,
+    timestamp_ms: u64,
     result: &'a ForgetResult,
 }
 
-fn audit(result: &ForgetResult) {
+fn audit(config: &crate::Config, result: &ForgetResult) {
     let record = ForgetAuditRecord {
         version: 1,
         timestamp_ms: cache::now_ms(),
         result,
     };
     best_effort("failed to append persistent forget audit record", || {
-        cache::append_profile_operation_audit(&record)
+        cache::Cache::new(config).append_profile_operation_audit(&record)
     });
 }

@@ -17,6 +17,7 @@ mod file;
 mod jsonl_wire;
 mod operation;
 mod protocol;
+pub mod socket;
 pub mod watch;
 pub mod wire;
 pub mod workspace_wire;

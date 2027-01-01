@@ -27,16 +27,16 @@ const LAYOUTS: [(Files, &str); 2] = [
 const ROWS: [(usize, &str); 2] = [(1000, "1000 B"), (LONG_PART, "64 KiB")];
 const PATIENCE: Duration = Duration::from_secs(120);
 
-fn config(directory: &Path, files: Files, cache_mib: usize) -> StoreConfig {
+fn config(directory: &Path, files: Files) -> StoreConfig {
     let mut config = store_layer::config(directory, files);
     config.busy_wait = PATIENCE + Duration::from_secs(1);
     config.snapshot_interval = None;
-    config.cache_kib = (cache_mib << 10) as u32;
     config
 }
 
-fn registration(worker: usize) -> Registration {
+fn registration(worker: usize, cache_mib: usize) -> Registration {
     let mut registration = store_layer::registration(worker);
+    registration.write_cache_kib = (cache_mib << 10) as u32;
     registration.transaction_limit = PATIENCE;
     registration.queue.bytes = 64 << 20;
     registration
@@ -109,7 +109,7 @@ async fn writes(options: &Options) {
                         }
                         let directory = fresh(options, "writes");
                         let store =
-                            Store::start(config(&directory, files, cache), vec![registration(0)]);
+                            Store::start(config(&directory, files), vec![registration(0, cache)]);
                         let ready = ready(&store, 0).await;
                         // The first two fill an empty table. The next ones
                         // replace what is there, and those count.
@@ -145,8 +145,8 @@ async fn starts(options: &Options) {
     for mib in [0, 16, 64, 256] {
         for (l, (files, name)) in LAYOUTS.into_iter().enumerate() {
             let directory = fresh(options, &format!("starts-{name}"));
-            let config = config(&directory, files, 1);
-            let store = Store::start(config.clone(), vec![registration(0)]);
+            let config = config(&directory, files);
+            let store = Store::start(config.clone(), vec![registration(0, 1)]);
             let open = ready(&store, 0).await;
             for tx in 0..mib / 16 {
                 let length = 1000;
@@ -165,7 +165,7 @@ async fn starts(options: &Options) {
             pages.insert((mib, l), size >> 20);
             for _ in 0..options.rounds {
                 let started = Instant::now();
-                let store = Store::start(config.clone(), vec![registration(0)]);
+                let store = Store::start(config.clone(), vec![registration(0, 1)]);
                 let open = ready(&store, 0).await;
                 let key = |what| (mib, what, l);
                 times
@@ -214,9 +214,9 @@ async fn idle(options: &Options) {
         count("/proc/self/task"),
         status("VmRSS"),
     );
-    let namespaces = (0..options.workers).map(registration).collect();
     let cache = options.cache_mib.max(1);
-    let store = Store::start(config(&directory, options.files, cache), namespaces);
+    let namespaces = (0..options.workers).map(|worker| registration(worker, cache));
+    let store = Store::start(config(&directory, options.files), namespaces.collect());
     for worker in 0..options.workers {
         let ready = ready(&store, worker).await;
         let body = format!("INSERT INTO w{worker}__body(tx,part,payload) VALUES (1,1,'x')");
