@@ -240,14 +240,16 @@ impl HistoryBackend {
     }
     pub(super) fn wipe_entries(&self) -> BackendResult<OperationResult> {
         self.searches().last.clear();
-        let wiped = self.store()?.wipe();
+        let store = self.store()?;
+        let wiped = store.wipe();
         self.searches().last.clear();
-        let (mut left, unfinished) = match wiped {
+        let (mut history, mut unfinished) = match wiped {
             Ok(left) => (left, None),
             Err(error) if error.is_uncertain() => (Vec::new(), Some(error)),
             // The history is as it was, so everything made from it stays too.
             Err(error) => return Err(error),
         };
+        let mut left = Vec::new();
         // What was copied last is on the clipboard too. While recording is stopped, so that
         // what somebody copies next is not taken for it. The primary selection is not touched,
         // as the daemon neither records nor sets it.
@@ -259,8 +261,9 @@ impl HistoryBackend {
         }
         // These files have parts of the history too. What cannot be removed now is tried again
         // at the next start.
-        let mut pictures = Vec::new();
+        let (mut pictures, mut removed) = (Vec::new(), false);
         let cleaned = cleanup(self, |images| {
+            removed = !store.artifacts()?.is_empty();
             pictures = images.clear_all()?;
             Ok(0)
         });
@@ -278,7 +281,19 @@ impl HistoryBackend {
                 more.unwrap_or_default()
             ));
         }
-        let left = (!left.is_empty()).then(|| left.join(". "));
+        // The new history had the records of the pictures, to know which ones to remove. What
+        // was in them is in its file still, so that one is replaced too.
+        if removed && unfinished.is_none() {
+            match store.wipe() {
+                Ok(left) => history = left,
+                Err(error) if error.is_uncertain() => unfinished = Some(error),
+                Err(error) => left.push(format!(
+                    "The history's file still names the pictures that were made from it: {error}"
+                )),
+            }
+        }
+        history.append(&mut left);
+        let left = (!history.is_empty()).then(|| history.join(". "));
         if let Some(error) = unfinished {
             return Err(BackendError::uncertain(match left {
                 Some(left) => format!("{error}. {left}"),
@@ -942,6 +957,51 @@ mod tests {
         assert_eq!(left(), expected(&[]));
         assert!(elsewhere.join("kept").exists());
         store.shutdown().unwrap();
+    }
+
+    /// The record of a picture names its entry and the digest of what was in it, so it goes
+    /// with the picture, and is not only marked as free in the new file.
+    #[test]
+    fn a_wipe_leaves_no_trace_of_the_pictures_it_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("store");
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let registry = backend.artifact_registry().unwrap();
+        let generate = |width| {
+            let png = picture(width);
+            let entry = store.insert("image/png", &png).unwrap();
+            let content = super::resolved_content("image/png", &png, 1 << 20);
+            let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+            registry
+                .register(&image, &entry.id, "image/png", &png)
+                .unwrap();
+            let path = image.to_str().unwrap();
+            let record = store.artifact_get(path).unwrap().unwrap();
+            [entry.id, path.to_owned(), record.image_identity]
+        };
+        let traces = |of: &[String; 3]| {
+            let files = files_in(folder.clone())
+                .into_iter()
+                .filter(|it| it.is_file());
+            let bytes: Vec<u8> = files.flat_map(|it| std::fs::read(it).unwrap()).collect();
+            of.clone().map(|trace| {
+                let trace = regex::bytes::Regex::new(&regex::escape(&trace)).unwrap();
+                trace.is_match(&bytes)
+            })
+        };
+        let (gone, kept) = (generate(5), generate(6));
+        assert_eq!(traces(&gone), [true; 3]);
+        // A picture that stays keeps its record, so that it can go later.
+        let second = directory.path().join("second name");
+        std::fs::hard_link(&kept[1], &second).unwrap();
+        assert!(backend.wipe_entries().unwrap().warning.is_some());
+        assert_eq!((traces(&gone), traces(&kept)), ([false; 3], [true; 3]));
+        std::fs::remove_file(second).unwrap();
+        assert_eq!(backend.wipe_entries().unwrap().warning, None);
+        assert_eq!(traces(&kept), [false; 3]);
+        store.shutdown().unwrap();
+        assert_eq!((traces(&gone), traces(&kept)), ([false; 3], [false; 3]));
     }
 
     /// Until it is decided that the history goes, nothing goes.
