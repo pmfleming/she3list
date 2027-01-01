@@ -623,7 +623,7 @@ fn the_levels_keep_their_order() {
     assert_eq!(m.why(Wish::Reserve(reserve)), wrong(Wrong::Warning));
     let mut over = levels();
     over.critical.at = 30;
-    assert_eq!(m.why(Wish::Levels(over.clone())), wrong(Wrong::Critical));
+    assert_eq!(m.why(Wish::Levels(over)), wrong(Wrong::Critical));
     over.low.at = 101;
     assert_eq!(m.why(Wish::Levels(over)), wrong(Wrong::Low));
 }
