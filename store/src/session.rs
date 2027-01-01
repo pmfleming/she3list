@@ -11,7 +11,9 @@ use crate::{
     engine::{self, Connection, Database, Mode},
     error::EngineError,
     faults::{Fault, Faults},
-    files::{self, Create, Identity, Layout, Lock, Mark, SIDE_FILES, Sight, beside},
+    files::{
+        self, BESIDE, Beside, Create, Identity, Layout, Lock, Mark, SIDE_FILES, Sight, beside,
+    },
     live::{CONNECTIONS, locked},
     snapshots,
 };
@@ -323,6 +325,8 @@ pub(crate) struct Opened {
     _database: Database,
     /// Which file this is, to notice when the name points to another one.
     pub(crate) file: Identity,
+    /// The same for what the engine has open beside it.
+    pub(crate) beside: Beside,
     // Dropped after the database. `None` if nobody else may open the file.
     _session: Option<Lock>,
     _only: Only,
@@ -472,7 +476,7 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
 ///
 /// It also says which database that was, and which log lay beside it. As long as
 /// that log is there it stays so, whatever takes the place of the database
-/// (`has_strange_log`).
+/// (`log_of`).
 pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<()> {
     let asked = &layout.asked();
     let log = log_beside(layout);
@@ -498,32 +502,64 @@ fn log_beside(layout: &Layout) -> Option<Mark> {
     Mark::of(&layout.log()).filter(|log| !log.is_empty())
 }
 
-/// Whether the log beside the database is known to be that of another one, which
-/// was there before. The engine would read it into this one, and put old pages
-/// over new ones. What is known: the two files that were there together when the
-/// store opened them last, and when it asked a person about them.
+/// What lies beside a database that nobody has open.
+enum LogBeside {
+    /// Its own log, one that came with it, or none that anybody misses.
+    Fits,
+    /// That of another one, which was there before, or one that somebody has put
+    /// there. The engine would read it into this one, and put old pages over new ones.
+    Strange(&'static str),
+    /// Its own one is not there, and nobody has written down that it was empty.
+    Missing,
+}
+
+/// What is known: the two files that were there together when the store opened them
+/// last, whether the log was emptied when it closed them, and the two that were there
+/// when it asked a person about them.
 ///
 /// A file that was put back with its own log has a log that nobody knows, and is
 /// read with it.
-fn has_strange_log(layout: &Layout, main: Mark) -> io::Result<bool> {
-    let Some(log) = log_beside(layout) else {
-        return Ok(false);
-    };
+fn log_of(layout: &Layout, main: Mark) -> io::Result<LogBeside> {
     let opened = files::read_line::<Identity>(&layout.engine(), "file")?;
     let with = files::read_line::<Identity>(&layout.engine(), "log")?;
-    if opened.is_some_and(|opened| opened != main.identity)
-        && with.is_none_or(|with| with == log.identity)
-    {
-        return Ok(true);
-    }
-    // The store has written into neither of them since then, so this finds a
-    // database that was written over and is still the same file.
+    let emptied = files::read_line::<Mark>(&layout.engine(), "emptied")?;
     let asked = files::read_line::<Mark>(&layout.asked(), "file")?;
-    let with = files::read_line::<Mark>(&layout.asked(), "log")?;
-    Ok(
-        asked.is_some_and(|asked| asked.identity == main.identity && asked != main)
-            && with == Some(log),
-    )
+    let asked_with = files::read_line::<Mark>(&layout.asked(), "log")?;
+    // The store has written into neither of them since it asked, so this finds a
+    // database that was written over and is still the same file.
+    let written_over = asked.is_some_and(|asked| asked.identity == main.identity && asked != main);
+    let same = opened == Some(main.identity) && !written_over;
+    let log = log_beside(layout);
+    let another = with.is_some_and(|with| Identity::of(&layout.log()).ok() != Some(with));
+    Ok(match log {
+        Some(log)
+            if (opened.is_some_and(|opened| opened != main.identity)
+                && with.is_none_or(|with| with == log.identity))
+                || (written_over && asked_with == Some(log)) =>
+        {
+            LogBeside::Strange(STRANGE_LOG)
+        }
+        Some(_) if same && another && emptied.is_none_or(|emptied| emptied == main) => {
+            LogBeside::Strange(FOREIGN_LOG)
+        }
+        None if same && another && emptied.is_none() => LogBeside::Missing,
+        _ => LogBeside::Fits,
+    })
+}
+
+/// The database has everything, and nothing is missing if its log is not there at the
+/// next start. That holds until somebody opens it again (`settle_in`).
+pub(crate) fn note_emptied(layout: &Layout, file: Identity) -> io::Result<()> {
+    let Some(main) = Mark::of(&layout.main()).filter(|main| main.identity == file) else {
+        return Ok(());
+    };
+    let known = files::read_record(&layout.engine())?;
+    let known = known.iter().filter(|(name, _)| name != "emptied");
+    let mut lines: Vec<_> = known
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect();
+    lines.push(("emptied", main.to_string()));
+    files::write_record(&layout.engine(), &lines)
 }
 
 /// The store is about to write into the two files that a question was about, so
@@ -571,10 +607,18 @@ const UNFINISHED: &str = "a writer was killed; waiting until a process that has 
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
 const REPLACED: &str = "another file took the place of the database while it was being opened";
+const LOG_REPLACED: &str = "the log that the others have open was deleted or replaced";
 const STRANGE_LOG: &str = "another file was put in the place of the database, and the log of \
                            the old one is still beside it, with the ending `-wal`; the two do not \
                            belong together, so neither was touched; remove that log, or put the \
                            log of this file there";
+const FOREIGN_LOG: &str = "the log beside the database, with the ending `-wal`, is not the one \
+                           that the store has written; the two do not belong together, so neither \
+                           was touched; remove that log, or put the right one there";
+const MISSING_LOG: &str = "the log of the database, the file with the ending `-wal`, was deleted \
+                           or replaced before its contents were in the database; the changes \
+                           since the database was last written are missing, and nothing else is \
+                           known to be wrong; to try again is to go on without them";
 
 /// The store itself has used the database since it was last looked at, so that
 /// may look different now. It still has to be the same file: nobody knows
@@ -774,14 +818,19 @@ pub(crate) fn open(
     let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
     let mut why = String::new();
     let mut strays = Vec::new();
-    let strange = match judged {
-        Some(judged) if alone => has_strange_log(layout, judged.mark)?,
-        _ => false,
+    let log = match judged {
+        Some(judged) if alone => log_of(layout, judged.mark)?,
+        _ => LogBeside::Fits,
     };
-    if strange && matches!(chosen, Chosen::Nothing | Chosen::Keep) {
-        (check, why) = (Check::Unclear, STRANGE_LOG.into());
+    // A check does not find that out. Only a person who asks to try again has heard
+    // of it: when the store looks again by itself, it keeps asking.
+    let mut incomplete = matches!(log, LogBeside::Missing) && request != Some(Request::TryAgain);
+    if let LogBeside::Strange(strange) = log
+        && matches!(chosen, Chosen::Nothing | Chosen::Keep)
+    {
+        (check, why) = (Check::Unclear, strange.into());
     } else {
-        if strange {
+        if matches!(log, LogBeside::Strange(_)) {
             // Nobody has looked at this database without that log yet. It may be
             // sound, and then it stays, whatever was chosen.
             strays = files::part(&main)?;
@@ -843,6 +892,10 @@ pub(crate) fn open(
                         (check, problem) = (Check::Unclear, Problem::Unclear);
                         why = DISTRUSTED.into();
                     }
+                    Ok(()) if incomplete => {
+                        (check, problem) = (Check::Unclear, Problem::Unclear);
+                        why = MISSING_LOG.into();
+                    }
                     Ok(()) => check = Check::Sound,
                     Err(EngineError::Unreadable(message)) => {
                         (check, problem, why) = (Check::Unreadable, Problem::Damaged, message);
@@ -890,6 +943,15 @@ pub(crate) fn open(
                         raise_marker(layout, REPLACED)?;
                         return Err(stand_back(REPLACED));
                     }
+                    // The engine would make what is not there, and would not know
+                    // what the others write.
+                    for (name, now) in BESIDE.into_iter().zip(layout.beside_open()) {
+                        let theirs = files::read_line::<Identity>(&layout.engine(), name)?;
+                        if theirs.is_some() && theirs != now {
+                            raise_marker(layout, LOG_REPLACED)?;
+                            return Err(stand_back(LOG_REPLACED));
+                        }
+                    }
                 }
                 // The name may lead to another file by now. The one that was
                 // opened has gone then, and whatever is written into it too, and
@@ -903,8 +965,9 @@ pub(crate) fn open(
                     let database = open_main(layout)?;
                     only.database = Some(database.trace());
                     still_there()?;
+                    let beside = layout.beside_open();
                     if alone {
-                        settle_in(layout, &database, version, expected)?;
+                        settle_in(layout, &database, version, (expected, beside))?;
                         // The log is empty, whatever the last writer left.
                         if let Some(together) = &together {
                             together.turn.note(false)?;
@@ -915,10 +978,13 @@ pub(crate) fn open(
                         .collect::<Result<Vec<_>, _>>()?;
                     config.faults.replace(Fault::ReplaceAfterOpening, &main)?;
                     still_there()?;
-                    Ok((database, connections))
+                    if beside[0].is_none() || layout.beside_open() != beside {
+                        return Err(EngineError::Other(REPLACED.into()));
+                    }
+                    Ok((database, connections, beside))
                 };
                 match insist(&mut attempt) {
-                    Ok((database, connections)) => {
+                    Ok((database, connections, beside)) => {
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
@@ -942,6 +1008,7 @@ pub(crate) fn open(
                             // Not what the name leads to now: if that is another
                             // one, the first tick notices.
                             file: expected,
+                            beside,
                             _session: session,
                             _only: only,
                         });
@@ -1015,6 +1082,7 @@ pub(crate) fn open(
                 (chosen, damage) = (Chosen::Nothing, Damage::Ask);
                 if done {
                     (check, distrusted, refusals) = (Check::NotDone, false, 0);
+                    incomplete = false;
                 }
             }
             Action::AwaitChoice => {
@@ -1084,20 +1152,20 @@ fn meet_engine(
 
 /// What the first process to have the file does for those that follow, while
 /// it is still alone: empty the log and say which engine is in use, and with which
-/// two files.
+/// files.
 fn settle_in(
     layout: &Layout,
     database: &Database,
     version: &str,
-    file: Identity,
+    (file, beside): (Identity, Beside),
 ) -> Result<(), EngineError> {
     let connection = database.connect()?;
     engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
     container::note_engine(&connection, version)?;
     engine::empty_log(&connection)?;
     let mut lines = vec![("version", version.to_owned()), ("file", file.to_string())];
-    let log = Identity::of(&layout.log()).ok();
-    lines.extend(log.map(|log| ("log", log.to_string())));
+    let named = BESIDE.into_iter().zip(beside);
+    lines.extend(named.filter_map(|(name, file)| Some((name, file?.to_string()))));
     files::write_record(&layout.engine(), &lines)?;
     Ok(())
 }

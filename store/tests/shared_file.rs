@@ -418,9 +418,8 @@ async fn a_handle_ends_when_another_file_is_opened() {
     let alpha = ready(&store, "alpha").await;
     let beta = ready(&store, "beta").await;
     add(&beta, "beta", "the old one").await.unwrap();
-    let main = main_file(root.path(), "alpha");
     another(root.path(), false).await;
-    let _ = std::fs::remove_file(format!("{}-wal", main.display()));
+    faults.once(Fault::DeleteLogWhileCommitting);
     faults.once(Fault::ReplaceWhileCommitting);
     faults.once(Fault::CommitUnheard);
     assert!(add(&alpha, "alpha", "unheard").await.is_err());
@@ -511,6 +510,43 @@ async fn a_file_that_comes_in_between_is_checked_first() {
                 assert_eq!(bodies(&handle, "beta").await.len(), 300, "{case}");
                 assert_eq!(store.health().last_recovery, None, "{case}");
             }
+        }
+    }
+}
+
+/// One process has the file open, and the log, or the index of it that all of them
+/// share, is deleted. Whoever joins would make another one, and what the two then
+/// confirm would overwrite each other. So he stays out, and everybody closes. If only
+/// the index is gone, everything is there afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_joins_on_another_log_than_the_one_in_use() {
+    for suffix in ["-wal", "-tshm"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = config(root.path());
+        config.poll = Duration::from_secs(60);
+        let first = Store::start(config, vec![notes("alpha", Overflow::Refuse)]);
+        let alpha = ready(&first, "alpha").await;
+        add(&alpha, "alpha", "one").await.unwrap();
+        let main = main_file(root.path(), "alpha");
+        std::fs::remove_file(format!("{}{suffix}", main.display())).unwrap();
+
+        let second = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
+        let marker = root.path().join("she3list.recover");
+        let namespace = second.namespace("beta");
+        until("a check is asked for", || {
+            assert!(namespace.ready().is_err(), "it has joined");
+            marker.exists()
+        })
+        .await;
+        let refused = add(&alpha, "alpha", "refused").await;
+        assert!(refused.is_err(), "{suffix}");
+        if suffix == "-wal" {
+            let found = broken(&second, "beta").await;
+            assert!(found.detail.contains("missing"), "{}", found.detail);
+        } else {
+            ready(&second, "beta").await;
+            let alpha = ready(&first, "alpha").await;
+            assert_eq!(bodies(&alpha, "alpha").await, ["one"]);
         }
     }
 }
