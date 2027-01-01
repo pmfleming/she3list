@@ -105,7 +105,7 @@ impl<P: Looks> PanelView<P> {
     fn why_not_look(&self, command: &Command) -> Option<Reason> {
         let look = self.engine.view().bar.look;
         self.engine.look().asleep.then(|| match look.why {
-            None => engine_says(&self.panel, &Say::StillLooking),
+            None => engine_says(&Say::StillLooking, &[]),
             why => Sleeper("button", &self.words(command.name)).because(&self.panel, why),
         })
     }
@@ -130,7 +130,7 @@ impl<P: Looks> PanelView<P> {
                 .asleep(("button", name), command.asleep, command.why)
                 .or_else(|| {
                     let dim = look.dim?;
-                    Some(Sleeper("button", &self.words(name)).counted(dim))
+                    Some(Sleeper("button", &self.words(name)).given(dim))
                 }),
             on,
             danger: look.danger,

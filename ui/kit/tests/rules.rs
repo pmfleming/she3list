@@ -232,45 +232,6 @@ fn a_role_that_is_set_by_hand_is_found() {
     says(&wrong, &["fan.rs: `.attach(…)`", ".reports(Part::…)"]);
 }
 
-/// Where a reason is made in another way than with `because!`.
-fn reasons_of_its_own(file: &str, code: &[Token]) -> Vec<String> {
-    let calls = [("Reason", "counted"), ("Because", "new")];
-    let calls = calls
-        .iter()
-        .filter(|(of, call)| (0..code.len()).any(|at| reads(code, at, &[of, ":", ":", call])));
-    calls
-        .map(|(of, call)| {
-            format!(
-                "{file}: `{of}::{call}` is called, so nobody counts the words of that reason. \
-                 Write the sentence out as `because!(\"…\")`, with `{{}}` where a name goes."
-            )
-        })
-        .collect()
-}
-
-/// `ui/frame` passes on sentences that are counted elsewhere.
-#[test]
-fn a_reason_is_made_with_because_only() {
-    let folders = [
-        "kit/src",
-        "gallery/src",
-        "panels",
-        "sample/src",
-        "shell/src",
-    ];
-    let files = folders.iter().flat_map(|it| files(it));
-    let files = files.map(|(path, code)| (named(&path), code));
-    let others = files.filter(|(file, _)| file != "ui/kit/src/reason.rs");
-    nothing(
-        others
-            .flat_map(|(file, code)| reasons_of_its_own(&file, &tokens(&code)))
-            .collect(),
-    );
-    let fan = tokens("fn why(name: &str) -> Reason { Reason::counted(name, 1) }");
-    let wrong = reasons_of_its_own("ui/panels/fan/src/lib.rs", &fan);
-    says(&wrong, &["fan/src/lib.rs: `Reason::counted`", "because!"]);
-}
-
 /// Where something is described outside of a `describe`.
 fn described_elsewhere(kit: &[Source]) -> Vec<String> {
     let mut wrong = Vec::new();

@@ -2,7 +2,7 @@
 
 use frame::words::Words;
 use kit::because;
-use kit::reason::{Because, Reason};
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 use time_weather_core::date::{self, DAY, HOUR, Minute, day_of, local, time_of};
@@ -83,10 +83,14 @@ impl Voice<'_> {
     }
 
     fn because(&self, because: Because) -> Reason {
-        self.words.because(because, &[])
+        self.words.because(because, [])
     }
 
-    fn because_of(&self, because: Because, names: &[&str]) -> Reason {
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
         self.words.because(because, names)
     }
 
@@ -211,7 +215,7 @@ impl Voice<'_> {
             .errand
             .as_ref()
             .map_or_else(String::new, |it| string(&it.name));
-        let with = |sentence| self.because_of(sentence, &[&name]);
+        let with = |sentence| self.because_of(sentence, [&name]);
         match doing {
             Doing::Saving(_) => with(because!("Saving {}")),
             Doing::Removing(_) => with(because!("Removing {}")),
@@ -223,7 +227,7 @@ impl Voice<'_> {
 
     /// Why something cannot be done.
     pub fn why(&self, why: Why) -> Reason {
-        let named = |sentence, id| self.because_of(sentence, &[&self.name_of(id)]);
+        let named = |sentence, id| self.because_of(sentence, [&self.name_of(id)]);
         match why {
             Why::Down => self.because(because!("The service does not answer")),
             Why::NoCity => self.because(because!("No city found")),
@@ -247,9 +251,9 @@ impl Voice<'_> {
             Why::NoPlace(id) => named(because!("Nobody told where {} is"), id),
             Why::NoHours => self.because(because!("No hours known")),
             Why::NoDays => self.because(because!("No days known")),
-            Why::ClockChanges(at) => self.because_of(because!("Clocks change at {}"), &[&hour(at)]),
+            Why::ClockChanges(at) => self.because_of(because!("Clocks change at {}"), [&hour(at)]),
             Why::NothingAfter(at) => {
-                self.because_of(because!("Nothing known after {}"), &[&self.when(at)])
+                self.because_of(because!("Nothing known after {}"), [&self.when(at)])
             }
         }
     }
@@ -260,7 +264,7 @@ impl Voice<'_> {
         let good = |text| (text, Tone::Ok);
         let bad = |text| (text, Tone::Warn);
         match word {
-            Word::Why(why) => (self.why(*why).to_string(), Tone::Why),
+            Word::Why(why) => (self.why(*why).text().to_string(), Tone::Why),
             Word::Saved(name) => good(with("{} saved", name)),
             Word::Removed(name) => good(with("{} removed", name)),
             Word::YouAreIn(name, true) => good(with("You are in {} · set by hand", name)),
@@ -345,7 +349,7 @@ impl Voice<'_> {
         match say {
             Say::Down => self.say("The time service does not answer"),
             Say::New => self.say("Asking for your cities"),
-            Say::Doing(doing) => self.doing(doing).to_string(),
+            Say::Doing(doing) => self.doing(doing).text().to_string(),
             Say::Reading => self.say("Reading the forecasts"),
             Say::Doubt(id) => self.fill("{} not confirmed · Alt W finds it", &[&self.name_of(id)]),
             Say::Paused => self.say("Automatic is paused · Alt W resumes"),

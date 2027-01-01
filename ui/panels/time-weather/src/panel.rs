@@ -399,7 +399,7 @@ impl TimeWeather {
                 None => because!("No forecast yet"),
             },
         };
-        Some(self.words.because(because, &[]))
+        Some(self.words.because(because, []))
     }
 
     fn see(&mut self, state: StateId) -> View {
@@ -500,7 +500,7 @@ impl TimeWeather {
         let automatic = self.model.is_automatic();
         let errand = self.model.errand.as_ref().map(|it| it.doing);
         let switch = match errand {
-            Some(doing) => self.voice().doing(doing).to_string(),
+            Some(doing) => self.voice().doing(doing).text().to_string(),
             None if place.paused || place.doubt.is_some() => {
                 self.words.say("Find your place by itself again")
             }
@@ -971,7 +971,7 @@ impl TimeWeather {
     /// Opens the picture of the open tab.
     fn take(&mut self) -> Vec<Act> {
         if let Some(why) = self.why_not_move() {
-            return vec![self.say(why.to_string(), Tone::Why)];
+            return vec![self.say(why.text().to_string(), Tone::Why)];
         }
         let (tab, field) = match self.model.tab {
             Tab::Time => (TIME, CLOCK),

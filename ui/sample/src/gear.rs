@@ -640,13 +640,14 @@ impl Gear {
             (true, true) => (Sign::Btoff, "Leave"),
             (true, false) => (Sign::Bt, "Join"),
         };
-        let why = if it.turning.is_some() {
-            {
-                let word = self.words.say(self.word(at));
-                Some(self.words.because(because!("{} {}"), &[&word, &it.name]))
-            }
+        let why = if let Some(joins) = it.turning {
+            let because = match joins {
+                true => because!("Joining {}"),
+                false => because!("Leaving {}"),
+            };
+            Some(self.words.because(because, [&it.name]))
         } else if it.shut_out {
-            Some(self.words.because(because!("Let {} in first"), &[&it.name]))
+            Some(self.words.because(because!("Let {} in first"), [&it.name]))
         } else {
             None
         };
@@ -667,9 +668,9 @@ impl Gear {
             join = join.to(Goto::State(FORM));
         }
         let of = |w: &mut Words, sentence: &str| w.sentence(sentence, &[&it.name]);
-        let no_sound = (!it.sound).then(|| w.why_of(because!("{} makes no sound"), &[&it.name]));
-        let no_mic = (!it.mic).then(|| w.why_of(because!("{} cannot hear"), &[&it.name]));
-        let stranger = (!it.known).then(|| w.why_of(because!("{} is no friend yet"), &[&it.name]));
+        let no_sound = (!it.sound).then(|| w.why_of(because!("{} makes no sound"), [&it.name]));
+        let no_mic = (!it.mic).then(|| w.why_of(because!("{} cannot hear"), [&it.name]));
+        let stranger = (!it.known).then(|| w.why_of(because!("{} is no friend yet"), [&it.name]));
         let block = if it.shut_out {
             "Let {} in"
         } else {
@@ -742,7 +743,7 @@ impl Gear {
             });
         }
         let w = &mut self.words;
-        let absent = editing.then(|| w.why_of(because!("{} is not joined"), &[&it.name]));
+        let absent = editing.then(|| w.why_of(because!("{} is not joined"), [&it.name]));
         let kinds = KINDS.map(|(_, name)| name);
         let kind = pick(w, &kinds, if editing { 2 } else { it.kind }, Layout::Line);
         let mut kind = field(w, KIND, "Sort", zone, kind).help(w, "The picture it has here");

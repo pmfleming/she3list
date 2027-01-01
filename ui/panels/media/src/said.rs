@@ -2,7 +2,7 @@
 
 use frame::words::Words;
 use kit::because;
-use kit::reason::{Because, Reason};
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 use media_core::model::{Doing, Model, Player};
@@ -40,10 +40,14 @@ impl Voice<'_> {
     }
 
     fn because(&self, because: Because) -> Reason {
-        self.words.because(because, &[])
+        self.words.because(because, [])
     }
 
-    fn because_of(&self, because: Because, names: &[&str]) -> Reason {
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
         self.words.because(because, names)
     }
 
@@ -116,7 +120,7 @@ impl Voice<'_> {
         } else {
             because!("{} s on")
         };
-        self.because_of(way, &[&far])
+        self.because_of(way, [&far])
     }
 
     /// What is under way. It is also why something else has to wait.
@@ -130,27 +134,27 @@ impl Voice<'_> {
         let (name, app) = (name.unwrap_or_default(), app.unwrap_or_default());
         match doing {
             Doing::Pausing => match players.len() {
-                0 | 1 => self.because_of(because!("Pausing {}"), &[&name]),
+                0 | 1 => self.because_of(because!("Pausing {}"), [&name]),
                 2 => self.because(because!("Pausing both")),
-                all => self.because_of(because!("Pausing all {}"), &[&all.to_string()]),
+                all => self.because_of(because!("Pausing all {}"), [&all.to_string()]),
             },
-            Doing::Starting => self.because_of(because!("Starting {}"), &[&name]),
-            Doing::Going(to) => self.because_of(because!("Going to {}"), &[&clock(to / 1000)]),
+            Doing::Starting => self.because_of(because!("Starting {}"), [&name]),
+            Doing::Going(to) => self.because_of(because!("Going to {}"), [&clock(to / 1000)]),
             Doing::Stepping(by) => self.step(by),
-            Doing::Turning(true) => self.because_of(because!("Next in {}"), &[&app]),
-            Doing::Turning(false) => self.because_of(because!("Previous in {}"), &[&app]),
-            Doing::Keeping => self.because_of(because!("Keeping {}"), &[&name]),
+            Doing::Turning(true) => self.because_of(because!("Next in {}"), [&app]),
+            Doing::Turning(false) => self.because_of(because!("Previous in {}"), [&app]),
+            Doing::Keeping => self.because_of(because!("Keeping {}"), [&name]),
             Doing::Following => self.because(because!("Letting the bar follow")),
             Doing::Setting(_) => self.because(because!("Saving the bar buttons")),
             Doing::Ruling(_) => self.because(because!("Saving")),
-            Doing::Checking => self.because_of(because!("Asking {}"), &[&app]),
+            Doing::Checking => self.because_of(because!("Asking {}"), [&app]),
         }
     }
 
     /// Why something cannot be done.
     pub fn why(&self, why: Why) -> Reason {
-        let of = |sentence, id| self.because_of(sentence, &[&self.app_of(id)]);
-        let named = |sentence, id| self.because_of(sentence, &[&self.name_of(id)]);
+        let of = |sentence, id| self.because_of(sentence, [&self.app_of(id)]);
+        let named = |sentence, id| self.because_of(sentence, [&self.name_of(id)]);
         match why {
             Why::Down => self.because(because!("The media service does not answer")),
             Why::NoPlayer => self.because(because!("No player is open")),
@@ -168,7 +172,10 @@ impl Voice<'_> {
             Why::AtEnd => self.because(because!("At its end already")),
             Why::AtStart => self.because(because!("At its start already")),
             Why::Pausing => self.because(because!("Pausing already")),
-            Why::Busy(doing) => self.doing(doing).within(because!("Wait: {}")),
+            Why::Busy(doing) => {
+                let doing = self.doing(doing);
+                self.words.within(doing, because!("Wait: {}"))
+            }
             Why::Reading => self.because(because!("Looking already")),
             Why::Quiet => self.because(because!("Nothing plays")),
             Why::NoDoubt => self.because(because!("Nothing waits for an answer")),
@@ -200,7 +207,7 @@ impl Voice<'_> {
         let plain = |text| (text, Tone::Plain);
         let bad = |text| (text, Tone::Warn);
         match word {
-            Word::Why(why) => (self.why(*why).to_string(), Tone::Why),
+            Word::Why(why) => (self.why(*why).text().to_string(), Tone::Why),
             Word::Paused { name, at, still } => {
                 let name = string(name);
                 let said = match at {
@@ -300,7 +307,7 @@ impl Voice<'_> {
     pub fn bottom(&self, say: Say) -> String {
         match say {
             Say::Down => self.say("Media service unavailable"),
-            Say::Doing(doing) => self.doing(doing).to_string(),
+            Say::Doing(doing) => self.doing(doing).text().to_string(),
             Say::Reading => self.say("Looking for media players"),
             Say::MayPlay(id) => self.fill("{} may still play", &[&self.name_of(id)]),
             Say::Closed(id, at) => {

@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use kit::reason::{self, Reason};
+use kit::reason::{Fault, Reason};
 use kit_core::core::ids::Label;
 use kit_core::core::say::Say;
 use kit_core::desk::words::{Texts, sentence};
@@ -20,60 +20,52 @@ thread_local! {
     static UNSAID: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// Everything is called the same. With `{}` the words of a sentence can be counted
-/// without the names in it.
-struct Called<'a>(&'a str);
+/// Everything is called `{}`, so that a sentence comes out with its places.
+struct Places;
 
-impl Texts for Called<'_> {
+impl Texts for Places {
     fn text(&self, _: Label) -> String {
-        self.0.into()
+        "{}".into()
     }
 
     fn title(&self) -> String {
-        self.0.into()
+        "{}".into()
     }
 }
 
-/// A sentence of the engine as a reason.
-pub(crate) fn engine_says(texts: &impl Texts, say: &Say) -> Reason {
-    let words = reason::words(&sentence(&Called("{}"), say));
-    Reason::counted(sentence(texts, say), words)
+/// A sentence of the engine about `names` as a reason.
+pub(crate) fn engine_says(say: &Say, names: &[&str]) -> Reason {
+    Reason::of_the_engine(&sentence(&Places, say), names)
 }
 
 /// What sleeps: which component it is drawn as, and its name.
 pub(crate) struct Sleeper<'a>(pub &'a str, pub &'a str);
 
 impl Sleeper<'_> {
-    fn keep(&self, what: &str) {
+    fn keep(&self, fault: Fault, drawn: &str) {
         let Self(kind, name) = self;
-        UNSAID.with_borrow_mut(|all| all.insert(format!("the {kind} {name:?} sleeps {what}")));
+        let what = format!("the {kind} {name:?} sleeps, and {fault}: {drawn:?} is drawn");
+        UNSAID.with_borrow_mut(|all| all.insert(what));
     }
 
     /// Why it sleeps. If the panel has no proper reason, it is kept here that there was
     /// none.
     pub(crate) fn because(&self, panel: &impl Looks, why: Option<Label>) -> Reason {
-        let Some(why) = why else {
-            self.keep("without a reason");
-            return engine_says(&Called(self.1), &Say::NotAvailable(Label(0)));
+        let given = match why {
+            None => {
+                let stand_in = engine_says(&Say::NotAvailable(Label(0)), &[self.1]);
+                Reason::missing(stand_in.text().clone(), Fault::Untold)
+            }
+            Some(why) => (panel.reason(why))
+                .unwrap_or_else(|| Reason::missing(panel.text(why), Fault::Plain)),
         };
-        if let Some(reason) = panel.reason(why) {
-            return self.counted(reason);
-        }
-        let text = panel.text(why);
-        self.keep(&format!(
-            "because {text:?}, which was not made with `Words::why`"
-        ));
-        let words = reason::words(&text);
-        Reason::counted(text, words)
+        self.given(given)
     }
 
-    /// The same reason. If it is too long, that is kept here.
-    pub(crate) fn counted(&self, reason: Reason) -> Reason {
-        let (text, count, most) = (reason.text(), reason.words(), reason::MOST);
-        if count > most {
-            self.keep(&format!(
-                "because {text:?}, which has {count} words and may have {most}"
-            ));
+    /// The same reason. If it is none, that is kept here.
+    pub(crate) fn given(&self, reason: Reason) -> Reason {
+        if let Some(fault) = reason.fault() {
+            self.keep(fault, reason.text());
         }
         reason
     }
@@ -150,12 +142,12 @@ mod tests {
         let mut words = Words::new(Instead::new());
         let why = why(&mut words);
         let drawn = Sleeper("button", "Play").because(&Panel(words), why);
-        (drawn.to_string(), unsaid())
+        (drawn.text().to_string(), unsaid())
     }
 
     #[test]
     fn a_proper_reason_is_drawn_and_nothing_is_kept() {
-        let (drawn, kept) = kept(|words| Some(words.why_of(because!("{} plays"), &["Moss"])));
+        let (drawn, kept) = kept(|words| Some(words.why_of(because!("{} plays"), [&"Moss"])));
         assert_eq!((&drawn[..], kept.len()), ("Moss plays", 0));
         nothing_unsaid("here");
     }
@@ -164,21 +156,21 @@ mod tests {
     fn what_has_no_reason_is_found() {
         let (drawn, kept) = kept(|_| None);
         assert_eq!(drawn, "Play is not available");
-        assert_eq!(kept, ["the button \"Play\" sleeps without a reason"]);
+        assert!(kept[0].starts_with("the button \"Play\" sleeps, and it has no reason"));
     }
 
     #[test]
     fn a_reason_that_nobody_counted_is_found() {
         let (drawn, kept) = kept(|words| Some(words.label("Not now")));
         assert_eq!(drawn, "Not now");
-        assert!(kept[0].contains("not made with `Words::why`"), "{kept:?}");
+        assert!(kept[0].contains("not made with `because!`"), "{kept:?}");
     }
 
     /// Two short sentences can be a long one together.
     #[test]
     fn a_reason_of_two_sentences_is_counted_whole() {
         let (_, kept) = kept(|words| {
-            let inner = words.because(because!("{} cannot be started from here"), &["Moss"]);
+            let inner = words.because(because!("{} cannot be started from here"), [&"Moss"]);
             Some(words.keep_reason(inner.within(because!("Wait a while: {}"))))
         });
         assert!(kept[0].contains("has 9 words"), "{kept:?}");

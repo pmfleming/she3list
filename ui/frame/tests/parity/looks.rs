@@ -2,6 +2,7 @@
 
 use frame::Looks;
 use frame::looks::{CommandLook, FieldLook, HeadLook, HeadingLook, ListLook, PageLook};
+use kit::because;
 use kit::head::Tile;
 use kit::reason::Reason;
 use kit::row::RowData;
@@ -17,7 +18,7 @@ use crate::garden::{COMMANDS, FIELDS, Garden};
 
 impl Looks for Garden {
     fn reason(&self, why: Label) -> Option<Reason> {
-        Some(Reason::counted(self.text(why), 1))
+        Some(Reason::in_words(because!("Not now"), &self.text(why), []))
     }
 
     fn field(&self, id: FieldId) -> FieldLook {
