@@ -396,8 +396,8 @@ async fn another(root: &Path, damaged: bool) -> PathBuf {
     other
 }
 
-/// The shared file is replaced while it is in use. Before the store has looked,
-/// an uncertain write in one namespace makes it close and open the file. What a
+/// The shared file is replaced during a write whose outcome nobody hears. That
+/// makes the store close and open the file, before it has looked at it. What a
 /// service of another namespace remembers is not about this database, so its
 /// handle ends, and so does what it has queued.
 #[tokio::test(flavor = "multi_thread")]
@@ -411,9 +411,9 @@ async fn a_handle_ends_when_another_file_is_opened() {
     let beta = ready(&store, "beta").await;
     add(&beta, "beta", "the old one").await.unwrap();
     let main = main_file(root.path(), "alpha");
-    let other = another(root.path(), false).await;
+    another(root.path(), false).await;
     let _ = std::fs::remove_file(format!("{}-wal", main.display()));
-    std::fs::rename(other, &main).unwrap();
+    faults.once(Fault::ReplaceWhileCommitting);
     faults.once(Fault::CommitUnheard);
     assert!(add(&alpha, "alpha", "unheard").await.is_err());
     let namespace = store.namespace("beta");

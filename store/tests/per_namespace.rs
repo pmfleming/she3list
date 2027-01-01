@@ -620,3 +620,38 @@ async fn one_process_may_have_a_store_for_each_namespace() {
     let handle = ready(&third, "beta").await;
     assert_eq!(bodies(&handle, "beta").await, ["two", "three", "four"]);
 }
+
+/// The file of one namespace is replaced, and a write finds that out. Reading goes
+/// on until then, and in the other namespace it goes on all the time, through the
+/// same opening.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_file_disturbs_no_reader_of_another() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    config.poll = Duration::from_secs(600);
+    let store = Store::start(config, both());
+    let (first, second) = (ready(&store, "alpha").await, ready(&store, "beta").await);
+    add(&first, "alpha", "one").await.unwrap();
+    add(&second, "beta", "two").await.unwrap();
+    let main = main_file(root.path(), "alpha");
+    let other = main.with_extension("other");
+    std::fs::write(&other, "not a database".repeat(1000)).unwrap();
+    std::fs::rename(other, &main).unwrap();
+    assert_eq!(bodies(&first, "alpha").await, ["one"]);
+    let reading = async {
+        let mut reads = 0;
+        while store.namespace("alpha").broken().is_none() {
+            assert_eq!(bodies(&second, "beta").await, ["two"]);
+            reads += 1;
+        }
+        reads
+    };
+    let reading = tokio::time::timeout(SOON, reading);
+    let (written, reads) = tokio::join!(add(&first, "alpha", "three"), reading);
+    let reads = reads.expect("the write has found out");
+    assert!(matches!(written, Err(error) if error.nothing_stored()));
+    assert!(reads > 0);
+    let now = store.namespace("beta").ready().unwrap();
+    assert_eq!(now.opening(), second.opening());
+    add(&second, "beta", "four").await.unwrap();
+}
