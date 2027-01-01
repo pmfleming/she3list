@@ -17,6 +17,8 @@ mod file;
 mod jsonl_wire;
 mod operation;
 mod protocol;
+mod read_buffer;
+pub use read_buffer::ReadBuffer;
 pub mod socket;
 pub mod watch;
 pub mod wire;
