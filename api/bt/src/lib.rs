@@ -1,69 +1,58 @@
 //! The messages of the Bluetooth daemon's socket, `$XDG_RUNTIME_DIR/bt-daemon.sock`.
 //!
-//! Every request, reply and event is a type here. The daemon writes them and its
-//! callers read them, so what one side changes the other does not compile without.
-//! The crate only describes: it has no runtime, opens nothing, and knows nothing of BlueZ.
+//! Every request, answer and event is a type here. The daemon writes them and its callers
+//! read them, so what one side changes the other does not compile without. The crate only
+//! describes: it has no runtime, opens nothing, and knows nothing of BlueZ.
 //!
-//! | On the wire | Here |
+//! | On the socket | Here |
 //! |---|---|
-//! | A call and its parameters | the unit structs of [`methods`], with [`params`] |
-//! | A reply | [`replies`], with [`model`], [`audio`] and [`requests`] |
-//! | An event | [`events::Event`] |
-//! | A line around these | [`ClientMessage`] and [`ServerMessage`], the same for all daemons |
+//! | A method, a stream | the unit structs of [`bluetooth`] |
+//! | Parameters | [`params`] |
+//! | Results and states | [`model`], [`audio`] and [`requests`] |
+//! | What only one method refuses, and why something failed | [`refusals`] |
+//! | Everything around these | [`shelllist_daemon_core::socket`], the same for all daemons |
 //!
 //! # Calling
 //!
-//! ```
-//! use bt_api::{API, ClientMessage, ServerMessage, read_result};
-//! use bt_api::methods::{OperateDevice, Power};
-//! use bt_api::params::{DeviceOperation, DeviceOperationParams, SetPowered};
+//! The shell has `client::FrameClient`, and a program without a runtime has
+//! [`BlockingCaller`](shelllist_daemon_core::BlockingCaller):
 //!
-//! let on = SetPowered { adapter_key: Some("adapter-1".into()), powered: true };
-//! let request = ClientMessage::call::<Power>("1", &on, None)?;
-//! assert_eq!(
-//!     serde_json::to_string(&request)?,
-//!     r#"{"id":"1","method":"bluetooth.setPowered","op":"call","params":{"adapter_key":"adapter-1","powered":true}}"#
-//! );
+//! ```no_run
+//! use std::{ops::ControlFlow, path::Path, time::Duration};
+//! use bt_api::{BtDaemon, bluetooth::{GetSnapshot, OperateDevice}, model::Seen};
+//! use bt_api::params::{DeviceOperation, DeviceOperationParams};
+//! use shelllist_daemon_core::BlockingCaller;
 //!
-//! // The policy of the device decides what is left out here.
-//! let connect = DeviceOperation::Connect {
-//!     power_on: None.into(),
-//!     trust: None.into(),
-//!     wait_for_services: None.into(),
+//! let long = Duration::from_secs(5);
+//! let mut daemon = BlockingCaller::connect(BtDaemon, Path::new("/run/user/1000/bt-daemon.sock"), long)?;
+//! let Seen::There(now) = daemon.call::<GetSnapshot>(&(), long).unwrap().seen else {
+//!     return Ok(());
 //! };
-//! let connect = DeviceOperationParams { key: "device-1".into(), operation: connect };
-//! let request = ClientMessage::call::<OperateDevice>("2", &connect, None)?;
-//! assert!(serde_json::to_string(&request)?.contains(r#""operation":"connect""#));
-//!
-//! let line = r#"{"id":"2","kind":"response","ok":true,"response":
-//!     {"protocol":"bt-api","version":2,"ok":true,"data":{"operation":{
-//!         "event":"queued","request_id":"operation-1","revision":1,"device_key":"device-1",
-//!         "operation":"connect","state":"queued","stage":"queued"}}}}"#;
-//! if let ServerMessage::Response { result: Ok(reply), .. } = ServerMessage::parse(line)? {
-//!     let operation = read_result::<OperateDevice>(API, reply.get())?;
-//!     assert_eq!((operation.stage.as_ref(), operation.revision), ("queued", 1));
-//! }
+//! // The policy of the device decides what is left out here.
+//! let connect = DeviceOperationParams {
+//!     key: now.devices[0].key.clone(),
+//!     operation: DeviceOperation::CONNECT,
+//! };
+//! let (begun, rest) = daemon.call_then::<OperateDevice>(&connect, long).unwrap();
+//! println!("{} is {:?}", begun.request_id, begun.stage);
+//! rest.watch(|event| {
+//!     println!("{event:?}");
+//!     ControlFlow::Continue(())
+//! })
+//! .unwrap();
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Six methods say more beside the field of their response key: `snapshot`, `scan`,
-//! `adapter.update`, `audio.snapshot`, `audio.setProfile` and `audio.setDefault`. The result
-//! of these is the whole body ([`Call::WHOLE_BODY`]).
-//!
 //! # Following a request
 //!
-//! `device.operation`, `scan` and `obex.send` answer at once with a `request_id`; what
-//! becomes of it comes as events that carry it. On the socket the framework sorts events by
-//! that identity, and this has three effects that D-Bus does not have:
+//! An operation on a device, a search and a file that is sent are answered as soon as they
+//! are begun. What becomes of them comes after the answer, to the end.
 //!
-//! * A connection gets the events of a request only if **it** was given the identity in a
-//!   reply. So it does not see the scans of others, nor any transfer that comes in, although
-//!   both are published to every subscriber. `bluetooth.requests.snapshot` has the scans.
-//! * After the first `completed`, `failed` or `cancelled` nothing more comes. A transfer
-//!   that fails has two `failed` events, and only the second says why: on the socket the
-//!   reason is lost.
-//! * After a request was cancelled with `cancel`, its `cancelled` event may or may not still
-//!   come. The reply to `cancel` is the one to go by.
+//! They belong to the connection that began them. Only there can they be stopped, by a method
+//! of their own, and **when that connection ends, they end**. To stop watching them stops
+//! nothing. Nobody owns a file that comes in: everybody may answer and stop it.
+//!
+//! Something that was told to BlueZ is never told again by itself, and never undone.
 //!
 //! # Pairing
 //!
@@ -72,134 +61,57 @@
 //!
 //! | Message | What it carries |
 //! |---|---|
-//! | `bluetooth.device.operation` with [`Pair`](params::DeviceOperation::Pair) | This side begins. The stages go to its own caller only. |
-//! | stream `pairing.request`, [`PairingEvent`](requests::PairingEvent) | The prompts, whichever side began: `requested` and `display`, then `answered` or `cancelled`. |
-//! | `bluetooth.requests.snapshot`, [`Requests::pairing`](requests::Requests) | The prompts that are open now, for a caller that comes late. |
-//! | `bluetooth.pairing.respond` | The answer. |
+//! | [`OperateDevice`](bluetooth::OperateDevice) with [`Pair`](params::DeviceOperation::Pair) | This side begins. The stages go to its own caller only. |
+//! | the stream [`PairingPrompts`](bluetooth::PairingPrompts) | The prompts that are open now, whichever side began, and how the last ones ended. |
+//! | [`AnswerPairing`](bluetooth::AnswerPairing) | The answer. |
 //!
-//! **A prompt has no owner today.** It names a device, and not the operation it belongs to
-//! nor who began that:
+//! **A prompt has no owner.** It names a device, and not the operation it belongs to nor who
+//! began that:
 //!
-//! * Every subscriber of `pairing.request` gets every prompt, with the PIN or number in it,
-//!   and so does everybody who asks for `requests.snapshot`.
-//! * Everybody may answer, also who did not subscribe. The first answer counts. The second
-//!   caller is refused with `pairing-response-rejected`, "pairing request is no longer
-//!   pending"; it cannot tell from this whether the other accepted.
-//! * All subscribers get `answered` with the reason `accepted` or `rejected`, and nothing in
-//!   it says who answered. A prompt that a second window still shows is to be closed at this
-//!   event, and at `cancelled`.
-//! * A `display` has nothing to answer. When BlueZ asks the next question or shows the next
-//!   number, the daemon ends the display before it with `cancelled`.
-//! * If nobody subscribed, the prompt waits for its 60 seconds and ends as `timeout`. The
-//!   daemon does not refuse it earlier.
-//!
-//! So with the panel of the new shell and the QML shell on the same daemon, both show each
-//! prompt and either may answer. One owner needs a new message; it is not one of these.
+//! * Everybody who watches gets every prompt, with the PIN or number in it, and so does
+//!   everybody who asks for [`GetRequests`](bluetooth::GetRequests).
+//! * Everybody may answer, also who does not watch. The first answer counts. The second caller
+//!   hears that the prompt is not known; the list says how it ended, and not who answered.
+//! * A prompt that only shows something has nothing to answer. When BlueZ asks the next
+//!   question or shows the next number, the one before it ends.
+//! * If nobody watches, the prompt waits for its 60 seconds and ends as
+//!   [`TimedOut`](requests::PromptEnd::TimedOut). The daemon does not refuse it earlier.
 //!
 //! # Changing a message
 //!
-//! The other side may be older: the QML shell reads the same socket, and a daemon can
-//! run on after its caller was updated.
+//! Change the type. The daemon and its callers are always one build, and two builds that
+//! meet turn each other away at the opening, so there is no version to raise and nothing to
+//! keep for older callers. What may not be in a type is said by the tests that the
+//! declaration writes.
 //!
-//! **Without a new version**, a message may get more:
-//!
-//! * A field of a reply or an event. Readers ignore fields they do not know. The type
-//!   gives it `#[serde(default)]`, for replies of an older daemon.
-//! * An optional parameter. An older daemon passes over most that it does not know, so a
-//!   caller must not depend on the effect. `adapter.update`, `management.update` and
-//!   `device.policy.update` refuse all of their settings when one is unknown.
-//! * A method. An older daemon answers `unsupported-method`.
-//! * A stream. An older daemon refuses the **whole** subscription with
-//!   `unsupported-stream`; ask again without it.
-//! * An event of a stream, an operation, a stage, an error code. These are strings, and
-//!   readers let unknown ones pass: [`events::Event::parse`] gives `None`,
-//!   [`replies::ErrorCode::parse`] too.
-//!
-//! **With a new version** goes everything else: a field that is renamed, removed, of
-//! another type or null where it was not; a parameter that becomes required; and another
-//! value of an enum in [`model`], [`audio`] or [`replies`], because an older caller cannot
-//! read the whole reply then. The version is one number for all daemons,
-//! `shelllist_daemon_core::CONTRACT_VERSION`. It is not negotiated: a caller refuses
-//! another version, and all parts are updated together.
-//!
-//! # The order of the keys
-//!
-//! On the wire the keys of every object are sorted, because a [`serde_json::Value`]
-//! sorts them. GPUI turns on the feature `preserve_order`, which stops that, and Cargo
-//! gives it to every package in the same call. So this crate sorts by itself:
-//!
-//! * Replies, refusals and events are sorted when they are made ([`replies::success`],
-//!   [`replies::refused`], [`events::Event::into_value`]), and so is the [`registry`].
-//! * Requests are written key by key in a fixed order. Parameters are in the order their
-//!   type declares, and the daemon accepts any.
-//!
-//! `serde_json::to_string` of a type from here is **not** what is sent: it has the fields
-//! in the order they are declared.
+//! The daemon also stores some of these types as JSON, and must go on reading them. A change
+//! of a name there is a change of its state: [`model::ManagementPolicy`] with
+//! [`model::LaunchState`], [`model::AudioRoute`] and [`model::Battery`].
 
 pub mod audio;
-pub mod events;
-pub mod fixtures;
-pub mod methods;
+pub mod bluetooth;
+pub mod examples;
 pub mod model;
 pub mod params;
-mod registry;
-pub mod replies;
+pub mod refusals;
 pub mod requests;
 
-pub use methods::METHODS;
-pub use registry::registry;
-pub use shelllist_daemon_core::{
-    ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
-    Target, WireError, read_body, read_result,
-};
+use shelllist_daemon_core::{api::Daemon, socket::Opening};
 
-use shelllist_daemon_core::{ApiIdentity, DaemonEndpoint};
-
-pub const NAME: &str = "bt-api";
-pub const VERSION: u8 = shelllist_daemon_core::CONTRACT_VERSION as u8;
-pub const API: ApiIdentity = ApiIdentity::new(NAME, VERSION as u32);
-
-/// The socket is `<SOCKET>.sock` in `$XDG_RUNTIME_DIR`.
-pub const SOCKET: &str = "bt-daemon";
-/// The same messages go over D-Bus.
-pub const BUS_NAME: &str = "org.laufan.BluetoothDaemon";
-pub const OBJECT_PATH: &str = "/org/laufan/BluetoothDaemon";
-pub const INTERFACE: &str = "org.laufan.BluetoothDaemon2";
-pub const ENDPOINT: DaemonEndpoint =
-    DaemonEndpoint::new("bt-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
-
-/// The daemon as a type: a connection to it takes its own methods and no others.
-#[derive(Debug, Clone, Copy)]
-pub struct BtDaemon;
-
-impl Target for BtDaemon {
-    const API: ApiIdentity = API;
-    const SOCKET: &'static str = SOCKET;
+shelllist_daemon_core::on_socket! {
+    tables: [bluetooth];
+    sources: ["src"];
 }
 
 /// So many operations that ended are remembered, and for so long.
 pub const MAX_ENDED_OPERATIONS: usize = 64;
 pub const OPERATION_RETENTION_SECONDS: u64 = 300;
 
-pub mod stream {
-    /// The whole state: radio, adapters, devices, policies.
-    pub const CHANGED: &str = "bluetooth.changed";
-    /// The prompts of pairings, to every subscriber.
-    pub const PAIRING: &str = "pairing.request";
-    /// Operations on devices, each to its own caller.
-    pub const OPERATION: &str = "bluetooth.operation";
-    pub const SCAN: &str = "bluetooth.scan";
-    /// Files that are sent or come in.
-    pub const OBEX: &str = "bluetooth.obex.transfer";
-    /// The sound of the devices.
-    pub const AUDIO: &str = "bluetooth.audio.changed";
-}
+/// The daemon as a type: a connection to it takes its own methods and no others.
+#[derive(Debug, Clone, Copy)]
+pub struct BtDaemon;
 
-pub const STREAMS: &[&str] = &[
-    stream::CHANGED,
-    stream::PAIRING,
-    stream::OPERATION,
-    stream::SCAN,
-    stream::OBEX,
-    stream::AUDIO,
-];
+impl Daemon for BtDaemon {
+    const OPENING: Opening = OPENING;
+    const SOCKET: &'static str = "bt-daemon";
+}

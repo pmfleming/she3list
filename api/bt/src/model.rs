@@ -1,39 +1,51 @@
 //! The state: the radio, the adapters, the devices and the policies.
 //!
-//! Three sets are closed and written as enums, [`RssiKind`], [`DisconnectReason`] and
-//! [`crate::audio::EndpointKind`]: another value of these needs a new version. All other
-//! names that the daemon chooses are strings, so that an older caller can read a newer
-//! daemon.
-//!
-//! [`ManagementPolicy`], [`Battery`] and [`Service`] are also stored: the daemon keeps
-//! them in its own files, so it must go on reading what an older version of itself wrote.
-use std::collections::BTreeMap;
+//! [`ManagementPolicy`], [`Battery`] and [`Service`] are also stored: the daemon keeps them as
+//! JSON in its own files, and must go on reading what it wrote. A change of a name there is a
+//! change of its state.
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// Which state this is. It comes with every state the daemon publishes, and with the
-/// refusals that say there is none, so that an old answer cannot replace a newer one.
-///
-/// The snapshot that a change answers with has none: it was read for that answer and may
-/// be older than what the stream already said.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Watermark {
-    /// A name for this run of the daemon.
-    pub epoch: String,
-    /// Grows by one with each other state, up to 2^53 - 1. Readers may miss some.
+/// What the daemon knows now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bluetooth {
+    /// Grows with each other state of this run of the daemon. Readers may miss some. The
+    /// [`Snapshot`] that a change answers with has none: it was read for that answer, and may
+    /// be older than what the stream already said.
     pub revision: u64,
-    /// The epoch that this one follows, when its numbers ran out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_epoch: Option<String>,
+    pub seen: Seen,
 }
 
-/// A point-in-time bt-api view; cached presentation data is distinguished from live state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Seen {
+    /// The daemon has only just started, and has not asked yet.
+    Loading,
+    There(Arc<Snapshot>),
+    /// BlueZ is not there, or does not answer. The daemon goes on looking for it.
+    Away,
+}
+
+/// A point-in-time view; cached presentation data is distinguished from live state.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub radio: RadioState,
+    pub keyring: Keyring,
     pub management: ManagementPolicy,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
+}
+
+/// The Secret Service of the session, where the account keys of Fast Pair are. Without it
+/// everything else works, and what needs such a key waits for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Keyring {
+    /// No program of the session has one, or it does not answer.
+    #[default]
+    Away,
+    /// It is there, and its owner has to open it.
+    Locked,
+    Open,
 }
 
 /// Adapter power combined with Linux soft/hard rfkill state.
@@ -66,18 +78,13 @@ pub struct Adapter {
 }
 
 /// A device's identity, connection state, presentation, policy and permitted actions.
-/// The component structures are flattened when serialized for bt-api v1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub key: String,
     pub adapter_key: String,
-    #[serde(flatten)]
     pub identity: DeviceIdentity,
-    #[serde(flatten)]
     pub state: DeviceState,
-    #[serde(flatten)]
     pub services: DeviceServices,
-    #[serde(flatten)]
     pub presentation: DevicePresentation,
     pub policy: DevicePolicy,
     pub capabilities: DeviceCapabilities,
@@ -107,13 +114,11 @@ pub struct DeviceState {
     pub wake_allowed: Option<bool>,
     pub legacy_pairing: bool,
     /// Last reported disconnect in this BlueZ generation, not a current-state inference.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_disconnect: Option<DeviceDisconnect>,
 }
 
 /// Stable BlueZ disconnect categories; unknown future reasons remain unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum DisconnectReason {
     Unknown,
     Timeout,
@@ -144,9 +149,7 @@ pub struct DeviceServices {
 /// not absolute dBm and therefore cannot be converted to a strength percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RssiKind {
-    #[serde(rename = "dbm")]
     Dbm,
-    #[serde(rename = "bredr-relative")]
     BrEdrRelative,
 }
 
@@ -158,18 +161,14 @@ pub struct DevicePresentation {
     pub battery_live: bool,
     pub battery_last_known: bool,
     pub components: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub fast_pair: Option<FastPairFeatures>,
     /// Live noise control from whichever vendor channel reports it.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub noise_control: Option<NoiseControl>,
     pub rssi: Option<i16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rssi_kind: Option<RssiKind>,
     pub signal_strength: Option<u8>,
-    /// Coarse 1–3 bar quality for either RSSI unit; null without a reading.
+    /// Coarse 1–3 bar quality for either RSSI unit; `None` without a reading.
     pub signal_level: Option<u8>,
     pub signal_live: bool,
     pub present: bool,
@@ -191,7 +190,7 @@ pub struct Battery {
     pub component: String,
     pub percentage: u8,
     /// None means the source (e.g. BlueZ Battery1) does not report charging.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub charging: Option<bool>,
     pub source: String,
     pub confidence: String,
@@ -200,6 +199,7 @@ pub struct Battery {
 /// Observed Fast Pair capabilities and live control prerequisites.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FastPairFeatures {
+    /// Public: it is the same for all earphones of one model.
     pub model_id: Option<String>,
     /// Untrusted advertisement hints, not proof of ownership or seeker support.
     pub advertised_capabilities: Option<FastPairAdvertisementCapabilities>,
@@ -208,14 +208,30 @@ pub struct FastPairFeatures {
     pub controls_available: bool,
     /// Audio Switch commands additionally require an account key and session nonce.
     pub authenticated_controls: bool,
-    pub account_key_available: bool,
-    pub provisioning_available: bool,
-    pub provisioning_reason: Option<String>,
+    pub provisioning: Provisioning,
     pub trusted_model_name: Option<String>,
     pub multipoint: Option<FastPairMultipoint>,
     pub noise_control: Option<FastPairNoiseControl>,
     pub last_switch: Option<FastPairSwitchEvent>,
     pub audio_switch_seeker_supported: bool,
+}
+
+/// Whether the device can be given an account key, and if not, what is in the way. The first
+/// of these that holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provisioning {
+    /// It has one, and the keyring has it too.
+    Done,
+    /// The daemon does not know whether the device has one. It can be told once the keyring is
+    /// there.
+    KeyringAway,
+    /// The same, once its owner has opened the keyring.
+    KeyringLocked,
+    /// `fast-pair-models.json` says nothing of this model.
+    NoMetadata,
+    /// Only within a minute after the device was paired. Pair it again.
+    NotJustPaired,
+    Possible,
 }
 
 /// GFPS 3.3.1 capability-map hints. Unknown bits are intentionally not exposed.
@@ -244,22 +260,31 @@ pub struct FastPairMultipoint {
     pub audio_switch_enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoiseMode {
+    Transparent,
+    Adaptive,
+    Off,
+    NoiseCancelling,
+}
+
 /// Provider-advertised ANC modes; supported and settable modes may differ.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FastPairNoiseControl {
     pub version: u8,
-    pub available_modes: Vec<String>,
-    pub settable_modes: Vec<String>,
-    pub active_mode: Option<String>,
+    pub available_modes: Vec<NoiseMode>,
+    pub settable_modes: Vec<NoiseMode>,
+    pub active_mode: Option<NoiseMode>,
 }
 
-/// Vendor-neutral noise control; `source` names the channel that set-noise-control uses.
+/// Vendor-neutral noise control; `source` names the channel that
+/// [`SetNoiseControl`](crate::params::DeviceOperation::SetNoiseControl) uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoiseControl {
     pub source: String,
-    pub available_modes: Vec<String>,
-    pub settable_modes: Vec<String>,
-    pub active_mode: Option<String>,
+    pub available_modes: Vec<NoiseMode>,
+    pub settable_modes: Vec<NoiseMode>,
+    pub active_mode: Option<NoiseMode>,
 }
 
 /// Actions currently offered to clients, with reasons for unavailable operations.
@@ -278,7 +303,48 @@ pub struct DeviceCapabilities {
     pub can_provision_fast_pair: bool,
     pub can_set_multipoint: bool,
     pub can_set_noise_control: bool,
-    pub unsupported_reasons: BTreeMap<String, String>,
+    pub unsupported: Vec<Unsupported>,
+}
+
+/// Something that cannot be done with a device now, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unsupported {
+    /// It is paired already.
+    Pair,
+    /// It is connected already.
+    Connect,
+    /// It is not connected.
+    Disconnect,
+    /// BlueZ has no such switch for this device.
+    Wake,
+    /// It has to be paired first.
+    SendFile,
+    /// See [`FastPairFeatures::provisioning`].
+    ProvisionFastPair,
+    /// It has none that can be set, or there is no account key for it.
+    SetMultipoint,
+    /// It has none, or its controls are switched off.
+    SetNoiseControl,
+}
+
+/// What to do with the power when the daemon starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchState {
+    /// As it was when the daemon last saw it.
+    #[default]
+    Remember,
+    Enable,
+    Disable,
+}
+
+/// What to do with the sound when a device connects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioRoute {
+    #[default]
+    Keep,
+    Switch,
 }
 
 /// What the daemon does by itself with every device. Also a file, `management-policy.json`.
@@ -286,9 +352,7 @@ pub struct DeviceCapabilities {
 #[serde(default)]
 pub struct ManagementPolicy {
     pub version: u8,
-    /// What to do with the power when the daemon starts: one of
-    /// [`LaunchState`](crate::params::LaunchState).
-    pub launch_state: String,
+    pub launch_state: LaunchState,
     pub reconnect_on_resume: bool,
     pub trust_after_pair: bool,
     /// Empty when no adapter is preferred.
@@ -305,7 +369,7 @@ impl Default for ManagementPolicy {
     fn default() -> Self {
         Self {
             version: Self::VERSION,
-            launch_state: "remember".into(),
+            launch_state: LaunchState::Remember,
             reconnect_on_resume: true,
             trust_after_pair: true,
             preferred_adapter_key: String::new(),
@@ -324,7 +388,6 @@ pub struct DevicePolicy {
     pub power_on_connect: bool,
     pub wait_for_services: bool,
     pub fast_pair_controls_enabled: bool,
-    /// One of [`AudioRoute`](crate::params::AudioRoute).
-    pub audio_route_on_connect: String,
+    pub audio_route_on_connect: AudioRoute,
     pub preferred_audio_profile_key: Option<String>,
 }
