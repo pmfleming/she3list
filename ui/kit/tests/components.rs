@@ -12,7 +12,9 @@ use gpui::{
 use kit::address::{Address, AddressData};
 use kit::because;
 use kit::button::{Button, ButtonData, Place};
+use kit::chart::Area;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::declare::{Component, Described, Kind, Reports};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::list::{Item, List, show_row};
@@ -495,4 +497,70 @@ fn the_owner_sees_every_key_before_the_text(cx: &mut TestAppContext) {
         field.read_with(cx, |field, _| field.text().to_owned()),
         "ab"
     );
+}
+
+/// A value that the hand takes at some places of a picture.
+struct Placed(Id);
+
+impl Component for Placed {
+    type Data = Self;
+    const PURPOSE: &'static str = "A value with places on a picture.";
+    const SCENES: &'static [&'static str] = &[];
+
+    fn describe(Self(id): &Self) -> Described {
+        let kind = Kind::Slider {
+            name: format!("Example {id}").into(),
+            value: "5%".into(),
+        };
+        Described::new(kind)
+            .reports(Reports::Press(Part::Field(*id, Spot::Whole)))
+            .with_places(*id)
+    }
+}
+
+/// Two of them share a picture, each all over it.
+#[gpui::test]
+fn the_hand_takes_a_field_only_at_its_places_on_a_picture(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let place = |left: f32, top: f32| Area {
+            left,
+            top,
+            right: left + 40.,
+            bottom: top + 20.,
+        };
+        let fields = [(1, 20.), (2, 60.)].map(|(id, top)| {
+            let said = Placed::said(&Placed(id));
+            let places = [place(0., top), place(100., top)].map(Into::into);
+            let all = div().id(("placed", id)).absolute().inset_0();
+            said.put_on(all.child(said.track_in(reporter, places)), Some(reporter))
+        });
+        let picture = div().absolute().left(px(50.)).top(px(30.));
+        let picture = picture.w(px(300.)).h(px(400.));
+        picture.children(fields).into_any_element()
+    });
+    press(cx, "track-1-0");
+    press(cx, "track-2-1");
+    let whole = |id| Part::Field(id, Spot::Whole);
+    assert_eq!(presses(&heard), [whole(1), whole(2)]);
+    let grabs = heard.take().into_iter().filter_map(|it| match it {
+        Event::Grab(id, track, at) => Some((id, track.grip(at))),
+        _ => None,
+    });
+    let grabs = grabs.map(|(id, it)| (id, it.x, it.y, it.width));
+    assert_eq!(
+        grabs.collect::<Vec<_>>(),
+        [(1, 20, 30, 300), (2, 120, 70, 300)],
+        "the hand is counted from the whole picture"
+    );
+    // Between them there is nothing, and the pointer is told of where it is.
+    cx.simulate_click(point(px(120.), px(60.)), Modifiers::default());
+    assert_eq!(*heard.borrow(), []);
+    let over = point(px(50. + 110.), px(30. + 65.));
+    cx.simulate_mouse_move(over, None, Modifiers::default());
+    let pointed = heard.borrow().iter().any(|it| match it {
+        Event::Over(2, track, at) => (track.grip(*at).x, track.grip(*at).y) == (110, 65),
+        _ => false,
+    });
+    assert!(pointed, "{:?}", heard.borrow());
+    assert!(heard.borrow().contains(&Event::Point(whole(2))));
 }

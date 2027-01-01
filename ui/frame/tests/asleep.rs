@@ -10,9 +10,13 @@ use frame::parts::{Does as _, alt, command, field, named, pick, tab, text};
 use frame::unsaid::{unsaid, watch};
 use frame::words::{Instead, Words};
 use frame::{Looks, PanelView, Pictured};
-use gpui::{App, Entity, ParentElement as _, TestAppContext, VisualTestContext, div, px, size};
+use gpui::{
+    App, Entity, Modifiers, ParentElement as _, Styled as _, TestAppContext, VisualTestContext,
+    div, px, size,
+};
 use kit::because;
 use kit::button::Place as Seat;
+use kit::chart::Area;
 use kit::declare::{Described, Kind};
 use kit::head::Tile;
 use kit::reason::Reason;
@@ -57,6 +61,10 @@ struct Shed {
     stage: Option<StageLook>,
     /// The button that adds is drawn in that picture by the panel itself.
     draws_button: bool,
+    /// The hand takes a field of its own kind at this place, and not at all without one.
+    takes: Option<Area>,
+    /// What it took.
+    taken: Vec<FieldId>,
 }
 
 fn row(id: u32, name: &str) -> Row {
@@ -87,6 +95,8 @@ impl Shed {
             own: curve,
             stage: None,
             draws_button: false,
+            takes: None,
+            taken: Vec::new(),
         }
     }
 
@@ -181,7 +191,10 @@ impl Host for Shed {
         view
     }
 
-    fn hear(&mut self, _: &Engine, _: &Effect) -> Vec<Act> {
+    fn hear(&mut self, _: &Engine, effect: &Effect) -> Vec<Act> {
+        if let Effect::Dragged { field, .. } = effect {
+            self.taken.push(*field);
+        }
         Vec::new()
     }
 }
@@ -236,12 +249,22 @@ impl Looks for Shed {
     fn own(
         &self,
         _: &Engine,
-        _: &Field,
+        field: &Field,
         asleep: Option<Reason>,
-        _: &Reporter,
+        reporter: &Reporter,
         _: &App,
     ) -> Pictured {
-        (self.own)(asleep)
+        let Some(place) = self.takes else {
+            return (self.own)(asleep);
+        };
+        let kind = Kind::Picture {
+            name: self.words.text(field.name).into(),
+            value: None,
+        };
+        let says = Described::new(kind).asleep(asleep).with_places(field.id.0);
+        Pictured::new(says, Some(reporter), move |own, _, _| {
+            div().size_full().children(own.track_in([place]))
+        })
     }
 
     fn scene(&self, _: &Engine, commands: &Commands, _: &App) -> Pictured {
@@ -577,6 +600,25 @@ fn only_what_is_on_the_screen_has_to_say_it(cx: &mut TestAppContext) {
     assert_eq!(unsaid().len(), 1);
 }
 
+/// Nor is it told of there: a picture says what it is when it is drawn, and not when the
+/// panel makes it.
+#[gpui::test]
+fn a_picture_that_is_not_drawn_says_nothing(cx: &mut TestAppContext) {
+    told(cx, grows(curve), Vec::new());
+    let window = cx.windows()[0];
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let told = |cx: &mut VisualTestContext, width| {
+        kit::drawn::take();
+        cx.simulate_resize(size(px(width), px(700.)));
+        cx.run_until_parked();
+        let drawn = kit::drawn::take();
+        let mut pictures = drawn.iter().filter(|it| it.told);
+        pictures.any(|it| matches!(it.said.kind, Kind::Picture { .. }))
+    };
+    assert!(!told(&mut cx, 500.), "there is no room for the page");
+    assert!(told(&mut cx, 1040.));
+}
+
 // ---- A page that is one picture ----
 
 fn stage(buttons: Vec<(CommandId, [f32; 4])>) -> StageLook {
@@ -632,6 +674,40 @@ fn a_field_that_is_not_on_the_picture_is_found(cx: &mut TestAppContext) {
     let unsaid = unsaid();
     assert_eq!(unsaid.len(), 2, "{unsaid:?}");
     assert!(unsaid[0].starts_with("\"Name\" is on the screen"));
+}
+
+/// Two fields of a picture can have places that touch.
+#[gpui::test]
+fn the_hand_takes_the_uppermost_of_two_fields(cx: &mut TestAppContext) {
+    const LEAF: FieldId = FieldId(4);
+    let mut shed = Shed::new(|words, view| {
+        (grows(curve).change)(words, view);
+        view.fields.drain(..2);
+        let control = view.fields[0].control.clone();
+        let leaf = field(words, LEAF, "Leaf", Zone::Page, control);
+        view.fields.push(leaf);
+    });
+    let whole = [0., 0., 400., 300.];
+    shed.stage = Some(StageLook {
+        size: (400., 300.),
+        fields: vec![(GROWTH, whole), (LEAF, whole)],
+        buttons: Vec::new(),
+    });
+    shed.takes = Some(Area {
+        left: 20.,
+        top: 20.,
+        right: 60.,
+        bottom: 60.,
+    });
+    let (view, _) = told(cx, shed, Vec::new());
+    let window = cx.windows()[0];
+    let mut cx = VisualTestContext::from_window(window, cx);
+    let place = cx.debug_bounds("track-4-0").expect("the place of the leaf");
+    cx.simulate_click(place.center(), Modifiers::default());
+    cx.run_until_parked();
+    let taken = view.update(&mut cx, |view, _| view.panel_mut().taken.clone());
+    assert_eq!(taken, [LEAF]);
+    assert!(unsaid().is_empty());
 }
 
 // ---- Secrets ----

@@ -5,8 +5,8 @@
 use std::ops::Deref;
 
 use gpui::{
-    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    AnyElement, App, Bounds, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
 };
 
 use super::{Described, Kind, Reports, attach};
@@ -64,14 +64,39 @@ impl Said {
     /// what it stands in.
     pub fn track(&self, reporter: &Reporter) -> impl IntoElement + use<> {
         let track = self.part(|it| it.kind == Kind::Track);
+        debug_assert!(!self.is_placed(), "{self:?} is drawn with `track_in`");
         track.put_on(div().id("track").absolute().inset_0(), Some(reporter))
+    }
+
+    /// The same for what was described [`with_places`](Described::with_places): the hand
+    /// takes hold of it at these places, and the rest of the picture is free for others. They
+    /// are counted from the corner of what this stands in, which is the whole picture, and so
+    /// is the hand.
+    pub fn track_in(
+        &self,
+        reporter: &Reporter,
+        places: impl IntoIterator<Item = Bounds<Pixels>>,
+    ) -> AnyElement {
+        let track = self.part(|it| matches!(it.reports, Reports::Places(_)));
+        let whole = div().absolute().inset_0();
+        let Reports::Places(id) = track.reports else {
+            return whole.into_any_element();
+        };
+        let pressed = match self.reports {
+            Reports::Press(part) => Some(part),
+            _ => None,
+        };
+        let places = places.into_iter().collect();
+        let whole = whole.child(attach::places(reporter, id, pressed, places));
+        track.put_plain(whole).into_any_element()
     }
 
     /// For a thing that is not told of and reports nothing. It changes nothing about
     /// `element`; the tests learn that it was drawn.
     pub fn put_plain<E>(&self, element: E) -> E {
         debug_assert!(
-            self.kind.role().is_none() && self.reports == Reports::Nothing,
+            self.kind.role().is_none()
+                && matches!(self.reports, Reports::Nothing | Reports::Places(_)),
             "{self:?} goes on an element with `put_on`"
         );
         drawn::keep(&self.0, None, true, false);
@@ -137,9 +162,15 @@ impl Said {
         };
         match self.reports {
             Reports::Nothing => element,
+            // The hand presses it at its places.
+            Reports::Press(part) if self.is_placed() => attach::told(reporter, element, part),
             Reports::Press(part) => attach::press(reporter, element, part),
             Reports::Line(id) => element.child(attach::track(reporter, id, false)),
             Reports::Picture(id) => element.child(attach::track(reporter, id, true)),
+            Reports::Places(_) => {
+                debug_assert!(false, "{self:?} is drawn with `track_in`");
+                element
+            }
         }
     }
 

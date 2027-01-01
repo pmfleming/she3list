@@ -6,9 +6,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, App, DispatchPhase, Div, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    AccessibleAction, App, Bounds, DispatchPhase, Div, Hitbox, HitboxBehavior,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div,
 };
 
 use crate::seam::{Event, Id, Part, Track};
@@ -47,10 +48,20 @@ impl Reporter {
 
 /// Makes `element` report presses and the pointer as `part`.
 pub(super) fn press(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {
-    let (press, point, told) = (reporter.clone(), reporter.clone(), reporter.clone());
-    let element = told_press(element, move |window, cx| {
-        told.report(Event::Press(part), window, cx);
-    });
+    by_hand(reporter, told(reporter, element, part), part)
+}
+
+/// Makes `element` report only the presses of assistive technology.
+pub(super) fn told(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {
+    let reporter = reporter.clone();
+    told_press(element, move |window, cx| {
+        reporter.report(Event::Press(part), window, cx);
+    })
+}
+
+/// Makes `element` report what the mouse does on it.
+fn by_hand(reporter: &Reporter, element: Stateful<Div>, part: Part) -> Stateful<Div> {
+    let (press, point) = (reporter.clone(), reporter.clone());
     element
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
@@ -77,30 +88,76 @@ pub(super) fn told_press(
 
 /// Something laid over a line or a picture that lets the hand take hold of it.
 pub(super) fn track(reporter: &Reporter, id: Id, picture: bool) -> impl IntoElement + use<> {
+    div()
+        .debug_selector(|| format!("track-{id}"))
+        .absolute()
+        .inset_0()
+        .child(hold(reporter, id, picture, |whole| vec![whole]))
+}
+
+/// The same at some places of a picture, which are counted from its corner. There the hand
+/// also presses `pressed`.
+pub(super) fn places(
+    reporter: &Reporter,
+    id: Id,
+    pressed: Option<Part>,
+    places: Vec<Bounds<Pixels>>,
+) -> impl IntoElement + use<> {
+    let presses = places.iter().enumerate().map(|(at, place)| {
+        let element = div()
+            .id(("place", at))
+            .debug_selector(|| format!("track-{id}-{at}"))
+            .absolute()
+            .left(place.left())
+            .top(place.top())
+            .w(place.size.width)
+            .h(place.size.height);
+        match pressed {
+            Some(part) => by_hand(reporter, element, part),
+            None => element,
+        }
+    });
+    let presses: Vec<_> = presses.collect();
+    let hold = hold(reporter, id, true, move |whole| {
+        let places = places.iter();
+        places.map(|it| *it + whole.origin).collect()
+    });
+    div().absolute().inset_0().child(hold).children(presses)
+}
+
+/// Lets the hand take hold of it at these places of the whole, which it is counted from.
+fn hold<P>(reporter: &Reporter, id: Id, picture: bool, places: P) -> impl IntoElement + use<P>
+where
+    P: FnOnce(Bounds<Pixels>) -> Vec<Bounds<Pixels>> + 'static,
+{
     let (reporter, over) = (reporter.clone(), reporter.clone());
     let hold = canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, _| {
+        |bounds, window, _| {
+            let places = places(bounds).into_iter();
+            let boxes = places.map(|it| window.insert_hitbox(it, HitboxBehavior::Normal));
+            Rc::from_iter(boxes)
+        },
+        move |bounds, boxes: Rc<[Hitbox]>, window, _| {
             let track = Track { bounds, picture };
-            let over_box = hitbox.clone();
+            let is_on = |boxes: &[Hitbox], window: &Window| {
+                let mut boxes = boxes.iter();
+                boxes.any(|it| it.is_hovered(window))
+            };
+            let over_boxes = boxes.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
                     && event.button == MouseButton::Left
-                    && hitbox.is_hovered(window)
+                    && is_on(&boxes, window)
                 {
                     reporter.report(Event::Grab(id, track, event.position), window, cx);
                 }
             });
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && picture && over_box.is_hovered(window) {
+                if phase == DispatchPhase::Bubble && picture && is_on(&over_boxes, window) {
                     over.report(Event::Over(id, track, event.position), window, cx);
                 }
             });
         },
     );
-    div()
-        .debug_selector(|| format!("track-{id}"))
-        .absolute()
-        .inset_0()
-        .child(hold.size_full())
+    hold.size_full()
 }

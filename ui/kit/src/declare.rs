@@ -95,6 +95,9 @@ pub enum Reports {
     /// The same on a picture, and the pointer over it. What is where, the picture's owner
     /// knows.
     Picture(Id),
+    /// The same, but only at some places of the picture: there may be other fields on it.
+    /// Where they are is said where it is drawn, see [`Said::track_in`].
+    Places(Id),
 }
 
 /// The kinds of things the design has. Each holds what has to be known of it, so that a
@@ -481,6 +484,19 @@ impl Described {
     #[must_use]
     pub fn with_picture(self, id: Id) -> Self {
         self.with([Self::new(Kind::Track).reports(Reports::Picture(id))])
+    }
+
+    /// The hand takes hold of it at some places of its picture, and nowhere else. It presses
+    /// it there too, and not on all that it is put on.
+    #[must_use]
+    pub fn with_places(self, id: Id) -> Self {
+        self.with([Self::new(Kind::Track).reports(Reports::Places(id))])
+    }
+
+    /// The hand reaches it only at its places.
+    fn is_placed(&self) -> bool {
+        let mut parts = self.parts.iter();
+        parts.any(|it| matches!(it.reports, Reports::Places(_)))
     }
 
     /// Its parts.

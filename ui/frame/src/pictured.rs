@@ -13,7 +13,8 @@
 use std::ops::Deref;
 
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, RenderOnce, SharedString, Window,
+    AnyElement, App, Bounds, Div, InteractiveElement as _, IntoElement, Pixels, RenderOnce,
+    SharedString, Window,
 };
 use kit::declare::{Component, Described, Kind, Said};
 use kit::seam::Reporter;
@@ -106,6 +107,17 @@ impl Own {
     /// hears of the hand.
     pub fn track(&self) -> Option<impl IntoElement + use<>> {
         Some(self.said.track(self.reporter.as_ref()?))
+    }
+
+    /// The same only at these places of what it stands in, for what was described
+    /// [`with_places`](Described::with_places). They can come from an
+    /// [`Area`](kit::chart::Area).
+    pub fn track_in(
+        &self,
+        places: impl IntoIterator<Item = impl Into<Bounds<Pixels>>>,
+    ) -> Option<AnyElement> {
+        let places = places.into_iter().map(Into::into);
+        Some(self.said.track_in(self.reporter.as_ref()?, places))
     }
 }
 
