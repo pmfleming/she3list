@@ -21,7 +21,9 @@ it, and [COMPONENTS.md](COMPONENTS.md).
    element: `said.put_on(element, Some(&self.reporter))`. What is told of or reports something
    needs an element with an id. All else goes through `said.put_plain(element)`. A part is
    found with `said.at(Part::…)` or `said.part(…)`, and `said.track(&reporter)` is laid over
-   the line that is dragged. What reports nothing has no `reporter`: give `None`.
+   the line that is dragged. What `said.track_in(&reporter, places)` is laid in needs an id with
+   the number of the field, as in `Grips`: the places have only their own number, and where two
+   such components lie on one picture a press is lost without it. What reports nothing has no `reporter`: give `None`.
 6. Name it in the `COMPONENTS` of its file, and a new file in `components()` in
    [declare.rs](src/declare.rs). A file without a component says at its head
    `//! No component: it holds …`.
