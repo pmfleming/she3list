@@ -16,7 +16,7 @@ fn handles() -> Handles {
         at,
         name: name.into(),
         wrong: false,
-        held: false,
+        editing: false,
     };
     Handles {
         ruler: Ruler {
@@ -40,10 +40,10 @@ fn a_line_with_two_handles_is_one_value(cx: &mut TestAppContext) {
     let tracks: Vec<_> = said.parts.iter().map(|it| it.reports).collect();
     assert_eq!(tracks, [Reports::Picture(1)]);
     assert_eq!(said.states, []);
-    let mut held = handles();
-    held.first.held = true;
-    let held = lane(1, None, Shown::Handles(Box::new(held)));
-    assert_eq!(Lane::describe(&held).states, [State::Editing]);
+    let mut edited = handles();
+    edited.first.editing = true;
+    let edited = lane(1, None, Shown::Handles(Box::new(edited)));
+    assert_eq!(Lane::describe(&edited).states, [State::Editing]);
     let told = told(cx, move |reporter, _| {
         let all = [
             lane(1, None, Shown::Handles(Box::new(handles()))),

@@ -31,7 +31,7 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `busy` | `bool` | It is at work, and nobody knows for how long. |
 | `lit` | `bool` | Alt is held, so the keys light up. |
 | `enter` | `bool` | Enter presses it now. |
-| `editing` | `bool` | The field takes the keys. |
+| `editing` | `bool` | The keys go to it, or the hand has it. Where it has several parts, it holds which one of them. |
 | `marked` | `bool` | The marker of the keyboard is on it. |
 | `chosen` | `Id` | Which one of a set it is. There is at most one. |
 | `reporter` | `Reporter` | Who hears of presses. |
@@ -67,10 +67,17 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `checked`, `toggled` | `on`, `position` or `tick`, whichever it is |
 | `loading`, `pending` | `busy` |
 | `focused`, `marker` | `marked`. A place on a line has a `mark`. |
+| `held`, `searching` | `editing` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
 | `title`, `label`, `caption`, `heading` | `name` |
 | `on_click`, `on_press`, `callback`, `handler` | `reporter` |
+
+## Where a word that is not used says something else
+
+| Field | What it says |
+|---|---|
+| `Hand::Moved::held` | The left button is down. Nobody asks what the hand has. |
 
 ## Words that are not used for a share
 
@@ -108,7 +115,6 @@ and the reason.
 | `RowData::blocked` | The thing may not be used at all. |
 | `RowData::gone` | The thing is gone, and here only because it is the chosen one. |
 | `RowData::tick`, `Kind::Tick::picked` | The row is picked, while several are being picked. |
-| `ListHead::searching` | The list is being searched. |
 | `PageHead::brief` | A very long name is cut, and does not get smaller. |
 | `ReadLine::locked` | It can only be read, among things that can be set. |
 | `Known::keeps` | It is never cut short. |
@@ -120,7 +126,6 @@ and the reason.
 | `Ends::faint` | The words say what could be, and not what is. |
 | `Level::on` | Something happens at this level of a battery. One that is switched off is drawn too, and the hand can take it. |
 | `Level::asked` | It was asked for, and the battery keeps to another one. |
-| `Level::held`, `Handle::held` | The hand or the keys have it. |
 | `Handle::wrong`, `Aside::wrong` | What the words say cannot be, or was not saved. |
 | `Cell::charges` | The small battery is being charged. |
 | `Mile::vain` | It will be passed, and nothing happens there. |
@@ -128,7 +133,6 @@ and the reason.
 | `Kind::Tab::open` | It is the one that is seen. |
 | `Drawn::seen`, `Drawn::told`, `Drawn::wanted` | What a test learns of a thing that was drawn. |
 | `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
-| `Hand::Moved::held` | The left button is down. |
 | `KeyPress::shift`, `KeyPress::ctrl`, `KeyPress::alt`, `KeyPress::meta` | It is held down beside the key. |
 
 ## Not decided
@@ -138,7 +142,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| The field takes the keys | `editing`. But `AddressData` and `PairData` say `held` with the part that has the keys, and the search of `ListHead` says `searching`. |
 | The value cannot be saved | `invalid` in `StepperData`, `wrong` with the part in `AddressData`, `Trouble::Invalid` in `FieldData`. |
 | It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
@@ -160,6 +163,8 @@ until the owner has decided. A new component takes the word that is in the list 
 | `StatusData::enter` | `Option<Enter>` | It also says what Enter does, and why it does nothing now. |
 | `Kind::Option::chosen`, `Kind::Row::chosen`, `Kind::Thing::chosen` | `bool` | Each says of itself whether it is the one. |
 | `Stand::chosen` | `Option<bool>` | The same, or that it is none of several. |
+| `AddressData::editing` | `Option<usize>` | Which of its numbers has the keys. |
+| `PairData::editing` | `Option<End>` | Which of the two marks has the keys. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |
 | `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |
 | `KeyPress::key` | `Key` | A key that was pressed, and not one that is drawn. |

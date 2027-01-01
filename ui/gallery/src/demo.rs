@@ -286,7 +286,7 @@ impl Render for Demo {
         let position = |on| if on { Position::On } else { Position::Off };
         let head = ListHead {
             search: self.search.clone(),
-            searching: self.search.focus_handle(cx).is_focused(window),
+            editing: self.search.focus_handle(cx).is_focused(window),
             asleep: None,
             inside: vec![ButtonData::new(31, Sign::Scan, "Look again").key("F5")],
             switch: Some(SwitchData {

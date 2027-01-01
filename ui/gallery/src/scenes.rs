@@ -676,7 +676,7 @@ fn empty(window: &mut Window, cx: &mut App) -> AnyElement {
     });
     let head = ListHead {
         search,
-        searching: true,
+        editing: true,
         asleep: None,
         inside: Vec::new(),
         switch: None,

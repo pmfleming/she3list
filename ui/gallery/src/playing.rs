@@ -104,10 +104,7 @@ pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
         line(marked, seek(2, Some(0.36), here, true)),
         line(edited, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
         line(edited, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
-        line(
-            rest,
-            seek(5, Some(0.36), SeekMark::Asked(0.57), true),
-        ),
+        line(rest, seek(5, Some(0.36), SeekMark::Asked(0.57), true)),
         line(rest, seek(6, None, SeekMark::Asked(0.57), false)),
         line(rest, seek(7, Some(1.), SeekMark::None, false)),
         line(rest, open(8, None, SeekMark::None, false)),

@@ -156,7 +156,7 @@ pub fn handles(voice: Voice, plugged: bool, colours: &Palette) -> Option<Handles
         at: at(on.suspend),
         name: minutes(first, wrong).into(),
         wrong,
-        held: in_hand(Hand::Suspend),
+        editing: in_hand(Hand::Suspend),
     };
     let sleep = model.sleep.as_ref();
     let can = sleep.is_none_or(|it| it.hibernate != Can::No);
@@ -166,7 +166,7 @@ pub fn handles(voice: Voice, plugged: bool, colours: &Palette) -> Option<Handles
         at: at(then),
         name: minutes(is, wrong).into(),
         wrong,
-        held: in_hand(Hand::Hibernate),
+        editing: in_hand(Hand::Hibernate),
     });
     // It never suspends by itself, but the lid does it, and then this time counts.
     let lid = model.times().is_some_and(|it| it.lid == Lid::Both);

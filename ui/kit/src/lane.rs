@@ -89,8 +89,8 @@ pub struct Handle {
     pub name: SharedString,
     /// What the words say cannot be, or was not saved.
     pub wrong: bool,
-    /// It is in the hand.
-    pub held: bool,
+    /// The hand or the keys have it.
+    pub editing: bool,
 }
 
 /// What stands over the line in the place of the names of its handles.
@@ -244,13 +244,13 @@ fn ink(wrong: bool, sleeps: bool, colours: &Palette) -> Rgba {
 impl Handle {
     /// Its stroke at `x`, and its name with its middle there.
     fn marks(&self, (x, middle): (f32, f32), sleeps: bool, colours: &Palette) -> [Mark; 2] {
-        let (width, stroke) = match (self.held, sleeps) {
+        let (width, stroke) = match (self.editing, sleeps) {
             (true, _) => (6., colours.accent_over),
             (_, true) => (4., colours.ink_faint),
             _ => (4., colours.ink),
         };
         let line = vec![(x, LINE.top - 9.), (x, LINE.bottom + 9.)];
-        let words = match (self.wrong, self.held) {
+        let words = match (self.wrong, self.editing) {
             (false, true) => colours.accent_over,
             (wrong, _) => ink(wrong, sleeps, colours),
         };
@@ -353,8 +353,10 @@ impl Component for Lane {
     const SCENES: &'static [&'static str] = &["lanes"];
 
     fn describe(data: &LaneData) -> Described {
-        let held = match &data.shown {
-            Shown::Handles(all) => all.first.held || all.second.as_ref().is_some_and(|it| it.held),
+        let editing = match &data.shown {
+            Shown::Handles(all) => {
+                all.first.editing || all.second.as_ref().is_some_and(|it| it.editing)
+            }
             Shown::Empty(_) => false,
         };
         Described::new(Kind::Slider {
@@ -362,7 +364,7 @@ impl Component for Lane {
             value: data.value.clone(),
         })
         .asleep(data.asleep.clone())
-        .is(State::Editing, held)
+        .is(State::Editing, editing)
         .reports(Reports::Press(Part::Field(data.id, On::Whole)))
         .with_picture(data.id)
     }
@@ -403,7 +405,7 @@ mod tests {
             at,
             name: at.to_string().into(),
             wrong: false,
-            held: false,
+            editing: false,
         };
         Handles {
             ruler: RULER,

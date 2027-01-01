@@ -493,6 +493,9 @@ struct Words {
     other: BTreeMap<String, String>,
     /// Fields that are called as a share can be, and are none: `Area::left`.
     no_share: BTreeSet<String>,
+    /// Fields that have a word that is not used, and say something else with it:
+    /// `Hand::Moved::held`.
+    elsewhere: BTreeSet<String>,
     /// Fields that are a `bool` with a word of their own: `RowData::gone`.
     bare: BTreeSet<String>,
 }
@@ -531,6 +534,9 @@ impl Words {
                         .extend(first.map(|it| (it, second.replace('`', ""))));
                 }
                 "Where such a word is no share" => words.no_share.extend(first),
+                "Where a word that is not used says something else" => {
+                    words.elsewhere.extend(first);
+                }
                 "Where a `bool` has a word of its own" => words.bare.extend(first),
                 _ => {}
             }
@@ -583,7 +589,12 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
                      no share\"."
                 ));
             }
-            let has_line = words.is_bool(name) || words.other.contains_key(whole);
+            let elsewhere = words.elsewhere.contains(whole);
+            let instead = words.instead.get(name);
+            if elsewhere && instead.is_some() {
+                used.insert(whole.clone());
+            }
+            let has_line = elsewhere || words.is_bool(name) || words.other.contains_key(whole);
             if is_or_may_be(of, "bool") && !has_line {
                 if words.bare.contains(whole) {
                     used.insert(whole.clone());
@@ -596,10 +607,12 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
                     ));
                 }
             }
-            if let Some(instead) = words.instead.get(name) {
+            if let Some(instead) = instead.filter(|_| !elsewhere) {
                 wrong.push(format!(
                     "ui/kit/src/{file}: the field `{whole}` has a word that the kit does not \
-                     use. Call it {instead}, see ui/kit/WORDS.md."
+                     use. Call it {instead}, see ui/kit/WORDS.md. If it says something else, \
+                     say what there, under \"Where a word that is not used says something \
+                     else\"."
                 ));
             }
             let Some(right) = words.types.get(name) else {
@@ -639,7 +652,7 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
             }
         }
     }
-    let fields = words.other.keys().chain(&words.no_share);
+    let fields = (words.other.keys().chain(&words.no_share)).chain(&words.elsewhere);
     for word in words.types.keys().chain(fields).chain(&words.bare) {
         if !used.contains(word) {
             wrong.push(format!(
@@ -679,6 +692,28 @@ fn a_word_that_is_not_used_is_found() {
             "`Fan::disabled` says `disabled`",
             "`Fan::disabled` says `actions`",
         ],
+    );
+}
+
+/// One that says something else has a line, and a line is there for a field only.
+#[test]
+fn a_word_that_says_something_else_has_a_line() {
+    let hand = "pub enum Hand { Moved { held: bool } } pub struct Fan { pub held: bool }";
+    let hand = [Source::of("hand.rs", hand)];
+    let words = Words {
+        instead: [("held".into(), "`editing`".into())].into(),
+        elsewhere: ["Hand::Moved::held".into()].into(),
+        ..Words::default()
+    };
+    let wrong = other_words(&hand, &words);
+    says(
+        &wrong,
+        &["the field `Fan::held` has a word that the kit does not use. Call it `editing`"],
+    );
+    assert!(!wrong.iter().any(|it| it.contains("Hand::Moved")));
+    says(
+        &other_words(&[], &words),
+        &["no public field is called `Hand::Moved::held` any more"],
     );
 }
 

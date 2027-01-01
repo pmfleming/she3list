@@ -147,7 +147,7 @@ fn level(charge: u32, row: f32, ink: gpui::Rgba) -> Level {
         ink,
         on: true,
         asked: false,
-        held: false,
+        editing: false,
     }
 }
 
@@ -176,7 +176,7 @@ pub fn levels(_: &mut Window, cx: &mut App) -> AnyElement {
         alarms: vec![
             level(22, 326., sand),
             Level {
-                held: true,
+                editing: true,
                 ..level(10, 424., CRITICAL)
             },
             level(8, 524., steel),
@@ -267,7 +267,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         at,
         name: name.into(),
         wrong: false,
-        held: false,
+        editing: false,
     };
     let both = Handles {
         ruler: RULER,
@@ -278,7 +278,7 @@ pub fn lanes(_: &mut Window, cx: &mut App) -> AnyElement {
         ],
         first: handle(30, "30 min"),
         second: Some(Handle {
-            held: true,
+            editing: true,
             ..handle(120, "2 h")
         }),
         aside: None,

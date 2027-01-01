@@ -114,7 +114,7 @@ fn what_stands_in_a_field_or_the_search_is_told_and_not_what_is_around_it(cx: &m
         });
         let head = ListHead {
             search,
-            searching: true,
+            editing: true,
             asleep: None,
             inside: vec![ButtonData::new(1, Sign::Near, "Look again")],
             switch: None,

@@ -175,7 +175,7 @@ impl<P: Looks> PanelView<P> {
         let look = self.engine.look();
         let mut head = ListHead {
             search: self.search.clone(),
-            searching: self.engine.focus() == Focus::Search,
+            editing: self.engine.focus() == Focus::Search,
             asleep: self.why_no_search(),
             inside: Vec::new(),
             switch: None,
@@ -836,7 +836,7 @@ impl<P: Looks> PanelView<P> {
                     values: [said(*lower).into(), said(*upper).into()],
                     least: share(lower + gap),
                     forbidden: look.forbidden.map_or(0., share),
-                    held: editing.then_some(match held {
+                    editing: editing.then_some(match held {
                         Which::Lower => End::Lower,
                         Which::Upper => End::Upper,
                     }),
@@ -860,7 +860,7 @@ impl<P: Looks> PanelView<P> {
                     asleep,
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
-                    held: editing.then_some(*held),
+                    editing: editing.then_some(*held),
                     wrong: if field.wrong() {
                         field::wrong_part(parts)
                     } else {

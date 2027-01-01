@@ -31,8 +31,8 @@ pub(crate) const COMPONENTS: &[fn() -> Declared] = &[
 pub struct ListHead {
     /// The text of the search. Give it [`text::SEARCH`] as its style.
     pub search: Entity<TextField>,
-    /// Whether typing goes there now.
-    pub searching: bool,
+    /// The search takes the keys.
+    pub editing: bool,
     /// Why nothing can be searched for now. The box still reports presses.
     pub asleep: Option<Reason>,
     /// Buttons inside the search box, such as looking again.
@@ -58,7 +58,7 @@ impl Component for ListHead {
     fn describe(data: &Self) -> Described {
         let search = Described::new(Kind::Search)
             .asleep(data.asleep.clone())
-            .is(State::Editing, data.searching)
+            .is(State::Editing, data.editing)
             .reports(Reports::Press(Part::Search));
         Described::new(Kind::Holder)
             .is(State::Busy, data.busy)
@@ -72,7 +72,7 @@ impl RenderOnce for ListHead {
         let said = Self::said(&self);
         let Self {
             search,
-            searching,
+            editing,
             asleep,
             inside,
             switch,
@@ -99,7 +99,7 @@ impl RenderOnce for ListHead {
             .rounded_full()
             .bg(colours.control)
             .border_2()
-            .border_color(if searching {
+            .border_color(if editing {
                 colours.accent_over
             } else {
                 colours.control

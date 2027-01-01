@@ -22,7 +22,7 @@ pub fn pair() -> PairData {
         values: ["20%".into(), "80%".into()],
         least: 0.3,
         forbidden: 0.,
-        held: Some(End::Lower),
+        editing: Some(End::Lower),
         ticks: Vec::new(),
     }
 }

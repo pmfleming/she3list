@@ -228,7 +228,7 @@ pub fn vessel(voice: Voice) -> Option<VesselData> {
         ink,
         on,
         asked,
-        held: held == Some(line),
+        editing: held == Some(line),
     };
     let limits = match model.limits() {
         Some(_) => vec![

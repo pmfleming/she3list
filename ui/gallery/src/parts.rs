@@ -95,7 +95,7 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
             },
         ),
     ];
-    let pair = |id, name: &'static str, held| PairData {
+    let pair = |id, name: &'static str, editing| PairData {
         id,
         name: name.into(),
         asleep: None,
@@ -104,16 +104,16 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
         values: ["70%".into(), "80%".into()],
         least: 0.7,
         forbidden: 0.16,
-        held,
+        editing,
         ticks: vec![(0.16, "40".into()), (0.35, "50".into()), (1., "100".into())],
     };
-    let address = |id, held, wrong| AddressData {
+    let address = |id, editing, wrong| AddressData {
         id,
         name: "Address".into(),
         asleep: None,
         parts: ["198", "51", "100", "7", "24"].map(Into::into),
         network: 24,
-        held,
+        editing,
         wrong,
     };
     let tall = |id, name| field(id, name, FieldShape::Tall(PAIR_BAND));
