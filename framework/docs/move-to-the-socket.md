@@ -94,6 +94,8 @@ JSON goes in the same step. `app` was moved first. To copy from:
 - The folder of a socket must belong to the user and have the mode 0700.
 - Every change in `src` of the core or of the api makes another build. Build the daemon again
   before a test of the client against it, or it hears `Mismatch`.
+- The program in a package is wrapped, and its `PATH` begins with the real tools. A test that
+  plays one of them takes the program without the wrapper, as `ui-client-real-daemon` does.
 - Do not write bytes by hand, except to prove that wrong bytes are refused.
 
 ## Tests every daemon needs
