@@ -36,6 +36,7 @@
 //! println!("{end:?}");
 //! # Ok(())
 //! # }
+//! # fn main() {}
 //! ```
 //!
 //! # What it decides
