@@ -26,7 +26,30 @@ struct Source {
     fields: Vec<Field>,
     /// The functions that others can call on a type.
     functions: Vec<Function>,
+    /// The functions, called by others or by this file, that give back something to draw,
+    /// each with the types that it is given.
+    drawing: Vec<(String, Vec<String>)>,
+    /// What its head says of something that no one sees as a component: its name, and the
+    /// component that draws it.
+    drawn_by: Vec<(String, String)>,
+    /// What is written so that this reader, and others, do not see it.
+    hidden: Vec<String>,
 }
+
+/// The traits with which something is drawn.
+const DRAWS: [&str; 4] = ["RenderOnce", "Render", "Element", "IntoElement"];
+
+/// What a function that draws gives back, or makes of it.
+const DRAWN: [&str; 8] = [
+    "IntoElement",
+    "AnyElement",
+    "Div",
+    "Stateful",
+    "Svg",
+    "Img",
+    "Mark",
+    "Drawing",
+];
 
 struct Field {
     /// `Strip::buttons`, or `Kind::Button::name` for one of an enum.
@@ -58,6 +81,41 @@ fn is_public(of: &Visibility) -> bool {
     matches!(of, Visibility::Public(_))
 }
 
+/// A type that is given by reference, without that.
+fn bare(of: &Type) -> &Type {
+    match of {
+        Type::Reference(it) => bare(&it.elem),
+        Type::Paren(it) => bare(&it.elem),
+        Type::Group(it) => bare(&it.elem),
+        of => of,
+    }
+}
+
+/// Every name that is in a type.
+fn names_in(of: &Type) -> Vec<String> {
+    #[derive(Default)]
+    struct Names(Vec<String>);
+    impl<'a> Visit<'a> for Names {
+        fn visit_ident(&mut self, it: &'a Ident) {
+            self.0.push(plain(it));
+        }
+    }
+    let mut names = Names::default();
+    names.visit_type(of);
+    names.0
+}
+
+/// What the head of a file says in lines such as "`Line` is drawn by `TextField`."
+fn drawn_by(code: &str) -> Vec<(String, String)> {
+    let head = code.lines().map_while(|line| line.strip_prefix("//!"));
+    let head: Vec<&str> = head.collect();
+    let head = head.join(" ");
+    let parts: Vec<&str> = head.split('`').collect();
+    let says = parts.windows(3).filter(|it| it[1].trim() == "is drawn by");
+    says.map(|it| (it[0].to_owned(), it[2].to_owned()))
+        .collect()
+}
+
 fn is_for_tests(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|it| {
         it.path().is_ident("cfg") && it.parse_args::<Ident>().is_ok_and(|what| what == "test")
@@ -73,6 +131,7 @@ impl Source {
                 .lines()
                 .take_while(|line| line.starts_with("//!"))
                 .any(|line| line.starts_with("//! No component: it holds ")),
+            drawn_by: drawn_by(code),
             ..Self::default()
         };
         source.visit_file(&parsed);
@@ -84,6 +143,28 @@ impl Source {
         let all = self.implemented.iter();
         let found = all.filter(|(by, _)| traits.contains(&by.as_str()));
         found.map(|(_, on)| on.as_str()).collect()
+    }
+
+    fn add_drawing(
+        &mut self,
+        name: &str,
+        visible: &Visibility,
+        of: &syn::Signature,
+        on: Option<&str>,
+    ) {
+        let syn::ReturnType::Type(_, gives) = &of.output else {
+            return;
+        };
+        let draws = names_in(gives);
+        let draws = draws.iter().any(|it| DRAWN.contains(&it.as_str()));
+        if matches!(visible, Visibility::Inherited) || !draws {
+            return;
+        }
+        let takes = of.inputs.iter().flat_map(|it| match it {
+            syn::FnArg::Typed(it) => names_in(&it.ty),
+            syn::FnArg::Receiver(_) => on.map(str::to_owned).into_iter().collect(),
+        });
+        self.drawing.push((name.to_owned(), takes.collect()));
     }
 
     fn add_fields(&mut self, on: &str, fields: &syn::Fields, all: bool) {
@@ -107,6 +188,30 @@ impl<'a> Visit<'a> for Source {
         }
     }
 
+    /// A trait under another name.
+    fn visit_use_rename(&mut self, it: &'a syn::UseRename) {
+        let (name, other) = (plain(&it.ident), plain(&it.rename));
+        if DRAWS.contains(&name.as_str()) && other != "_" {
+            self.hidden.push(format!("`{name}` is called `{other}`"));
+        }
+    }
+
+    fn visit_item_fn(&mut self, it: &'a syn::ItemFn) {
+        if !is_for_tests(&it.attrs) {
+            self.add_drawing(&plain(&it.sig.ident), &it.vis, &it.sig, None);
+            visit::visit_item_fn(self, it);
+        }
+    }
+
+    /// A macro that writes what draws, and one that is told to.
+    fn visit_item_macro(&mut self, it: &'a syn::ItemMacro) {
+        let code = it.mac.tokens.to_string();
+        let mut names = code.split(|it: char| !it.is_alphanumeric() && it != '_');
+        if let Some(name) = names.find(|it| DRAWS.contains(it)) {
+            self.hidden.push(format!("`{name}` is given to a macro"));
+        }
+    }
+
     fn visit_item_struct(&mut self, it: &'a syn::ItemStruct) {
         if is_public(&it.vis) {
             self.add_fields(&plain(&it.ident), &it.fields, false);
@@ -124,10 +229,10 @@ impl<'a> Visit<'a> for Source {
         if is_for_tests(&it.attrs) {
             return;
         }
-        let Type::Path(on) = &*it.self_ty else {
-            return visit::visit_item_impl(self, it);
+        let on = match bare(&it.self_ty) {
+            Type::Path(on) => last(&on.path),
+            _ => "a type without a name".into(),
         };
-        let on = last(&on.path);
         if let Some((_, by, _)) = &it.trait_ {
             self.implemented.push((last(by), on.clone()));
         }
@@ -135,6 +240,8 @@ impl<'a> Visit<'a> for Source {
             let syn::ImplItem::Fn(function) = item else {
                 continue;
             };
+            let name = plain(&function.sig.ident);
+            self.add_drawing(&name, &function.vis, &function.sig, Some(&on));
             if !is_public(&function.vis) {
                 continue;
             }
@@ -182,11 +289,42 @@ fn says(wrong: &[String], words: &[&str]) {
 /// What is drawn and not declared, and what is declared and not there.
 fn undeclared(kit: &[Source], declared: &[Declared]) -> Vec<String> {
     let mut wrong = Vec::new();
+    // What holds something that others can set.
+    let fields = kit.iter().flat_map(|it| &it.fields);
+    let data = fields.filter_map(|it| it.whole.split_once("::"));
+    let data = data.filter(|(_, name)| !name.contains("::"));
+    let data: BTreeSet<&str> = data.map(|(on, _)| on).collect();
     for source in kit {
         let file = &source.file;
         let says = source.with(&["Component"]);
-        let drawn = source.with(&["RenderOnce", "Render"]);
-        for name in drawn.iter().filter(|it| !says.contains(it)) {
+        let drawn: BTreeSet<&str> = source.with(&DRAWS).into_iter().collect();
+        for hidden in &source.hidden {
+            wrong.push(format!(
+                "ui/kit/src/{file}: {hidden}. Write the trait out under its own name, so that \
+                 what is drawn is found."
+            ));
+        }
+        let draws = source.drawing.iter().filter(|_| says.is_empty());
+        let draws = draws.filter(|(_, takes)| takes.iter().any(|it| data.contains(it.as_str())));
+        let draws: BTreeSet<&str> = draws.map(|(name, _)| name.as_str()).collect();
+        let by = |name: &str| source.drawn_by.iter().any(|(it, _)| it == name);
+        for name in draws.iter().filter(|it| !by(it)) {
+            wrong.push(format!(
+                "ui/kit/src/{file}: `{name}` draws something from data, and nobody says what it \
+                 is. Make a component of it, or say at the head of the file which one puts on \
+                 what it is: \"`{name}` is drawn by `…`.\""
+            ));
+        }
+        for (name, by) in &source.drawn_by {
+            let is_there = drawn.contains(name.as_str()) || draws.contains(name.as_str());
+            if !is_there || !declared.iter().any(|it| it.type_name() == by) {
+                wrong.push(format!(
+                    "ui/kit/src/{file}: its head says that `{name}` is drawn by `{by}`. There is \
+                     no such thing to draw in the file, or no such component. Take it away."
+                ));
+            }
+        }
+        for name in drawn.iter().filter(|it| !says.contains(it) && !by(it)) {
             wrong.push(format!(
                 "ui/kit/src/{file}: `{name}` is drawn and does not say what it is. Write `impl \
                  Component for {name}` beside its `render`, draw it with `Said::put_on`, \
@@ -204,7 +342,7 @@ fn undeclared(kit: &[Source], declared: &[Declared]) -> Vec<String> {
                 ));
             }
         }
-        let holds = !drawn.is_empty() || !says.is_empty();
+        let holds = drawn.iter().any(|it| !by(it)) || !says.is_empty();
         if !holds && !source.says_none {
             wrong.push(format!(
                 "ui/kit/src/{file}: it holds no component. If that is right, say at its head \
@@ -266,12 +404,59 @@ fn a_component_that_is_not_declared_is_found() {
     );
     let flow = format!("//! A flow.\n//!\n//! No component: it holds lines.\n{flow}");
     nothing(undeclared(&[Source::of("flow.rs", &flow)], &[]));
+    // With data it is a picture of something.
+    let data = "pub struct FlowData { pub share: f32 }";
+    let wrong = undeclared(
+        &[
+            Source::of("flow.rs", &flow.replace("flow()", "flow(data: &FlowData)")),
+            Source::of(
+                "fan.rs",
+                &format!("//! No component: it holds data.\n{data}"),
+            ),
+        ],
+        &[],
+    );
+    says(
+        &wrong,
+        &["ui/kit/src/flow.rs: `flow` draws something from data, and nobody says what it is."],
+    );
+    assert_eq!(wrong.len(), 1);
+    let of = "//! No component: it holds lines. `marks` is drawn by `Address`.
+         pub struct Flow { pub share: f32 } impl Flow { pub(super) fn marks(&self) -> Vec<Mark> {} }";
+    nothing(undeclared(&[Source::of("flow.rs", of)], &components()));
+    let gone = of.replace("Address", "Nobody");
+    says(
+        &undeclared(&[Source::of("flow.rs", &gone)], &components()),
+        &["its head says that `marks` is drawn by `Nobody`. There is no such thing"],
+    );
     let both = Source::of("fan.rs", &format!("{flow} {fan}"));
     let wrong = undeclared(&[both], &[]);
     says(
         &wrong,
         &["ui/kit/src/fan.rs: it holds a component. Take away the line"],
     );
+}
+
+/// Each of these is drawn, and the last two hide it.
+#[test]
+fn a_component_that_is_written_another_way_is_found() {
+    let drawn = [
+        "impl gpui::IntoElement for Fan { fn into_element(self) {} }",
+        "impl<T> gpui::Element for Fan<T> { fn paint(&mut self) {} }",
+        "impl RenderOnce for &Fan { fn render(self) {} }",
+        "impl RenderOnce for &'static mut (Fan) { fn render(self) {} }",
+    ];
+    for code in drawn {
+        let wrong = undeclared(&[Source::of("fan.rs", code)], &[]);
+        says(&wrong, &["`Fan` is drawn and does not say what it is."]);
+    }
+    let named = "use gpui::{App, RenderOnce as Drawn}; impl Drawn for Fan {}";
+    let made = "macro_rules! draws { ($on:ty) => { impl gpui::RenderOnce for $on {} } }";
+    let told = "draws!(RenderOnce, Fan);";
+    for code in [named, made, told] {
+        let wrong = undeclared(&[Source::of("fan.rs", code)], &[]);
+        says(&wrong, &["Write the trait out under its own name"]);
+    }
 }
 
 /// However it is written, and not what only looks like it.
@@ -290,7 +475,7 @@ fn a_source_is_read_as_the_compiler_reads_it() {
         mod tests { impl RenderOnce for Stage {} }
     ";
     let source = Source::of("fan.rs", written);
-    assert_eq!(source.with(&["RenderOnce", "Render"]), ["Fan", "Blade"]);
+    assert_eq!(source.with(&DRAWS), ["Fan", "Blade"]);
     let fields = source.fields.iter().map(|it| it.whole.as_str());
     assert_eq!(fields.collect::<Vec<_>>(), ["Fan::type"]);
 }
@@ -567,15 +752,62 @@ fn a_bool_without_a_line_is_found() {
     assert_eq!(found(&words).len(), 1, "a line does not let anything sleep");
 }
 
-/// The names that a test uses, without what it only brings in.
+/// What the tests make or ask: `Fan::describe(…)`, `Fan::new(…)`, `Fan { … }`, `Fan(…)`, and
+/// `words::<Fan>(…)` if that is a function for any component. Not what they only name.
 #[derive(Default)]
-struct Used(BTreeSet<String>);
+struct Used {
+    /// The functions that take the component as a type.
+    asking: BTreeSet<String>,
+    found: BTreeSet<String>,
+}
+
+impl Used {
+    /// The type that this path begins with, if it is one and not a variant such as
+    /// `Kind::Track`.
+    fn add_type(&mut self, path: &syn::Path) {
+        let mut names = path.segments.iter().map(|it| plain(&it.ident));
+        let of = names.find(|it| it.starts_with(char::is_uppercase));
+        self.found.extend(of);
+    }
+}
+
+/// The functions of a test that are for any component.
+#[derive(Default)]
+struct Asking(BTreeSet<String>);
+
+impl<'a> Visit<'a> for Asking {
+    fn visit_signature(&mut self, it: &'a syn::Signature) {
+        let bounds = it.generics.type_params().flat_map(|it| &it.bounds);
+        let mut traits = bounds.filter_map(|it| match it {
+            syn::TypeParamBound::Trait(it) => Some(last(&it.path)),
+            _ => None,
+        });
+        if traits.any(|it| it == "Component") {
+            self.0.insert(plain(&it.ident));
+        }
+    }
+}
 
 impl<'a> Visit<'a> for Used {
-    fn visit_path(&mut self, path: &'a syn::Path) {
-        let names = path.segments.iter().map(|it| plain(&it.ident));
-        self.0.extend(names);
-        visit::visit_path(self, path);
+    fn visit_expr_call(&mut self, it: &'a syn::ExprCall) {
+        if let syn::Expr::Path(called) = &*it.func {
+            self.add_type(&called.path);
+            let end = called.path.segments.last();
+            let end = end.filter(|it| self.asking.contains(&plain(&it.ident)));
+            if let Some(syn::PathArguments::AngleBracketed(given)) = end.map(|it| &it.arguments) {
+                for given in &given.args {
+                    if let syn::GenericArgument::Type(Type::Path(of)) = given {
+                        self.found.insert(last(&of.path));
+                    }
+                }
+            }
+        }
+        visit::visit_expr_call(self, it);
+    }
+
+    fn visit_expr_struct(&mut self, it: &'a syn::ExprStruct) {
+        self.add_type(&it.path);
+        visit::visit_expr_struct(self, it);
     }
 
     /// What a macro is given is read as well, if it is made of expressions.
@@ -590,20 +822,29 @@ impl<'a> Visit<'a> for Used {
 
 /// The components that no test draws or asks.
 fn untested(declared: &[Declared], tests: &[&str]) -> Vec<String> {
-    let mut used = Used::default();
-    for test in tests {
-        used.visit_file(&syn::parse_file(test).unwrap());
-    }
+    let tests: Vec<_> = tests
+        .iter()
+        .map(|it| syn::parse_file(it).unwrap())
+        .collect();
+    let mut asking = Asking::default();
+    tests.iter().for_each(|it| asking.visit_file(it));
+    let mut used = Used {
+        asking: asking.0,
+        ..Used::default()
+    };
+    tests.iter().for_each(|it| used.visit_file(it));
     let missing = declared
         .iter()
-        .filter(|it| !used.0.contains(it.type_name()));
+        .filter(|it| !used.found.contains(it.type_name()));
     let wrong = missing.map(|it| {
+        let (file, name) = (it.file(), it.type_name());
+        // All charts are asked in one file.
+        let of = file.split('/').next().unwrap_or(&file);
+        let of = of.strip_suffix(".rs").unwrap_or(of);
         format!(
-            "ui/kit/src/{}: no test has `{}` in it. Add one in ui/kit/tests/declared that \
-             asks what it says of itself, and one to ui/kit/tests/components.rs if it reports \
-             something.",
-            it.file(),
-            it.type_name()
+            "ui/kit/src/{file}: no test asks or draws `{name}`. Add one to \
+             ui/kit/tests/declared/{of}.rs that asks `{name}::describe` what it says of itself, \
+             and one to ui/kit/tests/components.rs if it reports something."
         )
     });
     wrong.collect()
@@ -614,9 +855,33 @@ fn every_component_has_a_test() {
     let tests = files("tests");
     let tests: Vec<&str> = tests.iter().map(|(_, code)| code.as_str()).collect();
     nothing(untested(&components(), &tests));
-    let only_brought_in = "use kit::address::Address; fn none() {}";
-    says(
-        &untested(&components()[..1], &[only_brought_in]),
-        &["ui/kit/src/address.rs: no test has `Address` in it."],
-    );
+}
+
+#[test]
+fn a_component_that_a_test_only_names_is_found() {
+    let address = &components()[..1];
+    let named = [
+        "use kit::address::Address; fn none() {}",
+        "fn size() { size_of::<Address>(); }",
+        "fn of(it: &Address) {}",
+        "fn kind() { Kind::Address { name, value }; Kind::Address(1); }",
+    ];
+    for test in named {
+        says(
+            &untested(address, &[test]),
+            &[
+                "ui/kit/src/address.rs: no test asks or draws `Address`. Add one to \
+               ui/kit/tests/declared/address.rs",
+            ],
+        );
+    }
+    let asked = [
+        "fn asks() { assert_eq!(Address::describe(&it).kind, 1); }",
+        "fn draws() { Address::new(it) }",
+        "fn draws() { kit::address::Address { of: 1 } }",
+        "fn of<C: Component>(it: &C::Data) {} fn asks() { of::<Address>(&it) }",
+    ];
+    for test in asked {
+        nothing(untested(address, &[test]));
+    }
 }

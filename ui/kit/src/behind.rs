@@ -4,7 +4,7 @@
 //! the question and of the status line, and not of what is behind them: else it would offer
 //! what does not answer, and often the same words twice.
 //!
-//! No component: it holds what lies behind a question.
+//! No component: it holds what lies behind a question. `Behind` is drawn by `Frame`.
 
 use std::cell::Cell;
 

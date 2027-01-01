@@ -7,6 +7,8 @@
 //! It knows how to edit and nothing about when. It never takes the focus by
 //! itself: a press is reported as [`TextFieldEvent::Pressed`] and the owner
 //! decides. Enter, Escape, Tab, Up and Down are left to the owner too.
+//!
+//! `Line` is drawn by `TextField`.
 
 use std::ops::Range;
 
