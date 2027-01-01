@@ -64,7 +64,7 @@ match namespace.ready() {
   open nobody else in the same namespace can write (in the shared file: **nobody at all,
   in any process**), so do not wait for anything else inside it; after
   `transaction_limit` it is rolled back. A change is confirmed only if the file is still the database
-  when it is on disk. If somebody has deleted or replaced the file, the caller hears
+  when it is on disk. If somebody has deleted or replaced the file or its log, the caller hears
   `Unavailable` with `Waiting(Recovery)`, and nothing is stored; if that happened during the
   commit itself, `Uncertain`.
 - **Reading another service's data.** Ask that service over its socket.
@@ -175,7 +175,12 @@ match namespace.recover(found_ms, request).await {
   Then remove the log, or choose anything but `TryAgain`: the store sets the log aside, checks
   the file by itself and opens it if it is sound. What it cannot notice is in
   [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
-- **A sound database is never replaced**, whatever was asked: it is checked once more
+- **A log that is deleted while the database is in use costs nothing** in a file for one namespace: the
+  store notices, closes the file and saves what was in the log. If the process was killed before that, the
+  changes since `last_write_ms` are gone. The store asks (`Unclear`, and `detail` says that
+  they are missing). Here `TryAgain` opens the database without them, and the other choices replace
+  it, although it is sound. A snapshot that is newer than `last_write_ms` has more of them.
+- **A sound database is never replaced**, except for one without its log, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it. If somebody puts another file there after that
   check, that one is neither deleted nor set aside, and looked at from the beginning.
 - `Ok` means that the namespace can be used. `Unavailable` can also come after the database

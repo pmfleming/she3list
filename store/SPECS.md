@@ -148,8 +148,13 @@ place.
 
 Both have to be approved in the new wording.
 
+Later on the same day the looks began to compare the log too. Nothing in the contracts changed for
+that. What a `COMMIT` writes goes into the log, and the log is a part of the database until it is emptied. So
+"the file it was sent to was still the database afterwards" says both, and `in_place` in the statement
+is the answer for both files.
+
 ## What no contract covers
 
 That the I/O layer asks these functions at the right moment and does what they say, that it
-compares the file before and after a commit, that Turso keeps its promises, and that file locks
+compares the file and its log before and after a commit, that Turso keeps its promises, and that file locks
 work. Tests cover those.

@@ -112,10 +112,11 @@ one file, its last recovery for example, and a test can break one and leave the 
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
   nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.
-  If somebody puts another file in the place of the database while it is in use, the store
-  notices that at the next change: the change is refused, or has the code `outcome-unknown` if it
-  happened during the commit, and the person is asked. Without a change it takes up to five seconds
-  until the store notices.
+  If somebody puts another file in the place of the database while it is in use, or deletes its
+  log, the store notices that at the next change: the change is refused, or has the code
+  `outcome-unknown` if it happened during the commit. About another file the person is asked;
+  what was in the log is saved. Without a change it takes up to five seconds until the store
+  notices.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
   more to see that nothing came between.
 * **Points are shorter.** Fields with their default value are left out. The same 22,800

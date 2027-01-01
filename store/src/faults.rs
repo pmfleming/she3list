@@ -27,6 +27,8 @@ pub enum Fault {
     /// The same when a transaction has run, and the store has looked at the file for
     /// the last time before its `COMMIT`.
     ReplaceWhileCommitting,
+    /// The log of the database is deleted at that moment.
+    DeleteLogWhileCommitting,
     /// Changes how the other file takes the place, in all of these: not by being
     /// renamed, but the old one is deleted and the other copied to its name.
     ByDeletingAndCopying,
