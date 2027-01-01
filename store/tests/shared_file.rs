@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 use store::{
-    Overflow, ReadError, ReadOnly, State, Store, Trouble, Waiting, Why, sql,
+    Overflow, Problem, ReadError, ReadOnly, Request, State, Store, Trouble, Waiting, Why, sql,
     testing::{Fault, Faults, damage_file},
 };
 
@@ -428,4 +428,81 @@ async fn a_handle_ends_when_another_file_is_opened() {
     let rows = bodies(&now, "beta").await;
     assert_eq!(rows.len(), 300);
     assert!(rows.iter().all(|row| row.starts_with(THEIRS)));
+}
+
+/// One process has the file open, and another file takes its place. Whoever
+/// joins before the first has noticed does not open what nobody has checked:
+/// everybody closes, and the next one checks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_joins_on_another_file_than_the_one_in_use() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = config(root.path());
+    config.poll = Duration::from_secs(60);
+    let first = Store::start(config, vec![notes("alpha", Overflow::Refuse)]);
+    ready(&first, "alpha").await;
+    let main = main_file(root.path(), "alpha");
+    let other = another(root.path(), true).await;
+    std::fs::rename(other, &main).unwrap();
+
+    let second = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
+    let marker = root.path().join("she3list.recover");
+    let namespace = second.namespace("beta");
+    until("a check is asked for", || {
+        assert!(namespace.ready().is_err(), "it has joined");
+        marker.exists()
+    })
+    .await;
+    assert!(first.shutdown(SOON).await);
+    until("it is looked at", || {
+        assert!(namespace.ready().is_err(), "it was opened");
+        namespace.broken().is_some()
+    })
+    .await;
+}
+
+/// The only process that has the shared file opens what it has checked, and
+/// replaces what it has checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_comes_in_between_is_checked_first() {
+    for way in [
+        None,
+        Some(Fault::ByDeletingAndCopying),
+        Some(Fault::ByCopyingOver),
+    ] {
+        for moment in [
+            Fault::ReplaceBeforeOpening,
+            Fault::ReplaceBeforeReplacing,
+            Fault::ReplaceWhileReplacing,
+        ] {
+            let case = format!("{moment:?} {way:?}");
+            let opens = moment == Fault::ReplaceBeforeOpening;
+            let root = tempfile::tempdir().unwrap();
+            let first = start(root.path(), both());
+            ready(&first, "beta").await;
+            assert!(first.shutdown(SOON).await);
+            let main = main_file(root.path(), "alpha");
+            fold(&main);
+            if !opens {
+                damage_file(&main).unwrap();
+            }
+            let other = another(root.path(), opens).await;
+            let theirs = std::fs::read(other).unwrap();
+            let faults = Faults::default();
+            way.into_iter().for_each(|way| faults.once(way));
+            faults.once(moment);
+            let store = Store::start(config(root.path()).with_faults(&faults), both());
+            let namespace = store.namespace("beta");
+            if opens {
+                let found = broken(&store, "beta").await;
+                assert_eq!(found.problem, Problem::Damaged, "{case}");
+                assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
+            } else {
+                let found = broken(&store, "beta").await;
+                let _ = namespace.recover(found.found_ms, Request::StartEmpty).await;
+                let handle = ready(&store, "beta").await;
+                assert_eq!(bodies(&handle, "beta").await.len(), 300, "{case}");
+                assert_eq!(store.health().last_recovery, None, "{case}");
+            }
+        }
+    }
 }

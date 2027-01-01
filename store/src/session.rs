@@ -880,16 +880,24 @@ pub(crate) fn open(
                     None => None,
                 };
                 config.faults.replace(Fault::ReplaceBeforeOpening, &main)?;
-                // Not even written over since the check. The others may write
-                // into a file that all of them share; they have checked it, and
-                // notice if it goes.
-                if alone && untouched(&main, judged).is_err() {
+                let Some(Sight { mark, .. }) = judged else {
                     return Err(NotOpened::new(Waiting::Opening, REPLACED));
-                }
-                let expected = match judged {
-                    Some(judged) => judged.mark.identity,
-                    None => return Err(NotOpened::new(Waiting::Opening, REPLACED)),
                 };
+                let expected = mark.identity;
+                if alone {
+                    // Not even written over since the check.
+                    if untouched(&main, judged).is_err() {
+                        return Err(NotOpened::new(Waiting::Opening, REPLACED));
+                    }
+                } else {
+                    // The others may write into it meanwhile. The first of them
+                    // has checked it, and has written down which file that was.
+                    let checked = files::read_line(&layout.engine(), "file")?;
+                    if checked.is_some_and(|checked| expected != checked) {
+                        raise_marker(layout, REPLACED)?;
+                        return Err(stand_back(REPLACED));
+                    }
+                }
                 // The name may lead to another file by now. The one that was
                 // opened has gone then, and whatever is written into it too, and
                 // nobody has looked at the other.
