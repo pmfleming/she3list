@@ -16,7 +16,9 @@
 //! - **The opening has 5 seconds** ([`FrameLimits::opening`]), in both directions together. A
 //!   program that speaks lines of JSON sends fewer than 72 bytes and waits. It is cut off then.
 //! - On a mismatch the connection is closed, and nothing after the opening is read. The journal
-//!   has which of the three cases it was. What was sent is never in it.
+//!   has which of the three cases it was, and the fingerprints of both sides. Nothing else of
+//!   what was sent is ever in it. Nobody negotiates: two builds that meet are a fault of the
+//!   installation.
 //!
 //! # Numbers
 //!

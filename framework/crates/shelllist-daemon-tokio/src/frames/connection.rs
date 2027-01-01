@@ -10,8 +10,8 @@ use futures::{FutureExt as _, StreamExt as _};
 use shelllist_daemon_core::{
     ExecutionMode, ReadBuffer, api,
     socket::{
-        Arrived, BadFrame, Body, Ended, FrameReader, FromCaller, Mismatch, NotDone, OPENING_BYTES,
-        Opening, Outgoing, Refused, Unknown,
+        Arrived, BadFrame, Body, Ended, Fingerprint, FrameReader, FromCaller, Mismatch, NotDone,
+        OPENING_BYTES, Opening, Outgoing, Refused, Unknown,
     },
 };
 use tokio::{
@@ -85,7 +85,8 @@ impl End {
 /// Why a connection was over before it began.
 enum Unopened {
     Left,
-    Mismatch(Mismatch),
+    /// With the fingerprint of the other side, if it has one.
+    Mismatch(Mismatch, Option<Fingerprint>),
     Broken(ErrorKind),
 }
 
@@ -104,7 +105,10 @@ async fn open(stream: &mut UnixStream, ours: &Opening) -> Result<(), Unopened> {
     stream.write_all(&ours.encode()).await?;
     let mut theirs = [0; OPENING_BYTES];
     stream.read_exact(&mut theirs).await?;
-    ours.check(&theirs).map_err(Unopened::Mismatch)
+    ours.check(&theirs).map_err(|mismatch| {
+        let theirs = Opening::decode(&theirs).ok();
+        Unopened::Mismatch(mismatch, theirs.map(|it| it.fingerprint))
+    })
 }
 
 struct Connection<S: FrameService> {
@@ -138,8 +142,13 @@ pub(super) async fn serve<S: FrameService>(
         Ok(Ok(())) => {}
         // Whoever looks whether the daemon is there does just this.
         Ok(Err(Unopened::Left)) => return tracing::debug!("a caller has left before its opening"),
-        Ok(Err(Unopened::Mismatch(reason))) => {
-            return tracing::warn!(%reason, "a caller was turned away by its opening");
+        Ok(Err(Unopened::Mismatch(reason, theirs))) => {
+            return tracing::warn!(
+                %reason,
+                ours = %S::OPENING.fingerprint,
+                theirs = theirs.map_or_else(|| "none".to_owned(), |it| it.to_string()),
+                "a caller was turned away by its opening"
+            );
         }
         Ok(Err(Unopened::Broken(reason))) => {
             return tracing::warn!(%reason, "a caller was lost in its opening");

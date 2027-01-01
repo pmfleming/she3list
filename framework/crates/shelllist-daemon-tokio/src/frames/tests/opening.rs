@@ -33,17 +33,19 @@ async fn each_mismatch_closes_the_connection_and_the_journal_says_which_it_was()
     let mut line = br#"{"kind":"call","id":"hunter2"}"#.to_vec();
     line.resize(OPENING_BYTES, b' ');
     let cases = [
-        (line, Mismatch::NotOurs),
+        (line, Mismatch::NotOurs, "theirs=\"none\"".to_owned()),
         (
             super::opening("other-api", 1).encode().to_vec(),
             Mismatch::OtherApi,
+            format!("theirs=\"{}\"", "01".repeat(32)),
         ),
         (
             super::opening("test-api", 2).encode().to_vec(),
             Mismatch::OtherBuild,
+            format!("theirs=\"{}\"", "02".repeat(32)),
         ),
     ];
-    for (theirs, mismatch) in cases {
+    for (theirs, mismatch, fingerprint) in cases {
         let (logs, _capture) = Logs::start();
         let door = Door::usual().await;
         let mut stream = door.stream().await;
@@ -57,6 +59,8 @@ async fn each_mismatch_closes_the_connection_and_the_journal_says_which_it_was()
         let lines = logs.matching(&["turned away by its opening"]);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains(&mismatch.to_string()), "{lines:?}");
+        assert!(lines[0].contains(&format!("ours={}", "01".repeat(32))));
+        assert!(lines[0].contains(&fingerprint), "{lines:?}");
         assert!(logs.matching(&["hunter2"]).is_empty());
         assert!(logs.matching(&["other-api"]).is_empty());
     }
