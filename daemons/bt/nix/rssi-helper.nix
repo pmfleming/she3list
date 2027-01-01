@@ -3,13 +3,13 @@ self:
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.bt-rssi-helper;
-  # The user daemon owns its session activation via Home Manager. Installing
-  # the helper system-wide must not introduce a second session-bus service.
+  # Home Manager installs the unit of the user daemon. Installing the helper
+  # system-wide must not introduce a second one.
   helperPackage = pkgs.symlinkJoin {
     name = "bt-rssi-helper-system";
     paths = [ cfg.package ];
     postBuild = ''
-      rm -rf "$out/share/dbus-1/services" "$out/share/systemd/user"
+      rm -rf "$out/share/systemd/user"
     '';
   };
 in

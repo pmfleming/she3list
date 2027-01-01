@@ -23,8 +23,9 @@
       ./packaging/systemd/bt-daemon.service
       ./test_support
       ./tests/in_process
+      ./tests/made_up
+      ./tests/socket
       ./tests/startup_signal.rs
-      ./tests/wire_text
       ../../api/bt
     ];
     nativeBuildInputs = with pkgs; [
@@ -40,8 +41,6 @@
     ];
     postInstall = ''
       install -Dm644 ${./packaging/systemd/bt-daemon.service} $out/share/systemd/user/bt-daemon.service
-      install -Dm644 ${./packaging/dbus/org.laufan.BluetoothDaemon.service} \
-        $out/share/dbus-1/services/org.laufan.BluetoothDaemon.service
       install -Dm644 ${./packaging/systemd/bt-rssi-helper.service} \
         $out/lib/systemd/system/bt-rssi-helper.service
       install -Dm644 ${./packaging/dbus/org.laufan.BluetoothRssiHelper.conf} \
@@ -52,7 +51,6 @@
         $out/share/polkit-1/actions/org.laufan.bt-daemon.rssi.policy
       substituteInPlace \
         $out/share/systemd/user/bt-daemon.service \
-        $out/share/dbus-1/services/org.laufan.BluetoothDaemon.service \
         $out/lib/systemd/system/bt-rssi-helper.service \
         $out/share/dbus-1/system-services/org.laufan.BluetoothRssiHelper.service \
         --replace-fail @out@ $out

@@ -6,8 +6,7 @@ After=graphical-session.target bluetooth.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=dbus
-BusName=org.laufan.BluetoothDaemon
+Type=simple
 ExecStart=@out@/bin/bt-daemon daemon
 StateDirectory=bt-daemon
 StateDirectoryMode=0700
