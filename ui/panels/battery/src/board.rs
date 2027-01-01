@@ -70,6 +70,23 @@ pub fn between(high: f32, low: f32, usual: f32) -> f32 {
 /// What was cut, whole, with the place where a part of it is.
 pub type Cut = (Spot, String);
 
+/// What a drawing says, in words, for who does not see it. Nothing else on the page says it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    /// Where it is drawn.
+    pub at: Spot,
+    /// What it is about. No other thing on the page is called so.
+    pub name: String,
+    /// All that stands there.
+    pub value: String,
+}
+
+/// Several things on one line. What is empty is left out.
+pub fn joined(all: impl IntoIterator<Item = String>) -> String {
+    let all: Vec<_> = all.into_iter().filter(|it| !it.is_empty()).collect();
+    all.join(" · ")
+}
+
 /// Where the longest beginning of a text ends that fits, with `more` after it. `None` if not
 /// even that has room. It looks twice as far each time and then halves the way back: what is
 /// measured hangs on the room, and not on the length of the text.

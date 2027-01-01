@@ -11,7 +11,7 @@ use kit::tokens::battery::{CRITICAL, HOLLOW};
 use kit::tokens::{Hue, Palette};
 use kit::{Art, Sign};
 
-use crate::board::{Spot, WIDE, between, tile, words};
+use crate::board::{Spot, Told, WIDE, between, joined, tile, words};
 use crate::said::Voice;
 
 /// The battery inside its case: its left side and its width.
@@ -75,7 +75,7 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
         return marks;
     };
     if model.is_mode_odd() {
-        marks.extend(facts(voice, colours));
+        marks.extend(facts_at_top(voice, colours));
     }
     let whole = body(voice.high);
     let [x, y, w, h] = whole;
@@ -139,6 +139,32 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
     let down = vec![(now, y - 4.), (now, y + h + 4.)];
     marks.push(Mark::Line(down, Pen::dots(2., 7., colours.accent_over)));
     marks
+}
+
+/// The modes from full to empty in words, and what does not agree.
+pub fn told(voice: Voice) -> Option<Told> {
+    let model = voice.model;
+    (model.battery.as_ref()).and(model.levels())?;
+    let name = |mode: Option<Mode>| match mode {
+        Some(mode) => voice.mode(mode),
+        None => voice.say("Not known"),
+    };
+    let bands = model.bands();
+    let bands = bands.iter().filter(|it| it.from > it.to).map(|it| {
+        let sentence = if it.waits {
+            "{} from {}%, not now"
+        } else {
+            "{} from {}%"
+        };
+        voice.fill(sentence, &[&name(it.mode), &it.from.to_string()])
+    });
+    let facts = facts(voice).map(|(name, value)| format!("{name}: {value}"));
+    let odd = facts.into_iter().filter(|_| model.is_mode_odd());
+    Some(Told {
+        at: [0., 0., WIDE, high(voice.high)],
+        name: voice.say("Power mode at each charge"),
+        value: joined(bands.chain(odd)),
+    })
 }
 
 /// The part of one mode, with its picture and its name.
@@ -218,28 +244,34 @@ fn part(voice: Voice, band: &Band, chosen: bool, colours: &Palette, wide: Wide) 
 
 /// What is in force, what was picked, and what the levels do: said only if these are
 /// not the same.
-fn facts(voice: Voice, colours: &Palette) -> Vec<Mark> {
+fn facts(voice: Voice) -> [(String, String); 3] {
     let model = voice.model;
     let on = model.mode_on();
     let on = on.map_or_else(|| voice.say("Not known"), |it| voice.mode(it));
     let picked = model.modes.as_ref().map(|it| it.picked);
     let picked = picked.map_or_else(|| voice.say("Not known"), |it| voice.mode(it));
-    let facts = [
-        ("In force", on),
-        ("You picked", picked),
-        ("By charge", voice.by_charge()),
-    ];
-    let place = |(at, (name, value)): (usize, (&str, String))| {
+    [
+        (voice.say("In force"), on),
+        (voice.say("You picked"), picked),
+        (voice.say("By charge"), voice.by_charge()),
+    ]
+}
+
+fn facts_at_top(voice: Voice, colours: &Palette) -> Vec<Mark> {
+    let place = |(at, (name, value)): (usize, (String, String))| {
         let x = 18. + at as f32 * 176.5;
         let small = Letters::new(12., 400.);
         let large = Letters::new(15., 500.);
-        let name = voice.say(name);
         [
             words((x, 28.), From::Start, name, small, colours.ink_soft),
             words((x, 48.), From::Start, value, large, colours.ink),
         ]
     };
-    facts.into_iter().enumerate().flat_map(place).collect()
+    facts(voice)
+        .into_iter()
+        .enumerate()
+        .flat_map(place)
+        .collect()
 }
 
 #[cfg(test)]

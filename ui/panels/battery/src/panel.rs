@@ -105,8 +105,10 @@ struct DrawnField {
     off: bool,
     /// Its name and its help.
     words: Vec<String>,
-    /// The options of a choice, with whether each one sleeps.
-    offers: Vec<(String, bool)>,
+    /// Why it does not apply now.
+    why: Option<String>,
+    /// The options of a choice, with why each one sleeps, if it does.
+    offers: Vec<(String, Option<String>)>,
 }
 
 /// What only a new drawing can change: `Act::Follow` leaves tabs as they are, and the
@@ -114,14 +116,16 @@ struct DrawnField {
 #[derive(Clone, PartialEq, Default)]
 struct Drawn {
     fields: Vec<DrawnField>,
-    /// With what each is called, whether it sleeps, and its mark.
-    tabs: Vec<(TabId, Label, bool, bool)>,
+    /// With what each is called, why it sleeps, and its mark.
+    tabs: Vec<(TabId, Label, Option<String>, bool)>,
     /// The words of an open question and of its buttons.
     asks: String,
 }
 
 impl Drawn {
     fn of(view: &View, words: &Words) -> Self {
+        // The same label can have another reason later, so its words are kept.
+        let why = |it: Option<Label>| it.map(|it| words.text(it));
         let tabs = view.tabs.iter();
         let fields = view.fields.iter().map(|it| DrawnField {
             id: it.id,
@@ -131,10 +135,11 @@ impl Drawn {
                 .flatten()
                 .map(|it| words.text(it))
                 .collect(),
+            why: why(it.why),
             offers: match &it.control {
                 Control::Pick { options, .. } => options
                     .iter()
-                    .map(|it| (words.text(it.name), it.asleep))
+                    .map(|it| (words.text(it.name), why(it.why)))
                     .collect(),
                 _ => Vec::new(),
             },
@@ -142,7 +147,7 @@ impl Drawn {
         Self {
             fields: fields.collect(),
             tabs: tabs
-                .map(|it| (it.id, it.name, it.asleep.is_some(), it.marked))
+                .map(|it| (it.id, it.name, why(it.asleep), it.marked))
                 .collect(),
             asks: Self::question(view, words),
         }
@@ -165,9 +170,14 @@ impl Drawn {
         self.fields.iter().find(|it| it.id == id)
     }
 
-    /// Does this field offer the same in both? Its words may be others.
+    /// Does this field offer the same in both? Its words and its reasons may be others.
     fn is_same(&self, other: &Self, id: FieldId) -> bool {
-        let of = |all: &Self| all.field(id).map(|it| (it.off, it.offers.clone()));
+        let of = |all: &Self| {
+            let field = all.field(id)?;
+            let offers = field.offers.iter();
+            let offers = offers.map(|(name, why)| (name.clone(), why.is_some()));
+            Some((field.off, offers.collect::<Vec<_>>()))
+        };
         of(self) == of(other)
     }
 
@@ -931,7 +941,7 @@ impl Battery {
     fn battery_fields(&mut self, all: &mut Vec<Field>) {
         let range = place_of(&RANGES, &self.model.range);
         let period = place_of(&PERIODS, &self.model.period);
-        let mut moment = self.own(MOMENT, "History", FIRST, String::new(), true);
+        let mut moment = self.own(MOMENT, "Charge over time", FIRST, String::new(), true);
         moment.does = Some(self.words.label("now"));
         let sure = match self.model.sums() {
             Sums::Known(sum) => Some(self.voice().sure(sum.sure)),
@@ -953,7 +963,7 @@ impl Battery {
         look.view_only = true;
         let look = look.off(none);
         let mut apps = self
-            .own(APPS, "Energy by app", USED, String::new(), false)
+            .own(APPS, "Energy of each app", USED, String::new(), false)
             .off(none);
         apps.does = Some(self.words.label("done"));
         all.extend([look, apps]);
@@ -1078,22 +1088,26 @@ impl Battery {
                 Line::Low,
                 levels.low,
                 [LOW, LOW_ON, LOW_DOES],
-                "Low battery",
+                ["Low level", "Low battery", "At the low level"],
             ),
             (
                 Line::Critical,
                 levels.critical,
                 [CRITICAL, CRITICAL_ON, CRITICAL_DOES],
-                "Critical battery",
+                [
+                    "Critical level",
+                    "Critical battery",
+                    "At the critical level",
+                ],
             ),
         ];
         let modes = self.model.modes.is_some();
         let no_modes = (!modes).then(|| self.words.why(because!("Power modes are not available")));
-        for (line, level, [at, switched, does], name) in two {
+        for (line, level, [at, switched, does], [level_at, name, then]) in two {
             let voice = self.voice();
             let help = voice.starts(line, level.on);
             let tells = voice.does(line, level.does);
-            all.push(self.own(at, name, LEVELS, help, false));
+            all.push(self.own(at, level_at, LEVELS, help, false));
             let w = &mut self.words;
             let mut it = field(w, switched, name, on, switch(level.on));
             it.help = Some(w.keep(tells));
@@ -1112,7 +1126,7 @@ impl Battery {
                 _ => because!("Critical battery is off"),
             };
             let off = (!level.on).then(|| w.why(off));
-            let it = field(w, does, name, on, control).help(w, "What happens then");
+            let it = field(w, does, then, on, control).help(w, "What happens then");
             all.push(it.off(off));
         }
         self.reserve_fields(self.model.reserve(), all);
@@ -1128,11 +1142,11 @@ impl Battery {
         };
         let cannot = cannot.map(|it| self.words.keep_reason(it));
         let help = self.voice().reserve(None);
-        let it = self.own(RESERVE_AT, "Hibernate", LEVELS, help, false);
+        let it = self.own(RESERVE_AT, "Hibernating level", LEVELS, help, false);
         all.push(it.off(cannot));
         let w = &mut self.words;
         let is_on = reserve.is_some_and(|it| it.on);
-        let mut it = field(w, RESERVE_ON, "Hibernate", on, switch(is_on))
+        let mut it = field(w, RESERVE_ON, "Hibernate at a level", on, switch(is_on))
             .help(w, "Saves your work before it is empty")
             .off(cannot);
         if let Some(reserve) = reserve {

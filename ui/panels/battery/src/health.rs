@@ -9,7 +9,7 @@ use kit::tokens::{Hue, Palette};
 use kit::vessel::{hatched, number};
 use kit_core::desk::words::string;
 
-use crate::board::{Cut, GAP, HIGH, Spot, WIDE, in_two, tile, words};
+use crate::board::{Cut, GAP, HIGH, Spot, Told, WIDE, in_two, joined, tile, words};
 use crate::said::Voice;
 
 /// The measures of a picture.
@@ -56,15 +56,15 @@ pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> (Vec<Mark>, Vec<Cu
     let Some(battery) = &voice.model.battery else {
         return (marks, cuts);
     };
-    let count = battery.packs.len().max(1);
-    let high = (voice.high - GAP * (count - 1) as f32) / count as f32;
-    let size = if count == 1 { LARGE } else { SMALL };
+    let count = battery.packs.len();
+    let high = tile_high(voice, count);
+    let size = if count < 2 { LARGE } else { SMALL };
     let size = &Size {
         high: size.high * voice.high / HIGH,
         ..size
     };
     for (at, pack) in battery.packs.iter().enumerate() {
-        let area = [0., (high + GAP) * at as f32, WIDE, high];
+        let area = tile_at(at, high);
         marks.push(tile(area, colours));
         marks.extend(one(pack, area, size, colours, wide));
         let middle = area[1] + high / 2.;
@@ -73,6 +73,37 @@ pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> (Vec<Mark>, Vec<Cu
         cuts.extend(cut);
     }
     (marks, cuts)
+}
+
+/// How high the tile of each of so many is.
+fn tile_high(voice: Voice, count: usize) -> f32 {
+    let count = count.max(1) as f32;
+    (voice.high - GAP * (count - 1.)) / count
+}
+
+fn tile_at(at: usize, high: f32) -> Spot {
+    [0., (high + GAP) * at as f32, WIDE, high]
+}
+
+/// Each battery in words.
+pub fn told(voice: Voice) -> Vec<Told> {
+    let packs = voice.model.battery.as_ref().map(|it| &it.packs[..]);
+    let packs = packs.unwrap_or_default();
+    let high = tile_high(voice, packs.len());
+    let one = |(at, pack): (usize, &Pack)| Told {
+        at: tile_at(at, high),
+        name: match packs.len() {
+            1 => voice.say("Battery health"),
+            _ => voice.fill("Health of {}", &[&string(&pack.key)]),
+        },
+        value: joined([
+            health(pack).map_or_else(String::new, |it| {
+                voice.fill("Holds {}% of what it held new", &[&it.to_string()])
+            }),
+            joined(about(voice, pack)),
+        ]),
+    };
+    packs.iter().enumerate().map(one).collect()
 }
 
 fn one(
@@ -131,21 +162,14 @@ fn one(
     marks
 }
 
-/// What is known of it in words, beside its picture.
-fn facts(
-    voice: Voice,
-    pack: &Pack,
-    middle: f32,
-    size: &Size,
-    colours: &Palette,
-    wide: Wide,
-) -> (Vec<Mark>, Vec<Cut>) {
+/// What is known of it: the amounts, how often it was full, who made it and its number.
+fn about(voice: Voice, pack: &Pack) -> [String; 4] {
     let several = voice.model.has_several();
     let key = string(&pack.key);
     let serial = string(&pack.serial);
     let serial = match (serial.is_empty(), several) {
         (true, true) => String::new(),
-        (true, false) => key.clone(),
+        (true, false) => key,
         (_, true) => serial,
         (_, false) => voice.fill("{} · serial {}", &[&key, &serial]),
     };
@@ -158,16 +182,30 @@ fn facts(
         Some(cycles) => voice.fill("{} cycles", &[&cycles.to_string()]),
         None => voice.say("Cycles not known"),
     };
+    [amount, cycles, string(&pack.maker), serial]
+}
+
+/// The same in lines beside its picture.
+fn facts(
+    voice: Voice,
+    pack: &Pack,
+    middle: f32,
+    size: &Size,
+    colours: &Palette,
+    wide: Wide,
+) -> (Vec<Mark>, Vec<Cut>) {
+    let [amount, cycles, maker, serial] = about(voice, pack);
     let (soft, ink) = (colours.ink_soft, colours.ink);
     // The words, how they look, how high their line is, and the space over it.
     let mut lines = vec![
         (amount, Letters::new(22., 620.), 30., 0., ink),
         (cycles, Letters::new(17., 500.), 26., 6., ink),
-        (string(&pack.maker), Letters::new(14., 400.), 20., 16., soft),
+        (maker, Letters::new(14., 400.), 20., 16., soft),
         (serial, Letters::new(14., 400.), 20., 6., soft),
     ];
-    if several {
+    if voice.model.has_several() {
         lines[0].3 = 6.;
+        let key = string(&pack.key);
         lines.insert(0, (key, Letters::new(16., 500.), 24., 0., soft));
     }
     lines.retain(|it| !it.0.is_empty());

@@ -11,11 +11,11 @@ use frame::looks::{
 };
 use frame::{Looks, Meant};
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, div, px,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Stateful, Styled as _, Window, div, px,
 };
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
-use kit::declare::{Described, Kind as Told, Reports};
+use kit::declare::{Described, Kind as Is, Reports};
 use kit::head::Tile as HeadTile;
 use kit::lane::{self, Lane};
 use kit::page::Stand as Places;
@@ -37,7 +37,7 @@ use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
 
-use crate::board::{Cut, Spot, WIDE, high_in, struck, words};
+use crate::board::{Cut, Spot, Told, WIDE, high_in, joined, struck, words};
 use crate::ids::*;
 use crate::levels::{Boxed, fill, mode_sign, numbers, places, rows, seat};
 use crate::panel::{Battery, Pointed, does_at};
@@ -330,6 +330,17 @@ impl Battery {
         blocks
     }
 
+    /// The same in words.
+    fn lacks_told(&self) -> Option<Told> {
+        let lacks = self.lacks();
+        let names = lacks.iter().map(|it| self.words.say(it.0));
+        (!lacks.is_empty()).then(|| Told {
+            at: [0., 0., WIDE, lack_high(lacks.len())],
+            name: self.words.say("Not available here"),
+            value: joined(names),
+        })
+    }
+
     /// The tile that says what is missing, each struck through.
     fn lack_marks(&self, colours: &Palette) -> Vec<Mark> {
         let lacks = self.lacks();
@@ -435,14 +446,55 @@ fn tips(cuts: Vec<Cut>) -> impl Iterator<Item = AnyElement> {
     cuts.into_iter().enumerate().map(tip)
 }
 
+/// A drawing of the panel's own with what it says. That is put on it when it is drawn, and
+/// not before: a page may have no room, or lie behind a question, and is not told then.
+#[derive(IntoElement)]
+struct Spoken {
+    said: Described,
+    shape: Stateful<Div>,
+    /// Who hears of the hand on it, if it is a field.
+    reporter: Option<Reporter>,
+}
+
+impl RenderOnce for Spoken {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let reporter = self.reporter.as_ref();
+        let hand = reporter.map(|it| self.said.track(it));
+        self.said.put_on(self.shape.children(hand), reporter)
+    }
+}
+
+/// What a page says that only stands in its drawing, told where it is drawn.
+fn told(all: Vec<Told>) -> impl Iterator<Item = AnyElement> {
+    let one = |(at, it): (usize, Told)| {
+        let [x, y, w, h] = it.at;
+        let place = div().id(("told", at)).absolute().left(px(x)).top(px(y));
+        let said = Described::new(Is::Picture {
+            name: it.name.into(),
+            value: Some(it.value.into()),
+        });
+        let spoken = Spoken {
+            said,
+            shape: place.w(px(w)).h(px(h)),
+            reporter: None,
+        };
+        spoken.into_any_element()
+    };
+    all.into_iter().enumerate().map(one)
+}
+
 /// A picture that is a field: the hand takes it anywhere, and it says what it is.
-fn dragged(kind: Told, id: FieldId, asleep: Option<Reason>, to: &Reporter, it: Div) -> AnyElement {
+fn dragged(kind: Is, id: FieldId, asleep: Option<Reason>, to: &Reporter, it: Div) -> AnyElement {
     let said = Described::new(kind)
         .asleep(asleep)
         .reports(Reports::Press(Part::Field(id.0, On::Whole)))
         .with_picture(id.0);
-    let place = it.child(said.track(to)).id(("own", id.0));
-    said.put_on(place, Some(to)).into_any_element()
+    let spoken = Spoken {
+        said,
+        shape: it.id(("own", id.0)),
+        reporter: Some(to.clone()),
+    };
+    spoken.into_any_element()
 }
 
 impl Looks for Battery {
@@ -700,9 +752,18 @@ impl Looks for Battery {
                 };
                 let (marks, cuts) = energy::rows(voice, sum, place, colours, &wide);
                 let [_, _, w, h] = energy::apps_at(voice.high);
-                let value = Some(value);
+                // All of it, or what is looked at.
+                let value = match place.and_then(|place| sum.lines.get(place)) {
+                    Some(line) => voice.usage(line, sum.total),
+                    None => {
+                        let rows = sum.lines.iter().take(sum.rows);
+                        let rows = rows.map(|it| voice.usage(it, sum.total));
+                        rows.collect::<Vec<_>>().join("; ")
+                    }
+                };
+                let value = Some(value.into());
                 let place = drawn(marks, (w, h));
-                let place = dragged(Told::Picture { name, value }, id, asleep, reporter, place);
+                let place = dragged(Is::Picture { name, value }, id, asleep, reporter, place);
                 let both = div().relative().child(place);
                 both.children(tips(cuts)).into_any_element()
             }
@@ -742,7 +803,10 @@ impl Looks for Battery {
         let wide = measured(cx);
         let voice = self.voice();
         if engine.state() == PREFS {
-            return Drawing::new(self.lack_marks(colours)).into_any_element();
+            let place = div().relative().size_full();
+            let place = place.child(Drawing::new(self.lack_marks(colours)));
+            let told = told(self.lacks_told().into_iter().collect());
+            return place.children(told).into_any_element();
         }
         let Some(row) = self.here(engine.state()) else {
             return gpui::Empty.into_any_element();
@@ -752,6 +816,7 @@ impl Looks for Battery {
             cuts = cut;
             marks
         };
+        let mut says = Vec::new();
         let mut vessel = None;
         let marks = match (self.model.page, row) {
             (Sheet::Levels, _) => {
@@ -759,22 +824,32 @@ impl Looks for Battery {
                 levels::ground(voice, colours)
             }
             (Sheet::Used, _) => match self.model.sums() {
-                Sums::Known(sum) => energy::ground(voice, sum, colours, &wide),
+                Sums::Known(sum) => {
+                    says.push(energy::told(voice, sum));
+                    energy::ground(voice, sum, colours, &wide)
+                }
                 _ => Vec::new(),
             },
-            (Sheet::Health, _) => keep(health::ground(voice, colours, &wide)),
+            (Sheet::Health, _) => {
+                says = health::told(voice);
+                keep(health::ground(voice, colours, &wide))
+            }
             (_, Which::Battery) => {
                 let held = matches!(self.model.draft, Some(Draft::Moment(_)));
                 history::ground(voice, self.moment(), held, colours, &wide)
             }
-            (_, Which::Mode(mode)) => band::ground(voice, mode, colours, &wide),
+            (_, Which::Mode(mode)) => {
+                says.extend(band::told(voice));
+                band::ground(voice, mode, colours, &wide)
+            }
             (_, Which::Rest(_)) => {
+                says.extend(sleep::told(voice));
                 let lid = self.lid_shown(engine);
                 keep(sleep::ground(voice, lid, colours, &wide))
             }
         };
         let place = div().relative().size_full().child(Drawing::new(marks));
-        let place = place.children(vessel);
+        let place = place.children(vessel).children(told(says));
         place.children(tips(cuts)).into_any_element()
     }
 

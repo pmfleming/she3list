@@ -16,7 +16,7 @@ use kit::seam::Id;
 use kit::theme::mix;
 use kit::tokens::{Hue, Palette};
 
-use crate::board::{Cut, GAP, Spot, WIDE, in_two, struck, tile, words};
+use crate::board::{Cut, GAP, Spot, Told, WIDE, in_two, struck, tile, words};
 use crate::said::{LIDS, Voice};
 
 /// How high the tile of the lid is, and that of who keeps it awake.
@@ -282,6 +282,16 @@ pub fn ground(
         cuts = cut;
     }
     (marks, cuts)
+}
+
+/// The same in words, if somebody does.
+pub fn told(voice: Voice) -> Option<Told> {
+    let (app, why) = voice.blocker()?;
+    Some(Told {
+        at: [0., Places::of(voice).who, WIDE, WHO_HIGH],
+        name: voice.say("What keeps it awake"),
+        value: crate::board::joined([app, why]),
+    })
 }
 
 /// Who keeps the computer awake, and why.

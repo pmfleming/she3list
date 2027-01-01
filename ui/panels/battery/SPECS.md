@@ -293,6 +293,25 @@ The first of these: the countdown; lock or sleep under way; the battery being se
 being switched; something being saved; no answer; a failure; calibrating; an old reading;
 or else a sentence about the row and the tab.
 
+### What a screen reader is told
+
+Everything that stands on a page. A field is told with its name, its value and why it sleeps.
+What is only drawn is told as a picture with all its words, where it is drawn:
+
+| Name | What it says |
+|---|---|
+| Charge over time | how full it is and what it does, or the point that is looked at |
+| Charge | how full the battery with its levels is |
+| Energy used in all | the sum, and how sure it is |
+| Energy of each app | each bar with its name, its energy and its share, or the one that is looked at |
+| Battery health, or Health of BAT1 | what it still holds, the amounts, the cycles, who made it and its number |
+| Power mode at each charge | the modes from full to empty, and what does not agree |
+| What keeps it awake | the application and what it says of it |
+| Not available here | what is missing on this computer |
+
+No two things on a page have one name. So the number of a level is the *Low level*, its switch
+is *Low battery*, and what happens then is *At the low level*. These names are only told, not drawn.
+
 ## 2. What it needs, and what the daemons have
 
 Two daemons have what the panel shows. `bar-daemon` has the battery, the modes and sleep;
@@ -503,6 +522,7 @@ on the screen, the clock and what the owner did (`Onlooker`), and not by the gua
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
 | `battery.key.meant` | After news has taken away the field, the question or the row with the marker, or has changed what acting on it would ask for, no key asks the daemon for anything until the guard ends (section 1), but one that names its own target; and the line says why. | V |
 | `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. A field that is open and not changed by hand follows what the daemon tells; one that is left shows what holds now, not what held when it was opened. | V |
+| `battery.page.told` | After everything that can happen, what sleeps says why in a sentence of this panel, and a screen reader is told what is on the page and nothing else. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
 | `slider.grips.apart` | No place on a slider with several handles belongs to two of them, and every handle can be taken. | D P |
 | `slider.value.limits` | No hand moves a value beyond its limits. | D P |

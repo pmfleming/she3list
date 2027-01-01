@@ -14,7 +14,7 @@ use kit::chart::{
 use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, Palette};
 
-use crate::board::{Spot, WIDE, tile, words};
+use crate::board::{Spot, WIDE, joined, tile, words};
 use crate::ids::MOMENT;
 use crate::said::{Voice, hours};
 
@@ -113,6 +113,12 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
     let bars = model.bars().into_iter();
     let bars = bars.map(|it| (hours(it.from), hours(it.to), it.flow as f64 / 1000.));
     let looked = place.and_then(|place| model.spot(place));
+    // The place that is looked at, or how it stands now, and what is missing of the rest.
+    let value = match (&looked, &model.battery) {
+        (Some(spot), _) => voice.spot(spot),
+        (None, Some(battery)) => joined([voice.whole(battery), missing(voice)]),
+        (None, None) => String::new(),
+    };
     let looked = looked.map(|spot| match spot {
         Moment::Point { ago, percent, .. } => Looked {
             at: (hours(ago), f64::from(percent)),
@@ -129,12 +135,8 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
     });
     let mut data = ChartData {
         id: MOMENT.0,
-        name: voice.say("History").into(),
-        value: model
-            .battery
-            .as_ref()
-            .map_or_else(String::new, |it| voice.whole(it))
-            .into(),
+        name: voice.say("Charge over time").into(),
+        value: value.into(),
         points,
         across: (hours(model.width()), 0.),
         up: Some((0., 100.)),
@@ -245,6 +247,17 @@ pub fn is_on(voice: Voice, y: f32) -> bool {
     y > 0. && y < size(voice).1 - FOOT + 16.
 }
 
+/// What is said in the place of a history that is not there. What nobody has told is not
+/// nothing. Empty if it is there.
+fn missing(voice: Voice) -> String {
+    voice.say(match voice.model.recorded() {
+        Recorded::Known => return String::new(),
+        Recorded::Nothing => "Nothing recorded yet",
+        Recorded::Reading => "Reading the history",
+        Recorded::NotKnown => "The history is not known",
+    })
+}
+
 /// The tile, and the line over the picture. `held` says that the place is in the hand.
 pub fn ground(
     voice: Voice,
@@ -342,15 +355,8 @@ pub fn ground(
     let by = (room / wide(&text, FLOW)).min(1.);
     let letters = Letters::new(FLOW.size * by, FLOW.weight);
     marks.push(words((x, 39.), From::Start, text, letters, ink));
-    // What nobody has told is not nothing.
-    let says = match model.recorded() {
-        Recorded::Known => None,
-        Recorded::Nothing => Some("Nothing recorded yet"),
-        Recorded::Reading => Some("Reading the history"),
-        Recorded::NotKnown => Some("The history is not known"),
-    };
-    if let Some(says) = says {
-        let says = voice.say(says);
+    let says = missing(voice);
+    if !says.is_empty() {
         let at = (CHART.0 + 210., CHART.1 + size(voice).1 / 4.);
         let letters = Letters::new(12., 500.);
         marks.push(words(at, From::Middle, says, letters, colours.ink_soft));

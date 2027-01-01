@@ -7,7 +7,7 @@ use kit::chart::{From, Letters, Mark, Paint, Wide};
 use kit::letters::first;
 use kit::tokens::{Hue, Palette, radius};
 
-use crate::board::{Cut, Spot, WIDE, in_two, on_tile, tile, words};
+use crate::board::{Cut, Spot, Told, WIDE, in_two, joined, on_tile, tile, words};
 use crate::said::Voice;
 
 const TOP: Spot = [0., 0., WIDE, 64.];
@@ -40,11 +40,24 @@ pub fn at(y: f32, rows: usize, page: f32) -> Option<usize> {
     (at >= 0. && at < rows as f32).then_some(at as usize)
 }
 
+fn total(voice: Voice, sum: &Sum) -> String {
+    voice.fill("≈ {} Wh", &[&voice.finely(sum.total)])
+}
+
+/// The sum in words.
+pub fn told(voice: Voice, sum: &Sum) -> Told {
+    Told {
+        at: [18., 12., 270., 40.],
+        name: voice.say("Energy used in all"),
+        value: joined([total(voice, sum), voice.sure(sum.sure)]),
+    }
+}
+
 /// The sum, how sure it is, and the tile of the list.
 pub fn ground(voice: Voice, sum: &Sum, colours: &Palette, wide: Wide) -> Vec<Mark> {
     let clay = Hue::Clay.rgba();
     let letters = Letters::new(26., 620.);
-    let all = voice.fill("≈ {} Wh", &[&voice.finely(sum.total)]);
+    let all = total(voice, sum);
     let mut x = 18. + wide(&all, letters) + 14.;
     let mut marks = vec![
         tile(TOP, colours),
