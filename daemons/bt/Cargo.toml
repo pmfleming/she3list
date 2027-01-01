@@ -13,6 +13,7 @@ aes = "0.9"
 anyhow = "1"
 async-trait = "0.1"
 bluer = { version = "0.17", features = ["bluetoothd", "l2cap", "rfcomm", "serde"] }
+bt-api = { path = "../../api/bt" }
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 hex = "0.4"

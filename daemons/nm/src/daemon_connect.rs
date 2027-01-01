@@ -2,152 +2,123 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use nm_api::events::{Attempt, ConnectEvent, ConnectFailed, Data, Event};
+use nm_api::params::ConnectTargetParams;
+use nm_api::registry::Stream;
+use nm_api::replies::Started;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
-use crate::application::{Application, ConnectEvent, ConnectOutcome, ConnectRequest};
-use crate::daemon_event::{
-    emit_json_event, emit_json_event_nonfatal, event_value, started_response,
-};
+use crate::application::{Application, ConnectOutcome, ConnectRequest, ConnectStep};
+use crate::daemon_event::{publish, request_event, send, started};
 use crate::daemon_runtime::{ConnectAttemptKey, DaemonRuntime, TaskKind};
-use crate::error::{DomainError, ErrorOperation, ErrorReport};
+use crate::error::{DomainError, ErrorCodeExt, ErrorOperation, ErrorReport};
 use crate::model::{
-    ConnectPhase, ConnectTargetIdentity, EnterpriseAuth, WepKeyType, WifiConnectTarget,
-    connect_target_for_network_key,
+    ConnectPhase, ConnectTargetIdentity, ConnectTargetIdentityExt, WepKeyType, WifiConnectTarget,
+    WifiConnectTargetExt, connect_target_for_network_key,
 };
 use crate::nm::Nm;
-use crate::protocol::{Method, Stream};
 
-const STREAM: Stream = Stream::WifiConnect;
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DbusConnectTargetParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) remember: Option<bool>,
-    #[serde(default)]
-    key: Option<String>,
-    #[serde(default)]
-    target: Option<WifiConnectTarget>,
-    #[serde(default)]
+/// Builds a request around an exact target, for callers that resolved the
+/// network themselves rather than through an opaque network key.
+pub(crate) fn connect_target_params(
+    target: WifiConnectTarget,
     password: Option<String>,
-    #[serde(default)]
     wep_key_type: Option<WepKeyType>,
-    #[serde(default)]
-    enterprise_identity: Option<String>,
-    #[serde(default)]
-    enterprise: Option<EnterpriseAuth>,
+) -> ConnectTargetParams {
+    ConnectTargetParams {
+        target: Some(target),
+        password,
+        wep_key_type,
+        ..ConnectTargetParams::default()
+    }
 }
 
-impl DbusConnectTargetParams {
-    /// Builds a request around an exact target, for callers that resolved the
-    /// network themselves rather than through an opaque network key.
-    pub(crate) fn for_target(
-        target: WifiConnectTarget,
-        password: Option<String>,
-        wep_key_type: Option<WepKeyType>,
-    ) -> Self {
-        Self {
-            remember: None,
-            key: None,
-            target: Some(target),
-            password,
-            wep_key_type,
-            enterprise_identity: None,
-            enterprise: None,
+fn validated_identity(params: &ConnectTargetParams) -> Result<ConnectTargetIdentity> {
+    match (&params.key, &params.target) {
+        (Some(key), None) => {
+            let target = connect_target_for_network_key(key, None)?;
+            Ok(ConnectTargetIdentity::from_target(&target, Some(key)))
         }
-    }
-
-    fn validated_identity(&self) -> Result<ConnectTargetIdentity> {
-        match (&self.key, &self.target) {
-            (Some(key), None) => {
-                let target = connect_target_for_network_key(key, None)?;
-                Ok(ConnectTargetIdentity::from_target(&target, Some(key)))
-            }
-            (None, Some(target)) => {
-                target.validate()?;
-                Ok(ConnectTargetIdentity::from_target(target, None))
-            }
-            (Some(_), Some(_)) => {
-                bail!("connect request must provide either key or target, not both")
-            }
-            (None, None) => bail!("connect request must provide key or target"),
+        (None, Some(target)) => {
+            target.validate()?;
+            Ok(ConnectTargetIdentity::from_target(target, None))
         }
-    }
-
-    fn attempt_key(&self, identity: &ConnectTargetIdentity) -> Result<ConnectAttemptKey> {
-        let identity = identity.network_key.clone().unwrap_or_else(|| {
-            format!(
-                "{}:{}:{}",
-                identity.ssid_hex,
-                identity.device_iface.as_deref().unwrap_or_default(),
-                identity.bssid.as_deref().unwrap_or_default()
-            )
-        });
-        let supplied_credentials = self.password.is_some() || self.enterprise.is_some();
-        let credential_material = serde_json::to_vec(self)?;
-        Ok(ConnectAttemptKey::new(
-            identity,
-            &credential_material,
-            supplied_credentials,
-        ))
-    }
-
-    fn into_request(self, nm: &Nm) -> Result<ConnectRequest> {
-        if let Some(mut target) = self.target {
-            if self.remember.is_some() {
-                target.profile.remember = self.remember;
-            }
-            return Ok(ConnectRequest::single(
-                target,
-                self.password,
-                self.wep_key_type,
-            ));
+        (Some(_), Some(_)) => {
+            bail!("connect request must provide either key or target, not both")
         }
-        let enterprise_identity = self.enterprise_identity.or_else(|| {
-            self.enterprise
-                .as_ref()
-                .and_then(|enterprise| enterprise.identity.clone())
-        });
-        let mut request = Application::new(nm).connect_request_for_key(
-            self.key.as_deref().unwrap_or_default(),
-            self.password,
-            self.wep_key_type,
-            enterprise_identity,
-        )?;
+        (None, None) => bail!("connect request must provide key or target"),
+    }
+}
+
+fn attempt_key(
+    params: &ConnectTargetParams,
+    identity: &ConnectTargetIdentity,
+) -> Result<ConnectAttemptKey> {
+    let identity = identity.network_key.clone().unwrap_or_else(|| {
+        format!(
+            "{}:{}:{}",
+            identity.ssid_hex,
+            identity.device_iface.as_deref().unwrap_or_default(),
+            identity.bssid.as_deref().unwrap_or_default()
+        )
+    });
+    let supplied_credentials = params.password.is_some() || params.enterprise.is_some();
+    let credential_material = serde_json::to_vec(params)?;
+    Ok(ConnectAttemptKey::new(
+        identity,
+        &credential_material,
+        supplied_credentials,
+    ))
+}
+
+fn connect_request(params: ConnectTargetParams, nm: &Nm) -> Result<ConnectRequest> {
+    if let Some(mut target) = params.target {
+        if params.remember.is_some() {
+            target.profile.remember = params.remember;
+        }
+        return Ok(ConnectRequest::single(
+            target,
+            params.password,
+            params.wep_key_type,
+        ));
+    }
+    let enterprise_identity = params.enterprise_identity.or_else(|| {
+        params
+            .enterprise
+            .as_ref()
+            .and_then(|enterprise| enterprise.identity.clone())
+    });
+    let mut request = Application::new(nm).connect_request_for_key(
+        params.key.as_deref().unwrap_or_default(),
+        params.password,
+        params.wep_key_type,
+        enterprise_identity,
+    )?;
+    for candidate in std::iter::once(&mut request.candidate).chain(&mut request.alternatives) {
+        candidate.target.profile.remember = params.remember;
+    }
+    if let Some(enterprise) = params.enterprise {
         for candidate in std::iter::once(&mut request.candidate).chain(&mut request.alternatives) {
-            candidate.target.profile.remember = self.remember;
+            let mut enterprise = enterprise.clone();
+            enterprise.key_mgmt = enterprise
+                .key_mgmt
+                .or_else(|| candidate.target.enterprise.take()?.key_mgmt);
+            candidate.target.enterprise = Some(enterprise);
         }
-        if let Some(enterprise) = self.enterprise {
-            for candidate in
-                std::iter::once(&mut request.candidate).chain(&mut request.alternatives)
-            {
-                let mut enterprise = enterprise.clone();
-                enterprise.key_mgmt = enterprise
-                    .key_mgmt
-                    .or_else(|| candidate.target.enterprise.take()?.key_mgmt);
-                candidate.target.enterprise = Some(enterprise);
-            }
-        }
-        Ok(request)
     }
+    Ok(request)
 }
 
 pub(crate) fn start_connect_target(
     runtime: &Arc<DaemonRuntime>,
-    params: DbusConnectTargetParams,
+    params: ConnectTargetParams,
     owner: Option<String>,
     emitter: SignalEmitter<'static>,
-) -> Result<Value> {
-    let requested_identity = params
-        .validated_identity()
-        .map_err(connect_validation_error)?;
+) -> Result<Started> {
+    let requested_identity = validated_identity(&params).map_err(connect_validation_error)?;
     let target_ssid = requested_identity.ssid_bytes.clone();
     let attempt = runtime.begin_connect_attempt(
-        params
-            .attempt_key(&requested_identity)
-            .map_err(connect_validation_error)?,
+        attempt_key(&params, &requested_identity).map_err(connect_validation_error)?,
     )?;
     let target_display = crate::model::display_ssid(&target_ssid);
     let network_key = params.key.clone();
@@ -195,13 +166,11 @@ pub(crate) fn start_connect_target(
         ssid = %target_display,
         "accepted correlated Wi-Fi connection request"
     );
-    started_response(
-        Method::WifiConnectTarget,
-        STREAM,
-        &request_id,
+    Ok(started(
+        Stream::WifiConnect,
+        request_id,
         "Wi-Fi connection started; listen for Event('wifi.connect', event_json) signals",
-        json!({}),
-    )
+    ))
 }
 
 fn connect_validation_error(error: anyhow::Error) -> anyhow::Error {
@@ -213,41 +182,51 @@ fn connect_validation_error(error: anyhow::Error) -> anyhow::Error {
 fn run_connect_worker(
     nm: &Nm,
     request_id: &str,
-    params: DbusConnectTargetParams,
+    params: ConnectTargetParams,
     cancel_flag: &AtomicBool,
     emitter: &SignalEmitter<'static>,
     terminal_runtime: &Weak<DaemonRuntime>,
     terminal_owner: Option<&str>,
 ) -> Result<ConnectOutcome> {
-    let request = params.into_request(nm)?;
-    Application::new(nm).connect(&request, Some(cancel_flag), |event| {
-        emit_connect_event(emitter, request_id, event, terminal_runtime, terminal_owner)
+    let request = connect_request(params, nm)?;
+    Application::new(nm).connect(&request, Some(cancel_flag), |step| {
+        emit_connect_step(emitter, request_id, step, terminal_runtime, terminal_owner)
     })
 }
 
-fn emit_connect_event(
+fn emit_connect_step(
     emitter: &SignalEmitter<'static>,
     request_id: &str,
-    event: &ConnectEvent,
+    step: &ConnectStep,
     terminal_runtime: &Weak<DaemonRuntime>,
     terminal_owner: Option<&str>,
 ) -> Result<()> {
-    let (name, data) = connect_event_payload(request_id, event);
-    let terminal = matches!(name, "succeeded" | "failed" | "cancelled");
+    log_connect_step(request_id, step);
+    let event = request_event(request_id, connect_event(step));
     // Publish recovery/portal proof before notifying clients that may immediately
     // prepare a portal intent or recover a missed event.
-    if let Some(runtime) = terminal_runtime.upgrade() {
-        let event = event_value(STREAM, Some(request_id), name, data);
-        if terminal {
-            emit_retained_connect_terminal(&runtime, emitter, request_id, terminal_owner, event);
-            return Ok(());
-        }
-        if let Some(stored) = runtime.store_connect_progress(request_id, terminal_owner, event) {
-            return crate::daemon_event::emit_prepared_event(emitter, STREAM, stored);
-        }
+    let Some(runtime) = terminal_runtime.upgrade() else {
+        return send(emitter, event);
+    };
+    if is_terminal(&event) {
+        emit_retained_connect_terminal(&runtime, emitter, request_id, terminal_owner, event);
         return Ok(());
     }
-    emit_json_event(emitter, STREAM, Some(request_id), name, data)
+    match runtime.store_connect_progress(request_id, terminal_owner, event) {
+        Some(stored) => send(emitter, stored),
+        None => Ok(()),
+    }
+}
+
+fn is_terminal(event: &Event) -> bool {
+    matches!(
+        event.data,
+        Data::WifiConnect(
+            ConnectEvent::Succeeded { .. }
+                | ConnectEvent::Failed(_)
+                | ConnectEvent::Cancelled { .. }
+        )
+    )
 }
 
 /// Normal completion and worker failure must publish the same retained proof.
@@ -257,50 +236,27 @@ fn emit_retained_connect_terminal(
     emitter: &SignalEmitter<'static>,
     request_id: &str,
     owner: Option<&str>,
-    event: Value,
+    event: Event,
 ) {
-    let stored =
-        runtime.store_terminal_result(request_id, owner.map(ToString::to_string), STREAM, event);
+    let stored = runtime.store_terminal_result(request_id, owner.map(ToString::to_string), event);
     if let Some(stored) = stored
-        && let Err(error) = crate::daemon_event::emit_prepared_event(emitter, STREAM, stored)
+        && let Err(error) = send(emitter, stored)
     {
         tracing::warn!(%error, "could not deliver retained connection terminal");
     }
 }
 
-fn connect_event_payload(request_id: &str, event: &ConnectEvent) -> (&'static str, Value) {
-    let (name, phase, target, mut data) = match event {
-        ConnectEvent::Started {
-            phase,
-            target,
-            message,
-        } => ("started", phase, target, json!({ "message": message })),
-        ConnectEvent::Progress {
-            phase,
-            target,
-            message,
-            candidate,
-            previous_reason,
-        } => (
-            "progress",
-            phase,
-            target,
-            json!({
-                "message": message,
-                "candidate": candidate,
-                "previous_reason": previous_reason,
-            }),
-        ),
-        ConnectEvent::Finished {
-            phase,
-            target,
+fn log_connect_step(request_id: &str, step: &ConnectStep) {
+    match step {
+        ConnectStep::Started { .. } | ConnectStep::Progress { .. } => {}
+        ConnectStep::Finished {
             outcome: ConnectOutcome::Succeeded(result),
+            ..
         } => {
             let connectivity_state = result
                 .connectivity
                 .as_ref()
-                .map(|status| status.state)
-                .unwrap_or("unavailable");
+                .map_or("unavailable", |status| status.state.as_str());
             let connectivity_code = result.connectivity.as_ref().map(|status| status.code);
             tracing::info!(
                 %request_id,
@@ -310,53 +266,95 @@ fn connect_event_payload(request_id: &str, event: &ConnectEvent) -> (&'static st
                 suggest_open_portal = result.suggest_open_portal,
                 "emitting correlated Wi-Fi connection success"
             );
-            ("succeeded", phase, target, json!({ "result": result }))
         }
-        ConnectEvent::Finished {
+        ConnectStep::Finished {
+            outcome: ConnectOutcome::Failed { result, error },
+            ..
+        } => tracing::warn!(
+            %request_id,
+            ssid = %result.ssid,
+            reason = ?result.reason,
+            code = ?error.code,
+            "emitting correlated Wi-Fi connection failure"
+        ),
+        ConnectStep::Cancelled { .. }
+        | ConnectStep::Finished {
+            outcome: ConnectOutcome::Cancelled { .. },
+            ..
+        } => {
+            tracing::info!(%request_id, "emitting correlated Wi-Fi connection cancellation");
+        }
+    }
+}
+
+fn connect_event(step: &ConnectStep) -> ConnectEvent {
+    match step {
+        ConnectStep::Started {
+            phase,
+            target,
+            message,
+        } => ConnectEvent::Started {
+            phase: *phase,
+            target: (*target).clone(),
+            message: message.to_string().into(),
+        },
+        ConnectStep::Progress {
+            phase,
+            target,
+            message,
+            candidate,
+            previous_reason,
+        } => ConnectEvent::Progress {
+            phase: *phase,
+            target: (*target).clone(),
+            message: message.to_string().into(),
+            candidate: candidate.cloned(),
+            previous_reason: *previous_reason,
+        },
+        ConnectStep::Finished {
+            phase,
+            target,
+            outcome: ConnectOutcome::Succeeded(result),
+        } => ConnectEvent::Succeeded {
+            phase: *phase,
+            target: (*target).clone(),
+            result: Box::new(result.clone()),
+        },
+        ConnectStep::Finished {
             phase,
             target,
             outcome: ConnectOutcome::Failed { result, error },
         } => {
-            tracing::warn!(
-                %request_id,
-                ssid = %result.ssid,
-                reason = ?result.reason,
-                code = ?error.code,
-                "emitting correlated Wi-Fi connection failure"
-            );
-            (
-                "failed",
-                phase,
-                target,
-                json!({
-                    "result": result,
-                    "reason": result.reason,
-                    "message": result.message,
-                    "code": error.code,
-                    "details": error.api_details(),
-                }),
-            )
+            let mut failure = error.failure();
+            failure.message = result.message.clone();
+            ConnectEvent::Failed(Box::new(ConnectFailed {
+                phase: *phase,
+                target: (*target).clone(),
+                reason: result.reason,
+                failure,
+                attempt: Attempt::Tried {
+                    result: Box::new(result.clone()),
+                },
+            }))
         }
-        ConnectEvent::Cancelled {
+        ConnectStep::Cancelled {
             phase,
             target,
             message,
         }
-        | ConnectEvent::Finished {
+        | ConnectStep::Finished {
             phase,
             target,
             outcome: ConnectOutcome::Cancelled { message },
-        } => {
-            tracing::info!(%request_id, "emitting correlated Wi-Fi connection cancellation");
-            ("cancelled", phase, target, json!({ "message": message }))
-        }
-    };
-    data["request_id"] = json!(request_id);
-    data["phase"] = json!(phase);
-    data["target"] = json!(target);
-    (name, data)
+        } => ConnectEvent::Cancelled {
+            phase: *phase,
+            target: (*target).clone(),
+            message: message.clone().into(),
+        },
+    }
 }
 
+/// The failure of an attempt that never reached an access point.
 fn emit_connect_failure(
     emitter: &SignalEmitter<'static>,
     request_id: &str,
@@ -365,56 +363,55 @@ fn emit_connect_failure(
     terminal_runtime: &Weak<DaemonRuntime>,
     terminal_owner: Option<&str>,
 ) {
-    let data = json!({
-        "request_id": request_id,
-        "phase": ConnectPhase::Failed,
-        "target": target,
-        "reason": report.code.connect_reason(),
-        "recovery_prompt": report.code.connect_reason().and_then(crate::model::prompts::recovery),
-        "code": report.code,
-        "message": report.message,
-        "details": report.api_details(),
-    });
+    let reason = report.code.connect_reason();
+    let event = request_event(
+        request_id,
+        ConnectEvent::Failed(Box::new(ConnectFailed {
+            phase: ConnectPhase::Failed,
+            target: target.clone(),
+            reason,
+            failure: report.failure(),
+            attempt: Attempt::NotTried {
+                recovery_prompt: reason
+                    .and_then(crate::model::prompts::recovery)
+                    .map(Box::new),
+            },
+        })),
+    );
     if let Some(runtime) = terminal_runtime.upgrade() {
-        emit_retained_connect_terminal(
-            &runtime,
-            emitter,
-            request_id,
-            terminal_owner,
-            event_value(STREAM, Some(request_id), "failed", data),
-        );
+        emit_retained_connect_terminal(&runtime, emitter, request_id, terminal_owner, event);
     } else {
-        emit_json_event_nonfatal(emitter, STREAM, Some(request_id), "failed", data);
+        publish(emitter, event);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectEvent, ConnectOutcome, ConnectPhase, ConnectTargetIdentity, connect_event_payload,
+        ConnectOutcome, ConnectPhase, ConnectStep, ConnectTargetIdentity, connect_event,
+        connect_request, connect_target_params, request_event, validated_identity,
     };
     use crate::error::{DomainError, ErrorOperation, ErrorReport};
     use crate::model::{
-        ConnectEnginePath, ConnectFailureReason, ConnectResult, WifiConnectTarget,
-        example_connect_target,
+        ConnectEnginePath, ConnectFailureReason, ConnectResult, ConnectResultExt,
+        ConnectTargetIdentityExt, WifiConnectTarget, example_connect_target,
     };
     use serde_json::json;
 
     #[test]
     fn target_validation_rejects_ambiguous_missing_and_invalid_selectors() -> anyhow::Result<()> {
-        let mut params =
-            super::DbusConnectTargetParams::for_target(example_connect_target(false), None, None);
-        assert_eq!(params.validated_identity()?.ssid_bytes, b"Example");
+        let mut params = connect_target_params(example_connect_target(false), None, None);
+        assert_eq!(validated_identity(&params)?.ssid_bytes, b"Example");
         params.key = Some("ssid-hex:4578616d706c65".into());
-        assert!(params.validated_identity().is_err());
+        assert!(validated_identity(&params).is_err());
         params.target = None;
-        assert_eq!(params.validated_identity()?.ssid_bytes, b"Example");
+        assert_eq!(validated_identity(&params)?.ssid_bytes, b"Example");
         for malformed in ["zz", "4", "457", "4é5"] {
             params.key = Some(format!("ssid-hex:{malformed}"));
-            assert!(params.validated_identity().is_err(), "{malformed}");
+            assert!(validated_identity(&params).is_err(), "{malformed}");
         }
         params.key = None;
-        assert!(params.validated_identity().is_err());
+        assert!(validated_identity(&params).is_err());
         for invalid in [
             json!({"ssid": "Example", "bssid": "not-a-mac"}),
             json!({"ssid": "x".repeat(33), "ssid_bytes": vec![b'x'; 33]}),
@@ -454,7 +451,7 @@ mod tests {
         for (name, event, mut expected) in [
             (
                 "started",
-                ConnectEvent::Started {
+                ConnectStep::Started {
                     phase,
                     target: &target,
                     message,
@@ -463,7 +460,7 @@ mod tests {
             ),
             (
                 "progress",
-                ConnectEvent::Progress {
+                ConnectStep::Progress {
                     phase,
                     target: &target,
                     message,
@@ -474,7 +471,7 @@ mod tests {
             ),
             (
                 "cancelled",
-                ConnectEvent::Cancelled {
+                ConnectStep::Cancelled {
                     phase,
                     target: &target,
                     message: message.into(),
@@ -483,7 +480,7 @@ mod tests {
             ),
             (
                 "cancelled",
-                ConnectEvent::Finished {
+                ConnectStep::Finished {
                     phase,
                     target: &target,
                     outcome: &cancelled,
@@ -492,7 +489,7 @@ mod tests {
             ),
             (
                 "succeeded",
-                ConnectEvent::Finished {
+                ConnectStep::Finished {
                     phase: ConnectPhase::Connected,
                     target: &target,
                     outcome: &success,
@@ -501,7 +498,7 @@ mod tests {
             ),
             (
                 "failed",
-                ConnectEvent::Finished {
+                ConnectStep::Finished {
                     phase: ConnectPhase::Failed,
                     target: &target,
                     outcome: &failure,
@@ -509,17 +506,15 @@ mod tests {
                 failure_data,
             ),
         ] {
-            expected["request_id"] = json!("connect-test");
             expected["target"] = json!(target);
             expected["phase"] = json!(match name {
                 "succeeded" => ConnectPhase::Connected,
                 "failed" => ConnectPhase::Failed,
                 _ => phase,
             });
-            assert_eq!(
-                connect_event_payload("connect-test", &event),
-                (name, expected)
-            );
+            let event = request_event("connect-test", connect_event(&event)).into_value();
+            assert_eq!(event["request_id"], "connect-test");
+            assert_eq!((&event["event"], &event["data"]), (&json!(name), &expected));
         }
     }
 
@@ -529,12 +524,12 @@ mod tests {
         let networks = fake
             .nm
             .network_entries_for_access_points(fake.nm.list_all_access_points()?)?;
-        let params = serde_json::from_value::<super::DbusConnectTargetParams>(json!({
+        let params = serde_json::from_value::<super::ConnectTargetParams>(json!({
             "key": networks[0].key,
             "remember": false,
             "enterprise": {"identity": "alice", "domain_suffix_match": "example.test"}
         }))?;
-        let request = params.into_request(&fake.nm)?;
+        let request = connect_request(params, &fake.nm)?;
         let enterprise = request
             .candidate
             .target

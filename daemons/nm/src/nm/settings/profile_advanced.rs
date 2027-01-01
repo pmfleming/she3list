@@ -3,16 +3,16 @@
 //! optimistic-concurrency token that stops a stale editor overwriting a
 //! profile someone else changed.
 
+use crate::model::{
+    ProfileEnterpriseSettings, ProfileEnterpriseUpdate, SecretFlags, SecretFlagsExt, WifiBand,
+    WifiBandExt, WifiProfileAdvancedUpdate,
+};
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use zbus::{DynamicType, OwnedVariant, Variant};
 
 use crate::error::{DomainError, ErrorOperation};
-use crate::model::{
-    ProfileEnterpriseSettings, ProfileEnterpriseUpdate, SecretFlags, WifiBand,
-    WifiProfileAdvancedUpdate,
-};
 use crate::variant::{
     ConnectionSettings, insert_optional_value, insert_optional_values, owned_value, setting,
     setting_strings as strings, setting_text,
@@ -418,7 +418,7 @@ fn secret_flags(section: &HashMap<String, OwnedVariant>, key: &str) -> SecretFla
 mod tests {
     use super::{apply_advanced, check_expected_version, profile_version, validate_mode};
     use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
-    use crate::model::{ProfileEnterpriseUpdate, WifiBand, WifiProfileAdvancedUpdate};
+    use crate::model::{ProfileEnterpriseUpdate, WifiBand, WifiBandExt, WifiProfileAdvancedUpdate};
     use crate::variant::{ConnectionSettings, owned_value, setting, value_map};
     use serde_json::json;
 
@@ -497,6 +497,7 @@ mod tests {
                 crate::nm::wifi_settings::apply_target_connection_metadata(
                     &mut changed,
                     &crate::model::example_connect_target(false),
+                    None,
                 )
                 .is_err(),
                 "activation validates effective saved privacy too"

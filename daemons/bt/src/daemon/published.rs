@@ -1,22 +1,15 @@
 //! Atomic full-state publication. These revisions are not delivery sequences.
-use serde::Serialize;
-use serde_json::{Value, json};
+use bt_api::model::Watermark;
 use tokio::sync::watch;
 
 pub(super) const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct Watermark {
-    epoch: String,
-    revision: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    previous_epoch: Option<String>,
-}
-
 #[derive(Clone, PartialEq)]
 pub(super) struct Published<T> {
     pub(super) value: T,
-    watermark: Watermark,
+    /// It goes with every answer, a refusal too: an old unavailable read must not
+    /// invalidate a newer available observation.
+    pub(super) watermark: Watermark,
 }
 
 impl<T> Published<T> {
@@ -31,15 +24,16 @@ impl<T> Published<T> {
         }
     }
 
-    pub(super) fn watermark(&self) -> Value {
-        json!(self.watermark)
-    }
-
-    // Errors carry ordering metadata too: an old unavailable read must not
-    // invalidate a newer available observation. Existing error identity stays put.
-    pub(super) fn stamp(&self, mut response: Value) -> Value {
-        response["data"]["state"] = self.watermark();
-        response
+    #[cfg(test)]
+    pub(super) fn marked(value: T, epoch: &str, revision: u64, before: Option<&str>) -> Self {
+        Self {
+            value,
+            watermark: Watermark {
+                epoch: epoch.into(),
+                revision,
+                previous_epoch: before.map(str::to_owned),
+            },
+        }
     }
 }
 
@@ -65,59 +59,43 @@ impl<T: PartialEq> Published<T> {
     }
 }
 
-impl Published<Value> {
-    pub(super) fn response(&self) -> Value {
-        self.stamp(self.value.clone())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn captured_reads_and_coalesced_watches_keep_their_own_watermark() {
-        let (sender, mut receiver) =
-            watch::channel(Published::new(json!({"ok": true, "data": {"n": 0}})));
-        let before = receiver.borrow_and_update().response();
-        Published::update(&sender, json!({"ok": true, "data": {"n": 0}}));
+        let (sender, mut receiver) = watch::channel(Published::new(0));
+        let before = receiver.borrow_and_update().clone();
+        Published::update(&sender, 0);
         assert!(!receiver.has_changed().unwrap());
         for n in 1..=3 {
-            Published::update(&sender, json!({"ok": true, "data": {"n": n}}));
+            Published::update(&sender, n);
         }
-        let latest = receiver.borrow_and_update().response();
-        assert_eq!(before["data"]["n"], 0);
-        assert_eq!(before["data"]["state"]["revision"], 1);
-        assert_eq!(latest["data"]["n"], 3);
-        assert_eq!(latest["data"]["state"]["revision"], 4);
-        assert_eq!(
-            latest["data"]["state"]["epoch"],
-            before["data"]["state"]["epoch"]
-        );
-        assert_eq!(sender.subscribe().borrow().response(), latest);
-        assert_eq!(sender.borrow().response(), latest);
+        let latest = receiver.borrow_and_update().clone();
+        assert_eq!((before.value, before.watermark.revision), (0, 1));
+        assert_eq!((latest.value, latest.watermark.revision), (3, 4));
+        assert_eq!(latest.watermark.epoch, before.watermark.epoch);
+        assert!(*sender.subscribe().borrow() == latest);
+        assert!(*sender.borrow() == latest);
     }
 
     #[test]
     fn errors_rollover_and_new_publishers_never_reuse_state_identity() {
-        let initial = Published::new(crate::api::error("snapshot-loading", "Loading".into()));
+        let initial = Published::new(Err("loading"));
         let epoch = initial.watermark.epoch.clone();
-        assert_ne!(Published::new(initial.value.clone()).watermark.epoch, epoch);
+        assert_ne!(Published::new(initial.value).watermark.epoch, epoch);
         let (sender, _) = watch::channel(initial);
         sender.send_modify(|state| state.watermark.revision = MAX_REVISION);
-        Published::update(
-            &sender,
-            crate::api::error("bluez-unavailable", "Unavailable".into()),
-        );
-        let next = sender.borrow().response();
-        assert_eq!(next["ok"], false);
-        assert_eq!(next["error"]["code"], "bluez-unavailable");
-        assert_eq!(next["data"]["state"]["revision"], 1);
-        assert_ne!(next["data"]["state"]["epoch"], epoch);
-        assert_eq!(next["data"]["state"]["previous_epoch"], epoch);
-        Published::update(&sender, json!({"ok": true, "data": {"audio_devices": []}}));
-        let coalesced = sender.borrow().response();
-        assert_eq!(coalesced["data"]["state"]["revision"], 2);
-        assert_eq!(coalesced["data"]["state"]["previous_epoch"], epoch);
+        Published::update(&sender, Err("unavailable"));
+        let next = sender.borrow().clone();
+        assert_eq!(next.value, Err("unavailable"));
+        assert_eq!(next.watermark.revision, 1);
+        assert_ne!(next.watermark.epoch, epoch);
+        assert_eq!(next.watermark.previous_epoch.as_ref(), Some(&epoch));
+        Published::update(&sender, Ok(()));
+        let coalesced = sender.borrow().clone();
+        assert_eq!(coalesced.watermark.revision, 2);
+        assert_eq!(coalesced.watermark.previous_epoch, Some(epoch));
     }
 }

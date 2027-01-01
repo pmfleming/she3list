@@ -30,6 +30,10 @@ pub trait CaptureSink: Send + Sync + 'static {
     fn set_admission(&self, _enabled: bool) -> Result<(), String> {
         Ok(())
     }
+    /// Whether what is on the clipboard at the start must not be recorded.
+    fn skip_initial(&self) -> bool {
+        false
+    }
     fn ingest(&self, mime: &str, file: &File) -> Result<(), IngestError>;
 }
 
@@ -200,6 +204,7 @@ impl Session {
         health: &Health,
         mut skip_initial: bool,
     ) {
+        skip_initial |= sink.skip_initial();
         let mut backoff = Duration::from_millis(250);
         while !self.control.stop.load(Ordering::SeqCst) {
             let result = sink

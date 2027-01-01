@@ -49,8 +49,9 @@ enum Command {
     /// Add the entries of an archive to history under its retention policy.
     /// Stop the daemon first.
     ImportHistory { archive: std::path::PathBuf },
-    /// Move the history store aside (kept, not deleted) so the next start is
-    /// fresh. Use after exporting when a store can no longer be opened.
+    /// Move the history store aside so the next start is fresh. It is kept until the
+    /// history is wiped the next time. Use after exporting when a store can no longer be
+    /// opened.
     ResetStore,
     /// Print stable protocol metadata and fixtures.
     Debug {
@@ -120,7 +121,10 @@ async fn open_backend() -> Result<HistoryBackend> {
 
 fn reset_store() -> Result<()> {
     match HistoryStore::reset(HistoryStore::configured_path(&Config::from_environment())?)? {
-        Some(backup) => eprintln!("History store moved to {}", backup.display()),
+        Some(backup) => eprintln!(
+            "History store moved to {}; the next wipe deletes it",
+            backup.display()
+        ),
         None => eprintln!("No history store to reset"),
     }
     Ok(())

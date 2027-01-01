@@ -1,12 +1,12 @@
 # selftest: prove that the gates say no when they should.
 #
-# usage: selftest --examples DIR --proofs PROOF_REPO --out OUT_DIR [--jobs N]
+# usage: selftest --examples DIR --proofs PROOFS_DIR --out OUT_DIR [--jobs N]
 #
 # Runs the three sample crates, every seeded bug in their mutants/ folders, and a
 # set of dishonest proofs. Each run must end in the expected stage: a mutant that
 # failed for some other reason would prove nothing. Exit 0 if all did, else 1.
 
-usage() { echo "selftest: $1" >&2; echo "usage: selftest --examples DIR --proofs PROOF_REPO --out OUT_DIR [--jobs N]" >&2; exit 3; }
+usage() { echo "selftest: $1" >&2; echo "usage: selftest --examples DIR --proofs PROOFS_DIR --out OUT_DIR [--jobs N]" >&2; exit 3; }
 examples="" proofs="" out="" jobs=3
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || usage "$1 needs a value"

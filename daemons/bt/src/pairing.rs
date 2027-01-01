@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -15,43 +15,26 @@ use bluer::{
         RequestAuthorization, RequestConfirmation, RequestPasskey, RequestPinCode,
     },
 };
-use serde::Serialize;
-use serde_json::Value;
+use bt_api::{
+    params::PairingAnswer,
+    requests::{PairingEvent, event, pairing},
+};
 use tokio::sync::{broadcast, oneshot};
 
-use crate::{backend::Params, identity::DeviceIdentityRegistry};
+use crate::identity::DeviceIdentityRegistry;
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Serialize)]
-/// Recoverable pairing interaction correlated by request ID and opaque device key.
-/// Terminal events clear prompt secrets and no longer require a response.
-pub struct PairingEvent {
-    pub event: String,
-    pub request_id: String,
-    pub kind: String,
-    pub device_key: String,
-    pub response_required: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub entered: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub service: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    pub timeout_ms: u64,
-}
-
-impl PairingEvent {
-    fn cancelled(mut self, reason: &str) -> Self {
-        self.event = "cancelled".into();
-        self.response_required = false;
-        self.value = None;
-        self.service = None;
-        self.reason = Some(reason.into());
-        self.timeout_ms = 0;
-        self
+/// The last event of a prompt. It needs no answer and holds no secret.
+fn ended(prompt: PairingEvent, event: &'static str, reason: &'static str) -> PairingEvent {
+    PairingEvent {
+        event: event.into(),
+        response_required: false,
+        value: None,
+        service: None,
+        reason: Some(reason.into()),
+        timeout_ms: 0,
+        ..prompt
     }
 }
 
@@ -62,10 +45,10 @@ enum PendingResponse {
 }
 
 impl PendingResponse {
-    fn validate(&self, params: &Value) -> Result<()> {
+    fn validate(&self, value: &str) -> Result<()> {
         match self {
-            Self::Pin(_) => pin_value(params).map(|_| ()),
-            Self::Passkey(_) => passkey_value(params).map(drop),
+            Self::Pin(_) => pin_value(value).map(drop),
+            Self::Passkey(_) => passkey_value(value).map(drop),
             Self::Unit(_) => Ok(()),
         }
     }
@@ -78,10 +61,10 @@ impl PendingResponse {
         }
     }
 
-    fn accept(self, params: &Value) -> Result<()> {
+    fn accept(self, value: &str) -> Result<()> {
         match self {
-            Self::Pin(sender) => send_response(sender, Ok(pin_value(params)?.to_owned())),
-            Self::Passkey(sender) => send_response(sender, Ok(passkey_value(params)?)),
+            Self::Pin(sender) => send_response(sender, Ok(pin_value(value)?.to_owned())),
+            Self::Passkey(sender) => send_response(sender, Ok(passkey_value(value)?)),
             Self::Unit(sender) => send_response(sender, Ok(())),
         }
     }
@@ -93,22 +76,14 @@ fn send_response<T>(sender: oneshot::Sender<ReqResult<T>>, response: ReqResult<T
         .map_err(|_| anyhow::anyhow!("pairing request was cancelled"))
 }
 
-fn pin_value(params: &Value) -> Result<&str> {
-    let value = params
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+fn pin_value(value: &str) -> Result<&str> {
     if value.is_empty() || value.chars().count() > 16 {
         bail!("PIN must contain 1 to 16 characters");
     }
     Ok(value)
 }
 
-fn passkey_value(params: &Value) -> Result<u32> {
-    let value = params
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+fn passkey_value(value: &str) -> Result<u32> {
     if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         bail!("passkey must contain 1 to 6 digits");
     }
@@ -156,6 +131,9 @@ pub struct PairingBroker {
     events: broadcast::Sender<PairingEvent>,
     identities: Arc<DeviceIdentityRegistry>,
     prompt_timeout: Duration,
+    tasks: crate::task::TaskGroup,
+    /// Set before the prompts are cancelled, and looked at with the lock on them held.
+    closed: AtomicBool,
 }
 
 impl PairingBroker {
@@ -175,6 +153,8 @@ impl PairingBroker {
             events,
             identities,
             prompt_timeout,
+            tasks: crate::task::TaskGroup::default(),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -201,17 +181,30 @@ impl PairingBroker {
         events
     }
 
-    pub(crate) fn cancel_all(&self, reason: &str) {
+    pub(crate) fn cancel_all(&self, reason: &'static str) {
         let requests = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()));
         let displays =
             std::mem::take(&mut *self.displays.lock().unwrap_or_else(|p| p.into_inner()));
         for request in requests.into_values() {
             request.response.finish(ReqError::Canceled);
-            self.emit(request.event.cancelled(reason));
+            self.emit(ended(request.event, event::CANCELLED, reason));
         }
         for display in displays.into_values() {
-            self.emit(display.cancelled(reason));
+            self.emit(ended(display, event::CANCELLED, reason));
         }
+    }
+
+    /// From now on every prompt is refused.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts. Those
+    /// that still come are refused.
+    pub(crate) async fn shutdown(&self) {
+        self.close();
+        self.cancel_all("bluez-unavailable");
+        self.tasks.shutdown().await;
     }
 
     pub fn device_key(&self, adapter: &str, address: Address) -> String {
@@ -232,9 +225,13 @@ impl PairingBroker {
         }
     }
 
-    pub async fn respond(&self, params: &Value) -> Result<bool> {
-        let request_id = params.require_string("request_id")?;
-        let accept = params.require_bool("accept")?;
+    /// # Errors
+    /// Why the answer was not taken. Then the prompt still waits, if it was there.
+    pub fn respond(&self, answer: &PairingAnswer) -> Result<bool> {
+        let PairingAnswer {
+            request_id, accept, ..
+        } = answer;
+        let (accept, value) = (*accept, answer.value.as_deref().unwrap_or_default());
         let mut pending = self
             .pending
             .lock()
@@ -243,7 +240,7 @@ impl PairingBroker {
             .get(request_id)
             .context("pairing request is no longer pending")?;
         if accept {
-            request.response.validate(params)?;
+            request.response.validate(value)?;
         }
         tracing::info!(%request_id, accept, kind = %request.event.kind, device_key = %request.event.device_key, "pairing response received");
         let request = pending
@@ -251,21 +248,18 @@ impl PairingBroker {
             .context("pairing request is no longer pending")?;
         drop(pending);
         if accept {
-            request.response.accept(params)?;
+            request.response.accept(value)?;
         } else {
             request.response.finish(ReqError::Rejected);
         }
-        let mut answered = request
-            .event
-            .cancelled(if accept { "accepted" } else { "rejected" });
-        answered.event = "answered".into();
-        self.emit(answered);
+        let reason = if accept { "accepted" } else { "rejected" };
+        self.emit(ended(request.event, event::ANSWERED, reason));
         Ok(accept)
     }
 
     async fn request_input<T>(
         self: &Arc<Self>,
-        kind: &str,
+        kind: &'static str,
         adapter: String,
         device: Address,
         pending: impl FnOnce(oneshot::Sender<ReqResult<T>>) -> PendingResponse,
@@ -276,7 +270,7 @@ impl PairingBroker {
 
     async fn request_value<T>(
         self: &Arc<Self>,
-        kind: &str,
+        kind: &'static str,
         adapter: String,
         device: Address,
         value: Option<String>,
@@ -285,23 +279,25 @@ impl PairingBroker {
     ) -> ReqResult<T> {
         let (sender, receiver) = oneshot::channel();
         let id = self.insert_request(kind, &adapter, device, pending(sender), value, service);
-        self.wait_for_response(id, receiver).await
+        self.wait_for_response(id.ok_or(ReqError::Canceled)?, receiver)
+            .await
     }
 
+    /// Nothing if nobody would answer any more.
     fn insert_request(
         self: &Arc<Self>,
-        kind: &str,
+        kind: &'static str,
         adapter: &str,
         device: Address,
         pending: PendingResponse,
         value: Option<String>,
         service: Option<String>,
-    ) -> String {
+    ) -> Option<String> {
         let id = format!("pairing-{}", self.sequence.fetch_add(1, Ordering::Relaxed));
         let event = PairingEvent {
-            event: "requested".to_string(),
+            event: event::REQUESTED.into(),
             request_id: id.clone(),
-            kind: kind.to_string(),
+            kind: kind.into(),
             device_key: self.identities.device_key(adapter, device),
             response_required: true,
             value,
@@ -311,19 +307,29 @@ impl PairingBroker {
             timeout_ms: self.prompt_timeout.as_millis() as u64,
         };
         tracing::info!(request_id = %id, %kind, device_key = %event.device_key, timeout_ms = event.timeout_ms, "pairing request started");
-        self.pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(
-                id.clone(),
-                PendingRequest {
-                    response: pending,
-                    event: event.clone(),
-                },
-            );
+        let request = PendingRequest {
+            response: pending,
+            event: event.clone(),
+        };
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if self.closed.load(Ordering::SeqCst) {
+                return None;
+            }
+            pending.insert(id.clone(), request);
+        }
         self.emit(event);
         self.schedule_timeout(id.clone());
-        id
+        Some(id)
+    }
+
+    /// A passkey question nobody answers; dropping the future takes it back.
+    #[cfg(test)]
+    pub(crate) fn pretend_asked(self: &Arc<Self>) -> impl Future<Output = ReqResult<u32>> {
+        let (sender, receiver) = oneshot::channel();
+        let pending = PendingResponse::Passkey(sender);
+        let id = self.insert_request("passkey", "hci0", Address::any(), pending, None, None);
+        self.wait_for_response(id.unwrap(), receiver)
     }
 
     async fn wait_for_response<T>(
@@ -340,7 +346,7 @@ impl PairingBroker {
         result
     }
 
-    fn cancel_pending(&self, request_id: &str, reason: &str) {
+    fn cancel_pending(&self, request_id: &str, reason: &'static str) {
         let request = self
             .pending
             .lock()
@@ -349,13 +355,13 @@ impl PairingBroker {
         if let Some(request) = request {
             tracing::warn!(%request_id, kind = %request.event.kind, device_key = %request.event.device_key, %reason, "pairing request cancelled");
             request.response.finish(ReqError::Canceled);
-            self.emit(request.event.cancelled(reason));
+            self.emit(ended(request.event, event::CANCELLED, reason));
         }
     }
 
     fn schedule_timeout(self: &Arc<Self>, request_id: String) {
         let broker = Arc::clone(self);
-        crate::task::spawn("pairing-timeout", async move {
+        self.tasks.spawn("pairing-timeout", async move {
             tokio::time::sleep(broker.prompt_timeout).await;
             broker.cancel_pending(&request_id, "timeout");
         });
@@ -363,12 +369,12 @@ impl PairingBroker {
 
     fn display(
         &self,
-        kind: &str,
+        kind: &'static str,
         adapter: &str,
         device: Address,
         value: String,
         entered: Option<u16>,
-    ) -> String {
+    ) -> Option<String> {
         let id = format!(
             "pairing-display-{}",
             self.sequence.fetch_add(1, Ordering::Relaxed)
@@ -376,9 +382,9 @@ impl PairingBroker {
         let device_key = self.identities.device_key(adapter, device);
         tracing::info!(request_id = %id, %kind, %device_key, "pairing display started");
         let event = PairingEvent {
-            event: "display".to_string(),
+            event: event::DISPLAY.into(),
             request_id: id.clone(),
-            kind: kind.to_string(),
+            kind: kind.into(),
             device_key,
             response_required: false,
             value: Some(value),
@@ -388,20 +394,23 @@ impl PairingBroker {
             timeout_ms: 0,
         };
         let mut displays = self.displays.lock().unwrap_or_else(|p| p.into_inner());
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
         displays.retain(|_, old| old.device_key != event.device_key || old.kind != event.kind);
         displays.insert(id.clone(), event.clone());
         drop(displays);
         self.emit(event);
-        id
+        Some(id)
     }
 
     fn cancelled(
         &self,
         request_id: String,
-        kind: &str,
+        kind: &'static str,
         adapter: &str,
         device: Address,
-        reason: &str,
+        reason: &'static str,
     ) {
         self.displays
             .lock()
@@ -409,15 +418,15 @@ impl PairingBroker {
             .remove(&request_id);
         tracing::warn!(%request_id, %kind, %reason, "pairing interaction cancelled");
         self.emit(PairingEvent {
-            event: "cancelled".to_string(),
+            event: event::CANCELLED.into(),
             request_id,
-            kind: kind.to_string(),
+            kind: kind.into(),
             device_key: self.identities.device_key(adapter, device),
             response_required: false,
             value: None,
             entered: None,
             service: None,
-            reason: Some(reason.to_string()),
+            reason: Some(reason.into()),
             timeout_ms: 0,
         });
     }
@@ -440,23 +449,23 @@ macro_rules! pairing_callbacks {
 
 pairing_callbacks! {
     callback_pin(RequestPinCode) -> bluer::agent::RequestPinCodeFn |broker, request|
-        broker.request_input("pin-code", request.adapter, request.device, PendingResponse::Pin).await;
+        broker.request_input(pairing::PIN_CODE, request.adapter, request.device, PendingResponse::Pin).await;
     callback_passkey(RequestPasskey) -> bluer::agent::RequestPasskeyFn |broker, request|
-        broker.request_input("passkey", request.adapter, request.device, PendingResponse::Passkey).await;
+        broker.request_input(pairing::PASSKEY, request.adapter, request.device, PendingResponse::Passkey).await;
     callback_confirmation(RequestConfirmation) -> bluer::agent::RequestConfirmationFn |broker, request|
-        broker.request_value("confirmation", request.adapter, request.device,
+        broker.request_value(pairing::CONFIRMATION, request.adapter, request.device,
             Some(format!("{:06}", request.passkey)), None, PendingResponse::Unit).await;
     callback_authorization(RequestAuthorization) -> bluer::agent::RequestAuthorizationFn |broker, request|
-        broker.request_value("authorization", request.adapter, request.device,
+        broker.request_value(pairing::AUTHORIZATION, request.adapter, request.device,
             None, None, PendingResponse::Unit).await;
     callback_service(AuthorizeService) -> bluer::agent::AuthorizeServiceFn |broker, request|
-        broker.request_value("service-authorization", request.adapter, request.device,
+        broker.request_value(pairing::SERVICE_AUTHORIZATION, request.adapter, request.device,
             None, Some(request.service.to_string()), PendingResponse::Unit).await;
     callback_display_pin(DisplayPinCode) -> bluer::agent::DisplayPinCodeFn |broker, request|
-        begin_display(broker, "display-pin", request.adapter, request.device,
+        begin_display(broker, pairing::DISPLAY_PIN, request.adapter, request.device,
             (request.pincode, None), request.cancel);
     callback_display_passkey(DisplayPasskey) -> bluer::agent::DisplayPasskeyFn |broker, request|
-        begin_display(broker, "display-passkey", request.adapter, request.device,
+        begin_display(broker, pairing::DISPLAY_PASSKEY, request.adapter, request.device,
             (format!("{:06}", request.passkey), Some(request.entered)), request.cancel);
 }
 
@@ -468,17 +477,20 @@ fn begin_display(
     value: (String, Option<u16>),
     cancel: oneshot::Receiver<()>,
 ) -> ReqResult<()> {
-    let id = broker.display(kind, &adapter, device, value.0, value.1);
-    crate::task::spawn("pairing-display", async move {
+    let id = broker
+        .display(kind, &adapter, device, value.0, value.1)
+        .ok_or(ReqError::Canceled)?;
+    let ended = Arc::clone(&broker);
+    broker.tasks.spawn("pairing-display", async move {
         let _ = cancel.await;
-        broker.cancelled(id, kind, &adapter, device, "cancelled");
+        ended.cancelled(id, kind, &adapter, device, "cancelled");
     });
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use bt_api::params::PairingAnswer;
 
     use crate::identity::DeviceIdentityRegistry;
 
@@ -488,6 +500,14 @@ mod tests {
     use tokio::{sync::broadcast, task::JoinHandle};
 
     use super::{PairingBroker, PairingEvent, PendingResponse};
+
+    fn yes(event: &PairingEvent, value: Option<&str>) -> PairingAnswer {
+        PairingAnswer {
+            request_id: event.request_id.clone(),
+            accept: true,
+            value: value.map(str::to_owned),
+        }
+    }
 
     fn confirmation_request(
         broker: &Arc<PairingBroker>,
@@ -559,10 +579,10 @@ mod tests {
     #[tokio::test]
     async fn prompt_responses_preserve_identity_validate_passkeys_and_answer_bluez() {
         for invalid in [String::new(), "1".repeat(17)] {
-            assert!(super::pin_value(&json!({"value": invalid})).is_err());
+            assert!(super::pin_value(&invalid).is_err());
         }
-        let unicode = json!({"value": "é".repeat(16)});
-        assert_eq!(super::pin_value(&unicode).unwrap(), "é".repeat(16));
+        let unicode = "é".repeat(16);
+        assert_eq!(super::pin_value(&unicode).unwrap(), unicode);
         let identities = DeviceIdentityRegistry::in_memory();
         let expected_key = identities.device_key("hci0", "AA:BB:CC:DD:EE:FF".parse().unwrap());
         let broker = PairingBroker::new(identities);
@@ -572,10 +592,7 @@ mod tests {
         assert_eq!(event.value.as_deref(), Some("123456"));
         assert_eq!(event.device_key, expected_key);
         assert!(!event.device_key.contains("AA:BB"));
-        broker
-            .respond(&json!({"request_id": event.request_id, "accept": true}))
-            .await
-            .unwrap();
+        broker.respond(&yes(&event, None)).unwrap();
         assert_eq!(request.await.unwrap(), Ok(()));
         let mut events = broker.subscribe();
         let request_broker = broker.clone();
@@ -586,17 +603,33 @@ mod tests {
                 .await
         });
         let event = events.recv().await.unwrap();
-        let result = broker
-            .respond(&json!({ "request_id": event.request_id, "accept": true, "value": "12x" }))
-            .await;
+        let result = broker.respond(&yes(&event, Some("12x")));
         assert!(result.is_err());
         assert!(!request.is_finished());
         assert_eq!(broker.pending_events()[0].request_id, event.request_id);
-        broker
-            .respond(&json!({"request_id": event.request_id, "accept": true, "value": "000123"}))
-            .await
-            .unwrap();
+        broker.respond(&yes(&event, Some("000123"))).unwrap();
         assert_eq!(request.await.unwrap(), Ok(123));
+    }
+
+    /// BlueZ knows the agent for a moment longer than somebody would answer.
+    #[tokio::test]
+    async fn a_prompt_after_the_shutdown_is_refused_at_once() {
+        let broker = PairingBroker::new(DeviceIdentityRegistry::in_memory());
+        broker.shutdown().await;
+        let (mut events, request) = confirmation_request(&broker, Some("123456".into()));
+        let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+        assert_eq!(answer.unwrap().unwrap(), Err(ReqError::Canceled));
+        let shown = super::begin_display(
+            Arc::clone(&broker),
+            "display-pin",
+            "hci0".into(),
+            bluer::Address::default(),
+            ("000123".into(), None),
+            tokio::sync::oneshot::channel().1,
+        );
+        assert_eq!(shown, Err(ReqError::Canceled));
+        assert!(broker.pending_events().is_empty());
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -610,13 +643,14 @@ mod tests {
             let requested = events.recv().await.unwrap();
             let mut expected = vec![requested.request_id.clone()];
             if reason == "bluez-unavailable" {
-                expected.push(broker.display(
+                let display = broker.display(
                     "display-pin",
                     "hci0",
                     "AA:BB:CC:DD:EE:FF".parse().unwrap(),
                     "secret".into(),
                     None,
-                ));
+                );
+                expected.push(display.unwrap());
                 assert_eq!(events.recv().await.unwrap().event, "display");
                 broker.cancel_all(reason);
             }
@@ -644,12 +678,7 @@ mod tests {
                 assert_eq!(request.await.unwrap(), Err(ReqError::Canceled));
             }
             assert!(broker.pending_events().is_empty());
-            assert!(
-                broker
-                    .respond(&json!({"request_id": requested.request_id, "accept": true}))
-                    .await
-                    .is_err()
-            );
+            assert!(broker.respond(&yes(&requested, None)).is_err());
             broker.cancel_all("again");
             tokio::time::advance(Duration::from_secs(61)).await;
             tokio::task::yield_now().await;

@@ -10,7 +10,7 @@ use bluer::{Address, AddressType, Modalias, Uuid};
 use zbus::{OwnedVariant, fdo::ManagedObjects, wire::Variant};
 
 use super::{BluezDeviceState, DeviceMetadata, modalias_string};
-use crate::backend::BackendErrorKind;
+use crate::{backend::BackendErrorKind, log::peer};
 
 const SERVICE: &str = "org.bluez";
 const PATH_PREFIX: &str = "/org/bluez/";
@@ -100,7 +100,7 @@ pub(super) fn decode(objects: &ManagedObjects) -> Result<Vec<AdapterObjects>> {
         match decode_device(address, properties, interfaces.get(BATTERY_INTERFACE)) {
             Ok(device) => entry.devices.push(device),
             Err(error) => {
-                tracing::debug!(%adapter, %address, error = %format!("{error:#}"), "skipping malformed BlueZ device");
+                tracing::debug!(%adapter, peer = %peer(address), error = %format!("{error:#}"), "skipping malformed BlueZ device");
             }
         }
     }

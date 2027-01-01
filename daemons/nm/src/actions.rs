@@ -12,8 +12,10 @@ use crate::cli::{
     ListOptions, ProfileCommand, ScanOptions, VpnConnectOptions, VpnSelectOptions,
 };
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
-use crate::model::{ActiveConnectionSelector, ProfileSelector, VpnSelector};
-use crate::model::{NmObjectPath, Ssid, WepKeyType, WifiConnectTarget};
+use crate::model::{
+    ActiveConnectionSelector, NmObjectPath, ProfileSelector, Ssid, VpnSelector, WepKeyType,
+    WifiConnectTarget,
+};
 use crate::nm::{HotspotRequest, Nm};
 use crate::output::{
     print_access_points_json, print_api_data, print_api_message, print_connect_failure,
@@ -33,7 +35,7 @@ pub(crate) fn connect_ssid_request(options: ConnectOptions) -> Result<ConnectReq
         ssid: Ssid::from_display(options.ssid).map_err(|error| {
             DomainError::validation(ErrorOperation::Connect, &error)
                 .with_detail("field", "ssid")
-                .with_cause(error)
+                .with_cause(error.into())
         })?,
         ap_path: None,
         bssid: options.bssid,
@@ -275,7 +277,7 @@ pub(crate) fn print_query<T: serde::Serialize>(
 
 fn print_method_data<T: serde::Serialize + ?Sized>(method: Method, value: &T) -> Result<()> {
     print_api_data(
-        method.spec().response_key,
+        method.response_key(),
         value,
         "serialize network API response",
     )
@@ -313,6 +315,7 @@ impl BackgroundScanScheduler for InlineBackgroundScan<'_> {
     }
 }
 
+/// Read with [`nm_api::read_quietly`], because it has a password.
 #[derive(Deserialize)]
 struct ConnectTargetStdinRequest {
     target: WifiConnectTarget,
@@ -357,7 +360,8 @@ fn parse_connect_target_request(
     request_json: &str,
     wep_key_type: Option<WepKeyType>,
 ) -> Result<ConnectRequest> {
-    match serde_json::from_str::<ConnectTargetStdinRequest>(request_json) {
+    let open = &["target", "wep_key_type"];
+    match nm_api::read_quietly::<ConnectTargetStdinRequest>(request_json, open) {
         Ok(request) => Ok(ConnectRequest::single(
             request.target,
             request.password,
@@ -384,4 +388,65 @@ fn parse_bare_connect_target(
             .with_cause(target_error.into())
         })?;
     Ok(ConnectRequest::single(target, None, wep_key_type))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::parse_connect_target_request;
+    use crate::error::{ErrorOperation, ErrorReport};
+
+    /// What the command prints if it cannot read its request.
+    fn refusal(text: &str) -> Option<String> {
+        let error = parse_connect_target_request(text, None).err()?;
+        let report = ErrorReport::from_error(&error, ErrorOperation::Unknown);
+        Some(crate::output::api_error_value_for(&report).to_string())
+    }
+
+    #[test]
+    fn a_refused_request_on_standard_input_never_repeats_the_password() {
+        let target = json!({"ssid": "a"});
+        let secrets = [
+            json!(90210733),
+            json!(-90210733),
+            json!(90210733.5),
+            json!("90210733"),
+            json!(["90210733"]),
+            json!({"a": 90210733}),
+        ];
+        let mut refused = 0;
+        for secret in &secrets {
+            let mut wrong = vec![
+                secret.to_string(),
+                json!([target, secret]).to_string(),
+                json!([secret, target]).to_string(),
+                json!({"target": target, "password": secret}).to_string(),
+                json!({"target": {"ssid": "a", "enterprise": {"password": [secret]}}}).to_string(),
+                json!({"target": {"ssid": "a", "enterprise": secret}, "password": "x"}).to_string(),
+                json!({"password": secret}).to_string(),
+                json!({"ssid": "a", "password": secret}).to_string(),
+                format!("{} {secret}", json!({"target": target})),
+            ];
+            // The whole request as a text within a text.
+            wrong.push(Value::String(wrong[0].clone()).to_string());
+            for text in wrong {
+                if let Some(said) = refusal(&text) {
+                    refused += 1;
+                    assert!(!said.contains("90210733"), "{text}\n{said}");
+                }
+            }
+        }
+        assert!(refused > 50, "only {refused} refused");
+    }
+
+    #[test]
+    fn a_refused_request_on_standard_input_says_what_is_wrong() {
+        let said = refusal(r#"{"target":{"ssid":"a"},"password":12345678}"#).unwrap();
+        let expected = "`password`: invalid type: integer, expected a string at line 1 column 42";
+        assert!(said.contains(expected), "{said}");
+        // What is no secret is still quoted.
+        let said = refusal(r#"{"target":{"ssid":"a"},"wep_key_type":"word"}"#).unwrap();
+        assert!(said.contains("unknown variant `word`"), "{said}");
+    }
 }

@@ -496,7 +496,7 @@ impl Engine {
                 match self.step(!p.shift) {
                     Some(next) => {
                         self.focus_field(Some(next));
-                        self.word = None;
+                        self.hush();
                     }
                     None => {
                         let say = self.why_no_field();
@@ -525,9 +525,10 @@ impl Engine {
             Key::Escape | Key::Left => {
                 if on_field && self.first_row().is_some() {
                     self.focus_list();
-                } else if self.first_row().is_some() {
+                } else if self.first_row().is_some() && self.page_can_fold() {
                     self.fold(true);
                 } else if matches!(p.key, Key::Escape) {
+                    // Nothing is left to close but the panel itself.
                     return Handled::ToShell;
                 }
                 return Handled::Used;

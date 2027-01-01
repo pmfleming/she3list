@@ -83,12 +83,11 @@ impl Engine {
         let Some(f) = self.view.fields.get(place) else {
             return;
         };
-        let id = f.id;
         match &f.control {
             Control::Switch { .. } => self.flip(place),
             Control::Pick { options, .. } => {
                 let Some(option) = option_at(options, spot) else {
-                    self.enter_again(place, id);
+                    self.enter_again(place);
                     return;
                 };
                 self.enter(place);
@@ -106,7 +105,7 @@ impl Engine {
                     Spot::Less => now.saturating_sub(*step),
                     Spot::More => now.saturating_add(*step),
                     _ => {
-                        self.enter_again(place, id);
+                        self.enter_again(place);
                         return;
                     }
                 };
@@ -131,15 +130,6 @@ impl Engine {
             Control::Slider { .. } | Control::Pair { .. } => self.enter_once(place),
             Control::Own { .. } => {}
         }
-    }
-
-    /// Opens a field that may be open already. The original then takes the
-    /// present draft for the old value: question 14.
-    fn enter_again(&mut self, place: usize, id: FieldId) {
-        if is(self.field, place) && self.is_changed() && !self.asks() {
-            self.tell(Effect::DraftLost(id));
-        }
-        self.enter(place);
     }
 
     /// A press that has changed a value saves it, but not in a question.

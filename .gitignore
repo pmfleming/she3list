@@ -5,6 +5,8 @@
 /result-*
 /lenses/tv/toolchain/result
 /lenses/tv/toolchain/result-*
+# What Lake builds and links
+/proofs/.lake/
 *.profraw
 .direnv/
 # A local verification ledger
