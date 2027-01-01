@@ -91,7 +91,7 @@ impl Engine {
         let shut = is(self.memory.shut, true);
         let mut resumed = false;
         if let Some(c) = &open {
-            resumed = !shut && self.resume(c);
+            resumed = !shut && self.resume(c, true);
         }
         if !resumed {
             match self.memory.settings.at {
@@ -183,7 +183,7 @@ impl Engine {
             return;
         };
         if let Some(c) = &b.open {
-            if self.resume(c) {
+            if self.resume(c, true) {
                 return;
             }
         }

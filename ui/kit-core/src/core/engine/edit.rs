@@ -471,10 +471,34 @@ impl Engine {
         !self.asks() && self.owner() == c.owner && self.field_seen(place)
     }
 
-    /// Opens a carried edit again.
-    pub(super) fn resume(&mut self, c: &Carried) -> bool {
+    /// What Escape shall give when an edit comes back that has waited: what its
+    /// field holds now. If that is the draft itself, nobody can tell news from a
+    /// panel that draws what is being typed, and the draft keeps the old value.
+    fn before_now(&self, c: &Carried, place: usize) -> Value {
+        let now = match &self.edit {
+            Some(edit) if is(self.field, place) => edit.before.clone(),
+            _ => match self.view.fields.get(place) {
+                Some(f) => f.last_good(),
+                None => return c.before.clone(),
+            },
+        };
+        if now == c.draft {
+            c.before.clone()
+        } else {
+            now
+        }
+    }
+
+    /// Opens a carried edit again. If it has `waited` behind something, its
+    /// field may hold another value by now, and Escape gives that one.
+    pub(super) fn resume(&mut self, c: &Carried, waited: bool) -> bool {
         let Some(place) = self.view.any_field(c.field) else {
             return false;
+        };
+        let before = if waited {
+            self.before_now(c, place)
+        } else {
+            c.before.clone()
         };
         if !self.has_room(c, place) || !self.enter_again(place) {
             return false;
@@ -482,7 +506,7 @@ impl Engine {
         let Some(e) = &mut self.edit else {
             return false;
         };
-        e.before = c.before.clone();
+        e.before = before.clone();
         let differs = match self.value_at(place) {
             Some(v) => v != c.draft,
             None => false,
@@ -495,7 +519,11 @@ impl Engine {
                 f.mixed = false;
             }
             if c.good.is_some() {
-                f.good = copied(&c.good);
+                f.good = if waited {
+                    Some(before)
+                } else {
+                    copied(&c.good)
+                };
             }
             f.control.hold(c.held);
             f.fresh = c.fresh;
@@ -507,8 +535,8 @@ impl Engine {
     }
 
     /// Resumes a carried edit, or tells the panel that it is gone.
-    pub(super) fn resume_or_tell(&mut self, c: &Carried) {
-        if !self.resume(c) && c.draft != c.before {
+    pub(super) fn resume_or_tell(&mut self, c: &Carried, waited: bool) {
+        if !self.resume(c, waited) && c.draft != c.before {
             self.tell(Effect::DraftLost(c.field));
         }
     }

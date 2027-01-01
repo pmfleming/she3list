@@ -159,7 +159,8 @@ impl Engine {
         }
         if let Some(c) = &resume {
             self.edit = None;
-            self.resume_or_tell(c);
+            // What was open beneath a question has waited there.
+            self.resume_or_tell(c, asked);
         }
         self.tell_refused(&refused);
         self.tell(Effect::IsShown { now: state, was });

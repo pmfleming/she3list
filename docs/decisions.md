@@ -93,6 +93,7 @@ does. All others need work that is not done unless a document says so.
 | Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
 | Tab and Shift Tab keep what is in the hand and go to the next field or the one before. Only Escape puts the old value back. This holds for every panel. The engine tells a panel which key left the field, and the proof of that part is done again. | 31 Dec 2026 |
 | Everything that can be asleep says why. So the engine holds the reason of an option and of the search box too. Built; what the engine does with a key or a press is the same, and the proofs have to be checked again with the new types. | 1 Jan 2027 |
+| A draft that waits while the value of its field changes is kept, and Escape gives the new value. The cost is known: Enter then saves the older text over the newer value, and the text is in sight before that. Built, for a draft behind the log, the settings or a question. | 1 Jan 2027 |
 
 ## Every panel
 
