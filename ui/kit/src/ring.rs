@@ -7,9 +7,12 @@ use gpui::{
     point, px,
 };
 
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::theme::palette;
 use crate::tokens::motion;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Ring>];
 
 /// A ring that is filled clockwise from the top.
 #[derive(IntoElement)]

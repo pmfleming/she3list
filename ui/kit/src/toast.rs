@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::button::{Button, ButtonData, Place};
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::icons::Icon;
 use crate::ring::Ring;
 use crate::row::tone_colour;
@@ -17,6 +17,9 @@ use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
 use crate::tokens::{self, Hue, TextSpec, radius, size, space, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Toast>];
 
 /// The data of a toast.
 #[derive(Debug, Clone, PartialEq)]

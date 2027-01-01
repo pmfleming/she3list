@@ -8,11 +8,14 @@ use gpui::{
 };
 
 use crate::behind::Behind;
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::status::{Status, StatusData};
 use crate::tabs::Tabs;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{radius, size, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Frame>];
 
 /// The least room a page needs beside the list.
 const PAGE_LEAST: Pixels = px(400.);

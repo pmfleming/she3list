@@ -7,6 +7,8 @@
 //! It knows how to edit and nothing about when. It never takes the focus by
 //! itself: a press is reported as [`TextFieldEvent::Pressed`] and the owner
 //! decides. Enter, Escape, Tab, Up and Down are left to the owner too.
+//!
+//! `Line` is drawn by `TextField`.
 
 use std::ops::Range;
 
@@ -20,10 +22,13 @@ use gpui::{
 };
 
 use crate::buffer::{Buffer, Step};
-use crate::declare::{Component, Described, Kind};
+use crate::declare::{Component, Declared, Described, Kind};
 use crate::reason::Reason;
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, text};
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<TextField>];
 
 const CARET: Pixels = px(2.);
 
@@ -583,6 +588,11 @@ impl Component for TextField {
 }
 
 impl Render for TextField {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "it has to know between which letters the hand is, and gets the keys that the \
+                  engine leaves to a text"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = cx.weak_entity();
         // It has no place, so the caret stays where it is.
@@ -597,6 +607,7 @@ impl Render for TextField {
             .min_w_0()
             .text(self.spec)
             .text_color(self.ink.unwrap_or_else(|| palette(cx).ink.into()))
+            // What it hears it tells its owner, as `TextFieldEvent`.
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
@@ -751,6 +762,10 @@ impl Element for Line {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "letters come from here, and the hand may select beyond the edge"
+    )]
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,

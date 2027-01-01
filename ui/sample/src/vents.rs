@@ -1,12 +1,12 @@
 //! A panel without a list: two fans and their curve.
 
-use frame::Looks;
 use frame::looks::{Block, CommandLook, FieldLook, HeadLook, Line, ListLook, PageLook};
 use frame::parts::*;
 use frame::words::{Instead, Words};
+use frame::{Looks, Pictured};
 use gpui::{
-    AnyElement, App, Bounds, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    PathBuilder, Pixels, Styled as _, canvas, div, point, px,
+    App, Bounds, IntoElement, ParentElement as _, PathBuilder, Pixels, Styled as _, canvas, div,
+    point, px,
 };
 use kit::because;
 use kit::declare::{Described, Kind, Reports};
@@ -380,37 +380,34 @@ impl Looks for Vents {
         asleep: Option<Reason>,
         reporter: &Reporter,
         cx: &App,
-    ) -> AnyElement {
+    ) -> Pictured {
+        let Some(curve) = drawn(engine) else {
+            return Pictured::nothing();
+        };
         let kind = Kind::Picture {
             name: self.words.text(field.name).into(),
             value: Some(words::value(self, &spoken(field)).into()),
         };
-        let said = Described::new(kind)
+        let says = Described::new(kind)
             .asleep(asleep)
             .reports(Reports::Press(Part::Field(CURVE.0, Spot::Whole)))
             .with_picture(CURVE.0);
-        curve(&self.words, engine, &said, reporter, cx)
+        let heat = self.words.number("heat", 51) as f32;
+        let labels = labels(&self.words, engine, (&curve.0, curve.1), heat, cx);
+        Pictured::new(says, Some(reporter), move |own, _, cx| {
+            let all = div().relative().size_full().child(picture(curve, heat, cx));
+            all.children(labels).children(own.track())
+        })
     }
 }
 
-/// The curve in its picture. A drawing for this sample only: the kit has no charts
+/// The curve itself. A drawing for this sample only: the kit has no charts
 /// yet.
-fn curve(
-    words: &Words,
-    engine: &Engine,
-    said: &Described,
-    reporter: &Reporter,
-    cx: &App,
-) -> AnyElement {
-    let Some((curve, held)) = drawn(engine) else {
-        return gpui::Empty.into_any_element();
-    };
-    let colours = palette(cx);
+fn picture((curve, held): ([i64; 5], usize), heat: f32, cx: &App) -> impl IntoElement + use<> {
+    let colours = *palette(cx);
     let hue = Hue::Sand.rgba();
-    let heat = words.number("heat", 51) as f32;
     let now = (heat, speed_at(&curve, heat));
-    let labels = labels(words, engine, (&curve, held), heat, cx);
-    let picture = canvas(
+    canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, (), window, _| {
             let scale = f32::from(bounds.size.width) / WIDE;
@@ -474,15 +471,7 @@ fn curve(
             }
         },
     )
-    .size_full();
-    let shape = div()
-        .id("curve")
-        .relative()
-        .size_full()
-        .child(picture)
-        .children(labels)
-        .child(said.track(reporter));
-    said.put_on(shape, Some(reporter)).into_any_element()
+    .size_full()
 }
 
 /// The speed that the curve has at `heat`.

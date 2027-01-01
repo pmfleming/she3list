@@ -5,11 +5,14 @@ use gpui::{
     Rgba, SharedString, Styled as _, Window, canvas, div, point, px, size as area,
 };
 
-use crate::declare::{Component, Described, Kind, Reports, State};
+use crate::declare::{Component, Declared, Described, Kind, Reports, State};
 use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::text;
+
+/// The components of this file.
+pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Seek>];
 
 /// How high it is.
 pub const HEIGHT: Pixels = px(72.);

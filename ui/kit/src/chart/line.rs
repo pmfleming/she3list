@@ -1,4 +1,6 @@
 //! The line through the points of a chart.
+//!
+//! No component: it holds a line through values.
 
 /// A smooth line through points that go on to the right. It passes through each of them
 /// and between two neighbours never goes higher or lower than they are: it makes up no

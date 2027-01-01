@@ -8,6 +8,18 @@
 //!
 //! What can only be known while the program runs, such as a name that is empty, is no
 //! reason to stop a shell. Such a reason is drawn, and its [`Origin`] says that it is none.
+//!
+//! The compiler counts only the sentence of `because!`. Other words for it, see
+//! [`Reason::in_words`], and a reason inside another one, see [`Reason::within`], are counted
+//! where they are made, while the program runs: one that is too long has the [`Fault::Long`].
+//! Nobody stops there. `frame::unsaid::nothing_unsaid` finds it, in a test that has the thing
+//! that sleeps on the screen or in its panel, and a running shell logs it.
+//!
+//! A name counts as one word, however long it is: names are given by people. So a whole
+//! sentence that is filled in as a name is counted as one, and nothing finds that. A reason
+//! goes into another sentence with [`Reason::within`], which counts all of both.
+//!
+//! No component: it holds why something sleeps.
 
 use std::fmt;
 
@@ -60,7 +72,8 @@ const fn letter_at(bytes: &[u8], at: usize) -> (char, usize) {
 }
 
 /// Counts. White space of any kind ends a word, and so does a sign in the middle of one: in
-/// "now/later" are two. Not an apostrophe or a hyphen, and not a sign between two digits.
+/// "now/later" are two, and in "far-off" as well. Not an apostrophe, and not a sign between two
+/// digits.
 const fn shape(sentence: &str) -> Shape {
     let bytes = sentence.as_bytes();
     let (mut shape, mut at) = (
@@ -101,7 +114,7 @@ const fn shape(sentence: &str) -> Shape {
             (within, digit, after_digit) = (true, is_digit, false);
         } else {
             shape.broken |= letter == '}';
-            let joins = matches!(letter, '\'' | '’' | '-' | '\u{2011}');
+            let joins = matches!(letter, '\'' | '’');
             (within, after_digit) = (within && joins, digit && !joins);
             digit = false;
         }
@@ -201,8 +214,8 @@ macro_rules! because {
     }};
 }
 
-/// Something that is filled into a sentence: a name, a number or a time. The text of a
-/// [`Reason`] is none, see [`Reason::within`].
+/// Something that is filled into a sentence: a name, a number or a time. It counts as one word.
+/// The text of a [`Reason`] is none, also not as a `String`: see [`Reason::within`].
 pub trait Name {
     /// As it is said.
     fn name(&self) -> &str;
@@ -415,7 +428,8 @@ mod tests {
             ("  Not   now ", 2),
             ("Save it first: Alt A", 5),
             ("{} has just begun · press again", 6),
-            ("Später – it's 8-bit", 3),
+            ("Später – it's 8-bit", 4),
+            ("Between 10-20 and 30‑40", 4),
             ("·", 0),
             ("{", 0),
             ("At 14:30, 2.5 more", 4),
@@ -428,7 +442,7 @@ mod tests {
     #[test]
     fn words_cannot_be_hidden() {
         for between in [
-            "\u{a0}", "\u{202f}", "\u{3000}", "\n", ".", "/", "—", "…", "|",
+            "\u{a0}", "\u{202f}", "\u{3000}", "\n", ".", "/", "—", "…", "|", "-", "\u{2011}",
         ] {
             let sentence = ["word"; 9].join(between);
             assert_eq!(words(&sentence), 9, "{between:?}");

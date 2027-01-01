@@ -22,6 +22,8 @@
 //!   engine leaves a text field, focus the handle given to [`keys`], not nothing.
 //! * A [`crate::text_field::TextField`] reports a press and does not take the
 //!   focus. Focus it when the engine says the field is open.
+//!
+//! No component: it holds what the kit reports.
 
 use std::rc::Rc;
 
@@ -124,28 +126,7 @@ pub enum Event {
     Over(Id, Track, Point<Pixels>),
 }
 
-/// Who hears the events. Cheap to clone; every component takes one.
-#[derive(Clone)]
-pub struct Reporter(Rc<Listener>);
-
-type Listener = dyn Fn(Event, &mut Window, &mut App);
-
-impl Reporter {
-    /// Reports go to `listener`.
-    pub fn new(listener: impl Fn(Event, &mut Window, &mut App) + 'static) -> Self {
-        Self(Rc::new(listener))
-    }
-
-    /// For places that only show things.
-    pub fn none() -> Self {
-        Self::new(|_, _, _| {})
-    }
-
-    /// Reports an event.
-    pub fn report(&self, event: Event, window: &mut Window, cx: &mut App) {
-        (self.0)(event, window, cx);
-    }
-}
+pub use crate::declare::Reporter;
 
 /// What the hand does anywhere in the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,6 +153,10 @@ pub enum Hand {
 ///   drag's end.
 /// * It tells of every move, also where there is nothing, and before the parts there
 ///   report their [`Event::Point`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it follows the hand and reports nothing of a part"
+)]
 pub fn hand(listener: impl Fn(Hand, &mut Window, &mut App) + 'static) -> impl IntoElement {
     let listener = Rc::new(listener);
     canvas(
@@ -204,6 +189,7 @@ pub fn hand(listener: impl Fn(Hand, &mut Window, &mut App) + 'static) -> impl In
 
 /// Tells `listener` when Alt goes down or up. Modifiers come to the focused
 /// element, so this belongs on the area of [`keys`].
+#[expect(clippy::disallowed_methods, reason = "what the engine hears of Alt")]
 pub fn alt(area: Div, listener: impl Fn(bool, &mut Window, &mut App) + 'static) -> Div {
     area.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
         listener(event.modifiers.alt, window, cx);
@@ -302,6 +288,10 @@ pub enum KeyAnswer {
 /// An area whose keys go to `listener` first, before any text field inside it.
 /// `focus` is what to focus while no text field is open. `KeyPress::from` names the
 /// key as the engine does.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the area from which the engine has its keys"
+)]
 pub fn keys(
     focus: &FocusHandle,
     listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> KeyAnswer + 'static,
