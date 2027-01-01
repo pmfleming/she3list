@@ -2,7 +2,7 @@ use std::{os::unix::process::CommandExt, path::Path};
 
 use anyhow::{Context, Result, bail};
 
-use super::{SleepProfile, load, plugged};
+use super::{PolicyRules, SleepProfile, load, plugged};
 
 /// Preserve the declarative lock/DPMS configuration; replace only unambiguous
 /// sleep listeners. Refuse includes and custom sleep scripts instead of silently

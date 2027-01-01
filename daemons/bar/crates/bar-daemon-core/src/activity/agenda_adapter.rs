@@ -49,7 +49,7 @@ pub(super) fn imported(event: &ActivityEvent) -> Result<Record> {
             ..Schedule::default()
         }
     };
-    schedule.validate(true)?;
+    validate_schedule(&schedule, true)?;
     let record = Record {
         id: imported_id(event),
         kind: ItemKind::Event,
@@ -77,7 +77,7 @@ pub(super) fn imported(event: &ActivityEvent) -> Result<Record> {
         }),
         task: None,
     };
-    record.validate()?;
+    validate(&record)?;
     Ok(record)
 }
 pub(super) fn legacy_event<T: chrono::TimeZone>(

@@ -3,10 +3,11 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    SharedString, Styled as _, Window, canvas, div, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Icon, Sign, sign};
 use crate::ring::Ring;
 use crate::seam::Reporter;
@@ -32,13 +33,14 @@ pub enum Piece {
     Cut,
     /// The one before it goes into the one after it.
     Into,
-    /// How many seconds are left, and which share of all.
+    /// How many seconds are left, and which share of all, 0 to 1.
     Left(u32, f32),
     /// More of the same: `+2`.
     More(SharedString),
 }
 
-/// Draws the parts side by side. `big` is for the middle of a page.
+/// The picture over a question, or in the middle of an empty page. Draws the parts side
+/// by side. `big` is for the middle of a page.
 #[derive(IntoElement)]
 pub struct Picture {
     /// The parts.
@@ -47,8 +49,19 @@ pub struct Picture {
     pub big: bool,
 }
 
+impl Component for Picture {
+    type Data = Self;
+    const PURPOSE: &'static str = "The picture over a question, or in the middle of an empty page.";
+    const SCENES: &'static [&'static str] = &["questions", "stand-ins"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
+
 impl RenderOnce for Picture {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let alone = self.pieces.len() == 1 && self.big;
         let (side, inner) = if alone { (112., 64.) } else { (72., 44.) };
@@ -125,12 +138,14 @@ impl RenderOnce for Picture {
                 .child(words)
                 .into_any_element(),
         });
-        div()
-            .flex()
-            .items_center()
-            .gap(px(if counts { 18. } else { 10. }))
-            .min_h(px(if counts { 76. } else { 72. }))
-            .children(pieces.collect::<Vec<_>>())
+        said.put_plain(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(if counts { 18. } else { 10. }))
+                .min_h(px(if counts { 76. } else { 72. }))
+                .children(pieces.collect::<Vec<_>>()),
+        )
     }
 }
 
@@ -176,9 +191,22 @@ pub struct Question {
     pub reporter: Reporter,
 }
 
+impl Component for Question {
+    type Data = Self;
+    const PURPOSE: &'static str = "The card of a question.";
+    const SCENES: &'static [&'static str] = &["questions"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Question {
+            text: data.text.clone(),
+        })
+    }
+}
+
 impl RenderOnce for Question {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let Self {
             picture,
             text: words,
@@ -209,11 +237,9 @@ impl RenderOnce for Question {
             ),
         };
         let button = |data, place| Button::new(data, place, &reporter).lit(lit);
-        div()
+        let card = div()
             .id("question")
             .debug_selector(|| "question".into())
-            .role(Role::AlertDialog)
-            .aria_label(words.clone())
             .flex()
             .flex_col()
             .flex_none()
@@ -274,6 +300,7 @@ impl RenderOnce for Question {
                         None => div().into_any_element(),
                     })
                     .children(act.map(|data| button(data, Place::Act))),
-            )
+            );
+        said.put_on(card, None)
     }
 }

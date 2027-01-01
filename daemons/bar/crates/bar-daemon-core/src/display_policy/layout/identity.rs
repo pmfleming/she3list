@@ -1,19 +1,17 @@
 //! Resolve saved physical identities to current connectors, with no ambiguous writes.
-use super::{Layout, Output};
+use super::Output;
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use bar_api::displays::layout::{Identity, Layout};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Identity {
-    pub make: String,
-    pub model: String,
-    pub serial: String,
-    pub description: String,
+/// Which screen it is.
+pub(crate) trait IdentityRules: Sized {
+    fn observed(output: &Output) -> Option<Self>;
+    fn matches(&self, output: &Output) -> bool;
 }
-impl Identity {
-    pub(super) fn observed(output: &Output) -> Option<Self> {
+
+impl IdentityRules for Identity {
+    fn observed(output: &Output) -> Option<Self> {
         (!output.model.is_empty() || !output.serial.is_empty() || !output.description.is_empty())
             .then(|| Self {
                 make: output.make.clone(),
@@ -22,7 +20,7 @@ impl Identity {
                 description: output.description.clone(),
             })
     }
-    pub(crate) fn matches(&self, output: &Output) -> bool {
+    fn matches(&self, output: &Output) -> bool {
         if !self.serial.is_empty() {
             self.serial == output.serial && self.make == output.make && self.model == output.model
         } else if !self.model.is_empty() {

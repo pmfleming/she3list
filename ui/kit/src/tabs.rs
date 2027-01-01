@@ -1,12 +1,14 @@
 //! The tabs of a page.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::chip::Chip;
+use crate::declare::{Component, Described, Kind, Reports, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::seam::{Id, Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
@@ -35,7 +37,7 @@ pub struct TabData {
     /// See [`Mark`].
     pub mark: Option<Mark>,
     /// Why it cannot be opened.
-    pub asleep: Option<SharedString>,
+    pub asleep: Option<Reason>,
 }
 
 /// The line of tabs under a page.
@@ -69,9 +71,34 @@ impl Tabs {
     }
 }
 
+impl Component for Tabs {
+    type Data = Self;
+    const PURPOSE: &'static str = "The line of tabs under a page.";
+    const SCENES: &'static [&'static str] = &["tabs"];
+
+    fn describe(data: &Self) -> Described {
+        let count = data.tabs.len();
+        let tabs = data.tabs.iter().zip(1..).map(|(tab, at)| {
+            let kind = Kind::Tab {
+                name: tab.name.clone(),
+                open: Some(tab.id) == data.chosen,
+                at,
+                of: count,
+            };
+            Described::new(kind)
+                .asleep(tab.asleep.clone())
+                .is(State::Failed, tab.mark == Some(Mark::Error))
+                .is(State::Unsaved, tab.mark == Some(Mark::Unsaved))
+                .reports(Reports::Press(Part::Tab(tab.id)))
+        });
+        Described::new(Kind::Tabs).with(tabs)
+    }
+}
+
 impl RenderOnce for Tabs {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
+        let said = Self::said(&self);
         let Self {
             tabs,
             chosen,
@@ -79,10 +106,11 @@ impl RenderOnce for Tabs {
             lit,
             reporter,
         } = self;
-        let count = tabs.len();
+        let first = tabs.first().map_or(0, |tab| tab.id);
+        let several = tabs.len() > 1;
         // The key leads nowhere while there is nowhere else to go.
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
-        let tabs = tabs.into_iter().enumerate().map(|(at, tab)| {
+        let tabs = tabs.into_iter().zip(&said.parts).map(|(tab, said)| {
             let open = Some(tab.id) == chosen;
             let asleep = tab.asleep.is_some();
             let ink = match () {
@@ -126,18 +154,16 @@ impl RenderOnce for Tabs {
                 pill
             };
             let tip = Tip {
-                text: tab.asleep.unwrap_or_else(|| tab.name.clone()),
+                text: match &tab.asleep {
+                    Some(why) => why.text().clone(),
+                    None => tab.name.clone(),
+                },
                 key: tab.key.clone(),
             };
             let place = div()
                 .id(("tab", tab.id))
                 .debug_selector(|| format!("tab-{}", tab.id))
                 .group("tab")
-                .role(Role::Tab)
-                .aria_label(tab.name)
-                .aria_selected(open)
-                .aria_position_in_set(at + 1)
-                .aria_size_of_set(count)
                 .flex()
                 .flex_1()
                 .h_full()
@@ -151,11 +177,10 @@ impl RenderOnce for Tabs {
                         .opacity(if asleep { 0.35 } else { 1. })
                         .child(Chip::new(key, colours.ink_soft))
                 }));
-            reporter.attach(place, Part::Tab(tab.id))
+            said.put_on(place, Some(&reporter))
         });
-        div()
-            .id("tabs")
-            .role(Role::TabList)
+        let line = div()
+            .id(("tabs", first))
             .flex()
             .flex_none()
             .items_center()
@@ -165,10 +190,11 @@ impl RenderOnce for Tabs {
             .border_t_1()
             .border_color(colours.hairline)
             .children(tabs)
-            .children(key.filter(|_| count > 1).map(|key| {
+            .children(key.filter(|_| several).map(|key| {
                 div()
                     .opacity(if leads { 1. } else { 0.35 })
                     .child(Chip::new(key, colours.ink_soft).lit(lit && leads))
-            }))
+            }));
+        said.put_on(line, None)
     }
 }

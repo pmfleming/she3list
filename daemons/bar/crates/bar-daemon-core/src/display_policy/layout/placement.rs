@@ -1,31 +1,8 @@
 //! Resolve a bounded dependency graph in logical pixels before validation/application.
-use super::{Layout, mode};
+use super::mode;
+use crate::display_policy::rules::*;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Relative {
-    pub reference: String,
-    pub side: Side,
-    pub alignment: Alignment,
-    pub gap: u16,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Side {
-    Left,
-    Right,
-    Above,
-    Below,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Alignment {
-    Start,
-    Center,
-    End,
-}
+use bar_api::displays::layout::{Alignment, Layout, Side};
 
 pub(super) fn resolve(layout: &mut Layout) -> Result<()> {
     ensure!(layout.outputs.len() <= 16, "Too many displays");

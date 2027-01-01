@@ -1,6 +1,8 @@
 //! What the core tells, in words.
 
 use frame::words::Words;
+use kit::because;
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 use time_weather_core::date::{self, DAY, HOUR, Minute, day_of, local, time_of};
@@ -78,6 +80,18 @@ pub struct Voice<'a> {
 impl Voice<'_> {
     fn say(&self, text: &str) -> String {
         self.words.say(text)
+    }
+
+    fn because(&self, because: Because) -> Reason {
+        self.words.because(because, [])
+    }
+
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
+        self.words.because(because, names)
     }
 
     fn fill(&self, sentence: &str, parts: &[&str]) -> String {
@@ -194,51 +208,53 @@ impl Voice<'_> {
         self.fill("{} mm", &[&much])
     }
 
-    /// What is under way.
-    pub fn doing(&self, doing: Doing) -> String {
+    /// What is under way. It is also why something else has to wait.
+    pub fn doing(&self, doing: Doing) -> Reason {
         let name = self
             .model
             .errand
             .as_ref()
             .map_or_else(String::new, |it| string(&it.name));
-        let with = |sentence| self.fill(sentence, &[&name]);
+        let with = |sentence| self.because_of(sentence, [&name]);
         match doing {
-            Doing::Saving(_) => with("Saving {}"),
-            Doing::Removing(_) => with("Removing {}"),
-            Doing::Setting(_) => with("Setting {} as your place"),
-            Doing::Holding(_) => with("Keeping {} by hand"),
-            Doing::Finding | Doing::Looking => self.say("Finding your place"),
+            Doing::Saving(_) => with(because!("Saving {}")),
+            Doing::Removing(_) => with(because!("Removing {}")),
+            Doing::Setting(_) => with(because!("Setting {} as your place")),
+            Doing::Holding(_) => with(because!("Keeping {} by hand")),
+            Doing::Finding | Doing::Looking => self.because(because!("Finding your place")),
         }
     }
 
     /// Why something cannot be done.
-    pub fn why(&self, why: Why) -> String {
-        let named = |sentence, id| self.fill(sentence, &[&self.name_of(id)]);
+    pub fn why(&self, why: Why) -> Reason {
+        let named = |sentence, id| self.because_of(sentence, [&self.name_of(id)]);
         match why {
-            Why::Down => self.say("The service does not answer"),
-            Why::NoCity => self.say("No city found"),
-            Why::Looking => self.say("Still looking"),
-            Why::Reading => self.say("Reading already"),
+            Why::Down => self.because(because!("The service does not answer")),
+            Why::NoCity => self.because(because!("No city found")),
+            Why::Looking => self.because(because!("Still looking")),
+            Why::Reading => self.because(because!("Reading already")),
             Why::Busy(doing) => self.doing(doing),
-            Why::IsNow => self.say("This is now"),
-            Why::SaveFirst => self.say("Save it first: Alt A"),
-            Why::IsSaved(id) => named("{} is saved", id),
-            Why::NotSaved => self.say("Not saved, nothing to remove"),
-            Why::IsHome => self.say("Home cannot be removed"),
+            Why::IsNow => self.because(because!("This is now")),
+            Why::SaveFirst => self.because(because!("Save it first: Alt A")),
+            Why::IsSaved(id) => named(because!("{} is saved"), id),
+            Why::NotSaved => self.because(because!("Not saved, nothing to remove")),
+            Why::IsHome => self.because(because!("Home cannot be removed")),
             Why::IsHere if self.model.place.doubt.is_some() => {
-                self.say("You were here, so it stays")
+                self.because(because!("You were here, so it stays"))
             }
-            Why::IsHere => self.say("You are here, so it stays"),
-            Why::PerhapsHere => self.say("Perhaps you are here: Alt W first"),
-            Why::HereNotSaved(id) => named("{} is not saved yet", id),
-            Why::Paused => self.say("Automatic is paused: Alt W resumes it"),
-            Why::IsByHand(id) => named("{} is set by hand", id),
-            Why::ByHand => self.say("Set by hand: Alt W finds it by itself"),
-            Why::NoPlace(id) => named("Nobody told where {} is", id),
-            Why::NoHours => self.say("No hours known"),
-            Why::NoDays => self.say("No days known"),
-            Why::ClockChanges(at) => self.fill("Clocks change at {}", &[&hour(at)]),
-            Why::NothingAfter(at) => self.fill("Nothing known after {}", &[&self.when(at)]),
+            Why::IsHere => self.because(because!("You are here, so it stays")),
+            Why::PerhapsHere => self.because(because!("Perhaps you are here: Alt W first")),
+            Why::HereNotSaved(id) => named(because!("{} is not saved yet"), id),
+            Why::Paused => self.because(because!("Automatic is paused: Alt W resumes it")),
+            Why::IsByHand(id) => named(because!("{} is set by hand"), id),
+            Why::ByHand => self.because(because!("Set by hand: Alt W makes it automatic")),
+            Why::NoPlace(id) => named(because!("Nobody told where {} is"), id),
+            Why::NoHours => self.because(because!("No hours known")),
+            Why::NoDays => self.because(because!("No days known")),
+            Why::ClockChanges(at) => self.because_of(because!("Clocks change at {}"), [&hour(at)]),
+            Why::NothingAfter(at) => {
+                self.because_of(because!("Nothing known after {}"), [&self.when(at)])
+            }
         }
     }
 
@@ -248,7 +264,7 @@ impl Voice<'_> {
         let good = |text| (text, Tone::Ok);
         let bad = |text| (text, Tone::Warn);
         match word {
-            Word::Why(why) => (self.why(*why), Tone::Why),
+            Word::Why(why) => (self.why(*why).text().to_string(), Tone::Why),
             Word::Saved(name) => good(with("{} saved", name)),
             Word::Removed(name) => good(with("{} removed", name)),
             Word::YouAreIn(name, true) => good(with("You are in {} · set by hand", name)),
@@ -333,7 +349,7 @@ impl Voice<'_> {
         match say {
             Say::Down => self.say("The time service does not answer"),
             Say::New => self.say("Asking for your cities"),
-            Say::Doing(doing) => self.doing(doing),
+            Say::Doing(doing) => self.doing(doing).text().to_string(),
             Say::Reading => self.say("Reading the forecasts"),
             Say::Doubt(id) => self.fill("{} not confirmed · Alt W finds it", &[&self.name_of(id)]),
             Say::Paused => self.say("Automatic is paused · Alt W resumes"),

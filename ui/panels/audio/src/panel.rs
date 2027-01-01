@@ -18,6 +18,7 @@ use audio_core::wish::{Walk, Wish};
 use frame::parts::*;
 use frame::text::folded_letters;
 use frame::words::{Instead, Words};
+use kit::because;
 use kit::chart::Spot;
 use kit::flow;
 use kit::seam::Grip as Over;
@@ -492,8 +493,8 @@ impl Audio {
     /// The same, for a label.
     fn why_for_long(&mut self, wish: Wish) -> Option<Label> {
         let why = self.long_why(wish)?;
-        let text = self.voice().why(why);
-        Some(self.words.keep(text))
+        let why = self.voice().why(why);
+        Some(self.words.keep_reason(why))
     }
 
     fn see(&mut self, state: StateId) -> View {
@@ -511,6 +512,7 @@ impl Audio {
             has_page: true,
             search: Some(SearchBox {
                 asleep: false,
+                why: None,
                 text: Vec::new(),
             }),
             rows,
@@ -604,11 +606,11 @@ impl Audio {
         let down = self.home() == DOWN;
         let nothing = state == NOTHING && !down;
         let none = match (down, self.here(state).is_none()) {
-            (true, _) => Some("The sound service does not answer"),
-            (_, true) => Some("Nothing is selected"),
+            (true, _) => Some(because!("The sound service does not answer")),
+            (_, true) => Some(because!("Nothing is selected")),
             _ => None,
         };
-        let none = none.map(|text| self.words.label(text));
+        let none = none.map(|because| self.words.why(because));
         if nothing {
             let mut clear = command(
                 &mut self.words,
@@ -812,7 +814,7 @@ impl Audio {
         let whole = self.model.whole || self.home() != MAIN;
         let not_yet = (!whole).then(|| self.voice().why(Why::NotYet));
         let w = &mut self.words;
-        let not_yet = not_yet.map(|it| w.keep(it));
+        let not_yet = not_yet.map(|it| w.keep_reason(it));
         view.tabs = vec![
             tab(w, GENERAL, Chord::None, "General", None),
             tab(w, MESSAGES, Chord::F(1), "Messages", None),
@@ -912,8 +914,8 @@ impl Audio {
         if self.model.went != self.went {
             self.went = self.model.went.clone();
             if let Some(went) = &self.went {
-                let text = self.voice().went(went);
-                self.note(&text, Tone::Warn);
+                let went = self.voice().went(went);
+                self.note(went.text(), Tone::Warn);
                 if self.model.bottom() == Bottom::Went {
                     says = Some(Act::Say(Said::Own(self.rest), Tone::Warn, Some(1)));
                 }

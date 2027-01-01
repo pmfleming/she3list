@@ -10,6 +10,7 @@ use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
 use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::drawn;
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
@@ -18,10 +19,11 @@ use kit::list::{Item, List, show_row};
 use kit::page::{Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, StandIn};
 use kit::picture::Artwork;
 use kit::question::{Piece, Question};
+use kit::reason::Reason;
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
 use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
-use kit::status::{StatusData, Tone as KitTone, sentence_fits};
+use kit::status::{Enter, StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{Mark, TabData, Tabs};
@@ -32,13 +34,14 @@ use kit::tokens::{FAMILY, TextSpec, size, space};
 use kit_core::core::engine::Focus;
 use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, Zone};
 use kit_core::core::fit;
-use kit_core::core::ids::CommandId;
-use kit_core::core::say::{Source, Spoken, Tone, spoken};
-use kit_core::core::view::{Chord, Command, Place, Role};
+use kit_core::core::ids::{CommandId, FieldId, Label};
+use kit_core::core::say::{Say, Source, Spoken, Tone, spoken};
+use kit_core::core::view::{Chord, Command, Place, Role, Tab};
 use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
-use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
+use crate::looks::{Block, CommandLook, EnterLook, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
+use crate::unsaid::{Sleeper, engine_says};
 use crate::view::PanelView;
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
@@ -69,18 +72,65 @@ fn tone(tone: Tone) -> KitTone {
 }
 
 impl<P: Looks> PanelView<P> {
-    fn commands(&self) -> impl Iterator<Item = &Command> {
+    pub(crate) fn commands(&self) -> impl Iterator<Item = &Command> {
         self.engine.view().commands.iter()
     }
 
-    fn words(&self, label: kit_core::core::ids::Label) -> SharedString {
+    pub(crate) fn words(&self, label: Label) -> SharedString {
         self.panel.text(label).into()
     }
 
-    /// A command as a button.
-    fn button(&self, command: &Command) -> ButtonData {
+    /// Why something sleeps, for the component that it is drawn as, with its number there.
+    pub(crate) fn asleep(
+        &self,
+        (component, id, name): (&'static str, u32, Label),
+        asleep: bool,
+        why: Option<Label>,
+    ) -> Option<Reason> {
+        asleep.then(|| Sleeper(component, id, &self.words(name)).because(&self.panel, why))
+    }
+
+    /// Why a field does not apply now.
+    pub(crate) fn why_off(&self, field: &Field) -> Option<Reason> {
+        let name = || self.words(field.name);
+        (field.off)
+            .then(|| Sleeper("field", field.id.0, &name()).of_a_field(&self.panel, field.why))
+    }
+
+    /// Why nothing can be typed into the search now.
+    pub(crate) fn why_no_search(&self) -> Option<Reason> {
+        let search = self.engine.view().search.as_ref();
+        let asleep = search.filter(|it| it.asleep);
+        let name = self.panel.search_hint();
+        asleep.map(|it| Sleeper("search", 0, &name).because(&self.panel, it.why))
+    }
+
+    /// Why a command cannot be used now: what the engine or the panel answers to a press.
+    /// `name` is what it is called now.
+    fn why_not(&self, command: &Command, look: &CommandLook, name: Label) -> Option<Reason> {
+        let sleeper = ("button", command.id.0, name);
+        if command.role == Role::Look {
+            // The engine asks whether it may look again, and not whether the command sleeps.
+            let (bar, now) = (self.engine.view().bar, self.engine.look());
+            // The sign stands still while another sentence lies over the one of the bar.
+            let looks = now.turning || bar.tone == Tone::Busy;
+            return match bar.look.why {
+                // That it is at it already is all there is to say, and the engine says it.
+                None if now.asleep && looks => Some(engine_says(&Say::StillLooking, &[])),
+                why => self.asleep(sleeper, now.asleep, why),
+            };
+        }
+        self.asleep(sleeper, command.asleep, command.why)
+            .or_else(|| {
+                let dim = look.dim.clone()?;
+                Some(Sleeper("button", command.id.0, &self.words(name)).given(dim))
+            })
+    }
+
+    /// A command as a button. All that is drawn of a command comes from here, so that it has
+    /// one name, and one reason if it sleeps.
+    pub(crate) fn button(&self, command: &Command) -> ButtonData {
         let look = self.panel.command(command.id);
-        let on = command.holding.map(|holding| holding.on).or(look.on);
         let name = match command.holding {
             Some(holding) if holding.on => holding.name_on.unwrap_or(command.name),
             _ => command.name,
@@ -93,11 +143,8 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: (command.asleep || look.dim).then(|| match command.why {
-                Some(why) => self.words(why),
-                None => SharedString::default(),
-            }),
-            on,
+            asleep: self.why_not(command, &look, name),
+            on: command.holding.map(|holding| holding.on).or(look.on),
             danger: look.danger,
             busy: look.busy,
             tone: KitTone::Plain,
@@ -116,6 +163,7 @@ impl<P: Looks> PanelView<P> {
         let mut head = ListHead {
             search: self.search.clone(),
             searching: self.engine.focus() == Focus::Search,
+            asleep: self.why_no_search(),
             inside: Vec::new(),
             switch: None,
             buttons: Vec::new(),
@@ -123,17 +171,14 @@ impl<P: Looks> PanelView<P> {
             lit: self.engine.keys_are_lit(),
             reporter: reporter.clone(),
         };
-        for command in self
-            .commands()
-            .filter(|command| command.place == Place::Top)
-        {
+        let empty = self.engine.search().0.is_empty();
+        let drawn = |command: &&Command| {
+            command.place == Place::Top && !(command.role == Role::ClearSearch && empty)
+        };
+        for command in self.commands().filter(drawn) {
             let data = self.button(command);
             match command.role {
                 Role::Look => head.inside.push(ButtonData {
-                    asleep: look.asleep.then(|| {
-                        let why = self.engine.view().bar.look.why;
-                        why.map_or_else(SharedString::default, |why| self.words(why))
-                    }),
                     busy: look.turning,
                     tone: if look.old {
                         KitTone::Warn
@@ -144,11 +189,7 @@ impl<P: Looks> PanelView<P> {
                     },
                     ..data
                 }),
-                Role::ClearSearch => {
-                    if !self.engine.search().0.is_empty() {
-                        head.inside.insert(0, data);
-                    }
-                }
+                Role::ClearSearch => head.inside.insert(0, data),
                 Role::Settings => head.buttons.push(ButtonData {
                     on: Some(self.engine.in_settings()),
                     ..data
@@ -159,11 +200,11 @@ impl<P: Looks> PanelView<P> {
                         name: data.name,
                         position: match data.on {
                             Some(on) => position(on),
-                            None if command.asleep => Position::Unknown,
+                            None if data.asleep.is_some() => Position::Unknown,
                             None => Position::Doubt,
                         },
-                        asleep: command.asleep,
-                        letter: data.key,
+                        asleep: data.asleep,
+                        key: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
                     });
@@ -179,12 +220,12 @@ impl<P: Looks> PanelView<P> {
         let view = self.engine.view();
         let row = |row: &kit_core::core::find::Row| {
             let mut data = self.panel.row(row);
-            // The tile of the row is this one.
-            let tile = data.adds;
+            let tile = self.panel.adds(row);
+            data.adds = tile.and_then(|id| self.button_of(id));
             let own = |command: &&Command| {
-                command.place == Place::Row(row.id) && tile != Some(command.id.0)
+                command.place == Place::Row(row.id) && tile != Some(command.id)
             };
-            data.actions = self
+            data.buttons = self
                 .commands()
                 .filter(own)
                 .map(|it| self.button(it))
@@ -370,7 +411,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 tab.marked.then_some(Mark::Unsaved)
             },
-            asleep: tab.asleep.map(|why| self.words(why)),
+            asleep: self.why_no_tab(tab),
         });
         let open = view.open_tab.map(|tab| tab.0);
         Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
@@ -461,8 +502,9 @@ impl<P: Looks> PanelView<P> {
         let look = self.panel.field(field.id);
         let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
         let editing = on && self.engine.edit().is_some();
-        let trouble = if field.off {
-            Trouble::Absent
+        let asleep = self.why_off(field);
+        let trouble = if asleep.is_some() {
+            Trouble::None
         } else if field.wrong() {
             Trouble::Invalid
         } else if field.failed.is_some() {
@@ -485,7 +527,15 @@ impl<P: Looks> PanelView<P> {
                 _ => Marker::None,
             },
             trouble,
+            asleep,
             shape,
+            words: match &field.control {
+                // At rest it is no more than its lines.
+                Control::Words {
+                    text, note: true, ..
+                } if !editing => Some(words::string(text).into()),
+                _ => None,
+            },
         };
         let mut row = FieldRow::new(data, value, reporter);
         let shows = |command: &&Command| command.role == Role::Reveal(field.id);
@@ -521,6 +571,18 @@ impl<P: Looks> PanelView<P> {
             .into_any_element()
     }
 
+    /// Why a tab cannot be opened now.
+    pub(crate) fn why_no_tab(&self, tab: &Tab) -> Option<Reason> {
+        let sleeper = ("tab", tab.id.0, tab.name);
+        self.asleep(sleeper, tab.asleep.is_some(), tab.asleep)
+    }
+
+    /// Why an option cannot be chosen now.
+    pub(crate) fn why_no_option(&self, of: FieldId, option: &field::Choice) -> Option<Reason> {
+        let id = of.0.wrapping_mul(1000).wrapping_add(option.id.0);
+        self.asleep(("option", id, option.name), option.asleep, option.why)
+    }
+
     /// What a field holds, and how that takes its place.
     fn value(
         &self,
@@ -532,6 +594,7 @@ impl<P: Looks> PanelView<P> {
         let id = field.id.0;
         let name = self.words(field.name);
         let look = self.panel.field(field.id);
+        let asleep = self.why_off(field);
         let said = |n| words::value(&self.panel, &Spoken::Number(n, field.wording));
         match &field.control {
             Control::Switch { on } => {
@@ -543,8 +606,8 @@ impl<P: Looks> PanelView<P> {
                     } else {
                         position(*on)
                     },
-                    asleep: field.off,
-                    letter: None,
+                    asleep,
+                    key: None,
                     sign: None,
                     lit: false,
                 };
@@ -579,12 +642,13 @@ impl<P: Looks> PanelView<P> {
                             id: option.id.0,
                             name: self.words(option.name),
                             strip: self.panel.strip(field.id, option.id)?,
-                            asleep: option.asleep || field.off,
+                            asleep: self.why_no_option(field.id, option),
                         })
                     });
                     let tiles = Tiles {
                         id,
                         name,
+                        asleep,
                         tiles: tiles.collect(),
                         chosen: chosen.map(|id| id.0),
                         editing,
@@ -596,7 +660,7 @@ impl<P: Looks> PanelView<P> {
                     id: option.id.0,
                     icon: self.panel.option(field.id, option.id),
                     name: self.words(option.name),
-                    asleep: option.asleep,
+                    asleep: self.why_no_option(field.id, option),
                 });
                 let wanted = match &field.failed {
                     Some(failed) => failed.wanted.as_ref(),
@@ -605,6 +669,7 @@ impl<P: Looks> PanelView<P> {
                 let data = ChoiceData {
                     id,
                     name,
+                    asleep,
                     options: options.collect(),
                     chosen: chosen.filter(|_| !field.mixed).map(|id| id.0),
                     wanted: match wanted {
@@ -641,13 +706,14 @@ impl<P: Looks> PanelView<P> {
                 stops,
                 ..
             } => {
-                let at = |v: i64| share(stops, v, *min, *max);
+                let share = |v: i64| share(stops, v, *min, *max);
                 let data = SliderData {
                     id,
                     name,
-                    at: at(*value),
-                    several: if field.mixed {
-                        look.several.iter().map(|v| at(*v)).collect()
+                    asleep,
+                    share: share(*value),
+                    shares: if field.mixed {
+                        look.several.iter().map(|v| share(*v)).collect()
                     } else {
                         Vec::new()
                     },
@@ -670,6 +736,7 @@ impl<P: Looks> PanelView<P> {
                 let data = StepperData {
                     id,
                     name,
+                    asleep,
                     value,
                     unit,
                     invalid: field.wrong(),
@@ -690,21 +757,22 @@ impl<P: Looks> PanelView<P> {
                 held,
                 stops,
             } => {
-                let at = |v: i64| share(stops, v, *min, *max);
+                let share = |v: i64| share(stops, v, *min, *max);
                 let data = PairData {
                     id,
                     name,
-                    lower: at(*lower),
-                    upper: at(*upper),
+                    asleep,
+                    lower: share(*lower),
+                    upper: share(*upper),
                     values: [said(*lower).into(), said(*upper).into()],
-                    least: at(lower + gap),
-                    forbidden: look.forbidden.map_or(0., at),
+                    least: share(lower + gap),
+                    forbidden: look.forbidden.map_or(0., share),
                     held: editing.then_some(match held {
                         Which::Lower => End::Lower,
                         Which::Upper => End::Upper,
                     }),
                     ticks: (look.ticks.iter())
-                        .map(|v| (at(*v), said(*v).into()))
+                        .map(|v| (share(*v), said(*v).into()))
                         .collect(),
                 };
                 (
@@ -720,6 +788,7 @@ impl<P: Looks> PanelView<P> {
                 let data = AddressData {
                     id,
                     name,
+                    asleep,
                     parts: parts.each_ref().map(shown),
                     network: parts[4].unwrap_or(0).min(32),
                     held: editing.then_some(*held),
@@ -763,7 +832,7 @@ impl<P: Looks> PanelView<P> {
                 (shape, div().w_full().children(text).into_any_element())
             }
             Control::Own { .. } => {
-                let picture = self.panel.own(&self.engine, field, reporter, cx);
+                let picture = self.panel.own(&self.engine, field, asleep, reporter, cx);
                 let value = words::value(&self.panel, &spoken(field));
                 let shape = div()
                     .debug_selector(|| format!("shows-{id}-{value}"))
@@ -817,7 +886,7 @@ impl<P: Looks> PanelView<P> {
         })
     }
 
-    /// How much of the countdown is left.
+    /// The share of the countdown that is left, 0 to 1.
     fn share_left(&self) -> Option<f32> {
         let left = self.engine.seconds_left()?;
         let begun = self.engine.view().countdown.map(|count| count.seconds);
@@ -827,18 +896,25 @@ impl<P: Looks> PanelView<P> {
 
     // ---- The status line ----
 
-    /// What Enter does while the marker is on nothing that takes it, and whether it
-    /// can.
-    fn enter(&self) -> Option<(SharedString, bool)> {
+    /// What Enter does while the marker is on nothing that takes it.
+    fn enter(&self) -> Option<Enter> {
         // The focus can be on the fields while there are none, as on an empty page.
         if self.engine.asks() || self.engine.in_settings() || self.engine.marked().is_some() {
             return None;
         }
         let main = self.commands().find(|command| command.primary)?;
-        let word = self.panel.enter(&self.engine);
-        let word = word.unwrap_or_else(|| self.words(main.name));
-        let dim = self.panel.command(main.id).dim;
-        (!word.is_empty()).then_some((word, !main.asleep && !dim))
+        let does = match self.panel.enter(&self.engine) {
+            EnterLook::Nothing => return None,
+            EnterLook::Own(enter) => enter,
+            EnterLook::Main(word) => {
+                let main = self.button(main);
+                Enter {
+                    name: word.unwrap_or(main.name),
+                    asleep: main.asleep,
+                }
+            }
+        };
+        (!does.name.is_empty()).then_some(does)
     }
 
     fn status(&self, window: &Window) -> StatusData {
@@ -884,7 +960,7 @@ impl<P: Looks> PanelView<P> {
             },
             enter: self.enter(),
             hints,
-            left: if counts && line.source == Source::Rest {
+            share: if counts && line.source == Source::Rest {
                 self.share_left()
             } else {
                 None
@@ -955,7 +1031,7 @@ fn shelf(buttons: Vec<ButtonData>, lit: bool, reporter: &Reporter) -> AnyElement
     .into_any_element()
 }
 
-/// Where a value stands on its line, 0 to 1: by the stops of an uneven one.
+/// The share of its line at which a value stands, 0 to 1: by the stops of an uneven one.
 fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
     if stops.len() < 2 {
         return (value - min) as f32 / (max - min).max(1) as f32;
@@ -967,6 +1043,9 @@ fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
 impl<P: Looks> Render for PanelView<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_in(window, cx);
+        if drawn::is_watched() {
+            self.tell_all();
+        }
         let this = cx.entity();
         let listener = this.clone();
         let reporter = Reporter::new(move |event, _, cx| {

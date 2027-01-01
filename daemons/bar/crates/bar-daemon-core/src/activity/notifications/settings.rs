@@ -1,35 +1,13 @@
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+pub(crate) use bar_api::notifications::settings::{Settings, SettingsPatch};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct Settings {
-    pub countdown: bool,
-    /// Zero means no automatic clearing. Code copies still bypass history.
-    pub code_expiry_seconds: u16,
-    pub history_days: u8,
+pub(crate) trait SettingsRules: Sized {
+    fn validate(&self) -> Result<()>;
+    fn patched(&self, patch: SettingsPatch) -> Result<Self>;
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            countdown: true,
-            code_expiry_seconds: 0,
-            history_days: 30,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SettingsPatch {
-    pub countdown: Option<bool>,
-    pub code_expiry_seconds: Option<u16>,
-    pub history_days: Option<u8>,
-}
-
-impl Settings {
-    pub(crate) fn validate(&self) -> Result<()> {
+impl SettingsRules for Settings {
+    fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             (1..=30).contains(&self.history_days),
             "History retention must be 1–30 days"
@@ -40,7 +18,7 @@ impl Settings {
         );
         Ok(())
     }
-    pub(crate) fn patched(&self, patch: SettingsPatch) -> Result<Self> {
+    fn patched(&self, patch: SettingsPatch) -> Result<Self> {
         let next = Self {
             countdown: patch.countdown.unwrap_or(self.countdown),
             code_expiry_seconds: patch

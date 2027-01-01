@@ -222,6 +222,7 @@ fn the_marker_stays_in_a_search_that_fell_asleep() {
         let mut view = empty();
         view.search = Some(SearchBox {
             asleep,
+            why: None,
             text: vec![],
         });
         view.commands = vec![leads_to(1)];

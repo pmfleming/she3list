@@ -5,15 +5,22 @@
 //! draws the new state. There is no focus movement, no draft and no mode here;
 //! [`seam`] says what the interaction engine has to connect.
 //!
+//! What a component is, its name, how it stands and what it reports, it says in one
+//! place, see [`declare`]. How one is written is in `WRITING.md`, all of them are in
+//! `COMPONENTS.md`.
+//!
 //! Everything is drawn from [`tokens`] and the icons generated from `design/`.
 
 pub mod address;
 pub mod assets;
+mod behind;
 pub mod buffer;
 pub mod button;
 pub mod chart;
 pub mod chip;
 pub mod choice;
+pub mod declare;
+pub mod drawn;
 pub mod fan;
 pub mod field_row;
 pub mod fitting;
@@ -26,6 +33,7 @@ pub mod list;
 pub mod page;
 pub mod picture;
 pub mod question;
+pub mod reason;
 pub mod ring;
 pub mod row;
 pub mod scroll;

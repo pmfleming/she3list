@@ -7,12 +7,14 @@
 //! to the owner: this only says which wave is the nearest and how far away it is.
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Window, div,
 };
 
 use crate::chart::{Drawing, Fitted, From, Letters, Mark, Pen, Spot, Step, Wide, scaled, wide};
+use crate::declare::{Described, Kind};
 use crate::icons::Sign;
+use crate::reason::Reason;
 use crate::seam::{Grip, Id, Reporter};
 use crate::theme::palette;
 use crate::tokens::{Hue, Palette};
@@ -142,6 +144,8 @@ pub struct FanData {
     pub id: Id,
     /// Its name, for assistive technology.
     pub name: SharedString,
+    /// Why its field does not apply now. It still reports the hand.
+    pub asleep: Option<Reason>,
     /// The level in words, for the same.
     pub value: SharedString,
     /// The colour of what it belongs to.
@@ -281,7 +285,14 @@ impl RenderOnce for Fan {
             reporter,
         } = self;
         let id = data.id;
-        let (name, value) = (data.name.clone(), data.value.clone());
+        let kind = Kind::Slider {
+            name: data.name.clone(),
+            value: data.value.clone(),
+        };
+        let said = Described::new(kind)
+            .asleep(data.asleep.clone())
+            .with_picture(id);
+        let hand = said.track(&reporter);
         let draw = move |by: f32, window: &mut Window, cx: &mut App| -> AnyElement {
             let colours = palette(cx);
             let marks = marks(&data, width, colours, &|text, letters| {
@@ -291,18 +302,16 @@ impl RenderOnce for Fan {
                 .relative()
                 .size_full()
                 .child(Drawing::new(scaled(marks, by)))
-                .child(reporter.track(id, true))
+                .child(hand)
                 .into_any_element()
         };
-        div()
+        let picture = div()
             .id(("fan", id))
             .debug_selector(|| format!("fan-{id}"))
-            .role(Role::Slider)
-            .aria_label(name)
-            .aria_value(value)
             .cursor_ew_resize()
             .size_full()
-            .child(Fitted::new((width, HEIGHT), draw))
+            .child(Fitted::new((width, HEIGHT), draw));
+        said.put_on(picture, None)
     }
 }
 
@@ -317,6 +326,7 @@ mod tests {
         FanData {
             id: 1,
             name: "Level".into(),
+            asleep: None,
             value: "60%".into(),
             hue: Hue::Steel,
             level,

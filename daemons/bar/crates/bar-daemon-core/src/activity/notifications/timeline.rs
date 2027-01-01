@@ -2,47 +2,20 @@
 //! catalog, never inferred from the frontend's current transport window.
 use std::collections::BTreeMap;
 
+use bar_api::notifications::{
+    center::{DateBucket, Timeline, TimelineEntry},
+    history::Position,
+};
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
-use serde::Serialize;
 
 use super::{
-    center::{CenterQuery, Preview, RepeatKey},
-    history::{HistoryError, Position},
+    center::{Candidate, CenterQuery, RepeatKey},
+    history::HistoryError,
 };
 
 pub(crate) const WINDOW: usize = 20;
 const STACK_LIMIT: usize = 50;
 
-#[derive(Debug, Serialize)]
-pub(crate) struct DateBucket {
-    pub key: String,
-    pub count: usize,
-}
-#[derive(Debug, Serialize)]
-pub(crate) struct TimelineEntry {
-    pub key: String,
-    pub preview: Preview,
-    pub members: Vec<Position>,
-}
-#[derive(Debug, Serialize)]
-pub(crate) struct Timeline {
-    pub epoch: String,
-    pub revision: String,
-    pub query: String,
-    pub app_key: String,
-    pub dates: Vec<DateBucket>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub period_day: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recent: Option<Vec<Preview>>,
-    pub date: String,
-    pub count: usize,
-    pub total_rows: usize,
-    pub offset: usize,
-    pub next_offset: Option<usize>,
-    pub anchor_reached: bool,
-    pub entries: Vec<TimelineEntry>,
-}
 fn local_date(created: u64) -> Option<NaiveDate> {
     Local
         .timestamp_millis_opt(created.min(i64::MAX as u64) as i64)
@@ -73,7 +46,7 @@ fn period(created: u64, today: NaiveDate) -> &'static str {
     }
 }
 pub(crate) fn project_at(
-    rows: Vec<Preview>,
+    rows: Vec<Candidate>,
     query: &CenterQuery,
     epoch: &str,
     revision: u64,
@@ -90,8 +63,10 @@ pub(crate) fn project_at(
         return Err(HistoryError::Stale);
     }
     let mut rows = rows.into_iter();
-    let recent = query.period_groups.then(|| rows.by_ref().take(3).collect());
-    let mut buckets = BTreeMap::<String, Vec<Preview>>::new();
+    let recent = query
+        .period_groups
+        .then(|| rows.by_ref().take(3).map(|row| row.preview).collect());
+    let mut buckets = BTreeMap::<String, Vec<Candidate>>::new();
     for row in rows {
         let key = if query.period_groups {
             period(row.created_unix_ms, today).into()
@@ -161,7 +136,7 @@ pub(crate) fn project_at(
     })
 }
 
-fn stack(rows: Vec<Preview>, group_similar: bool) -> Vec<TimelineEntry> {
+fn stack(rows: Vec<Candidate>, group_similar: bool) -> Vec<TimelineEntry> {
     let mut entries = Vec::<TimelineEntry>::new();
     let mut stacks = BTreeMap::<(String, RepeatKey), usize>::new();
     for mut row in rows {
@@ -183,7 +158,7 @@ fn stack(rows: Vec<Preview>, group_similar: bool) -> Vec<TimelineEntry> {
         }
         entries.push(TimelineEntry {
             key: format!("{}:{}", row.id, row.created_unix_ms),
-            preview: row,
+            preview: row.preview,
             members: vec![position],
         });
     }

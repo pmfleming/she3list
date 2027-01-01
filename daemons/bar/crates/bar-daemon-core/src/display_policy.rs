@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::XdgRoot;
 use tokio::sync::Mutex;
 
@@ -15,7 +14,9 @@ use crate::{
     paths::{data_file, load_json_or_default, save_json_atomic},
     state::StateStore,
 };
-use planner::{Output, Planner};
+use bar_api::displays::{self as wire, layout::Preview};
+pub(crate) use bar_api::displays::{DisplayPolicy, DockingState, output::Observed as Output};
+use planner::Planner;
 
 pub(crate) mod contract_examples;
 pub(crate) mod focus;
@@ -24,68 +25,62 @@ mod planner;
 pub(crate) mod profiles;
 mod schedule;
 mod transition;
-use transition::{DockingState, Transition};
+use transition::Transition;
 #[cfg(test)]
 mod tests;
 
+/// What the types of `bar-api` do in this daemon.
+pub(crate) mod rules {
+    pub(crate) use super::{
+        layout::{LayoutRules, SettingRules, advanced::AdvancedRules, identity::IdentityRules},
+        planner::OutputRules,
+        profiles::{CatalogRules, ProfileRules},
+    };
+}
+use rules::*;
+
 static POLICY_WRITE: Mutex<()> = Mutex::const_new(());
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DisplayPolicy {
-    pub prefer_external: bool,
-}
-impl Default for DisplayPolicy {
-    fn default() -> Self {
-        Self {
-            prefer_external: true,
-        }
-    }
+/// How this daemon keeps the state. It is sent as [`published`] makes it.
+pub(crate) type DisplayPolicyState = wire::DisplayPolicyState<Output>;
+
+fn bind_profiles(state: &mut DisplayPolicyState) {
+    state.profile_bindings = state
+        .layout
+        .profiles
+        .active
+        .as_deref()
+        .and_then(|name| state.layout.profiles.get(name).ok())
+        .map(|profile| {
+            state
+                .outputs
+                .iter()
+                .filter_map(|output| {
+                    profile
+                        .binding(output)
+                        .map(|name| (output.name.clone(), name.into()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct DisplayPolicyState {
-    pub available: bool,
-    #[serde(default)]
-    pub baseline: String,
-    pub policy: DisplayPolicy,
-    pub status: String,
-    #[serde(default)]
-    pub docking_state: DockingState,
-    pub error: Option<String>,
-    #[serde(serialize_with = "layout::serialize_outputs")]
-    pub outputs: Vec<Output>,
-    pub layout: layout::Document,
-    #[serde(default)]
-    pub focus: focus::State,
-    #[serde(default)]
-    pub configured_outputs: Vec<layout::Setting>,
-    #[serde(default)]
-    pub profile_context: profiles::Context,
-    #[serde(default)]
-    pub profile_reason: String,
-    #[serde(default)]
-    pub profile_bindings: std::collections::BTreeMap<String, String>,
-}
-impl DisplayPolicyState {
-    fn profile_bindings(&mut self) {
-        self.profile_bindings = self
-            .layout
-            .profiles
-            .active
-            .as_deref()
-            .and_then(|name| self.layout.profiles.get(name).ok())
-            .map(|profile| {
-                self.outputs
-                    .iter()
-                    .filter_map(|output| {
-                        profile
-                            .binding(output)
-                            .map(|name| (output.name.clone(), name.into()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+/// The state as it is sent, with what a caller would else have to compute.
+pub(crate) fn published(state: DisplayPolicyState) -> wire::DisplayPolicyState {
+    wire::DisplayPolicyState {
+        outputs: layout::describe(state.outputs),
+        available: state.available,
+        baseline: state.baseline,
+        policy: state.policy,
+        status: state.status,
+        docking_state: state.docking_state,
+        error: state.error,
+        layout: state.layout,
+        focus: state.focus,
+        configured_outputs: state.configured_outputs,
+        profile_context: state.profile_context,
+        profile_reason: state.profile_reason,
+        profile_bindings: state.profile_bindings,
     }
 }
 
@@ -125,9 +120,14 @@ pub(crate) async fn set(policy: DisplayPolicy, store: &StateStore) -> Result<Dis
     Ok(state)
 }
 
+pub(crate) enum LayoutAction {
+    Preview(Preview),
+    Confirm(String),
+    Revert(String),
+}
+
 pub(crate) async fn layout_action(
-    action: &str,
-    params: serde_json::Value,
+    action: LayoutAction,
     store: &StateStore,
 ) -> Result<DisplayPolicyState> {
     ensure_enabled()?;
@@ -137,17 +137,10 @@ pub(crate) async fn layout_action(
     store.display_changed.notify_one();
     let backend = HyprlandClient::default();
     let document = tokio::time::timeout(Duration::from_secs(8), async {
-        if action == "displayLayout.preview" {
-            layout::preview(&backend, serde_json::from_value(params)?, store).await
-        } else {
-            let token: crate::protocol::display_wire::Token = serde_json::from_value(params)?;
-            layout::finish(
-                &backend,
-                &token.id,
-                action == "displayLayout.confirm",
-                store,
-            )
-            .await
+        match action {
+            LayoutAction::Preview(proposed) => layout::preview(&backend, proposed, store).await,
+            LayoutAction::Confirm(id) => layout::finish(&backend, &id, true, store).await,
+            LayoutAction::Revert(id) => layout::finish(&backend, &id, false, store).await,
         }
     })
     .await
@@ -161,7 +154,7 @@ pub(crate) async fn layout_action(
         .connected(&state.outputs)
         .unwrap_or_default()
         .outputs;
-    state.profile_bindings();
+    bind_profiles(&mut state);
     state.baseline = layout::baseline(&state.outputs, &state.policy, &state.layout);
     if state.layout.manual_enablement && state.layout.trial.is_none() {
         state.docking_state = DockingState::Settled;
@@ -175,11 +168,10 @@ pub(crate) async fn layout_action(
 }
 
 pub(crate) async fn profile_action(
-    params: serde_json::Value,
+    request: wire::profiles::Request,
     store: &StateStore,
 ) -> Result<DisplayPolicyState> {
     ensure_enabled()?;
-    let request = serde_json::from_value(params)?;
     let _guard = POLICY_WRITE.lock().await;
     store.display_changed.notify_one();
     let backend = HyprlandClient::default();
@@ -192,7 +184,7 @@ pub(crate) async fn profile_action(
     let mut state = store.read(|s| s.display_policy.clone()).await;
     state.layout = document;
     state.outputs = backend.outputs().await?;
-    state.profile_bindings();
+    bind_profiles(&mut state);
     state.configured_outputs = state
         .layout
         .saved
@@ -215,7 +207,7 @@ async fn ensure_docking_settled(store: &StateStore) -> Result<()> {
     Ok(())
 }
 
-fn ensure_enabled() -> Result<()> {
+pub(crate) fn ensure_enabled() -> Result<()> {
     if !enabled() {
         bail!("Enable programs.shelllist.displays.enable to manage displays")
     }
@@ -427,7 +419,7 @@ async fn refresh<B: Backend>(
             Err(_) => layout::document().await?,
         };
         state.baseline = layout::baseline(&state.outputs, &state.policy, &state.layout);
-        state.profile_bindings();
+        bind_profiles(state);
         state.configured_outputs = state
             .layout
             .saved

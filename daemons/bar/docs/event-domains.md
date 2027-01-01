@@ -86,7 +86,7 @@ processes. Media/audio/brightness, hardware OSD, theme, updates and search remai
 in bar-daemon. Each process has a distinct bus name, socket, service lifetime,
 monitor set, publication clocks and subscription registry. See the executable and
 bus-name table in README.md. Owner assembly crates select their service, dispatch
-and monitor constructors. Policy and wire DTOs remain in the native-free
+and monitor constructors. Policy remains in the native-free
 `bar-daemon-core`; health/publication and transport capacity are local to each
 process. Provider crates implement `bar-native-api`: audio and notification
 sharing use PipeWire, and power events use udev. Compositor and activity link

@@ -5,11 +5,11 @@ use super::{
     model::{ActivityState, WeatherState, WorldClockState},
 };
 use crate::{
-    location_place::{Place, TimezoneLinks},
-    model::{LocationSource, TimezoneState},
+    location_place::{Place, TimezoneLinks, Validate},
+    model::TimezoneState,
 };
+use bar_api::activity::location::Location;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -53,45 +53,6 @@ fn same_zone(left: &str, right: &str) -> bool {
     left.parse::<chrono_tz::Tz>().is_ok()
         && right.parse::<chrono_tz::Tz>().is_ok()
         && matches!((links.resolve(left), links.resolve(right)), (Some(a), Some(b)) if a == b)
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Location {
-    #[serde(default)]
-    pub subtitle: String,
-    pub id: String,
-    #[serde(flatten)]
-    pub clock: WorldClockState,
-    /// Missing/invalid timezone: numeric defaults must not be presented as UTC.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clock_unavailable: bool,
-    pub latitude: f64,
-    pub longitude: f64,
-    pub has_coordinates: bool,
-    pub home: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub current: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub removable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<crate::location_place::Place>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_source: Option<LocationSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accuracy_meters: Option<f64>,
-    /// When the authority accepted the current location.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verified_unix_ms: Option<i64>,
-    /// Mode, source, accuracy and age of the current location, for details.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_detail: Option<String>,
-    pub has_weather: bool,
-    pub weather: Option<WeatherState>,
-    pub lunar: Option<super::astronomy::LunarPhase>,
-    #[serde(default)]
-    pub subsolar: Option<super::astronomy::SubsolarPoint>,
 }
 
 pub(crate) fn project(activity: &ActivityState, local: &TimezoneState) -> Vec<Location> {
@@ -332,7 +293,7 @@ pub(crate) fn attach_current_weather(locations: &mut [Location], forecasts: &[We
 }
 
 fn clock_at(timezone: &str, label: &str, instant: DateTime<Utc>) -> (WorldClockState, bool) {
-    match WorldClockState::at(timezone, label, instant) {
+    match super::model::clock_at(timezone, label, instant) {
         Ok(clock) => (clock, false),
         Err(_) => (
             WorldClockState {

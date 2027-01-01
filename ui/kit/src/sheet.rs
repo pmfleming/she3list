@@ -5,6 +5,7 @@ use gpui::{
     Window, div, px,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{TextSpec, radius, space, text};
 
@@ -21,44 +22,60 @@ pub struct SheetCard {
     pub text: Option<SharedString>,
 }
 
+impl Component for SheetCard {
+    type Data = Self;
+    const PURPOSE: &'static str = "A card with a title.";
+    const SCENES: &'static [&'static str] = &["state-sheet"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: Some(data.title.clone()),
+            text: data.text.clone().unwrap_or_default(),
+        })
+    }
+}
+
 impl RenderOnce for SheetCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let colours = palette(cx);
         let title = TextSpec {
             size: px(15.),
             ..text::ROW_LIVE
         };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(10.))
-            .p(space::GAP)
-            .px(space::PAGE)
-            .rounded(radius::CORNER)
-            .bg(colours.tile)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .children(self.mark.map(|mark| {
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.))
-                            .rounded_full()
-                            .bg(colours.chosen)
-                            .text(text::BADGE)
-                            .text_color(colours.on_chosen)
-                            .child(mark)
-                    }))
-                    .child(div().text(title).child(self.title)),
-            )
-            .children(self.content)
-            .children(self.text.map(|words| said(words, cx)))
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(10.))
+                .p(space::GAP)
+                .px(space::PAGE)
+                .rounded(radius::CORNER)
+                .bg(colours.tile)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .children(self.mark.map(|mark| {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.))
+                                .rounded_full()
+                                .bg(colours.chosen)
+                                .text(text::BADGE)
+                                .text_color(colours.on_chosen)
+                                .child(mark)
+                        }))
+                        .child(div().text(title).child(self.title)),
+                )
+                .children(self.content)
+                .children(self.text.map(|words| self::said(words, cx))),
+        )
     }
 }
 
@@ -73,7 +90,7 @@ pub fn said(words: SharedString, cx: &App) -> Div {
     div().text(small).text_color(ink).child(words)
 }
 
-/// The sheet: a title over columns of cards.
+/// A panel without a list: a title over columns of cards.
 #[derive(IntoElement)]
 pub struct Sheet {
     /// The title.
@@ -82,43 +99,59 @@ pub struct Sheet {
     pub columns: Vec<Vec<AnyElement>>,
 }
 
+impl Component for Sheet {
+    type Data = Self;
+    const PURPOSE: &'static str = "A panel without a list: a title over columns of cards.";
+    const SCENES: &'static [&'static str] = &["state-sheet"];
+
+    fn describe(data: &Self) -> Described {
+        Described::new(Kind::Words {
+            name: None,
+            text: data.title.clone(),
+        })
+    }
+}
+
 impl RenderOnce for Sheet {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let title = TextSpec {
             size: px(20.),
             ..text::QUESTION
         };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(60.))
-                    .px(px(20.))
-                    .text(title)
-                    .child(self.title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .px(space::PAGE)
-                    .gap(space::GAP)
-                    .children(self.columns.into_iter().map(|cards| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(space::GAP)
-                            .children(cards)
-                    })),
-            )
+        said.put_plain(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(60.))
+                        .px(px(20.))
+                        .text(title)
+                        .child(self.title),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .px(space::PAGE)
+                        .gap(space::GAP)
+                        .children(self.columns.into_iter().map(|cards| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space::GAP)
+                                .children(cards)
+                        })),
+                ),
+        )
     }
 }

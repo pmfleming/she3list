@@ -26,6 +26,7 @@ fn fan(id: u32, hue: Hue, level: Option<u32>) -> FanData {
     FanData {
         id,
         name: "Level".into(),
+        asleep: None,
         value: level.map_or("Not known".into(), |it| format!("{it}%").into()),
         hue,
         level,
@@ -176,8 +177,8 @@ pub fn doubts(_: &mut Window, cx: &mut App) -> AnyElement {
             part: Part::Field(id, Spot::Whole),
             name: "Example".into(),
             position,
-            asleep: false,
-            letter: letter.then(|| "W".into()),
+            asleep: None,
+            key: letter.then(|| "W".into()),
             sign: letter.then_some(Sign::Mic),
             lit: false,
         };

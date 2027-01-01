@@ -4,9 +4,7 @@ The suite has **111 default tests** (75 Rust + 36 Python), plus **one opt-in
 real-Nix regression**: **112 registered tests** in total. These are discovered
 libtest functions and unittest methods, not individual rows in an input matrix.
 The Nix launcher derivation and external host/vendor integration checks are
-separate packaging checks, unchanged by this count. See
-[TEST-REDUCTION.md](TEST-REDUCTION.md) for the baseline, reduction decisions and
-coverage evidence.
+separate packaging checks, unchanged by this count.
 
 ## Coverage map
 
@@ -36,13 +34,16 @@ coverage evidence.
 ## Reproduction
 
 ```sh
-cargo test --workspace --all-targets --locked -- --list
-cargo test --workspace --all-targets --locked
-cargo test --workspace --locked --doc
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo fmt --all --check
-python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+cargo test --locked -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store
+cargo clippy --locked --all-targets -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store -- -D warnings
+cargo fmt --check -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store
 ```
+
+Name the packages: `--workspace` would merge the features of every crate in the
+repository. Add `-- --list` to the first call to see the tests without running them.
 
 Default Rust tests need Rust/Cargo, Git and util-linux. They use temporary
 checkouts, real local Git, an independent Rust subprocess fixture and offline
@@ -95,5 +96,5 @@ realised fixture source paths; no packages or live profiles are activated.
 
 Real vendor validation remains opt-in, using the explicit private driver in
 [nix/VENDOR.md](nix/VENDOR.md), never live update services. Host helper boundaries
-are documented in [HOST-HELPERS.md](HOST-HELPERS.md). Historical migration/review
-counts are snapshots, not the current suite inventory.
+are documented in [HOST-HELPERS.md](HOST-HELPERS.md). The test
+counts there are snapshots, not the current suite inventory.

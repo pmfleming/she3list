@@ -8,6 +8,7 @@ use gpui::{
     size,
 };
 
+use crate::declare::{Component, Described, Kind};
 use crate::icons::{Art, Sign, art};
 use crate::tokens::FAMILY;
 
@@ -441,8 +442,19 @@ impl Drawing {
     }
 }
 
+impl Component for Drawing {
+    type Data = Self;
+    const PURPOSE: &'static str = "Draws marks on a ground of a fixed size.";
+    const SCENES: &'static [&'static str] = &["marks"];
+
+    fn describe(_: &Self) -> Described {
+        Described::new(Kind::Ornament)
+    }
+}
+
 impl RenderOnce for Drawing {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let said = Self::said(&self);
         let mut layers: Vec<AnyElement> = Vec::new();
         let mut painted: Vec<Mark> = Vec::new();
         let flat = |marks: Vec<Mark>| {
@@ -468,6 +480,6 @@ impl RenderOnce for Drawing {
         if !painted.is_empty() {
             layers.push(flat(painted));
         }
-        div().relative().size_full().children(layers)
+        said.put_plain(div().relative().size_full().children(layers))
     }
 }

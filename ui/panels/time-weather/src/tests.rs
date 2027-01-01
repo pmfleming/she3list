@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use frame::PanelView;
+use frame::unsaid::{nothing_unsaid, watch};
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -18,6 +19,9 @@ use kit_core::desk::words::{letters, sentence, string};
 use time_weather_core::model::Tab;
 use time_weather_core::seam::{Ask, News, Want};
 use time_weather_core::shift::Typed;
+
+#[path = "../../../kit/tests/tree/mod.rs"]
+mod tree;
 
 use crate::ids::*;
 use crate::panel::TimeWeather;
@@ -81,6 +85,7 @@ impl Desk {
             daemon: daemon.clone(),
             asked: asked.clone(),
         });
+        watch();
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
             let mut view = crate::time_weather(source, Instead::new(), cx);
@@ -296,8 +301,12 @@ impl Desk {
         self.asked.borrow_mut().drain(..).collect()
     }
 
-    /// The record, the engine and the screen say the same.
+    /// The record, the engine and the screen say the same, what sleeps says why, and what is
+    /// told is what was put on.
     fn check(&mut self, step: &str) {
+        nothing_unsaid(&format!("after {step}"));
+        let apart = tree::apart(&mut self.cx());
+        assert!(apart.is_empty(), "after {step}: {}", apart.join("\n"));
         let wrong = self.look(|it| {
             let (engine, panel) = (it.engine(), it.panel());
             let model = &panel.model;

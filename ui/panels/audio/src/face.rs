@@ -7,7 +7,7 @@ use audio_core::show::{End, Pin};
 use audio_core::wish::Wish;
 use frame::Looks;
 use frame::looks::{
-    Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
+    Block, CommandLook, EnterLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook,
 };
 use gpui::{
     AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
@@ -15,21 +15,23 @@ use gpui::{
 };
 use kit::button::{Button, ButtonData, Place as Spot};
 use kit::chart::{Drawing, Fitted, scaled, wide};
+use kit::declare::{Described, Kind as Told};
 use kit::fan::{Fan, FanData, Hold, Waves};
 use kit::flow::{Flow, Seat, Stand};
 use kit::head::Tile;
 use kit::page::Stand as Places;
 use kit::question::Piece;
+use kit::reason::Reason;
 use kit::row::{Fact, RowData, Work};
 use kit::seam::{Grip, Reporter};
-use kit::status::Tone;
+use kit::status::{Enter, Tone};
 use kit::theme::palette;
 use kit::tokens::Hue;
 use kit::{Art, Sign};
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::Field;
 use kit_core::core::find::Row;
-use kit_core::core::ids::{CommandId, FieldId, StateId, TabId};
+use kit_core::core::ids::{CommandId, FieldId, Label, StateId, TabId};
 use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
@@ -431,6 +433,7 @@ impl Audio {
         FanData {
             id: id.0,
             name: self.words.fill("Level of {}", &name).into(),
+            asleep: None,
             value: match level {
                 Some(_) => Self::percent(level),
                 None => self.words.show("Not known"),
@@ -581,24 +584,31 @@ impl Audio {
         }
     }
 
-    /// The word for what Enter does in the list. Empty if it does nothing.
-    fn enter_word(&self) -> &'static str {
+    /// What Enter does in the list, and why it cannot. Nothing is said of it while something
+    /// else is under way: that passes.
+    fn enter_does(&self) -> Option<(&'static str, Option<Reason>)> {
         let seen = self.seen.get();
         let Some((wish, _)) = self.main() else {
             return match self.state {
-                NOTHING => "Clear",
-                _ if self.home() == DOWN => "Ask again",
-                _ if self.home() == NEW => "",
-                _ => "Read again",
+                NOTHING => Some(("Clear", None)),
+                _ if self.home() == DOWN => Some(("Ask again", None)),
+                _ if self.home() == NEW => None,
+                _ => Some(("Read again", None)),
             };
         };
-        match wish {
-            _ if seen.narrow => "Open",
-            wish if self.model.why(wish).is_some() => "",
+        if seen.narrow {
+            return Some(("Open", None));
+        }
+        let why = self.long_why(wish);
+        if why.is_none() && self.model.why(wish).is_some() {
+            return None;
+        }
+        let word = match wish {
             Wish::Send => "Send",
             Wish::Level => "Set level",
             _ => "Use",
-        }
+        };
+        Some((word, why.map(|why| self.voice().why(why))))
     }
 }
 
@@ -621,6 +631,10 @@ fn drawn(
 }
 
 impl Looks for Audio {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn search_hint(&self) -> SharedString {
         self.words.show("Search sound")
     }
@@ -694,7 +708,8 @@ impl Looks for Audio {
                     Some(Wish::Level) => "T",
                     Some(_) => "O",
                 });
-                look.dim = main.is_some_and(|wish| self.long_why(wish).is_some());
+                let why = main.and_then(|wish| self.long_why(wish));
+                look.dim = why.map(|why| self.voice().why(why));
             }
             MUTE if muted => look.on = Some(true),
             _ => {}
@@ -809,18 +824,33 @@ impl Looks for Audio {
         }
     }
 
-    fn own(&self, _: &Engine, field: &Field, reporter: &Reporter, _: &App) -> AnyElement {
+    fn own(
+        &self,
+        _: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        _: &App,
+    ) -> AnyElement {
         let Some(thing) = self.model.this() else {
             return gpui::Empty.into_any_element();
         };
         if field.id == LEVEL {
             let (_, width) = self.about().level();
-            return Fan::new(self.fan(thing, field.id), width, reporter).into_any_element();
+            let data = FanData {
+                asleep,
+                ..self.fan(thing, field.id)
+            };
+            return Fan::new(data, width, reporter).into_any_element();
         }
         let column = self.column(thing);
         let (_, _, width) = self.about().column();
         let area = self.about().seats();
-        let (id, reporter) = (field.id.0, reporter.clone());
+        let said = Described::new(Told::Picture {
+            name: self.words.text(field.name).into(),
+            value: None,
+        });
+        let hand = said.asleep(asleep).with_picture(field.id.0).track(reporter);
         drawn(
             (width, picture::COLUMN),
             move |window, cx| {
@@ -828,7 +858,7 @@ impl Looks for Audio {
                     wide(text, letters, window)
                 })
             },
-            move |_| Some(reporter.track(id, true).into_any_element()),
+            move |_| Some(hand.into_any_element()),
         )
     }
 
@@ -844,7 +874,7 @@ impl Looks for Audio {
         let music = music.filter(|_| self.shows_music(thing)).map(|command| {
             let name = self.words.text(command.name);
             let mut data = ButtonData::new(MUSIC.0, Sign::MusicBack, name).key("N");
-            data.asleep = command.why.map(|why| self.words.text(why).into());
+            data.asleep = command.why.and_then(|why| self.words.reason(why));
             Button::new(data, Spot::Seat, reporter).lit(engine.keys_are_lit())
         });
         drawn(
@@ -869,11 +899,14 @@ impl Looks for Audio {
         self.points(over)
     }
 
-    fn enter(&self, _: &Engine) -> Option<SharedString> {
-        Some(match self.enter_word() {
-            "" => SharedString::default(),
-            word => self.words.show(word),
-        })
+    fn enter(&self, _: &Engine) -> EnterLook {
+        match self.enter_does() {
+            None => EnterLook::Nothing,
+            Some((word, asleep)) => EnterLook::Own(Enter {
+                name: self.words.show(word),
+                asleep,
+            }),
+        }
     }
 
     // A device can have a very long name.

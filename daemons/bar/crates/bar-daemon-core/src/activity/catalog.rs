@@ -1,11 +1,12 @@
 //! Durable saved cities. Declarative sources are imported once, never replayed on refresh.
 use super::{
     config::{ActivityConfig, WeatherConfig},
-    locations::{Location, home_place, same_place},
-    model::{WeatherState, WorldClockState},
+    locations::{home_place, same_place},
+    model::{WeatherState, clock_at},
 };
-use crate::location_place::Place;
+use crate::location_place::{Place, Validate};
 use anyhow::{Context, Result, ensure};
+use bar_api::activity::location::Location;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -23,14 +24,6 @@ pub(crate) struct Catalog {
     pub revision: u64,
     pub next_id: u64,
     pub cities: Vec<City>,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct CatalogInfo {
-    pub revision: u64,
-    pub writable: bool,
-    /// The status-bar line while saved cities cannot be changed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
 }
 impl Catalog {
     pub(crate) fn protected_home() -> Self {
@@ -215,8 +208,7 @@ impl Catalog {
             .iter()
             .map(|city| {
                 let mut clock =
-                    WorldClockState::at(&city.place.timezone, &city.place.name, instant)
-                        .unwrap_or_default();
+                    clock_at(&city.place.timezone, &city.place.name, instant).unwrap_or_default();
                 clock.city = city.place.name.clone();
                 let weather = city.weather.then(|| {
                     forecasts

@@ -5,12 +5,15 @@ use frame::looks::{Block, CommandLook, FieldLook, HeadLook, Line, ListLook, Page
 use frame::parts::*;
 use frame::words::{Instead, Words};
 use gpui::{
-    AnyElement, App, Bounds, IntoElement as _, ParentElement as _, PathBuilder, Pixels,
-    Styled as _, canvas, div, point, px,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    PathBuilder, Pixels, Styled as _, canvas, div, point, px,
 };
+use kit::because;
+use kit::declare::{Described, Kind, Reports};
 use kit::head::Tile;
 use kit::page::Gauge;
-use kit::seam::Reporter;
+use kit::reason::Reason;
+use kit::seam::{Part, Reporter, Spot};
 use kit::status::Tone;
 use kit::theme::{TextStyled as _, palette};
 use kit::tokens::{Hue, TextSpec, text};
@@ -19,10 +22,10 @@ use kit_core::core::engine::Engine;
 use kit_core::core::field::{Control, Field, Layout, Value, Zone};
 use kit_core::core::ids::{CommandId, FieldId, Label, OptionId, StateId};
 use kit_core::core::input::{Act, Effect, Key};
-use kit_core::core::say::Tone as Says;
+use kit_core::core::say::{Tone as Says, spoken};
 use kit_core::core::view::{Bar, Goto, Homes, Look, Panel, Place, Shape, StateFacts, View};
 use kit_core::desk::Host;
-use kit_core::desk::words::{Texts, letters, string};
+use kit_core::desk::words::{self, Texts, letters, string};
 
 use crate::ids::*;
 
@@ -181,7 +184,7 @@ impl Host for Vents {
                 told: false,
                 look: Look {
                     asleep: true,
-                    why: None,
+                    why: Some(w.why(because!("The fans are read all the time"))),
                     goto: None,
                 },
                 own_keys: log,
@@ -282,6 +285,10 @@ impl Host for Vents {
 }
 
 impl Looks for Vents {
+    fn reason(&self, why: Label) -> Option<Reason> {
+        self.words.reason(why)
+    }
+
     fn field(&self, id: FieldId) -> FieldLook {
         match id {
             CURVE => FieldLook {
@@ -365,14 +372,36 @@ impl Looks for Vents {
         }
     }
 
-    fn own(&self, engine: &Engine, _: &Field, reporter: &Reporter, cx: &App) -> AnyElement {
-        curve(&self.words, engine, reporter, cx)
+    // Its field always applies.
+    fn own(
+        &self,
+        engine: &Engine,
+        field: &Field,
+        asleep: Option<Reason>,
+        reporter: &Reporter,
+        cx: &App,
+    ) -> AnyElement {
+        let kind = Kind::Picture {
+            name: self.words.text(field.name).into(),
+            value: Some(words::value(self, &spoken(field)).into()),
+        };
+        let said = Described::new(kind)
+            .asleep(asleep)
+            .reports(Reports::Press(Part::Field(CURVE.0, Spot::Whole)))
+            .with_picture(CURVE.0);
+        curve(&self.words, engine, &said, reporter, cx)
     }
 }
 
 /// The curve in its picture. A drawing for this sample only: the kit has no charts
 /// yet.
-fn curve(words: &Words, engine: &Engine, reporter: &Reporter, cx: &App) -> AnyElement {
+fn curve(
+    words: &Words,
+    engine: &Engine,
+    said: &Described,
+    reporter: &Reporter,
+    cx: &App,
+) -> AnyElement {
     let Some((curve, held)) = drawn(engine) else {
         return gpui::Empty.into_any_element();
     };
@@ -446,13 +475,14 @@ fn curve(words: &Words, engine: &Engine, reporter: &Reporter, cx: &App) -> AnyEl
         },
     )
     .size_full();
-    div()
+    let shape = div()
+        .id("curve")
         .relative()
         .size_full()
         .child(picture)
         .children(labels)
-        .child(reporter.track(CURVE.0, true))
-        .into_any_element()
+        .child(said.track(reporter));
+    said.put_on(shape, Some(reporter)).into_any_element()
 }
 
 /// The speed that the curve has at `heat`.

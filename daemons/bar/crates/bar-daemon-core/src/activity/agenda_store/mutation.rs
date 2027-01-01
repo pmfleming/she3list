@@ -83,6 +83,6 @@ pub(super) fn patch_record(
         .checked_add(1)
         .ok_or_else(|| anyhow!("revision exhausted"))?;
     record.modified_unix_ms = now;
-    record.validate()?;
+    validate(&record)?;
     Ok(record)
 }

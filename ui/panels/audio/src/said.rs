@@ -7,6 +7,8 @@ use audio_core::seam::{Kind, Link, Setting, ThingId};
 use audio_core::show::{Bottom, Why, Word};
 use audio_core::wish::Wish;
 use frame::words::Words;
+use kit::because;
+use kit::reason::{Because, Name, Reason};
 use kit_core::core::say::Tone;
 use kit_core::desk::words::string;
 
@@ -53,6 +55,18 @@ pub struct Voice<'a> {
 impl Voice<'_> {
     fn say(&self, text: &str) -> String {
         self.words.say(text)
+    }
+
+    fn because(&self, because: Because) -> Reason {
+        self.words.because(because, [])
+    }
+
+    fn because_of<const NAMES: usize>(
+        &self,
+        because: Because<NAMES>,
+        names: [&dyn Name; NAMES],
+    ) -> Reason {
+        self.words.because(because, names)
     }
 
     fn fill(&self, sentence: &str, parts: &[&str]) -> String {
@@ -317,7 +331,7 @@ impl Voice<'_> {
             Bottom::New => self.say("Asking for your audio devices"),
             Bottom::Down => self.say("Audio service unavailable"),
             Bottom::Errand => match &model.errand {
-                Some(errand) => self.errand(errand),
+                Some(errand) => self.errand(errand).text().to_string(),
                 None => String::new(),
             },
             Bottom::Turning(open) => match model.turning {
@@ -339,78 +353,109 @@ impl Voice<'_> {
             }
             Bottom::NoOutput => self.say("No output · nothing can be heard"),
             Bottom::Went => match &model.went {
-                Some(went) => self.went(went),
+                Some(went) => self.went(went).text().to_string(),
                 None => String::new(),
             },
             Bottom::Empty | Bottom::Rest => self.rest(),
         }
     }
 
-    /// Something went, and what followed.
-    pub fn went(&self, went: &Went) -> String {
+    /// Something went, and what followed. It is also why a press does nothing for a moment.
+    pub fn went(&self, went: &Went) -> Reason {
         let model = self.model;
         let on_microphone = model
             .this()
             .is_some_and(|it| it.told.kind == Kind::Microphone);
-        let gone = self.fill("{} went", &[&string(&went.name)]);
-        let then = if went.microphone && (on_microphone || !went.output) {
-            match model.microphone {
-                None => self.say("no microphone"),
-                Some(id) => {
-                    let sentence = match model.gate(id) {
-                        Gate::Open => "{} is open",
-                        Gate::Shut => "{} is shut",
-                        Gate::Unsure => "{} may be open",
-                    };
-                    self.fill(sentence, &[&self.name(id)])
-                }
-            }
-        } else if went.output {
-            match model.output {
-                None => self.say("no output"),
+        let gone = string(&went.name);
+        let plain = |because| self.because_of(because, [&gone]);
+        let with = |because, id| self.because_of(because, [&gone, &self.name(id)]);
+        if went.microphone && (on_microphone || !went.output) {
+            return match model.microphone {
+                None => plain(because!("{} went · no microphone")),
+                Some(id) => match model.gate(id) {
+                    Gate::Open => with(because!("{} went · {} is open"), id),
+                    Gate::Shut => with(because!("{} went · {} is shut"), id),
+                    Gate::Unsure => with(because!("{} went · {} may be open"), id),
+                },
+            };
+        }
+        if went.output {
+            return match model.output {
+                None => plain(because!("{} went · no output")),
                 Some(id) if model.muted(id) == Some(true) => {
-                    self.fill("sound on {}, muted", &[&self.name(id)])
+                    with(because!("{} went · sound on {}, muted"), id)
                 }
-                Some(id) => self.fill("sound on {}", &[&self.name(id)]),
-            }
-        } else if let Some(first) = went.programs.first().and_then(|it| model.thing(*it)) {
+                Some(id) => with(because!("{} went · sound on {}"), id),
+            };
+        }
+        if let Some(first) = went.programs.first().and_then(|it| model.thing(*it)) {
             let here = |it: &&ThingId| model.thing(**it).is_some();
             let all: Vec<_> = went.programs.iter().filter(here).copied().collect();
-            match model.place(first) {
-                _ if first.told.paused => self.many(&all, "{} paused", "{} paused"),
-                None => self.many(&all, "{} plays nowhere", "{} play nowhere"),
-                Some(at) => {
-                    let name = self.name(at);
-                    let plays = self.many(&all, "{} plays on {}", "{} play on {}");
-                    plays.replacen("{}", &name, 1)
-                }
-            }
-        } else if went.half {
-            match model.output {
-                Some(_) => self.fill("sound stays on {}", &[&self.output()]),
-                None => self.say("no output"),
-            }
-        } else {
-            self.say("nothing changed")
-        };
-        format!("{gone} · {then}")
+            return self.went_from(&gone, first, &all);
+        }
+        match model.output {
+            _ if !went.half => plain(because!("{} went · nothing changed")),
+            Some(_) => self.because_of(
+                because!("{} went · sound stays on {}"),
+                [&gone, &self.output()],
+            ),
+            None => plain(because!("{} went · no output")),
+        }
     }
 
-    fn errand(&self, errand: &Errand) -> String {
-        let (name, to) = (string(&errand.name), string(&errand.to));
-        match errand.doing {
-            Doing::Using(id) | Doing::Music(id) => {
-                let sentence = match self.model.kind(id) {
-                    Some(Kind::Microphone) => "Listening with {}",
-                    _ => "Moving sound to {}",
-                };
-                self.fill(sentence, &[&name])
+    /// The same of something that only these programs were on. `first` speaks for all.
+    fn went_from(&self, gone: &str, first: &Thing, all: &[ThingId]) -> Reason {
+        let names: Vec<String> = all.iter().map(|id| self.name(*id)).collect();
+        let count = all.len().to_string();
+        let at = self.model.place(first).map(|id| self.name(id));
+        match (names.as_slice(), at) {
+            ([a], _) if first.told.paused => {
+                self.because_of(because!("{} went · {} paused"), [&gone, a])
             }
-            Doing::Sending(_, Goes::Follows) => self.fill("{} will follow your sound", &[&name]),
-            Doing::Sending(..) => self.fill("Sending {} to {}", &[&name, &to]),
-            Doing::Muting(_, true) => self.fill("Muting {}", &[&name]),
-            Doing::Muting(_, false) => self.fill("Sound on for {}", &[&name]),
-            Doing::Setting(which, _) => self.fill("Saving · {}", &[&self.say(setting(which))]),
+            ([a, b], _) if first.told.paused => {
+                self.because_of(because!("{} went · {} and {} paused"), [&gone, a, b])
+            }
+            _ if first.told.paused => {
+                self.because_of(because!("{} went · {} programs paused"), [&gone, &count])
+            }
+            ([a], None) => self.because_of(because!("{} went · {} plays nowhere"), [&gone, a]),
+            ([a, b], None) => {
+                self.because_of(because!("{} went · {} and {} play nowhere"), [&gone, a, b])
+            }
+            (_, None) => {
+                let programs = because!("{} went · {} programs play nowhere");
+                self.because_of(programs, [&gone, &count])
+            }
+            ([a], Some(at)) => {
+                self.because_of(because!("{} went · {} plays on {}"), [&gone, a, &at])
+            }
+            ([a, b], Some(at)) => {
+                let both = because!("{} went · {} and {} play on {}");
+                self.because_of(both, [&gone, a, b, &at])
+            }
+            (_, Some(at)) => {
+                let programs = because!("{} went · {} programs play on {}");
+                self.because_of(programs, [&gone, &count, &at])
+            }
+        }
+    }
+
+    /// What is under way. It is also why something else has to wait.
+    fn errand(&self, errand: &Errand) -> Reason {
+        let (name, to) = (string(&errand.name), string(&errand.to));
+        let of = |because| self.because_of(because, [&name]);
+        match errand.doing {
+            Doing::Using(id) | Doing::Music(id) => of(match self.model.kind(id) {
+                Some(Kind::Microphone) => because!("Listening with {}"),
+                _ => because!("Moving sound to {}"),
+            }),
+            Doing::Sending(_, Goes::Follows) => of(because!("{} will follow your sound")),
+            Doing::Sending(..) => self.because_of(because!("Sending {} to {}"), [&name, &to]),
+            Doing::Muting(_, true) => of(because!("Muting {}")),
+            Doing::Muting(_, false) => of(because!("Sound on for {}")),
+            Doing::Setting(which, _) => {
+                self.because_of(because!("Saving · {}"), [&self.say(setting(which))])
+            }
         }
     }
 
@@ -429,7 +474,7 @@ impl Voice<'_> {
         let plain = |text| (text, Tone::Plain);
         let with = |sentence: &str, of: &audio_core::text::Text| self.fill(sentence, &[&name(of)]);
         match word {
-            Word::Why(why) => (self.why(*why), Tone::Why),
+            Word::Why(why) => (self.why(*why).text().to_string(), Tone::Why),
             Word::Gone => bad(self.say("Audio service unavailable")),
             Word::Back => good(self.say("Sound service is back")),
             Word::Read => good(self.say("Audio devices read")),
@@ -457,7 +502,7 @@ impl Voice<'_> {
             Word::LevelRefused(of, None) => bad(with("Level of {} not changed", of)),
             Word::LevelDropped(level, why) => {
                 let level = self.fill("{}% not set", &[&level.to_string()]);
-                bad(format!("{level} · {}", self.why(*why)))
+                bad(format!("{level} · {}", self.why(*why).text()))
             }
             Word::LevelUnsure(of, level) => {
                 bad(self.fill("{} {}% was not confirmed", &[&name(of), &level.to_string()]))
@@ -573,49 +618,53 @@ impl Voice<'_> {
     }
 
     /// Why something cannot be done.
-    pub fn why(&self, why: Why) -> String {
+    pub fn why(&self, why: Why) -> Reason {
         let model = self.model;
-        self.say(match why {
-            Why::Down => "The sound service does not answer",
-            Why::Nothing => "Nothing is selected",
-            Why::Reading => "Reading already",
-            Why::Busy => {
-                let doing = model.errand.as_ref().map(|it| self.errand(it));
-                return self.fill("{}: wait", &[&doing.unwrap_or_default()]);
+        self.because(match why {
+            Why::Down => because!("The sound service does not answer"),
+            Why::Nothing => because!("Nothing is selected"),
+            Why::Reading => because!("Reading already"),
+            Why::Busy => match &model.errand {
+                Some(errand) => {
+                    return self.words.within(self.errand(errand), because!("{}: wait"));
+                }
+                None => because!("Wait a moment"),
+            },
+            Why::Turning => because!("Wait: a microphone is opening or shutting"),
+            Why::Shutting => because!("Shutting already"),
+            Why::InUse => because!("In use already"),
+            Why::NotYet => because!("The service does not pass this on yet"),
+            Why::EmptySocket => because!("Nothing is plugged in there"),
+            Why::Ahead => because!("The sound service has not caught up yet"),
+            Why::OnlySteps => because!("The service only knows steps: use the arrows"),
+            Why::IsProgram => because!("A program: Alt E sends it"),
+            Why::IsMicrophone => because!("A microphone: Alt W"),
+            Why::NotBluetooth => because!("Not a Bluetooth device"),
+            Why::ProgramNoBluetooth => because!("A program, no Bluetooth"),
+            Why::OnlyPrograms => because!("Only programs are sent"),
+            Why::OnlyListens => because!("It only listens, and plays nothing"),
+            Why::NoOutput => because!("No output is here"),
+            Why::NoMicrophone if self.has_microphone() => {
+                because!("Call quality is off in the settings")
             }
-            Why::Turning => "Wait: a microphone is opening or shutting",
-            Why::Shutting => "Shutting already",
-            Why::InUse => "In use already",
-            Why::NotYet => "The service does not pass this on yet",
-            Why::EmptySocket => "Nothing is plugged in there",
-            Why::Ahead => "The sound service has not come so far yet",
-            Why::OnlySteps => "The service only knows steps yet: use the arrows",
-            Why::IsProgram => "A program: Alt E sends it",
-            Why::IsMicrophone => "A microphone: Alt W",
-            Why::NotBluetooth => "Not a Bluetooth device",
-            Why::ProgramNoBluetooth => "A program, no Bluetooth",
-            Why::OnlyPrograms => "Only programs are sent",
-            Why::OnlyListens => "It only listens, and plays nothing",
-            Why::NoOutput => "No output is here",
-            Why::NoMicrophone if self.has_microphone() => "Call quality is off in the settings",
-            Why::NoMicrophone => "No microphone here",
-            Why::CallsOff => "Call quality is off in the settings",
-            Why::NoLevel => "No level known",
-            Why::NoMicrophoneLevel => "The service gives no level for it",
-            Why::MuteUnknown => "Not known whether it is muted",
-            Why::Unsure => "Not confirmed: check it first, Alt K",
-            Why::AtNothing => "At 0% already",
-            Why::AtMost => "As loud as it goes",
-            Why::NoCall => "Nothing is in call quality",
-            Why::NoOther => "No other microphone here",
-            Why::NothingUnsure => "Nothing waits for an answer",
-            Why::Same => "It is so already",
+            Why::NoMicrophone => because!("No microphone here"),
+            Why::CallsOff => because!("Call quality is off in the settings"),
+            Why::NoLevel => because!("No level known"),
+            Why::NoMicrophoneLevel => because!("The service gives no level for it"),
+            Why::MuteUnknown => because!("Not known whether it is muted"),
+            Why::Unsure => because!("Not confirmed: check it first, Alt K"),
+            Why::AtNothing => because!("At 0% already"),
+            Why::AtMost => because!("As loud as it goes"),
+            Why::NoCall => because!("Nothing is in call quality"),
+            Why::NoOther => because!("No other microphone here"),
+            Why::NothingUnsure => because!("Nothing waits for an answer"),
+            Why::Same => because!("It is so already"),
             Why::JustChanged => match &model.went {
                 Some(went) => return self.went(went),
-                None => "Changed just now: press again",
+                None => because!("Changed just now: press again"),
             },
-            Why::ShutJustNow => "Shut a moment ago · press again to open",
-            Why::MutedJustNow => "Muted elsewhere just now · press again",
+            Why::ShutJustNow => because!("Shut a moment ago · press again to open"),
+            Why::MutedJustNow => because!("Muted elsewhere just now · press again"),
         })
     }
 

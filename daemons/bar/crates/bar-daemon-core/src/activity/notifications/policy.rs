@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 
 use super::model::{IncomingNotification, expire_flag};
-use serde::{Deserialize, Serialize};
+pub(crate) use bar_api::notifications::settings::AppPolicy;
 
 // UTF-8 bytes, not characters. Keep both individual fields and the complete
 // serialized payload bounded before cloning into snapshots or persisting.
@@ -17,32 +17,20 @@ fn bounded_text(field: &str, value: &str, maximum: usize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct AppPolicy {
-    pub silent: bool,
-    pub until_unix_ms: Option<u64>,
-    pub group_similar: bool,
-    pub bypass_dnd: bool,
+pub(crate) trait AppRules {
+    fn expire(&mut self, now: u64) -> bool;
+    fn silenced(&self, now: u64) -> bool;
+    fn validate(&self) -> Result<()>;
 }
-impl Default for AppPolicy {
-    fn default() -> Self {
-        Self {
-            silent: false,
-            until_unix_ms: None,
-            group_similar: true,
-            bypass_dnd: false,
-        }
-    }
-}
-impl AppPolicy {
-    pub(super) fn expire(&mut self, now: u64) -> bool {
+
+impl AppRules for AppPolicy {
+    fn expire(&mut self, now: u64) -> bool {
         expire_flag(&mut self.silent, &mut self.until_unix_ms, now)
     }
-    pub fn silenced(&self, now: u64) -> bool {
+    fn silenced(&self, now: u64) -> bool {
         self.silent && self.until_unix_ms.is_none_or(|until| until > now)
     }
-    pub fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         if self.until_unix_ms.is_some_and(|until| {
             until <= crate::time::unix_ms()
                 || until > crate::time::unix_ms().saturating_add(7 * 86_400_000)
