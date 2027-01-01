@@ -12,6 +12,7 @@ mistake, and with a type for each word.
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
 | `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
+| `api/bt` | `bt-api` | `daemons/bt` |
 | `api/clip` | `clip-api` | `daemons/clip` |
 | `api/nm` | `nm-api` | `daemons/nm` |
 
@@ -77,7 +78,7 @@ has one in each module, and a list of the modules in `lib.rs`.
   signals and calls `run`. The signals come **before** `run`: a daemon that answers on the bus
   can be told to stop at once.
 * `tests/session/in_process.rs` starts and stops the daemon without its binary.
-  In `clip` it is `tests/in_process.rs`.
+  In `clip` and `bt` it is `tests/in_process` or `tests/in_process.rs`.
 
 Each daemon is still a process of its own. To put two into one process, look first at
 what belongs to a process and not to a daemon: the environment, signals, logging, and in
@@ -129,6 +130,14 @@ What `bar` taught, and other daemons will meet:
   parameters.
 * **A type with a secret has no `Debug`.** The generated `Request` does not ask for it and prints
   only the name of the method.
+* **When a refusal quotes `serde` and no attribute gives its text**, write the `Deserialize` of the
+  parameters by hand, as `api/bt/src/params.rs` does. The old code read the fields one by
+  one, and its texts say so.
+* **When `run` ends, everything ends.** Until now the end of the process did that for tasks and
+  threads nobody kept. Count what is left after `run` in the in-process test
+  (`daemons/bt/tests/in_process`): it finds them, and it found a leak of the daemon.
+  Where a library leaves tasks of its own behind, `run` can give the daemon threads of its
+  own and end them, as `daemons/bt/src/daemon/run.rs` does.
 * **Is a type both a message and a file?** Then it is often closed (`deny_unknown_fields`),
   and a new field would not be read by an older caller. Say so where it is declared.
 
@@ -173,8 +182,7 @@ Read from the code, not tried. In the order in which to do them:
 | Daemon | How far the protocol is typed | Library | Harder than `app` because |
 |---|---|---|---|
 | `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
-| `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
 | `update` | Two protocols: 9 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
 
-Rough size, with `app` as 1: `storage` ½, `bt` 1½, `update` 1 to 2 depending on
+Rough size, with `app` as 1: `storage` ½, `update` 1 to 2 depending on
 the decision. What is left of `bar` is in [its README](bar/README.md).

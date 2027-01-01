@@ -7,23 +7,26 @@ use bluer::{
     agent::{Agent, AgentHandle},
 };
 use futures::StreamExt;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex, broadcast},
     task::JoinHandle,
 };
 
+use bt_api::{
+    model::{DevicePolicy, Snapshot},
+    params::{AdapterOperation, DeviceOperation, DevicePolicyChange, ManagementChange, Param},
+};
+
 use crate::{
+    Config, RadioSwitch,
     backend::{
-        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
-        ObexTarget, OperationProgress, Params,
+        BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress, needed,
     },
     fast_pair::FastPairBatteryProvider,
     identity::DeviceIdentityRegistry,
     maestro::MaestroBatteryProvider,
-    management::{DevicePolicy, ManagementStore},
-    model::Snapshot,
+    management::ManagementStore,
     rfkill,
     sony::SonyControlProvider,
 };
@@ -41,6 +44,10 @@ pub use recovery::RecoveringBackend;
 
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
+async fn open_session() -> Result<Session> {
+    Session::new().await.backend_context("open BlueZ session")
+}
+
 fn optional_provider<T>(result: Result<T>, name: &str) -> Option<T> {
     result
         .inspect_err(|error| {
@@ -49,11 +56,44 @@ fn optional_provider<T>(result: Result<T>, name: &str) -> Option<T> {
         .ok()
 }
 
+/// What talks to devices past BlueZ. Their workers hold them, so that they end only when
+/// they are told to: by [`BluezBackend::shutdown`], or by dropping this when a session is
+/// given up before it is whole.
+#[derive(Default)]
+struct Providers {
+    fast_pair: Option<Arc<FastPairBatteryProvider>>,
+    sony: Option<Arc<SonyControlProvider>>,
+    maestro: Option<Arc<MaestroBatteryProvider>>,
+}
+
+impl Providers {
+    fn abort(&self) {
+        if let Some(provider) = &self.fast_pair {
+            provider.abort();
+        }
+        if let Some(provider) = &self.sony {
+            provider.abort();
+        }
+        if let Some(provider) = &self.maestro {
+            provider.abort();
+        }
+    }
+}
+
+impl Drop for Providers {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 /// Live BlueZ session with identity, management policy and observation caches.
 /// Use `RecoveringBackend` when the session must survive BlueZ restarts.
 pub struct BluezBackend {
     session: Session,
     discovery_tasks: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The last search of each adapter that was told to end. BlueZ may not have said yet
+    /// that it has.
+    ended_discoveries: std::sync::Mutex<HashMap<String, JoinHandle<()>>>,
     changes: broadcast::Sender<()>,
     identities: Arc<DeviceIdentityRegistry>,
     device_cache: Mutex<HashMap<String, snapshot::CachedDevice>>,
@@ -61,30 +101,32 @@ pub struct BluezBackend {
     link_signals: Mutex<link_signal::Signals>,
     disconnects: Mutex<disconnect::History>,
     system_bus: zbus::Connection,
-    fast_pair: Option<Arc<FastPairBatteryProvider>>,
-    sony: Option<Arc<SonyControlProvider>>,
-    maestro: Option<Arc<MaestroBatteryProvider>>,
+    providers: Providers,
     management: Arc<ManagementStore>,
+    radio_switch: Option<RadioSwitch>,
     tasks: crate::task::TaskGroup,
     sleeping: tokio::sync::watch::Sender<bool>,
 }
 
 impl BluezBackend {
-    pub async fn new() -> Result<Self> {
+    pub async fn new(config: &Config) -> Result<Self> {
         Self::with_state(
-            DeviceIdentityRegistry::load_default()?,
-            Arc::new(ManagementStore::load_default()?),
+            open_session().await?,
+            DeviceIdentityRegistry::configured(config)?,
+            Arc::new(ManagementStore::configured(config)?),
+            config,
         )
         .await
     }
 
     async fn with_state(
+        session: Session,
         identities: Arc<DeviceIdentityRegistry>,
         management: Arc<ManagementStore>,
+        config: &Config,
     ) -> Result<Self> {
         tracing::info!("initializing BlueZ backend");
         let (changes, _) = broadcast::channel(64);
-        let session = Session::new().await.backend_context("open BlueZ session")?;
         let system_bus = zbus::Connection::system()
             .await
             .context("open system D-Bus for BlueZ compatibility properties")?;
@@ -102,33 +144,36 @@ impl BluezBackend {
                 .backend_context("read stable adapter identity")?;
             identities.register_adapter(&name, &address.to_string());
         }
-        let fast_pair = optional_provider(
+        let mut providers = Providers::default();
+        providers.fast_pair = optional_provider(
             FastPairBatteryProvider::start(
                 session.clone(),
                 Arc::clone(&identities),
                 Arc::clone(&management),
                 changes.clone(),
+                config,
             )
             .await,
             "Fast Pair component battery",
         );
-        let sony = optional_provider(
+        providers.sony = optional_provider(
             SonyControlProvider::start(session.clone(), changes.clone()).await,
             "Sony headphones control",
         );
-        let maestro = optional_provider(
+        providers.maestro = optional_provider(
             MaestroBatteryProvider::start(session.clone(), changes.clone()).await,
             "Pixel Buds Maestro battery",
         );
         tracing::info!(
-            fast_pair = fast_pair.is_some(),
-            sony = sony.is_some(),
-            maestro = maestro.is_some(),
+            fast_pair = providers.fast_pair.is_some(),
+            sony = providers.sony.is_some(),
+            maestro = providers.maestro.is_some(),
             "BlueZ backend initialized"
         );
         Ok(Self {
             session,
             discovery_tasks: Mutex::new(HashMap::new()),
+            ended_discoveries: Default::default(),
             changes,
             identities,
             device_cache: Mutex::new(HashMap::new()),
@@ -136,10 +181,9 @@ impl BluezBackend {
             link_signals: Mutex::new(link_signal::Signals::default()),
             disconnects: Mutex::new(disconnect::History::default()),
             system_bus,
-            fast_pair,
-            sony,
-            maestro,
+            providers,
             management,
+            radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
             sleeping: tokio::sync::watch::channel(false).0,
         })
@@ -148,20 +192,35 @@ impl BluezBackend {
     pub async fn shutdown(&self) {
         // Close monitoring first so no old lifecycle callback can reconnect.
         self.tasks.shutdown().await;
-        self.stop_discovery(None).await;
-        if let Some(provider) = &self.fast_pair {
+        self.end_discoveries().await;
+        if let Some(provider) = &self.providers.fast_pair {
             provider.shutdown().await;
         }
-        if let Some(provider) = &self.sony {
+        if let Some(provider) = &self.providers.sony {
             provider.shutdown().await;
         }
-        if let Some(provider) = &self.maestro {
+        if let Some(provider) = &self.providers.maestro {
             provider.shutdown().await;
         }
     }
 
+    /// What [`Self::shutdown`] does, without waiting for any of it.
+    fn abort(&self) {
+        if let Ok(mut discoveries) = self.discovery_tasks.try_lock() {
+            discoveries.drain().for_each(|(_, task)| task.abort());
+        }
+        self.close();
+    }
+
+    /// Ends what the daemon does without a caller. The searches are those of callers, and
+    /// have their own end.
+    fn close(&self) {
+        self.tasks.abort();
+        self.providers.abort();
+    }
+
     async fn sony_noise_control(&self, address: bluer::Address) -> bool {
-        match &self.sony {
+        match &self.providers.sony {
             Some(provider) => provider.noise_control(address).await.is_some(),
             None => false,
         }
@@ -232,10 +291,22 @@ impl BluezBackend {
     }
 
     async fn remember_runtime_state(&self) {
-        match snapshot::build(self).await {
-            Ok(snapshot) => self.management.remember_snapshot(&snapshot),
-            Err(error) => tracing::warn!(%error, "could not capture Bluetooth runtime state"),
+        if let Err(error) = self.remembered_snapshot().await {
+            tracing::warn!(%error, "could not capture Bluetooth runtime state");
         }
+    }
+
+    async fn remembered_snapshot(&self) -> Result<Snapshot> {
+        let since = self.management.observe();
+        let snapshot = self.snapshot().await?;
+        self.management.remember_snapshot(since, &snapshot);
+        Ok(snapshot)
+    }
+
+    /// After a refusal, because what was expected did not come. If BlueZ does not say, it is
+    /// still what was asked, and the caller does not wait for that.
+    async fn remember_what_is_true(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.remember_runtime_state()).await;
     }
 
     async fn restore_runtime_state(self: &Arc<Self>) -> Result<()> {
@@ -303,15 +374,12 @@ impl BluezBackend {
             }
             let progress: OperationProgress =
                 Arc::new(|stage| tracing::debug!(stage, "Bluetooth reconnect progress"));
-            match self
-                .device_operation(
-                    device_key,
-                    DeviceOperation::Connect,
-                    &serde_json::json!({"power_on": false}),
-                    progress,
-                )
-                .await
-            {
+            let connect = DeviceOperation::Connect {
+                power_on: Some(false).into(),
+                trust: Param::default(),
+                wait_for_services: Param::default(),
+            };
+            match self.device_operation(device_key, &connect, progress).await {
                 Ok(_) => return Ok(()),
                 Err(error) if attempt < 2 => {
                     tracing::debug!(%error, %device_key, attempt, "Bluetooth reconnection will retry")
@@ -335,25 +403,25 @@ impl BluezBackend {
             return Err(BackendErrorKind::Rejected
                 .error("Bluetooth adapter is powered off and power_on is disabled"));
         }
-        progress("powering-on");
+        progress(bt_api::requests::stage::POWERING_ON);
         let before = self.snapshot().await?;
         if before.radio.hard_blocked {
             return Err(BackendErrorKind::Rejected
                 .error("Bluetooth is disabled by a hardware radio switch"));
         }
-        unblock_rfkill(&before, false)?;
-        adapter
-            .set_powered(true)
-            .await
-            .backend_context("power adapter for Bluetooth device operation")
+        self.unblock_rfkill(&before, false)?;
+        let asked = self
+            .management
+            .expect_power(&[adapter_key(adapter).await?], true);
+        let set = adapter.set_powered(true).await;
+        asked.answered(set.backend_context("power adapter for Bluetooth device operation"))
     }
 
     async fn set_one_adapter_power(&self, key: &str, powered: bool) -> Result<()> {
         let adapter = self.find_adapter(key).await?;
-        adapter
-            .set_powered(powered)
-            .await
-            .backend_context("set adapter power")?;
+        let asked = self.management.expect_power(&[key.to_owned()], powered);
+        let set = adapter.set_powered(powered).await;
+        asked.answered(set.backend_context("set adapter power"))?;
         if !powered {
             self.stop_discovery(Some(adapter.name())).await;
         }
@@ -368,14 +436,46 @@ impl BluezBackend {
         }
         let adapters = self.adapters().await?;
         if powered {
-            unblock_rfkill(&before, adapters.is_empty())?;
+            self.unblock_rfkill(&before, adapters.is_empty())?;
         }
-        set_adapters_power(adapters, powered).await?;
-        update_rfkill(&before, powered);
+        let mut keys = Vec::new();
+        for adapter in &adapters {
+            keys.push(adapter_key(adapter).await?);
+        }
+        let asked = self.management.expect_power(&keys, powered);
+        asked.answered(set_adapters_power(adapters, powered).await)?;
+        self.update_rfkill(&before, powered);
         if !powered {
             self.stop_discovery(None).await;
         }
         Ok(())
+    }
+
+    fn unblock_rfkill(&self, before: &Snapshot, no_adapters: bool) -> Result<()> {
+        if !before.radio.rfkill_present || !before.radio.soft_blocked {
+            return Ok(());
+        }
+        let switch = self.radio_switch.as_ref();
+        let Err(error) = rfkill::set_bluetooth_soft_blocked(switch, false) else {
+            return Ok(());
+        };
+        if no_adapters {
+            return Err(BackendErrorKind::Rejected.error(format!(
+                "could not unblock Bluetooth through rfkill: {error:#}"
+            )));
+        }
+        tracing::warn!(%error, "direct rfkill unblock failed; asking BlueZ to power available adapters");
+        Ok(())
+    }
+
+    fn update_rfkill(&self, before: &Snapshot, powered: bool) {
+        if powered || !before.radio.rfkill_present || before.radio.soft_blocked {
+            return;
+        }
+        let switch = self.radio_switch.as_ref();
+        if let Err(error) = rfkill::set_bluetooth_soft_blocked(switch, true) {
+            tracing::warn!(%error, "could not soft-block Bluetooth; adapters are powered off");
+        }
     }
 
     pub fn start_monitoring(self: &Arc<Self>) {
@@ -460,25 +560,37 @@ impl BluezBackend {
         Ok(true)
     }
 
+    /// Returns when BlueZ has ended them.
+    async fn end_discoveries(&self) {
+        self.stop_discovery(None).await;
+        let searches = std::mem::take(&mut *self.ended_discoveries());
+        for (name, search) in searches {
+            let _ = search.await;
+            if let Ok(adapter) = self.session.adapter(&name) {
+                // Sends nothing, but waits for the end of the last search. Without that
+                // the session could be gone before the answer of BlueZ comes.
+                let _ = adapter.set_discovery_filter(Default::default()).await;
+            }
+        }
+    }
+
+    fn ended_discoveries(&self) -> std::sync::MutexGuard<'_, HashMap<String, JoinHandle<()>>> {
+        self.ended_discoveries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     async fn stop_discovery(&self, adapter_name: Option<&str>) {
         let mut tasks = self.discovery_tasks.lock().await;
-        let stopped = if let Some(name) = adapter_name {
-            tasks
-                .remove(name)
-                .map(|task| {
-                    task.abort();
-                    true
-                })
-                .unwrap_or(false)
+        let stopped: HashMap<_, _> = if let Some(name) = adapter_name {
+            tasks.remove_entry(name).into_iter().collect()
         } else {
-            let stopped = !tasks.is_empty();
-            for (_, task) in tasks.drain() {
-                task.abort();
-            }
-            stopped
+            std::mem::take(&mut *tasks)
         };
         drop(tasks);
-        if stopped {
+        if !stopped.is_empty() {
+            stopped.values().for_each(JoinHandle::abort);
+            self.ended_discoveries().extend(stopped);
             let changes = self.changes.clone();
             self.tasks.spawn("bluetooth-cache-expiry", async move {
                 tokio::time::sleep(CACHE_TTL).await;
@@ -500,13 +612,15 @@ impl BluetoothBackend for BluezBackend {
 
     async fn set_powered(&self, adapter_key: Option<&str>, powered: bool) -> Result<Snapshot> {
         tracing::info!(?adapter_key, powered, "setting Bluetooth adapter power");
-        match adapter_key {
-            Some(key) => self.set_one_adapter_power(key, powered).await?,
-            None => self.set_all_adapter_power(powered).await?,
+        let set = match adapter_key {
+            Some(key) => self.set_one_adapter_power(key, powered).await,
+            None => self.set_all_adapter_power(powered).await,
+        };
+        if let Err(error) = set {
+            self.remember_what_is_true().await;
+            return Err(error);
         }
-        let snapshot = self.snapshot().await?;
-        self.management.remember_snapshot(&snapshot);
-        Ok(snapshot)
+        self.remembered_snapshot().await
     }
 
     async fn set_scanning(&self, adapter_key: Option<&str>, enabled: bool) -> Result<Snapshot> {
@@ -524,50 +638,43 @@ impl BluetoothBackend for BluezBackend {
     async fn adapter_operation(
         &self,
         adapter_key: &str,
-        operation: AdapterOperation,
-        params: &Value,
+        operation: &AdapterOperation,
     ) -> Result<()> {
         tracing::info!(%adapter_key, %operation, "Bluetooth adapter operation started");
         let adapter = self.find_adapter(adapter_key).await?;
         let result = match operation {
-            AdapterOperation::SetAlias => {
-                adapter
-                    .set_alias(params.require_string("alias")?.to_string())
-                    .await
+            AdapterOperation::SetAlias { alias } => adapter.set_alias(needed(alias)?.clone()).await,
+            AdapterOperation::SetDiscoverable { discoverable } => {
+                adapter.set_discoverable(*needed(discoverable)?).await
             }
-            AdapterOperation::SetDiscoverable => {
-                adapter
-                    .set_discoverable(params.require_bool("discoverable")?)
-                    .await
+            AdapterOperation::SetPairable { pairable } => {
+                adapter.set_pairable(*needed(pairable)?).await
             }
-            AdapterOperation::SetPairable => {
-                adapter.set_pairable(params.require_bool("pairable")?).await
+            AdapterOperation::SetDiscoverableTimeout { timeout } => {
+                adapter.set_discoverable_timeout(*needed(timeout)?).await
             }
-            AdapterOperation::SetDiscoverableTimeout => {
-                adapter
-                    .set_discoverable_timeout(params.require_u32("timeout")?)
-                    .await
-            }
-            AdapterOperation::SetPairableTimeout => {
-                adapter
-                    .set_pairable_timeout(params.require_u32("timeout")?)
-                    .await
+            AdapterOperation::SetPairableTimeout { timeout } => {
+                adapter.set_pairable_timeout(*needed(timeout)?).await
             }
         };
         result.backend_context(&format!("{operation} on adapter {adapter_key}"))
     }
 
-    async fn update_management(&self, params: &Value) -> Result<Snapshot> {
-        self.management.update(params)?;
+    async fn update_management(&self, change: &Param<ManagementChange>) -> Result<Snapshot> {
+        self.management.update(change)?;
         let _ = self.changes.send(());
         self.snapshot().await
     }
 
-    async fn update_device_policy(&self, device_key: &str, params: &Value) -> Result<Snapshot> {
+    async fn update_device_policy(
+        &self,
+        device_key: &str,
+        change: &Param<DevicePolicyChange>,
+    ) -> Result<Snapshot> {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
         self.find_device(device_key).await?;
-        self.management.update_device_policy(device_key, params)?;
+        self.management.update_device_policy(device_key, change)?;
         let _ = self.changes.send(());
         self.snapshot().await
     }
@@ -575,9 +682,11 @@ impl BluetoothBackend for BluezBackend {
     fn remember_audio_profile(&self, device_key: &str, profile_key: &str) -> Result<()> {
         self.management.update_device_policy(
             device_key,
-            &serde_json::json!({
-                "preferred_audio_profile_key": profile_key
-            }),
+            &DevicePolicyChange {
+                preferred_audio_profile_key: Some(Some(profile_key.into())),
+                ..DevicePolicyChange::default()
+            }
+            .into(),
         )?;
         let _ = self.changes.send(());
         Ok(())
@@ -613,8 +722,7 @@ impl BluetoothBackend for BluezBackend {
     async fn device_operation(
         &self,
         device_key: &str,
-        operation: DeviceOperation,
-        params: &Value,
+        operation: &DeviceOperation,
         progress: OperationProgress,
     ) -> Result<Snapshot> {
         tracing::info!(%device_key, %operation, "Bluetooth device operation started");
@@ -623,51 +731,65 @@ impl BluetoothBackend for BluezBackend {
         let (adapter, device) = self.find_device(device_key).await?;
         let policy = self.management.device_policy(device_key);
         // Sony noise control is a separate vendor channel, not a Fast Pair control.
-        if !(operation == DeviceOperation::SetNoiseControl
+        if !(matches!(operation, DeviceOperation::SetNoiseControl { .. })
             && self.sony_noise_control(device.address()).await)
         {
             validate_fast_pair_control_policy(operation, &policy)?;
         }
-        let plan = operations::Plan::new(operation, params, &policy)?;
-        operations::DeviceEffects {
+        let plan = operations::Plan::new(operation, &policy)?;
+        let asked = matches!(
+            operation,
+            DeviceOperation::Disconnect {} | DeviceOperation::Remove {}
+        )
+        .then(|| self.management.expect_disconnected(device_key));
+        let done = operations::DeviceEffects {
             backend: self,
             key: device_key,
             adapter: &adapter,
             device: &device,
-            params,
             policy: &policy,
             progress: &progress,
         }
         .execute(plan)
-        .await?;
-        if operation == DeviceOperation::ProvisionFastPair && !policy.fast_pair_controls_enabled {
+        .await;
+        let done = match asked {
+            Some(asked) => asked.answered(done),
+            None => done,
+        };
+        if let Err(error) = done {
+            self.remember_what_is_true().await;
+            return Err(error);
+        }
+        if matches!(operation, DeviceOperation::ProvisionFastPair { .. })
+            && !policy.fast_pair_controls_enabled
+        {
             self.management.update_device_policy(
                 device_key,
-                &serde_json::json!({
-                    "fast_pair_controls_enabled": true
-                }),
+                &DevicePolicyChange {
+                    fast_pair_controls_enabled: Some(Some(true)),
+                    ..DevicePolicyChange::default()
+                }
+                .into(),
             )?;
             let _ = self.changes.send(());
         }
-        if operation == DeviceOperation::Remove {
+        if matches!(operation, DeviceOperation::Remove {}) {
             self.device_cache.lock().await.remove(device_key);
             self.identities.forget_presentation(device_key);
             self.management.forget_device_policy(device_key);
         }
-        let snapshot = self.snapshot().await?;
-        self.management.remember_snapshot(&snapshot);
-        Ok(snapshot)
+        self.remembered_snapshot().await
     }
 }
 
 fn validate_fast_pair_control_policy(
-    operation: DeviceOperation,
+    operation: &DeviceOperation,
     policy: &DevicePolicy,
 ) -> Result<()> {
     if !policy.fast_pair_controls_enabled
         && matches!(
             operation,
-            DeviceOperation::SetMultipoint | DeviceOperation::SetNoiseControl
+            DeviceOperation::SetMultipoint { .. } | DeviceOperation::SetNoiseControl { .. }
         )
     {
         bail!("Fast Pair controls are disabled for this device");
@@ -734,22 +856,6 @@ async fn validated_obex_remote(
     })
 }
 
-fn unblock_rfkill(before: &Snapshot, no_adapters: bool) -> Result<()> {
-    if !before.radio.rfkill_present || !before.radio.soft_blocked {
-        return Ok(());
-    }
-    let Err(error) = rfkill::set_bluetooth_soft_blocked(false) else {
-        return Ok(());
-    };
-    if no_adapters {
-        return Err(BackendErrorKind::Rejected.error(format!(
-            "could not unblock Bluetooth through rfkill: {error:#}"
-        )));
-    }
-    tracing::warn!(%error, "direct rfkill unblock failed; asking BlueZ to power available adapters");
-    Ok(())
-}
-
 async fn set_adapters_power(adapters: Vec<BluezAdapter>, powered: bool) -> Result<()> {
     let operation = if powered {
         "enable adapter power"
@@ -763,15 +869,6 @@ async fn set_adapters_power(adapters: Vec<BluezAdapter>, powered: bool) -> Resul
             .backend_context(operation)?;
     }
     Ok(())
-}
-
-fn update_rfkill(before: &Snapshot, powered: bool) {
-    if powered || !before.radio.rfkill_present || before.radio.soft_blocked {
-        return;
-    }
-    if let Err(error) = rfkill::set_bluetooth_soft_blocked(true) {
-        tracing::warn!(%error, "could not soft-block Bluetooth; adapters are powered off");
-    }
 }
 
 async fn start_global_discovery(backend: &BluezBackend) -> Result<()> {
@@ -873,7 +970,7 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             | bluer::ErrorKind::InvalidName(_) => BackendErrorKind::InvalidInput,
             _ => BackendErrorKind::OperationFailed,
         };
-        tracing::warn!(%operation, code = kind.code(), %error, "BlueZ operation failed");
+        tracing::warn!(%operation, code = kind.code().as_str(), %error, "BlueZ operation failed");
         kind.error(format!("{operation}: {error}"))
     })
 }

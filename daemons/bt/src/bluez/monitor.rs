@@ -1,5 +1,6 @@
 //! Persistent BlueZ subscriptions: property updates never tear down other watches.
 use super::{BluezBackend, BluezResultExt};
+use crate::log::peer;
 use anyhow::{Context, Result};
 use bluer::{AdapterEvent, Address, DeviceEvent, DeviceProperty, SessionEvent};
 use futures::{
@@ -331,11 +332,13 @@ async fn reconcile_device(
             .lock()
             .await
             .invalidate(adapter, Some(address));
-        if let Some(provider) = &backend.fast_pair {
+        if let Some(provider) = &backend.providers.fast_pair {
             provider.note_connection_change(address, false).await;
         }
     }
-    tracing::debug!(%adapter, %address, ?follow_up, "BlueZ device subscription reconciled");
+    let device_key = backend.identities.device_key(adapter, address);
+    // This line says which two names in the log are the same device.
+    tracing::debug!(%device_key, peer = %peer(address), ?follow_up, "BlueZ device subscription reconciled");
     Ok(())
 }
 
@@ -381,7 +384,7 @@ async fn handle_property(
                     .await
                     .remove(adapter, Some(address));
             }
-            if let Some(provider) = &backend.fast_pair {
+            if let Some(provider) = &backend.providers.fast_pair {
                 provider.note_pairing(adapter, address, paired).await;
             }
         }
@@ -391,13 +394,14 @@ async fn handle_property(
                 .lock()
                 .await
                 .invalidate(adapter, Some(address));
-            if let Some(provider) = &backend.fast_pair {
+            if let Some(provider) = &backend.providers.fast_pair {
                 provider.note_connection_change(address, connected).await;
             }
-            tracing::info!(%adapter, %address, connected, "BlueZ device connection changed");
+            let device_key = backend.identities.device_key(adapter, address);
+            tracing::info!(%device_key, peer = %peer(address), connected, "BlueZ device connection changed");
         }
         DeviceProperty::ServicesResolved(resolved) => {
-            tracing::debug!(%adapter, %address, resolved, "BlueZ device services changed");
+            tracing::debug!(peer = %peer(address), resolved, "BlueZ device services changed");
         }
         _ => {}
     }

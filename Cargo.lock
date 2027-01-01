@@ -1247,6 +1247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "bt-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1254,6 +1263,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bluer",
+ "bt-api",
  "clap",
  "futures",
  "hex",

@@ -1,6 +1,6 @@
 //! Pure presentation of trusted provisioning evidence and runtime capabilities.
 use super::RuntimeReport;
-use crate::model::FastPairFeatures;
+use bt_api::model::FastPairFeatures;
 
 pub(super) fn describe(
     runtime: RuntimeReport,

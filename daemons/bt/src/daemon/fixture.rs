@@ -1,13 +1,19 @@
 //! Offline bt-api contract fixture assembled from the live serializers.
 use anyhow::Context;
+use bt_api::{
+    API, VERSION,
+    fixtures::CONTRACT,
+    model::{Battery, Service},
+    registry,
+};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{Correlation, wire::Event};
 
-use crate::{api, model, protocol};
+use crate::presentation::icon_id;
 
 /// Fixture payload examples use the same canonical constructors as live signals.
 pub fn contract_fixture() -> anyhow::Result<Value> {
-    fixture_from(include_str!("../../test_support/bt-api-v1.json"))
+    fixture_from(CONTRACT)
 }
 
 fn fixture_from(encoded: &str) -> anyhow::Result<Value> {
@@ -27,22 +33,22 @@ fn fixture_from(encoded: &str) -> anyhow::Result<Value> {
     }
     fixture["operation_ordering"] = super::operation::ordering_fixture();
     fixture["operation_event"]["data"] = fixture["operation_ordering"]["completed"].clone();
-    fixture["snapshot_ordering"] = super::subscription::snapshot_ordering_fixture()?;
+    fixture["snapshot_ordering"] = super::subscription::snapshot_ordering_fixture();
     fixture["snapshot"]["data"]["state"] =
         fixture["snapshot_ordering"]["old_read"]["data"]["state"].clone();
     fixture["audio_snapshot"]["data"]["state"] =
         fixture["snapshot_ordering"]["audio_read"]["data"]["state"].clone();
-    fixture["version"] = json!(protocol::VERSION);
-    fixture["registry"] = protocol::registry();
+    fixture["version"] = json!(VERSION);
+    fixture["registry"] = registry();
     Ok(fixture)
 }
 
 fn derive_icon_id(device: &mut Value) -> anyhow::Result<()> {
-    let battery: Vec<model::Battery> =
+    let battery: Vec<Battery> =
         serde_json::from_value(device["battery"].clone()).context("fixture batteries")?;
-    let services: Vec<model::Service> =
+    let services: Vec<Service> =
         serde_json::from_value(device["services"].clone()).context("fixture services")?;
-    device["icon_id"] = json!(model::icon_id(
+    device["icon_id"] = json!(icon_id(
         device["device_type"].as_str().unwrap_or_default(),
         device["icon"].as_str(),
         &battery,
@@ -53,14 +59,14 @@ fn derive_icon_id(device: &mut Value) -> anyhow::Result<()> {
 
 fn canonicalize_example(example: &mut Value) -> anyhow::Result<()> {
     if example["ok"] == true {
-        *example = api::success(example["data"].take());
+        *example = shelllist_daemon_core::success(API, example["data"].take());
     } else if let (Some(stream), Some(event), Some(id)) = (
         example["stream"].as_str(),
         example["event"].as_str(),
         example["subscription_id"].as_str(),
     ) {
         *example = Event::new(
-            protocol::IDENTITY,
+            API,
             stream,
             event,
             Correlation::Subscription(id),
@@ -75,7 +81,7 @@ fn canonicalize_example(example: &mut Value) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::contract_fixture;
-    use crate::protocol::{VERSION, registry};
+    use bt_api::{VERSION, fixtures::CONTRACT, registry};
 
     #[test]
     fn operation_fixture_keeps_status_read_only_and_owner_identity_private() {
@@ -125,14 +131,13 @@ mod tests {
         let fixture = contract_fixture().unwrap();
         if std::env::var_os("BT_DAEMON_UPDATE_CONTRACT_FIXTURE").is_some() {
             std::fs::write(
-                "test_support/bt-api-v1.json",
+                "../../api/bt/test_support/bt-api-v1.json",
                 format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap()),
             )
             .unwrap();
             return;
         }
-        let frozen: serde_json::Value =
-            serde_json::from_str(include_str!("../../test_support/bt-api-v1.json")).unwrap();
+        let frozen: serde_json::Value = serde_json::from_str(CONTRACT).unwrap();
         assert_eq!(fixture, frozen);
         assert_eq!(fixture["version"], VERSION);
         assert_eq!(fixture["registry"], registry());

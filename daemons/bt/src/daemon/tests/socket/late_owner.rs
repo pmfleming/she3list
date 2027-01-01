@@ -9,7 +9,7 @@ async fn late_admission_during_dbus_owner_cleanup_is_cancelled_without_touching_
     let interface = rig
         .connection
         .object_server()
-        .interface::<_, api_daemon::BluetoothDaemon>(api_daemon::OBJECT_PATH)
+        .interface::<_, api_daemon::BluetoothDaemon>(bt_api::OBJECT_PATH)
         .await
         .unwrap();
     let daemon = interface.get().await;
@@ -44,10 +44,8 @@ async fn late_admission_during_dbus_owner_cleanup_is_cancelled_without_touching_
         )
         .await;
     assert_eq!(status["data"]["operation_status"]["state"], "cancelled");
-    assert_eq!(
-        daemon.operations.snapshot(Some(&owner)).await["active"],
-        json!([])
-    );
+    let theirs = daemon.operations.snapshot(Some(&owner)).await;
+    assert!(theirs.active.is_empty());
     assert_eq!(
         daemon
             .dispatch_call(

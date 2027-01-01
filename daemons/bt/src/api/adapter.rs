@@ -1,139 +1,121 @@
 //! Submitted adapter patches: deterministic, stop-on-error, never atomic or replayed.
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
-
-use crate::{
-    backend::{AdapterOperation, BluetoothBackend, Params},
+use anyhow::{Context, Result};
+use bt_api::{
     model::Snapshot,
+    params::{AdapterChanges, AdapterOperation, AdapterOperationParams, AdapterUpdate},
+    replies::{AdapterBatch, AdapterReply, ErrorCode, Outcome, OutcomeState, Refusal, Setting},
 };
 
-const FIELDS: &[(&str, AdapterOperation)] = &[
-    ("alias", AdapterOperation::SetAlias),
-    (
-        "discoverable_timeout",
-        AdapterOperation::SetDiscoverableTimeout,
-    ),
-    ("pairable_timeout", AdapterOperation::SetPairableTimeout),
-];
+use super::{Answer, failure};
+use crate::{backend::BluetoothBackend, task::Stopping};
 
-struct Setting {
-    field: &'static str,
-    operation: AdapterOperation,
-    value: Value,
-    params: Value,
+/// Does `work` to its end, also when its caller does not wait for that any more: a setter
+/// that BlueZ has got may still take effect. Only the end of the daemon breaks it off.
+async fn to_the_end<T: Send + 'static>(
+    stopping: &Stopping,
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T> {
+    let stopping = stopping.clone();
+    let worker = tokio::spawn(async move { stopping.unless(work).await });
+    worker.await?.context("bt-daemon has stopped")
 }
 
-impl Setting {
-    fn outcome(&self, state: &str) -> Value {
-        json!({"field": self.field, "value": self.value, "state": state})
-    }
-}
-
-fn parse(params: &Value) -> Result<(String, Vec<Setting>)> {
-    let key = params.require_string("key")?.to_owned();
-    let object = params
-        .as_object()
-        .context("expected adapter update object")?;
-    ensure!(
-        object
-            .keys()
-            .all(|key| matches!(key.as_str(), "key" | "changes")),
-        "unknown adapter update parameter"
-    );
-    let changes = params.get("changes").context("missing adapter changes")?;
-    let fields = changes
-        .as_object()
-        .context("expected adapter changes object")?;
-    ensure!(!fields.is_empty(), "adapter changes must not be empty");
-    ensure!(
-        fields
-            .keys()
-            .all(|key| FIELDS.iter().any(|(field, _)| field == key)),
-        "unknown adapter setting"
-    );
-    let mut settings = Vec::new();
-    for &(field, operation) in FIELDS
-        .iter()
-        .filter(|(field, _)| fields.contains_key(*field))
-    {
-        let (value, params) = if operation == AdapterOperation::SetAlias {
-            let value = changes.require_string(field)?;
-            (json!(value), json!({"alias": value}))
-        } else {
-            let value = changes.require_u32(field)?;
-            (json!(value), json!({"timeout": value}))
+/// The settings in the order in which they are written.
+fn writes(changes: AdapterChanges) -> Vec<(&'static str, Setting, AdapterOperation)> {
+    let AdapterChanges {
+        alias,
+        discoverable_timeout,
+        pairable_timeout,
+    } = changes;
+    let alias = alias.map(|alias| {
+        let operation = AdapterOperation::SetAlias {
+            alias: alias.clone().into(),
         };
-        settings.push(Setting {
-            field,
-            operation,
-            value,
-            params,
-        });
-    }
-    Ok((key, settings))
+        ("alias", Setting::Text(alias), operation)
+    });
+    let discoverable = discoverable_timeout.map(|timeout| {
+        let operation = AdapterOperation::SetDiscoverableTimeout {
+            timeout: timeout.into(),
+        };
+        ("discoverable_timeout", Setting::Number(timeout), operation)
+    });
+    let pairable = pairable_timeout.map(|timeout| {
+        let operation = AdapterOperation::SetPairableTimeout {
+            timeout: timeout.into(),
+        };
+        ("pairable_timeout", Setting::Number(timeout), operation)
+    });
+    [alias, discoverable, pairable]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
-pub(super) async fn submit(backend: Arc<dyn BluetoothBackend>, params: Value) -> Value {
-    // Validate the entire patch before admitting any effects, including later fields.
-    let (key, settings) = match parse(&params) {
-        Ok(parsed) => parsed,
-        Err(error) => return super::validation_error(error),
-    };
-    // Dropping a transport waiter must not interrupt the sequence or release its
-    // gate while an already-dispatched BlueZ setter may still be taking effect.
-    match tokio::spawn(async move {
+pub(crate) async fn update(
+    backend: Arc<dyn BluetoothBackend>,
+    stopping: &Stopping,
+    AdapterUpdate { key, changes }: AdapterUpdate,
+) -> Answer<AdapterReply> {
+    let reply = to_the_end(stopping, async move {
         let gate = crate::task::adapter_gate(&key);
         let _exclusive = gate.lock().await;
         let mut outcomes = Vec::new();
-        let mut settings = settings.into_iter();
-        for setting in settings.by_ref() {
-            let result = backend.adapter_operation(&key, setting.operation, &setting.params).await;
-            let mut outcome = setting.outcome("applied");
-            if let Err(error) = result {
-                tracing::warn!(adapter_key = %key, field = setting.field, %error, "adapter batch stopped with an uncertain write outcome");
-                // Even an early failure is uncertain: Err does not prove that a
-                // dispatched setter had no effect. Never retry or roll back.
-                outcome["state"] = json!("unknown");
-                outcome["error"] = super::error_value(&error);
-                outcomes.push(outcome);
-                break;
+        let mut stopped = false;
+        for (field, value, operation) in writes(changes) {
+            let mut outcome = Outcome {
+                field: field.into(),
+                value,
+                state: OutcomeState::NotAttempted,
+                error: None,
+            };
+            if !stopped {
+                outcome.state = OutcomeState::Applied;
+                if let Err(error) = backend.adapter_operation(&key, &operation).await {
+                    tracing::warn!(adapter_key = %key, field, %error, "adapter batch stopped with an uncertain write outcome");
+                    // Even an early failure is uncertain: Err does not prove that a
+                    // dispatched setter had no effect. Never retry or roll back.
+                    outcome.state = OutcomeState::Unknown;
+                    outcome.error = Some(failure(&error));
+                    stopped = true;
+                }
             }
             outcomes.push(outcome);
         }
-        outcomes.extend(settings.map(|setting| setting.outcome("not-attempted")));
-        let mut data = json!({"adapter_batch": {"key": key, "outcomes": outcomes}});
-        match backend.snapshot().await {
-            Ok(snapshot) => data["snapshot"] = json!(snapshot),
-            Err(error) => data["adapter_batch"]["snapshot_error"] = super::error_value(&error),
+        let (snapshot, snapshot_error) = match backend.snapshot().await {
+            Ok(snapshot) => (Some(Arc::new(snapshot)), None),
+            Err(error) => (None, Some(failure(&error))),
+        };
+        AdapterReply {
+            adapter_batch: AdapterBatch {
+                key,
+                outcomes,
+                snapshot_error,
+            },
+            snapshot,
         }
-        super::success(data)
-    })
-    .await
-    {
-        Ok(response) => response,
-        Err(error) => super::error(
-            "adapter-outcome-unknown",
+    });
+    reply.await.map_err(|error| {
+        Refusal::new(
+            ErrorCode::AdapterOutcomeUnknown,
             format!(
                 "Adapter worker ended without an outcome; inspect settings before retrying: {error}"
             ),
-        ),
-    }
+        )
+    })
 }
 
-/// Keep the legacy one-setting response shape, but serialize it against patches
-/// and retain ownership of its gate even if the caller stops awaiting the reply.
-pub(super) async fn single(
+/// One setting. It takes its turn with the patches.
+pub(crate) async fn single(
     backend: Arc<dyn BluetoothBackend>,
-    key: String,
-    operation: AdapterOperation,
-    params: Value,
+    stopping: &Stopping,
+    AdapterOperationParams { key, operation }: AdapterOperationParams,
 ) -> Result<Snapshot> {
-    tokio::spawn(async move {
+    to_the_end(stopping, async move {
         let gate = crate::task::adapter_gate(&key);
         let _exclusive = gate.lock().await;
-        backend.adapter_operation(&key, operation, &params).await?;
+        backend.adapter_operation(&key, &operation).await?;
         backend.snapshot().await
     })
     .await

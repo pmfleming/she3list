@@ -1,6 +1,11 @@
 use super::TestBackend;
-use crate::backend::{AdapterOperation, BluetoothBackend};
+use crate::backend::BluetoothBackend;
 use anyhow::Result;
+use bt_api::{
+    methods::UpdateAdapter,
+    params::{AdapterOperation, AdapterUpdate},
+    replies::{ErrorCode, Refusal, answer},
+};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -13,30 +18,28 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 pub(super) struct Effects {
-    calls: StdMutex<Vec<(String, AdapterOperation, Value)>>,
-    fail: Option<AdapterOperation>,
+    calls: StdMutex<Vec<(String, AdapterOperation)>>,
+    /// The name of the operation that fails.
+    fail: Option<&'static str>,
     pub(super) fail_snapshot: bool,
+    pub(super) panics: bool,
     block_once: AtomicBool,
     started: Notify,
     release: Notify,
 }
 
 impl Effects {
-    pub(super) async fn apply(
-        &self,
-        key: &str,
-        operation: AdapterOperation,
-        params: &Value,
-    ) -> Result<()> {
+    pub(super) async fn apply(&self, key: &str, operation: &AdapterOperation) -> Result<()> {
+        assert!(!self.panics, "made up");
         self.calls
             .lock()
             .unwrap()
-            .push((key.into(), operation, params.clone()));
+            .push((key.into(), operation.clone()));
         if self.block_once.swap(false, Ordering::SeqCst) {
             self.started.notify_one();
             self.release.notified().await;
         }
-        if self.fail == Some(operation) {
+        if self.fail == Some(operation.name()) {
             anyhow::bail!("write acknowledgement lost");
         }
         Ok(())
@@ -51,6 +54,19 @@ fn backend(effects: &Arc<Effects>) -> Arc<dyn BluetoothBackend> {
         adapter: Some(Arc::clone(effects)),
     })
 }
+
+/// What a caller gets for a patch.
+pub(super) async fn update(backend: Arc<dyn BluetoothBackend>, params: Value) -> Value {
+    let reply = match serde_json::from_value::<AdapterUpdate>(params) {
+        Ok(params) => crate::api::adapter::update(backend, &Default::default(), params).await,
+        Err(error) => Err(Refusal::new(ErrorCode::ValidationError, error.to_string())),
+    };
+    answer(reply.map(UpdateAdapter::reply))
+}
+
+const ALIAS: &str = "set-alias";
+const DISCOVERABLE_TIMEOUT: &str = "set-discoverable-timeout";
+const PAIRABLE_TIMEOUT: &str = "set-pairable-timeout";
 
 fn patch(key: &str) -> Value {
     json!({"key": key, "changes": {"pairable_timeout": 0, "alias": "Computer", "discoverable_timeout": 120}})
@@ -67,28 +83,23 @@ async fn batches_validate_before_writing_and_report_partial_outcomes() {
         json!({"key": "a", "changes": {"alias": "ok", "pairable_timeout": 4294967296_u64}}),
         json!({"key": "a", "changes": {"alias": "ok"}, "unknown": true}),
     ] {
-        let response =
-            crate::api::dispatch(backend(&effects), "bluetooth.adapter.update", params).await;
+        let response = update(backend(&effects), params).await;
         assert_eq!(response["error"]["code"], "validation-error");
         assert!(effects.calls.lock().unwrap().is_empty());
     }
     for (fail, states, attempted) in [
         (None, ["applied"; 3], 3),
         (
-            Some(AdapterOperation::SetAlias),
+            Some(ALIAS),
             ["unknown", "not-attempted", "not-attempted"],
             1,
         ),
         (
-            Some(AdapterOperation::SetDiscoverableTimeout),
+            Some(DISCOVERABLE_TIMEOUT),
             ["applied", "unknown", "not-attempted"],
             2,
         ),
-        (
-            Some(AdapterOperation::SetPairableTimeout),
-            ["applied", "applied", "unknown"],
-            3,
-        ),
+        (Some(PAIRABLE_TIMEOUT), ["applied", "applied", "unknown"], 3),
     ] {
         for fail_snapshot in [false, true] {
             let effects = Arc::new(Effects {
@@ -96,12 +107,7 @@ async fn batches_validate_before_writing_and_report_partial_outcomes() {
                 fail_snapshot,
                 ..Default::default()
             });
-            let response = crate::api::dispatch(
-                backend(&effects),
-                "bluetooth.adapter.update",
-                patch("adapter-opaque"),
-            )
-            .await;
+            let response = update(backend(&effects), patch("adapter-opaque")).await;
             assert_eq!(response["ok"], true); // terminal result, NOT atomic success
             let batch = &response["data"]["adapter_batch"];
             assert_eq!(batch["key"], "adapter-opaque");
@@ -121,19 +127,15 @@ async fn batches_validate_before_writing_and_report_partial_outcomes() {
                 assert_eq!(outcome["error"].is_object(), states[i] == "unknown");
             }
             assert_eq!(effects.calls.lock().unwrap().len(), attempted);
-            if fail == Some(AdapterOperation::SetDiscoverableTimeout) && fail_snapshot {
+            if fail == Some(DISCOVERABLE_TIMEOUT) && fail_snapshot {
                 assert_batch_fixture(&response);
             }
         }
     }
     // A one-field save stays one field; the daemon never invents other changes.
     let effects = Arc::new(Effects::default());
-    let response = crate::api::dispatch(
-        backend(&effects),
-        "bluetooth.adapter.update",
-        json!({"key":"one", "changes":{"pairable_timeout":u32::MAX}}),
-    )
-    .await;
+    let one = json!({"key":"one", "changes":{"pairable_timeout":u32::MAX}});
+    let response = update(backend(&effects), one).await;
     assert_eq!(
         response["data"]["adapter_batch"]["outcomes"]
             .as_array()
@@ -141,16 +143,23 @@ async fn batches_validate_before_writing_and_report_partial_outcomes() {
             .len(),
         1
     );
-    assert_eq!(effects.calls.lock().unwrap()[0].2["timeout"], u32::MAX);
+    let timeout = u32::MAX.into();
+    assert_eq!(
+        effects.calls.lock().unwrap()[0].1,
+        AdapterOperation::SetPairableTimeout { timeout }
+    );
 }
 
 fn assert_batch_fixture(response: &Value) {
     let mut fixture = crate::daemon::contract_fixture().unwrap();
     if std::env::var_os("BT_DAEMON_UPDATE_CONTRACT_FIXTURE").is_some() {
         fixture["adapter_update"] = response.clone();
-        fixture["registry"] = crate::protocol::registry();
+        fixture["registry"] = bt_api::registry();
         std::fs::write(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/test_support/bt-api-v1.json"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../api/bt/test_support/bt-api-v1.json"
+            ),
             serde_json::to_string_pretty(&fixture).unwrap() + "\n",
         )
         .unwrap();
@@ -165,30 +174,18 @@ async fn submitted_batches_survive_waiter_abort_and_serialize_per_adapter() {
         block_once: AtomicBool::new(true),
         ..Default::default()
     });
-    let waiter = tokio::spawn(crate::api::dispatch(
-        backend(&effects),
-        "bluetooth.adapter.update",
-        patch("captured"),
-    ));
+    let waiter = tokio::spawn(update(backend(&effects), patch("captured")));
     tokio::time::timeout(Duration::from_secs(2), effects.started.notified())
         .await
         .unwrap();
     assert!(crate::task::device_gate("captured").try_lock().is_ok());
     waiter.abort();
     assert!(waiter.await.unwrap_err().is_cancelled());
-    let waiting = tokio::spawn(crate::api::dispatch(
-        backend(&effects),
-        "bluetooth.adapter.update",
-        patch("captured"),
-    ));
+    let waiting = tokio::spawn(update(backend(&effects), patch("captured")));
     // A different adapter can complete while the first batch owns its gate.
     let other = tokio::time::timeout(
         Duration::from_secs(2),
-        crate::api::dispatch(
-            backend(&effects),
-            "bluetooth.adapter.update",
-            patch("other"),
-        ),
+        update(backend(&effects), patch("other")),
     )
     .await
     .unwrap();
@@ -200,7 +197,7 @@ async fn submitted_batches_survive_waiter_abort_and_serialize_per_adapter() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(key, _, _)| key == "captured")
+            .filter(|(key, _)| key == "captured")
             .count(),
         1
     );
@@ -214,16 +211,16 @@ async fn submitted_batches_survive_waiter_abort_and_serialize_per_adapter() {
     assert_eq!(
         calls
             .iter()
-            .filter(|(key, _, _)| key == "captured")
-            .map(|(_, op, _)| *op)
+            .filter(|(key, _)| key == "captured")
+            .map(|(_, operation)| operation.name())
             .collect::<Vec<_>>(),
         [
-            AdapterOperation::SetAlias,
-            AdapterOperation::SetDiscoverableTimeout,
-            AdapterOperation::SetPairableTimeout,
-            AdapterOperation::SetAlias,
-            AdapterOperation::SetDiscoverableTimeout,
-            AdapterOperation::SetPairableTimeout,
+            ALIAS,
+            DISCOVERABLE_TIMEOUT,
+            PAIRABLE_TIMEOUT,
+            ALIAS,
+            DISCOVERABLE_TIMEOUT,
+            PAIRABLE_TIMEOUT,
         ]
     );
 }

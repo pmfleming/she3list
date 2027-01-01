@@ -4,10 +4,8 @@ use bluer::{Address, Uuid};
 use zbus::{ObjectPath, fdo::ManagedObjects, wire::Variant};
 
 use super::{decode, device_connection};
-use crate::{
-    bluez::snapshot::{ResolvedPresentation, assembly},
-    management::DevicePolicy,
-};
+use crate::bluez::snapshot::{ResolvedPresentation, assembly};
+use bt_api::model::DevicePolicy;
 
 type Properties = Vec<(&'static str, Variant<'static>)>;
 

@@ -1,5 +1,5 @@
 //! Semantic icon identity from BlueZ metadata, never product-name heuristics.
-use super::{Battery, Service};
+use bt_api::model::{Battery, Service};
 pub(crate) fn icon_id(
     kind: &str,
     icon: Option<&str>,

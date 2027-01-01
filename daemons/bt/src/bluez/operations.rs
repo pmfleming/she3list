@@ -3,66 +3,64 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::Value;
+use bt_api::{
+    model::DevicePolicy,
+    params::{AudioRoute, DeviceOperation, Param},
+    requests::stage,
+};
 
 use super::{BluezAdapter, BluezBackend, BluezDevice, BluezResultExt, bluez_result};
-use crate::management::DevicePolicy;
 use crate::{
     audio::{PolicyMutationFailed, PolicyRequest},
-    backend::{BackendErrorKind, DeviceOperation, OperationProgress, Params},
+    backend::{BackendErrorKind, OperationProgress, needed},
     fast_pair::FastPairBatteryProvider,
 };
 
-pub(super) struct Plan {
-    operation: DeviceOperation,
+pub(super) struct Plan<'a> {
+    operation: &'a DeviceOperation,
     power_on: Option<bool>,
     route_audio: bool,
 }
 
-impl Plan {
-    pub(super) fn new(
-        operation: DeviceOperation,
-        params: &Value,
-        policy: &DevicePolicy,
-    ) -> Result<Self> {
-        let connects = matches!(operation, DeviceOperation::Pair | DeviceOperation::Connect);
+impl<'a> Plan<'a> {
+    pub(super) fn new(operation: &'a DeviceOperation, policy: &DevicePolicy) -> Result<Self> {
+        let power_on = match operation {
+            DeviceOperation::Pair { power_on, .. } | DeviceOperation::Connect { power_on, .. } => {
+                Some(needed(power_on)?.unwrap_or(policy.power_on_connect))
+            }
+            _ => None,
+        };
         Ok(Self {
             operation,
-            power_on: if connects {
-                Some(
-                    params
-                        .optional_bool("power_on")?
-                        .unwrap_or(policy.power_on_connect),
-                )
-            } else {
-                None
-            },
-            route_audio: audio_route_required(connects, policy),
+            power_on,
+            route_audio: audio_route_required(power_on.is_some(), policy),
         })
     }
 }
 
+fn switches_output(policy: &DevicePolicy) -> bool {
+    policy.audio_route_on_connect == AudioRoute::Switch.as_str()
+}
+
 fn audio_route_required(connects: bool, policy: &DevicePolicy) -> bool {
-    connects
-        && (policy.audio_route_on_connect == "switch"
-            || policy.preferred_audio_profile_key.is_some())
+    connects && (switches_output(policy) || policy.preferred_audio_profile_key.is_some())
 }
 
 #[async_trait]
 trait Effects: Sync {
     async fn ensure_powered(&self, power_on: bool) -> Result<()>;
     async fn revoke_credentials(&self) -> Result<()>;
-    async fn run(&self, operation: DeviceOperation) -> Result<()>;
+    async fn run(&self, operation: &DeviceOperation) -> Result<()>;
     async fn route_audio(&self) -> Result<()>;
 }
 
 // Failure or cancellation stops the sequence. Earlier hardware effects cannot
 // be rolled back reliably; never report success or forget local state afterward.
-async fn execute(effects: &impl Effects, plan: Plan) -> Result<()> {
+async fn execute(effects: &impl Effects, plan: Plan<'_>) -> Result<()> {
     if let Some(power_on) = plan.power_on {
         effects.ensure_powered(power_on).await?;
     }
-    if plan.operation == DeviceOperation::Remove {
+    if matches!(plan.operation, DeviceOperation::Remove {}) {
         effects.revoke_credentials().await?;
     }
     effects.run(plan.operation).await?;
@@ -77,13 +75,12 @@ pub(super) struct DeviceEffects<'a> {
     pub key: &'a str,
     pub adapter: &'a BluezAdapter,
     pub device: &'a BluezDevice,
-    pub params: &'a Value,
     pub policy: &'a DevicePolicy,
     pub progress: &'a OperationProgress,
 }
 
 impl DeviceEffects<'_> {
-    pub(super) async fn execute(&self, plan: Plan) -> Result<()> {
+    pub(super) async fn execute(&self, plan: Plan<'_>) -> Result<()> {
         execute(self, plan).await
     }
 }
@@ -98,7 +95,7 @@ impl Effects for DeviceEffects<'_> {
 
     async fn revoke_credentials(&self) -> Result<()> {
         // Revoke before BlueZ removal: persistence failure must leave Forget retryable.
-        if let Some(provider) = &self.backend.fast_pair {
+        if let Some(provider) = &self.backend.providers.fast_pair {
             let provider = std::sync::Arc::clone(provider);
             let key = self.key.to_owned();
             tokio::task::spawn_blocking(move || provider.forget_account_key(&key)).await??;
@@ -106,29 +103,29 @@ impl Effects for DeviceEffects<'_> {
         Ok(())
     }
 
-    async fn run(&self, operation: DeviceOperation) -> Result<()> {
-        if operation == DeviceOperation::SetNoiseControl
-            && let Some(provider) = &self.backend.sony
+    async fn run(&self, operation: &DeviceOperation) -> Result<()> {
+        if let DeviceOperation::SetNoiseControl { mode } = operation
+            && let Some(provider) = &self.backend.providers.sony
             && provider
                 .noise_control(self.device.address())
                 .await
                 .is_some()
         {
             return provider
-                .set_noise_control(self.device.address(), self.params.require_string("mode")?)
+                .set_noise_control(self.device.address(), needed(mode)?)
                 .await;
         }
         self.run_operation(operation).await
     }
 
     async fn route_audio(&self) -> Result<()> {
-        (self.progress)("waiting-for-audio");
+        (self.progress)(stage::WAITING_FOR_AUDIO);
         let request = Arc::new(PolicyRequest {
             device_key: self.key.to_string(),
             adapter: self.device.adapter_name().to_owned(),
             address: self.device.address().to_string(),
             preferred_profile_key: self.policy.preferred_audio_profile_key.clone(),
-            switch_output: self.policy.audio_route_on_connect == "switch",
+            switch_output: switches_output(self.policy),
         });
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -153,40 +150,91 @@ impl Effects for DeviceEffects<'_> {
 
 impl DeviceEffects<'_> {
     fn fast_pair(&self) -> Option<&FastPairBatteryProvider> {
-        self.backend.fast_pair.as_deref()
+        self.backend.providers.fast_pair.as_deref()
     }
 
-    async fn run_operation(&self, operation: DeviceOperation) -> Result<()> {
+    fn fast_pair_needed(&self) -> Result<&FastPairBatteryProvider> {
+        self.fast_pair()
+            .context("Fast Pair provider is unavailable")
+    }
+
+    async fn run_operation(&self, operation: &DeviceOperation) -> Result<()> {
         use DeviceOperation::{
             Connect, Disconnect, Pair, ProvisionFastPair, Remove, ResetAlias, SetAlias, SetBlocked,
             SetMultipoint, SetNoiseControl, SetTrusted, SetWakeAllowed,
         };
+        let device = self.device;
         match operation {
-            Pair => self.pair().await,
-            Connect => self.connect().await,
-            Disconnect => disconnect_device(self.device, "disconnect Bluetooth device").await,
-            Remove => self.remove().await,
-            SetTrusted | SetBlocked | SetWakeAllowed | SetAlias | ResetAlias => {
-                self.set_property(operation).await
+            Pair {
+                trust_after_pair,
+                fast_pair_anti_spoofing_public_key,
+                ..
+            } => {
+                self.pair(trust_after_pair, fast_pair_anti_spoofing_public_key)
+                    .await
             }
-            ProvisionFastPair | SetMultipoint | SetNoiseControl => {
-                self.fast_pair_control(operation).await
+            Connect {
+                trust,
+                wait_for_services,
+                ..
+            } => self.connect(trust, wait_for_services).await,
+            Disconnect {} => disconnect_device(device, "disconnect Bluetooth device").await,
+            Remove {} => self.remove().await,
+            SetTrusted { trusted } => device
+                .set_trusted(*needed(trusted)?)
+                .await
+                .backend_context("set trusted state"),
+            SetBlocked { blocked } => device
+                .set_blocked(*needed(blocked)?)
+                .await
+                .backend_context("set blocked state"),
+            SetWakeAllowed { wake_allowed } => device
+                .set_wake_allowed(*needed(wake_allowed)?)
+                .await
+                .backend_context("set wake permission"),
+            SetAlias { alias } => device
+                .set_alias(needed(alias)?.clone())
+                .await
+                .backend_context("set device alias"),
+            ResetAlias {} => device
+                .set_alias(String::new())
+                .await
+                .backend_context("reset device alias"),
+            ProvisionFastPair {
+                anti_spoofing_public_key,
+            } => {
+                let provider = self.fast_pair_needed()?;
+                match needed(anti_spoofing_public_key)? {
+                    Some(key) => {
+                        provider
+                            .provision_account_key(self.adapter, device, key)
+                            .await
+                    }
+                    None => provider.provision_from_catalog(self.adapter, device).await,
+                }
+            }
+            SetMultipoint { enabled } => {
+                let provider = self.fast_pair_needed()?;
+                provider.set_multipoint(device, *needed(enabled)?).await
+            }
+            SetNoiseControl { mode } => {
+                let provider = self.fast_pair_needed()?;
+                provider.set_noise_control(device, needed(mode)?).await
             }
         }
     }
 
-    async fn pair(&self) -> Result<()> {
-        let trust_after_pair = self
-            .params
-            .optional_bool("trust_after_pair")?
-            .unwrap_or(self.policy.trust_after_pair);
-        let public_key = self
-            .params
-            .optional_string("fast_pair_anti_spoofing_public_key")?;
+    async fn pair(
+        &self,
+        trust_after_pair: &Param<Option<bool>>,
+        public_key: &Param<Option<String>>,
+    ) -> Result<()> {
+        let trust_after_pair = needed(trust_after_pair)?.unwrap_or(self.policy.trust_after_pair);
+        let public_key = needed(public_key)?.as_deref();
         if public_key.is_some() && self.fast_pair().is_none() {
             bail!("Fast Pair provider is unavailable");
         }
-        (self.progress)("pairing");
+        (self.progress)(stage::PAIRING);
         operation_timeout(
             Duration::from_secs(75),
             "pair Bluetooth device",
@@ -199,7 +247,7 @@ impl DeviceEffects<'_> {
                 .await;
         }
         if trust_after_pair {
-            (self.progress)("trusting");
+            (self.progress)(stage::TRUSTING);
             self.device
                 .set_trusted(true)
                 .await
@@ -209,7 +257,7 @@ impl DeviceEffects<'_> {
             self.device.is_connected().await,
             "read device connected state",
         )? {
-            (self.progress)("connecting");
+            (self.progress)(stage::CONNECTING);
             connect_device(self.device, "connect paired Bluetooth device").await?;
         }
         if self.policy.wait_for_services {
@@ -234,8 +282,12 @@ impl DeviceEffects<'_> {
         Ok(())
     }
 
-    async fn connect(&self) -> Result<()> {
-        if self.params.optional_bool("trust")?.unwrap_or(false)
+    async fn connect(
+        &self,
+        trust: &Param<Option<bool>>,
+        wait_for_services: &Param<Option<bool>>,
+    ) -> Result<()> {
+        if needed(trust)?.unwrap_or(false)
             && bluez_result(
                 self.device.is_paired().await,
                 "read connect device pairing state",
@@ -245,26 +297,22 @@ impl DeviceEffects<'_> {
                 "read connect device trust state",
             )?
         {
-            (self.progress)("trusting");
+            (self.progress)(stage::TRUSTING);
             self.device
                 .set_trusted(true)
                 .await
                 .backend_context("trust Bluetooth device before connecting")?;
         }
-        (self.progress)("connecting");
+        (self.progress)(stage::CONNECTING);
         connect_device(self.device, "connect Bluetooth device").await?;
-        if self
-            .params
-            .optional_bool("wait_for_services")?
-            .unwrap_or(self.policy.wait_for_services)
-        {
+        if needed(wait_for_services)?.unwrap_or(self.policy.wait_for_services) {
             self.resolve_services().await;
         }
         Ok(())
     }
 
     async fn resolve_services(&self) {
-        (self.progress)("resolving-services");
+        (self.progress)(stage::RESOLVING_SERVICES);
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match self.device.is_services_resolved().await {
@@ -297,59 +345,6 @@ impl DeviceEffects<'_> {
             .await
             .backend_context("remove Bluetooth device")
     }
-
-    async fn set_property(&self, operation: DeviceOperation) -> Result<()> {
-        let (device, params) = (self.device, self.params);
-        match operation {
-            DeviceOperation::SetTrusted => device
-                .set_trusted(params.require_bool("trusted")?)
-                .await
-                .backend_context("set trusted state"),
-            DeviceOperation::SetBlocked => device
-                .set_blocked(params.require_bool("blocked")?)
-                .await
-                .backend_context("set blocked state"),
-            DeviceOperation::SetWakeAllowed => device
-                .set_wake_allowed(params.require_bool("wake_allowed")?)
-                .await
-                .backend_context("set wake permission"),
-            DeviceOperation::SetAlias => device
-                .set_alias(params.require_string("alias")?.to_string())
-                .await
-                .backend_context("set device alias"),
-            DeviceOperation::ResetAlias => device
-                .set_alias(String::new())
-                .await
-                .backend_context("reset device alias"),
-            _ => bail!("invalid property operation group"),
-        }
-    }
-
-    async fn fast_pair_control(&self, operation: DeviceOperation) -> Result<()> {
-        let provider = self
-            .fast_pair()
-            .context("Fast Pair provider is unavailable")?;
-        let (adapter, device, params) = (self.adapter, self.device, self.params);
-        match operation {
-            DeviceOperation::ProvisionFastPair => {
-                match params.optional_string("anti_spoofing_public_key")? {
-                    Some(key) => provider.provision_account_key(adapter, device, key).await,
-                    None => provider.provision_from_catalog(adapter, device).await,
-                }
-            }
-            DeviceOperation::SetMultipoint => {
-                provider
-                    .set_multipoint(device, params.require_bool("enabled")?)
-                    .await
-            }
-            DeviceOperation::SetNoiseControl => {
-                provider
-                    .set_noise_control(device, params.require_string("mode")?)
-                    .await
-            }
-            _ => bail!("invalid Fast Pair operation group"),
-        }
-    }
 }
 
 async fn connect_device(device: &BluezDevice, operation: &'static str) -> Result<()> {
@@ -381,11 +376,12 @@ async fn operation_timeout<T>(
 mod tests {
     use super::{Effects, Plan, execute};
     use crate::{
-        backend::{BackendError, BackendErrorKind, DeviceOperation},
+        backend::{BackendError, BackendErrorKind},
         management::ManagementStore,
     };
     use anyhow::Result;
     use async_trait::async_trait;
+    use bt_api::params::{AudioRoute, DeviceOperation, DeviceOperationParams, DevicePolicyChange};
     use futures::FutureExt;
     use serde_json::json;
     use std::sync::Mutex;
@@ -417,60 +413,63 @@ mod tests {
         async fn revoke_credentials(&self) -> Result<()> {
             self.call("revoke").await
         }
-        async fn run(&self, _: DeviceOperation) -> Result<()> {
+        async fn run(&self, _: &DeviceOperation) -> Result<()> {
             self.call("operation").await
         }
         async fn route_audio(&self) -> Result<()> {
             self.call("audio").await
         }
     }
+    fn operation(params: serde_json::Value) -> DeviceOperation {
+        let params: DeviceOperationParams = serde_json::from_value(params).unwrap();
+        params.operation
+    }
+
     #[tokio::test]
     async fn effects_follow_policy_and_stop_on_failure_or_cancellation() {
         let store = ManagementStore::in_memory();
-        assert!(
-            Plan::new(
-                DeviceOperation::Pair,
-                &json!({"power_on":"yes"}),
-                &store.device_policy("peer")
-            )
-            .is_err()
-        );
-        for (op, params, policy, expected) in [
+        let wrong = operation(json!({"key": "peer", "operation": "pair", "power_on": "yes"}));
+        assert!(Plan::new(&wrong, &store.device_policy("peer")).is_err());
+        let unchanged = DevicePolicyChange::default;
+        let switch = || DevicePolicyChange {
+            audio_route_on_connect: Some(Some(AudioRoute::Switch)),
+            ..unchanged()
+        };
+        for (op, policy, expected) in [
             (
-                DeviceOperation::Pair,
-                json!({}),
-                json!({"audio_route_on_connect":"switch"}),
+                json!({"key": "peer", "operation": "pair"}),
+                switch(),
                 vec!["power", "operation", "audio"],
             ),
             (
-                DeviceOperation::Connect,
-                json!({"power_on":false}),
-                json!({}),
+                json!({"key": "peer", "operation": "connect", "power_on": false}),
+                unchanged(),
                 vec!["check-power", "operation"],
             ),
             (
-                DeviceOperation::Connect,
-                json!({}),
-                json!({"preferred_audio_profile_key":"opaque-profile"}),
+                json!({"key": "peer", "operation": "connect"}),
+                DevicePolicyChange {
+                    preferred_audio_profile_key: Some(Some("opaque-profile".into())),
+                    ..unchanged()
+                },
                 vec!["power", "operation", "audio"],
             ),
             (
-                DeviceOperation::Remove,
-                json!({}),
-                json!({"audio_route_on_connect":"switch"}),
+                json!({"key": "peer", "operation": "remove"}),
+                switch(),
                 vec!["revoke", "operation"],
             ),
             (
-                DeviceOperation::Disconnect,
-                json!({}),
-                json!({}),
+                json!({"key": "peer", "operation": "disconnect"}),
+                unchanged(),
                 vec!["operation"],
             ),
         ] {
+            let op = operation(op);
             let policy = ManagementStore::in_memory()
-                .update_device_policy("peer", &policy)
+                .update_device_policy("peer", &policy.into())
                 .unwrap();
-            let plan = || Plan::new(op, &params, &policy).unwrap();
+            let plan = || Plan::new(&op, &policy).unwrap();
             let successful = Fake::default();
             execute(&successful, plan()).await.unwrap();
             assert_eq!(*successful.calls.lock().unwrap(), expected);

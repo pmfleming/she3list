@@ -247,26 +247,21 @@ async fn native_qt_cases(root: &Path, rig: &mut Rig) -> Value {
         BufReader::new(ready).read_line(&mut line).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
         rig.stop().await;
-        rig.connection
-            .release_name(api_daemon::BUS_NAME)
-            .await
-            .unwrap();
+        rig.connection.release_name(bt_api::BUS_NAME).await.unwrap();
         rig.connection.clone().close().await.unwrap();
         let (fresh, _, _) = daemon(false);
         crate::daemon::Published::update(
             &fresh.snapshots,
-            crate::daemon::subscription::SharedSnapshot::Available(Arc::new(
-                crate::model::Snapshot {
-                    adapters: vec![super::super::test_adapter("restarted-generation")],
-                    ..Default::default()
-                },
-            )),
+            crate::daemon::SharedSnapshot::Available(Arc::new(bt_api::model::Snapshot {
+                adapters: vec![super::super::test_adapter("restarted-generation")],
+                ..Default::default()
+            })),
         );
         rig.connection = rig
             .bus
             .builder()
-            .name(api_daemon::BUS_NAME)
-            .serve_at(api_daemon::OBJECT_PATH, fresh)
+            .name(bt_api::BUS_NAME)
+            .serve_at(bt_api::OBJECT_PATH, fresh)
             .build()
             .await
             .unwrap();
@@ -321,7 +316,7 @@ async fn bluetooth_operation_recovery_probe() {
         let interface = rig
             .connection
             .object_server()
-            .interface::<_, api_daemon::BluetoothDaemon>(api_daemon::OBJECT_PATH)
+            .interface::<_, api_daemon::BluetoothDaemon>(bt_api::OBJECT_PATH)
             .await
             .unwrap();
         interface.get().await.operations.counts().await

@@ -12,8 +12,10 @@ use tokio::{
     sync::{RwLock, broadcast, mpsc, oneshot},
 };
 
+use bt_api::model::NoiseControl;
+
 use crate::{
-    model::NoiseControl,
+    log::peer,
     vendor_channel::{self, Channels},
 };
 
@@ -134,7 +136,7 @@ impl SonyControlProvider {
         })
         .await;
         if confirmed.is_err() {
-            tracing::debug!(%address, mode, "Sony headphones acknowledged without a state notification");
+            tracing::debug!(peer = %peer(address), mode, "Sony headphones acknowledged without a state notification");
         }
         Ok(())
     }
@@ -189,7 +191,7 @@ impl SonyControlProvider {
         let mut frames = crate::framing::Reader::new(
             reader,
             move |bytes| decoder.push(bytes),
-            |error| tracing::warn!(%address, %error, "ignored invalid Sony frame"),
+            |error| tracing::warn!(peer = %peer(address), %error, "ignored invalid Sony frame"),
         );
         while let Some(frame) = frames.next().await.context("read Sony control channel")? {
             self.apply_frame(address, frame, link).await?;
@@ -211,7 +213,7 @@ impl SonyControlProvider {
                     self.apply_command(address, &frame.payload, link).await;
                 }
             }
-            kind => tracing::trace!(%address, kind, "ignored Sony frame kind"),
+            kind => tracing::trace!(peer = %peer(address), kind, "ignored Sony frame kind"),
         }
         Ok(())
     }
@@ -227,14 +229,14 @@ impl SonyControlProvider {
             }
             channel.noise_control = Some(state);
         }
-        tracing::debug!(%address, mode = ?state.active_mode(), "Sony noise control updated");
+        tracing::debug!(peer = %peer(address), mode = ?state.active_mode(), "Sony noise control updated");
         let _ = self.changes.send(());
     }
 
     async fn apply_command(&self, address: Address, payload: &[u8], link: &Link) {
         match payload.first() {
             Some(&protocol::INIT_REPLY) => {
-                tracing::debug!(%address, reply = ?payload, "Sony control channel initialized");
+                tracing::debug!(peer = %peer(address), length = payload.len(), "Sony control channel initialized");
                 for query in protocol::queries() {
                     if link
                         .commands
@@ -244,7 +246,7 @@ impl SonyControlProvider {
                         })
                         .is_err()
                     {
-                        tracing::warn!(%address, "Sony noise-control query queue is full");
+                        tracing::warn!(peer = %peer(address), "Sony noise-control query queue is full");
                     }
                 }
             }
@@ -252,11 +254,13 @@ impl SonyControlProvider {
                 match protocol::decode_nc_asm(payload) {
                     Ok(state) => self.store_noise_control(address, state).await,
                     Err(error) => {
-                        tracing::debug!(%address, %error, "ignored Sony noise-control report")
+                        tracing::debug!(peer = %peer(address), %error, "ignored Sony noise-control report")
                     }
                 }
             }
-            _ => tracing::trace!(%address, payload = ?payload, "ignored Sony command"),
+            _ => {
+                tracing::trace!(peer = %peer(address), code = ?payload.first(), length = payload.len(), "ignored Sony command")
+            }
         }
     }
 }
