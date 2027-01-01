@@ -527,6 +527,68 @@ fn begin_move(main: &Path) -> io::Result<i64> {
     Ok(stamp)
 }
 
+/// Take a database out of its place, and look at it only then: whatever had the
+/// name until that moment is what would be lost. `expected` says what it has to
+/// be; `None` means that there is no database, only what belonged to one. Anything
+/// else gets its name back, and the answer is `None`. Otherwise it is the number
+/// under which the rest has to follow.
+///
+/// If the process is killed in between, the next one does the same
+/// (`return_strangers`).
+pub(crate) fn take(
+    main: &Path,
+    expected: Option<Mark>,
+    faults: &Faults,
+) -> io::Result<Option<i64>> {
+    let stamp = begin_move(main)?;
+    let taken = move_one(main, stamp, "")?;
+    if taken {
+        interruption(faults);
+    }
+    let found = if taken {
+        Mark::of(&aside(main, stamp, ""))
+    } else {
+        None
+    };
+    if found == expected {
+        return Ok(Some(stamp));
+    }
+    if taken {
+        give_back(main, stamp)?;
+    }
+    forget_move(main)?;
+    Ok(None)
+}
+
+fn give_back(main: &Path, stamp: i64) -> io::Result<()> {
+    let taken = aside(main, stamp, "");
+    match rename_new(&taken, main) {
+        // Somebody has put yet another one there, which would have replaced this
+        // one if it had not been taken away for a moment.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            tracing::error!(path = %taken.display(), "another file has its name");
+        }
+        result => result?,
+    }
+    main.parent().map_or(Ok(()), sync_directory)
+}
+
+/// The process was killed when it had just taken a database out of its place. If
+/// that is not the one which was to be replaced, it gets its name back.
+pub(crate) fn return_strangers(main: &Path, expected: Option<Mark>) -> io::Result<()> {
+    let Some(stamp) = begun_move(main)? else {
+        return Ok(());
+    };
+    let taken = aside(main, stamp, "");
+    // The rest follows only when it was the right one.
+    let alone = set_aside(main, stamp)? == [taken.clone()];
+    if alone && !present(main)? && Mark::of(&taken) != expected {
+        give_back(main, stamp)?;
+        forget_move(main)?;
+    }
+    Ok(())
+}
+
 /// Whether there was anything to move.
 fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<bool> {
     let source = beside(main, suffix);
@@ -579,7 +641,27 @@ pub(crate) fn move_aside(
     note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
 ) -> io::Result<()> {
     let stamp = begin_move(main)?;
-    for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
+    if move_one(main, stamp, "")? {
+        interruption(faults);
+    }
+    move_rest(main, stamp, contents_too, faults, note)
+}
+
+/// What follows a database that `take` has taken.
+fn side_suffixes(contents_too: bool) -> impl Iterator<Item = &'static str> {
+    let all = whole_set().skip(1);
+    all.filter(move |suffix| contents_too || *suffix != CONTENTS)
+}
+
+/// The second half of `move_aside`.
+pub(crate) fn move_rest(
+    main: &Path,
+    stamp: i64,
+    contents_too: bool,
+    faults: &Faults,
+    note: impl FnOnce(&[PathBuf]) -> io::Result<()>,
+) -> io::Result<()> {
+    for suffix in side_suffixes(contents_too) {
         if move_one(main, stamp, suffix)? {
             interruption(faults);
         }
@@ -591,11 +673,16 @@ pub(crate) fn move_aside(
     fs::remove_file(beside(main, MOVING))
 }
 
-/// Delete a database that may not be kept, and whatever belongs to it. The main
-/// file goes first, for the same reason.
-pub(crate) fn delete(main: &Path, contents_too: bool, faults: &Faults) -> io::Result<()> {
-    for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
-        let path = beside(main, suffix);
+/// Delete a database that may not be kept and that `take` has taken, and whatever
+/// belongs to it. The database itself goes first, for the same reason.
+pub(crate) fn delete_taken(
+    main: &Path,
+    stamp: i64,
+    contents_too: bool,
+    faults: &Faults,
+) -> io::Result<()> {
+    let rest = side_suffixes(contents_too).map(|suffix| beside(main, suffix));
+    for path in std::iter::once(aside(main, stamp, "")).chain(rest) {
         let there = present(&path)?;
         remove_member(&path)?;
         if let Some(directory) = main.parent() {

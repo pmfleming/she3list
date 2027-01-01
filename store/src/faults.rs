@@ -18,6 +18,12 @@ pub enum Fault {
     ReplaceBeforeOpening,
     /// The same as soon as it is open.
     ReplaceAfterOpening,
+    /// The same after the check, before the replacement of a damaged database
+    /// begins.
+    ReplaceBeforeReplacing,
+    /// The same when that has written down what it will do and looked at the file
+    /// for the last time.
+    ReplaceWhileReplacing,
     /// Changes how the other file takes the place, in all of these: not by being
     /// renamed, but the old one is deleted and the other copied to its name.
     ByDeletingAndCopying,

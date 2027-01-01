@@ -1391,3 +1391,134 @@ async fn looked_at(store: &Store) {
     })
     .await;
 }
+
+/// What somebody else has put in the place of the database.
+const THEIRS: &str = "what the person put back";
+
+/// A sound database with their rows, as one file.
+async fn a_backup(copies: Copies) -> Vec<u8> {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha(copies));
+    let handle = ready(&store, "alpha").await;
+    let rows = (0..300).map(|index| {
+        let text = format!("{THEIRS} {index} {}", "x".repeat(300));
+        sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
+    });
+    handle.write(rows.collect()).await.unwrap();
+    assert!(store.shutdown(SOON).await);
+    let main = main_file(root.path());
+    fold(&main);
+    std::fs::read(main).unwrap()
+}
+
+/// A directory with files and directories in it.
+fn copy_all(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let copy = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            std::fs::create_dir(&copy).unwrap();
+            copy_all(&path, &copy);
+        } else {
+            std::fs::copy(&path, &copy).unwrap();
+        }
+    }
+}
+
+fn other(root: &Path) -> PathBuf {
+    root.join("she3list.alpha.db.other")
+}
+
+/// How a file can take the place of another. `None`: it is renamed.
+const WAYS: [Option<Fault>; 3] = [
+    None,
+    Some(Fault::ByDeletingAndCopying),
+    Some(Fault::ByCopyingOver),
+];
+
+/// The database is found damaged, and while the store is about to replace it,
+/// somebody puts a sound one in its place. Nobody has judged that one, so it is
+/// neither deleted nor set aside, also if the process dies meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_came_after_the_check_is_not_replaced() {
+    let cases = [
+        (Copies::Never, None),
+        (Copies::OnlyDamaged, None),
+        (Copies::AskEachTime, Some(Request::DeleteAndStartEmpty)),
+        (Copies::AskEachTime, Some(Request::StartEmpty)),
+        (Copies::Snapshots, Some(Request::RestoreSnapshot)),
+    ];
+    let moments = [
+        (Fault::ReplaceBeforeReplacing, WAYS[0], false),
+        (Fault::ReplaceBeforeReplacing, WAYS[1], false),
+        (Fault::ReplaceWhileReplacing, WAYS[1], false),
+        (Fault::ReplaceWhileReplacing, WAYS[2], false),
+        (Fault::ReplaceWhileReplacing, WAYS[0], true),
+    ];
+    for (copies, request) in cases {
+        let theirs = a_backup(copies).await;
+        let damaged = tempfile::tempdir().unwrap();
+        with_secret(damaged.path(), copies).await;
+        damage_file(&main_file(damaged.path())).unwrap();
+        for (moment, way, dies) in moments {
+            let case = format!("{copies:?} {request:?} {moment:?} {way:?}, dies {dies}");
+            let root = tempfile::tempdir().unwrap();
+            copy_all(damaged.path(), root.path());
+            std::fs::write(other(root.path()), &theirs).unwrap();
+            let faults = Faults::default();
+            way.into_iter().for_each(|way| faults.once(way));
+            faults.once(moment);
+            if dies {
+                faults.once(Fault::RecoveryPanicsBetweenFiles);
+            }
+            let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+            if let Some(request) = request {
+                let found = broken(&store, "alpha").await;
+                // He hears that it is open again, or is asked again.
+                let _ = answer(&store, "alpha", found.found_ms, request).await;
+            }
+            let handle = ready(&store, "alpha").await;
+            let rows = bodies(&handle, "alpha").await;
+            let sound = rows.iter().filter(|row| row.starts_with(THEIRS)).count();
+            assert_eq!((rows.len(), sound), (300, 300), "{case}");
+            let health = store.health();
+            assert_eq!(health.last_recovery, None, "{case}");
+            assert!(health.set_aside.is_empty(), "{case}: {health:?}");
+            assert!(store.shutdown(SOON).await);
+        }
+    }
+}
+
+/// The same for a file that nobody can judge now. Whoever has chosen something
+/// for the first one is asked about this one, and the next start finds it sound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_is_void_for_a_file_that_came_after_it() {
+    for (copies, request) in [
+        (Copies::AskEachTime, Request::DeleteAndStartEmpty),
+        (Copies::OnlyDamaged, Request::StartEmpty),
+        (Copies::Never, Request::StartEmpty),
+    ] {
+        let theirs = a_backup(copies).await;
+        for moment in [Fault::ReplaceBeforeReplacing, Fault::ReplaceWhileReplacing] {
+            let case = format!("{copies:?} {request:?} {moment:?}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let faults = Faults::default();
+            // Whatever was laid down, only a person may give up such a file.
+            faults.always(Fault::CheckPanics);
+            let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+            let found = broken(&store, "alpha").await;
+            std::fs::write(other(root.path()), &theirs).unwrap();
+            faults.once(moment);
+            let failed = answer(&store, "alpha", found.found_ms, request).await;
+            assert!(failed.is_err(), "{case}");
+            assert!(store.shutdown(SOON).await);
+
+            let store = start(root.path(), alpha(copies));
+            let handle = ready(&store, "alpha").await;
+            assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
+            assert!(holding(root.path(), THEIRS) == [main_file(root.path())]);
+            assert_eq!(store.health().last_recovery, None, "{case}");
+        }
+    }
+}

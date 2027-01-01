@@ -106,17 +106,24 @@ struct Chose {
 
 impl Report {
     /// The report of a recovery that begins now, or goes on after the process
-    /// that began it was killed.
-    fn begin(layout: &Layout, reason: &str, choice: Option<Chose>) -> io::Result<Self> {
+    /// that began it was killed. `judged`: the database that is to be replaced.
+    fn begin(
+        layout: &Layout,
+        reason: &str,
+        choice: Option<Chose>,
+        judged: Option<Mark>,
+    ) -> io::Result<Self> {
         let mut report = Self::read(layout)?.unwrap_or_default();
         report.placing = false;
         report.told = choice.map(|choice| choice.deletes);
         report.record.chosen = choice.map(|choice| choice.request);
-        if report.about.is_none() || files::present(&layout.main())? {
-            report.about = Some(Mark::of(&layout.main()));
+        let another = judged.is_some() && report.about.is_some_and(|about| about != judged);
+        if report.about.is_none() || judged.is_some() {
+            report.about = Some(judged);
         }
         let record = &mut report.record;
-        if record.reason.is_empty() {
+        // What was wrong with an earlier one is not what is wrong with this.
+        if record.reason.is_empty() || another {
             reason.clone_into(&mut record.reason);
         }
         record.at_ms = files::now_ms();
@@ -180,6 +187,9 @@ impl Report {
         let Some(report) = Self::read(layout)? else {
             return Ok(None);
         };
+        if let Some(about) = report.about {
+            files::return_strangers(&layout.main(), about)?;
+        }
         let there = files::present(&layout.main())?;
         let about = match report.about {
             None => About::Unknown,
@@ -525,6 +535,15 @@ fn seen_again(main: &Path, before: Option<Sight>) -> Result<Option<Sight>, NotOp
     }
 }
 
+/// Before the store does anything to the database that it has judged.
+fn untouched(main: &Path, judged: Option<Sight>) -> Result<(), EngineError> {
+    if Sight::of(main)? == judged {
+        Ok(())
+    } else {
+        Err(EngineError::Other(REPLACED.into()))
+    }
+}
+
 /// Whether there was a database once. Its engine is written down whenever it is
 /// opened, and nothing deletes that.
 fn leaves_traces(layout: &Layout) -> io::Result<bool> {
@@ -788,7 +807,7 @@ pub(crate) fn open(
                 // Not even written over since the check. The others may write
                 // into a file that all of them share; they have checked it, and
                 // notice if it goes.
-                if alone && Sight::of(&main)? != judged {
+                if alone && untouched(&main, judged).is_err() {
                     return Err(NotOpened::new(Waiting::Opening, REPLACED));
                 }
                 let expected = match judged {
@@ -883,13 +902,20 @@ pub(crate) fn open(
                 judged = Sight::of(&main)?;
             }
             Action::Restore | Action::StartEmpty => {
+                let faults = &config.faults;
+                faults.replace(Fault::ReplaceBeforeReplacing, &main)?;
                 let done = match action {
-                    Action::Restore => restore(layout, &why, choice, &config.faults),
+                    Action::Restore => restore(layout, &why, choice, judged, faults),
                     _ => {
                         let choice = choice.filter(|_| chosen == Chosen::Empty);
-                        start_empty(layout, &why, choice, &config.faults)
+                        start_empty(layout, &why, choice, judged, faults)
                     }
                 };
+                // Nothing has happened to the other one. What was chosen for this
+                // one is not carried out on it.
+                if matches!(&done, Err(EngineError::Other(message)) if message == REPLACED) {
+                    return Err(NotOpened::new(Waiting::Opening, REPLACED));
+                }
                 // The disk is full, for example. It goes on as soon as that is
                 // over. If a person has chosen this, he can choose something else
                 // meanwhile; if not, he is not asked now.
@@ -1078,9 +1104,11 @@ fn restore(
     layout: &Layout,
     reason: &str,
     choice: Option<Chose>,
+    judged: Option<Sight>,
     faults: &Faults,
 ) -> Result<bool, EngineError> {
-    let mut report = Report::begin(layout, reason, choice)?;
+    untouched(&layout.main(), judged)?;
+    let mut report = Report::begin(layout, reason, choice, judged.map(|judged| judged.mark))?;
     let picked = pick(layout)?;
     let Some(snapshot) = picked.good else {
         if files::present(&layout.recovering())? {
@@ -1091,7 +1119,7 @@ fn restore(
         }
         return Ok(false);
     };
-    clear_the_place(layout, &mut report, faults)?;
+    clear_the_place(layout, &mut report, judged, faults)?;
     for path in &picked.damaged {
         reject_snapshot(layout, &mut report, path)?;
     }
@@ -1109,10 +1137,12 @@ fn start_empty(
     layout: &Layout,
     reason: &str,
     choice: Option<Chose>,
+    judged: Option<Sight>,
     faults: &Faults,
 ) -> Result<bool, EngineError> {
-    let mut report = Report::begin(layout, reason, choice)?;
-    clear_the_place(layout, &mut report, faults)?;
+    untouched(&layout.main(), judged)?;
+    let mut report = Report::begin(layout, reason, choice, judged.map(|judged| judged.mark))?;
+    clear_the_place(layout, &mut report, judged, faults)?;
     report.record.restored_from_ms = None;
     report.record.at_ms = files::now_ms();
     report.placing = true;
@@ -1123,35 +1153,44 @@ fn start_empty(
 
 /// Write down what will be done, and move away what is there, or delete it if
 /// that was chosen or nothing may be kept. Then what an earlier attempt of this
-/// recovery has moved aside goes as well.
+/// recovery has moved aside goes as well. Only what was `judged` is touched: if
+/// another file has the name by now, that one stays, and this fails.
 fn clear_the_place(
     layout: &Layout,
     report: &mut Report,
+    judged: Option<Sight>,
     faults: &Faults,
 ) -> Result<(), EngineError> {
+    let main = &layout.main();
     // The rows of a snapshot may name some of them.
     let contents_too = report.record.chosen != Some(Request::RestoreSnapshot);
     let delete = deletes_now(report.told, layout.copies, report.record.chosen);
     // Some of them may have been deleted before the person changed his mind, or
     // moved by somebody who was killed before he could say so.
     let mut aside = files::only_present(&report.record.moved_aside)?;
-    add_new(&mut aside, &files::half_moved(&layout.main())?);
+    add_new(&mut aside, &files::half_moved(main)?);
     report.record.moved_aside = aside;
     let done = report.has_deleted(layout)?;
-    let there =
-        !report.record.moved_aside.is_empty() || files::anything(&layout.main(), contents_too)?;
+    let there = !report.record.moved_aside.is_empty() || files::anything(main, contents_too)?;
     report.record.deleted = done || (delete && there);
     report.keep(layout)?;
     faults.fail(Fault::RecoveryPanicsAtTheStart)?;
+    untouched(main, judged)?;
+    faults.replace(Fault::ReplaceWhileReplacing, main)?;
+    let Some(stamp) = files::take(main, judged.map(|judged| judged.mark), faults)? else {
+        report.record.deleted = done;
+        report.keep(layout)?;
+        return Err(EngineError::Other(REPLACED.into()));
+    };
     if delete {
-        files::delete(&layout.main(), contents_too, faults)?;
+        files::delete_taken(main, stamp, contents_too, faults)?;
         for path in &report.record.moved_aside {
             files::remove_member(path)?;
         }
         report.record.moved_aside.clear();
         return faults.fail(Fault::RecoveryPanicsHalfway);
     }
-    files::move_aside(&layout.main(), contents_too, faults, |moved| {
+    files::move_rest(main, stamp, contents_too, faults, |moved| {
         add_new(&mut report.record.moved_aside, moved);
         report.keep(layout)
     })?;
