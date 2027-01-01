@@ -179,6 +179,7 @@ impl Garden {
             why: None,
             wait: None,
             acts: false,
+            tab_keeps: false,
             view_only: false,
             secret: false,
             first: false,

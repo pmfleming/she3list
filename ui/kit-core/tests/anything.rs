@@ -239,6 +239,7 @@ fn field(r: &mut R, q: bool, id: FieldId) -> Field {
         why: r.opt(20, label),
         wait: r.opt(8, label),
         acts: r.p(8),
+        tab_keeps: r.p(50),
         view_only: r.p(8),
         secret: r.p(8),
         first: r.p(10),

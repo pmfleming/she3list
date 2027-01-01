@@ -919,6 +919,10 @@ pub struct Field {
     pub wait: Option<Label>,
     /// Saving it does something; it holds no setting.
     pub acts: bool,
+    /// Tab keeps what is in the hand, as Enter does. A field that `acts` says so if
+    /// its value is set there; without it Tab gives the old value back, so that going
+    /// past a field never does what it does. Every other field is kept by Tab anyway.
+    pub tab_keeps: bool,
     /// It only changes the view: remembered, never reported as saved.
     pub view_only: bool,
     /// Its value is never said aloud.

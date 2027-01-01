@@ -352,6 +352,23 @@ module_contract! {
 }
 
 module_contract! {
+    id = "kit.draft.tab",
+    promise = "Tab and Shift Tab save what was typed in an open edit, as Enter does, if it is a value that may be saved now. Only in a field that does something, and that does not say that Tab keeps its value, they save nothing and the panel is told that the edit was dropped, as after Esc. This leaves out the short pause after a question, in which a second Enter does nothing.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize) (f : core.field.Field) (v : core.field.Value), Rest e → ¬ Asking e →
+            e.edit = some d → d.typed = true → e.field = some k → e.view.fields.val[k.val]? = some f → SavesEdit i →
+              Turn AnyDrawing NoAct now e i es e' →
+                (TabDrops f i → .Discarded f.id ∈ es ∧ ∀ id w, .Save id w ∉ es) ∧
+                (¬ TabDrops f i → (∀ press, i = .Key press → press.key = .Enter → e.calm_until.val ≤ now.val) →
+                  f.mixed = false → core.field.Control.value f.control = ok v → core.field.Field.wrong f = ok false →
+                    f.wait = none ∨ v = d.before → .Save f.id v ∈ es)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
     id = "kit.draft.again",
     promise = "When a field that is open already is opened again, its edit goes on: what was typed stays in the field and counts as typed, and Esc gives the same as before.",
     statement = r#"

@@ -33,6 +33,7 @@ pub fn field(words: &mut Words, id: FieldId, name: &str, zone: Zone, c: Control)
         why: None,
         wait: None,
         acts: false,
+        tab_keeps: false,
         view_only: false,
         secret: false,
         first: false,

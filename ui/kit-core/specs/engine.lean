@@ -125,6 +125,11 @@ def SavesEdit : core.input.Input → Prop
   | .Act .Save => True
   | _ => False
 
+/-- Tab was pressed in the field `f`, which does something and does not say that Tab keeps its value. -/
+def TabDrops (f : core.field.Field) : core.input.Input → Prop
+  | .Key press => press.key = .Tab ∧ f.acts = true ∧ f.tab_keeps = false
+  | _ => False
+
 /-- The marker can be seen: the search is open, no question lies over the list, the marked field shows. -/
 def InSight (e : core.engine.Engine) : Prop :=
   match e.focus with

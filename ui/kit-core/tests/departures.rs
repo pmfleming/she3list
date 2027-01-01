@@ -108,6 +108,7 @@ fn words() -> Field {
         why: None,
         wait: None,
         acts: false,
+        tab_keeps: false,
         view_only: false,
         secret: false,
         first: false,
@@ -1083,6 +1084,134 @@ fn a_touch_without_a_change_saves_nothing_over_news() {
     let told = turn(&mut e, 3, Input::DragEnd, &draw);
     assert!(!told.iter().any(|t| matches!(t, Effect::Save(..))));
     assert_eq!((shown(&e), e.edit()), (Some(Value::Own(vec![67])), None));
+}
+
+// ---- Tab keeps what is in the hand ----
+
+const NEXT: FieldId = FieldId(6);
+const LAST: FieldId = FieldId(4);
+
+/// Shift and Tab.
+fn back() -> Input {
+    Input::Key(Press {
+        key: Key::Tab,
+        alt: false,
+        ctrl: false,
+        shift: true,
+        meta: false,
+    })
+}
+
+/// Three fields; the one in the middle does something when it is saved, and the
+/// panel keeps its value by itself.
+fn three(tab_keeps: bool) -> View {
+    let of = |id| Field { id, ..words() };
+    let middle = Field {
+        acts: true,
+        tab_keeps,
+        ..of(FIELD)
+    };
+    View {
+        fields: vec![of(LAST), middle, of(NEXT)],
+        ..empty()
+    }
+}
+
+/// Where the marker is, and whether that field is open.
+fn marked(e: &Engine) -> (Option<FieldId>, bool) {
+    let field = e.field_place().and_then(|i| e.view().fields.get(i));
+    (field.map(|f| f.id), e.edit().is_some())
+}
+
+/// The field does something, and says that Tab keeps what is in the hand. Tab and
+/// Shift Tab then tell the panel what Enter tells it, and go on. Only Escape gives the
+/// old value back, so the panel can tell the keys apart.
+#[test]
+fn tab_keeps_what_is_in_the_hand() {
+    let draw = |_| three(true);
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    let save = Effect::Save(FIELD, text(66));
+    let given_up = Effect::Discarded(FIELD);
+    for (input, to) in [
+        (key(Key::Enter), (Some(FIELD), false)),
+        (key(Key::Tab), (Some(NEXT), true)),
+        (back(), (Some(LAST), true)),
+    ] {
+        let mut e = open.clone();
+        let told = turn(&mut e, 2, input, &draw);
+        assert!(
+            told.contains(&save) && !told.contains(&given_up),
+            "{told:?}"
+        );
+        assert_eq!(marked(&e), to);
+    }
+    let told = turn(&mut open, 2, key(Key::Escape), &draw);
+    assert!(told.contains(&given_up) && !told.contains(&save));
+    assert_eq!(
+        (
+            marked(&open),
+            told.contains(&Effect::Changed(FIELD, text(65)))
+        ),
+        ((Some(FIELD), false), true)
+    );
+}
+
+/// A field that does something and does not ask for it is left by Tab as before: to go
+/// past it never does what it does.
+#[test]
+fn tab_past_a_field_that_does_something_does_nothing() {
+    let draw = |_| three(false);
+    let mut open = start(panel(false, false), &draw);
+    type_b(&mut open, 1, &draw);
+    for input in [key(Key::Tab), back()] {
+        let told = turn(&mut open.clone(), 2, input, &draw);
+        assert!(is_dropped(&told), "{told:?}");
+    }
+}
+
+/// What may not be saved is not saved by Tab either. A wrong value stays in sight as
+/// refused, and the marker goes on. While the service is busy the edit stays open and
+/// the marker stays, as with any field.
+#[test]
+fn tab_saves_nothing_that_enter_would_not() {
+    let with = |change: fn(&mut Field)| {
+        move |_| {
+            let mut view = three(true);
+            view.fields.iter_mut().skip(1).take(1).for_each(change);
+            view
+        }
+    };
+    let saves = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Save(..)));
+
+    let draw = with(|f| f.marked_wrong = true);
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    let told = turn(&mut e, 2, key(Key::Tab), &draw);
+    assert!(told.contains(&Effect::Invalid(FIELD)) && !saves(&told));
+    assert_eq!(marked(&e), (Some(NEXT), true));
+    let middle = e.view().fields.get(1).map(|f| f.control.value());
+    assert_eq!(middle, Some(text(66)));
+
+    let draw = with(|f| f.wait = Some(NAME));
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    let told = turn(&mut e, 2, key(Key::Tab), &draw);
+    assert!(!saves(&told));
+    assert_eq!(marked(&e), (Some(FIELD), true));
+}
+
+/// The panel opens the field again before it answers the save, because the value cannot
+/// be taken now. Then Tab does not go on, and the value stays in the hand.
+#[test]
+fn tab_stays_if_the_panel_keeps_the_field_open() {
+    let draw = |_| three(true);
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    let acts = vec![Act::Edit(FIELD, true), Act::Put(FIELD, text(66))];
+    turn_doing(&mut e, 2, key(Key::Tab), acts, &draw);
+    assert_eq!(marked(&e), (Some(FIELD), true));
+    assert!(e.edit().is_some_and(|it| it.typed));
 }
 
 // ---- where nobody else keeps a draft, the panel hears of it ----

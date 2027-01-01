@@ -118,6 +118,10 @@ nobody_saves_an_old_text_that_nobody_typed|invariant|On made-up panels and sessi
 a_touch_without_a_change_saves_nothing_over_news|behaviour|The hand touches a picture that the panel draws itself, news come, and it lets go without having changed anything. Nothing is saved, and the picture shows the new value.
 whatever_changes_an_open_edit_counts_as_typing|invariant|On made-up panels and sessions: whenever a step changes the value in an edit that stays open in the same drawing, the edit counts as typed afterwards, unless the panel set the value as saved.
 news_under_an_open_edit_are_what_escape_gives|behaviour|On made-up panels and sessions: news are laid over an open edit, and Escape then gives them, unless they are the very text that was typed.
+tab_keeps_what_is_in_the_hand|behaviour|A field does something and says that Tab keeps its value. Tab and Shift Tab tell the panel the same save as Enter and open the next field or the one before; only Escape gives the old value back.
+tab_past_a_field_that_does_something_does_nothing|behaviour|The same field without that word: Tab and Shift Tab save nothing, and the panel hears that the edit was dropped.
+tab_saves_nothing_that_enter_would_not|behaviour|A wrong value is not saved by Tab: it stays in sight as refused and the marker goes on. While the service is busy the edit stays open and the marker with it.
+tab_stays_if_the_panel_keeps_the_field_open|behaviour|The panel opens the field again before it answers the save. Tab does not go on, and what was typed still counts as typed.
 a_draft_opened_on_the_way_to_a_question_is_told|behaviour|A command takes a draft along to a question, and the panel opens another one before it answers. The first waits behind the question, and the panel is told of the other.
 a_draft_that_a_question_gives_back_to_the_search_is_told|behaviour|A question closes and the marker goes back to the search. The draft that waited has no place left, and the panel is told.
 a_draft_behind_the_settings_that_finds_a_question_is_told|behaviour|The settings are left for a drawing that asks something. The draft that waited cannot come back, and the panel is told.

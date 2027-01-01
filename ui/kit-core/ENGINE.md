@@ -1,6 +1,6 @@
 # The keyboard and field engine, in plain language
 
-What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the nine places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
+What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules, except in the ten places that section 14 names. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
 Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
@@ -43,7 +43,7 @@ Each rule has an identifier. The contracts on the code use the same subject name
 |---|---|---|
 | EDIT-1 | Enter on a field opens it; the old value is kept aside. A switch has no editing: Enter or Space flips and saves it at once. | `enter`, `flip` |
 | EDIT-2 | While editing, Enter saves, Esc puts the old value back, Tab saves and opens the next field. An old text that nobody typed is not saved (section 14). | `press`, `save`, `drop` |
-| EDIT-3 | A field marked as *doing something* (`data-acts`) is dropped by Tab, not saved. Going past it never does it. | `press` |
+| EDIT-3 | A field marked as *doing something* (`data-acts`) is dropped by Tab, not saved. Going past it never does it. A panel can say of such a field that Tab keeps its value (section 14). | `press` |
 | EDIT-4 | Leaving an open field any other way puts the old value back and, if it had been changed, says "Name unchanged". | `leave` |
 | EDIT-5 | At most one field is edited at a time. | `S.edit`, `enter` |
 | EDIT-6 | An invalid value is not saved. The field stops being edited, keeps showing the value, and the bar names the rule. The last good value is remembered, so opening the field again and pressing Esc restores it. | `commit`, `data-good` |
@@ -187,7 +187,7 @@ The three-part widths of Calendar and Storage (853 and 1440) are not in the engi
 
 ## 14. Where the engine departs from `kit.js`
 
-Decided by the owner, the first four on 31 December 2026 and the last five on 1 January 2027. `kit.js` still does the old thing in all nine. `tests/departures.rs` plays each case.
+Decided by the owner, the first four on 31 December 2026 and the last six on 1 January 2027. `kit.js` still does the old thing in all ten. `tests/departures.rs` plays each case.
 
 | Where | `kit.js` | The engine |
 |---|---|---|
@@ -200,6 +200,7 @@ Decided by the owner, the first four on 31 December 2026 and the last five on 1 
 | **An edit in which nothing was typed** (`kit.draft.untouched`) | It waits behind the log, the settings or a question while its field gets another value. It comes back with the old text, and Enter saves that. | It comes back with what the field holds now. |
 | **Enter in an edit in which nothing was typed** (`kit.draft.enter`) | Nothing covers the edit, and its field gets another value. The old text stays in sight, and Enter saves it. | Enter saves nothing. The edit closes, and the field shows what it holds now. |
 | **A field that is open already is opened again** (`kit.draft.again`) | By a press on an option, on − or +, or by the panel. What was typed becomes the old value, and Escape gives that. | The edit goes on. What was typed stays typed, and Escape gives what the field holds now. |
+| **Tab in a field that does something** (`kit.draft.tab`) | Tab and Shift Tab drop what is in the hand, and the panel hears the same as after Escape. | If the field says so (`Field::tab_keeps`), Tab and Shift Tab save it, as Enter does, and go on. Without that they drop it as before. |
 
 Two smaller things follow from the first row. A draft never comes back beneath an open question, where nobody could see it: it goes on waiting. And one that comes back into a field that now stands for several values can still be saved.
 
@@ -217,6 +218,8 @@ What a panel sees and has to do:
 
 - News reach an open edit by every drawing (`Input::Drawn`), by every drawing that is laid over the panel (`Act::Follow`), and by `Act::Set`. What was saved goes before what is drawn. `Engine::edit` has the new value as `before`.
 - **Draw in a field what the service holds, not what is being typed.** If the drawing does show a value that is being typed or moved, tell the engine of that value first, with `Act::Put`, and only then lay the drawing over the panel. In the other order the engine takes the drawing for news: Escape then gives the moved value, and the edit counts as unchanged.
+- **Set `Field::tab_keeps` on every field that `acts` and holds a value that is set there**, such as a level or a number the service keeps. The panel then hears `Save` after Enter, Tab and Shift Tab, and `Discarded` only if the value is given up. So it need not know which key it was. Leave it out where Enter goes somewhere or starts something: Tab past such a field must do nothing.
+- Tab saves nothing that Enter would not. After a wrong value the panel hears `Invalid`, the value stays in sight as refused, and the marker goes on. While the field waits for its service (`Field::wait`) the edit stays open, and so does the marker. If the panel cannot take the value, it opens the field again before it answers the save (`Act::Edit`, then `Act::Put`), and the marker stays there.
 - If you open a field that is open already (`Act::Edit`), you hear `Editing` again, and no `DraftLost`: the edit goes on, with what was typed in it.
 - When an edit comes back, the panel hears `Editing` for the field, and `Changed` with what the field then shows if it drew another value. Escape tells `Changed` with the new value, then `Discarded`. Enter tells `Save` with the text in the field.
 - If nothing was typed and an old text is in sight, Enter and Tab tell the same as Escape: `Changed` with the new value, then `Discarded`, and no `Save`. This is so even while the service is busy or the old text is wrong by now, for there is nothing to save. No `DraftLost` comes, as the panel hears that the edit is over and what the field shows now. Tab then goes on to the next field.

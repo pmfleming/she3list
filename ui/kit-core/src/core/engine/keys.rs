@@ -418,13 +418,13 @@ impl Engine {
         };
         match p.key {
             Key::Tab => {
-                let acts = self.acts_at(place);
+                let drops = self.tab_drops_at(place);
                 self.todo.push(super::Then::NextField {
                     from: place,
                     drawing: self.drawing,
                     forward: !p.shift,
                 });
-                if acts {
+                if drops {
                     self.drop_edit();
                 } else {
                     self.save();

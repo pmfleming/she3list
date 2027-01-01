@@ -446,6 +446,7 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
                     why: names.label(&c[12]),
                     wait: names.label(&c[13]),
                     acts: has(11, 'a'),
+                    tab_keeps: false,
                     view_only: has(11, 'v'),
                     secret: has(11, 's'),
                     first: has(11, 'f'),
