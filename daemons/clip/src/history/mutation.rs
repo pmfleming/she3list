@@ -253,11 +253,8 @@ impl HistoryBackend {
         // What was copied last is on the clipboard too. While recording is stopped, so that
         // what somebody copies next is not taken for it. The primary selection is not touched,
         // as the daemon neither records nor sets it.
-        if let Err(error) = self.selection.clear() {
-            left.push(format!(
-                "The clipboard could not be cleared, so what was copied last can still be \
-                 pasted, and is recorded again if the daemon starts with it there: {error}"
-            ));
+        if let Err(uncleared) = self.selection.clear() {
+            left.push(uncleared.to_string());
         }
         // These files have parts of the history too. What cannot be removed now is tried again
         // at the next start.

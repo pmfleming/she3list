@@ -168,10 +168,7 @@ async fn inside(socket: &Path) {
     // says what is left.
     screen.state.lock().unwrap().stubborn = true;
     let warning = daemon.wipe().await.expect("no word of the clipboard");
-    assert!(
-        warning.contains("clipboard could not be cleared"),
-        "{warning}"
-    );
+    assert!(warning.contains("did not clear the clipboard"), "{warning}");
     assert!(screen.pastable().is_some());
     assert_eq!(daemon.entries().await, [""; 0]);
     daemon.stop().await;

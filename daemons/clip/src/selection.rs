@@ -1,22 +1,15 @@
-use std::{
-    fs::File,
-    io::Read,
-    path::Path,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::{fs::File, io::Read, path::Path, sync::Arc};
 
-use wl_clipboard_rs::{
-    copy::{self, ClipboardType, MimeSource, MimeType, Options, Seat, Source},
-    paste,
-};
+use wl_clipboard_rs::copy::{ClipboardType, MimeSource, MimeType, Options, Seat, Source};
 
 use crate::backend::{
     BackendError, BackendErrorKind, BackendResult, operation_error as selection_io_error,
 };
 
 pub use crate::backend::MAX_WAYLAND_SELECTION_BYTES;
+mod clear;
 mod secret;
+pub use clear::Uncleared;
 
 pub trait SelectionPublisher: Send + Sync {
     fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()>;
@@ -36,8 +29,8 @@ pub trait SelectionPublisher: Send + Sync {
     }
 
     /// Take the clipboard from whoever has it, so that nothing can be pasted.
-    fn clear(&self) -> BackendResult<()> {
-        Err(selection_io_error("Clearing the clipboard is unavailable"))
+    fn clear(&self) -> Result<(), Uncleared> {
+        Err(Uncleared::Unreached("there is no compositor".into()))
     }
 }
 
@@ -45,17 +38,8 @@ pub trait SelectionPublisher: Send + Sync {
 pub struct WaylandSelectionPublisher;
 
 impl SelectionPublisher for WaylandSelectionPublisher {
-    fn clear(&self) -> BackendResult<()> {
-        // A compositor that does not answer must not keep the caller, which has more to do.
-        let (send, cleared) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("clear-selection".into())
-            .spawn(move || send.send(clear()))
-            .map_err(selection_io_error)?;
-        cleared
-            .recv_timeout(CLEARING)
-            .unwrap_or_else(|_| Err("the compositor does not answer".into()))
-            .map_err(selection_io_error)
+    fn clear(&self) -> Result<(), Uncleared> {
+        clear::clear()
     }
 
     fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
@@ -103,24 +87,6 @@ impl SelectionPublisher for WaylandSelectionPublisher {
     }
 }
 
-const CLEARING: Duration = Duration::from_secs(3);
-
-/// Data-control sets the selection of every seat to nothing, whichever program owns it. The
-/// compositor tells the owner, which then lets go of its bytes; also the daemon does.
-fn clear() -> Result<(), String> {
-    match copy::clear(ClipboardType::Regular, Seat::All) {
-        Ok(()) => {}
-        Err(copy::Error::NoSeats) => return Ok(()),
-        Err(error) => return Err(error.to_string()),
-    }
-    // The protocol has no answer to that, so look.
-    match paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified) {
-        Err(paste::Error::ClipboardEmpty | paste::Error::NoSeats) => Ok(()),
-        Ok(_) => Err("there is something on it again".into()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 // Preserve the exact offer, but make UTF-8 plain text consumable by GTK and
 // other clients that request UTF8_STRING or text/plain;charset=utf-8.
 fn supports_text_aliases(mime: &str, bytes: &[u8]) -> bool {
@@ -149,7 +115,7 @@ impl SelectionPublisher for Nowhere {
     fn publish(&self, _: &str, _: Vec<u8>) -> BackendResult<()> {
         Err(selection_error("a test has no clipboard".into()))
     }
-    fn clear(&self) -> BackendResult<()> {
+    fn clear(&self) -> Result<(), Uncleared> {
         Ok(())
     }
 }
@@ -178,7 +144,7 @@ impl SelectionService {
         self.publisher.publish(mime, bytes)
     }
 
-    pub fn clear(&self) -> BackendResult<()> {
+    pub fn clear(&self) -> Result<(), Uncleared> {
         self.publisher.clear()
     }
 

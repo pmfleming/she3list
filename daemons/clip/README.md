@@ -96,11 +96,14 @@ physical-device power-loss or real-login test.
   outcome is unknown. Recording goes on after every wipe if it was on before.
 - **A wipe clears the clipboard too**, whichever program owns it: the daemon sets the
   selection of every seat to nothing, the compositor tells the owner, and the daemon looks
-  whether it is empty. What the daemon held of it in memory is dropped. If it could not be
-  cleared, the `warning` says so. What is copied after the wipe is recorded as ever. Not
+  at every seat what came of it. What the daemon held of it in memory is dropped. If something
+  is left on a seat, was put back by another program, or if the compositor does not answer,
+  the `warning` says which of these it is. A compositor that does not answer within three
+  seconds is not asked to clear anything, so that it does not take later what was copied
+  since. What is copied after the wipe is recorded as ever. Not
   cleared are the primary selection (the middle mouse button), which the daemon neither
   records nor sets, and what other programs keep: text already pasted, or a clipboard manager
-  with a history of its own, which may also put it back.
+  with a history of its own, which may also put it back later.
 - **Deleting one or some entries** takes them out of the history and removes their content
   files and thumbnails before the answer. **It does not clean the database file:** the
   engine does not overwrite what it deletes, so their text may stay there, with its preview

@@ -58,6 +58,12 @@ pub(crate) struct Server {
     pub owned: bool,
     /// Take no notice of `set_selection(None)`.
     pub stubborn: bool,
+    /// Take this long for `set_selection(None)`.
+    pub slow: Duration,
+    /// What a clipboard manager puts on the clipboard as soon as it is empty.
+    pub restored: Option<&'static [Representation]>,
+    /// What the second seat has, and keeps whatever it is asked.
+    pub second: Option<&'static [Representation]>,
     pub current: Option<Content>,
     pub devices: Vec<device::ZwlrDataControlDeviceV1>,
     pub offered: HashMap<ObjectId, Vec<String>>,
@@ -106,15 +112,17 @@ impl Server {
             source.cancelled();
         }
         self.devices.retain(Resource::is_alive);
-        for device in &self.devices {
+        for device in self.devices.iter().filter(|it| seat_of(*it) == 0) {
             self.tell(handle, device);
         }
     }
 
     fn tell(&self, handle: &DisplayHandle, device: &device::ZwlrDataControlDeviceV1) {
-        let offer = self
-            .there()
-            .map(|content| self.announce(handle, device, content));
+        let there = match seat_of(device) {
+            0 => self.there(),
+            _ => self.second.map(|it| Content::Here(it.to_vec())),
+        };
+        let offer = there.map(|content| self.announce(handle, device, content));
         device.selection(offer.as_ref());
     }
 
@@ -132,8 +140,15 @@ impl Server {
     }
 }
 
-/// This compositor on a socket of its own, for whole programs and more than one client.
+/// Which seat a device is for: 0 or 1.
+fn seat_of(device: &device::ZwlrDataControlDeviceV1) -> usize {
+    *device.data().unwrap()
+}
+
+/// This compositor on a socket of its own, for whole programs and more than one client. It
+/// has a second seat, which stays empty unless somebody fills it.
 pub(crate) struct Listening {
+    socket: PathBuf,
     pub state: Arc<Mutex<Server>>,
     handle: DisplayHandle,
     stopped: Arc<AtomicBool>,
@@ -141,9 +156,11 @@ pub(crate) struct Listening {
 }
 impl Listening {
     pub fn on(socket: PathBuf) -> Self {
+        let path = socket.clone();
         let socket = ListeningSocket::bind_absolute(socket).unwrap();
         let mut display = display();
         let handle = display.handle();
+        handle.create_global::<Server, wl_seat::WlSeat, usize>(7, 1);
         let state = Arc::new(Mutex::new(Server {
             owned: true,
             ..Server::default()
@@ -166,11 +183,16 @@ impl Listening {
             }
         });
         Self {
+            socket: path,
             state,
             handle,
             stopped,
             thread: Some(thread),
         }
+    }
+
+    pub fn socket(&self) -> &std::path::Path {
+        &self.socket
     }
 
     /// Another program copies something.
@@ -197,7 +219,7 @@ pub(crate) fn display() -> Display<Server> {
     let display = Display::<Server>::new().unwrap();
     let handle = display.handle();
     handle.create_global::<Server, manager::ZwlrDataControlManagerV1, _>(2, ());
-    handle.create_global::<Server, wl_seat::WlSeat, _>(7, ());
+    handle.create_global::<Server, wl_seat::WlSeat, usize>(7, 0);
     display
 }
 
@@ -231,15 +253,27 @@ macro_rules! bind_with_unit_data {
         }
     )*};
 }
-bind_with_unit_data!(manager::ZwlrDataControlManagerV1, wl_seat::WlSeat);
+bind_with_unit_data!(manager::ZwlrDataControlManagerV1);
 
-impl Dispatch<wl_seat::WlSeat, ()> for Server {
+impl GlobalDispatch<wl_seat::WlSeat, usize> for Server {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<wl_seat::WlSeat>,
+        seat: &usize,
+        data: &mut DataInit<'_, Self>,
+    ) {
+        data.init(resource, *seat);
+    }
+}
+impl Dispatch<wl_seat::WlSeat, usize> for Server {
     fn request(
         _: &mut Self,
         _: &Client,
         _: &wl_seat::WlSeat,
         _: wl_seat::Request,
-        _: &(),
+        _: &usize,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -259,8 +293,8 @@ impl Dispatch<manager::ZwlrDataControlManagerV1, ()> for Server {
             manager::Request::CreateDataSource { id } => {
                 data.init(id, ());
             }
-            manager::Request::GetDataDevice { id, .. } => {
-                let device = data.init(id, ());
+            manager::Request::GetDataDevice { id, seat } => {
+                let device = data.init(id, *seat.data::<usize>().unwrap());
                 if state.owned {
                     state.tell(handle, &device);
                     state.devices.push(device.clone());
@@ -274,19 +308,25 @@ impl Dispatch<manager::ZwlrDataControlManagerV1, ()> for Server {
         }
     }
 }
-impl Dispatch<device::ZwlrDataControlDeviceV1, ()> for Server {
+impl Dispatch<device::ZwlrDataControlDeviceV1, usize> for Server {
     fn request(
         state: &mut Self,
         _: &Client,
         _: &device::ZwlrDataControlDeviceV1,
         request: device::Request,
-        _: &(),
+        seat: &usize,
         handle: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
         if let device::Request::SetSelection { source } = request {
-            if state.owned && (source.is_some() || !state.stubborn) {
+            if source.is_none() {
+                std::thread::sleep(state.slow);
+            }
+            if state.owned && *seat == 0 && (source.is_some() || !state.stubborn) {
                 state.own(handle, source.clone().map(Content::Client));
+                if let (None, Some(restored)) = (&source, state.restored) {
+                    state.own(handle, Some(Content::Here(restored.to_vec())));
+                }
             }
             match source {
                 Some(source) => state.sources.push(source),
