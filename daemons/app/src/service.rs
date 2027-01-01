@@ -101,12 +101,49 @@ fn desktop_application<'a>(catalog: &'a Catalog, id: &str) -> anyhow::Result<&'a
     Ok(entry)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// One more in its part for every change. None of them ever goes back, so nobody takes two
+/// changes for none, also if the second one takes back the first.
+///
+/// They begin at the time of the start. A daemon that was started again does not tell the
+/// numbers of the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateRevision {
-    pub catalog: u64,
-    pub windows: u64,
-    pub settings: u64,
-    pub runtime: u64,
+    catalog: u64,
+    windows: u64,
+    settings: u64,
+    runtime: u64,
+}
+
+impl StateRevision {
+    fn beginning(at_ms: u64) -> Self {
+        Self {
+            catalog: at_ms,
+            windows: at_ms,
+            settings: 0,
+            runtime: 0,
+        }
+    }
+
+    /// The entries, their preferences and what runs. A sum of numbers that only grow is
+    /// another one after every change of any of them.
+    pub(crate) fn applications(self) -> u64 {
+        self.software() + self.runtime
+    }
+
+    pub(crate) fn windows(self) -> u64 {
+        self.windows
+    }
+
+    /// The entries and their preferences.
+    pub(crate) fn software(self) -> u64 {
+        self.catalog + self.settings
+    }
+}
+
+/// Tell that a part of the state has changed. The change is made by then, and nothing is
+/// awaited in between, so nobody who goes away can keep it to himself.
+fn tell(changes: &watch::Sender<StateRevision>, part: fn(&mut StateRevision) -> &mut u64) {
+    changes.send_modify(|now| *part(now) += 1);
 }
 
 pub struct ApplicationService {
@@ -134,9 +171,6 @@ pub struct ApplicationService {
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
     state_changes: watch::Sender<StateRevision>,
-    /// Held while the revisions are read and told, so that the last ones told are the last
-    /// ones there are.
-    publishing: Mutex<()>,
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
     launch_journal: Mutex<workspaces::LaunchJournal>,
@@ -194,7 +228,8 @@ impl ApplicationService {
         software: Option<crate::software::Cache>,
         catalog: Catalog,
     ) -> Arc<Self> {
-        let state_changes = watch::channel(StateRevision::default()).0;
+        let beginning = StateRevision::beginning(now_milliseconds());
+        let state_changes = watch::channel(beginning).0;
         let (operation_changes, _) = broadcast::channel(64);
         let (stop, _) = watch::channel(false);
         Arc::new(Self {
@@ -213,7 +248,6 @@ impl ApplicationService {
             software_refresh: Mutex::new(()),
             software_revision: Arc::new(AtomicU64::new(0)),
             state_changes,
-            publishing: Mutex::new(()),
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
             launch_journal: Mutex::new(workspaces::LaunchJournal::in_directory(runtime_dir)),
@@ -328,17 +362,6 @@ impl ApplicationService {
         self.refresh_windows().await;
     }
 
-    pub async fn revisions(&self) -> StateRevision {
-        StateRevision {
-            catalog: self.catalog.read().await.revision
-                ^ self.software_revision.load(Ordering::Acquire),
-            windows: self.windows.read().await.revision,
-            settings: self.settings.read().await.revision,
-            runtime: self.resources.read().await.runtime_revision()
-                ^ self.ownership_snapshot().revision(),
-        }
-    }
-
     pub async fn revision(&self) -> u64 {
         let catalog = self.catalog.read().await;
         let windows = self.windows.read().await;
@@ -351,8 +374,7 @@ impl ApplicationService {
         ) ^ self.software_revision.load(Ordering::Acquire)
     }
 
-    /// The numbers after the last change. Before the first one they are zero, so read
-    /// [`Self::revisions`] once after this.
+    /// The numbers after the last change.
     pub fn subscribe_state(&self) -> watch::Receiver<StateRevision> {
         self.state_changes.subscribe()
     }
@@ -370,7 +392,7 @@ impl ApplicationService {
         let changed = next.revision != self.catalog.read().await.revision;
         if changed {
             *self.catalog.write().await = next;
-            self.publish_state().await;
+            tell(&self.state_changes, |now| &mut now.catalog);
         }
     }
 
@@ -382,15 +404,9 @@ impl ApplicationService {
         drop(current);
         if changed {
             *self.windows.write().await = next;
-            self.publish_state().await;
+            tell(&self.state_changes, |now| &mut now.windows);
         }
         available
-    }
-
-    async fn publish_state(&self) {
-        let _publishing = self.publishing.lock().await;
-        let revisions = self.revisions().await;
-        self.state_changes.send_replace(revisions);
     }
 
     fn ownership_snapshot(&self) -> Arc<crate::ownership::Snapshot> {
@@ -425,20 +441,22 @@ impl ApplicationService {
     async fn update_ownership(&self, refresh: tokio::sync::OwnedMutexGuard<()>) {
         let catalog = Arc::clone(&*self.catalog.read().await);
         let ownership = Arc::clone(&self.ownership);
-        let changed = tokio::task::spawn_blocking(move || {
+        let changes = self.state_changes.clone();
+        let reconciled = tokio::task::spawn_blocking(move || {
             // Retain serialization even if the async caller is cancelled while
             // procfs is being read: an older scan must not erase a newer claim.
             let _refresh = refresh;
             let processes = crate::ownership::processes();
-            ownership
+            let changed = ownership
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .reconcile(&catalog, &processes)
-        })
-        .await
-        .unwrap_or(false);
-        if changed {
-            self.publish_state().await;
+                .reconcile(&catalog, &processes);
+            if changed {
+                tell(&changes, |now| &mut now.runtime);
+            }
+        });
+        if let Err(error) = reconciled.await {
+            tracing::warn!(%error, "the owners of processes could not be looked at");
         }
     }
 
@@ -526,7 +544,6 @@ impl ApplicationService {
         let settings = self
             .store_preference(params.target_id, params.category, params.new_workspace)
             .await?;
-        self.publish_state().await;
         Ok((settings, autostart))
     }
 
@@ -776,6 +793,7 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
     let windows = Arc::clone(&*service.windows.read().await);
     let catalog = Arc::clone(&*service.catalog.read().await);
     let ownership = Arc::clone(&service.ownership);
+    let changes = service.state_changes.clone();
     let started = Instant::now();
     let mut owned_sampler = std::mem::take(sampler);
     let sampled = tokio::task::spawn_blocking(move || {
@@ -783,13 +801,15 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
         // Hold the ownership gate only until this scan has been reconciled:
         // an older scan must not erase a claim remembered after it was taken.
         let scan = owned_sampler.scan();
-        let (changed, ownership) = {
+        let ownership = {
             let _refresh = refresh;
             let mut ownership = ownership
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = ownership.reconcile(&catalog, &scan.ownership_processes());
-            (changed, ownership.snapshot())
+            if ownership.reconcile(&catalog, &scan.ownership_processes()) {
+                tell(&changes, |now| &mut now.runtime);
+            }
+            ownership.snapshot()
         };
         let mut roots: HashMap<String, Vec<u32>> = HashMap::new();
         for window in &windows.clients {
@@ -807,17 +827,14 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
                 (id.clone(), usage)
             })
             .collect();
-        (owned_sampler, snapshot, samples, changed)
+        (owned_sampler, snapshot, samples)
     })
     .await;
-    let Ok((next_sampler, snapshot, samples, ownership_changed)) = sampled else {
+    let Ok((next_sampler, snapshot, samples)) = sampled else {
         tracing::warn!("application resource sampler task failed");
         return;
     };
     *sampler = next_sampler;
-    if ownership_changed {
-        service.publish_state().await;
-    }
     let sample_milliseconds = started.elapsed().as_millis();
     tracing::debug!(
         active_applications = snapshot.target_roots().len(),
@@ -847,7 +864,7 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
         .resource_readings
         .send_modify(|reading| *reading += 1);
     if changed {
-        service.publish_state().await;
+        tell(&service.state_changes, |now| &mut now.runtime);
     }
 }
 

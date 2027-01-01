@@ -250,7 +250,7 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     assert!(without.retrying && without.question.is_none());
     daemon.runs_without_preferences().await;
     daemon.runs_without_a_history().await;
-    let before = daemon.service.revisions().await;
+    let before = *states.borrow_and_update();
     daemon.faults.clear();
     let ready = daemon.until(State::Ready).await;
     assert_eq!(ready, Persistence::ready(None));
@@ -263,6 +263,25 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     assert!(daemon.points().await.unwrap() >= 1);
     daemon.set_category("text").await.unwrap();
     assert_eq!(daemon.category().await, "text");
+    daemon.stop().await;
+}
+
+/// A watcher that looks after the second change must not find the number that it knows: what
+/// it has read may be from between the two. And a change that changes nothing is none.
+#[tokio::test]
+async fn a_change_that_is_taken_back_is_told_all_the_same() {
+    let daemon = Daemon::start().await;
+    daemon.set_category("media").await.unwrap();
+    let told = daemon.service.subscribe_state();
+    let before = *told.borrow();
+    daemon.set_category("text").await.unwrap();
+    daemon.set_category("media").await.unwrap();
+    let now = *told.borrow();
+    assert!(now.applications() > before.applications(), "{now:?}");
+    assert!(now.software() > before.software(), "{now:?}");
+    assert_eq!(now.windows(), before.windows());
+    daemon.set_category("media").await.unwrap();
+    assert_eq!(*told.borrow(), now);
     daemon.stop().await;
 }
 
