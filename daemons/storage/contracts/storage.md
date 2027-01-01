@@ -8,8 +8,11 @@ that is its only door. The messages are the types of the crate `storage-api`
 (`api/storage`); its table `storage_api::storage` names every method with what it takes,
 answers and refuses. There are no event streams. The open panel asks `storage.state` again
 and again; that never scans or deletes. A call is at most 1 MiB and an answer at most
-16 MiB. A message that cannot be read as its type is refused, and so is a parameter that
-breaks a rule, with the name of the field.
+16 MiB. An inventory that would be larger than that is not kept: the scan ends with an error
+and the last one stays. A message that cannot be read as its type is refused, and so is a
+parameter that breaks a rule, with the name of the field. At most 16 callers are connected at
+once and 64 calls are under way; one caller more is turned away, and one call more is told
+that the daemon is busy.
 
 | Method | Takes | Effect |
 | --- | --- | --- |
@@ -31,33 +34,49 @@ the one and the `id` of the newest entry of the other. Another one means: ask ag
 | `revision` | The `revision` of the inventory that was reviewed |
 | `owners` | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. `None` means every owner except agent sessions |
 
-The request is checked before it is accepted. Refusals: `PreviewChanged` (the revision is
-not that of the inventory there is now), `owners` breaks the rule `Empty` (an empty list)
+The request is checked before it is accepted, against the saved preview and policy and not
+against what the panel or the daemon has last seen of them. A preview is saved with the whole
+policy it was planned under and holds for no other one. Refusals: `PreviewChanged` (the
+revision is not that of the saved inventory, there is none any more, or it was planned under
+another policy; the state then names the one that there is), `owners` breaks the rule `Empty` (an empty list)
 or `Length` (more than 8,192), `UnknownOwner` with its path (no candidate in that
 inventory has this `project`), and `Running`.
 
 One operation runs at a time. `storage.scan`, `storage.clean` and `storage.setPolicy` are
 refused with `Running` while one does, whoever began it. Closing the panel does not abandon
 accepted work. Cancellation is an explicit same-user operation; it is not rollback.
-An inventory that a person asked for and that is stopped is kept and is not `complete`.
+An inventory that a person asked for and that is stopped is kept and is never `complete`,
+also when only observation roots were left.
 Interrupted cleanup is recovered into bounded history with a lower-bound warning.
 `work` in the state is `None` when idle. Otherwise it says what is done now, `Inventory` or
 `Cleanup` (a cleanup that the daemon began by itself moves between the two), and whether a
 `Person` or the `Schedule` began it. When a person cancels what the schedule began, the
-schedule begins nothing for an hour.
+schedule begins nothing for an hour, also in a session that begins meanwhile.
+
+Work has a hard limit beside the limits that it keeps by itself: 40 minutes for the thorough
+inventory, 25 minutes for anything else. Then it is stopped as if it were cancelled, `error`
+says so, and the schedule begins nothing for an hour. If it has not ended 30 seconds later,
+because a step hangs on a disk that does not answer, the daemon ends with an error and its
+unit starts it again.
 
 Only the daemon of the session measures and cleans, and it alone opens the state: a lock in
 the state directory is held for its whole life, and a second daemon ends before it has
-touched anything. Nothing measures or cleans when nobody is logged in.
+touched anything. Nothing in the daemon can remove without that lock in hand, and nothing
+that removes can be called from outside it. Nothing measures or cleans when nobody is logged
+in.
 Manual cleanup is one operation through deletion and its refresh scan. Unchanged policy
 saves are no-ops; changed policies retain measurement identities for shutdown and reject old
-manual preview revisions. Temporary scan-time activity is rechecked by unattended cleanup;
+manual preview revisions, also when there was no room to save the new plan and after a
+restart. Temporary scan-time activity is rechecked by unattended cleanup;
 structural/source protection remains final until a fresh scan.
 State, the operation lock included, lives in `<home>/.local/state/she3list-storage`,
 unless the configuration names an absolute `state_directory` (no `..`): an inventory of the
 real roots can then run beside the installed daemon without touching its state. What an
 older daemon has left in `storage-daemon` beside it is neither read nor touched: this one
-begins without that policy, inventory and history.
+begins without that policy, inventory and history. Its own folder has the empty file
+`generation-2`. A `state_directory` that holds anything and has not that file is refused
+whatever it is called, and left as it is: the daemon does not start, and no switch that was
+turned on for an older daemon can arm this one.
 
 Every cleanup has one trigger, recorded as its history row's `trigger`: `Manual`,
 `Shutdown`, `Pressure` or `Housekeeping`. Manual cleanup removes only what is
@@ -201,7 +220,10 @@ bound), deleted files still held open and filesystem metadata counted as used.
 Writes while the scan runs move `used` without the walk seeing them, so it is
 approximate to that degree. The panel shows it as what is left, not as a tree.
 Files are revalidated and removed relative to open, non-symlink directory handles;
-new or changed files remain. Directory and lock inodes survive when required:
+new or changed files remain. Right before each removal the folder that holds the entry is
+looked for again by its path, without following a symlink, and has to be the folder that was
+measured: what is moved out of a cache while it is being removed stays, wherever it is then,
+and so does what is put in its place. Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or
 rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
 `incremental/*/s-*.lock` session locks are removed with their sessions. Other
@@ -226,7 +248,13 @@ lock set of every sibling with a `.cargo-lock`, including profiles cleanup has
 already emptied, and rustdoc's `doc/.lock`. A removal that stopped mid-tree is
 finished at the next cleanup when the root is the same directory and the Cargo
 lock set alone remains recognizable, even after `build/`, `deps/` or
-`incremental/` is gone; a lock set alone is never a fresh candidate. Cargo registry
+`incremental/` is gone; a lock set alone is never a fresh candidate. What was measured and is
+still to go is saved with its identity (every path, device and inode, and for files the
+length, mtime and ctime), and the removal is finished only if exactly that is there. If
+anything was added, changed, moved or taken away, also between the last removal and the
+moment the cleanup saw that it was stopped, nothing more goes and the cache waits for a scan
+like any other. A pressure run that has reached its target finishes nothing and leaves what is
+interrupted as it was. Cargo registry
 archives/extracted crates require both package-cache locks, which guard every
 crate alike: an inventory probes them once for all its crates, and a cleanup
 takes them once for all the crates it removes (together, where the first comes
@@ -272,7 +300,8 @@ and only held back for now (unattended triggers recheck it at removal), so what
 a budget selects does not depend on what happened to be building.
 Completed log batches count against neither budget; only their own retention
 selects them.
-Pinned paths are never selected. Nix store/GC, system temporary files (agent
+Pinned paths are never selected, and neither is what holds one: a candidate, a band or an
+interrupted removal with something pinned in it is left out whole. Nix store/GC, system temporary files (agent
 sessions aside, below), journals, browser profiles, SDKs and updater rollback
 generations keep their existing owners.
 
@@ -440,10 +469,22 @@ neither makes pressure wait nor counts as housekeeping.
 The shutdown cleanup is the last thing the daemon does when the session ends, if
 `shutdown_enabled` is on: it stops the work under way, answers what it was asked, and
 cleans. It runs unprivileged with a 45-second engine budget, inside the 60 seconds that
-its unit gives it to stop. A daemon that ends with an error does not clean.
+its unit gives it to stop. When the stop has ended a cleanup, whoever began that, no other one
+follows. A daemon that ends with an error does not clean. For the daemon every orderly stop is
+the end of the session, also when somebody stops or restarts the unit by hand. NixOS switches
+do not restart the unit, armed or not: a switch restarts the changed units of a user, and an
+upgrade would clean in the middle of a session. So a new version begins with the next session.
 It re-evaluates age/budgets within the existing measured candidates; it does not
 scan the disk at shutdown. Changed artifacts are skipped. No inventory means no shutdown
 deletion until measured.
+The timer units of older versions could write only to the workspace roots, the shared caches
+and their state; the system and `/tmp` were read-only to them. That limit is gone. The daemon
+of the session, which also cleans by itself when that is switched on, can write wherever its
+user can. In its place stand only its own rules, which are the same for every trigger: what it
+removes lies strictly inside a configured workspace root, in an allowlisted shared cache
+or in the agent scratch root, is recognized for what it is, is not reached through a symlink
+and is the measured file at its measured place; and no unattended trigger reaches an agent
+session.
 The daemon has a 1 GiB memory limit and a
 65,536/524,288 open-file limit: cleanup holds every lock file of a cache open
 during its removal, and a Gradle cache has thousands.
@@ -457,7 +498,11 @@ Validation: `cargo test` includes isolated temporary filesystem fixtures, and th
 daemon over its socket with a made-up home folder: every method with its types, every
 refusal, work that goes on without its caller, the largest answers, a reader that hangs, a
 second daemon, a signal during the start, and a clean exit on SIGTERM with the cleanup at
-the end switched on and off. The schedule is tested with a clock and a pace of the tests.
+the end switched on and off; a cancellation and an armed stop in the middle of a removal; a
+policy or a new plan that there is no room to save, and the daemon after that; and an
+inventory with the most candidates, rows and notes that a scan lists, and one that is too
+large. Fixtures move, replace and add files between two removals and before a stop is seen. The
+schedule is tested with a clock and a pace of the tests.
 `cargo clippy --all-targets -- -D warnings`. The Nix check `storage-module` holds the unit
 to what is said above. Tests never clean the user's real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled
