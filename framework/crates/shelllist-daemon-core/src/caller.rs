@@ -171,9 +171,26 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
+/// Without what came. `serde_json` quotes it, this error goes into logs, and it can be a
+/// password.
 impl From<serde_json::Error> for WireError {
     fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
+        let text = error.to_string();
+        let names_only = text.starts_with("missing field") || text.starts_with("duplicate field");
+        if !error.is_data() || names_only {
+            return Self::Json(error);
+        }
+        let place = format!("at line {} column {}", error.line(), error.column());
+        // `serde` ends these with what belongs there; what came is before that.
+        let kinds = ["invalid ", "unknown variant ", "unknown field "];
+        let says_kind = kinds.iter().any(|it| text.starts_with(it));
+        let end = text
+            .rsplit_once(", expected ")
+            .filter(|_| says_kind && !text.contains(", there are no "));
+        Self::Json(serde::de::Error::custom(match end {
+            Some((_, expected)) => format!("a value of another kind, expected {expected}"),
+            None => format!("a value that is not allowed {place}"),
+        }))
     }
 }
 
@@ -283,7 +300,44 @@ mod tests {
         Ok(())
     }
 
-    // Lines as `wire_golden_tests` in shelllist-daemon-tokio has them.
+    /// The shell writes these errors into its log. What came can be a password.
+    #[test]
+    fn what_cannot_be_read_is_not_repeated() {
+        for line in [
+            r#""{\"password\":\"made-up-password\"}""#,
+            r#"{"kind":"response","id":90210733}"#,
+            r#"{"kind":90210733}"#,
+            r#"{"kind":"event","stream":"s","event":{},"route":{"made-up-password":1}}"#,
+        ] {
+            let error = ServerMessage::parse(line).unwrap_err();
+            for said in [error.to_string(), format!("{error:?}")] {
+                let quoted = said.contains("made-up-password") || said.contains("90210733");
+                assert!(!quoted, "{said}");
+            }
+        }
+        let reply = r#"{"protocol":"x","version":1,"ok":true,"data":"made-up-password"}"#;
+        let error = read_body::<u8>(ApiIdentity::new("x", 1), reply).unwrap_err();
+        let said = error.to_string();
+        assert_eq!(
+            said,
+            "a value of another kind, expected u8 at line 1 column 18"
+        );
+        // The value can look like the end of the error.
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Nothing {}
+        let reply =
+            r#"{"protocol":"x","version":1,"ok":true,"data":{"a, expected made-up-password":1}}"#;
+        let error = read_body::<Nothing>(ApiIdentity::new("x", 1), reply).unwrap_err();
+        let said = error.to_string();
+        assert!(
+            said.starts_with("a value that is not allowed at line 1"),
+            "{said}"
+        );
+        let error = ServerMessage::parse(r#"{"id":"1"}"#).unwrap_err();
+        assert!(error.to_string().starts_with("missing field `kind`"));
+    }
+
     #[test]
     fn every_kind_of_line_is_read() -> Result<(), WireError> {
         let ServerMessage::Response { id, route, result } = ServerMessage::parse(
