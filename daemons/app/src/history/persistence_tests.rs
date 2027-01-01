@@ -591,3 +591,15 @@ async fn a_batch_that_fails_often_but_not_for_long_is_kept() -> anyhow::Result<(
     assert_eq!(stored(&mut store).await?, [t + 1000]);
     Ok(())
 }
+
+/// What failed in one database says nothing about the next one.
+#[tokio::test]
+async fn failures_do_not_outlast_the_database_they_were_in() -> anyhow::Result<()> {
+    let (fixture, mut store, t) = failing(Duration::ZERO).await?;
+    fails(&fixture, &mut store).await;
+    fails(&fixture, &mut store).await;
+    fixture.start_empty().await;
+    fails(&fixture, &mut store).await;
+    assert_eq!(stored(&mut store).await?, [t + 1000]);
+    Ok(())
+}

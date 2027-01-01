@@ -252,6 +252,8 @@ impl History {
                 } else {
                     sending.plan = storage::plan(&self.storage, &sending.buckets).await?;
                     sending.opening = opening;
+                    // What failed in the other database says nothing about this one.
+                    (sending.failures, sending.first_failure) = (0, None);
                 }
                 continue;
             }
