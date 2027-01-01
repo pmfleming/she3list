@@ -852,6 +852,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "clip-api",
  "futures",
  "iana-time-zone",
  "material-colors",

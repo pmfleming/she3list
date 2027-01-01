@@ -8,15 +8,26 @@ use app_api::{
     params::{ApplicationAction, ExecuteParams},
 };
 pub(super) use bar_api::notifications::active::ContextAction;
+use clip_api::{
+    ClipDaemon, clipboard::PublishSensitive, model::OperationStatus as Published,
+    params::SensitiveTextParams,
+};
 use regex::Regex;
-use serde_json::{Value, json};
-use shelllist_daemon_core::{BlockingCaller, api::Daemon as _, socket::Event};
+use shelllist_daemon_core::{
+    BlockingCaller, NoAnswer,
+    api::Daemon,
+    socket::{Event, Secret},
+};
 use std::{
+    fmt::Debug,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::LazyLock,
     time::Duration,
 };
+
+/// A daemon that does not answer in this time is given up.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 pub(super) enum Target {
     Code(String),
@@ -129,29 +140,19 @@ pub(super) fn extract(summary: &str, body: &str) -> Vec<Target> {
     result
 }
 
-async fn daemon_call(
-    name: &str,
-    path: &str,
-    interface: &str,
-    method: &str,
-    params: Value,
-) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        let connection = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(&connection, name, path, interface).await?;
-        let response: String = proxy.call("Call", &(method, params.to_string())).await?;
-        let mut value: Value = serde_json::from_str(&response)?;
-        ensure!(
-            value["ok"] == true,
-            "{}",
-            value["error"]["message"]
-                .as_str()
-                .unwrap_or("Notification action failed")
-        );
-        Ok(value["data"].take())
-    })
-    .await
-    .context("Notification action outcome unknown; do not automatically retry")?
+fn socket<D: Daemon>() -> Result<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
+    Ok(Path::new(&runtime).join(format!("{}.sock", D::SOCKET)))
+}
+
+/// What to say about a call that has no result.
+fn failed<E: Debug + Send + Sync + 'static>(why: NoAnswer<E>, nothing: &'static str) -> anyhow::Error {
+    let may_be = if why.nothing_happened() {
+        nothing
+    } else {
+        "Notification action outcome unknown; do not automatically retry"
+    };
+    anyhow::Error::new(why).context(may_be)
 }
 
 pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
@@ -167,18 +168,7 @@ pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
         }
         Target::Code(text) | Target::Number(text) => {
             // Numbers also use the memory-only publisher, with no automatic expiry.
-            let value = daemon_call(
-                "org.laufan.ClipDaemon",
-                "/org/laufan/ClipDaemon",
-                "org.laufan.ClipDaemon2",
-                "clipboard.selection.publishSensitive",
-                json!({"text": text, "expiry_seconds": seconds}),
-            )
-            .await?;
-            ensure!(
-                value["operation"]["status"] == "completed",
-                "Clipboard ownership not confirmed"
-            );
+            publish(socket::<ClipDaemon>()?, Secret::new(text), seconds).await?;
             Ok(true)
         }
         Target::Link(url) | Target::Join(url) => {
@@ -213,9 +203,35 @@ async fn focus(desktop: &str) -> Result<()> {
         "No trusted application identity"
     );
     let target = format!("{}.desktop", desktop.trim_end_matches(".desktop"));
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?;
-    let socket = Path::new(&runtime).join(format!("{}.sock", AppDaemon::SOCKET));
-    activate(socket, target).await
+    activate(socket::<AppDaemon>()?, target).await
+}
+
+/// `clip-daemon` puts it on the clipboard as something secret, and keeps it out of its history.
+async fn publish(socket: PathBuf, text: Secret<String>, expiry_seconds: u16) -> Result<()> {
+    let (done, answer) = tokio::sync::oneshot::channel();
+    // Not a thread of the runtime: the end of this daemon does not wait for it.
+    std::thread::Builder::new()
+        .name("publish".into())
+        .spawn(move || {
+            let content = SensitiveTextParams {
+                text,
+                expiry_seconds,
+            };
+            let _ = done.send(put(&socket, &content));
+        })?;
+    answer.await.context("Notification action failed")?
+}
+
+fn put(socket: &Path, content: &SensitiveTextParams) -> Result<()> {
+    let mut clip = BlockingCaller::connect(ClipDaemon, socket, PATIENCE)?;
+    let published = clip
+        .call::<PublishSensitive>(content, PATIENCE)
+        .map_err(|why| failed(why, "Nothing was copied"))?;
+    ensure!(
+        published.status == Published::Completed,
+        "Clipboard ownership not confirmed"
+    );
+    Ok(())
 }
 
 /// `app-daemon` checks that it is installed, and then focuses or launches it. This is done
@@ -231,7 +247,6 @@ async fn activate(socket: PathBuf, target: String) -> Result<()> {
 }
 
 fn follow(socket: &Path, target: &str, begun: tokio::sync::oneshot::Sender<Result<()>>) {
-    const PATIENCE: Duration = Duration::from_secs(4);
     let mut app = match BlockingCaller::connect(AppDaemon, socket, PATIENCE) {
         Ok(app) => app,
         Err(error) => {
@@ -243,12 +258,7 @@ fn follow(socket: &Path, target: &str, begun: tokio::sync::oneshot::Sender<Resul
     let rest = match app.call_then::<Execute>(&params, PATIENCE) {
         Ok((_, rest)) => rest,
         Err(why) => {
-            let may_be = if why.nothing_happened() {
-                "Application was not opened"
-            } else {
-                "Notification action outcome unknown; do not automatically retry"
-            };
-            let _ = begun.send(Err(anyhow::Error::new(why).context(may_be)));
+            let _ = begun.send(Err(failed(why, "Application was not opened")));
             return;
         }
     };
@@ -271,7 +281,7 @@ fn follow(socket: &Path, target: &str, begun: tokio::sync::oneshot::Sender<Resul
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, activate, extract};
+    use super::{Target, activate, extract, publish};
     use app_api::{
         AppDaemon,
         applications::{Execute, Operation},
@@ -279,11 +289,15 @@ mod tests {
         model::OperationStatus,
         params::ApplicationAction,
     };
+    use clip_api::{
+        ClipDaemon, clipboard::PublishSensitive, examples::operation,
+        model::{OperationResult, OperationStatus as Published},
+    };
     use futures::StreamExt as _;
     use shelllist_daemon_core::{
         CannotConnect,
         api::{Call as _, Daemon as _, Watch as _},
-        socket::{Body, Opening},
+        socket::{Answer, Body, Never, NotDone, Opening, Refused, Secret, Unknown},
     };
     use shelllist_daemon_tokio::frames::{
         Asker, Caller, Change, FrameLimits, FrameListener, FrameService, ServedMethod,
@@ -335,13 +349,17 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_application_is_opened_on_a_connection_that_stays_until_it_is_done() {
-        // Not in `TMPDIR`: the path of a socket may have 107 bytes only.
-        let runtime = tempfile::Builder::new()
+    /// Not in `TMPDIR`: the path of a socket may have 107 bytes only.
+    fn runtime() -> tempfile::TempDir {
+        tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir_in("/tmp")
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_application_is_opened_on_a_connection_that_stays_until_it_is_done() {
+        let runtime = runtime();
         let missing = activate(
             runtime.path().join("app-daemon.sock"),
             "editor.desktop".into(),
@@ -369,6 +387,72 @@ mod tests {
         let later = tokio::time::timeout(Duration::from_secs(20), app.gone.acquire());
         later.await.unwrap().unwrap().forget();
         serving.abort();
+    }
+
+    /// A clip daemon that takes a code, and says what it is told to.
+    struct Clip(Answer<OperationResult, Never>);
+
+    impl FrameService for Clip {
+        const OPENING: Opening = ClipDaemon::OPENING;
+
+        fn method(&self, method: u16) -> Option<ServedMethod> {
+            (method == PublishSensitive::NUMBER)
+                .then(|| ServedMethod::new(PublishSensitive::NAME, None, None))
+        }
+
+        fn stream(&self, _: u16) -> Option<ServedStream> {
+            None
+        }
+
+        async fn call(&self, _: Asker, _: u16, parameters: Body) -> Body {
+            let asked = PublishSensitive::read_params(&parameters).unwrap();
+            assert_eq!(asked.text.reveal_secret(), "001234");
+            assert_eq!(asked.expiry_seconds, 30);
+            PublishSensitive::write_answer(&self.0).unwrap()
+        }
+
+        async fn watch(&self, _: &Caller, _: u16, _: &Body) -> Result<Watched, Body> {
+            unreachable!("nothing is watched")
+        }
+
+        async fn gone(&self, _: &Caller) {}
+    }
+
+    #[tokio::test]
+    async fn a_code_is_copied_only_when_the_clipboard_says_so() {
+        for (answer, said) in [
+            (Ok(operation(Published::Completed)), None),
+            (
+                Ok(operation(Published::Unknown)),
+                Some("Clipboard ownership not confirmed"),
+            ),
+            (
+                Err(Refused::NotDone(NotDone::Busy)),
+                Some("Nothing was copied"),
+            ),
+            (
+                Err(Refused::Unknown(Unknown::Late)),
+                Some("Notification action outcome unknown; do not automatically retry"),
+            ),
+        ] {
+            let runtime = runtime();
+            let listener = FrameListener::bind(runtime.path(), ClipDaemon::SOCKET);
+            let listener = listener.await.unwrap();
+            let socket = listener.path().to_owned();
+            let serving = listener.serve(
+                Arc::new(Clip(answer)),
+                FrameLimits::default(),
+                std::future::pending(),
+            );
+            let serving = tokio::spawn(serving);
+            let published = publish(socket.clone(), Secret::new("001234".into()), 30).await;
+            assert_eq!(published.err().map(|why| why.to_string()).as_deref(), said);
+            serving.abort();
+        }
+        let missing = runtime().path().join("clip-daemon.sock");
+        let nobody = publish(missing, Secret::new("001234".into()), 30).await;
+        let nobody = nobody.unwrap_err();
+        assert_eq!(nobody.downcast_ref(), Some(&CannotConnect::NotRunning));
     }
 
     #[test]

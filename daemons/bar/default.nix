@@ -72,6 +72,7 @@ let
     members = [
       "api/app"
       "api/bar"
+      "api/clip"
       "daemons/bar"
       "daemons/update"
     ];
@@ -97,6 +98,7 @@ let
       ../update/nix
       ../../api/app
       ../../api/bar
+      ../../api/clip
     ];
     nativeBuildInputs = [
       pkgs.makeWrapper
