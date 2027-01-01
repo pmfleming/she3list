@@ -223,8 +223,6 @@ pub enum State {
     Waiting,
     /// Something in it is not saved.
     Unsaved,
-    /// It does not apply now.
-    Absent,
     /// It was asked for, and could not be saved.
     Wanted,
     /// The thing is in use now.

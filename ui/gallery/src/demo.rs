@@ -321,6 +321,7 @@ impl Render for Demo {
                     name: name.into(),
                     marker,
                     trouble: Trouble::None,
+                    asleep: None,
                     shape,
                 };
                 let switch = |id, on| {

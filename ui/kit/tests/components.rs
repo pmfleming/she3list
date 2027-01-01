@@ -137,6 +137,7 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             name: "Example".into(),
             marker: Marker::None,
             trouble: Trouble::None,
+            asleep: None,
             shape: FieldShape::End,
         };
         let line = FieldRow::new(field, Switch::new(switch, reporter), reporter);
@@ -289,6 +290,7 @@ fn line(id: Id, value: impl IntoElement, reporter: &Reporter) -> AnyElement {
         name: "Example".into(),
         marker: Marker::None,
         trouble: Trouble::None,
+        asleep: None,
         shape: FieldShape::Bare,
     };
     FieldRow::new(field, value, reporter).into_any_element()

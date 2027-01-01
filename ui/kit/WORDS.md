@@ -76,7 +76,7 @@ until the owner has decided. A new component takes the word that is in the list 
 | It is at work | `busy`. But `Item::Looking` in `List`, `Work::Running` in `RowData`, `Trouble::Saving` in `FieldData`, and `Tone::Busy`. |
 | `lit` has two meanings | Alt is held. But in `SeekData` it is "it moves now", and so is `Figures::Lit` in `ClockLine`. |
 | How much, from 0 to 1 | `share` in `Gauge` and `Ring`, `at` and `several` in `SliderData`, `lower` and `upper` in `PairData`, `now` in `SeekData`, `left` in `StatusData` and `ToastData`, `Fact::Level` and `Work::Done` in `RowData`. |
-| It cannot be used | `asleep`. But `Trouble::Absent` in `FieldData`, `blocked` in `RowData` and `locked` in `ReadLine`. None of the three holds a reason. |
+| It cannot be used | `asleep`. But `blocked` in `RowData` and `locked` in `ReadLine`. Neither holds a reason. |
 | It can be used | The `bool` beside a sign in `Strip::buttons` and `KeyPart::Does`, and beside the word in `StatusData::enter`, says that it can. `asleep` says that it cannot. |
 | It is out of reach or gone, and fades | `quiet` and `gone` in `RowData`, `faded` in `Artwork`, `Piece::Dead`. |
 | Parts of the picture over a page or a question | `pieces` in `Nothing` and `Picture`, `picture` in `Question`, `things` in `Picked`. |

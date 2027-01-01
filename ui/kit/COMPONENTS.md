@@ -114,7 +114,6 @@ What can be true of a thing beside what its kind holds.
 | `Saving` | It is being saved. |
 | `Waiting` | It waits until another one is saved. |
 | `Unsaved` | Something in it is not saved. |
-| `Absent` | It does not apply now. |
 | `Wanted` | It was asked for, and could not be saved. |
 | `Live` | The thing is in use now. |
 | `Quiet` | The thing is out of reach. |
@@ -411,7 +410,7 @@ A card that holds the fields that belong together.
 
 A line of a page: a sign, a name, and what can be set. Draws a `FieldData` around a value.
 
-- It is a `Kind::Field`, and reports `Part::Field(id, Spot::Whole)`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`, `Absent`.
+- It is a `Kind::Field`, and reports `Part::Field(id, Spot::Whole)`. States: `Marked`, `Editing`, `Invalid`, `Failed`, `Saving`, `Waiting`. It can sleep, and says why.
 - In [field_row.rs](src/field_row.rs), and called "field row".
 
 | Call | What it does |
@@ -428,6 +427,7 @@ A line of a page: a sign, a name, and what can be set. Draws a `FieldData` aroun
 | `name` | `SharedString` | Its name. |
 | `marker` | `Marker` | See `Marker`. |
 | `trouble` | `Trouble` | See `Trouble`. |
+| `asleep` | `Option<Reason>` | Why it does not apply now. It still reports presses. |
 | `shape` | `FieldShape` | See `FieldShape`. |
 
 **`Marker`** What the keyboard does with a field.
@@ -447,7 +447,6 @@ A line of a page: a sign, a name, and what can be set. Draws a `FieldData` aroun
 | `Failed` |  | Saving it failed. |
 | `Saving` |  | It is being saved. |
 | `Waiting` |  | It waits until another one is saved. |
-| `Absent` |  | It does not apply now. |
 
 **`FieldShape`** How the value takes its place.
 

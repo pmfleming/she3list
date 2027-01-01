@@ -130,6 +130,11 @@ impl<P: Looks> PanelView<P> {
         }
     }
 
+    /// Why a field does not apply now.
+    fn why_off(&self, field: &Field) -> Option<Reason> {
+        self.asleep(field.off, field.why, field.name)
+    }
+
     /// A sentence of the engine as a reason.
     fn engine_says(&self, say: &Say) -> Reason {
         let words = reason::words(&words::sentence(&Nameless, say));
@@ -509,8 +514,9 @@ impl<P: Looks> PanelView<P> {
         let look = self.panel.field(field.id);
         let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
         let editing = on && self.engine.edit().is_some();
-        let trouble = if field.off {
-            Trouble::Absent
+        let asleep = self.why_off(field);
+        let trouble = if asleep.is_some() {
+            Trouble::None
         } else if field.wrong() {
             Trouble::Invalid
         } else if field.failed.is_some() {
@@ -533,6 +539,7 @@ impl<P: Looks> PanelView<P> {
                 _ => Marker::None,
             },
             trouble,
+            asleep,
             shape,
         };
         let mut row = FieldRow::new(data, value, reporter);
@@ -591,7 +598,7 @@ impl<P: Looks> PanelView<P> {
                     } else {
                         position(*on)
                     },
-                    asleep: self.asleep(field.off, field.why, field.name),
+                    asleep: self.why_off(field),
                     key: None,
                     sign: None,
                     lit: false,

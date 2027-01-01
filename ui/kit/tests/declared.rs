@@ -430,6 +430,7 @@ fn field(trouble: Trouble, marker: Marker) -> FieldData {
         name: "Its name".into(),
         marker,
         trouble,
+        asleep: None,
         shape: FieldShape::Box,
     }
 }
@@ -439,6 +440,12 @@ fn a_field_and_the_search_are_told_although_others_are_in_them(cx: &mut TestAppC
     let said = FieldRow::describe(&field(Trouble::Failed, Marker::On));
     assert_eq!(said.states, [State::Marked, State::Failed]);
     assert_eq!(said.part, Some(Part::Field(6, Spot::Whole)));
+    let asleep = FieldData {
+        asleep: Some(because!("Nobody is there").into()),
+        ..field(Trouble::None, Marker::None)
+    };
+    let said = FieldRow::describe(&asleep).asleep;
+    assert_eq!(said, Asleep::Because(because!("Nobody is there").into()));
     let told = told(cx, |reporter, cx| {
         let search = cx.new(|cx| TextField::new(cx).label("Search"));
         let secret = cx.new(|cx| {

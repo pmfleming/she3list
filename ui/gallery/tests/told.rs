@@ -78,6 +78,13 @@ fn a_switch_that_sleeps_says_why(cx: &mut TestAppContext) {
     assert_eq!(why, "Moss is not joined");
 }
 
+/// The line around the switch answers a press too, so it says the same.
+#[gpui::test]
+fn a_field_that_does_not_apply_says_why(cx: &mut TestAppContext) {
+    let why = description(cx, "state-editing", "Group", "First choice");
+    assert_eq!(why, "Moss is not joined");
+}
+
 /// While the service is busy the engine has the sentence, not the panel.
 #[gpui::test]
 fn looking_again_says_why_it_has_to_wait(cx: &mut TestAppContext) {

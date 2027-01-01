@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::declare::{Component, Described, Kind, State};
 use crate::icons::{Sign, sign};
+use crate::reason::Reason;
 use crate::ring;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
@@ -39,8 +40,6 @@ pub enum Trouble {
     Saving,
     /// It waits until another one is saved.
     Waiting,
-    /// It does not apply now.
-    Absent,
 }
 
 /// How the value takes its place.
@@ -79,6 +78,8 @@ pub struct FieldData {
     pub marker: Marker,
     /// See [`Trouble`].
     pub trouble: Trouble,
+    /// Why it does not apply now. It still reports presses.
+    pub asleep: Option<Reason>,
     /// See [`FieldShape`].
     pub shape: FieldShape,
 }
@@ -123,13 +124,13 @@ impl Component for FieldRow {
             name: data.name.clone(),
         };
         Described::new(kind)
+            .asleep(data.asleep.clone())
             .is(State::Marked, data.marker == Marker::On)
             .is(State::Editing, data.marker == Marker::Open)
             .is(State::Invalid, data.trouble == Trouble::Invalid)
             .is(State::Failed, data.trouble == Trouble::Failed)
             .is(State::Saving, data.trouble == Trouble::Saving)
             .is(State::Waiting, data.trouble == Trouble::Waiting)
-            .is(State::Absent, data.trouble == Trouble::Absent)
             .reports(Part::Field(data.id, Spot::Whole))
     }
 }
@@ -144,8 +145,10 @@ impl RenderOnce for FieldRow {
             name,
             marker,
             trouble,
+            asleep,
             shape,
         } = self.data;
+        let asleep = asleep.is_some();
         let at_work = marker != Marker::None;
         let band = match shape {
             FieldShape::Tall(band) => Some(band),
@@ -180,7 +183,7 @@ impl RenderOnce for FieldRow {
                     colours.accent_over,
                 ))
             }))
-            .children((trouble == Trouble::Absent).then(|| slash(colours.ink_soft)));
+            .children(asleep.then(|| slash(colours.ink_soft)));
         let ring = match (marker, trouble) {
             (_, Trouble::Invalid) => Some(colours.error),
             (Marker::Open, _) => Some(colours.accent_over),
@@ -250,9 +253,9 @@ impl RenderOnce for FieldRow {
             .w_full()
             .gap(space::GAP)
             // One that is a picture as wide as the card says so in its own way.
-            .opacity(match (trouble, shape) {
-                (_, FieldShape::Wide(_) | FieldShape::Page) => 1.,
-                (Trouble::Absent, _) => 0.45,
+            .opacity(match shape {
+                FieldShape::Wide(_) | FieldShape::Page => 1.,
+                _ if asleep => 0.45,
                 _ => 1.,
             })
             .children((marker == Marker::On).then(|| {

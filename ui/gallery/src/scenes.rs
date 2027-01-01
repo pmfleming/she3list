@@ -398,6 +398,7 @@ pub(crate) fn field(id: u32, name: &'static str, shape: FieldShape) -> FieldData
         name: name.into(),
         marker: Marker::None,
         trouble: Trouble::None,
+        asleep: None,
         shape,
     }
 }
@@ -436,6 +437,7 @@ impl Render for Fields {
             };
             Switch::new(data, &none)
         };
+        let absent = because!("It is not there");
         let others = [
             FieldRow::new(
                 field(20, "A bare value", FieldShape::Bare),
@@ -454,14 +456,11 @@ impl Render for Fields {
                 &none,
             ),
             FieldRow::new(
-                data(
-                    22,
-                    "Does not apply",
-                    Marker::None,
-                    Trouble::Absent,
-                    FieldShape::End,
-                ),
-                switch(2, Some(because!("It is not there"))),
+                FieldData {
+                    asleep: Some(absent.into()),
+                    ..field(22, "Does not apply", FieldShape::End)
+                },
+                switch(2, Some(absent)),
                 &none,
             ),
         ];
