@@ -1732,3 +1732,39 @@ async fn a_database_that_comes_back_finds_its_log() {
     let handle = ready(&store, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, [SECRET]);
 }
+
+/// Nobody was asked about an empty start, and the process was killed before that
+/// had touched anything. Then a person is asked, and somebody deletes the file.
+/// The question is still open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_outlives_the_file_it_is_about() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        let faults = Faults::default();
+        faults.once(Fault::RecoveryPanicsAtTheStart);
+        let mut config = config(root.path()).with_faults(&faults);
+        config.retry = Duration::from_secs(60);
+        let store = Store::start(config, alpha(copies));
+        let report = root.path().join("she3list.alpha.recovering");
+        until("it has begun", || report.exists()).await;
+        assert!(store.shutdown(SOON).await);
+
+        let faults = Faults::default();
+        faults.always(Fault::CheckPanics);
+        let store = Store::start(
+            common::config(root.path()).with_faults(&faults),
+            alpha(copies),
+        );
+        broken(&store, "alpha").await;
+        assert!(store.shutdown(SOON).await);
+        std::fs::remove_file(&main).unwrap();
+        let store = start(root.path(), alpha(copies));
+        looked_at(&store).await;
+        let found = store.namespace("alpha").broken();
+        assert_eq!(found.map(|found| found.problem), Some(Problem::Missing));
+        choose(&store, "alpha", Request::StartEmpty).await;
+    }
+}

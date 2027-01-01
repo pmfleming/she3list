@@ -401,11 +401,11 @@ pub enum Begun {
 /// now or before the last restart, and has not answered.
 #[contract(
     id = "store.recovery.asked_is_waited_for",
-    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage. Only a replacement that has already removed it is finished.",
+    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage, and whatever was begun without him. Only a replacement that he himself has chosen is finished.",
     statement = r#"
         ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
             (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
-          b = .No ∨ (b = .Unasked ∧ f = .Present) →
+          b = .No ∨ b = .Unasked →
             recovery.choice_now none true b f = .ok w → recovery.open_action s m f c w d = .ok a →
               recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent
     "#,
@@ -447,14 +447,14 @@ pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: Mai
         // begun is finished.
         (_, Begun::Chosen(earlier), _) => chosen_by(earlier),
         (Some(Request::TryAgain), Begun::No, _) => Chosen::Keep,
-        (None, Begun::No, _) | (None, Begun::Unasked, MainFile::Present) => {
+        (Some(Request::TryAgain), Begun::Unasked, _) => Chosen::Nothing,
+        (None, Begun::No | Begun::Unasked, _) => {
             if asked {
                 Chosen::Keep
             } else {
                 Chosen::Nothing
             }
         }
-        (_, Begun::Unasked, _) => Chosen::Nothing,
     }
 }
 
@@ -743,8 +743,11 @@ mod tests {
 
     #[test]
     fn who_was_asked_is_waited_for() {
-        for file in FILES {
-            let unanswered = |asked| choice_now(None, asked, Begun::No, file);
+        for (file, begun) in FILES
+            .into_iter()
+            .flat_map(|file| [(file, Begun::No), (file, Begun::Unasked)])
+        {
+            let unanswered = |asked| choice_now(None, asked, begun, file);
             assert_eq!(unanswered(true), Chosen::Keep);
             assert_eq!(unanswered(false), Chosen::Nothing);
         }
@@ -770,16 +773,15 @@ mod tests {
             assert_eq!(now(Some(RestoreSnapshot)), Chosen::Restore);
             assert_eq!(now(Some(StartEmpty)), Chosen::Empty);
             assert_eq!(now(Some(DeleteAndStartEmpty)), Chosen::Empty);
-            if file == MainFile::Present || begun == Begun::No {
-                assert_eq!(now(Some(TryAgain)), Chosen::Keep);
-            } else {
-                assert_eq!(now(Some(TryAgain)), now(None));
-            }
+            let again = match begun {
+                _ if file == MainFile::Present => Chosen::Keep,
+                Begun::No => Chosen::Keep,
+                Begun::Unasked => Chosen::Nothing,
+                Begun::Chosen(earlier) => chosen_by(earlier),
+            };
+            assert_eq!(now(Some(TryAgain)), again);
             match begun {
                 Begun::Chosen(earlier) => assert_eq!(now(None), chosen_by(earlier)),
-                Begun::Unasked if file != MainFile::Present => {
-                    assert_eq!(now(None), Chosen::Nothing);
-                }
                 Begun::No | Begun::Unasked => {
                     let waits = [Chosen::Nothing, Chosen::Keep][usize::from(asked)];
                     assert_eq!(now(None), waits);
