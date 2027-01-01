@@ -21,9 +21,13 @@ has it in an `Option`. It holds in every file of the kit, also in one without a 
 | `values` | `Vec<(f64, SharedString)>` | Several of its values in words, each at its place along the line. |
 | `ticks` | `Vec<(f32, SharedString)>` | Places along a line, each with its word. |
 | `guides` | `Vec<(f64, SharedString)>` | Lines across a chart at these heights, each with its word at the left. |
+| `mark` | `SeekMark` | A place on a line that stands out. |
 | `time` | `SharedString` | A time of day, or a length of time, as it is read. |
 | `sign` | `Sign` | One of the design's line signs. It takes the colour of the text. |
 | `icon` | `Icon` | What stands for the thing: a sign or a coloured picture. |
+| `signs` | `Vec<(Sign, SharedString, Tone)>` | Signs that say what else the thing is, each with what it says and in the colour of its tone. |
+| `number` | `SharedString` | Which one in a row of several it is, as it is drawn: "1". |
+| `tells` | `Tells` | What a tab has to tell while another one is open. |
 | `art` | `Art` | One of the design's coloured pictures. |
 | `cover` | `Cover` | The picture of a piece, or the sign of its kind. |
 | `pieces` | `Vec<Piece>` | What the picture over a page or a question is made of, from left to right. |
@@ -84,6 +88,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 | `quiet`, `dead` | `away` |
 | `below` | `ticks` |
 | `told` | `values` |
+| `marks` | `signs` |
 | `faded` | `gone` |
 | `severity`, `variant` | `tone` |
 | `description`, `message`, `body` | `text` |
@@ -97,6 +102,7 @@ in as a name counts as one word, and nothing finds it: use `Reason::within`.
 |---|---|
 | `Hand::Moved::held` | The left button is down. Nobody asks what the hand has. |
 | `Track::picture`, `Grip::picture` | The hand is on a picture, which its owner reads. |
+| `Drawing::new::marks` | The strokes, the discs and the words that a drawing is made of. |
 | `Drawn::told` | Assistive technology was told of a thing that was drawn. |
 
 ## Words that are not used for a share
@@ -154,7 +160,6 @@ until the owner has decided. A new component takes the word that is in the list 
 
 | Idea | Words today |
 |---|---|
-| `mark` has four meanings | What a tab tells in `TabData`, the mark on the line in `SeekData`, a number before the title in `SheetCard`, and signs in `RowData::marks`. |
 | `parts` has two meanings | The numbers of an address in `AddressData`, and keys with their signs in `KeysLine`. |
 | The light in the colour of a tone | `lamp` in `RowData`, the second half of `state` in `PageHead`. |
 | What a press reports | `id`, and the component makes the `Part`. But `SwitchData` is given the whole `part`. |
@@ -174,6 +179,8 @@ until the owner has decided. A new component takes the word that is in the list 
 | `PairData::values` | `[SharedString; 2]` | There are two, and the marks have their places. |
 | `ChartData::ticks` | `Vec<(f64, SharedString)>` | They are places of its own measure, as its points are. |
 | `SeekData::ticks` | `Vec<f32>` | They have no words. |
+| `ChartData::mark` | `Option<f64>` | It only has a place, of the measure of the points. |
+| `Aside::signs` | `Vec<Sign>` | The words beside them say what they are. |
 | `Kind::Text::value` | `Typed` | A secret is told by its length. |
 | `Drawn::id` | `Option<ElementId>` | The element's, and not the caller's. |
 | `KeyPress::key` | `Key` | A key that was pressed, and not one that is drawn. |

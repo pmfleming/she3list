@@ -17,7 +17,7 @@ use kit::scroll::ScrollArea;
 use kit::seam::{Event, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, keys};
 use kit::status::{Enter, StatusData, Tone};
 use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::{Mark, TabData, Tabs};
+use kit::tabs::{TabData, Tabs, Tells};
 use kit::text_field::{TextField, TextFieldEvent};
 use kit::tokens::{Hue, text};
 use kit::{Art, Sign};
@@ -253,17 +253,17 @@ pub fn tabs() -> Vec<TabData> {
         sign,
         name: name.into(),
         key: None,
-        mark: None,
+        tells: None,
         asleep: None,
     };
     vec![
         tab(1, Sign::Home, "Overview"),
         TabData {
-            mark: Some(Mark::Unsaved),
+            tells: Some(Tells::Unsaved),
             ..tab(2, Sign::Tune, "Options")
         },
         TabData {
-            mark: Some(Mark::Error),
+            tells: Some(Tells::Error),
             ..tab(3, Sign::Info, "Details")
         },
         TabData {

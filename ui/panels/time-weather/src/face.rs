@@ -64,7 +64,7 @@ impl TimeWeather {
             row.says = stands();
         }
         if now.tile == Tile::Here && city.told.home {
-            row.marks = vec![(Sign::Home, stands(), Tone::Plain)];
+            row.signs = vec![(Sign::Home, stands(), Tone::Plain)];
         }
         row.ring = match now.ring {
             Ring::None => None,

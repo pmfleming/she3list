@@ -128,7 +128,7 @@ fn a_row_tells_what_its_signs_say() {
         says: "Paused".into(),
         lamp: Some(("Paused".into(), Tone::Warn)),
         ring: Some(("Not saved".into(), Tone::Busy)),
-        marks: vec![
+        signs: vec![
             (Sign::Pin, "Kept in the bar".into(), Tone::Plain),
             (Sign::Call, "In a call".into(), Tone::Warn),
         ],
@@ -146,7 +146,7 @@ fn a_row_tells_what_its_signs_say() {
 #[should_panic(expected = "a sign on a row does not say what it is")]
 fn a_sign_on_a_row_without_words_is_found() {
     let data = RowData {
-        marks: vec![(Sign::Pin, "".into(), Tone::Plain)],
+        signs: vec![(Sign::Pin, "".into(), Tone::Plain)],
         ..RowData::new(1, Art::Disk, Hue::Sand, "Moss")
     };
     Row::describe(&Row::new(data, Chosen::No, &Reporter::none()));

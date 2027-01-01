@@ -19,7 +19,7 @@ pub(crate) const COMPONENTS: &[fn() -> Declared] = &[Declared::of::<Tabs>];
 
 /// What a tab wants to tell while another one is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
+pub enum Tells {
     /// Something in it failed.
     Error,
     /// Something in it is not saved.
@@ -37,8 +37,8 @@ pub struct TabData {
     pub name: SharedString,
     /// A key that opens it.
     pub key: Option<SharedString>,
-    /// See [`Mark`].
-    pub mark: Option<Mark>,
+    /// See [`Tells`].
+    pub tells: Option<Tells>,
     /// Why it cannot be opened.
     pub asleep: Option<Reason>,
 }
@@ -90,8 +90,8 @@ impl Component for Tabs {
             };
             Described::new(kind)
                 .asleep(tab.asleep.clone())
-                .is(State::Failed, tab.mark == Some(Mark::Error))
-                .is(State::Unsaved, tab.mark == Some(Mark::Unsaved))
+                .is(State::Failed, tab.tells == Some(Tells::Error))
+                .is(State::Unsaved, tab.tells == Some(Tells::Unsaved))
                 .reports(Reports::Press(Part::Tab(tab.id)))
         });
         Described::new(Kind::Tabs).with(tabs)
@@ -120,10 +120,10 @@ impl RenderOnce for Tabs {
                 () if open => colours.on_chosen,
                 () => colours.ink_soft,
             };
-            let mark = tab.mark.map(|mark| {
+            let wears = tab.tells.map(|tells| {
                 let place = div().absolute().right(px(-9.)).top(px(-6.));
-                match mark {
-                    Mark::Error => place
+                match tells {
+                    Tells::Error => place
                         .size(px(14.))
                         .flex()
                         .justify_center()
@@ -133,7 +133,7 @@ impl RenderOnce for Tabs {
                         .line_height(px(14.))
                         .text_color(colours.on_error)
                         .child("!"),
-                    Mark::Unsaved => place
+                    Tells::Unsaved => place
                         .size(px(11.))
                         .rounded_full()
                         .border_2()
@@ -146,7 +146,7 @@ impl RenderOnce for Tabs {
                 .rounded(radius::CORNER)
                 .child(div().child(sign(tab.sign, size::SIGN_BUTTON, ink)))
                 .relative()
-                .children(mark);
+                .children(wears);
             let pill = if open {
                 pill.bg(colours.chosen)
                     .debug_selector(|| format!("open-tab-{}", tab.id))

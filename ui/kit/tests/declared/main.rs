@@ -67,7 +67,7 @@ use kit::slider::{End, Pair, PairData, Slider, SliderData};
 use kit::status::{Status, StatusData, Tone};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::{Mark, TabData, Tabs};
+use kit::tabs::{TabData, Tabs, Tells};
 use kit::text_field::TextField;
 use kit::tiles::{Strip, TileData, Tiles};
 use kit::tip::Tip;

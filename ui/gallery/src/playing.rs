@@ -263,7 +263,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         live: true,
         says: "Playing".into(),
         lamp: Some(("Playing".into(), Tone::Ok)),
-        marks: vec![(Sign::Bar, "In the bar".into(), Tone::Plain)],
+        signs: vec![(Sign::Bar, "In the bar".into(), Tone::Plain)],
         fact: told(Sign::Playing, "1:35", Tone::Busy),
         work: Some(Work::Done(0.36)),
         ..row(id, Art::Music, Hue::Sage, name)
@@ -274,7 +274,7 @@ pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
         (
             RowData {
                 says: "Paused".into(),
-                marks: vec![(Sign::Pin, "Kept in the bar".into(), Tone::Plain)],
+                signs: vec![(Sign::Pin, "Kept in the bar".into(), Tone::Plain)],
                 fact: told(Sign::Pause, "31:08", Tone::Plain),
                 work: Some(Work::Stands(0.53)),
                 ..row(3, Art::Podcast, Hue::Clay, "Paused, and kept there by hand")

@@ -493,8 +493,8 @@ struct Words {
     other: BTreeMap<String, String>,
     /// Fields that are called as a share can be, and are none: `Area::left`.
     no_share: BTreeSet<String>,
-    /// Fields that have a word that is not used, and say something else with it:
-    /// `Hand::Moved::held`.
+    /// Fields and what methods take that have a word that is not used, and say something
+    /// else with it: `Hand::Moved::held`, `Drawing::new::marks`.
     elsewhere: BTreeSet<String>,
     /// Fields that are a `bool` with a word of their own: `RowData::live`.
     bare: BTreeSet<String>,
@@ -642,7 +642,16 @@ fn other_words(kit: &[Source], words: &Words) -> Vec<String> {
             }
             let takes = (it.takes.iter()).map(|(name, of)| (name, words.instead_for(name, of)));
             for (name, for_it) in takes.chain([(&it.name, None)]) {
-                if let Some(instead) = words.instead.get(name).or(for_it) {
+                let whole = match *name == it.name {
+                    true => format!("{}::{name}", it.on),
+                    false => format!("{}::{}::{name}", it.on, it.name),
+                };
+                let instead = words.instead.get(name);
+                if instead.is_some() && words.elsewhere.contains(&whole) {
+                    used.insert(whole);
+                    continue;
+                }
+                if let Some(instead) = instead.or(for_it) {
                     wrong.push(format!(
                         "ui/kit/src/{file}: `{}::{}` says `{name}`, a word that the kit does \
                          not use. Say {instead}, see ui/kit/WORDS.md.",

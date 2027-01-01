@@ -27,7 +27,7 @@ use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
 use kit::status::{Enter, StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
-use kit::tabs::{Mark, TabData, Tabs};
+use kit::tabs::{TabData, Tabs, Tells};
 use kit::theme::palette;
 use kit::tiles::{TileData, Tiles};
 use kit::tokens::{FAMILY, TextSpec, size, space};
@@ -434,10 +434,10 @@ impl<P: Looks> PanelView<P> {
             sign: self.panel.tab(tab.id),
             name: self.words(tab.name),
             key: chip(tab.key),
-            mark: if self.engine.tab_is_marked(tab.id) {
-                Some(Mark::Error)
+            tells: if self.engine.tab_is_marked(tab.id) {
+                Some(Tells::Error)
             } else {
-                tab.marked.then_some(Mark::Unsaved)
+                tab.marked.then_some(Tells::Unsaved)
             },
             asleep: self.why_no_tab(tab),
         });

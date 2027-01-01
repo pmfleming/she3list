@@ -16,8 +16,8 @@ pub(crate) const COMPONENTS: &[fn() -> Declared] =
 /// A card with a name.
 #[derive(IntoElement)]
 pub struct SheetCard {
-    /// A short mark before the name, such as a number.
-    pub mark: Option<SharedString>,
+    /// A short number before the name, as it is drawn.
+    pub number: Option<SharedString>,
     /// What it is called.
     pub name: SharedString,
     /// What is in it, one under the other.
@@ -62,7 +62,7 @@ impl RenderOnce for SheetCard {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .children(self.mark.map(|mark| {
+                        .children(self.number.map(|number| {
                             div()
                                 .flex()
                                 .flex_none()
@@ -73,7 +73,7 @@ impl RenderOnce for SheetCard {
                                 .bg(colours.chosen)
                                 .text(text::BADGE)
                                 .text_color(colours.on_chosen)
-                                .child(mark)
+                                .child(number)
                         }))
                         .child(div().text(large).child(self.name)),
                 )

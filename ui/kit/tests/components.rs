@@ -169,7 +169,7 @@ fn tabs_report_which(cx: &mut TestAppContext) {
             sign: Sign::Home,
             name: "Tab".into(),
             key: None,
-            mark: None,
+            tells: None,
             asleep: asleep.then(|| because!("Empty").into()),
         };
         Tabs::new(
@@ -667,7 +667,7 @@ fn what_is_told_is_compared_in_all_its_parts(cx: &mut TestAppContext) {
             name: name.into(),
             key: None,
             asleep: None,
-            mark: None,
+            tells: None,
         };
         let tabs = vec![tab(1, "Radio"), tab(2, "Light")];
         let slider = SliderData {

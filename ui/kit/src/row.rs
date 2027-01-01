@@ -155,7 +155,7 @@ pub struct RowData {
     pub says: SharedString,
     /// Signs before the right end that say what else it is, each with what it says and in
     /// the colour of its tone.
-    pub marks: Vec<(Sign, SharedString, Tone)>,
+    pub signs: Vec<(Sign, SharedString, Tone)>,
     /// A light at the corner of the tile, and what it says.
     pub lamp: Option<(SharedString, Tone)>,
     /// Whether it is picked, while several rows are being picked.
@@ -189,7 +189,7 @@ impl RowData {
             locked: None,
             gone: false,
             says: SharedString::default(),
-            marks: Vec::new(),
+            signs: Vec::new(),
             lamp: None,
             tick: None,
             fact: Fact::None,
@@ -308,7 +308,7 @@ impl Component for Row {
         let busy = matches!(data.work, Some(Work::Busy | Work::Done(_)));
         let lights = [&data.lamp, &data.ring].into_iter().flatten();
         let signs = lights.map(|it| &it.0);
-        let signs = signs.chain(data.marks.iter().map(|it| &it.1));
+        let signs = signs.chain(data.signs.iter().map(|it| &it.1));
         let said = Described::new(kind)
             .locked(data.locked.clone())
             .is(State::Marked, row.marked)
@@ -629,9 +629,9 @@ impl RenderOnce for Row {
                             .child(note.text_color(ink).child(data.note))
                     }),
             )
-            .children((!data.marks.is_empty()).then(|| {
-                let marks = data.marks.into_iter();
-                let marks = marks.map(|(name, _, tone)| {
+            .children((!data.signs.is_empty()).then(|| {
+                let signs = data.signs.into_iter();
+                let signs = signs.map(|(name, _, tone)| {
                     let ink = match tone {
                         Tone::Plain if filled => colours.on_chosen,
                         Tone::Plain => colours.ink,
@@ -639,7 +639,7 @@ impl RenderOnce for Row {
                     };
                     sign(name, px(22.), ink)
                 });
-                div().flex().flex_none().gap(space::SMALL).children(marks)
+                div().flex().flex_none().gap(space::SMALL).children(signs)
             }))
             .children(fact)
             .children(

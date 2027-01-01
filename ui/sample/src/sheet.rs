@@ -77,9 +77,9 @@ fn switch(words: &Words, id: u32, name: &str, on: bool, key: Option<&'static str
 }
 
 pub(crate) fn sheet(words: &Words, cx: &App) -> Sheet {
-    let card = |mark: &'static str, name: &str, content, said: Option<&str>| {
+    let card = |number: &'static str, name: &str, content, said: Option<&str>| {
         SheetCard {
-            mark: Some(mark.into()),
+            number: Some(number.into()),
             name: words.show(name),
             content,
             text: said.map(|said| words.show(said)),

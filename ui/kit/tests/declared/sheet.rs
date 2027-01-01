@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn a_sheet_and_its_cards_give_their_words() {
     let card = SheetCard {
-        mark: None,
+        number: None,
         name: "Keys".into(),
         content: Vec::new(),
         text: Some("They light up".into()),

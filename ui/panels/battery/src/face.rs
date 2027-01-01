@@ -104,12 +104,12 @@ impl Battery {
                     ends.value = format!("{}%", battery.percent).into();
                     if battery.plugged {
                         let says = self.words.show("Plugged in");
-                        row.marks.push((Sign::Plug, says, Tone::Plain));
+                        row.signs.push((Sign::Plug, says, Tone::Plain));
                     }
                 }
                 if model.is_protected() {
                     let says = self.words.show("Protected");
-                    row.marks.push((Sign::Shield, says, Tone::Plain));
+                    row.signs.push((Sign::Shield, says, Tone::Plain));
                 }
                 model.is_busy(Kind::Battery)
             }

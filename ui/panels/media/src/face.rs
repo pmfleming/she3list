@@ -116,7 +116,7 @@ impl Media {
         row.says = self.voice().stand(player).into();
         row.lamp = now.lit.then(|| (row.says.clone(), Tone::Ok));
         row.gone = now.stand == Stand::Closed;
-        row.marks = match now.bar {
+        row.signs = match now.bar {
             OnBar::No => Vec::new(),
             OnBar::Follows => vec![(Sign::Bar, self.words.show("In the bar"), Tone::Plain)],
             OnBar::Kept => vec![(Sign::Pin, self.words.show("Kept in the bar"), Tone::Plain)],
