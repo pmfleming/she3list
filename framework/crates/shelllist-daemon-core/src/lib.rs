@@ -20,6 +20,8 @@ mod made_up;
 mod manifest;
 mod operation;
 mod protocol;
+#[cfg(any(test, feature = "rules"))]
+pub mod rules;
 pub mod socket;
 pub mod watch;
 pub mod wire;

@@ -7242,6 +7242,7 @@ name = "shelllist-daemon-core"
 version = "0.1.0"
 dependencies = [
  "postcard",
+ "proc-macro2",
  "proptest",
  "rustix 1.1.6",
  "schemars",

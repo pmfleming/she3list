@@ -34,6 +34,7 @@ const CORE: &[(&str, &str)] = sources![
     "manifest.rs",
     "operation.rs",
     "protocol.rs",
+    "rules.rs",
     "socket/body.rs",
     "socket/event.rs",
     "socket/fingerprint.rs",
