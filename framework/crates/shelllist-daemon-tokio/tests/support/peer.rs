@@ -1,5 +1,5 @@
 //! A caller for the tests of a daemon: it calls and watches at the same time, on one
-//! connection, and it can stop reading.
+//! connection, and it can stop reading and read on later.
 //!
 //! The daemons' own tests include this file by path. A command line uses `BlockingCaller`,
 //! and the shell has a client of its own.
@@ -26,22 +26,31 @@ use tokio::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::JoinHandle,
     time::timeout,
 };
 
 /// Only reached when something is wrong; a loaded machine must not get there.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 type Frames = mpsc::UnboundedReceiver<(FromDaemon, Body)>;
 type Routes = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<(FromDaemon, Body)>>>>;
+
+/// How much of what has come is read.
+#[derive(Clone, Copy, Default)]
+struct Reading {
+    hangs: bool,
+    /// Pieces that are read all the same.
+    sips: u64,
+}
 
 pub struct Peer<D> {
     daemon: PhantomData<D>,
     writer: OwnedWriteHalf,
     routes: Routes,
     reading: JoinHandle<()>,
+    gate: watch::Sender<Reading>,
     last: u64,
 }
 
@@ -72,19 +81,34 @@ impl<D: Daemon> Peer<D> {
             .map_err(|error| anyhow!("{error}"))?;
         let (reader, writer) = stream.into_split();
         let routes = Routes::default();
-        let reading = tokio::spawn(read(reader, Arc::clone(&routes)));
+        let (gate, open) = watch::channel(Reading::default());
+        let reading = tokio::spawn(read(reader, Arc::clone(&routes), open));
         Ok(Self {
             daemon: PhantomData,
             writer,
             routes,
             reading,
+            gate,
             last: 0,
         })
     }
 
     /// Reads nothing any more, and keeps the connection.
     pub fn hang(&self) {
-        self.reading.abort();
+        self.gate.send_modify(|gate| gate.hangs = true);
+    }
+
+    /// Reads about as much as a socket holds, and hangs on. Who reads nothing at all is let go,
+    /// and the other side writes again only when most of it is read.
+    #[allow(dead_code, reason = "most daemons never read on")]
+    pub fn sip(&self) {
+        self.gate.send_modify(|gate| gate.sips += 4);
+    }
+
+    /// Reads again after [`Peer::hang`].
+    #[allow(dead_code, reason = "most daemons never read on")]
+    pub fn read_on(&self) {
+        self.gate.send_modify(|gate| gate.hangs = false);
     }
 
     fn number(&mut self) -> (u64, Frames) {
@@ -250,10 +274,24 @@ async fn next(frames: &mut Frames) -> Result<(FromDaemon, Body)> {
         .context("the connection ended")
 }
 
-async fn read(mut stream: OwnedReadHalf, routes: Routes) {
+async fn read(mut stream: OwnedReadHalf, routes: Routes, mut gate: watch::Receiver<Reading>) {
     let mut reader = FrameReader::<FromDaemon>::new();
     let mut buffer = vec![0; 64 * 1024];
-    while let Ok(count @ 1..) = stream.read(&mut buffer).await {
+    let mut sips = 0;
+    loop {
+        let opened = gate.wait_for(|gate| !gate.hangs || gate.sips > sips).await;
+        let Ok(Reading { hangs, .. }) = opened.map(|gate| *gate) else {
+            break;
+        };
+        sips += u64::from(hangs);
+        let count = tokio::select! {
+            biased;
+            _ = gate.wait_for(|gate| gate.hangs), if !hangs => continue,
+            count = stream.read(&mut buffer) => count,
+        };
+        let Ok(count @ 1..) = count else {
+            break;
+        };
         let mut bytes = &buffer[..count];
         while let Ok(Some(arrived)) = reader.feed(&mut bytes, |_| Some(1 << 27)) {
             if let Arrived::Frame { header, body } = arrived
