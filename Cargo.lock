@@ -853,6 +853,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "clip-api",
  "futures",
  "iana-time-zone",
  "material-colors",
@@ -1594,7 +1595,6 @@ dependencies = [
  "app-api",
  "async-io",
  "bar-api",
- "clip-api",
  "futures",
  "futures-lite",
  "log",
@@ -1626,10 +1626,9 @@ dependencies = [
 name = "clip-api"
 version = "0.1.0"
 dependencies = [
- "schemars",
  "serde",
- "serde_json",
  "shelllist-daemon-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -1638,7 +1637,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
  "clap",
  "clip-api",
  "flate2",

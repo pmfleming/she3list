@@ -59,7 +59,7 @@ fn image_editor() -> ImageEditorCommand {
     value
         .into_string()
         .map_err(|_| "value is not UTF-8".to_owned())
-        .and_then(|value| ImageEditorCommand::from_json(&value))
+        .and_then(|value| ImageEditorCommand::from_lines(&value))
         .unwrap_or_else(|error| {
             tracing::warn!(
                 variable = VARIABLE,

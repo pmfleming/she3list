@@ -242,10 +242,13 @@ impl Storage {
 
     /// The state as it goes over the socket.
     pub(crate) fn state(&self) -> Persistence {
+        // First why the database is away, and then what is known of its file: the store says what
+        // it has deleted before it says that it cannot open the database.
+        let ready = self.ready();
         let file = self.file();
         let last_recovery = file.as_ref().and_then(last_recovery);
         let replaced = last_recovery.as_ref().map(|last| last.at_ms);
-        let Err(error) = self.ready() else {
+        let Err(error) = ready else {
             return Persistence {
                 detail: file.as_ref().map(remarks).unwrap_or_default(),
                 ..Persistence::ready(last_recovery)
@@ -260,15 +263,23 @@ impl Storage {
             } else {
                 State::Without
             },
-            detail: match &broken {
-                // The store's text ends with what can be chosen.
-                Some(broken) if !person => match kept_until(broken, replaced) {
-                    Some(until) => {
-                        format!("{}; {KEEPS_TRYING} {} (UTC)", broken.detail, day(until))
+            detail: {
+                let (why, until) = match &broken {
+                    // The store's text ends with what can be chosen.
+                    Some(broken) if !person => {
+                        let until = kept_until(broken, replaced)
+                            .map(|until| format!("{KEEPS_TRYING} {} (UTC)", day(until)));
+                        (broken.detail.clone(), until)
                     }
-                    None => broken.detail.clone(),
-                },
-                _ => reason(&error),
+                    _ => (reason(&error), None),
+                };
+                // Whatever the matter is now, and whoever is asked about it.
+                let deleted = file.is_some_and(|file| file.deleted_log);
+                std::iter::once(why)
+                    .chain(until)
+                    .chain(deleted.then(|| DELETED_LOG.to_owned()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             },
             retrying: match (&broken, error.why) {
                 (Some(broken), _) => {
@@ -312,6 +323,11 @@ impl Storage {
     /// What the store knows of the file beside what it says of the namespace.
     fn file(&self) -> Option<FileHealth> {
         self.store.as_ref()?.health().files.pop()
+    }
+
+    /// When the database was replaced last.
+    pub(crate) fn replaced_ms(&self) -> Option<i64> {
+        self.file()?.last_recovery.map(|last| last.at_ms)
     }
 
     /// Have the store carry out an answer, and write down which logs it has set aside for it.
@@ -359,7 +375,8 @@ impl Storage {
     /// well. Only a question that was open for [`EMPTY_AFTER`] is answered so, and only if
     /// nothing in the file would be shown any more ([`kept_until`]). Until then the store looks
     /// again and again. Damage that the store finds when the daemon has answered for the log is
-    /// answered at once. It also looks once more before it deletes anything: a file that can be
+    /// answered at once, unless the history was replaced a short time ago and may still be shown.
+    /// It also looks once more before it deletes anything: a file that can be
     /// read again is kept. It asks nothing while another process has the file, the disk is full
     /// or the file cannot be opened for another reason, so none of these gives a file up.
     pub(crate) async fn answer_unasked(self: Arc<Self>) {
@@ -395,8 +412,7 @@ impl Storage {
                 Ok(false) => return,
                 Err(_) => {}
             }
-            let replaced = self.file().and_then(|file| file.last_recovery);
-            if kept_until(&broken, replaced.map(|last| last.at_ms)).is_some() {
+            if kept_until(&broken, self.replaced_ms()).is_some() {
                 // The store does not look at every file again by itself.
                 let again = namespace.recover(broken.found_ms, Request::TryAgain);
                 if let Err(error) = again.await {
@@ -433,9 +449,12 @@ impl Storage {
             // Its own one is missing as well. That is the next question.
             Err(NotDone::StillBroken(next))
                 if only_the_log(&next) && next.problem != broken.problem => {}
-            // The store would have begun an empty one by itself, but somebody has answered.
+            // The store would have begun an empty one by itself, but somebody has answered. If
+            // the disk may be to blame, this waits like any other question.
             Err(NotDone::StillBroken(next)) if next.problem == store::Problem::Damaged => {
-                self.begin_empty(namespace, &next).await;
+                if kept_until(&next, self.replaced_ms()).is_none() {
+                    self.begin_empty(namespace, &next).await;
+                }
             }
             Err(error) => {
                 tracing::warn!(%why, %error, "the database does not go on without its log");

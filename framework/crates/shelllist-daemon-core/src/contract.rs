@@ -82,7 +82,7 @@ pub trait Call {
 }
 
 /// A daemon as a type, for connections that know whom they lead to. Its `api` crate has
-/// one unit struct for each socket, such as `clip_api::ClipDaemon`.
+/// one unit struct for each socket, such as `nm_api::NmDaemon`.
 pub trait Target: std::fmt::Debug + Copy + Send + Sync + 'static {
     const API: ApiIdentity;
     /// It listens at `<SOCKET>.sock` in `$XDG_RUNTIME_DIR`.

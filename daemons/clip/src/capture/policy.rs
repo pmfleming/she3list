@@ -106,23 +106,109 @@ mod tests {
     }
 
     #[test]
-    fn daemon_chooser_passes_every_baseline_fixture() {
-        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../test_support/capture-mime-contract.json"
-        ))
-        .unwrap();
-        for fixture in fixtures.as_array().unwrap() {
+    fn daemon_chooser_takes_the_best_of_what_is_offered() {
+        for (name, offers, expected) in [
+            (
+                "plain text preferred to html",
+                &["text/html", "text/plain"][..],
+                &["text/plain", "text/html"][..],
+            ),
+            (
+                "parameterless text preferred",
+                &["text/plain;charset=utf-8", "text/plain"][..],
+                &["text/plain"][..],
+            ),
+            (
+                "text alias preserved for request",
+                &["UTF8_STRING"][..],
+                &["UTF8_STRING"][..],
+            ),
+            (
+                "cut file representation preferred to URI",
+                &["text/uri-list", "x-special/gnome-copied-files"][..],
+                &["x-special/gnome-copied-files", "text/uri-list"][..],
+            ),
+            (
+                "plain URI fallback baseline",
+                &["text/uri-list", "text/plain"][..],
+                &["text/plain", "text/uri-list"][..],
+            ),
+            (
+                "image preferred to URI",
+                &["text/uri-list", "image/png"][..],
+                &["image/png", "text/uri-list"][..],
+            ),
+            (
+                "first image representation retained",
+                &["image/png", "image/jpeg"][..],
+                &["image/png"][..],
+            ),
+            (
+                "binary fallback",
+                &["application/octet-stream"][..],
+                &["application/octet-stream"][..],
+            ),
+            (
+                "chromium internal excluded",
+                &["chromium/x-internal-source-rfh-token", "text/plain"][..],
+                &["text/plain"][..],
+            ),
+            (
+                "chromium custom retained before rich text",
+                &["text/html", "chromium/x-web-custom-data"][..],
+                &["chromium/x-web-custom-data", "text/html"][..],
+            ),
+            (
+                "sensitive marker last",
+                &["text/plain", "image/png", "x-kde-passwordManagerHint"][..],
+                &[][..],
+            ),
+            (
+                "sensitive marker first",
+                &["x-kde-passwordManagerHint", "text/plain"][..],
+                &[][..],
+            ),
+            (
+                "sensitive marker middle",
+                &["text/html", "x-kde-passwordManagerHint", "text/plain"][..],
+                &[][..],
+            ),
+            (
+                "all groups prefer parameterless without changing fallback priority",
+                &[
+                    "text/html;charset=utf-8",
+                    "text/uri-list",
+                    "image/png;profile=sRGB",
+                    "image/jpeg",
+                    "text/plain",
+                    "x-special/gnome-copied-files",
+                    "chromium/x-internal-other",
+                ][..],
+                &[
+                    "text/plain",
+                    "image/jpeg",
+                    "x-special/gnome-copied-files",
+                    "text/uri-list",
+                ][..],
+            ),
+            (
+                "parameterless choices cannot be downgraded",
+                &[
+                    "text/plain",
+                    "text/plain;charset=utf-8",
+                    "image/png",
+                    "image/jpeg;profile=sRGB",
+                ][..],
+                &["text/plain", "image/png"][..],
+            ),
+            ("no usable MIME", &["TARGETS", "TIMESTAMP"][..], &[][..]),
+        ] {
             let mut mimes = OfferedMimes::default();
-            for mime in fixture["offers"].as_array().unwrap() {
-                mimes.add(mime.as_str().unwrap().to_owned());
+            for mime in offers {
+                mimes.add((*mime).to_owned());
             }
             let selected: Vec<_> = std::iter::from_fn(|| mimes.next()).collect();
-            assert_eq!(
-                serde_json::json!(selected),
-                fixture["expected"],
-                "{}",
-                fixture["name"]
-            );
+            assert_eq!(selected, expected, "{name}");
         }
     }
 }

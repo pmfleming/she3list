@@ -646,7 +646,7 @@ mod tests {
                 .unwrap();
         }
         let search = store.search("made-up", false).unwrap();
-        block_on(search.found(1));
+        block_on(search.found(10));
         let first = store.search_page(&search, 0, 10).unwrap().unwrap();
         assert_eq!(first.entries.len(), 10);
         assert_eq!(
@@ -742,7 +742,6 @@ mod tests {
         let mut running: Vec<_> = (0..MOST).map(|n| begin(n).unwrap()).collect();
         let refused = begin(MOST).err().expect("there is no end of threads");
         assert_eq!(refused.kind, BackendErrorKind::Busy);
-        assert_eq!(refused.kind.code().as_str(), "busy");
         // The same text again is no other search.
         assert!(begin(1).unwrap().is(&running[1]));
         // Nobody wants the first one any more, and its place is free as soon as it notices.

@@ -18,11 +18,21 @@ pub enum Fault {
     ReplaceBeforeOpening,
     /// The log of the database, which the test has moved to the same place, comes back then.
     LogBeforeOpening,
+    /// Another log or another database, whichever the test has put there with the ending
+    /// `.other`, takes its place when the store has judged the log and is about to look at it
+    /// for the last time before it takes it away.
+    LogBeforeParting,
+    /// The same when it has looked for the last time.
+    LogAtParting,
     /// Another log is there as soon as the one that did not belong to the database was set
     /// aside. The test has put it beside that place, with the ending `.other`.
     LogAfterParting,
     /// The same while that one is being set aside: it has its new name already.
     LogWhileParting,
+    /// The process dies when that one has its new name, before the store has looked at it there.
+    PartingPanics,
+    /// The log of a database that is gone is deleted, and then the disk fails.
+    DeletedLogNotSynced,
     /// The other database takes its place as soon as that is open.
     ReplaceAfterOpening,
     /// The same after the check, before the replacement of a damaged database
@@ -112,6 +122,11 @@ impl Faults {
     pub fn clear(&self) {
         self.lock().clear();
     }
+
+    /// It has not struck yet, or will again.
+    pub fn is_armed(&self, fault: Fault) -> bool {
+        self.lock().iter().any(|(armed, _)| *armed == fault)
+    }
 }
 
 impl Faults {
@@ -154,9 +169,16 @@ impl Faults {
 
     /// Put the test's other file in the place of this one.
     pub(crate) fn replace(&self, fault: Fault, path: &Path) -> io::Result<()> {
+        self.replace_one_of(fault, &[path])
+    }
+
+    /// The same for the one of them that has another file beside it.
+    pub(crate) fn replace_one_of(&self, fault: Fault, paths: &[&Path]) -> io::Result<()> {
         if !self.strikes(fault) {
             return Ok(());
         }
+        let other = |path: &&&Path| crate::files::beside(path, ".other").exists();
+        let path = paths.iter().find(other).unwrap_or(&paths[0]);
         let other = crate::files::beside(path, ".other");
         let deletes = self.strikes(Fault::ByDeletingAndCopying);
         if !deletes && !self.strikes(Fault::ByCopyingOver) {

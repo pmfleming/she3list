@@ -61,7 +61,7 @@ fn admission_is_closed_initially_and_on_restart_but_edits_work_paused() {
     assert!(!s.policy().unwrap().admission);
     assert_eq!(s.revision().unwrap(), revision);
     assert_eq!(
-        s.get(&entry.id, Some(entry.revision)).unwrap().bytes,
+        s.get(&entry.id, Some(entry.revision)).unwrap().bytes(),
         b"edited while paused"
     );
     s.shutdown().unwrap();
@@ -80,7 +80,7 @@ fn exact_bytes_dedup_promotion_and_mime_identity() {
     let repeated = s.insert("application/octet-stream", bytes).unwrap();
     assert_eq!(repeated.revision, promoted.revision);
     assert_eq!(s.revision().unwrap(), token);
-    assert_eq!(s.get(&first.id, None).unwrap().bytes, bytes);
+    assert_eq!(s.get(&first.id, None).unwrap().bytes(), bytes);
     assert_eq!(
         s.get(&first.id, Some(first.revision)).unwrap_err().kind,
         BackendErrorKind::Stale
@@ -239,7 +239,7 @@ fn favorites_revisions_and_retention_limits_are_transactional() {
             .is_err()
     );
     assert_eq!(s.revision().unwrap(), revision);
-    assert_eq!(s.get(&a.id, None).unwrap().bytes, b"aaaa");
+    assert_eq!(s.get(&a.id, None).unwrap().bytes(), b"aaaa");
     s.apply_policy(StorePolicy {
         admission: false,
         max_entries: 0,
@@ -267,7 +267,7 @@ fn replacement_byte_pressure_keeps_target_at_original_position() {
     let a = s
         .replace(&a.id, a.revision, "text/plain", b"aaaaaa")
         .unwrap();
-    assert_eq!(s.get(&a.id, None).unwrap().bytes, b"aaaaaa");
+    assert_eq!(s.get(&a.id, None).unwrap().bytes(), b"aaaaaa");
     assert!(s.get(&b.id, None).is_err());
     assert!(s.get(&c.id, None).is_ok());
     assert_eq!(s.query(query("", 0, 10)).unwrap().entries[1].id, a.id);
@@ -475,7 +475,7 @@ fn multi_megabyte_payload_is_exact_and_searchable_beyond_preview() {
     let mut bytes = vec![b'x'; 2 * 1024 * 1024];
     bytes.extend_from_slice(b" unique suffix");
     let entry = s.insert("text/plain", &bytes).unwrap();
-    assert_eq!(s.get(&entry.id, None).unwrap().bytes, bytes);
+    assert_eq!(s.get(&entry.id, None).unwrap().bytes(), bytes);
     assert_eq!(
         s.query(query("unique suffix", 0, 10)).unwrap().entries[0].id,
         entry.id
@@ -496,7 +496,10 @@ fn maximum_supported_payload_round_trips_and_one_byte_over_is_rejected() {
     bytes[0] = 0;
     bytes[MAX_ENTRY_BYTES as usize - 1] = 42;
     let entry = s.insert("application/octet-stream", &bytes).unwrap();
-    assert_eq!(s.get(&entry.id, Some(entry.revision)).unwrap().bytes, bytes);
+    assert_eq!(
+        s.get(&entry.id, Some(entry.revision)).unwrap().bytes(),
+        bytes
+    );
     bytes.push(1);
     let revision = s.revision().unwrap();
     assert!(s.insert("application/octet-stream", &bytes).is_err());
@@ -536,7 +539,7 @@ fn committed_history_recovers_after_abrupt_process_exit() {
     let page = store.query(query("abrupt", 0, 10)).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(
-        store.get(&page.entries[0].id, None).unwrap().bytes,
+        store.get(&page.entries[0].id, None).unwrap().bytes(),
         b"committed before abrupt process exit"
     );
     store.shutdown().unwrap();
@@ -735,7 +738,7 @@ fn prefixes_of_contents_are_read_alone() {
         let entry = s.insert("application/octet-stream", &bytes).unwrap();
         for limit in [0, 1, 4096, size - 1, size, 1 << 20] {
             let prefix = s.get_prefix(&entry.id, limit).unwrap();
-            assert_eq!(prefix.bytes, bytes[..limit.min(size)]);
+            assert_eq!(prefix.bytes(), &bytes[..limit.min(size)]);
             assert_eq!(prefix.summary.byte_size, size as u64);
             assert_eq!(prefix.mime, "application/octet-stream");
         }
