@@ -57,7 +57,7 @@ What the daemon still reads and writes as JSON is not said between its callers a
 
 They print plain text for people; there is no output for programs. With a running daemon they ask it, and without one they do the same work themselves. `--direct` or `NM_DAEMON_DIRECT=1` leaves the daemon out. [All of them](docs/socket.md#commands).
 
-Passwords come on stdin, with `--password-stdin` or `--passphrase-stdin`, and never as an argument. Company networks, fixed IP settings, editing a profile and showing its secret have no command: they are reached over the socket, as the Wi-Fi panel does.
+Passwords come on stdin, with `--password-stdin` or `--passphrase-stdin`, and never as an argument. Company networks, fixed IP settings, editing a profile and showing its secret have no command: they are reached over the socket.
 
 `nm-daemon debug diagnose` compares what the daemon sees with `nmcli`. `nm-daemon debug logs` asks the running daemon for its log, see [daemon logs](docs/logs.md).
 

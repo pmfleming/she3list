@@ -200,4 +200,4 @@ nm-daemon debug diagnose
 nm-daemon debug logs [--since <minutes>] [--level <level>] [--grep <text>] [--limit <n>] [--follow]
 ```
 
-A secret comes on stdin and never as an argument. Company networks, and everything of a profile that is not in this list, are only on the socket.
+A secret comes on stdin and never as an argument. Company networks, fixed IP settings, and everything else of a profile that is not in this list are reached over the socket.
