@@ -11,7 +11,7 @@ use shelllist_daemon_tokio::{
     frames::{Caller, FrameLimits, FrameListener},
 };
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{Semaphore, oneshot, watch},
     time::{Instant, sleep_until, timeout_at},
 };
 
@@ -32,8 +32,9 @@ mod tests;
 // The end of the daemon, each from the moment that it is told. Whatever hangs, the last of
 // them comes before systemd kills the daemon, which is after 30 seconds.
 
-/// The callers wait for the capture until then. What was copied last may still be recorded
-/// while they are answered: a compositor or a disk that is slow holds the capture too.
+/// The callers wait for the capture until then. What was copied last may still be read and
+/// recorded while they are answered: a program, a compositor or a disk that is slow holds the
+/// capture too.
 const CAPTURE_IS_FIRST: Duration = Duration::from_secs(3);
 /// Whoever only asks is refused then.
 const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
@@ -61,8 +62,13 @@ pub struct ClipDaemon {
 struct Ending(watch::Sender<Option<Instant>>);
 
 impl Ending {
+    /// Only the first time counts.
     fn begin(&self) {
-        self.0.send_replace(Some(Instant::now()));
+        self.0.send_if_modified(|told| {
+            let first = told.is_none();
+            told.get_or_insert_with(Instant::now);
+            first
+        });
     }
 
     /// So long after that, or from now if nobody has told it.
@@ -70,8 +76,12 @@ impl Ending {
         self.0.borrow().unwrap_or_else(Instant::now) + long
     }
 
-    async fn reached(&self, long: Duration) {
+    async fn told(&self) {
         let _ = self.0.subscribe().wait_for(Option::is_some).await;
+    }
+
+    async fn reached(&self, long: Duration) {
+        self.told().await;
         sleep_until(self.after(long)).await;
     }
 }
@@ -176,18 +186,13 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     })
     .await;
     janitor.abort();
-    let stopped = CaptureControl::shutdown(capture.as_ref());
-    let stopped = match timeout_at(ending.after(HISTORY_IS_HELD), stopped).await {
-        Ok(stopped) => stopped.map_err(anyhow::Error::msg),
-        Err(_) => Err(anyhow::anyhow!("the capture does not stop")),
-    };
     // Backend shutdown fences operations, drains accepted work, checkpoints,
-    // and releases the database only after capture has stopped.
+    // and releases the database. Capture has stopped, or has had its time.
     let drained = backend
         .shutdown_by(ending.after(HISTORY_IS_HELD), ending.after(LEAVES))
         .await
         .map_err(anyhow::Error::from);
-    result.and(stopped).and(drained)
+    result.and(drained)
 }
 
 /// The person decides what becomes of a damaged history. Until then it stays as it is, and
@@ -218,7 +223,7 @@ pub async fn run_with_capture(
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let listener = bind(config.runtime_dir).await?;
-    let api = ApiService::with_capture(backend, config.recording, capture.clone());
+    let api = ApiService::with_capture(backend, config.recording, capture);
     let ending = Arc::default();
     let result = serve(
         Arc::new(api),
@@ -227,9 +232,7 @@ pub async fn run_with_capture(
         stop,
         std::future::pending(),
     );
-    let result = result.await;
-    let shutdown = capture.shutdown().await.map_err(anyhow::Error::msg);
-    result.and(shutdown)
+    result.await
 }
 
 async fn bind(runtime_dir: Option<PathBuf>) -> Result<FrameListener> {
@@ -259,15 +262,14 @@ async fn serve(
     });
     tracing::info!(socket = %listener.path().display(), "clip-daemon started");
     let mut failed = Ok(());
-    let mut stopped = None;
-    let mut capture = std::pin::pin!(api.stop_capture());
+    let (say, capture_has_stopped) = oneshot::channel();
     let daemon = Arc::new(ClipDaemon::new(api.clone(), ending.clone()));
     let limits = FrameLimits {
         closing: WORK_HAS + ANSWERS_HAVE,
         ..FrameLimits::default()
     };
-    let served = listener
-        .serve(daemon.clone(), limits, async {
+    let serving = async {
+        let served = listener.serve(daemon.clone(), limits, async {
             tokio::select! {
                 () = stop => {}
                 error = failure => {
@@ -276,23 +278,32 @@ async fn serve(
                 }
             }
             ending.begin();
-            // Before the callers are waited for. This barrier also settles what capture has
-            // accepted already.
-            let first = ending.after(CAPTURE_IS_FIRST);
-            stopped = timeout_at(first, &mut capture).await.ok();
-        })
-        .await;
-    let last = ending.after(WORK_HAS + ANSWERS_HAVE);
-    let stopped = match stopped {
-        Some(stopped) => stopped,
-        None => timeout_at(last, capture).await.unwrap_or_else(|_| {
+            // Before the callers are waited for.
+            let _ = timeout_at(ending.after(CAPTURE_IS_FIRST), capture_has_stopped).await;
+        });
+        let served = served.await;
+        // The door may also have closed by itself.
+        ending.begin();
+        served
+    };
+    // Goes on while the callers are answered, who may need the settings that it holds. It also
+    // settles what capture has accepted already.
+    let stopping = async {
+        ending.told().await;
+        let last = ending.after(WORK_HAS + ANSWERS_HAVE);
+        let stopped = timeout_at(last, api.stop_capture()).await;
+        let _ = say.send(());
+        stopped.unwrap_or_else(|_| {
             Err(BackendError::unavailable(
                 "The capture does not stop, so what was copied last may not be recorded",
             ))
-        }),
+        })
     };
+    let (served, stopped) = tokio::join!(serving, stopping);
     // Who asked for it may be gone. The history is closed after this.
-    daemon.finish_calls(last).await;
+    daemon
+        .finish_calls(ending.after(WORK_HAS + ANSWERS_HAVE))
+        .await;
     tasks.shutdown().await;
     failed.and(stopped.map_err(Into::into)).and(served)
 }
