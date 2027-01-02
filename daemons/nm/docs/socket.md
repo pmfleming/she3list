@@ -179,7 +179,7 @@ What NetworkManager wants an agent to save is turned down. The value is kept for
 
 `discovery.services` lets systemd-resolved look: the daemon opens no port for mDNS and has no engine of its own. Without `name` it lists the services of a type, with it it resolves one. The domain is `local`. `interface_index` is every link if absent. NetworkManager has no part in it: without it the answer is the same, and without systemd-resolved it is the refusal `NoResolver`.
 
-The result has the interface, priority, weight, port, addresses and the TXT records. `raw_hex` of a record is what was sent; `key` and `value` are there as well if it is text. It is one look on demand, and no protocol of Google Cast or others. See [casting](mdns-discovery.md).
+The result has the interface, priority, weight, port, addresses and the TXT records. `raw_hex` of a record is what was sent; `key` and `value` are there as well if it is text. A device on the network says what it likes, so there is an end to what is taken: 8 places (SRV) and 4096 bytes of text for one service, and for a list no more than an answer over the socket can carry. What is beyond that is left out, and `warnings` of the answer says so. It is one look on demand, and no protocol of Google Cast or others. See [casting](mdns-discovery.md).
 
 ## Commands
 
