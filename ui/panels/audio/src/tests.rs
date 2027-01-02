@@ -1012,6 +1012,59 @@ fn tab_past_a_goal_sends_nothing() {
     assert_eq!(desk.open_field(), Some(ROUTE));
     desk.keys("tab").wait(200);
     assert_eq!(desk.asked(), []);
+    // A program that the marker is on: Enter would open its page.
+    for key in ["tab", "shift-tab"] {
+        let mut desk = Desk::open();
+        desk.keys("right tab tab enter down down");
+        assert_eq!(desk.open_field(), Some(PLAYS));
+        let (chosen, look) = desk.look(|it| (it.panel().model.chosen, it.panel().model.look));
+        assert!(look.is_some(), "a program is marked");
+        desk.keys(key).wait(200);
+        let now = desk.look(|it| (it.panel().model.chosen, it.panel().model.look));
+        assert_eq!((now, desk.asked()), ((chosen, None), vec![]), "{key}");
+        assert_ne!(desk.open_field(), Some(PLAYS), "{key}");
+    }
+}
+
+/// The pointer still holds a goal, a program or the waves when a key saves what is in the
+/// hand, gives it up, or goes on. What the pointer does then is not for them any more.
+#[test]
+fn a_hand_that_goes_on_after_enter_moves_nothing() {
+    let at = |desk: &mut Desk, field: FieldId, (x, y): (f32, f32)| {
+        let picture = desk.bounds(&format!("track-{}", field.0)).unwrap().origin;
+        (f32::from(picture.x) + x, f32::from(picture.y) + y)
+    };
+    for key in ["enter", "tab", "shift-tab", "escape"] {
+        let mut desk = Desk::open();
+        desk.choose("Tidewater").keys("right");
+        desk.pull(ROUTE, seat(4, 2), seat(4, 2), false);
+        assert!(desk.look(|it| it.panel().model.aim.is_some()));
+        desk.keys(key).wait(1000);
+        let asked = desk.asked();
+        assert_eq!(asked.len(), usize::from(key == "enter"), "{key}");
+        let to = at(&mut desk, ROUTE, seat(4, 1));
+        desk.drags(to);
+        assert!(desk.look(|it| it.panel().model.aim.is_none()), "{key}");
+        desk.drops(to).wait(1000);
+        assert_eq!(desk.asked(), [], "{key}");
+
+        let mut desk = Desk::open();
+        desk.keys("right");
+        let (from, to, more) = (desk.wave(85), desk.wave(60), desk.wave(30));
+        desk.pull(LEVEL, from, to, false)
+            .wait(300)
+            .keys(key)
+            .wait(300);
+        desk.asked();
+        let level = desk.level(SPEAKER);
+        let more = at(&mut desk, LEVEL, more);
+        desk.drags(more).wait(300).drops(more).wait(300);
+        assert_eq!(
+            (desk.asked(), desk.level(SPEAKER)),
+            (vec![], level),
+            "{key}"
+        );
+    }
 }
 
 /// The engine hears of a moved level before the panel draws over what is open. Else it would
