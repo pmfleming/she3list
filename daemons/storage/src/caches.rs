@@ -536,6 +536,8 @@ pub(crate) fn native_locks(kind: Kind, path: &Path, home: &Path) -> Result<Vec<N
 // The producer's word for it: this file, with the number of its format and the time in
 // seconds since 1970, each on a line of its own.
 pub(crate) const COMPLETED: &str = ".storage-completed";
+// What the daemon before this one asked for. It was JSON, and nothing reads it any more.
+pub(crate) const COMPLETED_BEFORE: &str = ".storage-completed.json";
 fn completion(bytes: &[u8]) -> Option<u64> {
     let text = std::str::from_utf8(bytes).ok()?.strip_prefix("1\n")?;
     let time = text.strip_suffix('\n').unwrap_or(text);
@@ -545,24 +547,31 @@ fn completion(bytes: &[u8]) -> Option<u64> {
 pub(crate) fn completed_logs(path: &Path) -> bool {
     let marker = shelllist_daemon_core::read_bytes_bounded(&path.join(COMPLETED), 4096);
     let marker = marker.ok().flatten();
-    let Some(completed_at) = marker.as_deref().and_then(completion) else {
-        return false;
-    };
-
-    let batch_entry = |entry: std::io::Result<fs::DirEntry>| {
-        entry.is_ok_and(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            entry.file_type().is_ok_and(|t| t.is_file())
-                && (name == COMPLETED
-                    || name == ".storage.lock"
-                    || name.ends_with(".log")
-                    || name.ends_with(".jsonl"))
-        })
-    };
-    (1..=now()).contains(&completed_at)
-        && path.join(".storage.lock").is_file()
-        && fs::read_dir(path).is_ok_and(|mut entries| entries.all(batch_entry))
+    let completed_at = marker.as_deref().and_then(completion);
+    completed_at.is_some_and(|it| (1..=now()).contains(&it)) && logs(path, &[COMPLETED]).is_some()
+}
+// Logs that would go if their producer said in the form of now that they are complete.
+pub(crate) fn completed_before(path: &Path) -> bool {
+    let plain = |it: fs::Metadata| it.is_file();
+    fs::symlink_metadata(path.join(COMPLETED_BEFORE)).is_ok_and(plain)
+        && logs(path, &[COMPLETED, COMPLETED_BEFORE]).is_some_and(|logs| logs > 0)
+}
+// How many logs there are in a folder that has a lock and nothing else besides these markers.
+fn logs(path: &Path, markers: &[&str]) -> Option<usize> {
+    let mut logs = 0;
+    for entry in fs::read_dir(path).ok()? {
+        let entry = entry
+            .ok()
+            .filter(|it| it.file_type().is_ok_and(|it| it.is_file()))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".log") || name.ends_with(".jsonl") {
+            logs += 1;
+        } else if name != ".storage.lock" && !markers.contains(&&*name) {
+            return None;
+        }
+    }
+    path.join(".storage.lock").is_file().then_some(logs)
 }
 
 pub(crate) fn active(family: Kind) -> bool {
