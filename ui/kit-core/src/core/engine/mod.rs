@@ -67,6 +67,15 @@ pub struct Edit {
     pub typed: bool,
 }
 
+/// An edit that the panel was told to save. If it opens the field again before it has
+/// answered, the edit goes on as it was.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+struct Sent {
+    /// Where its field is.
+    place: usize,
+    edit: Edit,
+}
+
 /// A gesture of the hand on one field.
 #[derive(Clone, Copy)]
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
@@ -498,6 +507,8 @@ pub struct Engine {
     /// The field that has the marker, by its place in `view.fields`.
     field: Option<usize>,
     edit: Option<Edit>,
+    /// The edit that the panel was just told to save, until it has answered.
+    sent: Option<Sent>,
     search_text: Text,
     search_chosen: Selection,
     /// The search and its chosen part before a drawing.
@@ -596,6 +607,7 @@ impl Engine {
             focus: Focus::List,
             field: None,
             edit: None,
+            sent: None,
             search_text: Vec::new(),
             search_chosen: Selection::at(0),
             search_before: None,

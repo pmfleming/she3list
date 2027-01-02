@@ -27,6 +27,7 @@ impl Engine {
                     if let (Some(value), Some(zone)) = (self.value_at(place), self.zone_at(place)) {
                         let owner = self.owner_of(zone);
                         self.memory.keep(owner, id, value.clone());
+                        self.forget_sent(place);
                         if is(self.field, place) {
                             self.mark_typed(false);
                             self.learn(place, value, false);
@@ -125,6 +126,7 @@ impl Engine {
         self.back = None;
         self.calm_until = 0;
         self.edit = None;
+        self.sent = None;
         self.behind = None;
         self.later = None;
         self.in_hand = None;

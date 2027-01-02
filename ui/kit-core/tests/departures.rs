@@ -1209,16 +1209,67 @@ fn tab_saves_nothing_that_enter_would_not() {
 }
 
 /// The panel opens the field again before it answers the save, because the value cannot
-/// be taken now. Then Tab does not go on, and the value stays in the hand.
+/// be taken now. Then neither Enter nor Tab goes on, the value stays in the hand, and
+/// Escape gives what the field held before all that. Nobody has to tell the engine so.
 #[test]
-fn tab_stays_if_the_panel_keeps_the_field_open() {
+fn a_save_that_the_panel_refuses_leaves_the_edit_as_it_was() {
     let draw = |_| three(true);
+    let held = |e: &Engine| {
+        let value = e.view().fields.get(1).map(|f| f.control.value());
+        (value, e.edit().map(|it| (it.before.clone(), it.typed)))
+    };
+    let put = Act::Put(FIELD, text(66));
+    for input in [key(Key::Enter), key(Key::Tab), back()] {
+        for more in [vec![], vec![put.clone()]] {
+            let mut e = start(panel(false, false), &draw);
+            type_b(&mut e, 1, &draw);
+            // Refused twice: the second time is as the first.
+            for now in [2, 3] {
+                let mut acts = vec![Act::Edit(FIELD, true)];
+                acts.extend(more.clone());
+                let told = turn_doing(&mut e, now, input.clone(), acts, &draw);
+                assert!(told.contains(&Effect::Save(FIELD, text(66))));
+                assert_eq!(marked(&e), (Some(FIELD), true));
+                assert_eq!(held(&e), (Some(text(66)), Some((text(65), true))));
+                assert!(e.is_changed());
+            }
+            turn(&mut e, 4, key(Key::Escape), &draw);
+            assert_eq!(held(&e), (Some(text(65)), None));
+        }
+    }
+}
+
+/// What came of the field meanwhile is what Escape gives then, and once the panel has
+/// answered, the new value is what the field holds.
+#[test]
+fn a_refused_save_hears_news_and_an_answered_one_is_over() {
+    let draw = |_| three(true);
+    let before = |e: &Engine| e.edit().map(|it| it.before.clone());
+    let drawn = |letter| {
+        let mut view = three(true);
+        let all = view.fields.iter_mut();
+        all.for_each(|f| f.control = holding(letter).control);
+        Act::Follow(Box::new(view), false)
+    };
+    let edit = Act::Edit(FIELD, true);
+    let set = Act::Set(FIELD, text(67));
+    for (acts, holds) in [
+        (vec![drawn(67), edit.clone()], 67),
+        // The panel draws what was typed: that is no news.
+        (vec![drawn(66), edit.clone()], 65),
+        (vec![set, edit.clone()], 67),
+        (vec![Act::Show(StateId(1)), edit.clone()], 65),
+    ] {
+        let mut e = start(panel(false, false), &draw);
+        type_b(&mut e, 1, &draw);
+        turn_doing(&mut e, 2, key(Key::Enter), acts, &draw);
+        assert_eq!(before(&e), Some(text(holds)));
+    }
     let mut e = start(panel(false, false), &draw);
     type_b(&mut e, 1, &draw);
-    let acts = vec![Act::Edit(FIELD, true), Act::Put(FIELD, text(66))];
-    turn_doing(&mut e, 2, key(Key::Tab), acts, &draw);
-    assert_eq!(marked(&e), (Some(FIELD), true));
-    assert!(e.edit().is_some_and(|it| it.typed));
+    turn(&mut e, 2, key(Key::Enter), &draw);
+    turn(&mut e, 3, Input::Act(edit), &draw);
+    assert_eq!((before(&e), e.is_changed()), (Some(text(66)), false));
 }
 
 /// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the

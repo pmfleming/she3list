@@ -2,9 +2,9 @@
 
 use super::{
     Carried, Edit, Effect, Engine, FieldId, FieldKey, Focus, Goto, Label, Left, SAVE_MS, Say,
-    Selection, StateId, Text, Then, Tone, Value,
+    Selection, Sent, StateId, Text, Then, Tone, Value,
 };
-use crate::core::field::{Control, Took, Zone, copied};
+use crate::core::field::{Control, Field, Took, Zone, copied};
 use crate::core::ids::{KindId, OptionId};
 use crate::core::memory::OnItsWay;
 use crate::core::plain::is;
@@ -73,7 +73,8 @@ impl Engine {
     }
 
     /// Opens a field for editing. A switch only gets the marker. An edit
-    /// that is open elsewhere is left first. One that is open here goes on.
+    /// that is open elsewhere is left first. One that is open here goes on, and so
+    /// does one that the panel was told to save and has not answered yet.
     pub(super) fn enter(&mut self, place: usize) -> bool {
         if !self.is_ready(place) {
             return false;
@@ -95,22 +96,38 @@ impl Engine {
             self.edit = None;
             return true;
         }
-        let before = f.last_good();
-        let mixed = if f.mixed {
-            Some(f.control.value())
-        } else {
-            None
-        };
-        let typed = f.good.is_some();
         f.fresh = true;
         let effect = Effect::Editing(f.id);
-        self.edit = Some(Edit {
-            before,
-            mixed,
-            typed,
-        });
+        let new = opened(f);
+        self.edit = match self.take_sent(place) {
+            Some(edit) => Some(edit),
+            None => Some(new),
+        };
         self.out.push(effect);
         true
+    }
+
+    /// The edit of a field that the panel was told to save, if it has not answered.
+    fn take_sent(&mut self, place: usize) -> Option<Edit> {
+        let Some(s) = self.sent.take() else {
+            return None;
+        };
+        if s.place == place {
+            return Some(s.edit);
+        }
+        self.sent = Some(s);
+        None
+    }
+
+    /// The panel has answered, or it has said by itself what the field holds.
+    pub(super) fn forget_sent(&mut self, place: usize) {
+        let it = match &self.sent {
+            Some(s) => s.place == place,
+            None => false,
+        };
+        if it {
+            self.sent = None;
+        }
     }
 
     /// Opens a field again that is open. What was typed stays typed, and Escape
@@ -128,6 +145,7 @@ impl Engine {
 
     /// An edit that is open in this place gives way to a carried one.
     fn give_way(&mut self, place: usize) {
+        self.sent = None;
         if !is(self.field, place) {
             return;
         }
@@ -300,12 +318,11 @@ impl Engine {
                 return;
             }
         }
-        let before = edit.before.clone();
         if let Some(state) = f.leads_to {
             self.todo.push(Then::Go(Goto::State(state)));
         }
-        self.edit = None;
-        self.commit_from(place, Some(before));
+        let edit = self.edit.take();
+        self.commit_from(place, edit);
     }
 
     /// Saves the value of a field.
@@ -313,10 +330,9 @@ impl Engine {
         self.commit_from(place, None);
     }
 
-    /// Saves the value of a field; `before` is the value it had when it was
-    /// opened. Nothing is saved if it is wrong, or a mixed one that was not
-    /// touched.
-    fn commit_from(&mut self, place: usize, before: Option<Value>) {
+    /// Saves the value of a field, which was typed in this edit if it was typed.
+    /// Nothing is saved if it is wrong, or a mixed one that was not touched.
+    fn commit_from(&mut self, place: usize, edit: Option<Edit>) {
         let Some(f) = self.view.fields.get_mut(place) else {
             return;
         };
@@ -325,8 +341,8 @@ impl Engine {
         }
         if f.is_invalid() {
             if f.good.is_none() {
-                f.good = Some(match before {
-                    Some(v) => v,
+                f.good = Some(match edit {
+                    Some(e) => e.before,
                     None => f.control.value(),
                 });
             }
@@ -344,6 +360,8 @@ impl Engine {
         let owner = self.owner_of(zone);
         if !acts {
             self.memory.keep(owner, id, value.clone());
+        } else if let Some(edit) = edit {
+            self.sent = Some(Sent { place, edit });
         }
         if self.in_settings() && is(self.panel.only, id) {
             self.memory.only = shown_kind(&value);
@@ -370,6 +388,7 @@ impl Engine {
 
     /// The panel has seen a save: from now on it is on its way.
     pub(super) fn saved(&mut self, id: FieldId, place: usize, state: StateId, drawing: u32) {
+        self.forget_sent(place);
         if self.in_settings() && self.panel.hides {
             self.sift(true);
         }
@@ -640,6 +659,7 @@ impl Engine {
             return;
         }
         let Some(e) = &mut self.edit else {
+            self.learn_sent(place, now, mixed);
             return;
         };
         e.mixed = if mixed { Some(now.clone()) } else { None };
@@ -651,11 +671,37 @@ impl Engine {
         }
     }
 
+    /// The same for an edit that the panel was told to save and has not answered.
+    fn learn_sent(&mut self, place: usize, now: Value, mixed: bool) {
+        if !mixed && self.holds(place, &now) {
+            return;
+        }
+        if let Some(s) = &mut self.sent {
+            if s.place == place {
+                s.edit.mixed = if mixed { Some(now.clone()) } else { None };
+                s.edit.before = now;
+            }
+        }
+    }
+
     /// Resumes a carried edit, or tells the panel that it is gone.
     pub(super) fn resume_or_tell(&mut self, c: &Carried, waited: bool) {
         if !self.resume(c, waited) && c.draft != c.before {
             self.tell(Effect::DraftLost(c.field));
         }
+    }
+}
+
+/// The edit of a field that was just opened.
+fn opened(f: &Field) -> Edit {
+    Edit {
+        before: f.last_good(),
+        mixed: if f.mixed {
+            Some(f.control.value())
+        } else {
+            None
+        },
+        typed: f.good.is_some(),
     }
 }
 
@@ -676,7 +722,7 @@ pub(super) fn kind_value(only: Option<KindId>) -> Value {
 }
 
 /// What is said once a save is done.
-fn says_saved(f: &crate::core::field::Field, after: Option<Label>) -> Say {
+fn says_saved(f: &Field, after: Option<Label>) -> Say {
     if f.secret || f.control.is_note() {
         Say::Saved {
             after,
