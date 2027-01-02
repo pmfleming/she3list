@@ -584,10 +584,10 @@ fn tab_keeps_what_was_set_and_goes_on() {
             desk.keys(way).keys("enter").keys(set).keys(key);
             (desk.asked(), marked(&desk))
         };
-        assert_eq!(left("enter"), (vec![want.clone()], (Some(field), false)));
+        assert_eq!(left("enter"), (vec![want], (Some(field), false)));
         for key in ["tab", "shift-tab"] {
             let (asked, (at, _)) = left(key);
-            assert_eq!(asked, [want.clone()], "{field:?}, {key}");
+            assert_eq!(asked, [want], "{field:?}, {key}");
             assert_ne!(at, Some(field), "{field:?}, {key}");
         }
         assert_eq!(left("escape"), (vec![], (Some(field), false)));
