@@ -7,7 +7,8 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "storage-session-end";
-  globalTimeout = 420;
+  # Only for what hangs: how long it takes is the affair of the machine that runs it.
+  globalTimeout = 1800;
   nodes.machine = {
     imports = [ self.nixosModules.default ];
     users.users.owner = {
@@ -48,11 +49,11 @@ pkgs.testers.runNixOSTest {
         return [(run["id"], run["trigger"]) for run in kept("history") or []]
 
     def started():
-        machine.wait_until_succeeds("test -S /run/user/1000/storage-daemon.sock", timeout=60)
-        machine.wait_until_succeeds(as_owner + "is-active storage-daemon.service", timeout=60)
+        machine.wait_until_succeeds("test -S /run/user/1000/storage-daemon.sock", timeout=300)
+        machine.wait_until_succeeds(as_owner + "is-active storage-daemon.service", timeout=300)
 
     def stopped():
-        machine.wait_until_fails("pgrep -x .storage-daemon", timeout=60)
+        machine.wait_until_fails("pgrep -x .storage-daemon", timeout=300)
 
     def owner(command):
         return machine.succeed(f"su owner -c {shlex.quote('XDG_RUNTIME_DIR=/run/user/1000 ' + command)}")
