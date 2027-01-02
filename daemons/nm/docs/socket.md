@@ -4,7 +4,7 @@ The messages are the crate [`nm-api`](../../../api/README.md) in `api/nm`. Its t
 
 A parameter that breaks a rule is refused with `Invalid`, which names the field and the rule, before anything is done. Whatever NetworkManager says comes back as a [`Problem`](../../../api/nm/src/refusals.rs), and an operation that fails ends with the same `Problem` in a `Failure`. An answer that got lost does not say that nothing happened.
 
-`NoNetworkManager` is said only when nobody answered: NetworkManager does not run, was not started, or gave no answer in time. When it did answer and said no, that is another thing: `NotAllowed`, `NotFound` for what is not there any more, or what the list of problems has. A no that is none of these is `Failed` with a `ticket`. Its name and its words are in the journal under that ticket, as an error.
+`NoNetworkManager` is said when nobody answered: NetworkManager does not run, was not started, or gave no answer in time. It is also said when NetworkManager answers that it is stopping. Waiting helps with all of these. When it did answer and said no, that is another thing: `NotAllowed`, `NotFound` for what is not there any more, or what the list of problems has. A no that is none of these is `Failed` with a `ticket`, and so is an answer that cannot be read: NetworkManager is there, and waiting would not help. What it said is in the journal under that ticket, as an error. `NotFound` can also come from a NetworkManager that does not have the method or the interface at all, because that has the same name as an object that has gone. The journal has a warning for it.
 
 ## Operations
 
@@ -14,6 +14,10 @@ To stop watching does not end an operation. `operation.cancel` does, and the las
 
 `operation.status` says to the connection that began an operation whether it is `Running` or `Finished`, for a connect with the last state. The end of a connect is kept for five minutes, in memory and for that connection only. It is `Unknown` after that, after the daemon has started again, and to everybody else. Of the other operations no end is kept. See [what a connect promises](../contracts/wifi-connect-recovery.md).
 
+## What has ended already
+
+A connection can end by itself in the moment before somebody ends it. `wifi.disconnect`, `vpn.disconnect` and `hotspot.stop` then say `Noop`, as they do when there was nothing to end. `network.deactivate` names one connection and has no such word: it refuses with `NotFound`, as it does a moment later.
+
 ## Scan scheduling
 
 NetworkManager limits how often it scans, so the daemon owns one scheduler per Wi-Fi device rather than letting each caller ask independently:
@@ -21,7 +25,7 @@ NetworkManager limits how often it scans, so the daemon owns one scheduler per W
 - `wifi.scan` and refreshes of the cache share one scan per device. Who comes while one runs waits for its results.
 - Before a scan the daemon waits out NetworkManager's interval, measured from whichever is more recent: the device's `LastScan` (CLOCK_BOOTTIME) or the daemon's own previous request for that device. A scan is complete when `LastScan` is at least as late as the request, so an unrelated scan during the wait cannot falsely complete it.
 - A rejection that passes, such as `Scanning not allowed immediately following previous scan` or `Device.NotAllowed`, is tried again within the time of the caller. Any other, such as a missing permission, fails immediately.
-- A scan that cannot run in the time of the caller ends with `Failed` and `TimedOut` if the call was `strict`. Otherwise its states carry a `warning`, and it completes with the access points that NetworkManager knows.
+- A scan that cannot run in the time of the caller ends with `Failed` if the call was `strict`: with `WifiUnavailable` when NetworkManager turned it down all that time because the Wi-Fi device was not ready, and with `TimedOut` otherwise. Without `strict` its states carry a `warning`, and it completes with the access points that NetworkManager knows.
 - Cancelling is looked at while waiting for the interval and for the scheduler. To cancel one scan does not cancel those that joined it: they take the scheduler again within their own time.
 
 The interval, retry delay and poll granularity are values of the build, in [`config/timeouts.conf`](../config/timeouts.conf).
@@ -115,7 +119,7 @@ With a key the daemon may try the best access point and one other of the same SS
 
 The steps are `AlreadyActive → SavedProfile → CreateProfile → Rescan → Verify`. One scan is allowed for a network that is not seen. A profile that the connect made is deleted when it fails. What counts as connected is the active connection that NetworkManager named, so an older connection that comes back is recognised as a failure at once. The SSID has to be exact; BSSID and access point are wishes that are logged, because NetworkManager may roam.
 
-A connect has one of four ends: `Connected`, `Failed`, `Cancelled` and `Lost`. `Lost` is one whose NetworkManager went away or began anew. Nobody cancelled it, and the daemon does not know what became of it: read how things are now, and ask the person before you connect again. Whoever ended a connect first gives it its end, so one that a person cancelled just before stays `Cancelled`. A wrong password that was found on the way is remembered whichever end it was, and the same one for the same network is refused with `RetryLater` for a while.
+A connect has one of four ends: `Connected`, `Failed`, `Cancelled` and `Lost`. `Lost` is one whose NetworkManager went away or began anew. Nobody cancelled it, and the daemon does not know what became of it: read how things are now, and ask the person before you connect again. A cancellation, the time limit and the loss of NetworkManager each ask a connect to end, and the first of them that the daemon notices gives it its end. So one that a person cancelled just before stays `Cancelled`, and `timed_out` is set only when the time limit was the first. A wrong password that was found on the way is remembered when the connect failed or was cancelled, and not when it was lost; the same one for the same network is refused with `RetryLater` for a while.
 
 Cancelling wakes what waits and asks NetworkManager to end the activation. Before that the daemon reads the profile of the active connection, and only if its SSID is exactly that of the cancelled connect does it end this one object. If NetworkManager has brought another connection back in the meantime, nothing is ended.
 

@@ -493,6 +493,7 @@ impl Why for Problem {
             Self::NoSuchBand { requested, .. } => {
                 return format!("The network is not there on {}.", band(*requested));
             }
+            Self::WifiUnavailable => "The Wi-Fi device is not available.",
             Self::SavedNotApplied => {
                 "It is saved, and the connection that is active goes on without it."
             }
