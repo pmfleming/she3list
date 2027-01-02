@@ -340,7 +340,9 @@ and `leftovers_left_out` says how many more there are; a cleanup takes the owner
 - `Request`: it is of an agent session, and waits for a person who names its `owner`;
 - `Unpinning`: the place where it was is pinned, or something in it or around it is, and no
   cleanup touches it until the pin is gone;
-- `Place`: it is not what was measured, or nobody had compared it yet, and its old place is
+- `Place`: it is not what was measured, nobody had compared it yet, or it was compared and was
+  not to go after all (an agent session that was in use when it was looked at after the move, a
+  cache whose lock was replaced, a single file when the cleanup stopped); and its old place is
   taken or not known. The daemon never deletes it. It goes back when it can, which is tried at
   every start and after every piece of work; a person can move or delete it where it is. The
   journal says it once for as long as the daemon runs;
