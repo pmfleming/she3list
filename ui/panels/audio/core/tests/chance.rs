@@ -447,7 +447,6 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
     // audio.level.other
     if let Some(hand) = m.hand {
         prop_assert_eq!(Some(hand.id), m.chosen);
-        prop_assert!(hand.level <= 100 || !hand.moved);
         prop_assert!(hand.typed.is_none_or(|typed| typed <= 100));
         prop_assert!(!m.is_deaf());
     }
@@ -1082,6 +1081,13 @@ proptest! {
                     prop_assert!(is_meant || to <= last + LEAP, "{last} to {to}: {ask:?}");
                 }
                 last = Some(ask.clone());
+            }
+            // audio.level.range: above 100% is only what something else has told. No key and no
+            // pointer leads there.
+            if let Some(hand) = m.hand.filter(|it| it.level > 100) {
+                let was = then.hand.filter(|it| it.id == hand.id).map(|it| it.level);
+                let is_told = m.told_level(hand.id) == Some(hand.level);
+                prop_assert!(was == Some(hand.level) || is_told, "{was:?}: {hand:?}");
             }
             // audio.level.hand
             if let (Event::News(_), Some(hand)) = (event, before.hand)

@@ -1741,6 +1741,49 @@ fn a_level_that_others_made_much_quieter_is_marked_as_a_jump() {
     assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![], Some(20)));
 }
 
+/// `audio.level.range`, `audio.level.leap`: while such a jump waits, something else goes above
+/// 100%. The bright wave stands at 100%, for that is heard, and the dashed one where the keys
+/// were. The panel asks for nothing by itself, and for no more than 100% with any key.
+#[test]
+fn a_jump_waits_while_others_go_above_100() {
+    let above = || {
+        let mut desk = Desk::open();
+        desk.keys("right alt-t down").wait(300);
+        for level in [20, 101] {
+            desk.change(|it| it.of("speaker").level = Some(level));
+        }
+        desk.wait(2000);
+        assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![80], Some(101)));
+        assert_eq!(desk.says(), "Enter sets 80%");
+        let fan = desk.look(|it| {
+            let audio = it.panel();
+            audio.fan(audio.model.this().unwrap(), LEVEL)
+        });
+        assert_eq!((fan.share, fan.typed), (Some(1.), Some(0.8)));
+        desk
+    };
+    let cases: [(&str, &[u32], u32); 7] = [
+        ("enter", &[80], 80),
+        ("tab", &[80], 80),
+        ("escape", &[], 101),
+        ("right", &[85], 85),
+        ("left", &[75], 75),
+        ("end", &[100], 100),
+        ("backspace backspace enter", &[], 101),
+    ];
+    for (keys, asked, level) in cases {
+        let mut desk = above();
+        desk.keys(keys).wait(300);
+        let now = (desk.levels(), desk.level(SPEAKER));
+        assert_eq!(now, (asked.to_vec(), Some(level)), "{keys}");
+    }
+    // The pointer takes the bright wave and lets go: it stays as it is.
+    let mut desk = above();
+    let most = desk.wave(100);
+    desk.press(LEVEL, most).wait(300);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![], Some(101)));
+}
+
 #[test]
 fn a_typed_level_is_asked_for_only_with_enter() {
     let mut desk = Desk::open();

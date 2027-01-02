@@ -352,6 +352,22 @@ fn a_level_that_others_made_much_quieter_waits() {
     assert_eq!(state(&m), (45, Some(80), true));
     tell(&mut m, 5, to(60));
     assert_eq!(state(&m), (60, Some(80), false));
+    // It may go above 100%. That is heard, and not asked for: Enter sets what waits, and if the
+    // digits of that are taken back, nothing.
+    let above = || {
+        let mut m = lowered(true, 20);
+        assert_eq!(tell(&mut m, 4, to(101)), Turn::nothing());
+        assert_eq!(state(&m), (101, Some(80), false));
+        m
+    };
+    assert_eq!(level_of(&keep(&mut above())), 80);
+    assert_eq!(give_back(&mut above()).asks, []);
+    let mut m = above();
+    for typed in [Some(8), None] {
+        assert_eq!(key(&mut m, LevelKey::Back), Turn::nothing());
+        assert_eq!(state(&m), (101, typed, false));
+    }
+    assert_eq!(keep(&mut m).asks, []);
     // A level that is on its way is not taken for what is heard.
     let mut m = panel_of(to(85));
     m.take(at(0));
