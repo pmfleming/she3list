@@ -2,7 +2,7 @@ use super::{
     AccountKey, KEY_TYPE, Kept, Keyring,
     made_up::{Owner, Store},
 };
-use crate::{identity::DeviceIdentityRegistry, test_bus::Bus};
+use crate::{identity::DeviceIdentityRegistry, task::Stopping, test_bus::Bus};
 use bt_api::{
     model::Keyring as Seen,
     refusals::{NotOpened, Trouble},
@@ -197,6 +197,28 @@ async fn a_locked_keyring_is_waited_for() {
     rig.nobody_was_asked();
 }
 
+/// It is opened with little time left. Whoever waits hears of it, and does not find out at the
+/// next look, when it is too late.
+#[tokio::test]
+async fn a_keyring_that_opens_just_in_time_is_in_time() {
+    let mut rig = Rig::new();
+    let keyring = Arc::get_mut(&mut rig.keyring).unwrap();
+    keyring.between_looks = Duration::from_secs(60);
+    rig.store.kept().locked = true;
+    let service = rig.serve().await;
+    rig.watch().await;
+    rig.is(Seen::Locked).await;
+    let waits = tokio::sync::Notify::new();
+    let end = Instant::now() + Duration::from_secs(10);
+    let opened = rig.keyring.opened(end, || waits.notify_one());
+    let unlocks = async {
+        waits.notified().await;
+        rig.store.lock(&service, false).await;
+    };
+    let (opened, ()) = tokio::join!(opened, unlocks);
+    opened.unwrap();
+}
+
 /// Who waits for it is told why, and not for longer than it wants to wait.
 #[tokio::test]
 async fn the_wait_ends_with_the_reason() {
@@ -239,7 +261,8 @@ async fn a_window_that_nobody_answers_is_taken_away() {
     rig.is(Seen::Locked).await;
     let late = Err(Refused::Said(NotOpened::Late));
     // Two at once have one window and one answer.
-    let (one, other) = tokio::join!(rig.keyring.open(), rig.keyring.open());
+    let goes_on = Stopping::default();
+    let (one, other) = tokio::join!(rig.keyring.open(&goes_on), rig.keyring.open(&goes_on));
     assert_eq!((one, other), (late.clone(), late));
     assert_eq!(
         (rig.store.done("Prompt"), rig.store.done("Dismiss")),
@@ -249,9 +272,9 @@ async fn a_window_that_nobody_answers_is_taken_away() {
 
     // The next one is another window. Then the keyring is open, and needs none.
     rig.store.kept().owner = Owner::TypesThePassword;
-    rig.keyring.open().await.unwrap();
+    rig.keyring.open(&goes_on).await.unwrap();
     assert_eq!(rig.keyring.seen(), Seen::Open);
-    rig.keyring.open().await.unwrap();
+    rig.keyring.open(&goes_on).await.unwrap();
     assert_eq!(
         (rig.store.done("Prompt"), rig.store.done("Dismiss")),
         (2, 1)

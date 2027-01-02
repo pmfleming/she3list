@@ -12,6 +12,7 @@ use zbus::{
     message::Header, object_server::SignalEmitter,
 };
 
+const NAME: &str = "org.freedesktop.secrets";
 const ROOT: &str = "/org/freedesktop/secrets";
 const COLLECTION: &str = "/org/freedesktop/secrets/collection/made_up";
 /// Where new secrets do not go.
@@ -66,6 +67,11 @@ pub struct Kept {
     pub repeats: bool,
     /// It answers nobody.
     pub silent: bool,
+    /// It goes as soon as it has said which window would open it. If there is another one, that
+    /// has its place then.
+    pub goes: bool,
+    /// It finds nothing while it is locked.
+    pub blind: bool,
     /// How long it takes to say which collection is the default.
     pub slow: Duration,
     sessions: Vec<String>,
@@ -124,7 +130,8 @@ impl Store {
         kept.done.iter().filter(|it| **it == what).count()
     }
 
-    /// Runs the service, until the connection is closed.
+    /// Runs the service, until the connection is closed. If there is one already, this one has
+    /// its place as soon as that is gone.
     pub async fn serve(&self, bus: connection::Builder<'_>) -> Connection {
         let connection = bus
             .serve_at(ROOT, Service(self.clone()))
@@ -136,10 +143,7 @@ impl Store {
         for number in numbers {
             self.show(&connection, number).await;
         }
-        connection
-            .request_name("org.freedesktop.secrets")
-            .await
-            .unwrap();
+        connection.request_name(NAME).await.unwrap();
         connection
     }
 
@@ -273,8 +277,18 @@ impl Service {
         Ok(read.map(|(path, value)| (path, secret(value))).collect())
     }
 
-    fn unlock(&self, items: Vec<OwnedObjectPath>) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
+    async fn unlock(
+        &self,
+        items: Vec<OwnedObjectPath>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
         assert_eq!(items, [path(COLLECTION)]);
+        let goes = self.0.kept().goes;
+        if goes {
+            let server = connection.object_server();
+            server.remove::<Prompt, _>(PROMPT).await.unwrap();
+            connection.release_name(NAME).await.unwrap();
+        }
         let mut kept = self.0.kept();
         kept.done.push("Unlock");
         if kept.locked {
@@ -296,7 +310,11 @@ struct Collection(Store, &'static str);
 #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
 impl Collection {
     fn search_items(&self, attributes: HashMap<String, String>) -> Vec<OwnedObjectPath> {
-        let (mut all, locked) = self.0.kept().search(&attributes, Some(self.1));
+        let kept = self.0.kept();
+        if kept.blind && kept.locked {
+            return vec![];
+        }
+        let (mut all, locked) = kept.search(&attributes, Some(self.1));
         all.extend(locked);
         all
     }

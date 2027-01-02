@@ -227,7 +227,8 @@ impl Handler for BluetoothDaemon {
     }
 
     async fn open_keyring(&self, (): (), _: Asker) -> Answer<(), NotOpened> {
-        self.change(self.keyring.open()).await
+        // It ends the wait itself when the daemon stops: there may be a window to take away.
+        self.keyring.open(&self.stopping).await
     }
 
     async fn file_service(&self, (): (), _: Asker) -> Answer<FileService, Never> {

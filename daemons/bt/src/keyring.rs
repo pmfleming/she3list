@@ -43,7 +43,7 @@ use zbus::{
     message::Type as MessageType,
 };
 
-use crate::identity::DeviceIdentityRegistry;
+use crate::{identity::DeviceIdentityRegistry, task::Stopping};
 
 const SERVICE: &str = "org.freedesktop.secrets";
 const ROOT: &str = "/org/freedesktop/secrets";
@@ -128,6 +128,7 @@ pub(crate) struct Keyring {
     /// What comes of the window that is there.
     window: Mutex<Option<Window>>,
     window_limit: Duration,
+    between_looks: Duration,
     changes: broadcast::Sender<()>,
 }
 
@@ -191,6 +192,17 @@ struct Item {
     locked: bool,
 }
 
+/// How the wait for the window of the keyring ended.
+enum End {
+    Closed,
+    /// The keyring was opened in another way.
+    NotNeeded,
+    Late,
+    /// The daemon stops.
+    Stops,
+    Failed(anyhow::Error),
+}
+
 /// What became of the wish to delete a key.
 #[derive(PartialEq)]
 enum Deleted {
@@ -216,6 +228,7 @@ impl Keyring {
             waiting: AtomicUsize::new(0),
             window: Mutex::default(),
             window_limit: WINDOW_LIMIT,
+            between_looks: WAIT,
             changes,
         }
     }
@@ -376,16 +389,22 @@ impl Keyring {
                     "the keyring cannot take a key of Fast Pair in time",
                 ));
             }
-            tokio::time::sleep_until(end.min(Instant::now() + WAIT)).await;
+            let next = end.min(Instant::now() + self.between_looks);
+            tokio::select! {
+                () = tokio::time::sleep_until(next) => {}
+                // There may be less time left than until the next look.
+                () = self.is_open() => {}
+            }
         }
     }
 
     /// Lets its owner open it, in a window of its own. Returns when it is open. There is one
-    /// window at a time, and whoever comes while it is there waits for that one.
+    /// window at a time, and whoever comes while it is there waits for that one. When the daemon
+    /// is `stopping`, the window goes: nobody would be there who knows of it.
     ///
     /// # Errors
     /// It is not open, and why.
-    pub(crate) async fn open(&self) -> Answer<(), NotOpened> {
+    pub(crate) async fn open(&self, stopping: &Stopping) -> Answer<(), NotOpened> {
         let (mine, mut told) = {
             let mut window = self.the_window();
             match window.clone().filter(|it| it.has_changed().is_ok()) {
@@ -398,7 +417,7 @@ impl Keyring {
             }
         };
         if let Some(tell) = mine {
-            let answer = self.ask_its_owner().await;
+            let answer = self.ask_its_owner(stopping).await;
             tell.send_replace(Some(answer.clone()));
             return answer;
         }
@@ -408,55 +427,71 @@ impl Keyring {
         answer.unwrap_or(Err(Refused::Unknown(Unknown::Unconfirmed)))
     }
 
+    /// Returns when there is no window that the daemon has asked for.
+    pub(crate) async fn has_no_window(&self) {
+        let window = self.the_window().clone();
+        if let Some(mut told) = window {
+            while told.changed().await.is_ok() {}
+        }
+    }
+
     fn the_window(&self) -> MutexGuard<'_, Option<Window>> {
         self.window.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    async fn ask_its_owner(&self) -> Answer<(), NotOpened> {
-        let asked = {
+    async fn ask_its_owner(&self, stopping: &Stopping) -> Answer<(), NotOpened> {
+        let asked = stopping.unless(async {
             let mut line = self.line.lock().await;
             let asked = within(line.unlock()).await;
             // It may be open already, or away since the last look.
             self.look_with(&mut line, false).await;
             asked
+        });
+        let window = match asked.await {
+            None => return Err(Refused::Unknown(Unknown::Unconfirmed)),
+            Some(Ok(window)) => window,
+            Some(Err(_)) if self.seen() == Seen::Away => {
+                return Err(Refused::Said(NotOpened::Away));
+            }
+            Some(Err(error)) => return Err(refusal(error)),
         };
-        let window = match asked {
-            Ok(window) => window,
-            Err(_) if self.seen() == Seen::Away => return Err(Refused::Said(NotOpened::Away)),
-            Err(error) => return Err(refusal(error)),
-        };
-        let mut late = false;
+        let mut why = NotOpened::Dismissed;
         if let Some((session, prompt)) = window {
             tracing::info!("the keyring asks its owner for the password");
-            let shown = session.shows(&prompt);
-            let ended = tokio::time::timeout(self.window_limit, async {
-                tokio::select! {
-                    biased;
-                    ended = shown => ended,
-                    // In another way, and then the window is of no use.
-                    () = self.is_open() => Ok(false),
-                }
-            });
-            let ended = ended.await;
-            late = ended.is_err();
-            if !matches!(ended, Ok(Ok(true))) {
+            let ended = tokio::select! {
+                biased;
+                () = stopping.begun() => End::Stops,
+                ended = session.shows(&prompt) => ended.map_or_else(End::Failed, |()| End::Closed),
+                () = self.is_open() => End::NotNeeded,
+                () = tokio::time::sleep(self.window_limit) => End::Late,
+            };
+            if !matches!(ended, End::Closed) {
                 session.dismiss(&prompt).await;
             }
-            if let Ok(Err(error)) = ended {
-                tracing::warn!(error = %format!("{error:#}"), "the window of the keyring did not come");
-                self.look(false).await;
-                return Err(match self.seen() {
-                    Seen::Away => Refused::Said(NotOpened::Away),
-                    _ => refusal(error),
-                });
+            if let End::Stops = ended {
+                return Err(Refused::Unknown(Unknown::Unconfirmed));
             }
             self.look(false).await;
+            let same = {
+                let line = self.line.lock().await;
+                let now = line.session.as_ref();
+                now.is_some_and(|it| it.owner == session.owner)
+            };
+            match ended {
+                // The window went with the one that it belonged to.
+                _ if !same => why = NotOpened::Away,
+                End::Late => why = NotOpened::Late,
+                End::Failed(error) if self.seen() == Seen::Locked => {
+                    tracing::warn!(error = %format!("{error:#}"), "the window of the keyring did not come");
+                    return Err(refusal(error));
+                }
+                _ => {}
+            }
         }
         let why = match self.seen() {
             Seen::Open => return Ok(()),
             Seen::Away => NotOpened::Away,
-            Seen::Locked if late => NotOpened::Late,
-            Seen::Locked => NotOpened::Dismissed,
+            Seen::Locked => why,
         };
         tracing::info!(?why, "the keyring was not opened");
         Err(Refused::Said(why))
@@ -870,8 +905,8 @@ impl Session {
     }
 
     /// Shows this window, and returns when it is closed. Whether the keyring is open then, it
-    /// says itself. `true`: nothing is left of the window.
-    async fn shows(&self, prompt: &ObjectPath<'_>) -> Result<bool> {
+    /// says itself. Nothing is left of the window then.
+    async fn shows(&self, prompt: &ObjectPath<'_>) -> Result<()> {
         let completed = MatchRule::builder()
             .msg_type(MessageType::Signal)
             .sender(self.owner.as_str())
@@ -889,7 +924,7 @@ impl Session {
             _ = completed.next() => {}
             _ = owners.next() => {}
         }
-        Ok(true)
+        Ok(())
     }
 
     async fn dismiss(&self, prompt: &ObjectPath<'_>) {

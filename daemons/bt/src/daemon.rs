@@ -224,6 +224,8 @@ async fn serve(
     // First nobody can ask for more, and the calls that are still being answered end. The
     // operations end too, and what the daemon does with BlueZ by itself.
     stopping.begin();
+    // The window of the keyring would stay without the daemon, and with nobody who waits for it.
+    within(QUICK, "the window of the keyring", keyring.has_no_window()).await;
     // Not dropped but closed: what is exported on it holds it too.
     let closed = within(QUICK, "the session bus", connection.clone().close()).await;
     if let Some(Err(error)) = closed {

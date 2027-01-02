@@ -167,6 +167,55 @@ async fn a_window_that_nobody_answers_holds_up_nobody() {
     kill_process(Pid::from_child(&story.daemon.0), Signal::TERM).unwrap();
     let unconfirmed = Err(Refused::Unknown(Unknown::Unconfirmed));
     assert_eq!(asked.answer().await.unwrap(), unconfirmed);
+    until("the window is gone", async || store.done("Dismiss") == 2).await;
+}
+
+/// Another keyring takes its place while the window is there, or before it comes. The window was
+/// not closed by anybody.
+#[tokio::test]
+async fn a_keyring_that_is_another_one_now_was_away() {
+    let mut story = Story::begins().await;
+    let store = Store::default();
+    store.kept().locked = true;
+    let first = store.serve(story.bus.builder()).await;
+    story.until_state(|it| it.keyring == Keyring::Locked).await;
+    let away = Err(Refused::Said(NotOpened::Away));
+
+    let mut asked = story.caller.ask::<OpenKeyring>(&()).await.unwrap();
+    until("the window", async || store.done("Prompt") == 1).await;
+    let _second = store.serve(story.bus.builder()).await;
+    first.close().await.unwrap();
+    assert_eq!(asked.answer().await.unwrap(), away);
+
+    let _third = store.serve(story.bus.builder()).await;
+    store.kept().goes = true;
+    let answer = answer::<OpenKeyring>(&mut story.caller, &()).await;
+    assert_eq!(answer, away);
+    assert_eq!(story.state().await.keyring, Keyring::Locked);
+}
+
+/// Several keys of a device, or one that is locked by itself: the device is given none, and why is
+/// said.
+#[tokio::test]
+async fn a_key_that_is_in_the_way_has_its_word() {
+    let mut story = Story::begins().await;
+    let lantern = story.device(LANTERN).await;
+    let store = Store::default();
+    store.put(&[SCHEMA, ("device", &lantern)], &[4; 16]);
+    store.lock_only("device", &lantern, true);
+    for why in [Trouble::KeyLocked, Trouble::SeveralKeys] {
+        let keyring = store.serve(story.bus.builder()).await;
+        story.until_state(|it| it.keyring == Keyring::Open).await;
+        let provision = DeviceOperation::ProvisionFastPair {
+            anti_spoofing_public_key: Some(PUBLIC_KEY.into()),
+        };
+        let refused = ends(&mut story.caller, &lantern, provision).await;
+        assert_eq!(refused.stage, Stage::Failed(Fault::Said(why)));
+        let another = [SCHEMA, ("device", &lantern), ("more", "of it")];
+        store.put(&another, &[4; 16]);
+        keyring.close().await.unwrap();
+        story.until_state(|it| it.keyring == Keyring::Away).await;
+    }
 }
 
 /// A locked keyring does not hold up the removal. What is still to be done is told.
