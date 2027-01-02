@@ -32,7 +32,7 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       (root + "/Cargo.lock")
       (root + "/lenses/tv/crates")
-      (root + "/daemons/clip/vendor")
+      (root + "/daemons/bt/vendor")
     ];
   };
   postUnpack = "cp ${alone} source/Cargo.toml";

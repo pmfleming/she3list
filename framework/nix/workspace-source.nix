@@ -21,8 +21,8 @@ let
     "shelllist-hyprland"
     "shelllist-search"
   ];
-  # Patched third-party crates; see daemons/clip/vendor/README.md.
-  vendor = root + "/daemons/clip/vendor";
+  # Patched third-party crates; see daemons/bt/vendor/README.md.
+  vendor = root + "/daemons/bt/vendor";
   manifests = folder: fileset.fileFilter (file: file.name == "Cargo.toml") (root + "/${folder}");
 in
 rec {
@@ -44,8 +44,8 @@ rec {
     # Registry crates compile against these patched crates, so the dependency
     # build needs their real public API rather than stubs.
     extraDummyScript = ''
-      mkdir -p $out/daemons/clip
-      cp -R --no-preserve=mode ${vendor} $out/daemons/clip/vendor
+      mkdir -p $out/daemons/bt
+      cp -R --no-preserve=mode ${vendor} $out/daemons/bt/vendor
     '';
   };
 

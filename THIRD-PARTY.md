@@ -21,6 +21,7 @@ Only the GeoClue files carry a notice of their own; the Hypridle, Satty and Netw
 
 | Files | From | Licence |
 |---|---|---|
+| `daemons/bt/vendor/dbus-tokio` | The crate `dbus-tokio` 0.7.6, © 2014-2018 David Henningsson and others, with [one line changed](daemons/bt/vendor/README.md) | Apache-2.0 or MIT, both beside it |
 | `daemons/bar/protocols/ext-idle-notify-v1.xml` | Wayland protocol, © 2015 Martin Gräßlin, © 2022 Simon Ser | MIT, in the file |
 | `daemons/bar/protocols/hyprland-lock-notify-v1.xml` | Hyprland protocol, © 2025 Maximilian Seidler | BSD-3-Clause, in the file |
 | `ui/platform/protocols/hyprland-focus-grab-v1.xml` | Hyprland protocol, © 2024 outfoxxed | BSD-3-Clause, in the file |

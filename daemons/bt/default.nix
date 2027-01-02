@@ -22,10 +22,12 @@
       ./src
       ./packaging/systemd/bt-daemon.service
       ./test_support
+      ./tests/bus_library.rs
       ./tests/in_process
       ./tests/made_up
       ./tests/socket
       ./tests/startup_signal.rs
+      ./vendor
       ../../api/bt
     ];
     nativeBuildInputs = with pkgs; [
