@@ -107,7 +107,8 @@ player.
 **Second tab, F7, on the bar.** *Keep on bar* (Alt I) and *Buttons*: whether the two
 side buttons on the bar go from piece to piece or by 30 seconds. *Automatic* takes
 pieces for music and 30 seconds for everything else. Each choice is drawn as the bar
-would look.
+would look. Enter, Tab and Shift Tab keep what is chosen. While something else is under way it
+stays in the hand, and the line says what that is.
 
 Alt I in the narrow list first opens this tab and says what the key does. A second
 press does it.
@@ -128,8 +129,12 @@ Nothing jumps while a place is chosen.
 | Backspace | Takes the last digit back |
 | the hand | Moves the mark. Letting go leaves it there. Pulled far off the line, the mark goes back. |
 | Alt R, Alt F | Move the mark by 30 seconds |
-| Enter | Jumps |
-| Escape, Tab, anything else | Nothing jumps |
+| Enter, Tab, Shift Tab | Jumps. Tab then goes on to the next field as everywhere, and the line of time is the only one on its tab. |
+| Escape, anything else | Nothing jumps |
+
+A place that nobody has moved is no jump. One that is chosen while something else is under way
+waits for its turn. Only if a pause waits there already, the place stays in the hand, and the
+line says why.
 
 If another piece begins meanwhile, the choice is dropped and the line says so.
 
@@ -142,6 +147,9 @@ If another piece begins meanwhile, the choice is dropped and the line says so.
 | Show short sounds | on | Off: only a search finds them |
 | Short is up to | 10 s | 1 to 60 seconds |
 | Media keys | | To read: what the three media keys do now |
+
+Enter, Tab and Shift Tab keep a number that was typed, and Tab goes on to the next field. While
+something else is under way it stays in the hand, and the line says what that is.
 
 The second tab, F1, has the messages of the panel since it started.
 
@@ -279,7 +287,7 @@ tried on random events in `core/tests/chance.rs`.
 | `media.stop.next` | A pause is never refused because something else is under way: it is next. | |
 | `media.stop.truth` | "Paused" is said only when the daemon has told it. | |
 | `media.unsure.kept` | What was not confirmed stays marked so until the daemon tells it. | |
-| `media.jump.enter` | Choosing a place asks nothing of the player; only Enter does. | P |
+| `media.jump.enter` | Choosing a place asks nothing of the player; only Enter, Tab and Shift Tab do, and only for a place that was moved. | P |
 | `media.jump.inside` | A jump leads to a place in the piece, and never to its very end. | P |
 | `media.jump.piece` | A jump that was meant for one piece never happens in another. | P |
 | `media.end.sure` | Everything that is under way comes to an end, also when no answer comes. | P |

@@ -140,7 +140,7 @@ fn main() {
         eprintln!("portal launch: {error:#}");
         "failed"
     });
-    println!("{}", serde_json::json!({"outcome":outcome}));
+    println!("{outcome}");
 }
 
 #[cfg(test)]

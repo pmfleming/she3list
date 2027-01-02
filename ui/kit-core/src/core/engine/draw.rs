@@ -71,6 +71,7 @@ impl Engine {
         self.drawing = self.drawing.wrapping_add(1);
         self.field = None;
         self.edit = None;
+        self.sent = None;
         self.pointed = None;
         self.hush();
         self.lent = false;

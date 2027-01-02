@@ -81,14 +81,13 @@ not a successful match.
 Check the running adapter, without requesting secrets or changing a profile:
 
 ```sh
-busctl --user --json=short call org.laufan.NmDaemon /org/laufan/NmDaemon \
-  org.laufan.NmDaemon2 Call ss wifi.secret.capabilities '{}' |
-  jq -e '.data[0] | fromjson | .ok and .data.secret_agent.registered
-    and .data.secret_agent.storage.provider == "networkmanager"'
-nm-daemon --direct wifi status |
-  jq '{ok, active: .data.status.active, interface: .data.status.device_iface}'
+nm-daemon debug logs --since 5 --grep "registered NetworkManager SecretAgent"
+nm-daemon wifi status
 nmcli -g STATE,CONNECTIVITY general status
 ```
+
+The first has to print a line of the daemon that runs now: NetworkManager knows it and
+will ask it for secrets.
 
 Require the original active network to recover, not merely an active systemd
 unit. Inspect bounded service logs if registration or connectivity fails; do not

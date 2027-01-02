@@ -1,6 +1,7 @@
 //! What the daemon does with the types of its messages. The types are in `nm-api`, which
 //! describes and does not calculate.
-use anyhow::{Result, bail};
+use anyhow::Result;
+use shelllist_daemon_core::socket::Secret;
 
 use super::*;
 
@@ -220,9 +221,11 @@ impl WifiSharePayloadExt for WifiSharePayload {
             id: profile.id.clone(),
             ssid: profile.ssid.clone(),
             auth_type: Some(auth_type.to_string()),
-            qr_payload: svg.as_ref().map(|_| payload),
-            password: svg.as_ref().and(password.map(str::to_owned)),
-            qr_svg: svg,
+            qr_payload: svg.as_ref().map(|_| Secret::new(payload)),
+            password: svg
+                .as_ref()
+                .and(password.map(|it| Secret::new(it.to_owned()))),
+            qr_svg: svg.map(Secret::new),
             version: None,
         }
     }
@@ -284,7 +287,7 @@ impl SecretFlagsExt for SecretFlags {
 pub(crate) trait WifiConnectTargetExt: Sized {
     fn ssid_bytes(&self) -> &[u8];
     fn has_specific_ap(&self) -> bool;
-    fn validate(&self) -> Result<()>;
+    fn validate(&self, operation: ErrorOperation) -> Result<()>;
 }
 
 impl WifiConnectTargetExt for WifiConnectTarget {
@@ -296,12 +299,18 @@ impl WifiConnectTargetExt for WifiConnectTarget {
         self.ap_path.is_some() || self.bssid.is_some()
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, operation: ErrorOperation) -> Result<()> {
         if self.hidden && self.bssid.is_none() && Bssid::fits(self.ssid.as_str()) {
-            bail!(
-                "hidden Wi-Fi target must be an SSID, but '{}' looks like a BSSID",
-                self.ssid
-            );
+            return Err(DomainError::validation(
+                operation,
+                field_name!("target.ssid"),
+                Rule::Form,
+                format!(
+                    "hidden Wi-Fi target must be an SSID, but '{}' looks like a BSSID",
+                    self.ssid
+                ),
+            )
+            .into());
         }
         Ok(())
     }
@@ -390,6 +399,6 @@ impl ConnectivityStatusExt for ConnectivityStatus {
 #[test]
 fn the_words_for_connectivity_are_the_frozen_ones() {
     crate::test_support::same_codes("codes ConnectivityState", |code| {
-        ConnectivityStatus::from_nm_code(code).state
+        ConnectivityStatus::from_nm_code(code).state.to_string()
     });
 }

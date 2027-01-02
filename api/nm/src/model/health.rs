@@ -15,22 +15,22 @@ words! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HealthTransitionKind {
-    Informational,
-    Progress,
-    Success,
-    ExpectedLifecycle,
-    Failure,
+words! {
+    HealthTransitionKind {
+        Informational = "informational",
+        Progress = "progress",
+        Success = "success",
+        ExpectedLifecycle = "expected-lifecycle",
+        Failure = "failure",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HealthSeverity {
-    Info,
-    Warning,
-    Error,
+words! {
+    HealthSeverity {
+        Info = "info",
+        Warning = "warning",
+        Error = "error",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -109,10 +109,8 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    pub(crate) fn system() -> zbus::Result<Self> {
-        connection::Builder::system()
-            .method_timeout(METHOD_TIMEOUT)
-            .build()
+    pub(crate) fn system() -> connection::Builder<'static> {
+        connection::Builder::system().method_timeout(METHOD_TIMEOUT)
     }
 
     pub(crate) fn inner(&self) -> &zbus::Connection {
@@ -275,6 +273,15 @@ pub(crate) mod connection {
             Self(self.0.method_timeout(timeout))
         }
 
+        /// From the first message on. What is served on a connection that stands already can
+        /// miss its first call, because zbus reads it before anybody takes calls from it.
+        pub(crate) fn serve_at<I>(self, path: &'static str, served: I) -> Self
+        where
+            I: zbus::object_server::Interface,
+        {
+            Self(self.0.serve_at(path, served))
+        }
+
         /// The connection runs on the Tokio runtime current on this thread.
         pub(crate) fn build(self) -> zbus::Result<Connection> {
             let runtime = current_runtime()?;
@@ -384,17 +391,13 @@ pub(crate) mod fdo {
     }
 }
 
-#[cfg(test)]
-pub(crate) use test_support::SignalIterator;
-
 /// What only the test fixtures drive synchronously.
 #[cfg(test)]
 mod test_support {
-    use futures::StreamExt;
-    use zbus::names::{MemberName, OwnedUniqueName, WellKnownName};
+    use zbus::names::{OwnedUniqueName, WellKnownName};
     use zbus::object_server::Interface;
 
-    use super::{Connection, Proxy, connection, current_runtime};
+    use super::{Connection, connection, current_runtime};
 
     impl Connection {
         /// Wrap a connection that runs on the current Tokio runtime.
@@ -423,10 +426,6 @@ mod test_support {
             W::Error: Into<zbus::Error>,
         {
             self.block_on(self.inner.release_name(name))
-        }
-
-        pub(crate) fn close(self) -> zbus::Result<()> {
-            self.runtime.block_on(self.inner.close())
         }
 
         pub(crate) fn object_server(&self) -> ObjectServer<'_> {
@@ -463,38 +462,6 @@ mod test_support {
         }
     }
 
-    impl<'a> Proxy<'a> {
-        pub(crate) fn inner(&self) -> &zbus::Proxy<'a> {
-            &self.inner
-        }
-
-        pub(crate) fn receive_signal<'m, M>(&self, signal: M) -> zbus::Result<SignalIterator<'m>>
-        where
-            M: TryInto<MemberName<'m>>,
-            M::Error: Into<zbus::Error>,
-        {
-            let stream = self.runtime.block_on(self.inner.receive_signal(signal))?;
-            Ok(SignalIterator {
-                stream,
-                runtime: self.runtime.clone(),
-            })
-        }
-    }
-
-    /// Blocks for each signal. Ends once the connection closes.
-    pub(crate) struct SignalIterator<'m> {
-        stream: zbus::proxy::SignalStream<'m>,
-        runtime: tokio::runtime::Handle,
-    }
-
-    impl Iterator for SignalIterator<'_> {
-        type Item = zbus::Message;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            self.runtime.block_on(self.stream.next())
-        }
-    }
-
     impl<'a> connection::Builder<'a> {
         pub(crate) fn address<A>(address: A) -> Self
         where
@@ -502,23 +469,6 @@ mod test_support {
             A::Error: Into<zbus::Error>,
         {
             Self(zbus::connection::Builder::address(address))
-        }
-
-        pub(crate) fn name<W>(self, name: W) -> Self
-        where
-            W: TryInto<WellKnownName<'a>>,
-            W::Error: Into<zbus::Error>,
-        {
-            Self(self.0.name(name))
-        }
-
-        pub(crate) fn serve_at<P, I>(self, path: P, iface: I) -> Self
-        where
-            I: Interface,
-            P: TryInto<zbus::ObjectPath<'a>>,
-            P::Error: Into<zbus::Error>,
-        {
-            Self(self.0.serve_at(path, iface))
         }
     }
 }
@@ -590,8 +540,10 @@ mod tests {
             (version, ErrorOperation::Status),
             (devices, ErrorOperation::Networks),
         ] {
-            let report =
-                ErrorReport::from_error(&ensure_domain(operation, error), ErrorOperation::Unknown);
+            let report = ErrorReport::from_error(
+                &ensure_domain(operation, error),
+                ErrorOperation::Initialize,
+            );
             assert_eq!(report.code, ErrorCode::NetworkmanagerUnavailable);
             assert!(
                 report
@@ -600,12 +552,12 @@ mod tests {
                 "{}",
                 report.message
             );
-            assert_eq!(report.details["io_kind"], "TimedOut");
+            assert_eq!(report.detail("io_kind"), Some("TimedOut"));
         }
         // Outside NetworkManager operations the same failure stays a timeout.
         let report = ErrorReport::from_error(
-            &ensure_domain(ErrorOperation::EmitEvent, nm.version().unwrap_err()),
-            ErrorOperation::Unknown,
+            &ensure_domain(ErrorOperation::Logs, nm.version().unwrap_err()),
+            ErrorOperation::Initialize,
         );
         assert_eq!(report.code, ErrorCode::Timeout);
 

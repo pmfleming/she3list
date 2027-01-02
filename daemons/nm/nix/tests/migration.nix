@@ -63,9 +63,8 @@ pkgs.testers.runNixOSTest {
     assert machine.succeed("nmcli --show-secrets -g 802-11-wireless-security.psk connection show uuid " + wifi_uuid).strip() == "ABCD1234"
     machine.succeed("nmcli --wait 30 connection up uuid " + ethernet_uuid)
     machine.succeed("ip -4 address show dev migration0 | grep -q 192.0.2.5/24")
-    inventory = json.loads(machine.succeed("nm-daemon --direct network connections"))
-    assert ethernet_uuid in json.dumps(inventory)
-    assert wifi_uuid in json.dumps(inventory)
+    inventory = machine.succeed("nm-daemon --direct network connections")
+    assert ethernet_uuid in inventory and wifi_uuid in inventory, inventory
     # No old legacy file may remain unnoticed, even if NM no longer loads it.
     machine.succeed("nm-daemon-upgrade-preflight")
     machine.succeed("nmcli connection down uuid " + ethernet_uuid)

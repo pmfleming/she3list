@@ -3,7 +3,9 @@
 //! The traces in `tests/oracle/traces` were written by the original, on a
 //! made-up panel, with random keys, clicks, drags and pauses. Every step here
 //! must give the same events, ask for the same drawings and look the same. The
-//! one departure the traces reach is Escape in the list, which the original keeps.
+//! traces reach two departures: Escape in the list, which the original keeps, and
+//! Tab at a wrong value. There the original goes on and opens the next field, and the engine
+//! only does so when it is asked once more.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -33,6 +35,8 @@ struct Reader {
     drawn: u32,
     /// Whether the original used the last key.
     used: Option<bool>,
+    /// Whether the engine has refused a wrong value in this step.
+    refused: bool,
     wrong: Vec<String>,
 }
 
@@ -81,6 +85,7 @@ impl Host for Reader {
     }
 
     fn hear(&mut self, engine: &Engine, effect: &Effect) -> Vec<Act> {
+        self.refused |= matches!(effect, Effect::Invalid(_));
         let Some(told) = event(&self.trace.names, effect) else {
             return Vec::new();
         };
@@ -121,6 +126,7 @@ fn replay(path: &Path) -> Result<usize, String> {
         at: 0,
         drawn: 0,
         used: None,
+        refused: false,
         wrong: Vec::new(),
     };
     let mut now = 0;
@@ -191,8 +197,16 @@ fn replay(path: &Path) -> Result<usize, String> {
             now += c[2].parse::<u64>().unwrap();
         }
         leaves = c[1] == "key" && c[2] == "Escape" && engine.focus() == Focus::List;
+        host.refused = false;
         for i in input(&mut host.trace.names, &engine, &c) {
-            before = drive(&mut engine, &mut host, now, i) == Handled::Used;
+            before = drive(&mut engine, &mut host, now, i.clone()) == Handled::Used;
+            if host.refused && c[1] == "key" && c[2] == "Tab" {
+                drive(&mut engine, &mut host, now, i);
+                if let Some(next) = engine.field_id() {
+                    let open = Input::Act(Act::Edit(next, true));
+                    drive(&mut engine, &mut host, now, open);
+                }
+            }
         }
     }
 }

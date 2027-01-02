@@ -1,28 +1,60 @@
-use std::convert::Infallible;
+//! The door of the daemon: its socket, and what goes through it besides the methods.
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use nm_api::events::{CancellationEvent, Data};
-use nm_api::replies::{Cancelled, CancelledKind};
-use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
-use zbus::message::Header;
-use zbus::object_server::SignalEmitter;
+use shelllist_daemon_core::api::Daemon as _;
+use shelllist_daemon_tokio::BlockingLane;
+use shelllist_daemon_tokio::frames::{Caller, FrameLimits, FrameListener};
 
 use crate::Config;
-use crate::daemon_dispatch::{dispatch_call, json_response, subscribe_streams};
-use crate::daemon_event::{publish, request_event, subscription_event};
+use crate::api::NmDaemon;
 use crate::daemon_runtime::DaemonRuntime;
 use crate::error::{ErrorOperation, operation_result};
-use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
 #[cfg(test)]
 mod in_process_tests;
-mod socket;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod stop_tests;
 
-/// The whole daemon, until `stop` is ready or it fails. It answers on the session bus and on
-/// its socket, and is NetworkManager's agent for secrets on the system bus.
+const LANE_SHUTDOWN: Duration = Duration::from_secs(5);
+
+shelllist_daemon_tokio::serve_tables! {
+    service: NmDaemon;
+    daemon: nm_api::NmDaemon;
+    tables: [nm_api::wifi, nm_api::network, nm_api::operations];
+    gone: release;
+}
+
+impl NmDaemon {
+    fn new(runtime: Arc<DaemonRuntime>) -> Self {
+        let tokio = tokio::runtime::Handle::current();
+        Self {
+            runtime,
+            requests: BlockingLane::start(&tokio, "requests", 64, 8),
+            controls: BlockingLane::start(&tokio, "controls", 16, 2),
+        }
+    }
+
+    /// Ends what was begun on the connection.
+    async fn release(&self, caller: &Caller) {
+        self.runtime.drop_owner(caller.id());
+    }
+
+    /// Drains accepted requests, then the runtime they ran on.
+    async fn shutdown(&self) {
+        tokio::join!(
+            self.requests.shutdown(LANE_SHUTDOWN),
+            self.controls.shutdown(LANE_SHUTDOWN),
+        );
+        self.runtime.shutdown().await;
+    }
+}
+
+/// The whole daemon, until `stop` is ready or it fails. It answers on its socket, and is
+/// NetworkManager's agent for secrets on the system bus.
 ///
 /// One at a time in a process: what is asked of the agent belongs to the process. Listen for
 /// signals before the call, because the start can take a while.
@@ -31,32 +63,28 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
 }
 
 async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let runtime_dir = config.runtime_dir.clone();
+    let runtime_dir = runtime_dir.context("XDG_RUNTIME_DIR is required for the NM socket")?;
+    // First of all: a second daemon ends here, before it has touched anything.
+    let listener = FrameListener::bind(&runtime_dir, nm_api::NmDaemon::SOCKET).await?;
     let tokio = tokio::runtime::Handle::current();
     let runtime = tokio::task::spawn_blocking(move || {
-        DaemonRuntime::start(crate::nm::Nm::new(config)?, tokio)
+        DaemonRuntime::start(crate::nm::Nm::of_daemon(config)?, tokio)
     })
     .await
     .context("join NetworkManager runtime initialization")??;
-    let interface =
-        NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
-    let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
     let system = CloseOnDrop(runtime.network_manager_connection());
-    let served = async {
-        let connection = zbus::connection::Builder::session()
-            .name(BUS_NAME)
-            .serve_at(OBJECT_PATH, interface)
-            .build()
-            .await
-            .context("start nm-daemon D-Bus service")?;
-        let agent = crate::daemon_secret::export_secret_agent(system.0.inner(), &runtime);
-        serve(connection, &runtime, agent, stop).await
-    }
-    .await;
-    let result = served.and(release(runtime, lanes).await);
+    let daemon = Arc::new(NmDaemon::new(Arc::clone(&runtime)));
+    let served = serve(listener, &daemon, &system, stop).await;
+    daemon.shutdown().await;
+    // Blocking calls of zbus are in its parts.
+    let disposed = tokio::task::spawn_blocking(move || drop((daemon, runtime)))
+        .await
+        .context("join NetworkManager runtime disposal");
     // Work that is late may hold the connection for long. NetworkManager would keep the agent
     // on it, and refuse that of the next daemon.
     let _ = system.0.inner().clone().close().await;
-    result
+    served.and(disposed)
 }
 
 /// The connection to the system bus, which ends with the run also when that panics or is
@@ -71,549 +99,49 @@ impl Drop for CloseOnDrop {
     }
 }
 
-/// Serves until `stop`, the end of the socket listener or that of a bus, and closes the
-/// connection; the first error is the one returned. The watches are no tasks of their own, so
-/// they end with this function in every way, also by a panic, and hold nothing after it.
+/// Serves until `stop`, the end of the socket or that of the system bus. What watches
+/// NetworkManager is no task of its own, so it ends with this function in every way, also by
+/// a panic, and holds nothing after it.
 async fn serve(
-    connection: zbus::Connection,
-    runtime: &Arc<DaemonRuntime>,
-    export_agent: impl Future<Output = Result<()>>,
+    listener: FrameListener,
+    daemon: &Arc<NmDaemon>,
+    system: &CloseOnDrop,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let result = tokio::select! {
-        result = serve_agent(&connection, runtime, export_agent, stop) => result,
-        never = watch_client_disconnects(&connection, runtime) => match never {},
-    };
-    result.and(disconnect(connection).await)
-}
-
-async fn serve_agent(
-    connection: &zbus::Connection,
-    runtime: &Arc<DaemonRuntime>,
-    export_agent: impl Future<Output = Result<()>>,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
-    export_agent.await?;
-    log_daemon_started();
+    crate::daemon_secret::export(&daemon.runtime).await?;
+    tracing::info!(socket = %listener.path().display(), "nm-daemon started");
     tokio::select! {
-        result = listen_until(connection, runtime, stop) => result,
-        never = crate::daemon_secret::watch_network_manager(Arc::clone(runtime)) => match never {},
+        result = listen_until(listener, daemon, system, stop) => result,
+        never = crate::daemon_secret::watch_network_manager(Arc::clone(&daemon.runtime)) => match never {},
     }
 }
 
 async fn listen_until(
-    connection: &zbus::Connection,
-    runtime: &DaemonRuntime,
+    listener: FrameListener,
+    daemon: &Arc<NmDaemon>,
+    system: &CloseOnDrop,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime_dir = runtime.config().runtime_dir.clone();
-    let system = runtime.network_manager_connection();
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
-    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
-        let _ = stopped.await;
-    }));
+    let mut socket =
+        tokio::spawn(
+            listener.serve(Arc::clone(daemon), FrameLimits::default(), async {
+                let _ = stopped.await;
+            }),
+        );
     let ended = tokio::select! {
         () = stop => Ok(()),
-        // A connection does not come back by itself. The next start makes a new one; without
-        // that to the system bus this daemon would go on without a NetworkManager.
-        () = connection.closed() => Err(anyhow!("the connection to the session bus is lost")),
-        () = system.inner().closed() => Err(anyhow!("the connection to the system bus is lost")),
-        result = &mut socket_task => {
+        // The connection does not come back by itself. The next start makes a new one; without
+        // it this daemon would go on without a NetworkManager.
+        () = system.0.inner().closed() => Err(anyhow!("the connection to the system bus is lost")),
+        result = &mut socket => {
             return result.context("join NM socket listener").and_then(|result| result);
         }
     };
     let _ = socket_stop.send(());
-    let closed = socket_task
+    let closed = socket
         .await
         .context("join NM socket shutdown")
         .and_then(|result| result);
     ended.and(closed)
-}
-
-async fn disconnect(connection: zbus::Connection) -> Result<()> {
-    let removed = connection
-        .object_server()
-        .remove::<NmDaemonInterface, _>(OBJECT_PATH)
-        .await
-        .context("remove nm-daemon D-Bus object");
-    let closed = connection
-        .close()
-        .await
-        .context("close nm-daemon session D-Bus connection");
-    removed.and(closed)
-}
-
-/// Drains accepted requests, then the runtime they ran on.
-async fn release(
-    runtime: Arc<DaemonRuntime>,
-    [requests, controls]: [Arc<shelllist_daemon_tokio::BlockingLane>; 2],
-) -> Result<()> {
-    tokio::join!(
-        requests.shutdown(std::time::Duration::from_secs(5)),
-        controls.shutdown(std::time::Duration::from_secs(5)),
-    );
-    runtime.shutdown().await;
-    tokio::task::spawn_blocking(move || drop(runtime))
-        .await
-        .context("join NetworkManager runtime disposal")
-}
-
-fn log_daemon_started() {
-    tracing::info!(
-        bus_name = BUS_NAME,
-        object_path = OBJECT_PATH,
-        interface = INTERFACE,
-        "nm-daemon D-Bus service started"
-    );
-}
-
-struct NmDaemonInterface {
-    boundary: shelllist_daemon_tokio::ServiceBoundary,
-    runtime: Arc<DaemonRuntime>,
-    requests: Arc<shelllist_daemon_tokio::BlockingLane>,
-    controls: Arc<shelllist_daemon_tokio::BlockingLane>,
-}
-
-impl NmDaemonInterface {
-    fn new(runtime: Arc<DaemonRuntime>, tokio: &tokio::runtime::Handle) -> Self {
-        Self {
-            boundary: shelllist_daemon_tokio::ServiceBoundary::new(crate::output::API),
-            runtime,
-            requests: Arc::new(shelllist_daemon_tokio::BlockingLane::start(
-                tokio,
-                "dbus-requests",
-                64,
-                8,
-            )),
-            // Cleanup remains available when ordinary calls saturate admission.
-            controls: Arc::new(shelllist_daemon_tokio::BlockingLane::start(
-                tokio,
-                "dbus-controls",
-                16,
-                2,
-            )),
-        }
-    }
-}
-
-impl NmDaemonInterface {
-    /// Both ingress paths share admission, dispatch and bounded worker lanes.
-    async fn call_owned(
-        &self,
-        method: &str,
-        params_json: &str,
-        owner: Option<String>,
-        emitter: EventEmitter<'static>,
-    ) -> String {
-        let admitted = match self.boundary.call(owner.as_deref(), method, params_json) {
-            Ok(admitted) => admitted,
-            Err(response) => return response,
-        };
-        let method = method.to_string();
-        let params_json = params_json.to_string();
-        let runtime = Arc::clone(&self.runtime);
-        let response = self
-            .on_request_lane(ErrorOperation::Unknown, "D-Bus call task", move || {
-                dispatch_call(&method, &params_json, owner, emitter, &runtime)
-            })
-            .await;
-        admitted.encoded(response)
-    }
-
-    /// Run blocking work on the bounded request lane; a lost task is answered
-    /// as an internal error rather than left without a reply.
-    async fn on_request_lane(
-        &self,
-        operation: ErrorOperation,
-        task: &'static str,
-        work: impl FnOnce() -> Result<serde_json::Value> + Send + 'static,
-    ) -> String {
-        self.requests
-            .call_async(move || json_response(work()))
-            .await
-            .unwrap_or_else(|error| {
-                json_response(Err(crate::error::DomainError::internal(
-                    operation,
-                    format!("{task} failed: {error}"),
-                )
-                .into()))
-            })
-    }
-
-    async fn subscribe_owned(
-        &self,
-        streams: Vec<String>,
-        owner: Option<String>,
-        emitter: EventEmitter<'static>,
-    ) -> String {
-        let admitted = match self.boundary.subscribe(owner.as_deref(), &streams) {
-            Ok(admitted) => admitted,
-            Err(response) => return response,
-        };
-        let runtime = Arc::clone(&self.runtime);
-        let response = self
-            .on_request_lane(
-                ErrorOperation::Subscribe,
-                "D-Bus subscription task",
-                move || subscribe_streams(streams, owner, emitter, &runtime),
-            )
-            .await;
-        admitted.encoded(response)
-    }
-
-    /// In-flight NetworkManager calls may finish after cancellation.
-    async fn cancel_owned(
-        &self,
-        request_id: &str,
-        owner: Option<String>,
-        emitter: EventEmitter<'static>,
-    ) -> String {
-        let admitted = match self.boundary.cancel(owner.as_deref(), request_id) {
-            Ok(admitted) => admitted,
-            Err(response) => return response,
-        };
-        let request_id = request_id.to_string();
-        let runtime = Arc::clone(&self.runtime);
-        match self
-            .controls
-            .call_async(move || {
-                cancel_and_announce(&runtime, &request_id, owner.as_deref(), &emitter)
-            })
-            .await
-        {
-            Ok(response) => admitted.encode(&response),
-            Err(error) => {
-                tracing::warn!(%error, "D-Bus cancellation task failed");
-                shelllist_daemon_core::error(
-                    crate::output::API,
-                    shelllist_daemon_core::ApiError::new(
-                        "outcome-unknown",
-                        "Cancellation acknowledgement unavailable",
-                    ),
-                )
-                .to_string()
-            }
-        }
-    }
-}
-
-/// Cancel an owned request or subscription and announce it on the matching
-/// stream; an unknown ID is still answered on the request stream.
-fn cancel_and_announce(
-    runtime: &DaemonRuntime,
-    request_id: &str,
-    owner: Option<&str>,
-    emitter: &EventEmitter<'static>,
-) -> serde_json::Value {
-    let outcome = runtime.cancel(request_id, owner);
-    if outcome.subscription {
-        let event = Data::DaemonSubscription(CancellationEvent::Cancelled { found: true });
-        publish(emitter, subscription_event(request_id, event));
-    }
-    if outcome.task || !outcome.found() {
-        let event = Data::DaemonRequest(CancellationEvent::Cancelled {
-            found: outcome.task,
-        });
-        publish(emitter, request_event(request_id, event));
-    }
-    if !outcome.found() {
-        return shelllist_daemon_core::error(
-            crate::output::API,
-            shelllist_daemon_core::ApiError::new(
-                "request-not-found",
-                "Request is unknown or belongs to another owner",
-            ),
-        );
-    }
-    nm_api::replies::success(Cancelled {
-        cancelled: request_id.into(),
-        kind: if outcome.subscription {
-            CancelledKind::Subscription
-        } else {
-            CancelledKind::Operation
-        },
-        cancellation_requested: true,
-    })
-}
-
-#[zbus::interface(name = "org.laufan.NmDaemon2")]
-impl NmDaemonInterface {
-    async fn call(
-        &self,
-        method: &str,
-        params_json: &str,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> String {
-        self.call_owned(
-            method,
-            params_json,
-            header.sender().map(ToString::to_string),
-            directed_emitter(&emitter, &header).into(),
-        )
-        .await
-    }
-
-    async fn subscribe(
-        &self,
-        streams: Vec<String>,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> String {
-        self.subscribe_owned(
-            streams,
-            header.sender().map(ToString::to_string),
-            directed_emitter(&emitter, &header).into(),
-        )
-        .await
-    }
-
-    async fn cancel(
-        &self,
-        request_id: &str,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> String {
-        self.cancel_owned(
-            request_id,
-            header.sender().map(ToString::to_string),
-            directed_emitter(&emitter, &header).into(),
-        )
-        .await
-    }
-
-    #[zbus(signal)]
-    async fn event(emitter: &SignalEmitter<'_>, stream: &str, event_json: &str)
-    -> zbus::Result<()>;
-}
-
-/// Makes every event originating from a method call private to that caller.
-///
-/// This is a security boundary, not just routing: operation results may carry
-/// short-lived credentials (for example a newly generated hotspot passphrase),
-/// so callers must never receive a broadcast emitter when D-Bus supplied a
-/// unique sender name.
-async fn watch_client_disconnects(
-    connection: &zbus::Connection,
-    runtime: &DaemonRuntime,
-) -> Infallible {
-    loop {
-        if let Err(error) = run_owner_watch(connection, runtime).await {
-            tracing::warn!(error = %crate::error::err_chain(&error), "D-Bus owner watcher failed; releasing owned work before retry");
-            for owner in runtime.dbus_owner_names().await {
-                runtime.drop_owner(owner).await;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-}
-
-async fn run_owner_watch(connection: &zbus::Connection, runtime: &DaemonRuntime) -> Result<()> {
-    let monitor = shelllist_daemon_tokio::OwnerLossMonitor::new(connection.clone());
-    let mut losses = monitor.subscribe().await?;
-    reconcile_owners(&monitor, runtime).await?;
-    loop {
-        match losses.recv().await {
-            Ok(owner) => runtime.drop_owner(owner).await,
-            Err(shelllist_daemon_tokio::OwnerLossError::Lagged(_)) => {
-                reconcile_owners(&monitor, runtime).await?
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-}
-
-async fn reconcile_owners(
-    monitor: &shelllist_daemon_tokio::OwnerLossMonitor,
-    runtime: &DaemonRuntime,
-) -> Result<()> {
-    for owner in runtime.dbus_owner_names().await {
-        if !monitor.has_owner(&owner).await? {
-            runtime.drop_owner(owner).await;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::process::Command;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use crate::sync_dbus::Proxy;
-    use serde_json::{Value, json};
-    use zbus::OwnedObjectPath;
-
-    use super::{INTERFACE, NmDaemonInterface, OBJECT_PATH};
-    use crate::command::SystemCommandRunner;
-    use crate::daemon_runtime::DaemonRuntime;
-    use crate::nl80211::UnavailableWirelessTelemetry;
-    use crate::nm::{NM_PATH, Nm};
-    use crate::test_support::TestPeer;
-
-    struct FakeNetworkManagerSettings;
-
-    #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
-    impl FakeNetworkManagerSettings {
-        fn list_connections(&self) -> Vec<OwnedObjectPath> {
-            Vec::new()
-        }
-    }
-
-    struct FakeNetworkManager;
-
-    #[zbus::interface(name = "org.freedesktop.NetworkManager")]
-    impl FakeNetworkManager {
-        fn check_connectivity(&self) -> u32 {
-            4
-        }
-    }
-
-    const CHILD_ENV: &str = "NM_DAEMON_DBUS_TEST_CHILD";
-    const TEST_NAME: &str =
-        "daemon::tests::dbus_dispatch_and_subscription_lifecycle_runs_against_fake_networkmanager";
-
-    #[test]
-    fn dbus_dispatch_and_subscription_lifecycle_runs_against_fake_networkmanager() {
-        if std::env::var_os(CHILD_ENV).is_some() {
-            return run_dbus_lifecycle_test();
-        }
-        assert!(
-            (0..3).any(|_| run_bounded_dbus_child()),
-            "D-Bus lifecycle test timed out after 3 attempts"
-        );
-    }
-
-    fn run_bounded_dbus_child() -> bool {
-        let mut child = Command::new(std::env::current_exe().expect("locate test executable"))
-            .args(["--exact", TEST_NAME, "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .spawn()
-            .expect("spawn bounded D-Bus lifecycle test");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(10) {
-            if let Some(status) = child.try_wait().expect("poll D-Bus lifecycle test") {
-                return status.success();
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        child.kill().expect("stop timed-out D-Bus lifecycle test");
-        child.wait().expect("reap timed-out D-Bus lifecycle test");
-        false
-    }
-
-    fn run_dbus_lifecycle_test() {
-        let tokio_runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = tokio_runtime.enter();
-        let networkmanager = TestPeer::new(":1.0", ":1.1");
-        networkmanager
-            .server
-            .object_server()
-            .at(NM_PATH, FakeNetworkManager)
-            .unwrap();
-        networkmanager
-            .server
-            .object_server()
-            .at(
-                "/org/freedesktop/NetworkManager/Settings",
-                FakeNetworkManagerSettings,
-            )
-            .unwrap();
-        let nm = Nm::with_connection_runner_destination_and_telemetry(
-            networkmanager.client,
-            Arc::new(SystemCommandRunner),
-            ":1.0",
-            Arc::new(UnavailableWirelessTelemetry),
-        )
-        .unwrap();
-        let runtime = DaemonRuntime::start(nm, tokio_runtime.handle().clone()).unwrap();
-
-        // Admission requires a broker-authenticated sender, not a nameless P2P caller.
-        let bus = crate::test_support::bus::TestBus::new().unwrap();
-        let _daemon = crate::sync_dbus::connection::Builder::address(bus.address())
-            .name(nm_api::BUS_NAME)
-            .serve_at(
-                OBJECT_PATH,
-                NmDaemonInterface::new(Arc::clone(&runtime), tokio_runtime.handle()),
-            )
-            .build()
-            .unwrap();
-        let client = crate::sync_dbus::connection::Builder::address(bus.address())
-            .build()
-            .unwrap();
-        let proxy = Proxy::new(&client, nm_api::BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
-
-        let response = call_json(&proxy, "Call", &("network.connectivity", "{}"));
-        assert_eq!(response["ok"], true);
-        assert_eq!(response["data"]["connectivity"]["state"], "full");
-
-        let saved = call_json(&proxy, "Call", &("wifi.saved", "{}"));
-        assert_eq!(saved["ok"], true);
-        assert_eq!(saved["data"]["profiles"], json!([]));
-
-        let invalid_streams = call_json(&proxy, "Subscribe", &(vec!["wifi.scan", "not.real"],));
-        assert_eq!(invalid_streams["error"]["code"], "validation-error");
-        assert_eq!(
-            invalid_streams["error"]["details"]["unsupported_streams"][0],
-            "not.real"
-        );
-        let mut events = proxy.receive_signal("Event").unwrap();
-        let subscription = call_json(
-            &proxy,
-            "Subscribe",
-            &(vec!["network.connectivity", "network.connectivity"],),
-        );
-        let subscription_id = subscription["data"]["subscription"]["id"].as_str().unwrap();
-        assert_eq!(
-            subscription["data"]["subscription"]["streams"],
-            json!(["network.connectivity"])
-        );
-
-        let (stream, subscribed) = next_event(&mut events);
-        assert_eq!(stream, "network.connectivity");
-        assert_eq!(subscribed["event"], "subscribed");
-        assert_eq!(subscribed["subscription_id"], subscription_id);
-
-        proxy
-            .call::<_, _, String>("Cancel", &(subscription_id,))
-            .unwrap();
-        loop {
-            let (stream, event) = next_event(&mut events);
-            if event["event"] == "cancelled" {
-                assert_eq!(stream, "daemon.subscription");
-                assert_eq!(event["subscription_id"], subscription_id);
-                break;
-            }
-        }
-
-        for (method, params) in [
-            ("not.real", "{}"),
-            ("wifi.connectTarget", "{}"),
-            ("wifi.scan", r#"{"timeout":18446744073709551615}"#),
-        ] {
-            let rejected = call_json(&proxy, "Call", &(method, params));
-            assert_eq!(rejected["ok"], false, "{method}");
-            assert_eq!(rejected["error"]["code"], "validation-error", "{method}");
-        }
-
-        tokio_runtime.block_on(runtime.shutdown());
-    }
-
-    fn call_json<B>(proxy: &Proxy<'_>, member: &str, body: &B) -> Value
-    where
-        B: serde::Serialize + zbus::DynamicType,
-    {
-        let reply: String = proxy.call(member, body).unwrap();
-        serde_json::from_str(&reply).unwrap()
-    }
-
-    fn next_event(events: &mut crate::sync_dbus::SignalIterator<'_>) -> (String, Value) {
-        let message = events.next().expect("daemon event signal");
-        let (stream, event_json): (String, String) = message.body().deserialize().unwrap();
-        (stream, serde_json::from_str(&event_json).unwrap())
-    }
 }

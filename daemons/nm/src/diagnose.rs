@@ -1,23 +1,19 @@
 mod versions;
 
-use anyhow::{Context, Result};
-use serde::Serialize;
+use anyhow::Result;
 
 use crate::command::nmcli::{Nmcli, NmcliWifiRow};
 use crate::error::ErrorOperation;
 use crate::model::{IpStatus, NetworkEntry, WifiStatus};
 use crate::nm::Nm;
 
-#[derive(Serialize)]
 struct ParityReport {
     summary: ParitySummary,
     versions: versions::Versions,
     checks: Vec<ParityCheck>,
-    nm_api: NmApiSnapshot,
-    nmcli: NmcliSnapshot,
+    nmcli_errors: Vec<String>,
 }
 
-#[derive(Serialize)]
 struct ParitySummary {
     status: &'static str,
     pass: usize,
@@ -26,7 +22,6 @@ struct ParitySummary {
     unknown: usize,
 }
 
-#[derive(Serialize)]
 struct ParityCheck {
     area: &'static str,
     check: &'static str,
@@ -36,31 +31,20 @@ struct ParityCheck {
     detail: String,
 }
 
-#[derive(Serialize)]
 struct NmApiSnapshot {
     status: WifiStatus,
-    network_count: usize,
     active_network: Option<NetworkEntry>,
     remembered_network_count: usize,
 }
 
-#[derive(Serialize)]
 struct NmcliSnapshot {
-    available: bool,
     active_wifi: Option<NmcliWifiRow>,
     ip4: Option<IpStatus>,
     errors: Vec<String>,
 }
 
-pub(crate) fn print_diagnosis(nm: &Nm, json: bool) -> Result<()> {
-    let report = build_report(nm)?;
-    if json {
-        serde_json::to_writer_pretty(std::io::stdout(), &report)
-            .context("serialize nmcli parity diagnosis")?;
-        println!();
-    } else {
-        print_text_report(&report);
-    }
+pub(crate) fn print_diagnosis(nm: &Nm) -> Result<()> {
+    print_text_report(&build_report(nm)?);
     Ok(())
 }
 
@@ -88,7 +72,7 @@ fn build_report(nm: &Nm) -> Result<ParityReport> {
     );
     let nm_api = NmApiSnapshot {
         status,
-        network_count: networks.len(),
+
         active_network,
         remembered_network_count,
     };
@@ -101,19 +85,15 @@ fn build_report(nm: &Nm) -> Result<ParityReport> {
         summary,
         versions,
         checks,
-        nm_api,
-        nmcli,
+        nmcli_errors: nmcli.errors,
     })
 }
 
 fn nmcli_snapshot(nmcli: &Nmcli<'_>, iface: Option<&str>) -> NmcliSnapshot {
     let mut errors = Vec::new();
-    let mut available = false;
+
     let active_wifi = match nmcli.active_wifi(ErrorOperation::Status) {
-        Ok(active) => {
-            available = true;
-            active
-        }
+        Ok(active) => active,
         Err(error) => {
             errors.push(format!("{error:#}"));
             None
@@ -121,10 +101,7 @@ fn nmcli_snapshot(nmcli: &Nmcli<'_>, iface: Option<&str>) -> NmcliSnapshot {
     };
     let ip4 = match iface {
         Some(iface) => match nmcli.device_ip4(iface, ErrorOperation::Status) {
-            Ok(ip4) => {
-                available = true;
-                ip4
-            }
+            Ok(ip4) => ip4,
             Err(error) => {
                 errors.push(format!("{error:#}"));
                 None
@@ -133,7 +110,6 @@ fn nmcli_snapshot(nmcli: &Nmcli<'_>, iface: Option<&str>) -> NmcliSnapshot {
         None => None,
     };
     NmcliSnapshot {
-        available,
         active_wifi,
         ip4,
         errors,
@@ -354,9 +330,9 @@ fn print_text_report(report: &ParityReport) {
             check.detail
         );
     }
-    if !report.nmcli.errors.is_empty() {
+    if !report.nmcli_errors.is_empty() {
         println!("nmcli errors:");
-        for error in &report.nmcli.errors {
+        for error in &report.nmcli_errors {
             println!("- {error}");
         }
     }
