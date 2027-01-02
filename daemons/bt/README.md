@@ -117,12 +117,16 @@ not in the database. In memory there is a copy for as long as the keyring is ope
 * **Only a device that is known to have no key can go without the keyring.** In
   `device-identities.json` the daemon notes beside the opaque key of a device *that* it has an
   account key, or that it has none, and never the key itself. That it has none is known when the
-  keyring was open and had none, or when the device is new here. If there is neither note, as in
-  a file from before there were two, nothing is known, and the device waits for the keyring as
-  if it had a key. It also does if the keyring finds something for it, which most can do while
-  they are locked. That a locked one finds nothing is no proof, because some find nothing at all
-  then. If a key could not be saved, the note is again what it was, or "not known" if the
-  keyring may have it all the same. The rule is in one place, `Keyring::forget`.
+  keyring was open and had none, or when the device is new here. If there is neither note, as in a
+  file from before there were two, nothing is known, and the device waits for the keyring as if it
+  had a key. It also does if the keyring finds something for it, which most can do while they are
+  locked. That a locked one finds nothing is no proof, because some find nothing at all then.
+  Where no keyring service is on the session bus and none can be started, a device of which
+  nothing is known goes all the same: nothing can be in a keyring that is not there. One that is
+  only locked or slow is there. A program that has the keyring only while it runs, and that the
+  bus cannot start, is not there while it does not run. If a key could not be saved, the note is
+  again what it was, or stays that there is one if the keyring may have it all the same. The rule
+  is in one place, `Keyring::forget`.
 * **A device can be left without its key:** the key is deleted, and then BlueZ refuses to remove
   the device, or the removal is given up. It is paired as before and works, but for what needs
   the key. `FastPairFeatures::provisioning` says `NotJustPaired` of it, or `NoMetadata` if the

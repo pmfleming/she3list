@@ -523,8 +523,10 @@ impl Keyring {
         let (since, mut unsure) = (Instant::now(), false);
         let saved = within(line.create(device_key, &key, &mut unsure)).await;
         if let Err(error) = saved {
-            let note = if unsure { KeyNote::NotKnown } else { before };
-            self.identities.note_key(device_key, note);
+            // If it may have the key all the same, the note stays that it has one.
+            if !unsure {
+                self.identities.note_key(device_key, before);
+            }
             self.look_after_a_failure(&mut line, since).await;
             return Err(error.context("save a key of Fast Pair in the keyring"));
         }
@@ -542,18 +544,27 @@ impl Keyring {
     /// This is the one place that says for which devices a keyring is waited for that cannot be
     /// asked: for all but those that are known to have no key, see [`KeyNote`]. If one of those
     /// has something in the keyring all the same, it waits too. Some keyrings find nothing at all
-    /// while they are locked, so to find nothing then is no proof.
+    /// while they are locked, so to find nothing then is no proof. But where there is no keyring
+    /// service and none can be started, nothing can be in it: there a device of which nothing is
+    /// known goes.
     ///
     /// # Errors
     /// The device has a key that was not deleted, or may have one, and why: [`Trouble::KeyringLocked`],
     /// [`Trouble::KeyringAway`] or [`Trouble::KeyLocked`].
     pub(crate) async fn forget(&self, device_key: &str) -> Result<()> {
         let mut line = self.line.lock().await;
-        let mut may_have_one = self.identities.key_note(device_key) != KeyNote::HasNone;
+        let note = self.identities.key_note(device_key);
+        let mut may_have_one = note != KeyNote::HasNone;
         let since = Instant::now();
         let deleted = within(line.delete(device_key, &mut may_have_one)).await;
         if let Err(error) = deleted {
             self.look_after_a_failure(&mut line, since).await;
+            if note == KeyNote::NotKnown
+                && within(line.nobody_can_be_there()).await.unwrap_or(false)
+            {
+                tracing::info!(%device_key, "there is no keyring at all, and so no key of this device in it");
+                return Ok(());
+            }
             if may_have_one {
                 return Err(error.context("delete the key of a device from the keyring"));
             }
@@ -686,6 +697,20 @@ impl Line {
         session.path = path;
         self.session = Some(session.clone());
         Ok(Some(session))
+    }
+
+    /// Whether the session bus has no keyring, and would start none either.
+    async fn nobody_can_be_there(&self) -> Result<bool> {
+        // Without a bus nobody can say that.
+        let Some(bus) = &self.bus else {
+            return Ok(false);
+        };
+        let names = zbus::fdo::DBusProxy::new(bus).await?;
+        if names.name_has_owner(SERVICE.try_into()?).await? {
+            return Ok(false);
+        }
+        let could_start = names.list_activatable_names().await?;
+        Ok(could_start.iter().all(|it| it.as_str() != SERVICE))
     }
 
     async fn needed(&mut self) -> Result<Session> {

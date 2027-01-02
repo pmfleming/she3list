@@ -21,11 +21,28 @@ pub struct Bus {
 
 impl Bus {
     pub fn new() -> Self {
+        Self::with("")
+    }
+
+    /// The bus would start this service, and its program is not there.
+    #[allow(dead_code)] // Only the socket test needs one.
+    pub fn with_a_service(name: &str) -> Self {
+        Self::with(name)
+    }
+
+    fn with(service: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
+        let services = directory.path().join("services");
+        std::fs::create_dir(&services).unwrap();
+        if !service.is_empty() {
+            let text = format!("[D-BUS Service]\nName={service}\nExec=/nonexistent/made-up\n");
+            std::fs::write(services.join(format!("{service}.service")), text).unwrap();
+        }
         let config = directory.path().join("bus.conf");
         // No host service directories/auto-activation, or session.conf dependency
         // (unavailable in Nix sandboxes). Never modify the parent process env.
-        std::fs::write(&config, r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>"#).unwrap();
+        let services = services.display();
+        std::fs::write(&config, format!(r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy><servicedir>{services}</servicedir></busconfig>"#)).unwrap();
         let mut process = Process(
             Command::new("dbus-daemon")
                 .arg("--config-file")
