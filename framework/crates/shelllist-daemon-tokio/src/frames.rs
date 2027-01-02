@@ -242,6 +242,9 @@ impl Caller {
     /// The process that made the connection, as the system says it: one program may have many
     /// connections. It is for counting, and no proof of who somebody is: when the process has
     /// ended, another one can get its number.
+    ///
+    /// Of one end of a [`UnixStream::pair`], see [`serve_connection`], it is the process that made
+    /// the pair, whoever has the other end.
     #[must_use]
     pub const fn process(&self) -> Option<i32> {
         self.process
