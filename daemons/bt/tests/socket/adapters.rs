@@ -16,7 +16,7 @@ use shelllist_daemon_core::{
     socket::{Refused, Rule},
 };
 
-use super::{ATTIC, LANTERN, NOBODY, STUDY, Story, adapter, answer, ask, device, until};
+use super::{ATTIC, LANTERN, NOBODY, STUDY, Story, adapter, answer, ask, device};
 
 const NOT_THERE: Refused<Trouble> = Refused::Said(Trouble::NotThere);
 
@@ -244,12 +244,6 @@ async fn the_policies_are_kept_and_what_is_left_out_stays() {
     assert_eq!(device(&after.unwrap(), LANTERN).policy, policy);
 
     // Another daemon finds them, and a change with nothing in it leaves them as they are.
-    // The key of the device is written a moment after the policy.
-    let keys = story.home.join("state/device-identities.json");
-    until("the key of the device on the disk", async || {
-        std::fs::read_to_string(&keys).is_ok_and(|keys| keys.contains(&lantern))
-    })
-    .await;
     story.begins_again().await;
     assert_eq!(story.state().await.management, everything);
     let same = update(&lantern, DevicePolicyChange::default());

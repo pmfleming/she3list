@@ -695,7 +695,17 @@ impl BluetoothBackend for BluezBackend {
     ) -> Result<After> {
         let gate = crate::task::device_gate(device_key);
         let _exclusive = gate.lock().await;
-        self.find_device(device_key).await?;
+        let (_, device) = self.find_device(device_key).await?;
+        if !bluez_result(device.is_paired().await, "read paired state for a policy")? {
+            return Err(say(
+                Trouble::NotPaired,
+                "a device that is not paired is not remembered, and so has no policy",
+            ));
+        }
+        // First, so that the policy is found again under this key.
+        self.identities
+            .promote_device(device.adapter_name(), device.address());
+        self.identities.flush().await?;
         self.management.update_device_policy(device_key, change)?;
         let _ = self.changes.send(());
         Ok(after(self.snapshot().await))
@@ -706,6 +716,8 @@ impl BluetoothBackend for BluezBackend {
     }
 
     fn remember_audio_profile(&self, device_key: &str, profile_key: &str) -> Result<()> {
+        // First, so that the policy is found again under this key.
+        self.identities.keep(device_key)?;
         self.management.update_device_policy(
             device_key,
             &DevicePolicyChange {

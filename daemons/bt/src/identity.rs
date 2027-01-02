@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use bluer::Address;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -113,6 +113,17 @@ impl DeviceIdentityRegistry {
     /// As [`Self::flush`], for a thread that may wait.
     fn save(&self) -> Result<()> {
         self.writer.as_ref().map_or(Ok(()), |it| it.flush())
+    }
+
+    /// Returns when the next daemon will know this device by the same key. For a thread that
+    /// may wait.
+    ///
+    /// # Errors
+    /// Only devices that were paired are remembered.
+    pub(crate) fn keep(&self, device_key: &str) -> Result<()> {
+        let paired = self.state().devices.values().any(|key| key == device_key);
+        ensure!(paired, "the device is not paired, and so not remembered");
+        self.save()
     }
 
     pub fn register_adapter(&self, adapter: &str, stable_identity: &str) {
@@ -462,5 +473,19 @@ mod tests {
         let left = fs::read_to_string(&path).unwrap();
         assert!(!left.contains("AA:BB:CC:DD:EE:FF") && !left.contains(&key));
         assert_ne!(registry.device_key("hci0", address), key);
+    }
+
+    /// Whoever saves something under a key has it on the disk first.
+    #[test]
+    fn a_key_is_kept_only_of_a_paired_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("identities.json");
+        let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
+        let registry = DeviceIdentityRegistry::load(path.clone()).unwrap();
+        let key = registry.device_key("hci0", address);
+        assert!(registry.keep(&key).is_err());
+        registry.promote_device("hci0", address);
+        registry.keep(&key).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(&key));
     }
 }

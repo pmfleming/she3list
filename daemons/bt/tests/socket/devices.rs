@@ -313,6 +313,51 @@ async fn an_operation_belongs_to_whoever_began_it() {
     .await;
 }
 
+/// The daemon is killed as soon as it has said that a policy is kept.
+#[tokio::test]
+async fn a_policy_is_kept_from_the_moment_it_is_acknowledged() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let paired = with(&keyboard, DeviceOperation::PAIR);
+    let stages = [
+        Stage::Pairing,
+        Stage::Trusting,
+        Stage::Connecting,
+        Stage::ResolvingServices,
+    ];
+    let paired = operate(&mut story.caller, &paired, &stages).await;
+    assert_eq!(paired.stage, Stage::Completed);
+    let change = DevicePolicyUpdate {
+        key: keyboard.clone(),
+        changes: DevicePolicyChange {
+            power_on_connect: Some(Some(false)),
+            ..DevicePolicyChange::default()
+        },
+    };
+    ask::<UpdateDevicePolicy>(&mut story.caller, &change).await;
+    story.begins_again().await;
+    let now = story.state().await;
+    let now = device(&now, KEYBOARD);
+    assert_eq!(now.key, keyboard);
+    assert!(!now.policy.power_on_connect);
+}
+
+/// What was only heard leaves nothing on the disk, and a policy would not find it again.
+#[tokio::test]
+async fn only_a_paired_device_has_a_policy_of_its_own() {
+    let mut story = Story::begins().await;
+    let keyboard = story.finds(KEYBOARD).await;
+    let change = DevicePolicyUpdate {
+        key: keyboard,
+        changes: DevicePolicyChange {
+            power_on_connect: Some(Some(false)),
+            ..DevicePolicyChange::default()
+        },
+    };
+    let answer = answer::<UpdateDevicePolicy>(&mut story.caller, &change).await;
+    assert_eq!(answer.unwrap_err(), Refused::Said(Trouble::NotPaired));
+}
+
 /// What is done before BlueZ connects a device and after it, as its caller hears it.
 #[tokio::test]
 async fn that_an_adapter_is_switched_on_and_that_sound_is_waited_for_is_told() {

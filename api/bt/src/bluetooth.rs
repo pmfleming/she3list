@@ -130,7 +130,8 @@ shelllist_daemon_core::declare_api! {
                 show_recent_devices: Some(false),
             },
         }
-        /// The same for one device.
+        /// The same for one device that is paired. Another one is not remembered, and its policy
+        /// would be lost: that is refused as `NotPaired`.
         UpdateDevicePolicy {
             name: "bluetooth.device.policy.update", params: DevicePolicyUpdate, result: After,
             refuses: Trouble, handler: device_policy_update, policy: IN_TURN,
