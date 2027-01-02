@@ -1615,6 +1615,7 @@ impl Host for Audio {
             // The hand does not go on where it cannot see what it holds. A level or a mark
             // may wait there, but nothing is pulled when the page comes back.
             (self.press, self.pull) = (None, None);
+            self.model.ends_hold();
         }
         self.state = state;
         // What is open in the new drawing is told again.

@@ -294,6 +294,9 @@ Enter or Tab, as it does when the button went up before the key. That is so afte
 pull and after a second click, for a jump, and for every level that was typed. If the pointer then
 moves, it has the level again: the line names the level under it, and says what letting go does.
 
+**Another page while the button is down**, such as the settings, ends the hold, and nothing is set.
+What waited goes on waiting behind it, as if the button had gone up before.
+
 **Something else sets the level while the pointer holds it.** The hold ends. The wave goes to
 what is heard, and the line says "Laptop speaker set to 20% elsewhere · take hold again to
 change it". The pointer is still down, but it holds nothing: moving it and letting go ask for

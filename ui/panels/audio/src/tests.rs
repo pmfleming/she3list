@@ -1306,6 +1306,37 @@ fn a_key_that_is_held_sets_a_held_click_once() {
     }
 }
 
+/// `audio.level.click`: another page while the button is down. The hold is over, and what
+/// waits is as if the button had gone up before.
+#[test]
+fn a_held_click_waits_behind_another_page() {
+    for (there, back) in [("alt-enter", "escape"), ("ctrl-tab", "ctrl-tab ctrl-tab")] {
+        for then in ["enter", "tab", "escape", "click"] {
+            let case = format!("{there} and {then}");
+            let mut desk = quiet(SPEAKER);
+            let far = desk.wave(90);
+            desk.pull(LEVEL, far, far, false).wait(300);
+            desk.keys(there).wait(300);
+            assert_eq!(desk.asked(), [], "{case}");
+            desk.drags((620., 300.)).drops((600., 300.)).wait(300);
+            assert_eq!(desk.asked(), [], "{case}");
+            desk.keys(back).wait(300);
+            assert_eq!(desk.asked(), [], "{case}");
+            println!("{case}: {:?} {:?}", desk.open_field(), desk.says());
+            if desk.open_field() != Some(LEVEL) {
+                continue;
+            }
+            match then {
+                "click" => desk.press(LEVEL, far),
+                key => desk.keys(key),
+            };
+            desk.wait(300);
+            let asked = if then == "escape" { vec![] } else { vec![90] };
+            assert_eq!(desk.levels(), asked, "{case}");
+        }
+    }
+}
+
 /// The engine hears of a moved level before the panel draws over what is open. Else it would
 /// take the panel's own drawing for news, and what the hand has done for what was there.
 #[test]
