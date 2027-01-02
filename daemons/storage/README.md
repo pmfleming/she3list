@@ -92,7 +92,7 @@ then deleted. What is not the same goes back. A name there says how far it has c
 | `<run>-<n>.held` | moved, not compared yet | goes back to its place at the next start |
 | `<run>-<n>.gone` | compared, and in no cache any more | deleted by the next cleanup that could have taken it itself |
 | `<run>-<n>.of`, `.in`, `.from` | links that say what it is and whose, in which cache it was, and where | go with the other |
-| `<run>-<n>.upto` | a link to the folder in it where its deletion was stopped | goes with the other |
+| `<run>-<n>.upto` | a link to the folder in it where its deletion was stopped, or to nothing in it for a single file | goes with the other |
 | `at-…` | a link to a folder like this one on another mount, beside the cache | goes when that is empty |
 
 It is in the state folder and not in the cache: no tool meets half a cache or a folder that it does
@@ -116,7 +116,9 @@ A later cleanup has no measurements of it, only the time when it was taken out. 
 before that is what was compared. Anything else goes back, because every write, new name or move
 changes the ctime and nobody can set it. Our own deletions change it too: of the folders that
 they are in, which is what `.upto` is for, and of the other names of a file. Those are not written
-down, so when a removal stops between two names of one file, the other one goes back.
+down, so when a removal stops between two names of one file, the other one goes back. A single file
+that was moved by itself has its ctime from the move, and there it is the time of `.upto` that
+counts: without that, as after a crash, it goes back.
 
 Nothing is removed without `openat2`, `renameat2` and the mount id of `statx`. A unit that filters
 system calls can take them away (`RestrictSUIDSGID` does). The daemon looks at its start, and

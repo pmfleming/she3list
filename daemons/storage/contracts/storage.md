@@ -316,16 +316,15 @@ What somebody has changed, made or moved in there since it was taken out, throug
 folder that they had open, goes back instead, however old its times are: what was compared has
 not changed since before it was taken out, and anything with a later ctime is taken for
 somebody's. That holds also for what is left of a file with several names, one of which an
-earlier cleanup had deleted. What was moved and
-not yet compared when the daemon or
-the machine died is not deleted: it goes back to where it was at the next start, or waits for its
-`Place`. So does what nobody can say any more what it was. A pressure
-run that has reached its target finishes nothing. Cargo registry
-archives/extracted crates require both package-cache locks, which guard every
-crate alike: an inventory probes them once for all its crates, and a cleanup
-takes them once for all the crates it removes (together, where the first comes
-in its order) and holds them from the first to the last. When Cargo holds them,
-every crate is skipped with one note, "Cargo registry: N crates skipped, its
+earlier cleanup had deleted. What was moved and not yet compared when the daemon or the machine
+died is not deleted: it goes back to where it was at the next start, or waits for its `Place`.
+So does what nobody can say any more what it was, and a file that was moved by itself when it
+is not written down from when on it was left there. A pressure run that has reached its target
+finishes nothing. Cargo registry archives/extracted crates require both package-cache locks,
+which guard every crate alike: an inventory probes them once for all its crates, and a cleanup
+takes them once for all the crates it removes (together, where the first comes in its order)
+and holds them from the first to the last. When Cargo holds them, every crate is skipped with
+one note, "Cargo registry: N crates skipped, its
 locks are taken: <why>". Registry indexes,
 Git checkouts and .global-cache remain owned by Cargo. Playwright keeps .links
 and only versioned browser/runtime download directories qualify.
