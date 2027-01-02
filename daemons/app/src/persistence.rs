@@ -242,10 +242,13 @@ impl Storage {
 
     /// The state as it goes over the socket.
     pub(crate) fn state(&self) -> Persistence {
+        // First why the database is away, and then what is known of its file: the store says what
+        // it has deleted before it says that it cannot open the database.
+        let ready = self.ready();
         let file = self.file();
         let last_recovery = file.as_ref().and_then(last_recovery);
         let replaced = last_recovery.as_ref().map(|last| last.at_ms);
-        let Err(error) = self.ready() else {
+        let Err(error) = ready else {
             return Persistence {
                 detail: file.as_ref().map(remarks).unwrap_or_default(),
                 ..Persistence::ready(last_recovery)
