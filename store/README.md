@@ -133,7 +133,7 @@ prescribe how the daemon writes them into its socket.
 # async fn asked_by_the_shell(namespace: Namespace, found_ms: i64, request: Request) {
 // In the state that the shell reads:
 if let Some(broken) = namespace.broken() {
-    // broken.problem       Missing, Damaged, Unclear or OtherEngine
+    // broken.problem       Missing, Damaged, Unclear, ForeignLog, MissingLog or OtherEngine
     // broken.detail        what exactly was found
     // broken.snapshot_ms   when the newest good snapshot was taken, if there is one
     // broken.last_write_ms when the database was last written: what lies between is lost
@@ -159,8 +159,8 @@ match namespace.recover(found_ms, request).await {
 - **To wait is to ask for nothing.** The daemon runs on without persistence, for as long
   as the person likes, also over restarts: each start looks again and asks again. What
   happens meanwhile is in memory only and lost with the process. The store looks again by
-  itself in two cases: the file has changed, or it is `Unclear` and may work the next
-  time, with pauses that grow to 32 times `retry`, about a minute.
+  itself in two cases: the file has changed, or it is `Unclear`, `ForeignLog` or `MissingLog` and
+  may work the next time, with pauses that grow to 32 times `retry`, about a minute.
 - **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
   whose damage otherwise starts empty, and also after a restart, even if the next version of
   the daemon registers other `copies`. If the store cannot write down that it asks, it does not
@@ -171,15 +171,18 @@ match namespace.recover(found_ms, request).await {
   and the ending `-wal`. Whoever puts a backup in the place of the database removes the old log
   first, or puts the backup's own one there. A log that is left over from the old database would
   be read into the backup, and its rows would take the place of the backup's. The store notices
-  that in the usual cases, reads neither and asks (`Unclear`, and `detail` says it is the log).
+  that in the usual cases, reads neither and asks (`ForeignLog`; tell a person what `detail` says).
   Then remove the log, or choose anything but `TryAgain`: the store sets the log aside, checks
   the file by itself and opens it if it is sound. What it cannot notice is in
-  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there).
+  [DECISIONS.md](DECISIONS.md#a-file-that-somebody-puts-there). A daemon whose data are worth no
+  question calls `go_on_without_log`, which does the same and never replaces the database.
 - **A log that is deleted while the database is in use costs nothing** in a file for one namespace: the
   store notices, closes the file and saves what was in the log. If the process was killed before that, the
-  changes since `last_write_ms` are gone. The store asks (`Unclear`, and `detail` says that
-  they are missing). Here `TryAgain` opens the database without them, and the other choices replace
-  it, although it is sound. A snapshot that is newer than `last_write_ms` has more of them.
+  changes since `last_write_ms` are gone. The store asks, and the problem has a name of its own,
+  `MissingLog`: a complete check has found the database itself sound. So a daemon whose data are worth
+  no question can give this one answer by itself. Here `TryAgain` opens the database without them,
+  and the other choices replace it, although it is sound. A snapshot that is newer than
+  `last_write_ms` has more of them.
 - **A sound database is never replaced**, except for one without its log, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it. If somebody puts another file there after that
   check, that one is neither deleted nor set aside, and looked at from the beginning.
@@ -206,7 +209,8 @@ or for good if the database is deleted. The store never looks inside, so the dae
 - They are in no snapshot. After a restore, a row can name a file that is gone: treat that
   entry as lost.
 - To wipe, delete the rows and then every file in the directory, and everything that
-  `health().set_aside` lists: a damaged database that was kept aside. The files are gone then.
+  `health().set_aside` lists: a damaged database that was kept aside, and logs that were not its
+  own. The files are gone then.
   What was in rows stays in unused parts of the database until something is written over it;
   see "A wipe" in [DECISIONS.md](DECISIONS.md#a-namespace-without-copies).
 
@@ -329,8 +333,12 @@ It never repairs a database, and never replaces one unasked, except as just said
 files stay beside the new one until somebody removes them:
 `she3list.<namespace>.db.unreadable-<time>`, and with the same beginning its log,
 `...-wal`. To look at one, copy both and open the copy; the last transactions may be in the
-log only. It deletes one thing on its own: what a namespace may not keep, which is snapshots
-for all but the default setting, and with `Copies::Never` the rejected files too.
+log only. It deletes two things on its own. One is what a namespace may not keep, which is
+snapshots for all but the default setting, and with `Copies::Never` the rejected files too. The
+other is a log that lay beside a database and was not its own, seven days after it was set aside as
+`she3list.<namespace>.db.foreign-<time>-wal`. `FileHealth::foreign_logs` has the names, and until
+when each is there. They go at once when somebody chooses to delete the database, and with
+`Copies::Never` whenever the database that they lay beside does.
 
 If the engine crashes on the file every time, nobody can tell whether the file is damaged.
 The health calls that `Unclear`. It is never given up without a person, whatever `copies`
@@ -360,8 +368,10 @@ A stress run with real processes, killed at random, judged afterwards:
 cargo run --profile store -p store-stress -- run --seconds 60 --workers 6 --kill-every-ms 200 --restarts mixed
 ```
 
-With `--damage-at 15` the first worker's file is overwritten after 15 seconds; the workers
-answer the question as a person would. The same with large transactions, killed at the
+With `--aim log` every second kill comes while a worker empties its log, or stores the first
+change after that, and the run says what each has left. A lost transaction is looked for only among
+the last 2,000 of a worker; with `--keep 100000` the run looks at every one. With `--damage-at 15` the first worker's
+file is overwritten after 15 seconds; the workers answer the question as a person would. The same with large transactions, killed at the
 worst moment; the cases are `cold`, `overlap`, `twins`, `snapshot`, `restore` and
 `survivor`:
 

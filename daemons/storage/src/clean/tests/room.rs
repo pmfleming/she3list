@@ -232,6 +232,13 @@ fn a_full_disk_takes_nothing_of_what_is_in_the_place_of_the_reserve() {
         assert_eq!((run.removed, run.skipped), (0, 1), "{case}: {run:?}");
         assert!(noted(&run, "No space left"), "{case}: {run:?}");
         assert_eq!((files(&modules), on_its_way(&config)), (3, 0), "{case}");
+        // A little room is enough, whatever is in that place.
+        fs::remove_file(config.home.join("full")).unwrap();
+        let run =
+            crate::clean::tests::run(&config, &snapshot, Trigger::Manual, at, &idle, &|_| false);
+        assert_eq!((run.removed, files(&modules)), (3, 0), "{case}: {run:?}");
+        let after = (theirs(&folder), fs::read_dir(&folder).unwrap().count());
+        assert_eq!(after, before, "{case}");
     }
 }
 
@@ -325,6 +332,14 @@ fn the_state_says_why_no_room_is_kept() {
         assert!(theirs(&folder) > 0);
     }
     let (_temp, config, _) = node_modules();
+    let notes = state::directory(&config).join("reserve/notes");
     let storage = Storage::with_clock(config, now).unwrap();
-    assert_eq!(storage.state().no_reserve, None);
+    let why = || storage.state().no_reserve;
+    assert_eq!(why(), None);
+    // Also what has come and gone since the last piece of work.
+    fs::write(&notes, "mine").unwrap();
+    let said = why().unwrap();
+    assert!(said.contains("reserve/notes is not the daemon's"), "{said}");
+    fs::remove_file(&notes).unwrap();
+    assert_eq!(why(), None);
 }

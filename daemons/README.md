@@ -179,6 +179,15 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.
 * **The last writes are in the file `-wal`.** A copy of the `.db` alone is not a backup.
+* **A missing `-wal` is not damage.** The store asks with a problem of its own, `MissingLog`, and
+  the database is sound. Where the daemon answers for the person, the answer to this one is
+  `TryAgain`, and never an empty start. Whether the changes are really lost is in
+  `FileHealth::without_log`, and not in the answer: the log may be back by then.
+* **A log that is not the one of the database** is never read. The store asks (`ForeignLog`, for a
+  person `Unclear`). Where the daemon answers for the person, the answer is `go_on_without_log`, and
+  that is also good for a missing one. The log is set aside for seven days.
+  `FileHealth::foreign_logs` has the names and the times, and `detail` should say them, also when
+  the state is `Ready`. A daemon that wipes deletes them: they are in `health().set_aside`.
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with

@@ -2,11 +2,13 @@
 use crate::{
     error::EngineError,
     faults::{Fault, Faults},
+    health::SetAsideLog,
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     fmt,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     num::ParseIntError,
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -31,6 +33,16 @@ pub(crate) struct Layout {
 
 /// Part of the name of every file that was rejected and kept.
 pub(crate) const SET_ASIDE: &str = ".unreadable-";
+
+/// Part of the name of a log that lay beside a database and was not its own. It never has the
+/// name of a log of anything that is there, so nothing reads it. After it comes the time.
+const FOREIGN: &str = ".foreign-";
+const LOG: &str = SIDE_FILES[0];
+/// How long the store keeps such a log: what is in it may be nowhere else. Decided by the
+/// owner on 2 January 2027.
+const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How old such a log can be. If it seems to be older, the clock was wrong, then or now.
+const BELIEVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
@@ -114,6 +126,10 @@ impl Layout {
     /// whoever opens it while nobody else has.
     pub(crate) fn engine(&self) -> PathBuf {
         self.named("engine")
+    }
+    /// How the log ends that lies beside the database (`written`). Only for a file of its own.
+    pub(crate) fn written(&self) -> PathBuf {
+        self.named("written")
     }
     /// Exists while the database needs to be checked.
     pub(crate) fn marker(&self) -> PathBuf {
@@ -213,7 +229,7 @@ pub(crate) fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
 ///
 /// The device is left out. It can have another number after a restart of the
 /// machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Identity {
     number: u64,
     /// In nanoseconds since 1970. 0 where the file system does not know it.
@@ -276,6 +292,10 @@ impl Mark {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.length == 0
+    }
+
+    pub(crate) fn is_as_long_as(&self, other: &Self) -> bool {
+        self.length == other.length
     }
 }
 
@@ -341,6 +361,25 @@ impl FromStr for Mark {
     }
 }
 
+/// What is in this file, as a short text that another content does not have. `None` if the
+/// file does not look like this, or not any more when all of it was read.
+pub(crate) fn digest_of(path: &Path, mark: Mark) -> io::Result<Option<String>> {
+    let mut file = private_file(path, Create::Never)?;
+    let mut digest = Sha256::new();
+    let mut part = vec![0; 1 << 20];
+    while Mark::from(&file.metadata()?) == mark {
+        let length = file.read(&mut part)?;
+        if length == 0 {
+            let whole = digest.finalize();
+            return Ok(Some(
+                whole.iter().map(|byte| format!("{byte:02x}")).collect(),
+            ));
+        }
+        digest.update(&part[..length]);
+    }
+    Ok(None)
+}
+
 fn unsafe_file(path: &Path, why: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -378,7 +417,8 @@ pub(crate) enum Create {
 }
 
 /// Open a file for reading and writing: never through a link, only if it is a
-/// plain file of this user with one name, and readable by nobody else.
+/// plain file of this user with one name, and readable by nobody else. Whatever is wrong with
+/// it, the error names it.
 pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -387,7 +427,11 @@ pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
         .create_new(create == Create::New)
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
-        .open(path)?;
+        .open(path)
+        .map_err(|error| {
+            let why = format!("{} cannot be opened: {error}", path.display());
+            io::Error::new(error.kind(), why)
+        })?;
     let meta = file.metadata()?;
     check_private(path, &meta)?;
     // Only if it is needed: this counts as a change of the file (`Sight`).
@@ -452,6 +496,20 @@ fn protect_unopened(main: &Path) -> io::Result<()> {
 
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
+}
+
+/// The engine keeps files beside a database, and no directories. One that has the name of
+/// such a file is somebody else's. Nobody can use the database then, and that is not its fault.
+pub(crate) fn no_directory_beside(main: &Path) -> io::Result<()> {
+    for path in SIDE_FILES.map(|suffix| beside(main, suffix)) {
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            let kind = io::ErrorKind::IsADirectory;
+            let why = "is a directory, which the store has not made; nothing is done to it or to \
+                       the database, which is used again when the directory is not there any more";
+            return Err(io::Error::new(kind, format!("{} {why}", path.display())));
+        }
+    }
+    Ok(())
 }
 
 /// Rename without ever replacing anything.
@@ -747,18 +805,108 @@ pub(crate) fn delete_taken(
     Ok(())
 }
 
-/// Move aside what belongs to a database without the database itself, because it
-/// belongs to another one. The answer is the new names.
-pub(crate) fn part(main: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut stamp = now_ms();
-    while !set_aside(main, stamp)?.is_empty() {
-        stamp += 1;
-    }
-    for suffix in SIDE_FILES {
-        move_one(main, stamp, suffix)?;
+/// Move aside the log that lies beside a database and does not belong to it. What the engine
+/// has made for that log holds nothing that is not in there, and is deleted.
+///
+/// Returns where it is now. If there is another log in its place by then, nobody has judged that
+/// one, and it stays.
+pub(crate) fn part(main: &Path, faults: &Faults) -> io::Result<PathBuf> {
+    let log = free_name(main, now_ms())?;
+    rename_new(&beside(main, LOG), &log)?;
+    faults.replace(Fault::LogWhileParting, &beside(main, LOG))?;
+    for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
+        remove_member(&beside(main, suffix))?;
     }
     main.parent().map_or(Ok(()), sync_directory)?;
-    set_aside(main, stamp)
+    Ok(log)
+}
+
+/// What a log is called that is set aside now.
+fn free_name(main: &Path, now: i64) -> io::Result<PathBuf> {
+    let name = |stamp: i64| beside(main, &format!("{FOREIGN}{stamp}{LOG}"));
+    let mut stamp = now;
+    while present(&name(stamp))? {
+        stamp += 1;
+    }
+    Ok(name(stamp))
+}
+
+/// What an earlier version of `part` has moved as well, and when.
+fn parted(layout: &Layout) -> io::Result<Vec<(PathBuf, i64)>> {
+    let main = beside(&layout.main(), FOREIGN);
+    let known = |path: &Path| {
+        let rest = path.to_str()?.strip_prefix(main.to_str()?)?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (stamp, suffix) = rest.split_at(digits);
+        SIDE_FILES.contains(&suffix).then_some(stamp)?.parse().ok()
+    };
+    let found = entries(&layout.directory)?.into_iter();
+    let mut found: Vec<_> = found
+        .filter_map(|path| known(&path).map(|stamp| (path, stamp)))
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// The logs that `part` has moved, now or earlier, and that are still there.
+pub(crate) fn foreign_logs(layout: &Layout) -> io::Result<Vec<SetAsideLog>> {
+    let logs = parted(layout)?.into_iter().filter(|(path, _)| {
+        let name = path.as_os_str().as_encoded_bytes();
+        name.ends_with(LOG.as_bytes())
+    });
+    Ok(logs
+        .map(|(path, stamp)| SetAsideLog {
+            path,
+            until_ms: stamp.saturating_add(KEPT_ASIDE_MS),
+        })
+        .collect())
+}
+
+/// Delete every log that was set aside, with the database or the contents that somebody has
+/// chosen to delete.
+pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
+    let found = parted(layout)?;
+    for (path, _) in &found {
+        remove_member(path)?;
+        tracing::warn!(path = %path.display(), "what was set aside is deleted with its database");
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    sync_directory(&layout.directory)
+}
+
+/// Delete the logs whose time is over. Say whether anything was changed, and when the time of
+/// the next one is over.
+///
+/// Only the clock of the computer says how long a log has been there, and that may have been
+/// wrong then or be wrong now: without a battery it begins far in the past, until the network
+/// corrects it. So a log that seems to come from the future, or to be older than
+/// [`BELIEVED_MS`], is not deleted. Its time begins again.
+pub(crate) fn expire_foreign_logs(layout: &Layout, now: i64) -> io::Result<(bool, Option<i64>)> {
+    let logs = foreign_logs(layout)?;
+    let mut changed = false;
+    for (path, since) in parted(layout)? {
+        let age = now.saturating_sub(since);
+        let is_log = logs.iter().any(|log| log.path == path);
+        if is_log && (0..KEPT_ASIDE_MS).contains(&age) {
+            continue;
+        }
+        changed = true;
+        if is_log && !(0..=BELIEVED_MS).contains(&age) {
+            let name = free_name(&layout.main(), now)?;
+            rename_new(&path, &name)?;
+            tracing::warn!(
+                path = %name.display(),
+                "the clock has changed, so the time of a log that was set aside begins again"
+            );
+        } else {
+            remove_member(&path)?;
+            tracing::info!(path = %path.display(), "a log that was set aside is deleted");
+        }
+    }
+    let left = foreign_logs(layout)?.into_iter().map(|log| log.until_ms);
+    Ok((changed, left.min()))
 }
 
 /// What a move that was not finished has moved. Its name was free when it was
@@ -778,11 +926,20 @@ pub(crate) fn remove(path: &Path) -> io::Result<()> {
     may_be_missing(fs::remove_file(path))
 }
 
-/// Delete one member of a set. The large contents are a directory with files;
-/// links in it are not followed.
+/// Delete one member of a set. The large contents are a directory with files, the only one
+/// that the store makes beside a database; links in it are not followed. Any other directory
+/// is somebody else's and stays.
 pub(crate) fn remove_member(path: &Path) -> io::Result<()> {
+    let contents = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .ends_with(CONTENTS.as_bytes());
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => may_be_missing(fs::remove_dir_all(path)),
+        Ok(meta) if meta.is_dir() && contents => may_be_missing(fs::remove_dir_all(path)),
+        Ok(meta) if meta.is_dir() => {
+            tracing::error!(path = %path.display(), "a directory that is not the store's stays");
+            Ok(())
+        }
         Ok(_) => remove(path),
         Err(error) => may_be_missing(Err(error)),
     }
@@ -993,16 +1150,31 @@ pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
         }
         Ok(text) => text,
     };
-    Ok(String::from_utf8_lossy(&text)
+    Ok(lines_of(&text))
+}
+
+/// The same for a record that is written in its place, and read as it is written: as a file of
+/// this user, and not through a link.
+pub(crate) fn read_private_record(path: &Path) -> io::Result<Vec<(String, String)>> {
+    let mut text = Vec::new();
+    match private_file(path, Create::Never) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        file => drop(file?.read_to_end(&mut text)?),
+    }
+    Ok(lines_of(&text))
+}
+
+fn lines_of(text: &[u8]) -> Vec<(String, String)> {
+    String::from_utf8_lossy(text)
         .lines()
         .filter_map(|line| line.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect())
+        .collect()
 }
 
 impl From<io::Error> for EngineError {
     fn from(error: io::Error) -> Self {
-        Self::Other(error.to_string())
+        Self::Files(error.to_string())
     }
 }
 
@@ -1010,6 +1182,56 @@ impl From<io::Error> for EngineError {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    /// The seven days are counted by the clock of the computer. If that was behind when a log was
+    /// set aside, or jumps ahead, the log has not been there for as long as it seems: the seven
+    /// days begin again, and none is deleted before they are over.
+    #[test]
+    fn a_clock_that_jumps_deletes_no_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (since, deleted) in [
+            (NOW - 7 * DAY + 1, false),
+            (NOW - 7 * DAY, true),
+            (NOW - 30 * DAY, true),
+            // The clock has jumped ahead, or it was at its beginning then.
+            (NOW - 30 * DAY - 1, false),
+            (NOW - 400 * DAY, false),
+            (5 * DAY, false),
+            // It was ahead then.
+            (NOW + 1, false),
+            (NOW + 400 * DAY, false),
+        ] {
+            let root = tempfile::tempdir()?;
+            let layout = Layout {
+                directory: root.path().to_owned(),
+                only: Some("alpha"),
+                copies: store_logic::recovery::Copies::Snapshots,
+                with_contents: false,
+            };
+            let log = beside(&layout.main(), &format!("{FOREIGN}{since}{LOG}"));
+            fs::write(&log, "a log")?;
+            let (_, next) = expire_foreign_logs(&layout, NOW)?;
+            let left = foreign_logs(&layout)?;
+            assert_eq!(left.is_empty(), deleted, "{since}");
+            let Some(left) = left.first() else {
+                continue;
+            };
+            assert_eq!(fs::read(&left.path)?, b"a log", "{since}");
+            assert!(
+                (NOW..=NOW + 7 * DAY).contains(&left.until_ms),
+                "{since}: until {}",
+                left.until_ms
+            );
+            assert_eq!(next, Some(left.until_ms), "{since}");
+            // By then it goes, and not a moment before.
+            expire_foreign_logs(&layout, left.until_ms - 1)?;
+            assert_eq!(foreign_logs(&layout)?.len(), 1, "{since}");
+            assert_eq!(expire_foreign_logs(&layout, left.until_ms)?, (true, None));
+            assert_eq!(foreign_logs(&layout)?, [], "{since}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn unsafe_files_and_directories_are_refused() -> io::Result<()> {
@@ -1239,6 +1461,32 @@ mod tests {
                 assert!(!is_set_aside(&layout, path.as_ref()), "{path}");
             }
         }
+    }
+
+    /// Only the directory of the large contents is the store's. Any other one stays, with what
+    /// is in it, and of a link only the link goes.
+    #[test]
+    fn only_its_own_directory_is_removed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let main = root.path().join("a.db");
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere)?;
+        fs::write(elsewhere.join("letter"), "a letter")?;
+        for suffix in whole_set() {
+            let place = beside(&main, suffix);
+            fs::create_dir(&place)?;
+            fs::write(place.join("letter"), "a letter")?;
+            remove_member(&place)?;
+            let stays = suffix != CONTENTS;
+            assert_eq!(present(&place.join("letter"))?, stays, "{suffix}");
+            assert_eq!(present(&place)?, stays, "{suffix}");
+            let link = beside(&root.path().join("b.db"), suffix);
+            symlink(&elsewhere, &link)?;
+            remove_member(&link)?;
+            assert!(!present(&link)?, "{suffix}");
+        }
+        assert_eq!(fs::read_to_string(elsewhere.join("letter"))?, "a letter");
+        Ok(())
     }
 
     /// The name of a finished move is not given to files that came later.

@@ -46,9 +46,10 @@ pub struct State {
     pub leftovers: Vec<Leftover>,
     /// How many more of them there are. They can be named by their `owner` all the same.
     pub leftovers_left_out: usize,
-    /// Why no room is kept on the disk for cleaning it when it is full, so that a full disk may
-    /// not be cleaned. It was full already, or something that is not the daemon's is in the
-    /// place for it, which the daemon leaves as it is. A sentence. `None`: it is kept.
+    /// Why not all of the room is kept on the disk for cleaning it when it is full, so that a
+    /// full disk may not be cleaned. It was full already, or something that is not the daemon's
+    /// is in the place for it, which the daemon leaves as it is. It is so now, or was before
+    /// the work that goes on. A sentence. `None`: it is kept.
     pub no_reserve: Option<String>,
     /// Advice about what the daemon measures and never deletes, as the last inventory found
     /// it.
@@ -114,8 +115,8 @@ pub enum WaitsFor {
     /// The owner to keep it no longer: the place where it was is pinned.
     Unpinning,
     /// Its old place, where something else is by now, or which is not known. It is not what was
-    /// measured, or nobody had compared it yet. The daemon never deletes it, and puts it back
-    /// when that can be done.
+    /// measured, nobody had compared it yet, or it was not to go after all, as an agent session
+    /// that came into use. The daemon never deletes it, and puts it back when that can be done.
     Place,
     /// The disk that it is on, which is not mounted where it was.
     Disk,

@@ -162,6 +162,14 @@ theorem contract_store_recovery_alarms_are_bounded :
     ∀ (u l : Std.U32), recovery.suspect u l = .ok .AskForRecovery ↔ u.val < l.val :=
   sorry
 
+/-- store.recovery.an_answer_is_for_its_problem: An answer replaces a database that is still there only if the last look finds the very problem that the person was asked about. -/
+theorem contract_store_recovery_an_answer_is_for_its_problem :
+    ∀ (a b : recovery.Action) (w : recovery.Chosen) (asked : Option recovery.Diagnosis)
+            (found : recovery.Diagnosis),
+          w ≠ .Nothing → recovery.carried_out a true w asked found = .ok b →
+            recovery.replaces_file b = .ok true → asked = some found :=
+  sorry
+
 /-- store.recovery.asked_is_waited_for: Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage, and whatever was begun without him. Only a replacement that he himself has chosen is finished. -/
 theorem contract_store_recovery_asked_is_waited_for :
     ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)

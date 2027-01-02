@@ -58,20 +58,54 @@ one file, its last recovery for example, and a test can break one and leave the 
   the start or while the daemon runs, the store deletes it with its log and begins an empty
   one at once. What is measured meanwhile waits in memory for that moment, or is not
   recorded if it takes longer. `parts` on the socket says afterwards that this happened.
-* **For the history the daemon answers itself, after ten minutes.** In three cases the store
-  asks a person even about such a file, because nothing shows that it is damaged, or because
-  the disk is: the engine fails on it every time, the new file is damaged at once as well, or
-  another version of the engine wrote it. The person would be asked about graphs that are
-  worthless a day later. So the daemon chooses the empty start: the old file is deleted with
-  the files beside it, and the journal has a warning that says why. For the third case the
-  owner [decided it](#decided-by-the-owner-1-january-2027); for the first two the daemon takes
-  it that "if that is damaged the graphs begin empty" covers them. It answers only if the same
-  question was open for ten minutes. The store looks once more before it deletes the file, so
-  an error that passes costs a gap and not the history. **After that a file is given up that
-  may be sound.** On a broken disk this happens every ten minutes at most, and the history is
-  away in between. The daemon never answers for the preferences.
-* **A file of another engine waits the ten minutes too.** It does not become readable by
-  waiting, but the store says "another engine" after a single failed look, and also if the
+* **If only the log of the history is missing, the daemon goes on without it at once.** After a
+  kill the last changes can be in the file `-wal` alone, and somebody may delete that before the
+  next start. The store then checks the database, finds it sound and asks (`MissingLog`). The
+  daemon answers `TryAgain`: the older usage is there, and only the last changes are lost. The
+  journal has a warning, and `parts` says it in `detail`, with the state `Ready`, until the
+  daemon ends or the history is replaced. It says so only if the store really opened the file
+  without the log: if that is back in time, it is read and nothing is lost. The daemon never
+  answers this problem with an empty start, also not with one that it chose for another: if the
+  engine fails on the file until it is given up and only the look before the empty start finds that the
+  log is missing, the store asks again. For the preferences the person is asked.
+* **If the log comes back after that, nobody reads it.** It is older than the
+  database by then. The store asks (`ForeignLog`), and the daemon answers at once, as for a missing
+  log: the log is renamed to `she3list.apphistory.db.foreign-<time>-wal`, the history is used as it is,
+  and the journal and `detail` say where the log lies and until when. The store deletes it after
+  seven days, or with the history if that is deleted before. If the log is that of a history that is
+  gone, because somebody has put another file there, it is deleted at once, and `detail` says so until
+  the daemon ends. For the preferences the person is asked, and hears of it as `Unclear` with the
+  reason in words.
+* **A directory in the way** of a file that the engine makes, or anything else that the file system
+  refuses before the check, is no question. The history is away with the reason and comes back
+  when that is over.
+* **For the history the daemon answers itself, when nothing in it would be shown any more.** In three
+  other cases the store asks a person even about such a file, because nothing shows that it is
+  damaged, or because the disk is: the engine fails on it every time, the new file is damaged at once
+  as well, or another version of the engine wrote it. Nobody is bothered with that about graphs.
+  The daemon chooses the empty start: the old file is deleted with the files beside it, and the
+  journal has a warning that says why. In the first two cases it does so only when the
+  history is worthless anyway: seven days after the last write, because the energy is kept for so
+  long. (The graphs are kept for one day. Both are in one file, and while that cannot be opened
+  nobody can read whether it has any energy.) Until then it has the store look again every ten
+  minutes, there are no graphs, and `parts` says that and until which day. The store looks once more
+  before it deletes the file. The owner [decided it](#decided-by-the-owner-2-january-2027). The
+  daemon never answers for the preferences.
+* **The time of the last write is that of the file and its log,** as the file system has it: when
+  either was changed last. The rows would say it better, but all of these are cases in which nobody
+  can read them. Somebody who copies the file makes it look newer, and then it is kept for longer.
+  A time that has not come yet counts as the time of the question, so a wrong clock keeps
+  the history away for seven days at most.
+* **Damage that is found after an answer.** If the log of an older file lies beside a damaged one, the
+  daemon answers for the log first, and then the store asks about the damage too, because somebody has
+  answered. The daemon chooses the empty start at once, and after ten minutes if it finds that question
+  at a start: nothing in such a file can be shown. If the history was replaced in the last seven days
+  already, it is the disk that damages it, and the daemon keeps trying as above.
+* **Plain damage is not meant by this.** If a complete check finds the file damaged, twice, the store
+  begins an empty one at once, as decided on 31 December 2026: nothing in such a file can be shown
+  again, however long anybody waits.
+* **A file of another engine waits only ten minutes.** This engine will never read it, so to
+  wait longer is no use. But the store says "another engine" after a single failed look, and also if the
   engine only panicked, which a sound file can cause. The daemon cannot tell these apart, but
   an error that has passed after ten minutes is not met by the second look. And whoever goes
   back to the earlier version in that time still has the history.
@@ -176,7 +210,8 @@ says it in the same words.
   exist, a choice that was not offered, a database that is still broken, and one that cannot
   be used for another reason. In every case the stream has the question as it is now.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
-  `history` while the history cannot be used, and also later if it once began empty. It has
+  `history` while the history cannot be used, and also later if it once began empty or has lost
+  its last changes with its log, or a log that is not its own was set aside. It has
   a state, a detail and a last recovery of its own, and never a question. It is
   empty when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
@@ -205,6 +240,7 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
 | A question about the history is answered by the daemon, one about the preferences never | `…::the_daemon_answers_a_question_about_the_history_itself`, `…::the_daemon_never_answers_for_the_preferences` |
 | An error that passes | `…::a_history_that_passing_errors_kept_away_is_not_given_up` |
+| One that stays: the history is kept until everything in it is too old | `…::a_history_is_given_up_only_when_everything_in_it_is_too_old` |
 | A history that another version of the engine wrote | `…::a_history_of_another_engine_begins_empty_and_the_preferences_stay` |
 | The same when the file can be read at the last look, when it cannot be copied, and when another process has it | `…::a_history_of_another_engine_that_can_be_read_after_all_is_kept`, `…::a_history_of_another_engine_that_cannot_be_copied_is_not_given_up`, `…::a_history_of_another_engine_that_is_in_use_is_not_given_up` |
 | Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
@@ -212,7 +248,11 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
-| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` |
+| The log deleted after a kill, with the real process | `tests/session/persistence.rs`: `a_log_that_is_missing_after_a_kill_is_asked_about` for the preferences, `a_history_without_its_log_is_kept_and_nobody_is_asked` for the history |
+| The log of the history missing, also when the engine fails on the file first | `…::a_history_without_its_log_goes_on_without_the_last_changes`, `…::a_history_without_its_log_is_kept_when_the_engine_failed_on_it_first` |
+| The log comes back: too late, and in time | `…::a_history_log_that_comes_back_too_late_is_kept_and_named`, `…::a_history_goes_on_at_once_without_a_log_that_is_not_its_own`, `…::nothing_is_called_lost_if_the_log_came_back_in_time` |
+| Only the last look finds that the log is missing | `…::a_history_is_not_given_up_if_the_last_look_finds_only_its_log_missing` |
+| A directory in the place of a file of the engine | `…::a_directory_beside_the_history_costs_nothing` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
@@ -235,6 +275,14 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | A change of one field leaves the other as it is stored | `…::a_change_leaves_the_other_field_as_it_is_stored` |
 | Stopping saves last | `service::shutdown_tests` |
 | The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
+
+## Decided by the owner (2 January 2027)
+
+- **The daemon begins an empty history by itself only when the old one is worthless anyway:** if the
+  last write is older than what is kept. Until then it keeps trying and says so, and there are no
+  graphs. A file that another version of the engine wrote is still given up after ten minutes.
+- **A log that is not the history's own does not hold it up.** The history goes on at once, and the
+  daemon says where the log lies. The store keeps it for seven days.
 
 ## Decided by the owner (1 January 2027)
 

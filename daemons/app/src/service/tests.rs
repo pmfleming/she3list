@@ -26,30 +26,72 @@ async fn query_waiting_for_settings_does_not_block_resource_publication() {
         .expect("query projection should succeed");
 }
 
-/// Two changes at the same time: the numbers that are told last are those of the state as it is
-/// then, also when the first one has read before the second change and is held up until after it.
-#[tokio::test]
-async fn the_revisions_told_last_are_the_last_ones() {
-    use futures::poll;
-    use std::sync::atomic::Ordering;
+/// Two changes at the same time, again and again, and somebody who watches. He may hear of both
+/// at once, but what he hears only grows, and the last number that he hears counts them both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn whoever_watches_two_changes_at_the_same_time_hears_them_in_order() {
+    use super::{StateRevision, tell};
+    let changes = tokio::sync::watch::channel(StateRevision::beginning(1000)).0;
+    let mut watcher = changes.subscribe();
+    let watching = async {
+        for _ in 0..1000 {
+            let mut heard = watcher.borrow_and_update().applications();
+            let both = heard + 2;
+            let together = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            for part in [
+                (|now| &mut now.catalog) as fn(&mut StateRevision) -> &mut u64,
+                |now| &mut now.runtime,
+            ] {
+                let (changes, together) = (changes.clone(), std::sync::Arc::clone(&together));
+                tokio::spawn(async move {
+                    together.wait().await;
+                    tell(&changes, part);
+                });
+            }
+            while heard != both {
+                watcher.changed().await.unwrap();
+                let now = watcher.borrow_and_update().applications();
+                assert!(now > heard && now <= both, "{now} after {heard}");
+                heard = now;
+            }
+        }
+    };
+    let limit = std::time::Duration::from_secs(30);
+    let watched = tokio::time::timeout(limit, watching).await;
+    watched.expect("every change is heard of");
+}
 
-    let service = ApplicationService::build();
-    let told = service.subscribe_state();
-    let held_up = service.resources.write().await;
-    let mut first = Box::pin(service.publish_state());
-    assert!(
-        poll!(first.as_mut()).is_pending(),
-        "it has read the number of the software"
-    );
-    service.software_revision.store(7, Ordering::Release);
-    drop(held_up);
-    // The second one runs first now.
-    let both = async { tokio::join!(biased; service.publish_state(), first) };
-    let limit = std::time::Duration::from_secs(5);
-    tokio::time::timeout(limit, both).await.unwrap();
-    let last = *told.borrow();
-    assert_eq!(last.catalog, 7);
-    assert_eq!(last, service.revisions().await);
+/// Every change of any part, and every two of them together, make another number in each
+/// stream that is about the part, and in no other. Many at the same time are all counted.
+#[test]
+fn a_number_grows_with_every_change_as_long_as_the_daemon_runs() {
+    use super::{StateRevision, tell};
+    type Part = fn(&mut StateRevision) -> &mut u64;
+    const PARTS: [(Part, [u64; 3]); 4] = [
+        (|now| &mut now.catalog, [1, 0, 1]),
+        (|now| &mut now.windows, [0, 1, 0]),
+        (|now| &mut now.settings, [1, 0, 1]),
+        (|now| &mut now.runtime, [1, 0, 0]),
+    ];
+    let numbers = |now: StateRevision| [now.applications(), now.windows(), now.software()];
+    let changes = tokio::sync::watch::channel(StateRevision::beginning(1000)).0;
+    for (first, one) in PARTS {
+        for (second, other) in PARTS {
+            let before = numbers(*changes.borrow());
+            tell(&changes, first);
+            tell(&changes, second);
+            let expected = std::array::from_fn(|at| before[at] + one[at] + other[at]);
+            assert_eq!(numbers(*changes.borrow()), expected);
+        }
+    }
+    let before = changes.borrow().applications();
+    std::thread::scope(|threads| {
+        for (part, _) in [PARTS[0], PARTS[2], PARTS[3]] {
+            let changes = &changes;
+            threads.spawn(move || (0..1000).for_each(|_| tell(changes, part)));
+        }
+    });
+    assert_eq!(changes.borrow().applications(), before + 3000);
 }
 
 async fn gated_blocking_worker() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {

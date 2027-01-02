@@ -32,7 +32,9 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Persistence {
     pub state: State,
-    /// Why it is not in use, for a person to read. Empty when it is ready.
+    /// Why it is not in use, for a person to read. When it is ready there is usually nothing
+    /// here. Otherwise it says that the last changes are lost, because the database was opened
+    /// without its log, or where a log lies that was not its own and was set aside.
     pub detail: String,
     /// The daemon goes on trying, and the database may come back by itself.
     pub retrying: bool,
@@ -46,7 +48,8 @@ pub struct Persistence {
 }
 
 /// Data in a file of their own without snapshots. Nobody is asked about them: if the file
-/// is damaged or gone, they begin empty. One that is ready and was never replaced is not
+/// is damaged or gone, they begin empty, and if only its log is, they go on without the last
+/// changes. One that is ready, was never replaced and has nothing to say in `detail` is not
 /// mentioned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
@@ -54,7 +57,8 @@ pub struct Part {
     pub name: String,
     /// `ready` or `without`, never `broken`.
     pub state: State,
-    /// Why the file is not in use, for a person to read. Empty when it is ready.
+    /// Why the file is not in use, for a person to read. When it is ready, the same as
+    /// [`Persistence::detail`] says then.
     pub detail: String,
     /// The daemon goes on trying, and the file may come back by itself.
     pub retrying: bool,
@@ -91,11 +95,14 @@ pub enum Problem {
     /// A complete check found damage.
     Damaged,
     /// The engine fails on it every time. It may be damaged or perfectly sound, and
-    /// the daemon goes on trying. Or its log is missing or belongs to another one, and
+    /// the daemon goes on trying. Or its log belongs to another one, and
     /// [`Question::detail`] alone says so.
     Unclear,
     /// Another version of the engine wrote it, and this one cannot read it.
     OtherEngine,
+    /// The database itself is sound, and only its log is missing, with the changes since
+    /// [`Question::last_write_ms`]. [`Choice::TryAgain`] goes on without them.
+    MissingLog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +111,8 @@ pub enum Choice {
     RestoreSnapshot,
     /// Begin with an empty database.
     StartEmpty,
-    /// Look at the database again. Nothing is replaced. If its log is missing, this is to go on
-    /// without the changes that were in it.
+    /// Look at the database again. Nothing is replaced. After [`Problem::MissingLog`] this is to
+    /// go on without the changes that were in the log.
     TryAgain,
 }
 
@@ -230,6 +237,12 @@ mod tests {
     use super::*;
     use crate::socket::Body;
 
+    fn with_problem(problem: Problem) -> Persistence {
+        let mut state = Persistence::example();
+        state.question.as_mut().unwrap().problem = problem;
+        state
+    }
+
     /// The codec writes every field by its place, so one that is left out moves the rest.
     #[test]
     fn a_database_in_any_state_is_read_as_it_was_written() {
@@ -238,6 +251,7 @@ mod tests {
             Persistence::ready(Persistence::example().last_recovery),
             Persistence::example(),
             Persistence::example_with_part("history"),
+            with_problem(Problem::MissingLog),
         ] {
             let body = Body::write(&state, 4096).unwrap();
             assert_eq!(body.read::<Persistence>(), Ok(state));

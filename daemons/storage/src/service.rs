@@ -85,6 +85,8 @@ struct View {
     leftovers: Vec<Leftover>,
     // Why no room is kept for cleaning a full disk.
     no_reserve: Option<String>,
+    // How often that was made anew and looked at, by work and by a policy.
+    reserves: u64,
     running: Option<Running>,
     error: Option<String>,
     // The daemon is going away and begins nothing new.
@@ -117,6 +119,7 @@ impl View {
             history: state::history(holder),
             leftovers: left(holder, &standing, can_clean),
             no_reserve: no_reserve(holder, can_clean),
+            reserves: 0,
             standing,
             running: None,
             error: None,
@@ -149,6 +152,7 @@ impl View {
             tracing::warn!("{why}");
         }
         self.no_reserve = no_reserve;
+        self.reserves += 1;
     }
     // Whether something may be begun.
     fn free<E>(&self, running: E) -> Result<(), Refused<E>> {
@@ -185,14 +189,18 @@ fn no_reserve(holder: &Owner, can_clean: bool) -> Option<String> {
 // How many of them a caller gets.
 const MOST_LEFTOVERS: usize = 64;
 
+// A cleanup that came to its end, or one that a person, its time or an error has ended.
+const fn ended(run: &Run) -> &'static str {
+    match run.cancelled || run.timed_out || run.error.is_some() {
+        true => "has ended",
+        false => "went through",
+    }
+}
 // What went wrong after a cleanup that has done what it could: what is known of it or of the
 // disk now could not be saved, or there was no new inventory. On a full disk that is so as a
 // rule, and it says nothing about the cleanup.
 fn after(run: &Run, saved: bool, error: &anyhow::Error) -> String {
-    let ended = match run.timed_out || run.error.is_some() {
-        true => "has ended",
-        false => "went through",
-    };
+    let ended = ended(run);
     let missing = match (state::no_room(error), saved) {
         (true, true) => "only the inventory after it could not be saved",
         (true, false) => "only its record and the inventory after it could not be saved",
@@ -331,8 +339,21 @@ impl Storage {
     // What callers ask. All of these read or write files: not for an async thread.
 
     pub(crate) fn state(&self) -> State {
+        let can_clean = self.cannot_clean.is_none();
+        self.state_with(|| no_reserve(&self.holder, can_clean))
+    }
+    // With a look at the reserve, which takes a moment in which anything can happen.
+    fn state_with(&self, no_reserve: impl FnOnce() -> Option<String>) -> State {
         let live = scan::space(&self.config().home).ok();
+        // Somebody can put something into the place of the reserve at any time. Work gives it up
+        // and makes it again, and so does a policy: who looks then sees it half made, and what
+        // holds is what was seen before or after that. It is looked at without the view: whoever
+        // wants that does not wait for a disk.
+        let quiet = |view: &View| view.running.is_none().then_some(view.reserves);
+        let before = quiet(&self.view());
+        let no_reserve = before.map(|_| no_reserve());
         let view = self.view();
+        let no_reserve = no_reserve.filter(|_| quiet(&view) == before);
         let snapshot = view.snapshot.clone();
         let state = State {
             work: view.running.as_ref().map(|it| it.work),
@@ -346,7 +367,7 @@ impl Storage {
             cannot_clean: self.cannot_clean.clone(),
             leftovers: (view.leftovers.iter().take(MOST_LEFTOVERS).cloned()).collect(),
             leftovers_left_out: view.leftovers.len().saturating_sub(MOST_LEFTOVERS),
-            no_reserve: view.no_reserve.clone(),
+            no_reserve: no_reserve.unwrap_or_else(|| view.no_reserve.clone()),
             // As the scan measured it: never read from the disk here.
             advisories: (snapshot.as_ref()).map_or_else(Vec::new, |it| it.advisories.clone()),
         };
@@ -602,14 +623,15 @@ impl Storage {
             }
             None => None,
         };
-        // The cleanup itself succeeded; only its history row is missing (full
-        // disk). Show it rather than lose it.
+        // Only the history row of the cleanup is missing (full disk). Show it
+        // rather than lose it.
         if let Some(run) = done.run
             && !now.history.iter().any(|h| h.id == run.id)
         {
+            let ended = ended(&run);
+            error.get_or_insert(format!("The cleanup {ended}, but its record was not saved"));
             now.history.insert(0, run);
             now.history.truncate(state::RUNS);
-            error.get_or_insert("The cleanup went through, but its record was not saved".into());
         }
         let mut view = self.view();
         if course.overdue() {
