@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Let the token of `notifications.prepareDelete` belong to the connection that asked for it. It goes
+  with its connection, each has at most eight, and to cancel one that is not known is refused.
+
 - Say a clear no of logind as what it is: another sleep is under way, something keeps the computer
   awake, it cannot sleep like that, or nobody is allowed to. Only a reply that may be lost is told as
   unknown.

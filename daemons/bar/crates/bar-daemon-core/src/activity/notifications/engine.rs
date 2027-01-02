@@ -36,6 +36,7 @@ use super::{
     persistence::{NotificationPersistence, PendingWrites},
     policy::NotificationPolicy,
     rules::*,
+    tickets::Tickets,
 };
 
 const CENTER_READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -76,7 +77,6 @@ struct EngineData {
     dnd_until_unix_ms: Option<u64>,
     history_revision: u64,
     app_policies: BTreeMap<String, super::policy::AppPolicy>,
-    delete_tickets: BTreeMap<String, (u64, Vec<history::Position>)>,
     decks: super::decks::Decks,
     settings: super::settings::Settings,
     next_prune_ms: u64,
@@ -203,6 +203,7 @@ pub(crate) struct NotificationEngine {
     history_epoch: String,
     history_readers: Semaphore,
     context_effects: Mutex<()>,
+    tickets: Tickets,
 }
 
 impl NotificationEngine {
@@ -337,7 +338,6 @@ impl NotificationEngine {
                 dnd_until_unix_ms,
                 history_revision: 0,
                 app_policies,
-                delete_tickets: BTreeMap::new(),
                 decks: super::decks::Decks::default(),
                 settings,
                 next_prune_ms: unix_ms().saturating_add(60_000),
@@ -355,6 +355,7 @@ impl NotificationEngine {
             history_epoch: history::new_epoch()?,
             history_readers: Semaphore::new(2),
             context_effects: Mutex::new(()),
+            tickets: Tickets::default(),
         });
         if dnd_expired && let Some(persistence) = &engine.persistence {
             persistence.reserve().await?.set_dnd(false, None);
@@ -584,8 +585,10 @@ impl NotificationEngine {
         Ok(self.state.read(|state| state.notifications.clone()).await)
     }
 
+    /// What would be deleted, and a token to do it that only `owner` can use.
     pub(crate) async fn prepare_delete(
         &self,
+        owner: &str,
         app_key: Option<String>,
         selected: Option<history::Position>,
     ) -> Result<super::model::DeleteConfirmation> {
@@ -616,39 +619,34 @@ impl NotificationEngine {
         if records.is_empty() {
             return Err(say(NotDeleted::Nothing, "No notifications to delete"));
         }
-        let token = history::new_epoch()?;
-        let expires = unix_ms() + 60_000;
         let count = super::count(records.len());
-        let mut data = self.data.lock().await;
-        data.delete_tickets
-            .retain(|_, (until, _)| *until > unix_ms());
-        if data.delete_tickets.len() >= 8 {
-            return Err(Cause::Busy.because("Too many pending delete confirmations"));
-        }
-        data.delete_tickets
-            .insert(token.clone(), (expires, records));
+        let (token, expires_unix_ms) = self.tickets.give(owner, records)?;
         Ok(super::model::DeleteConfirmation {
             token,
             count,
             app_key,
             selected,
-            expires_unix_ms: expires,
+            expires_unix_ms,
         })
     }
 
-    pub(crate) async fn cancel_delete(&self, token: &str) {
-        self.data.lock().await.delete_tickets.remove(token);
+    #[cfg(test)]
+    pub(crate) fn open_tickets(&self) -> usize {
+        self.tickets.count()
     }
 
-    pub(crate) async fn delete_confirmed(&self, token: &str) -> Result<u32> {
+    pub(crate) fn cancel_delete(&self, owner: &str, token: &str) -> Result<()> {
+        self.tickets.take(owner, token).map(drop)
+    }
+
+    /// Who asked for them is gone.
+    pub(crate) fn forget_deletes(&self, owner: &str) {
+        self.tickets.forget(owner);
+    }
+
+    pub(crate) async fn delete_confirmed(&self, owner: &str, token: &str) -> Result<u32> {
         let _mutation = self.mutations.lock().await;
-        let ticket = self.data.lock().await.delete_tickets.remove(token);
-        let Some((_, positions)) = ticket.filter(|(expires, _)| *expires > unix_ms()) else {
-            return Err(say(
-                NotDeleted::Expired,
-                "Delete confirmation expired; request a new confirmation",
-            ));
-        };
+        let positions = self.tickets.take(owner, token)?;
         // Commit persistent removal before publishing/removing active records.
         // Queue ordering includes every prior accepted notification write.
         if let Some(store) = &self.persistence {
@@ -1436,8 +1434,9 @@ mod tests {
                     engine.notify(0, notification("External", 0)).await.unwrap();
                 }
                 "delete" => {
-                    let ticket = engine.prepare_delete(None, None).await.unwrap();
-                    assert_eq!(engine.delete_confirmed(&ticket.token).await.unwrap(), 1);
+                    let ticket = engine.prepare_delete("test", None, None).await.unwrap();
+                    let deleted = engine.delete_confirmed("test", &ticket.token).await;
+                    assert_eq!(deleted.unwrap(), 1);
                 }
                 "dismiss" => engine.dismiss(id).await.unwrap(),
                 _ => {
@@ -1485,7 +1484,6 @@ mod tests {
             dnd_until_unix_ms: Some(100),
             history_revision: u64::MAX,
             app_policies: Default::default(),
-            delete_tickets: Default::default(),
             decks: Default::default(),
             settings: Default::default(),
             next_prune_ms: u64::MAX,

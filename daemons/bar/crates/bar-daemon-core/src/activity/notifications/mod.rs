@@ -36,6 +36,7 @@ mod storage;
     reason = "SwayNC says what changed as lines of JSON"
 )]
 mod swaync;
+mod tickets;
 mod timeline;
 
 /// A number of notifications, of which the daemon never has so many.

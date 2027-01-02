@@ -15,7 +15,7 @@ use shelllist_daemon_core::{
 };
 use shelllist_daemon_tokio::{
     Shutdown,
-    frames::{Asker, FrameLimits, FrameListener},
+    frames::{Asker, Caller, FrameLimits, FrameListener},
 };
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
@@ -55,6 +55,7 @@ shelllist_daemon_tokio::serve_tables! {
     daemon: api::NotificationDaemon;
     tables: [api, api::active, api::settings, api::history, api::center];
     enter: entered;
+    gone: forget;
 }
 
 /// The word of a method for who asks a daemon that stands beside SwayNC.
@@ -83,6 +84,13 @@ impl NotificationDaemon {
 
     async fn entered(&self) -> Option<impl Sized + use<>> {
         self.work.begin()
+    }
+
+    /// What a caller was shown to delete is of no use to anybody else.
+    async fn forget(&self, caller: &Caller) {
+        if let Some(engine) = self.notifications.native_engine() {
+            engine.forget_deletes(caller.id());
+        }
     }
 
     fn engine<E: External>(&self) -> Result<&Arc<NotificationEngine>, Refused<E>> {

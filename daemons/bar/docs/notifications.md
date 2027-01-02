@@ -101,8 +101,11 @@ before it is answered. A quiet app never shows a popup, not even for a moment, a
 open close. With `dnd_bypass` an app is shown while it is quiet.
 
 `notifications.prepareDelete` counts **everything that is kept**, not only what a search looks at, so
-nothing older appears after a deletion: up to 100,000 on the disk and the 200 live ones. At most eight
-questions wait, each for a minute. `notifications.delete` uses the token once, deletes what was
+nothing older appears after a deletion: up to 100,000 on the disk and the 200 live ones. The token
+belongs to the connection that asked: another connection cannot use or cancel it, and it goes with
+its connection. At most eight questions of one connection wait, each for a minute.
+`notifications.cancelDelete` refuses a token that is not known, or not any more.
+`notifications.delete` uses the token once, deletes what was
 counted, closes the live ones on the bus and publishes one revision. What came later and the policies
 stay. If the store fails, the live ones stay too. After an error ask again with `prepareDelete`.
 

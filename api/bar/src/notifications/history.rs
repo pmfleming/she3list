@@ -106,7 +106,10 @@ pub struct DeleteScope {
     pub selected: Option<Position>,
 }
 
-/// What would be deleted. Its token is needed to do it.
+/// As many a connection may have at once.
+pub const MOST_CONFIRMATIONS: u32 = 8;
+
+/// What would be deleted. Its token is needed to do it, and is good for the connection that asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteConfirmation {
     pub token: String,
@@ -140,7 +143,8 @@ pub enum NotDeleted {
     External,
     /// There is nothing to delete.
     Nothing,
-    /// The token was used, or it is older than a minute. Ask for another one.
+    /// The connection has no such token: it was used, given up, or is older than a minute, or
+    /// another connection asked for it. Ask for a new one.
     Expired,
 }
 
@@ -161,11 +165,12 @@ shelllist_daemon_core::declare_api! {
             refuses: NotRead, handler: query_history, policy: READ,
             example: HistoryQuery::default(), result_example: examples::history_page(),
         }
-        /// Deletes nothing yet. While eight of these wait for an answer the daemon is busy.
+        /// Deletes nothing yet. With [`MOST_CONFIRMATIONS`] of them it is busy for this
+        /// connection, until one is used or given up. They go with the connection.
         PrepareDelete {
             name: "notifications.prepareDelete", params: DeleteScope,
             result: DeleteConfirmation, refuses: NotDeleted, handler: prepare_delete,
-            policy: READ,
+            policy: EFFECT,
             example: DeleteScope {
                 app_key: Some("desktop:org.signal.Signal".into()), selected: None,
             },

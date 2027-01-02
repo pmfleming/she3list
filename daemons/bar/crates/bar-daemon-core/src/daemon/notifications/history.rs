@@ -28,19 +28,28 @@ impl Handler for NotificationDaemon {
     async fn prepare_delete(
         &self,
         scope: DeleteScope,
-        _: Asker,
+        asker: Asker,
     ) -> Answer<DeleteConfirmation, NotDeleted> {
-        let prepare = self.engine()?.prepare_delete(scope.app_key, scope.selected);
-        prepare.await.map_err(refused)
+        self.change(|engine| async move {
+            let caller = asker.caller();
+            let prepare = engine.prepare_delete(caller.id(), scope.app_key, scope.selected);
+            let prepared = prepare.await;
+            // It may have gone before the ticket was there, and nobody says that twice.
+            if caller.is_gone() {
+                engine.forget_deletes(caller.id());
+            }
+            prepared
+        })
+        .await
     }
 
-    async fn delete(&self, request: DeleteRequest, _: Asker) -> Answer<u32, NotDeleted> {
+    async fn delete(&self, request: DeleteRequest, asker: Asker) -> Answer<u32, NotDeleted> {
         self.change(|engine| async move {
+            let owner = asker.caller().id();
             if request.cancel {
-                engine.cancel_delete(&request.token).await;
-                return Ok(0);
+                return engine.cancel_delete(owner, &request.token).map(|()| 0);
             }
-            engine.delete_confirmed(&request.token).await
+            engine.delete_confirmed(owner, &request.token).await
         })
         .await
     }

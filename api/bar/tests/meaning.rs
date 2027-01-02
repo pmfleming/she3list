@@ -285,15 +285,14 @@ fn what_is_kept_is_read_as_before() {
     );
 }
 
-/// Whoever asks for a change and goes away does not stop it. Who only asks what a deletion
-/// would take has changed nothing.
+/// Whoever asks for a change and goes away does not stop it. To ask what a deletion would take is
+/// one too: the daemon keeps a token for it.
 #[test]
 fn every_method_of_the_notification_daemon_says_what_it_does() {
     let reads = [
         "notifications.snapshot",
         "notifications.list",
         "notifications.queryHistory",
-        "notifications.prepareDelete",
         "notifications.queryCenter",
     ];
     macro_rules! policies {

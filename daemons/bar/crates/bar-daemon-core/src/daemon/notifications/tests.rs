@@ -493,6 +493,43 @@ async fn to_delete_needs_the_token_of_what_would_be_deleted() -> Result<()> {
     bench.stop().await
 }
 
+/// Nobody else can use a token or take away the room for one, and it goes with who asked.
+#[tokio::test]
+async fn a_token_belongs_to_the_connection_that_asked_for_it() -> Result<()> {
+    let (bench, mut peer, _) = Bench::with_one().await?;
+    let mut other = bench.peer().await?;
+    let all = DeleteScope::default();
+    let token = done::<PrepareDelete>(&mut peer, &all).await?.token;
+    for _ in 1..8 {
+        done::<PrepareDelete>(&mut peer, &all).await?;
+    }
+    let busy = Refused::NotDone(NotDone::Busy);
+    assert_eq!(refused::<PrepareDelete>(&mut peer, &all).await?, busy);
+    let own = done::<PrepareDelete>(&mut other, &all).await?.token;
+    assert_eq!(bench.engine().open_tickets(), 9);
+
+    let expired = Refused::Said(NotDeleted::Expired);
+    for cancel in [true, false] {
+        for token in [token.clone(), "never given".into()] {
+            let request = DeleteRequest { token, cancel };
+            assert_eq!(refused::<Delete>(&mut other, &request).await?, expired);
+        }
+    }
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while bench.engine().open_tickets() > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    let request = DeleteRequest {
+        token: own,
+        cancel: false,
+    };
+    assert_eq!(done::<Delete>(&mut other, &request).await?, 1);
+    bench.stop().await
+}
+
 /// The app hears once of an action and of a reply, and nothing of what comes too late.
 #[tokio::test]
 async fn an_app_hears_once_of_what_was_done_and_never_of_what_is_gone() -> Result<()> {
@@ -703,12 +740,12 @@ async fn an_update_is_told_once_for_its_name_and_not_without_a_store() -> Result
 async fn a_deletion_is_finished_also_when_its_caller_is_gone() -> Result<()> {
     let (_folder, path, engine) = NotificationEngine::persistent_fixture().await;
     engine.notify(0, incoming("Example", "Old", "")).await?;
-    let ticket = engine.prepare_delete(None, None).await?;
+    let ticket = engine.prepare_delete("test", None, None).await?;
     let (bench, peer) = Bench::of(engine, StateStore::default()).await?;
     let delete = bench
         .daemon
         .change::<_, NotDeleted, _>(|engine| async move {
-            engine.delete_confirmed(&ticket.token).await
+            engine.delete_confirmed("test", &ticket.token).await
         });
     {
         let mut waiting = std::pin::pin!(delete);

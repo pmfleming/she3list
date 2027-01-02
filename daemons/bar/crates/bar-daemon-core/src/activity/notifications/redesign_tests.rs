@@ -96,7 +96,7 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
         .await
         .unwrap();
     let challenge = engine
-        .prepare_delete(Some("desktop:chat".into()), None)
+        .prepare_delete("test", Some("desktop:chat".into()), None)
         .await
         .unwrap();
     assert_eq!(challenge.count, 2);
@@ -105,9 +105,9 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
         .await
         .unwrap();
     let token = challenge.token;
-    assert_eq!(engine.delete_confirmed(&token).await.unwrap(), 2);
+    assert_eq!(engine.delete_confirmed("test", &token).await.unwrap(), 2);
     assert!(
-        engine.delete_confirmed(&token).await.is_err(),
+        engine.delete_confirmed("test", &token).await.is_err(),
         "confirmation cannot replay"
     );
     let active_rows = engine.active().await;
@@ -168,6 +168,7 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
     assert!(
         restarted
             .prepare_delete(
+                "test",
                 None,
                 Some(super::history::Position {
                     created: position.created + 1,
@@ -178,18 +179,26 @@ async fn confirmed_delete_removes_saved_and_active_records_but_not_arrivals_or_a
             .is_err()
     );
     let selected = restarted
-        .prepare_delete(None, Some(position))
+        .prepare_delete("test", None, Some(position))
         .await
         .unwrap();
     assert_eq!(selected.count, 1);
-    restarted.cancel_delete(&selected.token).await;
-    assert!(restarted.delete_confirmed(&selected.token).await.is_err());
+    restarted.cancel_delete("test", &selected.token).unwrap();
+    assert!(
+        restarted
+            .delete_confirmed("test", &selected.token)
+            .await
+            .is_err()
+    );
     let selected = restarted
-        .prepare_delete(None, Some(position))
+        .prepare_delete("test", None, Some(position))
         .await
         .unwrap();
     assert_eq!(
-        restarted.delete_confirmed(&selected.token).await.unwrap(),
+        restarted
+            .delete_confirmed("test", &selected.token)
+            .await
+            .unwrap(),
         1
     );
     assert_eq!(restarted.history(None, 100).await.unwrap().len(), 2);
