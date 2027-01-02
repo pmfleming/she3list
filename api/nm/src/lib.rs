@@ -104,7 +104,7 @@
 //! |---|---|
 //! | `wifi.profile.operation` with `RevealSecret` | `values` |
 //! | the same with `Share`, and `wifi.qr.render` | `password`, and the code as text and as picture |
-//! | `hotspot.status`, and the end of `hotspot.start` | `passphrase`, and the code to join |
+//! | the end of `hotspot.start` | `passphrase`, and the code to join |
 //!
 //! Each is a [`Secret`](shelllist_daemon_core::socket::Secret): it prints only its size, and
 //! its memory is wiped. No refusal and no line of the log has one. The login of a company

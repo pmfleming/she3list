@@ -208,8 +208,8 @@ pub struct HotspotStatus {
     pub active_connection: Option<String>,
     pub state: Option<u32>,
     pub state_name: Option<ActiveState>,
-    /// Present only when the caller started this hotspot in the current daemon
-    /// session; NetworkManager does not hand secrets back for a running profile.
+    /// Only at the end of `hotspot.start`. `hotspot.status` has none: NetworkManager does not
+    /// hand back the secret of a running profile.
     pub share: Option<HotspotShare>,
 }
 
