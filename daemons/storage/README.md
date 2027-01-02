@@ -156,7 +156,14 @@ of the state says which one is missing. What is left from before shows all the s
 
 A removal writes down what it takes before it takes it, and that needs room on the disk of the
 state. The daemon keeps some there: `reserve`, 8 files of 8 KiB, made at its start and after every
-cache that went. When there is none left, it gives them up and tries once more.
+cache that went. When there is none left, it gives them up and tries once more. They are filled with
+bytes that do not compress, so they keep as much on a file system that compresses.
+
+It deletes nothing there that it has not made. `reserve` has to be a folder of this user, 0700 and no
+symlink, and everything in it a plain file with the name, the size and the content that the daemon
+gives one. If anything is otherwise, all of it stays as it is, no room is kept, and `no_reserve` of
+the state names what is in the way. Move that elsewhere, and the next piece of work makes the
+reserve. `no_reserve` also says when there was no room for it.
 
 | What is full | What happens |
 |---|---|
@@ -166,10 +173,14 @@ cache that went. When there is none left, it gives them up and tries once more.
 | The disk of the state, and the cache is on another one with room | it is cleaned: the folder is there, and the link to it takes what is kept |
 | The disk of the state, from before the daemon started | nothing could be kept, and nothing goes until there is room for three links |
 
-That holds for a cleanup that a person asks for and for the one at the end of the session. They go
-by the last inventory, because a new one could not be saved. Under pressure and as housekeeping the
-daemon begins nothing on a disk that is full to the last block, because it cannot write down that
-it does. Pressure is there long before that, at `min_free_gib`.
+A person's cleanup and the one at the end of the session go by the last inventory, because a new one
+could not be saved. What the daemon begins by itself goes by one that it does not save. It writes
+down before that it begins, with an empty file: that works on a disk without a free block, and not
+on one without a free inode. There it begins nothing by itself.
+
+The history and the new inventory may find no room after such a cleanup. `error` of the state then
+begins with "The cleanup went through, but only", and the history shows the cleanup until the next
+piece of work, or until the daemon ends.
 
 Where nothing goes, the run says for each cache that there was no space. Deleting any file there is
 enough, and the next cleanup works.
@@ -186,6 +197,11 @@ enough, and the next cleanup works.
   whose folder the state is.
 - A disk that was full before the daemon started, or another disk with a cache that is itself full
   to the last block or file, is not cleaned until somebody frees a little there.
+- A cleanup of a full disk can be missing from the saved history. The state says so until the next
+  piece of work.
+- A session that somebody begins to use during a request, less than a second after the daemon has
+  looked, is away from its place for a moment. When its program makes the folder anew in that moment,
+  the old one waits for its `Place`.
 - What somebody puts into something that waits here through a folder that they had open, while the
   clock is set back to before it was taken out, goes with the rest if the clock is right again, to 2
   seconds, or the machine was started anew, before a cleanup looks at it. So does what they put
