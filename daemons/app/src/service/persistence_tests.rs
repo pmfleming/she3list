@@ -1390,6 +1390,44 @@ async fn a_history_goes_on_at_once_without_a_log_that_is_not_its_own() {
     }
 }
 
+/// The history is damaged, and the log of the one before is still beside it. The daemon answers
+/// that question at once, and only then the store finds the damage. By itself it would begin an
+/// empty history, but somebody has answered, so it asks. The daemon gives the answer that it
+/// has for damage: nothing in such a file can be shown, so there is nothing to wait for. Also if
+/// it ended in between.
+#[tokio::test]
+async fn a_damaged_history_begins_empty_also_if_an_old_log_is_found_first() {
+    for restarts in [false, true] {
+        let directory = with_its_log_away().await;
+        break_history(directory.path());
+        std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+        let mut fixture = Fixture::patient(directory);
+        if restarts {
+            let namespace = fixture.namespace().clone();
+            within(async {
+                while namespace.broken().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            let found = namespace.broken().unwrap();
+            assert_eq!(found.problem, store::Problem::ForeignLog);
+            assert!(namespace.go_on_without_log(found.found_ms).await.is_err());
+            let found = namespace.broken().unwrap();
+            assert_eq!(found.problem, store::Problem::Damaged);
+            fixture.storage.shutdown(LONG).await;
+            fixture = Fixture::with(Arc::clone(&fixture.directory), Faults::default());
+        }
+        let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+        fixture.ready().await;
+        let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+        assert_eq!(fixture.sql(points).await.len(), 0, "{restarts}");
+        let recovery = fixture.storage.state().last_recovery;
+        assert_eq!(recovery.expect("it was replaced").kept, [""; 0]);
+        unasked.abort();
+    }
+}
+
 /// The engine fails on the file until the daemon gives it up, and the store looks at it only
 /// once more before it would delete it. By then the engine works, and only the log is missing.
 /// That is another question, and it has another answer.

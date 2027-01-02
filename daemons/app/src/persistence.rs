@@ -357,7 +357,8 @@ impl Storage {
     /// engine wrote the file and this one cannot read it, and if the new file is damaged as
     /// well. Only a question that was open for [`EMPTY_AFTER`] is answered so, and only if
     /// nothing in the file would be shown any more ([`kept_until`]). Until then the store looks
-    /// again and again. It also looks once more before it deletes anything: a file that can be
+    /// again and again. Damage that the store finds when the daemon has answered for the log is
+    /// answered at once. It also looks once more before it deletes anything: a file that can be
     /// read again is kept. It asks nothing while another process has the file, the disk is full
     /// or the file cannot be opened for another reason, so none of these gives a file up.
     pub(crate) async fn answer_unasked(self: Arc<Self>) {
@@ -393,7 +394,6 @@ impl Storage {
                 Ok(false) => return,
                 Err(_) => {}
             }
-            let why = &broken.detail;
             if kept_until(&broken).is_some() {
                 // The store does not look at every file again by itself.
                 let again = namespace.recover(broken.found_ms, Request::TryAgain);
@@ -402,11 +402,16 @@ impl Storage {
                 }
                 continue;
             }
-            tracing::warn!(%why, "a database is given up without a question and begins empty");
-            let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
-            if let Err(error) = self.setting_aside(begun).await {
-                tracing::warn!(%error, "the database did not begin empty");
-            }
+            self.begin_empty(namespace, &broken).await;
+        }
+    }
+
+    async fn begin_empty(&self, namespace: &Namespace, broken: &Broken) {
+        let why = &broken.detail;
+        tracing::warn!(%why, "a database is given up without a question and begins empty");
+        let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
+        if let Err(error) = self.setting_aside(begun).await {
+            tracing::warn!(%error, "the database did not begin empty");
         }
     }
 
@@ -426,6 +431,10 @@ impl Storage {
             // Its own one is missing as well. That is the next question.
             Err(NotDone::StillBroken(next))
                 if only_the_log(&next) && next.problem != broken.problem => {}
+            // The store would have begun an empty one by itself, but somebody has answered.
+            Err(NotDone::StillBroken(next)) if next.problem == store::Problem::Damaged => {
+                self.begin_empty(namespace, &next).await;
+            }
             Err(error) => {
                 tracing::warn!(%why, %error, "the database does not go on without its log");
                 tokio::time::sleep(ANSWER_AGAIN).await;
@@ -448,9 +457,14 @@ impl Storage {
 /// any. The last write is when the file or its log was changed last, as the file system has it. If that
 /// clock was wrong and the time has not come yet, it counts as the time of the question.
 ///
-/// `None`: nothing is there, or another engine wrote it. This one will never read that.
+/// `None`: nothing is there, it is damaged, or another engine wrote it. This one will never
+/// read that.
 fn kept_until(broken: &Broken) -> Option<i64> {
-    if only_the_log(broken) || broken.problem == store::Problem::OtherEngine {
+    let lost = matches!(
+        broken.problem,
+        store::Problem::Damaged | store::Problem::OtherEngine
+    );
+    if lost || only_the_log(broken) {
         return None;
     }
     let until = broken.last_write_ms?.min(broken.found_ms) + WORTHLESS_AFTER_MS;
@@ -731,9 +745,12 @@ pub(crate) mod testing {
             *self.storage.armed.lock().unwrap() = Some((writes, fault, self.faults.clone()));
         }
 
+        pub(crate) fn namespace(&self) -> &Namespace {
+            self.storage.namespace.as_ref().unwrap()
+        }
+
         pub(crate) async fn ready(&self) {
-            let namespace = self.storage.namespace.as_ref().unwrap();
-            namespace.ready_within(LONG).await.unwrap();
+            self.namespace().ready_within(LONG).await.unwrap();
         }
 
         pub(crate) async fn sql(&self, sql: &'static str) -> Vec<Row> {

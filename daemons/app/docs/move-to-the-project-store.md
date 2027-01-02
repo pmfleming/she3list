@@ -84,7 +84,7 @@ one file, its last recovery for example, and a test can break one and leave the 
   damaged, or because the disk is: the engine fails on it every time, the new file is damaged at once
   as well, or another version of the engine wrote it. Nobody is bothered with that about graphs.
   The daemon chooses the empty start: the old file is deleted with the files beside it, and the
-  journal has a warning that says why. In the first two cases it does so only when the
+  journal has a warning that says why. If the engine fails, it does so only when the
   history is worthless anyway: seven days after the last write, because the energy is kept for so
   long. (The graphs are kept for one day. Both are in one file, and while that cannot be opened
   nobody can read whether it has any energy.) Until then it has the store look again every ten
@@ -96,6 +96,10 @@ one file, its last recovery for example, and a test can break one and leave the 
   can read them. Somebody who copies the file makes it look newer, and then it is kept for longer.
   A time that has not come yet counts as the time of the question, so a wrong clock keeps
   the history away for seven days at most.
+* **Damage that is found after an answer.** If the log of an older file lies beside a damaged one, the
+  daemon answers for the log first, and then the store asks about the damage too, because somebody has
+  answered. The daemon chooses the empty start at once, and after ten minutes if it finds that question
+  at a start or if the new file is damaged as well: nothing in such a file can be shown.
 * **Plain damage is not meant by this.** If a complete check finds the file damaged, twice, the store
   begins an empty one at once, as decided on 31 December 2026: nothing in such a file can be shown
   again, however long anybody waits.
