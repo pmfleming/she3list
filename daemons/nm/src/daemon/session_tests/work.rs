@@ -143,6 +143,16 @@ fn a_connect_is_told_to_its_end_and_only_to_who_began_it() -> Result<()> {
     )
 }
 
+async fn start_hotspot(peer: &mut Peer) -> Result<()> {
+    let mut asked = peer
+        .ask::<StartHotspot>(&HotspotStartParams::default())
+        .await?;
+    asked.answer().await?.map_err(no)?;
+    let over = |now: &HotspotProgress| matches!(now, HotspotProgress::Started(_));
+    asked.then().until(over).await?;
+    Ok(())
+}
+
 /// It ended by itself in the moment before. That is what the person wanted, so it is no failure.
 #[test]
 fn what_has_just_ended_is_ended_already() -> Result<()> {
@@ -165,17 +175,44 @@ fn what_has_just_ended_is_ended_already() -> Result<()> {
 
             session.state().ends_by_itself = false;
             give::<Disconnect>(&mut peer, &()).await?;
-            let mut asked = peer
-                .ask::<StartHotspot>(&HotspotStartParams::default())
-                .await?;
-            asked.answer().await?.map_err(no)?;
-            let mut steps = asked.then();
-            let over = |now: &HotspotProgress| matches!(now, HotspotProgress::Started(_));
-            steps.until(over).await?;
+            start_hotspot(&mut peer).await?;
             session.state().ends_by_itself = true;
             let stopped = give::<StopHotspot>(&mut peer, &()).await?;
             assert_eq!(stopped.status, HotspotStopStatus::Noop);
             assert_eq!(session.state().deleted, 1, "its passphrase goes with it");
+            Ok(())
+        },
+    )
+}
+
+/// As long as the profile of a hotspot is there, and its passphrase in it, it is not taken away.
+#[test]
+fn a_hotspot_whose_profile_stays_is_not_told_as_stopped() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_hotspot_whose_profile_stays_is_not_told_as_stopped"
+        ),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for ends_by_itself in [false, true] {
+                session.state().ends_by_itself = false;
+                start_hotspot(&mut peer).await?;
+                {
+                    let mut state = session.state();
+                    (state.keeps_profiles, state.ends_by_itself) = (true, ends_by_itself);
+                }
+                let told = peer.call::<StopHotspot>(&()).await?;
+                if told != Err(Refused::Said(Problem::NotAllowed)) {
+                    wrong.push(format!("ends by itself: {ends_by_itself}: {told:?}"));
+                }
+                assert_eq!(session.state().deleted, 0);
+                let mut state = session.state();
+                (state.keeps_profiles, state.current) = (false, None);
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
             Ok(())
         },
     )

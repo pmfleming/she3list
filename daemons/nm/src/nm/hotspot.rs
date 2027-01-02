@@ -131,7 +131,9 @@ impl Nm {
 
     pub(crate) fn stop_hotspot(&self) -> Result<HotspotStopResult> {
         let status = self.hotspot_status()?;
-        let (Some(active_connection), Some(ssid)) = (status.active_connection, status.ssid) else {
+        let (Some(active_connection), Some(profile), Some(ssid)) =
+            (status.active_connection, status.profile_path, status.ssid)
+        else {
             return Ok(HotspotStopResult {
                 status: HotspotStopStatus::Noop,
                 message: "No hotspot is running".to_string(),
@@ -141,17 +143,12 @@ impl Nm {
         };
         let active_path =
             OwnedObjectPath::try_from(active_connection.as_str()).context("parse hotspot path")?;
-        let profile_path = status
-            .profile_path
-            .as_deref()
-            .and_then(|path| OwnedObjectPath::try_from(path).ok());
         tracing::info!(ssid = %ssid, "stopping NetworkManager Wi-Fi hotspot");
         let ended = self
             .deactivate(&active_path)
             .context("DeactivateConnection for hotspot")?;
-        if let Some(profile_path) = profile_path {
-            self.remove_hotspot_profile(&profile_path);
-        }
+        // Its passphrase is in there. NetworkManager has often taken it away by now.
+        self.ensure_connection_deleted(&profile)?;
         let (done, what) = if ended {
             (HotspotStopStatus::Stopped, "stopped")
         } else {
@@ -392,22 +389,14 @@ impl Nm {
         {
             tracing::debug!(%error, "hotspot activation was already inactive during rollback");
         }
-        self.remove_hotspot_profile(profile_path);
-    }
-
-    /// Volatile profiles usually disappear on deactivation; delete explicitly so
-    /// a generated passphrase can never survive a partial start.
-    fn remove_hotspot_profile(&self, profile_path: &OwnedObjectPath) {
-        if profile_path.as_str() == "/" {
-            return;
-        }
-        match self.delete_connection(profile_path) {
-            Ok(()) => tracing::info!(profile = %profile_path, "removed hotspot profile"),
-            Err(error) => tracing::debug!(
+        // Volatile profiles usually disappear on deactivation; delete explicitly so
+        // a generated passphrase can never survive a partial start.
+        if let Err(error) = self.ensure_connection_deleted(profile_path.as_str()) {
+            tracing::warn!(
                 profile = %profile_path,
                 error = %crate::error::err_chain(&error),
-                "hotspot profile was already removed by NetworkManager"
-            ),
+                "the profile of a hotspot that did not start is still there"
+            );
         }
     }
 }
