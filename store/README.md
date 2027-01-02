@@ -369,7 +369,8 @@ cargo run --profile store -p store-stress -- run --seconds 60 --workers 6 --kill
 ```
 
 With `--aim log` every second kill comes while a worker empties its log, or stores the first
-change after that, and the run says what each has left. With `--damage-at 15` the first worker's
+change after that, and the run says what each has left. A lost transaction is looked for only among
+the last 2,000 of a worker; with `--keep 100000` the run looks at every one. With `--damage-at 15` the first worker's
 file is overwritten after 15 seconds; the workers answer the question as a person would. The same with large transactions, killed at the
 worst moment; the cases are `cold`, `overlap`, `twins`, `snapshot`, `restore` and
 `survivor`:

@@ -300,7 +300,10 @@ it checks the file, or while it replaces it. This is what the store does about i
   of an earlier version, or a file that cannot be read), a log is set aside and never deleted for that.
   One misjudgment stays: if no question was open and somebody puts the same bytes there as a new file, without
   the log, that is another database for the store. It asks, and where nothing may be kept the answer deletes
-  the log.
+  the log, and with it the changes that were only there. `FileHealth::deleted_log` says so. The test
+  `known_left_over_the_same_bytes_as_a_new_file_cost_the_log_where_nothing_is_kept` holds this as it is, not as
+  it should be. To close it, the log would be deleted only where the bytes are known to be others; then a log
+  that really is foreign stays for up to seven days under `Copies::Never` too. That is for the owner to decide.
 - **A foreign log is kept for seven days.** Decided by the owner on 2 January 2027. It is renamed to
   `she3list.<namespace>.db.foreign-<time>-wal`, a name that nothing opens, because what is in it may
   be nowhere else. The store deletes it seven days after that time, by the clock of the computer,
@@ -315,6 +318,12 @@ it checks the file, or while it replaces it. This is what the store does about i
   name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
   early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
   true. Against that there would have to be a second clock that goes on while the computer is off.
+  A computer whose clock begins far in the past at every start, and is corrected later each time, never deletes a
+  log that was set aside. At each start the log comes from the future and gets the time of that start; after
+  the correction it seems older than thirty days and gets the right one. So its seven days begin again with
+  every start, and each start costs two renames and two warnings in the journal. Only if it then runs for seven
+  days without a break does the log go. The log cannot be lost by this: to rename it never replaces another
+  file, and whoever is killed meanwhile leaves it under one of the two names.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
@@ -324,6 +333,8 @@ it checks the file, or while it replaces it. This is what the store does about i
   one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
+  `deleted_log` is told with the next opening that succeeds, not at the deletion. If the new file turns out to
+  be damaged and that is asked about first, only the journal knows of the deleted log until the answer.
 - **A log without which the store has gone on is never read again.** `.engine` keeps which one it was
   (`given_up`). If it comes back, the database has been written since, and the log would put old pages
   over new ones, so it is foreign, also if the database looks as if the two had been put back together.
@@ -626,6 +637,25 @@ take the snapshot. Beside these, `processes.rs` kills two processes that answer 
 time, again and again while the database is being replaced: 108 times in every test run with
 a file for each, 72 times in the shared file. The damaged file and the snapshot are there
 afterwards, byte for byte, and what was chosen is finished without another question.
+
+**What "sound" means.** A worker deletes its old transactions, so that the files stay
+small, and keeps the last 2,000. `store-stress` can look for lost ones only among those: in
+a long run a transaction that was lost early and without any other sign is not reported. A
+torn transaction, one that was never committed, damage and a wrong question are reported
+at any time. With `--keep` greater than what a worker commits nothing is deleted, and every
+confirmed transaction is looked for. Then `present` is `committed` and `unsure_kept`
+together in each line that begins with `judged file`.
+
+**Kills while the log begins again** (2 January 2027). With `--aim log` every second kill is
+aimed at a process that empties its log or stores the first change after that, because there
+the note about the log is ahead of the log. Not every one hits, so the run says what the
+killed processes left: `log=emptied, with pages` is a kill during the emptying,
+`log=begun` one in the first change, `log=emptied, empty` came when the emptying was over,
+and `log=ends` missed. The run before this was merged had `--aim log --keep 100000` for 120
+seconds with a file for each, and `--keep 100000` for 40 seconds in the shared file, so that
+it looked at every transaction. The test
+`processes_killed_while_their_logs_begin_again_lose_nothing` is a short form of it and needs
+a hit at both moments.
 
 ### What they cost
 
