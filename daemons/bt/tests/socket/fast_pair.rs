@@ -448,17 +448,18 @@ async fn a_device_of_which_nothing_is_known_waits_for_the_keyring() {
     .await;
     // What a daemon from before this was known has left.
     let known = story.home.join("state/device-identities.json");
-    let devices = serde_json::json!({
+    let devices = r#"{
         "version": 1,
         "adapters": { "hci0": "02:00:00:00:00:A0", "hci1": "02:00:00:00:00:A1" },
         "devices": {
-            "02:00:00:00:00:A0:02:00:00:00:00:01": lantern,
-            "02:00:00:00:00:A1:02:00:00:00:00:04": bell,
-        },
-    });
+            "02:00:00:00:00:A0:02:00:00:00:00:01": "LANTERN",
+            "02:00:00:00:00:A1:02:00:00:00:00:04": "BELL"
+        }
+    }"#;
+    let devices = devices.replace("LANTERN", &lantern).replace("BELL", &bell);
     story.daemon.0.kill().unwrap();
     story.daemon.0.wait().unwrap();
-    std::fs::write(&known, devices.to_string()).unwrap();
+    std::fs::write(&known, devices).unwrap();
     story.begins_again().await;
     assert_eq!(story.device(LANTERN).await, lantern);
     let failed = |why| Stage::Failed(Fault::Said(why));
