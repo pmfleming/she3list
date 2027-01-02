@@ -13,10 +13,12 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
 use std::{
+    cell::{OnceCell, RefCell},
     collections::HashSet,
     fs::{self, File},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -241,6 +243,35 @@ pub(super) fn pause() {
     std::thread::sleep(PAUSE);
 }
 
+// This user's processes, as they were when this cleanup last looked at all of them. That takes
+// about a second where there are many, so one look serves as many sessions as come to it soon
+// enough.
+pub(super) struct Looks<'a> {
+    proc: &'a Path,
+    last: RefCell<Option<(Instant, Rc<caches::Processes>)>>,
+}
+// For how long it still says who uses a session. Somebody who begins to use it after that finds
+// it moved away for a moment, and then back: what decides is the look after the move.
+const LOOK_HOLDS: Duration = Duration::from_secs(1);
+impl<'a> Looks<'a> {
+    pub(super) fn at(proc: &'a Path) -> Self {
+        Self {
+            proc,
+            last: RefCell::new(None),
+        }
+    }
+    fn now(&self) -> Rc<caches::Processes> {
+        let processes = Rc::new(caches::Processes::read(self.proc));
+        *self.last.borrow_mut() = Some((Instant::now(), Rc::clone(&processes)));
+        processes
+    }
+    fn within(&self, age: Duration) -> Rc<caches::Processes> {
+        let last = self.last.borrow().clone();
+        let last = last.filter(|(at, _)| at.elapsed() <= age);
+        last.map_or_else(|| self.now(), |(_, processes)| processes)
+    }
+}
+
 impl Pass<'_> {
     // The checks the band's profile would pass to be removed whole, then each
     // unit's own. Between units the band stops for time, cancellation and a
@@ -381,7 +412,7 @@ impl Pass<'_> {
         let verified = self.verify(candidate)?;
         let (root, kind) = (candidate.path.as_path(), candidate.kind);
         let cargo = matches!(kind, Kind::Cargo | Kind::CargoShared);
-        let (session, proc) = (kind == Kind::AgentScratch, self.proc);
+        let (session, looks) = (kind == Kind::AgentScratch, Rc::clone(&self.looks));
         let order = Order {
             of: candidate,
             // No tool comes back to a session for a lock or for its directory.
@@ -393,7 +424,7 @@ impl Pass<'_> {
             still_in_place(&verified.locks)?;
             ensure!(
                 !session || {
-                    let processes = caches::Processes::read(proc);
+                    let processes = looks.now();
                     !processes.using(root) && !processes.inside(now)
                 },
                 "In use by an agent session"
@@ -436,10 +467,9 @@ impl Pass<'_> {
         still_in_place(locks.iter().chain(batch.unwrap_or_default()))?;
         let held = hold_locks(kind, &tree)?;
         ensure!(!(self.activity)(kind), "Cache became active");
-        // One look for all the sessions of a cleanup: this is before anything is moved, and
-        // the one that decides is after that.
+        // This is before anything is moved, and the look that decides is after that.
         ensure!(
-            kind != Kind::AgentScratch || !self.processes().using(path),
+            kind != Kind::AgentScratch || !self.looks.within(LOOK_HOLDS).using(path),
             "In use by an agent session"
         );
         Ok(Verified {
@@ -449,9 +479,7 @@ impl Pass<'_> {
             _held: held,
         })
     }
-    fn processes(&self) -> &caches::Processes {
-        (self.processes).get_or_init(|| caches::Processes::read(self.proc))
-    }
+
     // The freshly measured tree is the one the plan was made from.
     fn expected(&self, candidate: &Candidate, tree: &tree::Tree) -> Result<()> {
         ensure!(
@@ -512,14 +540,14 @@ impl Pass<'_> {
     // is named and no process uses. It was judged by its age and size then, and is of no use to
     // anybody since.
     pub(super) fn finish_leftovers(&mut self) -> Result<bool> {
-        let (policy, owners, proc) = (self.policy, self.owners, self.proc);
+        let (policy, owners, looks) = (self.policy, self.owners, Rc::clone(&self.looks));
         let (pins, unattended) = (Pins::of(policy), self.run.trigger.unattended());
         // Nobody who is not in it by now can still get at it.
-        let processes = std::mem::take(&mut self.processes);
+        let look = OnceCell::new();
         let may = |record: &Record, at: &Path| {
             let asked = on_request(record.kind);
             let in_use = || {
-                let processes = processes.get_or_init(|| caches::Processes::read(proc));
+                let processes = look.get_or_init(|| looks.now());
                 processes.using(&record.path) || processes.inside(at)
             };
             owners.include(record.kind, &record.owner)
@@ -528,10 +556,7 @@ impl Pass<'_> {
                 && !(asked && (unattended || in_use()))
         };
         let (vault, run, stop) = self.removing();
-        let finished = vault.finish(&may, &mut Count { run, stop: &stop });
-        drop(stop);
-        self.processes = processes;
-        finished
+        vault.finish(&may, &mut Count { run, stop: &stop })
     }
     fn removing(&mut self) -> (&Vault, &mut Run, impl Fn() -> bool + use<'_>) {
         let (cancel, expired, deadline) = (self.cancel, self.expired, self.deadline);

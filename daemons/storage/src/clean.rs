@@ -10,9 +10,9 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
-    cell::OnceCell,
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -20,10 +20,10 @@ use std::{
 mod remove;
 mod reserve;
 mod vault;
-use remove::SLICE;
 #[cfg(test)]
 use remove::fingerprint;
 pub(crate) use remove::kept;
+use remove::{Looks, SLICE};
 use vault::Vault;
 pub(crate) use vault::{able, elsewhere, only_look, settle};
 
@@ -366,11 +366,9 @@ struct Pass<'a> {
     activity: &'a dyn Fn(Kind) -> bool,
     expired: &'a dyn Fn(Instant) -> bool,
     available: &'a dyn Fn(&Path) -> Result<u64>,
-    proc: &'a Path,
     slice: Duration,
     pause: &'a dyn Fn(),
-    // This user's processes, as they were when this cleanup first needed to know.
-    processes: OnceCell<caches::Processes>,
+    looks: Rc<Looks<'a>>,
     cancel: &'a AtomicBool,
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
@@ -409,10 +407,9 @@ impl<'a> Pass<'a> {
             activity: cleanup.activity,
             expired: cleanup.expired,
             available: cleanup.available,
-            proc: cleanup.proc,
             slice: cleanup.slice,
             pause: cleanup.pause,
-            processes: OnceCell::new(),
+            looks: Rc::new(Looks::at(cleanup.proc)),
             cancel,
             deadline,
             target,

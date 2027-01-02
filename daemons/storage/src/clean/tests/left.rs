@@ -512,8 +512,58 @@ fn one_look_at_the_processes_is_enough_before_all_the_sessions_of_a_request() {
     };
     // What is left is where nobody new gets at it.
     assert_eq!(looks(left), (MANY, 1));
-    // And once more for each, when it has been taken out.
-    assert_eq!(looks(whole), (2 * MANY, 1 + MANY));
+    // And once more for each, when it has been taken out. That look serves the next one too,
+    // unless it is older than a second by then.
+    let begun = Instant::now();
+    let (removed, looks) = looks(whole);
+    let late = usize::try_from(begun.elapsed().as_secs()).unwrap();
+    assert_eq!(removed, 2 * MANY);
+    assert!((1 + MANY..=1 + MANY + late).contains(&looks), "{looks}");
+}
+
+#[test]
+fn a_session_that_comes_into_use_during_a_request_stays_in_its_place() {
+    use std::os::unix::fs::MetadataExt as _;
+    let scratch = Scratch::new();
+    let sessions = more_sessions(&scratch, 2);
+    let snapshot = scratch.measured(now());
+    // A move changes the ctime, also when it goes back.
+    let moved = |it: &Path| {
+        fs::metadata(it)
+            .map(|it| (it.ctime(), it.ctime_nsec()))
+            .ok()
+    };
+    let before: Vec<_> = sessions.iter().map(|it| moved(it)).collect();
+    let used: Cell<Option<usize>> = Cell::new(None);
+    // While the first one is deleted, which takes a while, somebody begins to use the other.
+    let expired = |_| {
+        let gone = sessions.iter().position(|it| !it.exists());
+        if let (None, Some(gone)) = (used.get(), gone) {
+            used.set(Some(1 - gone));
+            let process = scratch.proc.join("77");
+            fs::create_dir(&process).unwrap();
+            let session = sessions[1 - gone].to_str().unwrap();
+            fs::write(process.join("cmdline"), format!("tool\0{session}\0")).unwrap();
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        false
+    };
+    let holder = Owner::assumed(&scratch.config);
+    let cleanup = Cleanup {
+        owners: Owners::Only(&sessions),
+        activity: &idle,
+        expired: &expired,
+        available: &plenty,
+        proc: &scratch.proc,
+        ..Cleanup::live(&holder)
+    };
+    let (cancel, policy) = (AtomicBool::new(false), &scratch.config.policy);
+    let run = cleanup.run(policy, &snapshot, Trigger::Manual, &cancel, 60, now());
+    let run = run.unwrap();
+    assert_eq!((run.removed, run.skipped), (2, 1), "{run:?}");
+    assert!(noted(&run, "In use by an agent session"), "{run:?}");
+    let other = used.get().unwrap();
+    assert_eq!(moved(&sessions[other]), before[other], "it was moved");
 }
 
 #[test]
