@@ -25,7 +25,7 @@ use clip_api::{
 };
 use shelllist_daemon_core::{
     field_name,
-    socket::{Ended, Refused, Rule, Secret},
+    socket::{Answer, Ended, FieldName, Refused, Rule, Secret},
 };
 
 use crate::support::{Peer, Session, copied, history, no, png};
@@ -361,5 +361,51 @@ async fn a_copy_that_is_left_is_told_from_an_entry_that_is_not_deleted() -> Resu
     let refused = peer.call::<DeleteEntries>(&delete).await?;
     assert_eq!(refused, Err(Refused::Said(NotDeleted::CopyLeft)));
     assert_eq!(history(&mut peer).await?.total, 0);
+    session.shutdown().await
+}
+
+/// The daemon gives shorter names, so nothing that is longer is one of its own.
+#[tokio::test]
+async fn no_name_of_an_entry_is_empty_or_longer_than_there_is() -> Result<()> {
+    fn why<T, E>(answer: Answer<T, E>) -> Option<(FieldName, Rule)> {
+        match answer {
+            Err(Refused::Invalid { field, rule }) => Some((field, rule)),
+            _ => None,
+        }
+    }
+    let (mut session, mut peer) = Session::recording().await?;
+    let length = Rule::Length {
+        least: 1,
+        most: 128,
+    };
+    for (id, rule) in [
+        ("x".repeat(129), Some(length)),
+        (String::new(), Some(Rule::Empty)),
+        ("x".repeat(128), None),
+    ] {
+        let named = |field| rule.clone().map(|rule| (field, rule));
+        let entry = EntryParams {
+            entry_id: id.clone(),
+            revision: None,
+        };
+        let own = named(field_name!("entry_id"));
+        assert_eq!(why(peer.call::<Details>(&entry).await?), own);
+        assert_eq!(why(peer.call::<EditBegin>(&entry).await?), own);
+        let thumbnail = ThumbnailParams {
+            entry_id: id.clone(),
+            revision: None,
+            edge: None,
+        };
+        assert_eq!(why(peer.call::<Thumbnail>(&thumbnail).await?), own);
+        let action = ActionParams::of(&id, 1, EntryAction::Copy);
+        assert_eq!(why(peer.call::<Action>(&action).await?), own);
+        let entries = vec![EntryTarget {
+            opaque_id: id,
+            expected_revision: 1,
+        }];
+        let delete = DeleteEntriesParams { entries };
+        let deleted = peer.call::<DeleteEntries>(&delete).await?;
+        assert_eq!(why(deleted), named(field_name!("entries.opaque_id")));
+    }
     session.shutdown().await
 }

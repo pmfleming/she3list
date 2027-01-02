@@ -4,23 +4,23 @@ use anyhow::{Result, ensure};
 use clip_api::{
     MAX_CONTENT_BYTES, MAX_FILES, MAX_QUERY_LIMIT, MAX_TEXT_BYTES, MOST_PAGE_BYTES,
     clipboard::{
-        Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery, HistoryRevision, Interactive,
-        OperationStatus, Publish, UpdateSettings,
+        CaptureChanged, Details, EditBegin, EditCommit, HistoryChanged, HistoryQuery,
+        HistoryRevision, Interactive, OperationStatus, Publish, SetPaused, UpdateSettings,
     },
-    model::{EntryDetails, EntryKind, OperationStatus as Status},
+    model::{CaptureState, EntryDetails, EntryKind, OperationStatus as Status},
     params::{
-        EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams, PublishParams,
-        QueryParams, ScreenshotMode, SettingsUpdate,
+        EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams, PauseParams,
+        PublishParams, QueryParams, ScreenshotMode, SettingsUpdate,
     },
     refusals::{NoOperation, NotPublished},
 };
 use shelllist_daemon_core::{
     api::Call as _,
-    socket::{Refused, Secret},
+    socket::{Event, Refused, Secret},
 };
 use tokio::time::{Duration, sleep, timeout};
 
-use crate::support::{Peer, Session, copied, history, no, peer::PATIENCE, until};
+use crate::support::{Peer, Session, Slow, copied, history, no, peer::PATIENCE, until};
 
 /// The whole content of the clipboard, and not a byte more.
 const MOST: usize = MAX_CONTENT_BYTES;
@@ -184,6 +184,61 @@ async fn the_largest_page_fits() -> Result<()> {
     assert!(length > 60_000, "{length}: no large page");
     assert!(length <= MOST_PAGE_BYTES, "{length}");
     assert!(MOST_PAGE_BYTES as u32 <= HistoryQuery::MOST_ANSWER);
+    session.shutdown().await
+}
+
+/// Somebody who reads too slowly is told how much they have missed, and then how it is.
+/// Everybody else hears each change meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_misses_events_and_then_has_the_whole_state() -> Result<()> {
+    let (mut session, mut healthy) = Session::recording().await?;
+    let text = "🦀".repeat(MAX_TEXT_BYTES / 4).leak();
+    let entry = copied(&session, &mut healthy, "text/plain", text.as_bytes()).await?;
+    let (reader, mut slow) = Slow::peer(&session).await?;
+    let mut theirs = slow.watch::<CaptureChanged>(&()).await?;
+    theirs.state().await?;
+    let mut ours = healthy.watch::<CaptureChanged>(&()).await?;
+    ours.state().await?;
+    reader.reads_only(0);
+    // More than lies between the two, and than they read before the end.
+    let params = EntryParams {
+        entry_id: entry.id,
+        revision: None,
+    };
+    let mut asked = Vec::new();
+    for _ in 0..8 {
+        asked.push(slow.ask::<Details>(&params).await?);
+    }
+    for (change, private_mode) in [true, false].repeat(12).into_iter().enumerate() {
+        // An answer now and then, or the daemon would take them for somebody who hangs.
+        if change % 4 == 3 {
+            reader.reads_only(MAX_TEXT_BYTES as u64);
+        }
+        let wanted = PauseParams {
+            paused: true,
+            private_mode,
+        };
+        healthy.call::<SetPaused>(&wanted).await?.map_err(no)?;
+        let is = |it: &CaptureState| it.verified && it.private_mode == private_mode;
+        ours.until(|it| it.paused == Some(true) && is(it)).await?;
+    }
+    let last = PauseParams {
+        paused: true,
+        private_mode: true,
+    };
+    healthy.call::<SetPaused>(&last).await?.map_err(no)?;
+    let now = ours.until(|it| it.private_mode && it.verified).await?;
+    reader.reads_everything();
+    for mut asked in asked {
+        asked.answer().await?.map_err(no)?;
+    }
+    while let event = theirs.next().await?
+        && !matches!(event, Ok(Event::Missed(1..)))
+    {
+        // What they had been sent before it was too much.
+        assert!(matches!(event, Ok(Event::State(_))), "{event:?}");
+    }
+    assert_eq!(theirs.next().await?, Ok(Event::State(now)));
     session.shutdown().await
 }
 

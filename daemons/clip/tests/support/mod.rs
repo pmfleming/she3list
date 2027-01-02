@@ -6,6 +6,10 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -19,7 +23,10 @@ use clip_api::{
 use rustix::process::{Pid, Signal, kill_process};
 use shelllist_daemon_core::{api::Daemon as _, socket::Refused};
 use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _, copy},
+    net::{UnixListener, UnixStream},
     process::{Child, Command},
+    sync::watch,
     time::{sleep, timeout},
 };
 
@@ -33,6 +40,55 @@ use peer::PATIENCE;
 use wayland_test_server::{Listening, Representation};
 
 pub type Peer = peer::Peer<ClipDaemon>;
+
+/// A caller that reads only what it is let read. It is between the daemon and a [`Peer`].
+pub struct Slow {
+    /// How many bytes, since the beginning.
+    may: watch::Sender<u64>,
+    has: Arc<AtomicU64>,
+}
+
+impl Slow {
+    pub async fn peer(session: &Session) -> Result<(Self, Peer)> {
+        let between = session.root.path().join("between.sock");
+        let listener = UnixListener::bind(&between)?;
+        let daemon = UnixStream::connect(session.socket()).await?;
+        let (may, mut let_through) = watch::channel(u64::MAX);
+        let has = Arc::new(AtomicU64::new(0));
+        let read = has.clone();
+        tokio::spawn(async move {
+            let (peer, _) = listener.accept().await?;
+            let (mut from_daemon, mut to_daemon) = daemon.into_split();
+            let (mut from_peer, mut to_peer) = peer.into_split();
+            tokio::spawn(async move { copy(&mut from_peer, &mut to_daemon).await });
+            let mut bytes = vec![0; 4096];
+            while let_through
+                .wait_for(|it| *it > read.load(Relaxed))
+                .await
+                .is_ok()
+            {
+                let count = from_daemon.read(&mut bytes).await?;
+                if count == 0 {
+                    break;
+                }
+                read.fetch_add(count as u64, Relaxed);
+                to_peer.write_all(&bytes[..count]).await?;
+            }
+            std::io::Result::Ok(())
+        });
+        let peer = Peer::open(ClipDaemon, &between).await?;
+        Ok((Self { may, has }, peer))
+    }
+
+    /// From now on so much and no more.
+    pub fn reads_only(&self, bytes: u64) {
+        self.may.send_replace(self.has.load(Relaxed) + bytes);
+    }
+
+    pub fn reads_everything(&self) {
+        self.may.send_replace(u64::MAX);
+    }
+}
 
 pub struct Session {
     pub root: tempfile::TempDir,

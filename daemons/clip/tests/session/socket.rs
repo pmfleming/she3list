@@ -26,7 +26,7 @@ use shelllist_daemon_core::{
 };
 use tokio::time::{Duration, sleep};
 
-use crate::support::{Peer, Session, copied, history, no, peer, until};
+use crate::support::{Peer, Session, copied, history, no, peer, png, until};
 
 const REGION: InteractiveScreenshot = InteractiveScreenshot {
     mode: ScreenshotMode::Region,
@@ -296,6 +296,28 @@ async fn an_edit_is_finished_and_answered_when_the_daemon_goes() -> Result<()> {
     let mut peer = session.peer().await?;
     let details = peer.call::<Details>(&target).await?.map_err(no)?;
     assert_eq!(details.text.unwrap().reveal_secret(), "edited");
+    session.shutdown().await
+}
+
+/// The person has saved their picture, and it is being written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_being_written_is_not_cancelled_any_more() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let image = copied(&session, &mut peer, "image/png", png().leak()).await?;
+    session.screen.takes(Duration::from_secs(1));
+    let before = history(&mut peer).await?.revision;
+    let annotate = ActionParams::of(&image.id, image.revision, EntryAction::Annotate);
+    let mut asked = peer.ask::<Action>(&annotate).await?;
+    let begun = asked.answer().await?.map_err(no)?;
+    until("it is written", async || {
+        let now = history(&mut peer).await?.revision;
+        Ok((now != before).then_some(()))
+    })
+    .await?;
+    let refused = peer.call::<CancelOperation>(&which(&begun.id)).await?;
+    assert_eq!(refused, Err(Refused::Said(NotCancelled::TooLate)));
+    let last = asked.then().until(|it| it.status.is_over()).await?;
+    assert_eq!(last.status, Status::Completed);
     session.shutdown().await
 }
 
