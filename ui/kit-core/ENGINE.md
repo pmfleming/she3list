@@ -252,7 +252,7 @@ Disagreements between the engine and the written design, and places where the en
 | Q12 | A slider pulled away and let go reports "discard" twice. | Reported once. |
 | Q13 | A settings change that hides the selected row while the marker is on a field leaves `kit.js` with its marker on "field" and no field. | The marker goes to the list. |
 | Q14 | Pressing an option of a choice, or the − or + of a number, that is already open for editing takes the present draft for the old value. Esc then no longer brings back the saved one, and nothing is said. | Decided: the edit goes on, and Escape gives what the field holds now. See section 14. |
-| Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
+| Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored, also in a picture that the panel reads by itself: no `Dragged` comes any more. |
 | Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | It never does. This follows from the decision about the search box (section 14). |
 | Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
 | Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. |

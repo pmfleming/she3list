@@ -1214,6 +1214,42 @@ fn tab_stays_if_the_panel_keeps_the_field_open() {
     assert!(e.edit().is_some_and(|it| it.typed));
 }
 
+/// The hand still holds a panel's own picture when Enter saves it, or Tab goes on to the
+/// next field. Then it holds nothing any more: what it does is not for the saved field.
+#[test]
+fn a_hand_that_goes_on_after_its_edit_was_saved_is_not_told() {
+    let draw = |_| {
+        let mut view = three(true);
+        for f in &mut view.fields {
+            f.control = Control::Own {
+                value: vec![65],
+                editing: 0,
+                up_down: false,
+                left_right: false,
+                said: None,
+            };
+        }
+        view
+    };
+    let grip = Grip {
+        point: Point { x: 1, width: 100 },
+        y: 0,
+        beyond: 0,
+        picture: true,
+    };
+    let dragged = |told: &[Effect]| told.iter().any(|x| matches!(x, Effect::Dragged { .. }));
+    for input in [key(Key::Enter), key(Key::Tab), key(Key::Escape)] {
+        let mut e = start(panel(false, false), &draw);
+        turn(&mut e, 1, Input::DragStart(FIELD, grip), &draw);
+        let moved = Act::Put(FIELD, Value::Own(vec![66]));
+        turn(&mut e, 2, Input::Act(moved), &draw);
+        assert!(dragged(&turn(&mut e, 3, Input::DragMove(grip), &draw)));
+        turn(&mut e, 4, input, &draw);
+        let told = turn(&mut e, 5, Input::DragMove(grip), &draw);
+        assert!(!dragged(&told), "{told:?}");
+    }
+}
+
 // ---- where nobody else keeps a draft, the panel hears of it ----
 
 /// A question that Escape leads out of, to a state.

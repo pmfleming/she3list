@@ -243,6 +243,10 @@ impl Engine {
             return;
         }
         let place = g.field;
+        // The edit was saved or left meanwhile: question 15.
+        if self.edit.is_none() || !is(self.field, place) {
+            return;
+        }
         let Some(f) = self.view.fields.get(place) else {
             return;
         };
@@ -253,10 +257,6 @@ impl Engine {
                 first: false,
             };
             self.tell(effect);
-            return;
-        }
-        // The edit was saved or left meanwhile: question 15.
-        if self.edit.is_none() || !is(self.field, place) {
             return;
         }
         let away = grip.beyond > AWAY_PX;
