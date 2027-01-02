@@ -29,7 +29,7 @@ use shelllist_daemon_core::{
 };
 use zbus::{Connection, MessageStream, message::Type};
 
-use super::{Peer, session, to_open_network, with};
+use super::{Peer, Session, session, to_open_network, with};
 use crate::{
     nm::NM_DEST,
     test_support::workflows::{ACTIVE, PROFILE},
@@ -207,6 +207,22 @@ async fn ask_everything(peer: &mut Peer) -> Result<Told> {
     Ok(asking.told)
 }
 
+/// The lines of the log of this level that have this in them.
+fn logged(session: &Session<'_>, level: &str, what: &str) -> usize {
+    let log = session.log.0.lock().unwrap().clone();
+    let log = String::from_utf8_lossy(&log);
+    // Without the colours, which stand between a name and its value.
+    let mut parts = log.split("\x1b[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    let log = parts.fold(first, |log, part| {
+        log + part.split_once('m').map_or("", |(_, text)| text)
+    });
+    let lines = log.lines();
+    lines
+        .filter(|line| line.contains(level) && line.contains(what))
+        .count()
+}
+
 /// It says so in an answer, and with a name that it has for anything else as well.
 #[test]
 fn a_networkmanager_that_is_stopping_is_not_there() -> Result<()> {
@@ -308,12 +324,11 @@ fn no_is_another_answer_than_not_there() -> Result<()> {
             }
             ensure!(wrong.is_empty(), "{wrong:#?}");
             // A ticket leads to the name.
-            let log = session.log.0.lock().unwrap().clone();
-            let log = String::from_utf8_lossy(&log);
-            ensure!(
-                log.lines()
-                    .any(|line| line.contains("ERROR") && line.contains("Error.InvalidArgs"))
-            );
+            ensure!(logged(session, "ERROR", "Error.InvalidArgs") > 0);
+            // A method that NetworkManager does not have sounds like an object that has gone.
+            let details = r#"("dbus_error_name", "org.freedesktop.DBus.Error.UnknownMethod")"#;
+            ensure!(logged(session, "WARN", details) > 0);
+            ensure!(logged(session, "DEBUG", details) == 0);
             Ok(())
         },
     )

@@ -464,8 +464,18 @@ impl ErrorReport {
                 error = %self.message, "the daemon failed");
             return Refused::Failed { ticket };
         };
-        tracing::debug!(%code, %operation, %source, details = ?self.details,
-            error = %self.message, "refused");
+        // An object that has gone, or something that this NetworkManager does not have at all.
+        // The second is for who reads the log, and the name does not tell which it is.
+        if self
+            .detail("dbus_error_name")
+            .is_some_and(dbus_name_is_gone)
+        {
+            tracing::warn!(%code, %operation, %source, details = ?self.details,
+                error = %self.message, "NetworkManager has no such object or method");
+        } else {
+            tracing::debug!(%code, %operation, %source, details = ?self.details,
+                error = %self.message, "refused");
+        }
         why
     }
 }
