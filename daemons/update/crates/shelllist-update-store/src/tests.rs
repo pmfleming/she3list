@@ -312,3 +312,32 @@ fn it_can_be_opened_while_another_thread_closes_it() {
         });
     }
 }
+
+/// One that takes long to open or to close holds up nobody who wants another.
+#[test]
+fn two_different_ledgers_do_not_wait_for_each_other() {
+    let root = tempfile::tempdir().unwrap();
+    let [held, other] = ["held", "other"].map(|name| root.path().join(name).join(FILE_NAME));
+    for path in [&held, &other] {
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        Store::open(path, true, true).unwrap();
+    }
+    let turn = super::turn_of(&fs::File::open(&held).unwrap()).unwrap();
+    let (says, said) = std::sync::mpsc::channel();
+    let open = |path: PathBuf| {
+        let says = says.clone();
+        std::thread::spawn(move || says.send(Store::open(&path, false, true).map(drop)));
+    };
+    let being_opened = super::one_at_a_time(&turn);
+    open(other);
+    let soon = std::time::Duration::from_secs(5);
+    said.recv_timeout(soon)
+        .expect("it waited for the first")
+        .unwrap();
+    // The one that is being opened is waited for, until that is done.
+    open(held);
+    let shortly = std::time::Duration::from_millis(200);
+    said.recv_timeout(shortly).unwrap_err();
+    drop(being_opened);
+    said.recv_timeout(soon).unwrap().unwrap();
+}
