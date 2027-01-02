@@ -18,7 +18,15 @@ use crate::{
     files::{self, Create, Layout, Mark},
     live::locked,
 };
-use std::{fmt, fs::File, io, os::unix::fs::FileExt, path::Path, str::FromStr, sync::Mutex};
+use std::{
+    fmt,
+    fs::File,
+    io,
+    os::unix::fs::FileExt,
+    path::Path,
+    str::FromStr,
+    sync::{Mutex, OnceLock},
+};
 
 /// The head of a frame: page, size of the database, two numbers of the log and two sums.
 const HEAD: usize = 24;
@@ -38,8 +46,8 @@ struct Frame {
 
 impl Frame {
     /// The last one that this connection knows, which has just written or read.
-    fn last(connection: &Connection) -> Result<Option<Self>, EngineError> {
-        let Some((number, frame)) = engine::last_frame(connection)? else {
+    fn last(connection: &Connection, page_size: usize) -> Result<Option<Self>, EngineError> {
+        let Some((number, frame)) = engine::last_frame(connection, page_size)? else {
             return Ok(None);
         };
         let mut head = [0; HEAD];
@@ -70,10 +78,11 @@ impl Frame {
 /// As a line of a record has it.
 impl fmt::Display for Frame {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "{} ", self.at)?;
-        self.head
-            .iter()
-            .try_for_each(|byte| write!(out, "{byte:02x}"))
+        // This is written after every commit, and to format each byte by itself takes longer
+        // than to write the note.
+        let digits = self.head.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+        let digits = digits.map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)]));
+        write!(out, "{} {}", self.at, digits.collect::<String>())
     }
 }
 
@@ -223,6 +232,8 @@ pub(crate) struct LogNote {
     file: File,
     /// `None`: nothing was written yet that this process knows of.
     known: Mutex<Option<Known>>,
+    /// How long a page is, asked once: to ask the engine costs more than all the rest.
+    page_size: OnceLock<usize>,
 }
 
 impl LogNote {
@@ -230,7 +241,19 @@ impl LogNote {
         Ok(Self {
             file: files::private_file(&layout.written(), Create::IfMissing)?,
             known: Mutex::new(None),
+            page_size: OnceLock::new(),
         })
+    }
+
+    fn last_frame(&self, connection: &Connection) -> Result<Option<Frame>, EngineError> {
+        let page_size = match self.page_size.get() {
+            Some(known) => *known,
+            None => {
+                let asked = engine::page_size(connection)?;
+                *self.page_size.get_or_init(|| asked)
+            }
+        };
+        Frame::last(connection, page_size)
     }
 
     fn write(&self, known: Known, wait: bool) -> io::Result<()> {
@@ -274,7 +297,7 @@ impl LogNote {
         let frame = match self.known().map(|known| known.state) {
             Some(State::Ends(frame)) => Some(frame),
             Some(State::Emptied(frame)) => frame,
-            Some(State::Begun) | None => Frame::last(connection)?,
+            Some(State::Begun) | None => self.last_frame(connection)?,
         };
         let state = State::Emptied(frame);
         Ok(self.write(Known { state, main: None }, true)?)
@@ -306,7 +329,7 @@ impl LogNote {
     /// The `COMMIT` has succeeded, and nobody has heard of it yet.
     pub(crate) fn ends(&self, connection: &Connection) -> Result<(), EngineError> {
         let first = self.known().map(|known| known.state) == Some(State::Begun);
-        let (frame, main) = (Frame::last(connection)?, self.main());
+        let (frame, main) = (self.last_frame(connection)?, self.main());
         let state = frame.map_or(State::Emptied(None), State::Ends);
         Ok(self.write(Known { state, main }, first)?)
     }
