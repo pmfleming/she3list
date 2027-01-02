@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, ensure};
+use shelllist_daemon_core::socket::Secret;
 use zbus::OwnedVariant;
 
 use crate::variant::{
@@ -11,19 +12,22 @@ use crate::variant::{
 pub(crate) const AGENT_OWNED: u32 = 1;
 pub(crate) const NOT_SAVED: u32 = 2;
 
-/// Bounded transient handoff only; deliberately not Debug/Serialize.
+/// Bounded transient handoff only.
 pub(crate) struct SecretValue {
     pub(crate) key: String,
-    pub(crate) password: String,
+    pub(crate) password: Secret<String>,
 }
 
+/// A setting, the name of a secret in it, and the secret.
+pub(crate) type NamedSecret = (String, String, Secret<String>);
+
 /// Values for explicitly supported schemas, never a generic password fallback.
-pub(crate) fn values(settings: &ConnectionSettings) -> Result<Vec<(String, String, String)>> {
+pub(crate) fn values(settings: &ConnectionSettings) -> Result<Vec<NamedSecret>> {
     let mut result = Vec::new();
     for (section, data) in settings {
-        let mut secrets: Vec<(String, String)> = known_keys(section)
+        let mut secrets: Vec<(String, Secret<String>)> = known_keys(section)
             .iter()
-            .filter_map(|key| Some(((*key).into(), setting_text(data, key)?)))
+            .filter_map(|key| Some(((*key).into(), Secret::new(setting_text(data, key)?))))
             .collect();
         match section.as_str() {
             "vpn" => secrets.extend(
@@ -31,13 +35,13 @@ pub(crate) fn values(settings: &ConnectionSettings) -> Result<Vec<(String, Strin
                     .and_then(value_string_map)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|(key, value)| (key.into(), value.into())),
+                    .map(|(key, value)| (key.into(), Secret::new(value.into()))),
             ),
             "wireguard" => secrets.extend(peer_dicts(data)?.into_iter().filter_map(|peer| {
                 let public = peer.get::<_, &str>(&"public-key").ok()??;
                 Some((
                     format!("peers.{public}.preshared-key"),
-                    peer.get::<_, &str>(&"preshared-key").ok()??.into(),
+                    Secret::new(peer.get::<_, &str>(&"preshared-key").ok()??.into()),
                 ))
             })),
             _ => {}
@@ -45,7 +49,7 @@ pub(crate) fn values(settings: &ConnectionSettings) -> Result<Vec<(String, Strin
         result.extend(
             secrets
                 .into_iter()
-                .filter(|(_, value)| !value.is_empty())
+                .filter(|(_, value)| !value.reveal_secret().is_empty())
                 .map(|(key, value)| (section.clone(), key, value)),
         );
     }
@@ -531,6 +535,35 @@ mod tests {
     use crate::variant::{ConnectionSettings, setting};
     use anyhow::Result;
     use std::collections::HashMap;
+
+    /// What NetworkManager hands over, with all that it can be: none of it is text that
+    /// somebody could print.
+    #[test]
+    fn secrets_of_a_profile_are_not_printed() -> Result<()> {
+        let secret = "synthetic-secret";
+        let mut settings = ConnectionSettings::from([(
+            "wireguard".into(),
+            value_map([(
+                "peers",
+                zbus::Variant::from(vec![HashMap::from([
+                    ("public-key", zbus::Variant::from("peer")),
+                    ("preshared-key", secret.into()),
+                ])]),
+            )])?,
+        )]);
+        for (section, key) in [
+            ("802-11-wireless-security", "psk"),
+            ("vpn", "password"),
+            ("wireguard", "private-key"),
+        ] {
+            set_text(&mut settings, section, key, secret)?;
+        }
+        let secrets = values(&settings)?;
+        assert_eq!(secrets.len(), 4);
+        let printed = format!("{secrets:?}");
+        assert!(!printed.contains(secret), "{printed}");
+        Ok(())
+    }
 
     #[test]
     fn wireless_defaults_preserve_explicit_hints_and_wep_precedence() -> Result<()> {

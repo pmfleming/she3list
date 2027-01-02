@@ -333,7 +333,7 @@ fn apply_stored_values(
                 connection,
                 &request.setting_name,
                 &secret.key,
-                &secret.password,
+                secret.password.reveal_secret(),
             )?;
         }
     }
@@ -768,7 +768,9 @@ fn apply_password(
     })
 }
 
-fn connection_secret_values(connection: &ConnectionSettings) -> Vec<(String, String, String)> {
+fn connection_secret_values(
+    connection: &ConnectionSettings,
+) -> Vec<credential_schema::NamedSecret> {
     credential_schema::values(connection)
         .unwrap_or_default()
         .into_iter()
@@ -1150,12 +1152,12 @@ mod tests {
                     }
                     let mut stored = vec![SecretValue {
                         key: "password".into(),
-                        password: "stored-password".into(),
+                        password: Secret::new("stored-password".into()),
                     }];
                     if complete {
                         stored.push(SecretValue {
                             key: "pin".into(),
-                            password: "1234".into(),
+                            password: Secret::new("1234".into()),
                         });
                     }
                     super::apply_stored_values(request, connection, stored)
