@@ -328,9 +328,9 @@ async fn asks_at_start(problem: Problem) {
     );
     assert!(!question.detail.is_empty() && !broken.detail.is_empty());
     daemon.runs_without_preferences().await;
-    // The history is in a file of its own.
+    // The history is in a file of its own. It has a second point if a minute has begun since.
     daemon.record().await;
-    assert_eq!(daemon.points().await, Ok(1));
+    assert!(matches!(daemon.points().await, Ok(1 | 2)));
     // Nothing has happened to the file.
     let after = std::fs::read(database(daemon.directory.path())).ok();
     assert_eq!(before, after, "nobody chose anything");
