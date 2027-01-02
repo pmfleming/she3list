@@ -11,11 +11,11 @@
 //! the deployed lock. Only remote inputs (to observed eligible revisions),
 //! eligible package selections and AI tools move.
 use crate::{
-    building::{self, Wanted, may_build},
     config::Config,
     deployed, fs,
     job::{Job, Phase, Status, now},
     package_plan, pending,
+    process::Interruption,
     system::System,
     transaction::{self, Approval, Transaction},
     upstream,
@@ -400,8 +400,7 @@ async fn apply(
 /// Record how the attempt ended and, for a build failure, what blocked it.
 fn finish(config: &Config, attempt: &mut Attempt, result: &Result<()>, items: &[PendingItem]) {
     attempt.finished_at = Some(now());
-    let booted = Path::new("/run/booted-system");
-    let restart = crate::generations::restart(&config.active_system, booted);
+    let restart = crate::generations::restart(&config.active_system, &config.booted_system);
     attempt.restart_needed = Some(restart.needed);
     let Err(error) = result else {
         attempt.outcome = AttemptOutcome::Activated;
@@ -409,6 +408,12 @@ fn finish(config: &Config, attempt: &mut Attempt, result: &Result<()>, items: &[
         return;
     };
     let text = format!("{error:#}");
+    if let Some(Interruption::BatteryLow) = error.downcast_ref() {
+        // Nothing is to blame, and the same plan can be asked for again.
+        attempt.outcome = AttemptOutcome::BatteryLow;
+        attempt.error = Some(text);
+        return;
+    }
     attempt.outcome = if attempt.changed || Transaction::path(config).exists() {
         AttemptOutcome::Partial
     } else {
@@ -427,13 +432,6 @@ async fn system_update(
     attempt: &mut Attempt,
 ) -> Result<()> {
     let config = system.config;
-    // A setting that cannot be read takes nothing away from a person.
-    let chosen = building::chosen(config).unwrap_or_default();
-    let power = building::power(system.runner).await;
-    ensure!(
-        may_build(Wanted::ByHand, chosen, power),
-        "the update waits for mains power"
-    );
     let prepared = prepare(system, approval, items, attempt.started_at).await?;
 
     attempt.step = AttemptStep::Build;
@@ -457,15 +455,15 @@ async fn system_update(
 
 /// The approved configuration staged with the advanced build lock and package
 /// plan, plus the live lock the switch records.
-struct Prepared {
-    stage: crate::source::Stage,
+pub(crate) struct Prepared {
+    pub(crate) stage: crate::source::Stage,
     live_lock: Vec<u8>,
     plan: package_plan::Plan,
     installed: Option<package_plan::Plan>,
     excluded: Vec<String>,
 }
 
-async fn prepare(
+pub(crate) async fn prepare(
     system: &System<'_>,
     approval: &Approval,
     items: &[&PendingItem],
@@ -531,17 +529,20 @@ async fn prepare(
     })
 }
 
-/// Builds into the links `build` and `build-1` of `directory`, and the second is the system.
-async fn build(
+/// Builds into the links `build` and `build-1` of `directory`, and the second is the system. A
+/// battery that becomes low stops it, whoever has begun it.
+pub(crate) async fn build(
     system: &System<'_>,
     stage: &crate::source::Stage,
     directory: &Path,
 ) -> Result<PathBuf> {
     fs::private_directory(directory)?;
     let link = directory.join("build");
-    system
-        .build_system(stage, &["--out-link".as_ref(), link.as_os_str()])
-        .await?;
+    let options = ["--out-link".as_ref(), link.as_os_str()];
+    crate::battery::while_it_lasts(system.config, system.runner, async |runner| {
+        system.build_system(runner, stage, &options).await
+    })
+    .await?;
     let built = std::fs::canonicalize(directory.join("build-1"))?;
     ensure!(
         transaction::is_switchable(&built),
@@ -549,62 +550,6 @@ async fn build(
     );
     system.runner.check_cancelled()?;
     Ok(built)
-}
-
-/// What was built ahead: a folder for each plan that was tried.
-const AHEAD: &str = "update/ahead";
-
-/// Builds the system of the pending plan, where that was chosen, and installs nothing, so that
-/// an update finds it built. Each plan is tried once. Tools are not built: they are downloaded when it is time.
-///
-/// It is in no lane and holds no lock while it builds. An update need not wait for it, and
-/// looks at everything again.
-pub async fn build_ahead(config: &Config, runner: &crate::process::Runner) -> Result<()> {
-    let chosen = building::chosen(config)?;
-    let power = building::power(runner).await;
-    if !may_build(Wanted::ByItself, chosen, power) {
-        return Ok(());
-    }
-    if fs::lock(&config.deployment_lock, false)?.is_none() {
-        return Ok(());
-    }
-    let Ok(approval) = refusal(config) else {
-        return Ok(());
-    };
-    let previous = pending::load(config).ok().flatten();
-    let set = pending::compute(config, now(), previous.as_ref());
-    let base = |it: &&PendingItem| it.kind == "input" || it.kind == "package";
-    let items: Vec<_> = set.items.iter().filter(base).collect();
-    let ahead = config.state_directory.join(AHEAD);
-    fs::private_directory(&ahead)?;
-    for old in std::fs::read_dir(&ahead)? {
-        let old = old?;
-        if items.is_empty() || old.file_name() != *set.id {
-            std::fs::remove_dir_all(old.path())?;
-        }
-    }
-    let directory = ahead.join(&set.id);
-    if items.is_empty() || directory.exists() {
-        return Ok(());
-    }
-    fs::private_directory(&directory)?;
-    // Never saved: whoever watches the lanes sees no job.
-    let mut status = Status::new(directory.join("status"), &Job::CheckOnly)?;
-    let system = System {
-        config,
-        runner,
-        status: &mut status,
-    };
-    let built = async {
-        let prepared = prepare(&system, &approval, &items, now()).await?;
-        build(&system, &prepared.stage, &directory).await
-    };
-    let built = built.await;
-    if runner.check_cancelled().is_err() {
-        // It was stopped and has not failed.
-        std::fs::remove_dir_all(&directory)?;
-    }
-    built.map(drop)
 }
 
 /// Stage the built system; a failure before commit restores the previous one.
@@ -707,7 +652,8 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
         let text = "The active system is not the next boot target";
         return Err(say(NotStarted::Blocked(WhyNot::OtherNextBoot), text));
     }
-    let booted = std::fs::canonicalize("/run/booted-system").context("Booted system unreadable")?;
+    let booted =
+        std::fs::canonicalize(&config.booted_system).context("Booted system unreadable")?;
     if !crate::generations::restart(&active, &booted).needed {
         let text = "The active system does not need a reboot";
         return Err(say(NotStarted::RebootNotNeeded, text));

@@ -3,6 +3,7 @@
 //! rule.
 //!
 //! There are no sentences here. The shell writes the words.
+use crate::building::Power;
 use serde::{Deserialize, Serialize};
 
 /// Why there is no page of the history.
@@ -18,6 +19,9 @@ pub enum NoLog {
     NotKept,
     /// The journal says nothing, or this person may not read it.
     Unreadable,
+    /// An update was installed, and the run is known again after the restart. See
+    /// [`UpdateState::awaits_restart`](crate::overview::UpdateState::awaits_restart).
+    AwaitsRestart,
 }
 
 /// Why root's side did not answer.
@@ -26,7 +30,8 @@ pub enum NoWorker {
     /// It is not there, or this person may not speak to it.
     NotReached,
     /// It is from another build. That is so after an installation, until the next start of
-    /// everything.
+    /// everything: [`UpdateState::awaits_restart`](crate::overview::UpdateState::awaits_restart)
+    /// says the same.
     OtherBuild,
     /// It was asked and said nothing in time.
     Silent,
@@ -103,6 +108,14 @@ pub enum NotStarted {
     NothingToRecover,
     /// What runs is what was started, so there is nothing to start again for.
     RebootNotNeeded,
+    /// The computer is not on mains power, and the person has not chosen to build on battery
+    /// too. Show the warning. Whoever goes on after it asks again, with
+    /// [`PowerWarning::Accepted`](crate::building::PowerWarning::Accepted).
+    NotOnMains {
+        power: Power,
+    },
+    /// The battery is low. Nothing is built on it, also not after the warning.
+    BatteryLow,
     /// It was tried, and the system did not take it.
     NotTaken,
     /// This person is not the one whose system it is.

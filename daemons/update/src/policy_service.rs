@@ -244,12 +244,14 @@ pub async fn serve(config: &Config, runner: &Runner, stream: UnixStream) -> Resu
     let service = Arc::new(Service {
         allowed: may_ask(config, door, &stream)?,
         config: Arc::new(config.clone()),
+        runner: runner.clone(),
     });
     serve_connection(stream, service, limits(door), told_to_end(runner)).await
 }
 
 struct Service {
     config: Arc<Config>,
+    runner: Runner,
     allowed: bool,
 }
 
@@ -285,8 +287,16 @@ impl Handler for Service {
     }
 
     async fn set_builds(&self, chosen: BuildSettings, _: Asker) -> Answer<BuildSettings, NotSaved> {
-        self.saves(move |config| crate::building::choose(config, chosen))
-            .await
+        let saved = self.saves(move |config| crate::building::choose(config, chosen));
+        let saved = saved.await?;
+        // What waits is begun now, and not when the next check has ended.
+        if saved.in_background
+            && let Err(error) = crate::building::begin_waiting(&self.runner).await
+        {
+            // It is saved all the same, and the next check starts it.
+            tracing::warn!(error = format!("{error:#}"), "the build was not started");
+        }
+        Ok(saved)
     }
 }
 

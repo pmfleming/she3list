@@ -31,7 +31,6 @@ use update_api::{
     software::{Availability, Behind},
 };
 
-const BOOTED: &str = "/run/booted-system";
 const LIST_PAGE: usize = 50;
 const DETAIL_PAGE: usize = 100;
 const MOST_OFFSET: u32 = 10_000;
@@ -416,7 +415,7 @@ fn retained(
 
 /// The systems that can still be started, the newest first.
 pub fn list(config: &Config, params: &GenerationsParams) -> Result<Generations> {
-    list_with(config, params, Path::new(BOOTED))
+    list_with(config, params, &config.booted_system)
 }
 fn list_with(config: &Config, params: &GenerationsParams, booted: &Path) -> Result<Generations> {
     let (query, offset) = (&params.query, params.offset);
@@ -439,7 +438,7 @@ fn list_with(config: &Config, params: &GenerationsParams, booted: &Path) -> Resu
 
 /// One part of what is in a system.
 pub async fn page(config: &Config, params: &GenerationParams) -> Result<GenerationPage> {
-    page_with(config, params, Path::new(BOOTED)).await
+    page_with(config, params, &config.booted_system).await
 }
 async fn page_with(
     config: &Config,

@@ -42,7 +42,7 @@ mod tests {
             status.phase(phase).unwrap();
             status.finish_report(Outcome::code(0)).unwrap();
         }
-        let runs = public::history(&dir.path().join(FILE_NAME))
+        let runs = public::history(&public::Ledger::of(dir.path()))
             .unwrap()
             .unwrap();
         assert_eq!(runs.len(), 2);

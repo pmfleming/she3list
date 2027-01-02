@@ -167,6 +167,7 @@ pub fn title(run: &RunRecord) -> &'static str {
         Outcome::Partial => "Some tools updated; others need attention",
         Outcome::Failed => "Update failed",
         Outcome::Interrupted => "Update interrupted",
+        Outcome::BatteryLow => "Update stopped: the battery is low",
         Outcome::Blocked => "Update needs attention",
         Outcome::Ready => "Checked update ready",
         Outcome::Available => "Tool update available",

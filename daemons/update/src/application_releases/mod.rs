@@ -66,8 +66,8 @@ fn stamp(at: u64) -> bool {
     (1..253402300800).contains(&at)
 }
 fn load(directory: &Path) -> Result<Vec<Entry>> {
-    let database = directory.join(shelllist_update_store::FILE_NAME);
-    let releases = shelllist_update_store::public::releases(&database)?;
+    let ledger = shelllist_update_store::public::Ledger::of(directory);
+    let releases = shelllist_update_store::public::releases(&ledger)?;
     let entries = releases.into_iter().flatten().map(Entry::from);
     validate(entries.collect())
 }

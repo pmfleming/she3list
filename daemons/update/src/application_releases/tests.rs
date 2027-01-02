@@ -29,10 +29,7 @@ fn releases(config: &Config) -> Vec<Option<Release>> {
 }
 /// What the last checks left behind.
 fn kept(config: &Config) -> Vec<CheckedRelease> {
-    let database = config
-        .state_directory
-        .join(shelllist_update_store::FILE_NAME);
-    let releases = shelllist_update_store::public::releases(&database);
+    let releases = shelllist_update_store::public::releases(&config.ledger());
     releases.unwrap().unwrap_or_default()
 }
 

@@ -59,6 +59,7 @@ let
       };
       deployment_lock = deploymentLockFile;
       active_system = "/run/current-system";
+      booted_system = "/run/booted-system";
       system_profile = "/nix/var/nix/profiles/system";
       delay_seconds = 3 * 24 * 60 * 60;
       check_seconds = 24 * 60 * 60;

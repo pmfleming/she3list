@@ -543,11 +543,7 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
     assert_eq!(h.calls(), Tool::ALL.len());
     assert_eq!(h.job()["phase"], "blocked");
-    let database =
-        h.f.root()
-            .join("state")
-            .join(shelllist_update_store::FILE_NAME);
-    let runs = shelllist_update_store::public::history(&database).unwrap();
+    let runs = shelllist_update_store::public::history(&h.f.config.ledger()).unwrap();
     let run = runs.unwrap().remove(0);
     assert_eq!(h.job()["id"], run.job.id.as_str());
     assert_eq!(run.components.len(), Tool::ALL.len());

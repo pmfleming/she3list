@@ -162,7 +162,7 @@ async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str
             crate::rollback::recover(config, runner).await?;
             done(crate::rollback::retain_previous(config, runner, &config.active_system).await)
         }
-        ["build-pending"] => done(crate::update::build_ahead(config, runner).await),
+        ["build-pending"] => done(crate::background::build(config, runner).await),
         ["recover-deployment"] => {
             // The interactive rebuild holds the deployment lock, before it
             // captures sources or resolves a new plan.

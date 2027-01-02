@@ -1,4 +1,7 @@
-use crate::vendor::{Operation, Tool};
+use crate::{
+    process::Interruption,
+    vendor::{Operation, Tool},
+};
 use anyhow::{Context, Result, bail, ensure};
 pub use shelllist_update_status::Phase;
 use shelllist_update_status::{
@@ -138,6 +141,9 @@ impl Job {
     }
 }
 
+/// How a run ends whose build was stopped for a low battery.
+const BATTERY_LOW: i32 = 76;
+
 /// CLI outcome and aggregate tool health are intentionally independent.
 pub struct Outcome {
     pub exit_code: i32,
@@ -145,6 +151,18 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 impl Outcome {
+    /// Of an operation that gave an error. A low battery is no failure of it.
+    pub fn failed(error: &anyhow::Error) -> Self {
+        let code = match error.downcast_ref() {
+            Some(Interruption::BatteryLow) => BATTERY_LOW,
+            _ => 1,
+        };
+        Self {
+            exit_code: code,
+            status_code: code,
+            error: Some(format!("{error:#}").chars().take(6000).collect()),
+        }
+    }
     pub fn code(code: i32) -> Self {
         Self {
             exit_code: code,
@@ -248,6 +266,7 @@ impl Status {
         self.record.status = match code {
             0 => JobState::Completed,
             130 | 137 | 143 => JobState::Interrupted,
+            BATTERY_LOW => JobState::BatteryLow,
             _ => JobState::Failed,
         };
         self.record.updated_at = now();

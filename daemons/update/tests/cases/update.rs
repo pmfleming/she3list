@@ -1,13 +1,20 @@
-use crate::common::Fixture;
+use crate::common::{
+    Fixture,
+    upower::{ENOUGH, LOW, UPower},
+};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{BlockingCaller, blocking_caller::NoAnswer, socket::Refused};
 use std::{fs, time::Duration};
 use update_api::{
-    UpdateActions,
+    UpdateActions, UpdatePolicy,
     actions::Begin,
-    building::BuildSettings,
+    building::{BuildSettings, BuildState, Power, PowerWarning},
+    generations::JobSeen,
     params::Action,
-    refusals::{NotStarted, WhyNot},
+    pending::AttemptOutcome,
+    policy::SetBuilds,
+    refusals::{NotSaved, NotStarted, WhyNot},
+    runs::{JobState, JobStatus, Lane},
 };
 use update_worker::{
     building, deployed,
@@ -303,6 +310,10 @@ async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() 
     f.effect("systemctl", "systemctl");
     let plan = plan(&f);
     let apply = format!("nixos-update-apply@{plan}.service");
+    let update = |plan: &str| Action::Update {
+        plan: plan.into(),
+        warning: PowerWarning::NotShown,
+    };
     for (action, unit) in [
         (Action::CheckSystem, "nixos-update-check-all.service"),
         (Action::CheckAiTools, "nixos-ai-tools-check.service"),
@@ -311,14 +322,13 @@ async fn an_action_starts_its_own_unit_and_an_update_only_what_is_pending_now() 
             "nixos-update-application-releases.service",
         ),
         (Action::CheckPackages, "nixos-package-availability.service"),
-        (Action::Update { plan: plan.clone() }, &apply),
+        (update(&plan), &apply),
     ] {
         begin(&f, action).await.unwrap();
         let started = ["--no-block", "--job-mode=fail", "start", unit];
         assert_eq!(f.calls().last().unwrap(), &started);
     }
     let calls = f.calls().len();
-    let update = |plan: &str| Action::Update { plan: plan.into() };
     for plan in ["", "0123456789ABCDEF", "../../etc/passwd", "a b"] {
         let refused = begin(&f, update(plan)).await.unwrap_err();
         assert!(matches!(refused, Refused::Invalid { .. }), "{plan}");
@@ -444,6 +454,251 @@ async fn the_computer_builds_by_itself_only_where_and_on_what_power_it_was_chose
     assert!(built.join("build-1").exists());
 }
 
+/// A computer that lost its power in the middle of a build has written nothing more down. That
+/// plan was not tried.
+#[tokio::test]
+async fn a_build_that_was_cut_short_is_begun_again() {
+    let f = approved().await;
+    choose(&f, true, false);
+    let id = plan(&f);
+    f.mark("hold-build");
+    let mut command = f.worker("admin");
+    let mut child = command.arg("build-pending").spawn().unwrap();
+    crate::common::wait_for(&f.root().join("started")).await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(background(&f), Some((id.clone(), BuildState::Begun)));
+    // What it had started ends, as it does with the power.
+    f.mark("release-build");
+    let built = f.config.state_directory.join("update/ahead").join(&id);
+    crate::common::wait_for(&built.join("build-1")).await;
+    fs::remove_file(f.root().join("hold-build")).unwrap();
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert!(f.calls().len() > calls, "it was not begun again");
+    assert!(built.join("build-1").exists());
+    assert_eq!(background(&f), Some((id, BuildState::Built)));
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls, "it was built already");
+}
+
+/// What the ledger says of the last build by itself.
+fn background(f: &Fixture) -> Option<(String, BuildState)> {
+    let build = shelllist_update_store::public::background(&f.config.ledger());
+    build.unwrap().map(|it| (it.plan, it.state))
+}
+
+/// It is stopped before the battery is empty, is not begun again while that is low, whatever
+/// was chosen, and is when mains power is back.
+#[tokio::test]
+async fn a_low_battery_stops_the_build_by_itself_until_mains_power_is_back() {
+    let mut f = approved().await;
+    let upower = UPower::play(&mut f, ENOUGH).await;
+    choose(&f, true, true);
+    f.mark("on-battery");
+    f.mark("hold-build");
+    let id = plan(&f);
+    let (built, ()) = tokio::join!(build_ahead(&f), async {
+        crate::common::wait_for(&f.root().join("started")).await;
+        upower.becomes(LOW).await;
+    });
+    assert_eq!(built.unwrap(), 0, "it is no failure");
+    assert_eq!(background(&f), Some((id.clone(), BuildState::BatteryLow)));
+    fs::remove_file(f.root().join("hold-build")).unwrap();
+    let calls = f.calls().len();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(f.calls().len(), calls, "the battery is still low");
+    assert_eq!(background(&f), Some((id.clone(), BuildState::BatteryLow)));
+    fs::remove_file(f.root().join("on-battery")).unwrap();
+    build_ahead(&f).await.unwrap();
+    assert_eq!(background(&f), Some((id, BuildState::Built)));
+}
+
+/// On mains power nothing is stopped, whatever UPower says.
+#[tokio::test]
+async fn a_low_battery_stops_nothing_on_mains_power() {
+    let mut f = approved().await;
+    let upower = UPower::play(&mut f, LOW).await;
+    choose(&f, true, false);
+    f.mark("hold-build");
+    let (built, ()) = tokio::join!(build_ahead(&f), async {
+        crate::common::wait_for(&f.root().join("started")).await;
+        upower.becomes(LOW).await;
+        f.mark("release-build");
+    });
+    built.unwrap();
+    assert!(matches!(background(&f), Some((_, BuildState::Built))));
+}
+
+/// The update of a person is stopped too. It is no failure: nothing is to blame, nothing was
+/// changed, it is not begun again by itself, and the person can press again.
+#[tokio::test]
+async fn a_low_battery_stops_an_update_by_hand_and_the_person_can_press_again() {
+    let mut f = approved().await;
+    let upower = UPower::play(&mut f, ENOUGH).await;
+    f.mark("on-battery");
+    f.mark("hold-build");
+    let id = plan(&f);
+    let update = || update_worker::worker::execute(&f.config, Job::Update(id.clone()));
+    let (ended, ()) = tokio::join!(update(), async {
+        crate::common::wait_for(&f.root().join("started")).await;
+        upower.becomes(LOW).await;
+    });
+    assert_ne!(ended.unwrap(), 0);
+    assert_eq!(system_job(&f).status, JobState::BatteryLow);
+    let attempt = update::last_attempt(&f.config).unwrap();
+    assert_eq!(attempt.outcome, AttemptOutcome::BatteryLow);
+    assert_eq!(attempt.blocker, None);
+    assert!(!attempt.changed && !f.root().join("switch-mode").exists());
+    assert_eq!(f.profile("active"), f.root().join("original"));
+    fs::remove_file(f.root().join("hold-build")).unwrap();
+    // While it is low a press is refused, also after the warning.
+    f.effect("systemctl", "systemctl");
+    let calls = f.calls().len();
+    for warning in [PowerWarning::NotShown, PowerWarning::Accepted] {
+        let plan = id.clone();
+        let refused = begin(&f, Action::Update { plan, warning }).await;
+        assert_eq!(refused, Err(Refused::Said(NotStarted::BatteryLow)));
+    }
+    assert_eq!(f.calls().len(), calls, "nothing was started");
+    fs::remove_file(f.root().join("on-battery")).unwrap();
+    assert_eq!(update().await.unwrap(), 0);
+    assert_eq!(system_job(&f).status, JobState::Completed);
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
+}
+
+fn system_job(f: &Fixture) -> JobStatus {
+    let jobs = shelllist_update_store::public::jobs(&f.config.ledger());
+    let mut jobs = jobs.unwrap().unwrap().into_iter();
+    match jobs.find(|it| it.lane == Lane::System).unwrap().job {
+        JobSeen::Recorded(job) => *job,
+        other => panic!("no job: {other:?}"),
+    }
+}
+
+/// The setting is the choice of the person, and where it is off they are warned first. Root
+/// looks at the power itself.
+#[tokio::test]
+async fn a_press_on_battery_starts_the_update_only_where_that_was_chosen_or_after_a_warning() {
+    let f = approved().await;
+    f.effect("systemctl", "systemctl");
+    let plan = plan(&f);
+    let press = |warning| {
+        let plan = plan.clone();
+        begin(&f, Action::Update { plan, warning })
+    };
+    use PowerWarning::{Accepted, NotShown};
+    press(NotShown).await.unwrap();
+    f.mark("on-battery");
+    let calls = f.calls().len();
+    let warn_first = NotStarted::NotOnMains {
+        power: Power::Battery,
+    };
+    assert_eq!(press(NotShown).await, Err(Refused::Said(warn_first)));
+    // That the computer builds by itself says nothing about the battery.
+    choose(&f, true, false);
+    assert_eq!(press(NotShown).await, Err(Refused::Said(warn_first)));
+    assert_eq!(f.calls().len(), calls, "nothing was started");
+    press(Accepted).await.unwrap();
+    choose(&f, false, true);
+    press(NotShown).await.unwrap();
+    let apply = format!("nixos-update-apply@{plan}.service");
+    let started = &f.calls()[calls..];
+    assert_eq!(started.len(), 2);
+    assert!(started.iter().all(|it| it.last() == Some(&apply)));
+    // A plan that is not pending is refused for that, and nobody is warned for nothing.
+    let gone = Action::Update {
+        plan: "0123456789abcdef".into(),
+        warning: NotShown,
+    };
+    choose(&f, false, false);
+    let refused = begin(&f, gone).await;
+    assert_eq!(refused, Err(Refused::Said(NotStarted::Changed)));
+}
+
+/// Nobody can say what the computer runs on: then the person is asked.
+#[tokio::test]
+async fn a_press_warns_where_the_power_is_not_known() {
+    let f = approved().await;
+    f.effect("systemctl", "systemctl");
+    f.mark("power-not-known");
+    let action = Action::Update {
+        plan: plan(&f),
+        warning: PowerWarning::NotShown,
+    };
+    let power = Power::Unknown;
+    let refused = begin(&f, action).await;
+    let warn_first = NotStarted::NotOnMains { power };
+    assert_eq!(refused, Err(Refused::Said(warn_first)));
+}
+
+/// It starts only what was installed and is not running yet.
+#[tokio::test]
+async fn a_restart_is_begun_where_it_is_needed_and_refused_in_words_where_not() {
+    let f = approved().await;
+    f.effect("systemctl", "systemctl");
+    let booted = &f.config.booted_system;
+    std::os::unix::fs::symlink(f.root().join("original"), booted).unwrap();
+    let calls = f.calls().len();
+    let refused = begin(&f, Action::Reboot).await;
+    assert_eq!(refused, Err(Refused::Said(NotStarted::RebootNotNeeded)));
+    assert_eq!(f.calls().len(), calls, "nothing was started");
+    fs::write(f.root().join("original/kernel"), "another one").unwrap();
+    fs::remove_file(booted).unwrap();
+    std::os::unix::fs::symlink(f.root().join("candidate"), booted).unwrap();
+    begin(&f, Action::Reboot).await.unwrap();
+    let last = f.calls().pop().unwrap();
+    assert_eq!(last, ["--no-block", "--check-inhibitors=yes", "reboot"]);
+    // Whoever blocks the restart, or a system that does not take it.
+    f.mark("fail-systemctl");
+    for action in [Action::Reboot, Action::CheckSystem] {
+        let refused = begin(&f, action).await;
+        assert_eq!(refused, Err(Refused::Said(NotStarted::NotTaken)));
+    }
+}
+
+/// Turning it on begins what waits, by way of the one unit that asks whether it may.
+#[tokio::test]
+async fn the_setting_begins_what_waits_when_it_is_turned_on() {
+    let f = approved().await;
+    f.effect("systemctl", "systemctl");
+    let choose = async |in_background, on_battery| {
+        let chosen = BuildSettings {
+            in_background,
+            on_battery,
+        };
+        let calls = f.calls().len();
+        assert_eq!(set_builds(&f, chosen).await.unwrap(), chosen);
+        f.calls().split_off(calls)
+    };
+    let started = [["--no-block", "start", building::UNIT]];
+    assert_eq!(choose(true, false).await, started);
+    assert_eq!(choose(true, true).await, started, "it may begin now");
+    assert!(choose(false, true).await.is_empty());
+    assert!(choose(false, false).await.is_empty());
+    // It is saved also where the unit does not start. The next check starts it.
+    f.mark("fail-systemctl");
+    assert_eq!(choose(true, false).await, started);
+}
+
+async fn set_builds(
+    f: &Fixture,
+    chosen: BuildSettings,
+) -> Result<BuildSettings, NoAnswer<NotSaved>> {
+    let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+    let call = tokio::task::spawn_blocking(move || {
+        let stream = theirs.into_std().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let long = Duration::from_secs(20);
+        let mut root = BlockingCaller::over(UpdatePolicy, stream, long).unwrap();
+        root.call::<SetBuilds>(&chosen, long)
+    });
+    let served = update_worker::policy_service::serve(&f.config, &f.runner, ours);
+    served.await.unwrap();
+    call.await.unwrap()
+}
+
 #[tokio::test]
 async fn on_battery_it_is_built_where_that_was_chosen_too() {
     let f = approved().await;
@@ -453,14 +708,4 @@ async fn on_battery_it_is_built_where_that_was_chosen_too() {
     build_ahead(&f).await.unwrap();
     let ahead = f.config.state_directory.join("update/ahead");
     assert!(ahead.join(id).join("build-1").exists());
-}
-
-/// The press is the choice of the person, whatever the settings are.
-#[tokio::test]
-async fn an_update_by_hand_builds_on_battery() {
-    let f = approved().await;
-    let id = plan(&f);
-    f.mark("on-battery");
-    f.system_job(Job::Update(id)).await.unwrap();
-    assert_eq!(f.profile("active"), f.root().join("candidate"));
 }

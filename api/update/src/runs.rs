@@ -47,6 +47,9 @@ named!(Phase {
 named!(JobState {
     Running => "running", Completed => "completed", Interrupted => "interrupted",
     Failed => "failed",
+    /// The build was stopped because the battery became low. Nothing was changed, and it is no
+    /// failure.
+    BatteryLow => "battery-low",
 });
 
 named!(
@@ -55,6 +58,8 @@ named!(
         Running => "running",
         /// It ended without saying how.
         Interrupted => "interrupted",
+        /// It was stopped because the battery became low, before anything was changed.
+        BatteryLow => "battery-low",
         /// Something changed, and something failed.
         Partial => "partial",
         Failed => "failed",
@@ -139,6 +144,7 @@ impl RunRecord {
         match self.job.status {
             JobState::Running => Outcome::Running,
             JobState::Interrupted => Outcome::Interrupted,
+            JobState::BatteryLow => Outcome::BatteryLow,
             JobState::Failed if changed() => Outcome::Partial,
             JobState::Failed => Outcome::Failed,
             JobState::Completed => match self.job.phase {

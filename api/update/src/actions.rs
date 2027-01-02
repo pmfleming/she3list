@@ -1,6 +1,10 @@
-//! What a person may ask root to do: `/run/nixos-update-actions.sock`, which the group
-//! `wheel` may open. Root looks at everything again, whatever the caller has seen.
-use crate::{params::Action, refusals::NotStarted};
+//! What a person may ask root to do: `/run/nixos-update-actions.sock`. Only whose system it is
+//! may ask, and root. Root looks at everything again, whatever the caller has seen.
+//!
+//! Root cannot tell a press that was confirmed from a bare call by any program of the same
+//! person. That is what "one confirmation, no password" means, and the confirmation is no
+//! protection. A connection that is handed on carries the user id of whoever opened it.
+use crate::{examples, params::Action, refusals::NotStarted};
 use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
 
 const EFFECT: MethodPolicy = MethodPolicy {
@@ -20,7 +24,7 @@ shelllist_daemon_core::declare_api! {
         Begin {
             name: "actions.begin", params: Action, result: (), refuses: NotStarted,
             handler: begin, policy: EFFECT,
-            example: Action::Update { plan: "0123456789abcdef".into() },
+            example: examples::update(),
         }
     }
 }

@@ -8,6 +8,7 @@
 //! the same person runs. The confirmation is against a slip of the hand and protects from no
 //! program: that is what "one confirmation, no password" means.
 use crate::{
+    building::{self, NoBuild, Wanted, may_build},
     config::Config,
     connection::{Door, limits, may_ask, told_to_end},
     pending,
@@ -25,6 +26,7 @@ use tokio::net::UnixStream;
 use update_api::{
     UpdateActions,
     actions::{self, Handler},
+    building::PowerWarning,
     params::Action,
     pending::valid_plan,
     refusals::NotStarted,
@@ -90,8 +92,9 @@ pub async fn begin(config: &Config, runner: &Runner, action: &Action) -> Result<
             }
             RECOVER.into()
         }
-        Action::Update { plan } => {
+        Action::Update { plan, warning } => {
             offered(config, plan)?;
+            powered(config, runner, *warning).await?;
             format!("{UPDATE}{plan}.service")
         }
         Action::Reboot => return update::reboot(config, runner).await,
@@ -149,6 +152,23 @@ fn offered(config: &Config, plan: &str) -> Result<()> {
         return Err(say(NotStarted::Changed, text));
     }
     Ok(())
+}
+
+/// The computer may build now. What it runs on is looked at here, and not taken from the
+/// caller. The unit does not ask again: the press has been answered by then.
+async fn powered(config: &Config, runner: &Runner, warning: PowerWarning) -> Result<()> {
+    // A setting that cannot be read is off: then the person is asked once more than needed.
+    let chosen = building::chosen(config).unwrap_or_default();
+    let supply = building::supply(config, runner).await;
+    may_build(Wanted::ByHand(warning), chosen, supply).map_err(|why| match why {
+        NoBuild::BatteryLow => say(NotStarted::BatteryLow, "the battery is low"),
+        // That the computer does not build by itself never comes after a press.
+        NoBuild::NotOnMains | NoBuild::NotChosen => {
+            let power = supply.power;
+            let text = "the computer is not on mains power";
+            say(NotStarted::NotOnMains { power }, text)
+        }
+    })
 }
 
 /// What the modules of the system have to say, so that an action starts what it names.
@@ -260,12 +280,20 @@ mod modules {
     #[test]
     fn a_check_and_mains_power_start_the_build_and_the_worker_decides() {
         for line in [
-            "nixos-update-check.onSuccess = [ \"nixos-update-build.service\" ];",
+            "onSuccess = [ \"nixos-update-build.service\" ];",
+            "onFailure = [ \"nixos-update-build.service\" ];",
+            "systemd.services.nixos-update-check = thenBuild;",
+            "systemd.services.nixos-update-check-all = thenBuild;",
+            "systemd.services.nixos-package-availability = thenBuild;",
             "SUBSYSTEM==\"power_supply\", ATTR{online}==\"1\"",
             "systemctl start --no-block nixos-update-build.service",
         ] {
             assert_eq!(SESSION.matches(line).count(), 1, "{line}");
         }
+        // What can change what is pending for a build, and nothing else.
+        assert_eq!(SESSION.matches("= thenBuild;").count(), 3);
+        let unit = crate::building::UNIT.strip_suffix(".service").unwrap();
+        assert!(SESSION.contains(&format!("systemd.services.{unit} =")));
         assert_eq!(SESSION.matches("update-worker build-pending").count(), 1);
         assert!(!SESSION.contains("ConditionACPower"));
     }

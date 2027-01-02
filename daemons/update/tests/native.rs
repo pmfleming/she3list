@@ -10,5 +10,7 @@ mod cases;
 mod common;
 #[path = "support/metadata.rs"]
 mod metadata;
+#[path = "../../app/tests/support/private_bus.rs"]
+mod private_bus;
 #[path = "support/config.rs"]
 mod test_config;

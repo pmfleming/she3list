@@ -31,6 +31,7 @@
 //! let mut daemon = BlockingCaller::connect(UpdateDaemon, Path::new("/run/user/1000/update-daemon.sock"), long)?;
 //! let overview = daemon.call::<Overview>(&(), long).unwrap();
 //! match overview.report {
+//!     Reported::AwaitsRestart => println!("installed, and waits for the restart"),
 //!     Reported::Known(report) => println!("looked at {}", report.observed_at),
 //!     Reported::Unknown { why } => println!("nobody knows: {why}"),
 //! }

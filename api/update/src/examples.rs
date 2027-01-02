@@ -6,8 +6,8 @@ use crate::{
     observations::*,
     overview::*,
     params::{
-        GenerationParams, GenerationsParams, HistoryParams, OutcomeFilter, Pin, PolicyChange,
-        PolicyParams,
+        Action, GenerationParams, GenerationsParams, HistoryParams, OutcomeFilter, Pin,
+        PolicyChange, PolicyParams,
     },
     pending::*,
     refusals::WhyNot,
@@ -80,6 +80,7 @@ pub fn history() -> HistoryPage {
         }],
         cursor: some("0123456789abcdef0123456789abcdef:1"),
         error: some("one record could not be read"),
+        awaits_restart: true,
     }
 }
 
@@ -520,6 +521,7 @@ pub fn report() -> Report {
         applications: applications(),
         builds: Some(build_settings()),
         power: Power::Battery,
+        battery: Battery::Low,
     }
 }
 
@@ -528,6 +530,25 @@ pub fn build_settings() -> BuildSettings {
     BuildSettings {
         in_background: true,
         on_battery: false,
+    }
+}
+
+#[must_use]
+pub fn background_build() -> BackgroundBuild {
+    BackgroundBuild {
+        plan: pending().id,
+        state: BuildState::Failed {
+            why: "it failed".into(),
+        },
+        since: 1504,
+    }
+}
+
+#[must_use]
+pub fn update() -> Action {
+    Action::Update {
+        plan: pending().id,
+        warning: PowerWarning::Accepted,
     }
 }
 
@@ -564,6 +585,8 @@ pub fn state() -> UpdateState {
             error: some("it failed"),
         }],
         error: some("these are the last known ones"),
+        background: Some(background_build()),
+        awaits_restart: true,
         history: 1503,
         state_directory: "/var/lib/nixos-delayed-updates-v2".into(),
     }

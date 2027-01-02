@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use shelllist_daemon_core::{
     BlockingCaller,
     api::CallTo,
-    blocking_caller::NoAnswer,
+    blocking_caller::{CannotConnect, NoAnswer},
     socket::{Answer, Refused},
 };
 use shelllist_daemon_tokio::frames::{Asker, FrameLimits, serve_connection};
@@ -20,7 +20,7 @@ use std::{
 };
 use update_api::{
     UpdateObservations,
-    building::BuildSettings,
+    building::{BackgroundBuild, BuildSettings, BuildState},
     generations::JobSeen,
     observations::{self, CheckedRelease, Handler, LaneJob, Unreadable},
 };
@@ -29,29 +29,95 @@ pub const SOCKET: &str = "/run/nixos-update-observations.sock";
 pub const DATABASE: &str = "/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db";
 const DEADLINE: Duration = Duration::from_secs(2);
 
+/// The database that root writes its observations into, and how this process reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ledger {
+    database: PathBuf,
+    /// Somebody is asked who may open it: the address, and who has to listen there.
+    reader: Option<(PathBuf, u32)>,
+}
+
+impl Ledger {
+    /// The one in `directory`. The one of the system is asked for at [`SOCKET`], unless this is
+    /// root. A test and whoever names another one read the file.
+    #[must_use]
+    pub fn of(directory: &Path) -> Self {
+        let database = directory.join(FILE_NAME);
+        let asks = database == Path::new(DATABASE) && !rustix::process::geteuid().is_root();
+        Self {
+            database,
+            reader: asks.then(|| (SOCKET.into(), 0)),
+        }
+    }
+
+    /// The same where `owner` listens at `address`. Only a test has another owner than root.
+    #[must_use]
+    pub fn asked_at(directory: &Path, address: &Path, owner: u32) -> Self {
+        Self {
+            database: directory.join(FILE_NAME),
+            reader: Some((address.into(), owner)),
+        }
+    }
+
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        self.database.parent().unwrap_or(&self.database)
+    }
+}
+
+/// Whether root's side said that it is from another build. That is so after an installation,
+/// until everything is started again.
+#[must_use]
+pub fn is_other_build(error: &anyhow::Error) -> bool {
+    let reason = error.downcast_ref::<CannotConnect>();
+    matches!(reason, Some(CannotConnect::Mismatch(_)))
+}
+
+static HISTORY: Memo<Option<Vec<RunRecord>>> = Memo::new();
+static JOBS: Memo<Option<Vec<LaneJob>>> = Memo::new();
+static RELEASES: Memo<Option<Vec<CheckedRelease>>> = Memo::new();
+static SETTINGS: Memo<Option<BuildSettings>> = Memo::new();
+static BACKGROUND: Memo<Option<BackgroundBuild>> = Memo::new();
+
+/// Root is asked again next time, also where nothing has changed: somebody has heard that it
+/// is from another build by now.
+pub fn forget() {
+    HISTORY.forget();
+    JOBS.forget();
+    RELEASES.forget();
+    SETTINGS.forget();
+    BACKGROUND.forget();
+}
+
 /// The runs that are kept. `None` here and below: the worker has not written any yet.
-pub fn history(database: &Path) -> Result<Option<Vec<RunRecord>>> {
-    static MEMO: Memo<Option<Vec<RunRecord>>> = Memo::new();
-    read::<observations::History>(database, &MEMO, local_history)
+pub fn history(ledger: &Ledger) -> Result<Option<Vec<RunRecord>>> {
+    read::<observations::History>(ledger, &HISTORY, local_history)
 }
 /// The last run of each lane, each of them once.
-pub fn jobs(database: &Path) -> Result<Option<Vec<LaneJob>>> {
-    static MEMO: Memo<Option<Vec<LaneJob>>> = Memo::new();
-    read::<observations::Jobs>(database, &MEMO, local_jobs)
+pub fn jobs(ledger: &Ledger) -> Result<Option<Vec<LaneJob>>> {
+    read::<observations::Jobs>(ledger, &JOBS, local_jobs)
 }
 /// The newest releases that the last checks found.
-pub fn releases(database: &Path) -> Result<Option<Vec<CheckedRelease>>> {
-    static MEMO: Memo<Option<Vec<CheckedRelease>>> = Memo::new();
-    read::<observations::Releases>(database, &MEMO, local_releases)
+pub fn releases(ledger: &Ledger) -> Result<Option<Vec<CheckedRelease>>> {
+    read::<observations::Releases>(ledger, &RELEASES, local_releases)
 }
 /// When the computer builds by itself.
-pub fn builds(database: &Path) -> Result<Option<BuildSettings>> {
-    static MEMO: Memo<Option<BuildSettings>> = Memo::new();
-    read::<observations::Builds>(database, &MEMO, local_builds)
+pub fn builds(ledger: &Ledger) -> Result<Option<BuildSettings>> {
+    read::<observations::Builds>(ledger, &SETTINGS, local_builds)
 }
-/// Keeps what the person has chosen. Only root can.
-pub fn choose_builds(database: &Path, chosen: BuildSettings) -> Result<()> {
-    Store::open(database, true, true)?.replace(BUILDS, &build_rows(chosen))
+/// The build that the computer began by itself last.
+pub fn background(ledger: &Ledger) -> Result<Option<BackgroundBuild>> {
+    read::<observations::Background>(ledger, &BACKGROUND, local_background)
+}
+/// Keeps what the person has chosen. Only root can, here and below.
+pub fn choose_builds(ledger: &Ledger, chosen: BuildSettings) -> Result<()> {
+    Store::open(&ledger.database, true, true)?.replace(BUILDS, &build_rows(chosen))
+}
+/// Keeps what became of the last build by itself. `None`: nothing is pending any more.
+pub fn keep_background(ledger: &Ledger, build: Option<&BackgroundBuild>) -> Result<()> {
+    let rows = build.map(background_rows);
+    Store::open(&ledger.database, true, true)?
+        .replace(BACKGROUND_BUILD, rows.as_deref().unwrap_or_default())
 }
 fn build_rows(chosen: BuildSettings) -> [(String, String); 2] {
     let row = |key: &str, on| (key.to_owned(), if on { ON } else { OFF }.to_owned());
@@ -61,7 +127,7 @@ fn build_rows(chosen: BuildSettings) -> [(String, String); 2] {
     ]
 }
 fn read<M>(
-    database: &Path,
+    ledger: &Ledger,
     memo: &Memo<M::Result>,
     local: fn(&Path) -> Result<M::Result>,
 ) -> Result<M::Result>
@@ -69,10 +135,12 @@ where
     M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
     M::Result: Clone,
 {
-    if database == Path::new(DATABASE) && !rustix::process::geteuid().is_root() {
-        memo.read(database, Clock::now(), || remote::<M>(Path::new(SOCKET)))
-    } else {
-        local(database)
+    let database = &ledger.database;
+    match &ledger.reader {
+        Some((address, owner)) => {
+            memo.read(database, Clock::now(), || remote::<M>(address, *owner))
+        }
+        None => local(database),
     }
 }
 /// The stat identity of the published database and its WAL. A committed write
@@ -146,6 +214,9 @@ impl<T: Clone> Memo<T> {
     const fn new() -> Self {
         Self(Mutex::new(None))
     }
+    fn forget(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
     fn read(&self, database: &Path, clock: Clock, fetch: impl FnOnce() -> Result<T>) -> Result<T> {
         // Observed before the read: a write racing it changes the revision, so
         // the next call reads again instead of trusting this reply for it.
@@ -166,12 +237,12 @@ impl<T: Clone> Memo<T> {
         result
     }
 }
-fn remote<M>(address: &Path) -> Result<M::Result>
+fn remote<M>(address: &Path, owner: u32) -> Result<M::Result>
 where
     M: CallTo<UpdateObservations, Params = (), Refused = Unreadable>,
 {
     let end = Instant::now() + DEADLINE;
-    let stream = connect(address, 0).context("Connect to system observation reader")?;
+    let stream = connect(address, owner).context("Connect to system observation reader")?;
     ask::<M>(stream, end)
 }
 /// Connects to a socket of the system. Whoever listens there has to be `owner`, which is root
@@ -227,6 +298,57 @@ fn local_builds(path: &Path) -> Result<Option<BuildSettings>> {
     Ok(Some(BuildSettings {
         in_background: chosen(IN_BACKGROUND)?,
         on_battery: chosen(ON_BATTERY)?,
+    }))
+}
+/// The namespace of the one row for each of these.
+const BACKGROUND_BUILD: &str = "background-build";
+const PLAN: &str = "plan";
+const SINCE: &str = "since";
+const STATE: &str = "state";
+const WHY: &str = "why";
+const BEGUN: &str = "begun";
+const BUILT: &str = "built";
+const FAILED: &str = "failed";
+const BATTERY_LOW: &str = "battery-low";
+
+fn background_rows(build: &BackgroundBuild) -> Vec<(String, String)> {
+    let (state, why) = match &build.state {
+        BuildState::Begun => (BEGUN, None),
+        BuildState::Built => (BUILT, None),
+        BuildState::Failed { why } => (FAILED, Some(why.clone())),
+        BuildState::BatteryLow => (BATTERY_LOW, None),
+    };
+    let rows = [
+        (PLAN, Some(build.plan.clone())),
+        (SINCE, Some(build.since.to_string())),
+        (STATE, Some(state.to_owned())),
+        (WHY, why),
+    ];
+    let rows = rows.into_iter();
+    rows.filter_map(|(key, word)| Some((key.to_owned(), word?)))
+        .collect()
+}
+fn local_background(path: &Path) -> Result<Option<BackgroundBuild>> {
+    let rows = Store::read_namespace(path, BACKGROUND_BUILD, true)?.unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let word = |key: &str| {
+        let row = rows.iter().find(|(it, _)| it == key);
+        let row = row.with_context(|| format!("The build has no {key}"))?;
+        anyhow::Ok(row.1.clone())
+    };
+    let state = match word(STATE)?.as_str() {
+        BEGUN => BuildState::Begun,
+        BUILT => BuildState::Built,
+        FAILED => BuildState::Failed { why: word(WHY)? },
+        BATTERY_LOW => BuildState::BatteryLow,
+        other => bail!("The state {other:?} of the build is not known"),
+    };
+    Ok(Some(BackgroundBuild {
+        plan: word(PLAN)?,
+        state,
+        since: word(SINCE)?.parse()?,
     }))
 }
 fn local_jobs(path: &Path) -> Result<Option<Vec<LaneJob>>> {
@@ -350,6 +472,10 @@ impl Handler for Reader {
 
     async fn builds(&self, (): (), _: Asker) -> Answer<Option<BuildSettings>, Unreadable> {
         self.read(local_builds).await
+    }
+
+    async fn background(&self, (): (), _: Asker) -> Answer<Option<BackgroundBuild>, Unreadable> {
+        self.read(local_background).await
     }
 }
 

@@ -329,6 +329,7 @@ impl Effect {
                 )?
             ),
             // It says so only with how it ends.
+            "systemd-ac-power" if self.has("power-not-known") => return Ok(2),
             "systemd-ac-power" => return Ok(i32::from(self.has("on-battery"))),
             "touch" => self.mark("effect")?,
             "systemctl" => {

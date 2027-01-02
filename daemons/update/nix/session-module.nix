@@ -7,6 +7,12 @@
 let
   cfg = config.services.update-daemon;
   systemdLib = import ./systemd.nix;
+  # What is pending can be another one after a check, also when a part of it failed: each part
+  # keeps what it found by itself.
+  thenBuild = {
+    onSuccess = [ "nixos-update-build.service" ];
+    onFailure = [ "nixos-update-build.service" ];
+  };
 in
 {
   options.services.update-daemon = {
@@ -23,7 +29,7 @@ in
     actions = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Allow wheel members to request validated check, update and reboot actions.";
+      description = "Allow the person whose system it is to request validated check, update and reboot actions.";
     };
   };
   config = lib.mkIf cfg.enable {
@@ -60,9 +66,12 @@ in
     };
     # Builds what is pending where the person has chosen that, and ends at once where not: the
     # settings are in the ledger of root, and `src/building.rs` says when there may be a build.
-    # Each check starts it, also the hourly ones that find nothing to do, and so does mains
-    # power when it comes. Each plan is built once.
-    systemd.services.nixos-update-check.onSuccess = [ "nixos-update-build.service" ];
+    # It is started by each check of the system, however that ended and whoever asked for it
+    # (also by the hourly ones that find nothing to do), by mains power when it comes, and by
+    # the setting when it is turned on.
+    systemd.services.nixos-update-check = thenBuild;
+    systemd.services.nixos-update-check-all = thenBuild;
+    systemd.services.nixos-package-availability = thenBuild;
     services.udev.extraRules = ''
       ACTION=="add|change", SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start --no-block nixos-update-build.service"
     '';

@@ -37,6 +37,9 @@ pub struct HistoryPage {
     /// For the next page.
     pub cursor: Option<String>,
     pub error: Option<String>,
+    /// As in [`UpdateState`](crate::overview::UpdateState::awaits_restart). The rebuilds by
+    /// hand are here all the same, and the runs of the worker are not.
+    pub awaits_restart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -124,7 +124,7 @@ async fn report_inner(config: &Config) -> Result<Report> {
     let builds = crate::building::chosen(config)
         .inspect_err(|error| eprintln!("When to build cannot be read: {error:#}"))
         .ok();
-    let power = crate::building::power(&runner).await;
+    let supply = crate::building::supply(config, &runner).await;
     Ok(Report {
         observed_at: now(),
         system: system(config, approval.ok().flatten().as_ref())?,
@@ -139,13 +139,14 @@ async fn report_inner(config: &Config) -> Result<Report> {
         configuration: config.flake_directory.to_string_lossy().into_owned(),
         applications,
         builds,
-        power,
+        power: supply.power,
+        battery: supply.battery,
     })
 }
 fn system(config: &Config, approval: Option<&Approval>) -> Result<SystemState> {
     let mut errors = Vec::new();
     let active = pointer(&config.active_system, &mut errors);
-    let booted = pointer(Path::new("/run/booted-system"), &mut errors);
+    let booted = pointer(&config.booted_system, &mut errors);
     let profile = pointer(&config.system_profile, &mut errors);
     let pending_transaction =
         fs::optional_metadata(&config.state_directory.join("transaction.json"))?.is_some();
@@ -262,10 +263,7 @@ async fn timers(runner: &Runner) -> Timers {
 /// The last run of each lane, as it stands now: a run whose process is gone was interrupted,
 /// whatever it wrote down.
 pub fn jobs(config: &Config) -> Vec<LaneJob> {
-    let database = config
-        .state_directory
-        .join(shelllist_update_store::FILE_NAME);
-    let seen = shelllist_update_store::public::jobs(&database);
+    let seen = shelllist_update_store::public::jobs(&config.ledger());
     let every = |job: JobSeen| {
         let lanes = Lane::ALL.iter();
         lanes

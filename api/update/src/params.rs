@@ -1,5 +1,6 @@
 //! What is asked for. A daemon checks the rules that stand here.
 use crate::{
+    building::PowerWarning,
     generations::Page,
     runs::{Lane, Outcome},
 };
@@ -91,9 +92,22 @@ pub enum Action {
     /// Builds and installs this [`Plan`](crate::pending::Plan), and nothing else.
     Update {
         plan: String,
+        /// Root finds out by itself what the computer runs on. This only says whether the
+        /// person knows.
+        warning: PowerWarning,
     },
     /// Starts the computer again, when what is installed needs it.
     Reboot,
+}
+
+/// Who has begun what a person asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BegunBy {
+    /// It has looked at everything again.
+    Root,
+    /// The session manager of the computer. That is so for [`Action::Reboot`] after an
+    /// installation, when root's programs are from another build and could not be asked.
+    Logind,
 }
 
 /// What the person clicked on.

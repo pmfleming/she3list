@@ -11,6 +11,8 @@ pub mod application_releases;
     reason = "nix takes the request and gives its answer as JSON"
 )]
 pub mod availability;
+pub mod background;
+mod battery;
 pub mod building;
 #[expect(
     clippy::disallowed_methods,

@@ -1,6 +1,6 @@
 //! How everything stands now. Unknown stays unknown: `None` never means no.
 use crate::{
-    building::{BuildSettings, Power},
+    building::{BackgroundBuild, Battery, BuildSettings, Power},
     runs::{JobState, Lane, Phase},
     software::{Applications, ToolReport},
 };
@@ -124,6 +124,7 @@ pub struct Report {
     /// What it runs on now. Whoever asks a person to confirm an update says it when that is the
     /// battery.
     pub power: Power,
+    pub battery: Battery,
 }
 
 /// A problem that no later run has solved.
@@ -140,6 +141,8 @@ pub struct OpenIssue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reported {
     Known(Box<Report>),
+    /// An update was installed, see [`UpdateState::awaits_restart`]. Nothing is wrong.
+    AwaitsRestart,
     /// The rest of the overview is there all the same.
     Unknown {
         why: String,
@@ -179,6 +182,14 @@ pub struct UpdateState {
     pub jobs: Vec<UpdateJob>,
     /// The jobs are the last ones that could be read.
     pub error: Option<String>,
+    /// The build that the computer began by itself last. `None`: there was none yet, or it
+    /// cannot be read.
+    pub background: Option<BackgroundBuild>,
+    /// **An update was installed, and everything else is known again after the restart.** The
+    /// programs of root are the new ones by now, and this session is the one from before. So
+    /// nothing else is said here: no job, no error and no build, and nothing that could be
+    /// taken for a failure. "Reboot" works.
+    pub awaits_restart: bool,
     /// Another number means: the history is another one, ask again.
     pub history: u64,
     pub state_directory: String,

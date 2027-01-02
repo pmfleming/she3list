@@ -187,6 +187,7 @@ impl System<'_> {
     /// The configured host's system, never re-locking the frozen lock.
     pub(crate) async fn build_system(
         &self,
+        runner: &Runner,
         stage: &Stage,
         options: &[&std::ffi::OsStr],
     ) -> Result<Vec<u8>> {
@@ -207,7 +208,7 @@ impl System<'_> {
             target.as_ref(),
         ];
         args.extend_from_slice(options);
-        self.runner.run("nix", &args).await
+        runner.run("nix", &args).await
     }
 }
 

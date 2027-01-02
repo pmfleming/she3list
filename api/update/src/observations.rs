@@ -4,7 +4,7 @@
 //! Each connection to `/run/nixos-update-observations.sock` starts a program of its own. A
 //! caller checks first that root is at the other end.
 use crate::{
-    building::BuildSettings,
+    building::{BackgroundBuild, BuildSettings},
     examples,
     generations::JobSeen,
     runs::{Lane, RunRecord},
@@ -85,6 +85,12 @@ shelllist_daemon_core::declare_api! {
             name: "observations.builds", params: (), result: Option<BuildSettings>,
             refuses: Unreadable, handler: builds, policy: READ, example: (),
             result_example: Some(examples::build_settings()),
+        }
+        /// The build that the computer began by itself last.
+        Background {
+            name: "observations.background", params: (), result: Option<BackgroundBuild>,
+            refuses: Unreadable, handler: background, policy: READ, example: (),
+            result_example: Some(examples::background_build()),
         }
     }
 }

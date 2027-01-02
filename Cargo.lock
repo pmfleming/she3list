@@ -8871,6 +8871,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "update-api",
+ "zbus 6.5.0",
 ]
 
 [[package]]

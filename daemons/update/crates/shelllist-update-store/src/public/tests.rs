@@ -1,4 +1,7 @@
-use super::{DEADLINE, Memo, ask, build_rows, choose_builds, remote, serve};
+use super::{
+    DEADLINE, Ledger, Memo, ask, background, build_rows, choose_builds, is_other_build,
+    keep_background, remote, serve,
+};
 use crate::{FILE_NAME, Store};
 use anyhow::Result;
 use shelllist_daemon_core::api::CallTo;
@@ -17,10 +20,10 @@ use std::{
 };
 use update_api::{
     UpdateObservations,
-    building::BuildSettings,
+    building::{BackgroundBuild, BuildSettings, BuildState},
     examples,
     generations::JobSeen,
-    observations::{Builds, History, Jobs, Releases, Unreadable},
+    observations::{Background, Builds, History, Jobs, Releases, Unreadable},
 };
 
 /// Asks a reader of its own, as systemd starts one for each connection.
@@ -114,13 +117,14 @@ fn a_broken_job_does_not_hide_the_others_and_a_broken_release_is_an_error() {
 fn what_was_chosen_for_the_builds_comes_back_and_a_broken_word_is_no_choice() {
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join(FILE_NAME);
+    let ledger = Ledger::of(root.path());
     assert_eq!(request::<Builds>(root.path()).unwrap(), None);
     for (in_background, on_battery) in [(true, false), (false, true), (true, true)] {
         let chosen = BuildSettings {
             in_background,
             on_battery,
         };
-        choose_builds(&database, chosen).unwrap();
+        choose_builds(&ledger, chosen).unwrap();
         assert_eq!(request::<Builds>(root.path()).unwrap(), Some(chosen));
     }
     let store = Store::open(&database, true, true).unwrap();
@@ -134,6 +138,61 @@ fn what_was_chosen_for_the_builds_comes_back_and_a_broken_word_is_no_choice() {
         store.replace("builds", &rows).unwrap();
         assert!(request::<Builds>(root.path()).is_err(), "{rows:?}");
     }
+}
+
+#[test]
+fn what_became_of_a_build_by_itself_comes_back_in_the_same_words() {
+    let root = tempfile::tempdir().unwrap();
+    let ledger = Ledger::of(root.path());
+    assert_eq!(request::<Background>(root.path()).unwrap(), None);
+    let why = "two lines\nand a \"quote\"".to_owned();
+    for state in [
+        BuildState::Begun,
+        BuildState::Built,
+        BuildState::Failed { why },
+        BuildState::BatteryLow,
+    ] {
+        let build = BackgroundBuild {
+            plan: "0123456789abcdef".into(),
+            state,
+            since: 7,
+        };
+        keep_background(&ledger, Some(&build)).unwrap();
+        assert_eq!(background(&ledger).unwrap(), Some(build.clone()));
+        assert_eq!(request::<Background>(root.path()).unwrap(), Some(build));
+    }
+    keep_background(&ledger, None).unwrap();
+    assert_eq!(background(&ledger).unwrap(), None);
+    let store = Store::open(&root.path().join(FILE_NAME), true, true).unwrap();
+    let row = ("state".into(), "begun".into());
+    store.replace("background-build", &[row]).unwrap();
+    assert!(request::<Background>(root.path()).is_err());
+}
+
+/// Whoever reads for the session says it, so that nobody takes it for a broken history.
+#[test]
+fn a_reader_of_another_build_is_told_from_one_that_fails() {
+    use shelllist_daemon_core::{
+        api::Daemon as _,
+        socket::{Fingerprint, Opening},
+    };
+    use std::io::Write as _;
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("reader.sock");
+    let owner = rustix::process::geteuid().as_raw();
+    let ledger = Ledger::asked_at(root.path(), &socket, owner);
+    assert!(!is_other_build(&background(&ledger).unwrap_err()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let other = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let opening = Opening {
+            fingerprint: Fingerprint::from_bytes([0; 32]),
+            ..UpdateObservations::OPENING
+        };
+        stream.write_all(&opening.encode()).unwrap();
+    });
+    assert!(is_other_build(&background(&ledger).unwrap_err()));
+    other.join().unwrap();
 }
 
 #[test]
@@ -158,14 +217,14 @@ fn unprivileged_subprocess() {
     // Reproduces the real bug, including read-only DB and owner-only writable tshm.
     assert!(Store::open(&database, false, true).is_err());
     let socket = root.join("reader.sock");
-    assert_eq!(remote::<History>(&socket).unwrap(), Some(vec![record()]));
-    let jobs = remote::<Jobs>(&socket).unwrap().unwrap();
+    assert_eq!(remote::<History>(&socket, 0).unwrap(), Some(vec![record()]));
+    let jobs = remote::<Jobs>(&socket, 0).unwrap().unwrap();
     assert_eq!(jobs[0].job, JobSeen::Recorded(Box::new(record().job)));
     assert_eq!(
-        remote::<Releases>(&socket).unwrap(),
+        remote::<Releases>(&socket, 0).unwrap(),
         Some(examples::releases())
     );
-    assert_eq!(remote::<Builds>(&socket).unwrap(), Some(CHOSEN));
+    assert_eq!(remote::<Builds>(&socket, 0).unwrap(), Some(CHOSEN));
     assert!(
         std::fs::OpenOptions::new()
             .write(true)
@@ -263,11 +322,11 @@ fn cross_uid_reader() {
 fn missing_or_non_root_reader_is_an_error() {
     let root = tempfile::tempdir().unwrap();
     let socket = root.path().join("reader.sock");
-    assert!(remote::<History>(&socket).is_err());
+    assert!(remote::<History>(&socket, 0).is_err());
     if !rustix::process::geteuid().is_root() {
         let _listener = UnixListener::bind(&socket).unwrap();
         assert_eq!(
-            format!("{:#}", remote::<History>(&socket).err().unwrap()),
+            format!("{:#}", remote::<History>(&socket, 0).err().unwrap()),
             format!(
                 "Connect to system observation reader: Somebody else listens at {}",
                 socket.display()

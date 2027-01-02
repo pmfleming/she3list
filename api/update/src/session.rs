@@ -9,7 +9,7 @@ use crate::{
     history::{HistoryPage, RunLog},
     overview::{self, UpdateState},
     params::{
-        Action, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
+        Action, BegunBy, GenerationParams, GenerationsParams, HistoryParams, LogParams, OpenParams,
         PolicyChange, PolicyParams,
     },
     refusals::{NoGenerations, NoHistory, NoLog, NoPolicy, NoWorker, NotSaved, NotStarted},
@@ -94,12 +94,14 @@ shelllist_daemon_core::declare_api! {
             example: examples::build_settings(),
             result_example: examples::build_settings(),
         }
-        /// Answers when root has begun. What becomes of it is in the jobs, the history and
-        /// the next update.
+        /// Answers when it has begun, and by whom. What becomes of it is in the jobs, the
+        /// history and the next update. The one confirmation of the person is between the
+        /// person and the shell: root cannot tell it from a bare call by any program that the
+        /// same person runs.
         RunAction {
-            name: "updates.runAction", params: Action, result: (), refuses: NotStarted,
+            name: "updates.runAction", params: Action, result: BegunBy, refuses: NotStarted,
             handler: run_action, policy: EFFECT,
-            example: Action::Update { plan: "0123456789abcdef".into() },
+            example: examples::update(), result_example: BegunBy::Root,
         }
         /// Shows the updates, as a click on a notification does.
         Open {

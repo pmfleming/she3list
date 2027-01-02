@@ -87,6 +87,9 @@ crate::runs::named!(
         /// It was not begun.
         Refused => "refused",
         Interrupted => "interrupted",
+        /// The build was stopped because the battery became low. The same plan can be asked
+        /// for again.
+        BatteryLow => "battery-low",
     }
 );
 
