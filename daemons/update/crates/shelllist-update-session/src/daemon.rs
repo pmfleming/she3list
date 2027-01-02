@@ -13,6 +13,29 @@ shelllist_daemon_tokio::serve_tables! {
     tables: [update_api::session];
 }
 
+/// Runs until `stop` is ready, or until its socket cannot be had.
+pub async fn run(
+    config: Config,
+    notifications: NotificationService,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let runtime_dir = config.runtime_dir.clone();
+    let runtime_dir = runtime_dir.context("XDG_RUNTIME_DIR is required for the update socket")?;
+    // First of all: a second daemon ends here, before it has told anybody anything.
+    let listener = FrameListener::bind(&runtime_dir, update_api::UpdateDaemon::SOCKET).await?;
+    let daemon = Arc::new(UpdateDaemon {
+        config,
+        state: StateStore::default(),
+    });
+    tracing::info!(socket = %listener.path().display(), "update-daemon started");
+    let watched = Arc::clone(&daemon);
+    let monitor = updates::monitor(&watched.state, &watched.config, notifications);
+    tokio::select! {
+        served = listener.serve(daemon, FrameLimits::default(), stop) => served,
+        () = monitor => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,28 +127,5 @@ mod tests {
         );
         assert_eq!(events.len(), missed + 2);
         assert_eq!(events[missed + 1], Event::State(daemon.state.last()));
-    }
-}
-
-/// Runs until `stop` is ready, or until its socket cannot be had.
-pub async fn run(
-    config: Config,
-    notifications: NotificationService,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
-    let runtime_dir = config.runtime_dir.clone();
-    let runtime_dir = runtime_dir.context("XDG_RUNTIME_DIR is required for the update socket")?;
-    // First of all: a second daemon ends here, before it has told anybody anything.
-    let listener = FrameListener::bind(&runtime_dir, update_api::UpdateDaemon::SOCKET).await?;
-    let daemon = Arc::new(UpdateDaemon {
-        config,
-        state: StateStore::default(),
-    });
-    tracing::info!(socket = %listener.path().display(), "update-daemon started");
-    let watched = Arc::clone(&daemon);
-    let monitor = updates::monitor(&watched.state, &watched.config, notifications);
-    tokio::select! {
-        served = listener.serve(daemon, FrameLimits::default(), stop) => served,
-        () = monitor => Ok(()),
     }
 }
