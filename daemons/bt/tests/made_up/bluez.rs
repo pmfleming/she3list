@@ -343,6 +343,10 @@ impl Device {
         lock(&self.link).paired = true;
         self.paired_changed(emitter).await.unwrap();
     }
+    #[allow(dead_code)] // Only the socket test looks.
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
     pub async fn heard(&self, emitter: &SignalEmitter<'_>) {
         let rssi = std::collections::HashMap::from([("RSSI", zbus::Variant::from(self.rssi))]);
         let interface = "org.bluez.Device1".try_into().unwrap();
@@ -554,6 +558,15 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
         .build()
         .await
         .unwrap()
+}
+
+/// The keyboard is there again, and nobody has paired it.
+#[allow(dead_code)] // Only the socket test removes it.
+pub async fn keyboard_comes(bluez: &Connection, radio: &Radio) {
+    let keyboard = Device::new(radio, "Tin Keyboard", "input-keyboard", false);
+    let server = bluez.object_server();
+    let new = server.at(device(STUDY, "02"), keyboard).await.unwrap();
+    assert!(new.is_none());
 }
 
 /// More paired devices, with names as long as Bluetooth allows.

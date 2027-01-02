@@ -1,18 +1,18 @@
 //! What is done with a device, from the answer that it has begun to its end.
 use bt_api::{
     bluetooth::{
-        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus, StartScan,
-        UpdateDevicePolicy, UpdateManagement,
+        CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus, Power,
+        StartScan, UpdateDevicePolicy, UpdateManagement,
     },
     model::{AudioRoute, DeviceState, NoiseMode},
     params::{
-        DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
+        self, DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
         ManagementChange, RequestParams,
     },
     refusals::{Fault, NoRequest, NotBegun, Trouble},
     requests::{Operation, Stage},
 };
-use shelllist_daemon_core::socket::{Ended, Event, Refused};
+use shelllist_daemon_core::socket::{Ended, Event, NotDone, Refused};
 
 use super::{
     ATTIC, BELL, Caller, KEYBOARD, LANTERN, NOBODY, Story, answer, ask,
@@ -578,4 +578,104 @@ async fn nothing_is_missed_from_the_moment_bluez_is_there() {
     story
         .until_state(|it| it.devices.iter().any(|it| it.identity.address == address))
         .await;
+}
+
+/// The caller that pairs says whether the device is trusted then, and if it does not say, the
+/// setting for all does. Whom a device pairs with by itself is trusted only by a person.
+#[tokio::test]
+async fn who_is_trusted_after_a_pairing() {
+    let mut story = Story::begins().await;
+    let pair = |trust_after_pair| DeviceOperation::Pair {
+        power_on: None,
+        trust_after_pair,
+        fast_pair_anti_spoofing_public_key: None,
+    };
+    for (for_all, says, trusted) in [
+        (false, None, false),
+        (false, Some(true), true),
+        (true, Some(false), false),
+        (true, None, true),
+    ] {
+        let change = ManagementChange {
+            trust_after_pair: Some(for_all),
+            ..ManagementChange::default()
+        };
+        ask::<UpdateManagement>(&mut story.caller, &change).await;
+        let keyboard = story.finds(KEYBOARD).await;
+        let paired = with(&keyboard, pair(says));
+        let stages = [
+            Stage::Pairing,
+            Stage::Trusting,
+            Stage::Connecting,
+            Stage::ResolvingServices,
+        ];
+        let state = completes(&mut story.caller, &paired, &stages).await;
+        let wrong = format!("for all {for_all}, the caller says {says:?}");
+        assert!(state.paired && state.trusted == trusted, "{wrong}");
+        // The next one is a new device.
+        let remove = with(&keyboard, DeviceOperation::Remove);
+        let removed = operate(&mut story.caller, &remove, &[]).await;
+        assert_eq!(removed.stage, Stage::Completed);
+        bluez::keyboard_comes(&story.bluez, &story.radio).await;
+    }
+
+    story.finds("03").await;
+    let server = story.bluez.object_server();
+    let path = bluez::device(bluez::STUDY, "03");
+    let speaker = server.interface::<_, bluez::Device>(path).await.unwrap();
+    let signals = speaker.signal_emitter();
+    speaker.get().await.is_paired_from_there(signals).await;
+    let paired = story.until_state(|it| device(it, "03").state.paired);
+    assert!(!device(&*paired.await, "03").state.trusted);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!speaker.get().await.is_trusted());
+}
+
+/// Each operation waits for an answer of BlueZ, and the bus lets one connection wait only for
+/// so many. All that is begun fits, and one that came late still finds a place.
+#[tokio::test]
+async fn all_that_is_begun_fits_on_the_bus() {
+    let mut story = Story::begins().await;
+    bluez::many(&story.bluez, &story.radio).await;
+    let attic = params::SetPowered {
+        adapter_key: Some(story.adapter(ATTIC).await),
+        powered: true,
+    };
+    ask::<Power>(&mut story.caller, &attic).await;
+    story.until_state(|it| it.devices.len() >= 200).await;
+    let now = story.state().await;
+    let paired = now.devices.iter().filter(|it| it.state.paired);
+    let mut keys = paired.map(|it| it.key.clone());
+    story.radio.held.hold("Connect");
+    let (mut callers, mut begun) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let mut caller = story.other().await;
+        loop {
+            let most = bt_api::requests::MOST_OPERATIONS;
+            assert!(begun.len() <= most, "the bus would not take them all");
+            let connect = with(&keys.next().unwrap(), DeviceOperation::CONNECT);
+            let mut asked = caller.ask::<OperateDevice>(&connect).await.unwrap();
+            match asked.answer().await.unwrap() {
+                Ok(_) => begun.push(asked),
+                Err(refused) => {
+                    assert_eq!(refused, Refused::NotDone(NotDone::Busy));
+                    break;
+                }
+            }
+        }
+        callers.push(caller);
+    }
+    let last = with(&keys.next().unwrap(), DeviceOperation::CONNECT);
+    let mut asked = story.caller.ask::<OperateDevice>(&last).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    begun.push(asked);
+    until("BlueZ has them all", async || {
+        story.radio.held.waiting("Connect") == begun.len()
+    })
+    .await;
+    story.radio.held.release();
+    for asked in begun {
+        let last = asked.then().until(|it| it.stage.is_over()).await.unwrap();
+        assert_eq!(last.stage, Stage::Completed);
+    }
 }

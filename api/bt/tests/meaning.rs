@@ -9,8 +9,8 @@ use bt_api::{
     params::{DeviceOperation, PairingAnswer},
     refusals::{Fault, Trouble},
     requests::{
-        Asks, FileState, MOST_COMING, MOST_ENDED, MOST_SEARCHES, MOST_SEARCHES_OF_ONE, MOST_SENT,
-        Operation, Prompt, Prompts, Scan, ScanState, Stage,
+        Asks, FileState, MOST_COMING, MOST_ENDED, MOST_OPERATIONS, MOST_SEARCHES,
+        MOST_SEARCHES_OF_ONE, MOST_SENT, Operation, Prompt, Prompts, Scan, ScanState, Stage,
     },
 };
 use shelllist_daemon_core::{
@@ -161,7 +161,7 @@ fn an_answer_may_be_as_large_as_its_limit_and_not_a_byte_larger() {
 #[test]
 fn the_longest_lists_are_far_below_the_limit() {
     /// As many operations as one caller may have at once.
-    const ACTIVE: usize = 64;
+    const ACTIVE: usize = MOST_OPERATIONS;
     let key = || "k".repeat(MOST_KEY_BYTES);
     let mut all = examples::requests();
     let operation = |it: &Operation| Operation {

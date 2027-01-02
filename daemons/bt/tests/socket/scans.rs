@@ -141,11 +141,12 @@ async fn there_are_only_so_many_searches_at_once() {
             }
             assert!(begun <= 16, "there is no end of them");
         }
-        assert_eq!(begun, if of_all < 4 { 16 } else { 0 });
+        // The last quarter is for whoever has none yet.
+        assert_eq!(begun, if of_all < 3 { 16 } else { 1 });
         callers.push(caller);
     }
     let all = ask::<GetRequests>(&mut story.caller, &()).await.scans;
-    assert_eq!(all.len(), 64);
+    assert_eq!(all.len(), 50);
     // One that has ended makes room, for everybody.
     let first = ask::<StopScan>(&mut callers[0], &params::StopScan::default()).await;
     assert_eq!(first.scans.len(), 16);

@@ -10,7 +10,7 @@ use bt_api::{
     bluetooth::After,
     params::{DeviceOperation, DeviceOperationParams},
     refusals::{Fault, NoRequest, NotBegun, Trouble},
-    requests::{Operation, Operations, Stage},
+    requests::{MOST_OPERATIONS, MOST_OPERATIONS_OF_ONE, Operation, Operations, Stage},
 };
 use shelllist_daemon_core::{
     OperationLimits, OwnedOperation, OwnedOperations, RecentResults,
@@ -20,6 +20,7 @@ use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
 use crate::{
     backend::{BluetoothBackend, OperationProgress, fault},
+    places::{Place, Places},
     task::{Finishing, Stopping},
 };
 
@@ -34,8 +35,8 @@ const WORKER_LIMIT: Duration = Duration::from_secs(10);
 /// told to end, and need no answer for it.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
 const LIMITS: OperationLimits = OperationLimits {
-    total: 256,
-    per_owner: 64,
+    total: MOST_OPERATIONS,
+    per_owner: MOST_OPERATIONS_OF_ONE,
 };
 const NOT_KNOWN: Refused<NoRequest> = Refused::Said(NoRequest::NotKnown);
 
@@ -44,6 +45,7 @@ struct Running {
     /// `None`: it is being cancelled.
     worker: Option<JoinHandle<()>>,
     steps: watch::Sender<Operation>,
+    _place: Place,
 }
 
 impl Running {
@@ -92,6 +94,7 @@ pub(super) struct OperationCoordinator {
     backend: Arc<dyn BluetoothBackend>,
     // Active -> retained terminal and publication are one critical section.
     state: Mutex<State>,
+    places: Places,
     cancellations: Finishing,
     worker_limit: Duration,
     stopping: Stopping,
@@ -101,6 +104,7 @@ impl OperationCoordinator {
     pub(super) fn new(backend: Arc<dyn BluetoothBackend>, stopping: Stopping) -> Arc<Self> {
         Arc::new(Self {
             backend,
+            places: Places::new(LIMITS.total, LIMITS.per_owner),
             state: Mutex::new(State {
                 active: OwnedOperations::new(LIMITS),
                 recent: RecentResults::new(MAX_ENDED_OPERATIONS, Some(TERMINAL_RETENTION)),
@@ -174,10 +178,8 @@ impl OperationCoordinator {
         if state.active.iter().any(taken) {
             return Err(Refused::Said(NotBegun::DeviceBusy));
         }
-        if let Err(error) = state.active.admit(Some(owner)) {
-            tracing::warn!(%error, "an operation on a device was turned away");
-            return Err(Refused::NotDone(NotDone::Busy));
-        }
+        let place = self.places.take(owner);
+        let place = place.ok_or(Refused::NotDone(NotDone::Busy))?;
         let request_id = format!("operation-{}", uuid::Uuid::new_v4());
         let queued = Operation {
             request_id: request_id.clone(),
@@ -198,6 +200,7 @@ impl OperationCoordinator {
         let running = Running {
             worker: Some(worker),
             steps,
+            _place: place,
         };
         let owner = Some(owner.to_owned());
         if state.active.insert(request_id, owner, running).is_err() {
