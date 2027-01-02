@@ -540,7 +540,7 @@ fn a_shared_cargo_lock_holder_on_the_profile_blocks_its_bands() {
     for unit in COLD {
         assert!(profile.path.join(unit).exists());
     }
-    drop(lock);
+    crate::caches::let_go(lock);
     let run = clean(&profile, &snapshot, &policy, Trigger::Shutdown);
     assert_eq!((run.removed, run.skipped), (6, 0), "{:?}", run.details);
 }

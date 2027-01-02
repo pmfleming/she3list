@@ -331,6 +331,12 @@ fn uuid(name: &[u8]) -> bool {
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(b),
         })
 }
+// Gives a lock back at once. Only closing the file leaves it held for as long as a child that
+// another test starts in that moment has the file too, until it becomes its own program.
+#[cfg(test)]
+pub(crate) fn let_go(lock: File) {
+    rustix::fs::flock(&lock, FlockOperation::Unlock).unwrap();
+}
 // How often this thread has looked at all processes.
 #[cfg(test)]
 thread_local!(pub(crate) static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });

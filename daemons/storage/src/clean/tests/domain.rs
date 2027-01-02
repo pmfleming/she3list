@@ -160,7 +160,7 @@ fn cargo_registry_data_uses_native_locks_and_preserves_index_checkouts() {
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 2);
     assert!(s.candidates.iter().all(|p| p.activity_blocked));
-    drop(lock);
+    crate::caches::let_go(lock);
     assert_eq!(
         clean_as(&c, &s, Trigger::Shutdown, false).unwrap().removed,
         3
@@ -234,7 +234,7 @@ fn shutdown_rechecks_activity_without_expanding_a_manual_preview() {
     assert!(!s.candidates[0].eligible);
     let shutdown = |snapshot: &Snapshot| clean_as(&c, snapshot, Trigger::Shutdown, false).unwrap();
     assert_eq!(shutdown(&s).removed, 0);
-    drop(lock);
+    crate::caches::let_go(lock);
     assert_eq!(execute(&c, &s).removed, 0);
     let mut structurally_protected = s.clone();
     structurally_protected.candidates[0].protected = true;
@@ -638,7 +638,7 @@ fn every_present_cargo_lock_blocks_removal_even_when_shared() {
         assert_eq!((run.removed, run.skipped), (0, 1), "{name}");
         assert!(p.join("pkg").exists(), "{name}");
         assert!(measure(&c).candidates[0].activity_blocked, "{name}");
-        drop(held);
+        crate::caches::let_go(held);
         assert_eq!(execute(&c, &s).removed, 5, "{name}");
     }
 }

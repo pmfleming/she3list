@@ -96,7 +96,7 @@ fn native_shared_cache_locks_block_deletion_even_without_a_named_tool() {
     );
     assert_eq!(blocked.skipped, 1);
     assert!(cache.join("data").exists());
-    drop(lock);
+    caches::let_go(lock);
     let run = run(
         &config,
         &preview,
@@ -184,7 +184,7 @@ fn cargo_registry_locks_are_probed_once_and_held_across_its_crates() {
     assert_eq!(skipped.details.len(), 1, "{:?}", skipped.details);
     assert!(skipped.details[0].starts_with("Cargo registry: 3 crates skipped"));
     // Free: taken once and held from the first crate to the last.
-    drop(cache);
+    caches::let_go(cache);
     let gone = || crates.iter().filter(|c| !c.join("src").exists()).count();
     let held = Cell::new(true);
     let expired = |_| {
