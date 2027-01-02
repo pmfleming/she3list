@@ -610,6 +610,7 @@ impl Media {
         let mut all = vec![line, keep, ways];
         for field in &mut all {
             field.acts = true;
+            field.tab_keeps = true;
         }
         all
     }
@@ -670,6 +671,7 @@ impl Media {
         ];
         for field in &mut view.fields {
             field.acts = true;
+            field.tab_keeps = true;
         }
     }
 
@@ -916,11 +918,23 @@ impl Media {
         acts
     }
 
+    /// What may not be asked for now stays in the hand, and the line says why: the field is
+    /// opened again before the save is answered.
+    fn stays_open(&mut self, id: FieldId, wish: Wish) -> Option<Vec<Act>> {
+        self.model.why(wish)?;
+        let mut acts = vec![Act::Edit(id, true)];
+        acts.extend(self.wish(wish));
+        Some(acts)
+    }
+
     fn saved(&mut self, id: FieldId, value: &Value) -> Vec<Act> {
         self.open = None;
         let here = |it: &Self| it.model.here().is_some_and(|p| it.model.is_kept(p.id));
         let wish = match (id, value) {
             (PLACE, _) => {
+                if let Some(acts) = self.stays_open(id, Wish::Jump) {
+                    return acts;
+                }
                 self.aims = false;
                 let mut acts = self.go_back(true);
                 acts.extend(self.wish(Wish::Jump));
@@ -935,14 +949,18 @@ impl Media {
             (SHORT_BAR, Value::Switch(on)) => Wish::ShortOnBar(*on),
             (SHOW_SHORT, Value::Switch(on)) => Wish::ShowShort(*on),
             (SHORT, Value::Number(Some(up_to))) => {
-                let up_to = u32::try_from(*up_to).unwrap_or(0);
-                if up_to == self.model.rules.short_s {
-                    return Vec::new();
-                }
-                Wish::ShortUpTo(up_to)
+                Wish::ShortUpTo(u32::try_from(*up_to).unwrap_or(0))
             }
             _ => return self.truth(),
         };
+        if [BUTTONS, SHORT].contains(&id) {
+            if self.value(id).as_ref() == Some(value) {
+                return Vec::new();
+            }
+            if let Some(acts) = self.stays_open(id, wish) {
+                return acts;
+            }
+        }
         let refused = self.model.why(wish).is_some();
         let mut acts = self.wish(wish);
         if refused && let Some(value) = self.value(id) {
@@ -959,7 +977,7 @@ impl Media {
         let away = (y - middle).abs();
         let mut acts = Vec::new();
         if first {
-            // Letting go leaves the mark where it is: only Enter goes there.
+            // Letting go leaves the mark where it is: only Enter and Tab go there.
             acts.push(Act::Stay);
             self.grabbed = away <= NEAR && x >= from - 12 && x <= to + 12;
             if !self.grabbed {

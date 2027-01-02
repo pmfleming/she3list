@@ -555,6 +555,24 @@ fn media_jump_enter() {
     assert_eq!(turn.says, Some(Word::Stays(Some(60))));
 }
 
+/// A place waits for its turn, but a pause that waits already is more important. Then the
+/// place is not given up: it can be asked for when that is over.
+#[test]
+fn a_place_is_not_lost_behind_a_pause() {
+    let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
+    m.wish(2000, Wish::Aim);
+    m.aim_key(AimKey::By(5));
+    m.wish(2000, Wish::PlayOrPause);
+    assert_eq!(m.why(Wish::Jump), None, "it is next");
+    m.wish(2000, Wish::PauseAll);
+    let busy = m.why(Wish::Jump);
+    assert!(matches!(busy, Some(Why::Busy(_))));
+    let aim = m.aim;
+    let turn = m.wish(2000, Wish::Jump);
+    assert_eq!((turn.asks.len(), turn.says), (0, busy.map(Word::Why)));
+    assert!(m.aim == aim && aim.is_some());
+}
+
 #[test]
 fn media_jump_inside() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
