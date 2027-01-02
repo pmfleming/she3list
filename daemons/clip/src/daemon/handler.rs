@@ -48,15 +48,18 @@ impl Handler for ClipDaemon {
         params: SessionParams,
         asker: Asker,
     ) -> Answer<Session, NoSession> {
-        self.api.session_wait(params, asker.caller().id()).await
+        let waiting = self.api.session_wait(params, asker.caller().id());
+        self.while_it_runs(waiting).await
     }
 
     async fn history_query(&self, params: QueryParams, asker: Asker) -> Answer<History, NoPage> {
-        self.api.history_query(params, asker.caller().id()).await
+        let page = self.api.history_query(params, asker.caller().id());
+        self.while_it_runs(page).await
     }
 
     async fn history_search(&self, params: SearchParams, asker: Asker) -> Answer<Search, NoPage> {
-        self.api.history_search(params, asker.caller().id()).await
+        let page = self.api.history_search(params, asker.caller().id());
+        self.while_it_runs(page).await
     }
 
     async fn history_revision(&self, (): (), _: Asker) -> Answer<HistoryRevision, NoHistory> {

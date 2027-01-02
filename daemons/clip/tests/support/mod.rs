@@ -72,6 +72,11 @@ impl Screen {
         state.sources.len().div_ceil(2)
     }
 
+    /// It takes so long for what the daemon puts on the clipboard.
+    pub fn takes(&self, long: Duration) {
+        self.there().state.lock().unwrap().slow_to_meet = long;
+    }
+
     /// What is there stays there, whoever asks to clear it.
     pub fn never_clears(&self) {
         self.there().state.lock().unwrap().stubborn = true;
@@ -158,6 +163,11 @@ impl Session {
     /// Kill it without a warning, and start another one.
     pub async fn crash(&mut self) -> Result<()> {
         self.daemon.kill().await?;
+        self.start_again()
+    }
+
+    /// After it has ended.
+    pub fn start_again(&mut self) -> Result<()> {
         self.daemon = self.command.spawn()?;
         Ok(())
     }

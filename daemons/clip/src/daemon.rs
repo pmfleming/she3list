@@ -1,11 +1,18 @@
 //! The door of the daemon: its socket, and its life from opening the history to closing it.
-use std::{future::Future, path::PathBuf, sync::Arc};
+use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use shelllist_daemon_core::api::Daemon as _;
+use shelllist_daemon_core::{
+    api::Daemon as _,
+    socket::{Answer, NotDone, Refused},
+};
 use shelllist_daemon_tokio::{
     TaskGroup,
     frames::{Caller, FrameLimits, FrameListener},
+};
+use tokio::{
+    sync::{Semaphore, watch},
+    time::sleep,
 };
 
 use crate::{
@@ -22,19 +29,69 @@ mod streams;
 #[cfg(test)]
 mod tests;
 
+/// So long the end waits for the answers of what is being done. systemd kills the daemon after
+/// 90 seconds, and the history has to be closed by then.
+const WORK_HAS: Duration = Duration::from_secs(60);
+/// So long it waits for the answers to whoever only asks.
+const QUESTIONS_HAVE: Duration = Duration::from_secs(3);
+/// More calls than there can be at once.
+const CALLS: u32 = 1024;
+
 /// The daemon as its callers meet it.
 pub struct ClipDaemon {
     api: Arc<ApiService>,
+    /// Every call has one of its [`CALLS`] places. Closed when the daemon has ended them all.
+    calls: Semaphore,
+    /// Whether the daemon is told to end.
+    ending: watch::Sender<bool>,
 }
 
 shelllist_daemon_tokio::serve_tables! {
     service: ClipDaemon;
     daemon: clip_api::ClipDaemon;
     tables: [clip_api::clipboard];
+    enter: entered;
     gone: release;
 }
 
 impl ClipDaemon {
+    fn new(api: Arc<ApiService>) -> Self {
+        Self {
+            api,
+            calls: Semaphore::new(CALLS as usize),
+            ending: watch::channel(false).0,
+        }
+    }
+
+    /// The end waits for whoever has one of these, also when nobody waits for the answer.
+    async fn entered(&self) -> Option<impl Sized> {
+        self.calls.acquire().await.ok()
+    }
+
+    /// Waits until nothing is being done any more, and nothing begins after that.
+    async fn finish_calls(&self) {
+        let _all = self.calls.acquire_many(CALLS).await;
+        self.calls.close();
+    }
+
+    /// For what changes nothing and can take long: a search, and the wait for a paste. The end
+    /// of the daemon does not wait for it as long as for a change.
+    async fn while_it_runs<T, E>(
+        &self,
+        answer: impl Future<Output = Answer<T, E>>,
+    ) -> Answer<T, E> {
+        let mut ending = self.ending.subscribe();
+        let over = async {
+            let _ = ending.wait_for(|it| *it).await;
+            sleep(QUESTIONS_HAVE).await;
+        };
+        tokio::select! {
+            biased;
+            answer = answer => answer,
+            () = over => Err(Refused::NotDone(NotDone::Stopping)),
+        }
+    }
+
     /// What was begun on a connection ends with it. This comes again when a call has begun
     /// something after its caller had gone.
     async fn release(&self, caller: &Caller) {
@@ -145,9 +202,13 @@ async fn serve(
     tracing::info!(socket = %listener.path().display(), "clip-daemon started");
     let mut failed = Ok(());
     let mut stopped = None;
-    let daemon = Arc::new(ClipDaemon { api: api.clone() });
+    let daemon = Arc::new(ClipDaemon::new(api.clone()));
+    let limits = FrameLimits {
+        closing: WORK_HAS,
+        ..FrameLimits::default()
+    };
     let served = listener
-        .serve(daemon, FrameLimits::default(), async {
+        .serve(daemon.clone(), limits, async {
             tokio::select! {
                 () = stop => {}
                 error = failure => {
@@ -155,6 +216,7 @@ async fn serve(
                     failed = Err(error);
                 }
             }
+            daemon.ending.send_replace(true);
             // Before the callers are waited for. This barrier also settles what capture has
             // accepted already.
             stopped = Some(api.stop_capture().await);
@@ -164,6 +226,8 @@ async fn serve(
         Some(stopped) => stopped,
         None => api.stop_capture().await,
     };
+    // Who asked for it may be gone. The history is closed after this.
+    daemon.finish_calls().await;
     tasks.shutdown().await;
     failed.and(stopped.map_err(Into::into)).and(served)
 }

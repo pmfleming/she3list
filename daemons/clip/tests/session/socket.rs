@@ -5,9 +5,9 @@ use anyhow::{Context as _, Result};
 use clip_api::{
     ClipDaemon, LEFT_AFTER_DELETING, WIPE,
     clipboard::{
-        Action, CancelOperation, CaptureChanged, EditBegin, EditCancel, EditCommit, HistoryChanged,
-        Interactive, Operation, OperationStatus, SessionBegin, SessionHidden, SessionWait,
-        SetPaused, WipeCommit, WipePrepare,
+        Action, CancelOperation, CaptureChanged, Details, EditBegin, EditCancel, EditCommit,
+        HistoryChanged, Interactive, Operation, OperationStatus, SessionBegin, SessionHidden,
+        SessionWait, SetPaused, WipeCommit, WipePrepare,
     },
     model::{EntrySummary, HistoryState, OperationStatus as Status, SessionState},
     params::{
@@ -256,6 +256,47 @@ async fn no_answer_is_lost_when_the_daemon_goes() -> Result<()> {
     assert_eq!(waited.state, SessionState::Finished);
     assert_eq!(session.effects(), ["paste"]);
     session.ended().await
+}
+
+/// Also when that takes longer than a question has at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_is_finished_and_answered_when_the_daemon_goes() -> Result<()> {
+    let (mut session, mut peer) = Session::recording().await?;
+    let entry = copied(&session, &mut peer, "text/plain", b"made-up text").await?;
+    let target = EntryParams {
+        entry_id: entry.id,
+        revision: None,
+    };
+    let edit = peer.call::<EditBegin>(&target).await?.map_err(no)?;
+    // The capture would wait for the slow compositor too, and everybody for the capture.
+    let pause = PauseParams {
+        paused: true,
+        private_mode: false,
+    };
+    peer.call::<SetPaused>(&pause).await?.map_err(no)?;
+    session.screen.takes(Duration::from_secs(5));
+    let commit = EditCommitParams {
+        edit_id: edit.id,
+        value: Secret::new("edited".into()),
+        paste_session_id: None,
+    };
+    let before = history(&mut peer).await?.revision;
+    let mut saving = peer.ask::<EditCommit>(&commit).await?;
+    until("it is written", async || {
+        let now = history(&mut peer).await?.revision;
+        Ok((now != before).then_some(()))
+    })
+    .await?;
+    session.terminate()?;
+    let committed = saving.answer().await?.map_err(no)?;
+    assert!(committed.publication.published, "{committed:?}");
+    session.ended().await?;
+
+    session.start_again()?;
+    let mut peer = session.peer().await?;
+    let details = peer.call::<Details>(&target).await?.map_err(no)?;
+    assert_eq!(details.text.unwrap().reveal_secret(), "edited");
+    session.shutdown().await
 }
 
 /// The warning is for people, and says what a wipe cannot take back.

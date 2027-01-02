@@ -39,6 +39,7 @@ pub(crate) struct TestHooks {
     pub restless: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub query_gate: Option<Arc<DetailsGate>>,
     pub operation_gate: Option<Arc<DetailsGate>>,
+    pub replace_gate: Option<Arc<DetailsGate>>,
     operations: Option<Arc<TestOperations>>,
 }
 
@@ -401,6 +402,8 @@ impl ClipboardBackend for FakeBackend {
         mime: &str,
         value: Secret<String>,
     ) -> BackendResult<ReplacementResult> {
+        #[cfg(test)]
+        DetailsGate::pass(self.hooks.replace_gate.as_ref()).await;
         let bytes = value.reveal_secret().as_bytes();
         let entry = self.mutate_entry(opaque_id, Some(expected_revision), |details| {
             details.entry.revision = details.entry.revision.saturating_add(1);

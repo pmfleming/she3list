@@ -4,18 +4,18 @@ use std::sync::Arc;
 
 use clip_api::{
     clipboard::{
-        CancelOperation, EditBegin, EditCancel, HistoryQuery, Interactive, Operation,
+        CancelOperation, EditBegin, EditCancel, EditCommit, HistoryQuery, Interactive, Operation,
         OperationStatus, WipePrepare,
     },
     model::OperationStatus as Status,
     params::{
-        EditCancelParams, EntryParams, InteractiveScreenshot, OperationParams, QueryParams,
-        ScreenshotMode,
+        EditCancelParams, EditCommitParams, EntryParams, InteractiveScreenshot, OperationParams,
+        QueryParams, ScreenshotMode,
     },
     refusals::{NoOperation, NoPage, NotCancelled},
 };
-use shelllist_daemon_core::socket::{Ended, NotDone, Refused};
-use tokio::{sync::oneshot, task::JoinHandle};
+use shelllist_daemon_core::socket::{Ended, NotDone, Refused, Secret};
+use tokio::{sync::oneshot, task::JoinHandle, time::Duration};
 
 use super::{bind, serve};
 use crate::{
@@ -186,6 +186,62 @@ async fn a_daemon_that_stops_gives_the_answer_that_it_owes() {
     let edit = edit.answer().await.unwrap().unwrap();
     assert_eq!(edit.value.reveal_secret(), "made-up");
     daemon.await.unwrap().unwrap();
+}
+
+/// Nobody waits for the answer, but the edit is not cut off.
+#[tokio::test]
+async fn a_daemon_that_stops_finishes_what_somebody_who_is_gone_has_asked() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::with_entries(vec![text_entry("made-up")]);
+    backend.hooks.replace_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut peer = running.peer().await;
+    let params = EntryParams {
+        entry_id: "made-up".into(),
+        revision: None,
+    };
+    let edit = peer.call::<EditBegin>(&params).await.unwrap().unwrap();
+    let commit = EditCommitParams {
+        edit_id: edit.id,
+        value: Secret::new("edited".into()),
+        paste_session_id: None,
+    };
+    peer.ask::<EditCommit>(&commit).await.unwrap();
+    gate.entered.notified().await;
+    drop(peer);
+    let Running {
+        stop,
+        mut daemon,
+        backend,
+        folder: _folder,
+    } = running;
+    stop.send(()).unwrap();
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut daemon).await;
+    assert!(early.is_err(), "the daemon has ended before the edit");
+    gate.release.add_permits(1);
+    daemon.await.unwrap().unwrap();
+    let text = backend.details("made-up", 1024).await.unwrap().text;
+    assert_eq!(text.unwrap().reveal_secret(), "edited");
+}
+
+/// Who only asks is told in time that there is no answer.
+#[tokio::test]
+async fn a_question_does_not_keep_the_daemon_from_its_end() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::default();
+    backend.hooks.query_gate = Some(gate.clone());
+    let running = Running::start(backend).await;
+    let mut peer = running.peer().await;
+    let query = QueryParams {
+        query: "made up".into(),
+        ..QueryParams::default()
+    };
+    let mut asked = peer.ask::<HistoryQuery>(&query).await.unwrap();
+    gate.entered.notified().await;
+    let stopping = tokio::spawn(running.stop());
+    let answer = asked.answer().await.unwrap();
+    assert_eq!(answer, Err(Refused::NotDone(NotDone::Stopping)));
+    stopping.await.unwrap();
 }
 
 /// Whoever types asks with every letter. The older question is refused in a word.
