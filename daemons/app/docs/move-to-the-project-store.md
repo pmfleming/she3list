@@ -286,6 +286,22 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
   graphs. A file that another version of the engine wrote is still given up after ten minutes.
 - **A log that is not the history's own does not hold it up.** The history goes on at once, and the
   daemon says where the log lies. The store keeps it for seven days.
+- **A history whose damage the store itself finds is given up** and begins empty.
+- **A second damage within seven days of a replacement: wait.** The new history is kept, and comes back
+  when the disk can read it.
+
+What the daemon and the store do about a second damage, by who finds it:
+
+| Who finds it | When | Left to show | What happens |
+|---|---|---|---|
+| The store itself, and no question is open | at any time | any | It begins empty in the same look. Only if the new file fails in that look as well, there is a question, and then the daemon waits. |
+| A look after an answer about a log | never replaced, or more than seven days ago | any | The daemon begins empty at once. |
+| A look after an answer about a log | within seven days | the last write is less than seven days old | The history is kept. The daemon has the store look again every ten minutes, until seven days after the last write. |
+| A look after an answer about a log | within seven days | the last write is seven days old or more | The daemon begins empty at once. |
+
+The first row is with the owner (2 January 2027): within seven days of a replacement the first of the
+two decisions says what the row says, and the second says to wait. Until that is decided it stays as
+it is.
 
 ## Decided by the owner (1 January 2027)
 
