@@ -1427,6 +1427,95 @@ async fn a_damaged_history_begins_empty_also_if_an_old_log_is_found_first() {
     }
 }
 
+/// The history was replaced so long ago.
+fn replaced_before(directory: &Path, age: Duration) -> i64 {
+    let since = std::time::SystemTime::now() - age;
+    let since = since.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let report = directory.join("she3list.apphistory.last-recovery");
+    let at_ms = i64::try_from(since.as_millis()).unwrap();
+    std::fs::write(report, format!("at_ms={at_ms}\nreason=a bad page\n")).unwrap();
+    at_ms
+}
+
+/// A history was replaced and is damaged again. If the store finds that by itself it begins an
+/// empty one at once, also a day later: nothing in such a file can be shown. If it finds it
+/// after an answer about the log, the daemon does the same, except in the first seven days.
+/// Then it is the disk, and the file may be read again: it is kept for as long as what is in it
+/// may be shown.
+#[tokio::test]
+async fn a_history_that_was_replaced_and_is_damaged_again() {
+    for (found, replaced, written) in [
+        ("by itself", DAY, Duration::ZERO),
+        ("by itself", DAY * 8, Duration::ZERO),
+        ("after an answer", DAY * 8, Duration::ZERO),
+        ("after an answer", DAY, DAY * 7),
+    ] {
+        let case = format!("{found}, {replaced:?}, {written:?}");
+        let directory = with_its_log_away().await;
+        break_history(directory.path());
+        if found == "after an answer" {
+            std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+        }
+        age_history(directory.path(), written);
+        let before = replaced_before(directory.path(), replaced);
+        let fixture = Fixture::patient(directory);
+        assert_eq!(fixture.storage.replaced_ms(), Some(before), "{case}");
+        let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+        fixture.ready().await;
+        let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+        assert_eq!(fixture.sql(points).await.len(), 0, "{case}");
+        assert!(fixture.storage.replaced_ms() > Some(before), "{case}");
+        unasked.abort();
+    }
+}
+
+/// The disk damages the history a day after it was replaced, and the store finds that after an
+/// answer about the log. The history is kept, and is there with everything when the disk works.
+/// If the log was that of another database and is deleted, the daemon says so meanwhile.
+#[tokio::test]
+async fn a_history_on_a_bad_disk_is_kept_also_if_an_old_log_is_found_first() {
+    for (beside, rows) in [("an older one", 2), ("that of another database", 1)] {
+        on_a_bad_disk(beside, rows).await;
+    }
+}
+
+async fn on_a_bad_disk(beside: &str, rows: usize) {
+    let mut directory = with_its_log_away().await;
+    if beside == "an older one" {
+        let daemon = Daemon::start_on(directory, Faults::default()).await;
+        daemon.until_history_went_on().await;
+        daemon.record().await;
+        directory = daemon.stop().await;
+    } else {
+        let other = used(false).await;
+        break_history(directory.path());
+        let [from, to] = [&other, &directory].map(|it| it.path().join("she3list.apphistory.db"));
+        std::fs::copy(from, to).unwrap();
+    }
+    std::fs::rename(away(directory.path()), history_log(directory.path())).unwrap();
+    let before = replaced_before(directory.path(), DAY);
+    let faults = Faults::default();
+    faults.always(Fault::CheckErrs);
+    let fixture = Fixture::with(directory, faults);
+    let unasked = tokio::spawn(Arc::clone(&fixture.storage).answer_unasked());
+    within(async {
+        while !fixture.storage.state().detail.contains("keeps trying") {
+            assert_eq!(fixture.storage.replaced_ms(), Some(before), "given up");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let deleted = fixture.storage.state().detail.contains("is deleted");
+    assert_eq!(deleted, beside != "an older one", "{beside}");
+    longer_than_a_question().await;
+    assert_eq!(fixture.storage.replaced_ms(), Some(before), "given up");
+    fixture.faults.clear();
+    fixture.ready().await;
+    let points = "SELECT timestamp_ms FROM apphistory__resource_points";
+    assert_eq!(fixture.sql(points).await.len(), rows, "{beside}");
+    unasked.abort();
+}
+
 /// The engine fails on the file until the daemon gives it up, and the store looks at it only
 /// once more before it would delete it. By then the engine works, and only the log is missing.
 /// That is another question, and it has another answer.
