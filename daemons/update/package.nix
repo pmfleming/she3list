@@ -91,6 +91,8 @@ let
         ./nix/system-updates.nix
         ./nix/tool-updates.nix
         ../../api/update
+        # The bus that the tests of the session daemon start for themselves.
+        ../app/tests/support/private_bus.rs
       ];
     };
     cargoLock = { inherit lockFile; };
