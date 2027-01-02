@@ -12,13 +12,17 @@ use update_api::{generations::JobSeen, observations::LaneJob, overview::UpdateJo
 
 /// What was read last from each folder. The records themselves, so that a job that ends
 /// without saying so does not stay under way.
+/// The newest is first.
 static LAST_KNOWN: Mutex<Vec<(PathBuf, Vec<LaneJob>)>> = Mutex::new(Vec::new());
+
+/// The daemon has one, and its tests have as many as run side by side.
+const MOST_FOLDERS: usize = 32;
 
 fn remember(directory: &Path, lanes: &[LaneJob]) {
     let mut known = LAST_KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     known.retain(|(path, _)| path != directory);
-    known.truncate(3);
-    known.push((directory.to_owned(), lanes.to_vec()));
+    known.insert(0, (directory.to_owned(), lanes.to_vec()));
+    known.truncate(MOST_FOLDERS);
 }
 
 fn last_known(directory: &Path) -> Option<Vec<LaneJob>> {
@@ -214,6 +218,16 @@ pub(super) mod tests {
         let (jobs, error) = read(&Ledger::of(fresh.path())).unwrap();
         assert!(jobs.is_empty());
         assert!(error.unwrap().starts_with("Update status unavailable"));
+    }
+    /// The tests of one process look at many folders side by side.
+    #[test]
+    fn the_folder_that_was_read_last_is_not_the_one_forgotten() {
+        let folders = ["/a", "/b", "/c", "/d", "/e"].map(Path::new);
+        for folder in folders {
+            remember(folder, &[]);
+        }
+        remember(Path::new("/f"), &[]);
+        assert!(last_known(folders[4]).is_some());
     }
     #[test]
     fn successful_update_clears_superseded_stale_phase_and_error() {
