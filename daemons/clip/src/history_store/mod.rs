@@ -1,9 +1,4 @@
 //! Serialized, bounded relational history storage. No history projection is cached.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the archive of a history is a file of JSON lines, which has to outlive the types, until the state is moved (job 12)"
-)]
-mod archive;
 mod contents;
 mod database;
 mod engine;
@@ -14,7 +9,6 @@ mod replacement;
 mod schema;
 mod search;
 mod upgrade;
-pub use archive::ImportReport;
 pub use search::Search;
 pub(crate) use search::searched_text;
 #[cfg(test)]

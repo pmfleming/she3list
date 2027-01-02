@@ -64,7 +64,7 @@ physical-device power-loss or real-login test.
   no history can have, gets the default ones. Nothing is removed at the start then, but the
   next recorded entry removes the oldest above them; `excess` in the answer of `GetSettings` says how many
   that is, so that higher limits can be set before. After `reset-store` the new history
-  has the default limits too, and `import-history` keeps to these.
+  has the default limits too.
 - **Whether to record** is one word, `on`, `paused` or `private`, in
   `$XDG_STATE_HOME/clip-daemon/recording`. It is a file and not part of the database because it
   is the person's choice and not the history's: it must be known also when the history cannot be
@@ -116,8 +116,7 @@ physical-device power-loss or real-login test.
 - **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
   or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
   likes; so do snapshots and backups of the file system. Against that only an encrypted
-  disk helps. Archives of `export-history` are the person's own copies, and no wipe touches
-  them.
+  disk helps.
 
 ### A damaged history
 
@@ -144,9 +143,13 @@ request that needs it. An entry whose content file is missing or was cut short s
 list. It cannot be used, and only the person deletes it.
 
 There is no lossless rollback path. A store of schema 1 or 2 is
-copied into a new one of schema 3 when it is opened, and then removed. `export-history` and `import-history` carry content,
-MIME type and favorites over, but not ids. Newly committed history must
-still survive ordinary restarts.
+copied into a new one of schema 3 when it is opened, and then removed.
+Newly committed history must still survive ordinary restarts.
+
+**There is no archive of a history.** Nothing writes the entries to a file, and nothing reads
+one that an earlier version has written: what is in such a file is the person's own copy, in
+plain text, and no wipe touches it. An archive in another form comes with the move of the
+state into the store.
 
 ## Search and API
 
@@ -178,9 +181,7 @@ Useful commands:
 ```
 clip-daemon daemon
 clip-daemon store-status
-clip-daemon export-history ARCHIVE   # daemon stopped; before an engine upgrade
 clip-daemon reset-store              # moves the store aside; the next wipe deletes it
-clip-daemon import-history ARCHIVE   # daemon stopped
 clip-daemon publish --mime text/plain          # what comes on stdin
 clip-daemon publish-files [--cut] PATH...
 clip-daemon screenshot [--screen] [--annotate]
@@ -228,13 +229,12 @@ Each tells the whole state at the beginning and after every change. Who reads to
 
 A content of 64 MiB goes through the socket in one piece, and no more: the limits are in [`api/clip`](../../api/clip/src/lib.rs), and `tests/session/payload.rs` holds them with the largest content, page and text. Contents, previews, queries and names of files are in no log and no refusal.
 
-What the daemon still reads and writes as JSON is not said between its callers and itself, and `clippy.toml` closes the crate to more of it. The first two are formats from outside. The last is a leftover of our own, with the job it goes with:
+What the daemon still reads and writes as JSON is not said between its callers and itself, and `clippy.toml` closes the crate to more of it. Both are formats from outside, and stay:
 
-| What | Where | Goes with |
+| What | Where | Why |
 |---|---|---|
-| The answers of Hyprland | `session.rs` | stays: Hyprland gives them so |
-| A copied text that may be JSON, to tell its kind | `classification.rs` | stays: other programs copy it |
-| The archive of `export-history` and `import-history`, a file | `history_store/archive.rs` | job 12, state into the store |
+| The answers of Hyprland | `session.rs` | Hyprland gives them so |
+| A copied text that may be JSON, to tell its kind | `classification.rs` | other programs copy it |
 
 Engine evidence, architecture and qualification notes live in the untracked
 `docs/` directory (`turso-capabilities.md`, `adr-0004-turso-history.md`,

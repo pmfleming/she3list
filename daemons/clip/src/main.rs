@@ -44,17 +44,8 @@ enum Command {
     },
     /// Open and verify the history store without enabling clipboard capture.
     StoreStatus,
-    /// Write all history to a new private JSON Lines archive. Stop the daemon first.
-    ExportHistory {
-        /// Archive to create; an existing file is never overwritten.
-        output: std::path::PathBuf,
-    },
-    /// Add the entries of an archive to history under its retention policy.
-    /// Stop the daemon first.
-    ImportHistory { archive: std::path::PathBuf },
     /// Move the history store aside so the next start is fresh. It is kept until the
-    /// history is wiped the next time. Use after exporting when a store can no longer be
-    /// opened.
+    /// history is wiped the next time. For a store that can no longer be opened.
     ResetStore,
 }
 
@@ -93,25 +84,6 @@ async fn run(command: Command) -> Result<()> {
             asked(move |runtime_dir| client::screenshot(runtime_dir, screen, annotate)).await
         }
         Command::StoreStatus => store_status().await,
-        Command::ExportHistory { output } => {
-            offline_store(move |store| {
-                let count = store.export(&output)?;
-                eprintln!("Exported {count} entries to {}", output.display());
-                Ok(())
-            })
-            .await
-        }
-        Command::ImportHistory { archive } => {
-            offline_store(move |store| {
-                let report = store.import(&archive)?;
-                eprintln!(
-                    "Imported {} entries; {} refused by the retention policy",
-                    report.imported, report.skipped
-                );
-                Ok(())
-            })
-            .await
-        }
         Command::ResetStore => tokio::task::spawn_blocking(reset_store).await?,
     }
 }
@@ -138,19 +110,6 @@ async fn asked(
 ) -> Result<()> {
     let runtime_dir = Config::from_environment().runtime_dir;
     tokio::task::spawn_blocking(move || question(runtime_dir.as_deref())).await?
-}
-
-/// Run `work` on the history store without a daemon. The store's owner lock
-/// makes this fail cleanly while the daemon is running.
-async fn offline_store(
-    work: impl FnOnce(&HistoryStore) -> Result<()> + Send + 'static,
-) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        let store = HistoryStore::open_configured(&Config::from_environment())?;
-        let result = work(&store);
-        result.and(store.shutdown().map_err(Into::into))
-    })
-    .await?
 }
 
 async fn store_status() -> Result<()> {

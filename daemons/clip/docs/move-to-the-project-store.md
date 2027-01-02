@@ -186,9 +186,8 @@ from the old shell, also not the pinned entries, and there is no importer.
 Until the move the daemon keeps its own history: a file of layout 1 or 2 is taken over whole at
 the first start. With the move the new namespace starts empty. Then
 
-* **favorites** are gone, unless their owner uses `clip-daemon export-history` with the old
-  version and `import-history` with the new one. The archive has everything in plain text and
-  must be deleted afterwards;
+* **favorites** are gone, unless the move brings an archive of its own. The one there was, as
+  lines of JSON, went on 2 January 2027;
 * the rows of `artifacts` are gone: images already in the picture folder are not cleaned up
   any more.
 
@@ -239,7 +238,6 @@ In `tests/turso_storage.rs` unless another place is named.
 | Limits cannot be applied: nothing changes, recording goes on | `settings::tests::retention_is_applied_directly_and_failure_changes_nothing` |
 | Callers hear of an outage and of its end once | `daemon::subscription::tests::history_state_emits_initial_changes_outages_and_recovery_once` |
 | Killed during a large write, file system full, damaged file | all of `tests/turso_faults.rs` |
-| Export and import | `history_store::archive::tests` |
 
 These go with the file: `corrupt_and_wrong_identity_files_are_never_reinitialized`,
 `reset_moves_an_unowned_store_aside_and_refuses_an_owned_one`, `history_store::upgrade::tests`,
@@ -247,7 +245,7 @@ and the test of index plans in `history_store::database::tests`.
 
 Not covered yet, to be written before the move: every point of "Works" above with a store
 that never opens, of which only publishing and settings are; a store that comes back while the daemon runs, also with recording
-paused; and favorites through export and import into the new store.
+paused.
 
 ## Decided by the owner (31 December 2026)
 
