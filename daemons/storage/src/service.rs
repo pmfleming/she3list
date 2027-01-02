@@ -185,14 +185,18 @@ fn no_reserve(holder: &Owner, can_clean: bool) -> Option<String> {
 // How many of them a caller gets.
 const MOST_LEFTOVERS: usize = 64;
 
+// A cleanup that came to its end, or one that a person, its time or an error has ended.
+const fn ended(run: &Run) -> &'static str {
+    match run.cancelled || run.timed_out || run.error.is_some() {
+        true => "has ended",
+        false => "went through",
+    }
+}
 // What went wrong after a cleanup that has done what it could: what is known of it or of the
 // disk now could not be saved, or there was no new inventory. On a full disk that is so as a
 // rule, and it says nothing about the cleanup.
 fn after(run: &Run, saved: bool, error: &anyhow::Error) -> String {
-    let ended = match run.timed_out || run.error.is_some() {
-        true => "has ended",
-        false => "went through",
-    };
+    let ended = ended(run);
     let missing = match (state::no_room(error), saved) {
         (true, true) => "only the inventory after it could not be saved",
         (true, false) => "only its record and the inventory after it could not be saved",
@@ -602,14 +606,15 @@ impl Storage {
             }
             None => None,
         };
-        // The cleanup itself succeeded; only its history row is missing (full
-        // disk). Show it rather than lose it.
+        // Only the history row of the cleanup is missing (full disk). Show it
+        // rather than lose it.
         if let Some(run) = done.run
             && !now.history.iter().any(|h| h.id == run.id)
         {
+            let ended = ended(&run);
+            error.get_or_insert(format!("The cleanup {ended}, but its record was not saved"));
             now.history.insert(0, run);
             now.history.truncate(state::RUNS);
-            error.get_or_insert("The cleanup went through, but its record was not saved".into());
         }
         let mut view = self.view();
         if course.overdue() {
