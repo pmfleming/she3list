@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- End a watch of `BlockingCaller` from another thread with `hang_up`, also while the daemon is
+  silent.
+
 - Serve the tables of an api with `serve_tables!`, and give `States` for a stream: a daemon
   writes nothing between its `Handler`s and the listener. A stream of a declaration names its
   `handler:` as a method does. `app` is the first daemon on the binary socket, and

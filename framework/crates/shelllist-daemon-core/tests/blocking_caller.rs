@@ -6,7 +6,10 @@ use std::{
     ops::ControlFlow,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -430,4 +433,28 @@ fn a_call_without_an_answer_may_have_happened() {
         }
         gone.end();
     }
+}
+
+#[test]
+fn a_silent_watch_is_ended_from_another_thread() {
+    let played = Played::new(|stream| {
+        let mut daemon = Daemon::open(stream);
+        daemon.read().unwrap();
+        daemon.event(1, &Event::State(1));
+        // Nothing more comes, and no stop either.
+        assert!(daemon.read().is_none());
+    });
+    let mut caller = played.connect().unwrap();
+    let hang_up = caller.hang_up().unwrap();
+    let (heard, first) = mpsc::channel();
+    let watching = thread::spawn(move || {
+        caller.watch::<Count>(&1, LONG, |event| {
+            heard.send(event).unwrap();
+            ControlFlow::Continue(())
+        })
+    });
+    assert_eq!(first.recv_timeout(LONG), Ok(Event::State(1)));
+    drop(hang_up);
+    assert_eq!(watching.join().unwrap(), Err(NoAnswer::Closed));
+    played.end();
 }

@@ -53,13 +53,15 @@
 //!   over its limit counts as one that was missed.
 //! - A method whose work goes on after its answer is called with [`BlockingCaller::call_then`],
 //!   and what follows is read like a watch. With [`BlockingCaller::call`] it is not heard.
-//! - A watch that its reader ends is stopped, and its last frame is waited for.
+//! - A watch that its reader ends is stopped, and its last frame is waited for. One that is
+//!   silent is ended from another thread, with [`BlockingCaller::hang_up`].
 //! - Its connection is of no use after an error other than a refusal, and says so again.
 use std::{
     collections::VecDeque,
     error, fmt,
     io::{self, ErrorKind, Read as _, Write as _},
     marker::PhantomData,
+    net::Shutdown,
     ops::ControlFlow,
     os::unix::net::UnixStream,
     path::Path,
@@ -235,6 +237,19 @@ pub struct BlockingCaller<D> {
     over: Option<Over>,
 }
 
+/// Ends the connection of a [`BlockingCaller`] when it is dropped, in whatever thread. What the
+/// caller waits for then is [`NoAnswer::Closed`]. See [`BlockingCaller::hang_up`].
+#[derive(Debug)]
+#[must_use = "the connection ends when this is dropped"]
+pub struct HangUp(UnixStream);
+
+impl Drop for HangUp {
+    fn drop(&mut self) {
+        // It may have ended already.
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 /// What follows the answer of a method whose work goes on. See [`BlockingCaller::call_then`].
 #[must_use = "what follows is not heard without it"]
 pub struct Following<'a, D, W> {
@@ -301,6 +316,11 @@ impl<D: Daemon> BlockingCaller<D> {
             sent?;
         }
         Ok(theirs)
+    }
+
+    /// For the thread that decides when the one that waits here has waited enough.
+    pub fn hang_up(&self) -> io::Result<HangUp> {
+        self.stream.try_clone().map(HangUp)
     }
 
     /// Calls a method and waits for its answer.
