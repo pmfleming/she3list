@@ -1439,6 +1439,44 @@ mod tests {
         Ok(())
     }
 
+    /// The same left over for a clock that is right and then jumps ahead, say because somebody
+    /// sets it wrong. A log that this process has set aside keeps its days. One from before seems
+    /// to be older by as much: it goes early, or its days begin again if it seems too old.
+    #[test]
+    fn known_left_over_a_clock_that_is_ahead_takes_days_from_an_earlier_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (earlier, ahead, left) in [
+            (false, 10 * DAY, Some(6 * DAY)),
+            (true, 3 * DAY, Some(3 * DAY)),
+            (true, 10 * DAY, None),
+            (true, 30 * DAY, Some(7 * DAY)),
+        ] {
+            let (_root, layout) = one_directory()?;
+            let log = beside(&layout.main(), &format!("{FOREIGN}{NOW}{LOG}"));
+            let mut clock = Clock::default();
+            if !earlier {
+                clock.correct(&layout, NOW, 1)?;
+            }
+            fs::write(&log, "a log")?;
+            date(&log, NOW - DAY)?;
+            // A day later, before and after the jump.
+            for now in [NOW + DAY, NOW + DAY + ahead] {
+                clock.correct(&layout, now, DAY + 1)?;
+                expire_foreign_logs(&layout, now, true)?;
+            }
+            let end = NOW + DAY + ahead;
+            let found = foreign_logs(&layout)?.first().map(|log| log.until_ms - end);
+            assert_eq!(
+                found,
+                left,
+                "{} days ahead, earlier: {earlier}",
+                ahead / DAY
+            );
+        }
+        Ok(())
+    }
+
     /// The rule that is left. Nobody sees it if the clock is corrected while the store does not
     /// run, and then a log loses as many days as the clock was behind, unless it seems to be older
     /// than thirty. A correction of less than a minute is not made good.

@@ -342,15 +342,18 @@ it checks the file, or while it replaces it. This is what the store does about i
   not matter how old the last change in it is, nor by how much the clock was behind. A log that was there when
   the process began keeps its time, because nobody knows by which clock it has it. If it were made younger as
   well, a computer that is ten days behind at every start could keep it for ever.
-  **The rule that is left:** a log goes too early, by as much as the clock was behind, exactly if all of this is
-  so. Its name is from a clock that was behind by a minute up to thirty days, and later than the last change in
-  the log. And the process that gave the name did not see the correction: it had ended, another process had the
-  database by then, or the clock was corrected while the computer was off. If it was behind by more than thirty
-  days, the seven days begin again when it is right. Under a minute nothing is done, and the log goes earlier by
-  that. The name can also come from such a clock if the log was set aside with the right one: where the clock is
-  still behind after the first hour, every log from the future gets its time. If that is so at every start, the
-  days begin again each time. The test `known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log` holds
-  this as it is. Against it there would have to be a second clock that goes on while the computer is off.
+  **The rule that is left:** how old a log seems to be is the present time less the time in its name. So it goes
+  too early by as much as the clock is later at the look than it was for the name, beyond the time that has
+  really passed, if the process that looks is not the one that gave the name or did not see the jump. There are
+  two cases. The clock was behind when the log got its name, and is right now: the process had ended by then,
+  another one had the database, or the computer was off. (If the last change in the log is younger than that
+  name, the days begin again, as above.) Or the clock was right then and is ahead now. In both, a log that seems
+  older than thirty days has its seven days again, and under a minute nothing is done. A log can also get such a
+  name if it was set aside with the right clock: where the clock is still behind after the first hour, every log
+  from the future gets its time. If that is so at every start, the days begin again each time. Two tests hold
+  this as it is, `known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log` and
+  `known_left_over_a_clock_that_is_ahead_takes_days_from_an_earlier_log`. Against it there would have to be a
+  second clock that goes on while the computer is off.
   A log cannot be lost by its new name: that never replaces another file, and whoever is killed meanwhile
   leaves it under one of its names.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
