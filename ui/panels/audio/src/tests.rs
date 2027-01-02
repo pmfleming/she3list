@@ -1067,6 +1067,33 @@ fn a_hand_that_goes_on_after_enter_moves_nothing() {
     }
 }
 
+/// `audio.level.click`, while the button is still down: the line says that Enter sets it, so
+/// the key does. What the pointer does then is not for the level any more.
+#[test]
+fn a_key_sets_a_click_that_is_still_held() {
+    for key in ["enter", "tab", "shift-tab", "escape"] {
+        let mut desk = Desk::open();
+        desk.change(|it| it.of("speaker").level = Some(20));
+        let far = desk.keys("right").wave(90);
+        desk.pull(LEVEL, far, far, false).wait(300);
+        let waits = "Much louder · Enter or click again sets 90%";
+        assert_eq!((desk.asked(), desk.says()), (vec![], waits.into()));
+        desk.keys(key).wait(300);
+        let (asked, level) = match key {
+            "escape" => (vec![], 20),
+            _ => (vec![90], 90),
+        };
+        assert_eq!(desk.levels(), asked, "{key}");
+        assert_ne!(desk.open_field(), Some(LEVEL), "{key}");
+        desk.lets_go(LEVEL, far).wait(300);
+        assert_eq!(
+            (desk.asked(), desk.level(SPEAKER)),
+            (vec![], Some(level)),
+            "{key}"
+        );
+    }
+}
+
 /// The engine hears of a moved level before the panel draws over what is open. Else it would
 /// take the panel's own drawing for news, and what the hand has done for what was there.
 #[test]
