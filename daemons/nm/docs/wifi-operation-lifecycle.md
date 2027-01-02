@@ -67,5 +67,5 @@ handling remains distinct from operation timeout; mutations must never be
 replayed automatically. Disconnect remains a request/reply method with the shared
 transport timeout, not an invented frontend completion timer.
 
-`deadline_requests_cancellation_without_forging_completion` covers owner fencing,
+`a_deadline_asks_a_connect_to_end_and_does_not_say_that_it_has` covers owner fencing,
 progress recovery, retained running state at expiry and terminal precedence.

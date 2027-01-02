@@ -43,6 +43,6 @@ Recovery reads never connect, answer/reopen a credential prompt, infer operation
 success from link/connectivity state, or reconstruct missed health feedback. The
 independent network collection chain and secret observers are unchanged.
 
-Evidence: the tests of the runtime in `src/daemon_runtime/`, and those over a real
+Evidence: the tests of the runtime in `src/daemon_runtime.rs`, and those over a real
 socket in `src/daemon/session_tests/`.
 Other NM operation kinds do not gain retained terminal outcomes from this change.
