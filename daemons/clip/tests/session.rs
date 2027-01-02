@@ -6,6 +6,8 @@ mod commands;
 mod declarations;
 #[path = "session/files.rs"]
 mod files;
+#[path = "session/healthy_minute.rs"]
+mod healthy_minute;
 #[path = "session/in_process.rs"]
 mod in_process;
 #[path = "session/payload.rs"]

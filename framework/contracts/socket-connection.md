@@ -91,6 +91,11 @@ What is not in it:
   260 MiB at the first, and never more than 287 MiB later. Told to give back what is free, the
   allocator kept 8 MiB.
 
+The largest single message is a request of `daemons/clip`: content of 64 MiB for the clipboard. It
+counts with the requests and not with the 128 MiB of one caller's states and events. Two of them
+fit at once. A third is refused with `NotDone::Busy` before it is read into memory, and nothing has
+happened then.
+
 A daemon that has other limits has another sum. An answer over its limit is lost
 (`Unknown::Unwritable`), a request over it is refused (`NotDone::Busy`), and a state waits.
 
