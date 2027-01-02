@@ -2321,10 +2321,18 @@ async fn to_go_on_without_a_log_is_no_answer_to_damage() {
     assert_eq!(store.health().last_recovery, None);
 }
 
-/// What a log is called that was set aside so long ago.
-fn set_aside_before(main: &Path, age: Duration) -> PathBuf {
-    let now = std::time::SystemTime::now() - age;
-    let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+/// A log with this in it that was written last and set aside so long ago.
+fn set_aside_before(main: &Path, age: Duration, text: &str) -> PathBuf {
+    let path = set_aside_at(main, std::time::SystemTime::now() - age);
+    std::fs::write(&path, text).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    let written = std::time::SystemTime::now() - age - Duration::from_secs(1);
+    file.set_modified(written).unwrap();
+    path
+}
+
+fn set_aside_at(main: &Path, time: std::time::SystemTime) -> PathBuf {
+    let since = time.duration_since(std::time::UNIX_EPOCH).unwrap();
     PathBuf::from(format!(
         "{}.foreign-{}-wal",
         main.display(),
@@ -2342,8 +2350,7 @@ async fn nothing_set_aside_outlives_a_database_that_may_not_be_kept() {
         let root = tempfile::tempdir().unwrap();
         let main = main_file(root.path());
         with_secret(root.path(), copies).await;
-        let aside = set_aside_before(&main, Duration::from_secs(60));
-        std::fs::write(&aside, SECRET).unwrap();
+        let aside = set_aside_before(&main, Duration::from_secs(60), SECRET);
         let store = start(root.path(), alpha(copies));
         ready(&store, "alpha").await;
         assert_eq!(
@@ -2539,8 +2546,7 @@ async fn a_log_set_aside_earlier_goes_when_somebody_deletes_the_database() {
         let main = main_file(root.path());
         with_secret(root.path(), copies).await;
         damage_file(&main).unwrap();
-        let aside = set_aside_before(&main, Duration::from_secs(60));
-        std::fs::write(&aside, "a log").unwrap();
+        let aside = set_aside_before(&main, Duration::from_secs(60), "a log");
         let store = start(root.path(), alpha(copies));
         choose(&store, "alpha", request).await;
         let kept = request == Request::StartEmpty;
@@ -2564,17 +2570,17 @@ async fn a_log_that_was_set_aside_goes_after_seven_days() {
         }
         let named = |name: &str| PathBuf::from(format!("{}.foreign-{name}", main.display()));
         let beta = root.path().join("she3list.beta.db");
-        let old = set_aside_before(&main, WEEK);
-        let soon = set_aside_before(&main, WEEK - Duration::from_secs(3));
-        let young = set_aside_before(&main, WEEK - Duration::from_secs(3600));
+        let old = set_aside_before(&main, WEEK, "a log");
+        let soon = set_aside_before(&main, WEEK - Duration::from_secs(3), "a log");
+        let young = set_aside_before(&main, WEEK - Duration::from_secs(3600), "a log");
         let index = named("1700000000000-shm");
         let others = [
-            set_aside_before(&beta, WEEK * 2),
+            set_aside_before(&beta, WEEK * 2, "a log"),
             named("x-wal"),
             named("1700000000000-wal.txt"),
             named("-wal"),
         ];
-        for path in [&old, &soon, &young, &index].into_iter().chain(&others) {
+        for path in std::iter::once(&index).chain(&others[1..]) {
             std::fs::write(path, "a log").unwrap();
         }
         let store = start(root.path(), alpha(copies));
@@ -2598,6 +2604,35 @@ async fn a_log_that_was_set_aside_goes_after_seven_days() {
         assert!(young.exists(), "{sound}");
         assert!(others.iter().all(|path| path.exists()), "{sound}");
     }
+}
+
+/// A store starts while the clock is still behind: a log seems to have been set aside tomorrow.
+/// It keeps its name, and so its seven days. Of another one the last change is younger than the
+/// time in its name, so the clock was behind when that was set aside. It is not ten days old,
+/// and its seven days begin now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_is_not_deleted_because_the_clock_was_behind() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let root = tempfile::tempdir().unwrap();
+    let main = main_file(root.path());
+    with_secret(root.path(), Copies::Snapshots).await;
+    let now = std::time::SystemTime::now();
+    let (ahead, behind) = (
+        set_aside_at(&main, now + DAY),
+        set_aside_at(&main, now - DAY * 10),
+    );
+    std::fs::write(&ahead, "tomorrow").unwrap();
+    std::fs::write(&behind, "ten days ago").unwrap();
+    let store = start(root.path(), alpha(Copies::Snapshots));
+    ready(&store, "alpha").await;
+    assert_eq!(std::fs::read_to_string(&ahead).unwrap(), "tomorrow");
+    assert!(!behind.exists());
+    let logs = store.health().files.remove(0).foreign_logs;
+    let told = logs.iter().find(|log| log.path != ahead).unwrap();
+    assert_eq!(std::fs::read_to_string(&told.path).unwrap(), "ten days ago");
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap() + DAY * 7;
+    let late = told.until_ms - i64::try_from(now.as_millis()).unwrap();
+    assert!((0..60_000).contains(&late), "{late}");
 }
 
 /// Whoever wants to go on without the log, and gets the database with it because it is back,

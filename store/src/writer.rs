@@ -168,6 +168,9 @@ pub(crate) struct Writer {
     false_alarms: u32,
     /// When to look for logs that were set aside and whose time is over.
     next_expiry: Cell<Instant>,
+    /// From when on a clock that is behind is taken for right. The computer may have been started
+    /// just now, and the network corrects its clock in the first minutes.
+    clock_settles: Instant,
     /// How long to wait for the owner's lock of a file of its own.
     patience: Duration,
     /// The store has deleted the log of another database since it opened this one last.
@@ -202,6 +205,7 @@ impl Writer {
             note: None,
             false_alarms: 0,
             next_expiry: Cell::new(Instant::now()),
+            clock_settles: Instant::now() + EXPIRY,
             patience: DYING,
             deleted_log: Cell::new(false),
         }
@@ -369,7 +373,8 @@ impl Writer {
         if now < self.next_expiry.get() {
             return;
         }
-        let found = files::expire_foreign_logs(&self.shared.layout, clock);
+        let settled = now >= self.clock_settles;
+        let found = files::expire_foreign_logs(&self.shared.layout, clock, settled);
         let (changed, next) = found.unwrap_or_else(|error| {
             tracing::warn!(%error, "the logs that were set aside cannot be looked at");
             (false, None)

@@ -898,18 +898,29 @@ pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
 /// Only the clock of the computer says how long a log has been there, and that may have been
 /// wrong then or be wrong now: without a battery it begins far in the past, until the network
 /// corrects it. So a log that seems to come from the future, or to be older than
-/// [`BELIEVED_MS`], is not deleted. Its time begins again.
-pub(crate) fn expire_foreign_logs(layout: &Layout, now: i64) -> io::Result<(bool, Option<i64>)> {
+/// [`BELIEVED_MS`], is not deleted. Its time begins again. So it does if its last change is
+/// younger than the time in its name: nobody writes into it any more, so that time is wrong.
+///
+/// `settled`: the clock has had time to be corrected since the computer may have been started.
+/// Before that, a log from the future says that the clock is not right yet, and is left alone.
+/// Otherwise the seven days would begin again at every start, and never be over.
+pub(crate) fn expire_foreign_logs(
+    layout: &Layout,
+    now: i64,
+    settled: bool,
+) -> io::Result<(bool, Option<i64>)> {
     let logs = foreign_logs(layout)?;
     let mut changed = false;
     for (path, since) in parted(layout)? {
         let age = now.saturating_sub(since);
         let is_log = logs.iter().any(|log| log.path == path);
-        if is_log && (0..KEPT_ASIDE_MS).contains(&age) {
+        let written = modified_ms(&path).filter(|written| *written <= now);
+        let wrong = written.is_some_and(|written| written > since);
+        if is_log && !wrong && ((0..KEPT_ASIDE_MS).contains(&age) || (age < 0 && !settled)) {
             continue;
         }
         changed = true;
-        if is_log && !(0..=BELIEVED_MS).contains(&age) {
+        if is_log && (wrong || !(0..=BELIEVED_MS).contains(&age)) {
             let name = free_name(&layout.main(), now)?;
             rename_new(&path, &name)?;
             tracing::warn!(
@@ -1227,7 +1238,7 @@ mod tests {
             };
             let log = beside(&layout.main(), &format!("{FOREIGN}{since}{LOG}"));
             fs::write(&log, "a log")?;
-            let (_, next) = expire_foreign_logs(&layout, NOW)?;
+            let (_, next) = expire_foreign_logs(&layout, NOW, true)?;
             let left = foreign_logs(&layout)?;
             assert_eq!(left.is_empty(), deleted, "{since}");
             let Some(left) = left.first() else {
@@ -1241,12 +1252,71 @@ mod tests {
             );
             assert_eq!(next, Some(left.until_ms), "{since}");
             // By then it goes, and not a moment before.
-            expire_foreign_logs(&layout, left.until_ms - 1)?;
+            expire_foreign_logs(&layout, left.until_ms - 1, true)?;
             assert_eq!(foreign_logs(&layout)?.len(), 1, "{since}");
-            assert_eq!(expire_foreign_logs(&layout, left.until_ms)?, (true, None));
+            assert_eq!(
+                expire_foreign_logs(&layout, left.until_ms, true)?,
+                (true, None)
+            );
             assert_eq!(foreign_logs(&layout)?, [], "{since}");
         }
         Ok(())
+    }
+
+    /// A computer whose clock begins in the past at every start, and is right a minute later.
+    /// A log that it has set aside stays for seven days, however long the computer was off and
+    /// whenever the log was set aside, and then it goes.
+    #[test]
+    fn a_clock_that_begins_in_the_past_keeps_to_the_seven_days() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        // So late is the clock at a start, and was it when the log was set aside.
+        for late in [NOW, 400 * DAY, 20 * DAY, 10 * DAY, 2 * DAY] {
+            for wrong_then in [false, true] {
+                let case = format!("{} days late, then {wrong_then}", late / DAY);
+                let (root, layout) = one_directory()?;
+                let set_aside = if wrong_then { NOW - late } else { NOW };
+                let log = beside(&layout.main(), &format!("{FOREIGN}{set_aside}{LOG}"));
+                // The last change was written a moment before, with the right clock.
+                fs::write(&log, "a log")?;
+                date(&log, NOW - 1)?;
+                // Started every day, a little later each time.
+                for day in 0..7 {
+                    let now = NOW + day * (DAY + 1) + 1;
+                    for (clock, settled) in [(now - late, false), (now + 60_000, true)] {
+                        expire_foreign_logs(&layout, clock, settled)?;
+                        assert_eq!(foreign_logs(&layout)?.len(), 1, "{case}: day {day}");
+                    }
+                }
+                // It was set aside on the first day, and the clock was right a minute later.
+                let until = foreign_logs(&layout)?[0].until_ms;
+                assert!((until - NOW - 7 * DAY) < DAY / 2, "{case}: {until}");
+                let end = NOW + 7 * DAY + DAY / 2;
+                expire_foreign_logs(&layout, end - late, false)?;
+                expire_foreign_logs(&layout, end, true)?;
+                assert_eq!(foreign_logs(&layout)?, [], "{case}");
+                drop(root);
+            }
+        }
+        Ok(())
+    }
+
+    /// When a file was written last, by some clock.
+    fn date(path: &Path, at_ms: i64) -> io::Result<()> {
+        let since = Duration::from_millis(u64::try_from(at_ms).map_err(io::Error::other)?);
+        let file = File::options().write(true).open(path)?;
+        file.set_modified(std::time::UNIX_EPOCH + since)
+    }
+
+    fn one_directory() -> io::Result<(tempfile::TempDir, Layout)> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: store_logic::recovery::Copies::Snapshots,
+            with_contents: false,
+        };
+        Ok((root, layout))
     }
 
     #[test]

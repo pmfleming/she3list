@@ -326,12 +326,19 @@ it checks the file, or while it replaces it. This is what the store does about i
   name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
   early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
   true. Against that there would have to be a second clock that goes on while the computer is off.
-  A computer whose clock begins far in the past at every start, and is corrected later each time, never deletes a
-  log that was set aside. At each start the log comes from the future and gets the time of that start; after
-  the correction it seems older than thirty days and gets the right one. So its seven days begin again with
-  every start, and each start costs two renames and two warnings in the journal. Only if it then runs for seven
-  days without a break does the log go. The log cannot be lost by this: to rename it never replaces another
-  file, and whoever is killed meanwhile leaves it under one of the two names.
+  **A clock that begins in the past at every start**, and is corrected minutes later, neither deletes a log too early
+  nor keeps it for ever. Both happened until 2 January 2027. For the first hour of a process, a log that comes
+  from the future says that the clock is not right yet, and keeps its name and its time. (Before, its seven days
+  began again at every start and were over only if the computer ran for seven days without a break.) If the
+  clock is still behind after that hour, the time in the name is taken for the wrong one, and the days begin
+  again. And if the last change in a log is younger than the time in its name, the clock was behind when it was
+  set aside, because nobody writes into it after that: its seven days begin when the clock has passed that
+  change. (Before, a clock that was ten days behind had a log deleted minutes after it was set aside.)
+  What stays: a clock that begins where the computer was switched off, which is later than the last change. If
+  the log is set aside before the clock is corrected by seven to thirty days, it goes at the next look. And where
+  the clock is not corrected within the hour, the days begin again at every start, as before.
+  A log cannot be lost by its new name: that never replaces another file, and whoever is killed meanwhile
+  leaves it under one of the two.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
