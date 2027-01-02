@@ -236,7 +236,7 @@ answer. The README has the types and an example. How it was decided:
   find it sound and open it.
 - **It is checked once more before it is replaced**, and opened if nothing is wrong. This
   holds for an empty start as well: to throw away a sound database is not a recovery. If that
-  look finds something else than what was asked about, the answer is void and the new question is
+  look finds something else than what was asked about, the answer is void (`store.recovery.an_answer_is_for_its_problem`), and the new question is
   put: whoever gives a file up because the engine fails on it has not said so of a sound one
   whose log is missing. The report of a replacement says what the answer was for, so this holds
   for the process that finishes it after a kill as well. It compares more than the problem: that

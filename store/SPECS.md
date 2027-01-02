@@ -3,7 +3,7 @@
 **The contracts themselves are the `#[contract]` attributes in `logic/src/`.** They
 hold each promise, in plain words and in Lean, and `tv` reads nothing else. This
 page only says where to look and what changed since the first draft. If it
-disagrees with the code, the code is right. On 1 January 2027 all 43 are proved; the
+disagrees with the code, the code is right. On 2 January 2027 all 44 are proved; the
 proofs are in `proofs/StoreLogic`, at the root of the repository. For the state of each
 proof, ask the ledger:
 
@@ -41,6 +41,7 @@ tv explain <id>      one contract, its evidence and its history
 | `store.recovery.asked_is_waited_for` | `recovery::choice_now`, `open_action` | new |
 | `store.recovery.each_time_means_each_time` | `recovery::choice_now`, `on_damage`, `open_action` | new |
 | `store.recovery.a_choice_is_for_one_database` | `recovery::is_over` | new |
+| `store.recovery.an_answer_is_for_its_problem` | `recovery::carried_out` | new |
 | `store.recovery.deleted_as_laid_down` | `recovery::deletes` | new |
 | `store.recovery.done_as_told` | `recovery::deletes_now` | new |
 | `store.recovery.alarms_are_bounded` | `recovery::suspect` | STORE-RECOVERY-5 |
@@ -153,7 +154,23 @@ that. What a `COMMIT` writes goes into the log, and the log is a part of the dat
 "the file it was sent to was still the database afterwards" says both, and `in_place` in the statement
 is the answer for both files.
 
+## New on 2 January 2027
+
+- **`store.recovery.an_answer_is_for_its_problem`**: "An answer replaces a database that is still
+  there only if the last look finds the very problem that the person was asked about." The owner
+  wants it as a contract in these words. The code has done so since 1 January, but outside of this
+  crate, where no statement could speak of it. It is `carried_out` now, which has the last word
+  before anything is replaced, and the type `Diagnosis` came along. That names seven problems. Two
+  of them are one to a person (`Unclear`), that the engine fails on the file and that this process
+  finds damage which no check confirms, and the statement keeps them apart. An answer is every
+  choice but `Nothing`, so also one that an earlier process has written down. No other contract and
+  none of their functions changed.
+
+It has to be approved.
+
 ## What no contract covers
+
+That the last look was taken just before a replacement, and that `found` is what it has found.
 
 That the I/O layer asks these functions at the right moment and does what they say, that it
 compares the file and its log before and after a commit, that Turso keeps its promises, and that file locks

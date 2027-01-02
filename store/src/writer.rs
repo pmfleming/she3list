@@ -15,7 +15,7 @@ use crate::{
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
-    session::{self, Diagnosis, Finding, Wish},
+    session::{self, Finding, Wish},
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
@@ -33,7 +33,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Copies, Request, Suspicion, deletes, must_leave, suspect},
+    recovery::{Copies, Diagnosis, Request, Suspicion, deletes, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -319,7 +319,7 @@ impl Writer {
         }
         let broken = Broken {
             found_ms: self.asked_ms,
-            problem: finding.diagnosis.problem(),
+            problem: session::problem(finding.diagnosis),
             detail,
             last_write_ms: finding.last_write_ms,
             snapshot_ms,

@@ -28,8 +28,9 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        About, Action, Begun, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request,
-        Session, choice_now, deletes, deletes_now, engine_rule, is_over, on_damage, open_action,
+        About, Action, Begun, Check, Chosen, Copies, Damage, Diagnosis, EngineRule, MainFile,
+        Request, Session, carried_out, choice_now, deletes, deletes_now, engine_rule, is_over,
+        on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -410,22 +411,6 @@ pub(crate) struct NotOpened {
     pub(crate) finding: Option<Finding>,
 }
 
-/// What exactly a question is about. An answer is for this one alone: if the last look
-/// before anything is replaced finds another one, nobody has chosen anything for that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Diagnosis {
-    Missing,
-    Damaged,
-    /// The engine fails on the file every time.
-    EngineFails,
-    /// Every check is passed, and this process finds damage all the same.
-    Distrusted,
-    /// The log beside it belongs to another one, or to an earlier state of it.
-    ForeignLog,
-    MissingLog,
-    OtherEngine,
-}
-
 /// How the report of a replacement calls them.
 const DIAGNOSES: [(Diagnosis, &str); 7] = [
     (Diagnosis::Missing, "missing"),
@@ -437,17 +422,15 @@ const DIAGNOSES: [(Diagnosis, &str); 7] = [
     (Diagnosis::OtherEngine, "other engine"),
 ];
 
-impl Diagnosis {
-    /// How a person is told.
-    pub(crate) fn problem(self) -> Problem {
-        match self {
-            Self::Missing => Problem::Missing,
-            Self::Damaged => Problem::Damaged,
-            Self::EngineFails | Self::Distrusted => Problem::Unclear,
-            Self::ForeignLog => Problem::ForeignLog,
-            Self::MissingLog => Problem::MissingLog,
-            Self::OtherEngine => Problem::OtherEngine,
-        }
+/// How whoever is asked is told.
+pub(crate) fn problem(diagnosis: Diagnosis) -> Problem {
+    match diagnosis {
+        Diagnosis::Missing => Problem::Missing,
+        Diagnosis::Damaged => Problem::Damaged,
+        Diagnosis::EngineFails | Diagnosis::Distrusted => Problem::Unclear,
+        Diagnosis::ForeignLog => Problem::ForeignLog,
+        Diagnosis::MissingLog => Problem::MissingLog,
+        Diagnosis::OtherEngine => Problem::OtherEngine,
     }
 }
 
@@ -1015,7 +998,23 @@ pub(crate) fn open(
             }
             MainFile::Absent | MainFile::Present => {}
         }
-        let action = open_action(session, marker, file, check, chosen, damage);
+        let decided = open_action(session, marker, file, check, chosen, damage);
+        let there = files::present(&main)?;
+        if there && file == MainFile::Absent {
+            // It has come since the look, a moment ago.
+            return Err(NotOpened::new(Waiting::Opening, REPLACED));
+        }
+        let asked_about = choice.and_then(|choice| choice.answers);
+        let action = carried_out(decided, there, chosen, asked_about, diagnosis);
+        if action != decided {
+            // Whatever was chosen was for something else that was wrong with this database. It
+            // is still there, so nothing is lost by asking about what is wrong with it now.
+            tracing::info!(?diagnosis, "what was chosen was for another problem");
+            if let Some(begun) = Report::read(layout)? {
+                begun.take_back(layout)?;
+            }
+            chosen = Chosen::Keep;
+        }
         match action {
             Action::CheckFile => {
                 let started = Instant::now();
@@ -1193,19 +1192,6 @@ pub(crate) fn open(
                 container::create(layout)?;
                 judged = Sight::of(&main)?;
             }
-            // Whatever was chosen was for something else that was wrong with this database. It
-            // is still there, so nothing is lost by asking about what is wrong with it now.
-            Action::Restore | Action::StartEmpty
-                if chosen != Chosen::Nothing
-                    && files::present(&main)?
-                    && choice.and_then(|choice| choice.answers) != Some(diagnosis) =>
-            {
-                tracing::info!(?diagnosis, "what was chosen was for another problem");
-                if let Some(begun) = Report::read(layout)? {
-                    begun.take_back(layout)?;
-                }
-                chosen = Chosen::Keep;
-            }
             Action::Restore | Action::StartEmpty => {
                 let faults = &config.faults;
                 faults.replace(Fault::ReplaceBeforeReplacing, &main)?;
@@ -1247,7 +1233,7 @@ pub(crate) fn open(
             }
             Action::AwaitChoice => {
                 let passing = matches!(
-                    diagnosis.problem(),
+                    problem(diagnosis),
                     Problem::Unclear | Problem::ForeignLog | Problem::MissingLog
                 );
                 return Err(ask(
