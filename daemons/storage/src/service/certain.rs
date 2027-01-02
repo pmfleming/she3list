@@ -5,7 +5,7 @@ use super::tests::{
 };
 use super::{Course, Storage};
 use crate::{
-    model::{Kind, Policy, Snapshot, now},
+    model::{Config, Kind, Policy, Snapshot, now},
     state::{Kept, made as state},
 };
 use shelllist_daemon_core::{
@@ -311,6 +311,41 @@ async fn a_pin_that_is_a_link_is_kept_as_what_it_leads_to() {
     }
     storage.clean_at_the_end();
     assert!(artifact(&profile));
+}
+
+#[test]
+fn a_place_where_only_a_person_removes_is_in_no_place_where_the_daemon_does() {
+    let (_temp, config) = fixture();
+    let name = format!("claude-{}", rustix::process::getuid().as_raw());
+    let linked = config.home.join("linked");
+    std::os::unix::fs::symlink(&config.workspace_roots[0], &linked).unwrap();
+    let scratch = |place: &str| Config {
+        agent_scratch: Some(config.home.join(place).join(&name)),
+        ..config.clone()
+    };
+    assert!(scratch("elsewhere").validate().is_ok());
+    for place in [
+        "Projects",
+        "Projects/p/t",
+        "linked",
+        ".gradle/caches",
+        ".cargo",
+    ] {
+        let said = scratch(place).validate().unwrap_err().to_string();
+        assert!(said.contains("overlap"), "{place}: {said}");
+        assert!(Storage::new(scratch(place)).is_err(), "{place}");
+    }
+    // The other way round, and the state among what is cleaned.
+    let within = Config {
+        workspace_roots: vec![config.home.join("elsewhere").join(&name).join("work")],
+        ..scratch("elsewhere")
+    };
+    assert!(within.validate().is_err());
+    let state = Config {
+        state_directory: Some(config.home.join("Projects/state")),
+        ..config.clone()
+    };
+    assert!(state.validate().is_err());
 }
 
 #[test]

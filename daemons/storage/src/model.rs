@@ -1,5 +1,8 @@
 // What the daemon reckons with. The types that it also answers with are those of the api.
-use crate::units::{self, Membership, UnitScan};
+use crate::{
+    caches::RQLENS_HELPERS,
+    units::{self, Membership, UnitScan},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::socket::{Never, Refused};
@@ -101,7 +104,34 @@ impl Config {
                 .is_none_or(|path| path.is_absolute() && !has_parent_dir(path)),
             "Invalid state directory"
         );
+        self.apart()?;
         valid(&self.policy)
+    }
+    // A place has one rule. What only a person may remove is in no place where the daemon
+    // decides, nor the other way round, and the state is in none of them: neither as the
+    // paths are written, nor where they lead to now.
+    fn apart(&self) -> Result<()> {
+        let state = crate::state::directory(self);
+        let caches = crate::caches::SHARED_CACHES.map(|(suffix, _)| suffix);
+        let caches = caches.into_iter().chain([".cargo", RQLENS_HELPERS]);
+        let cleaned: Vec<_> = (self.workspace_roots.iter().cloned())
+            .chain(caches.map(|suffix| self.home.join(suffix)))
+            .collect();
+        let scratch = self.agent_scratch.iter();
+        let pairs = (scratch.clone().chain([&state]))
+            .flat_map(|one| cleaned.iter().map(move |other| (one, other)))
+            .chain(scratch.map(|root| (root, &state)));
+        let within = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        for (one, other) in pairs {
+            let led = |path: &Path| resolved(path).unwrap_or_else(|_| path.into());
+            ensure!(
+                !within(one, other) && !within(&led(one), &led(other)),
+                "{} and {} overlap: one of them has other rules for what may go",
+                one.display(),
+                other.display()
+            );
+        }
+        Ok(())
     }
     // Strictly inside a configured workspace root.
     pub(crate) fn in_workspace(&self, path: &Path) -> bool {
