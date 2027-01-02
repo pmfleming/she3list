@@ -7,6 +7,22 @@
   ...
 }:
 let
+  sources = pkgs.lib.fileset.unions [
+    ./Cargo.toml
+    ./.cargo/config.toml
+    ./build.rs
+    ./src
+    ./test_support
+    ./config
+    ./data
+    ./packaging/systemd/nm-daemon.service
+    ./tests/arguments.rs
+    ./tests/debug_logs.rs
+    ./tests/lost_bus.rs
+    ./tests/startup_signal.rs
+    ./tests/support
+    ../../api/nm
+  ];
   nmDaemon = buildRustPackage {
     pname = "nm-daemon";
     version = "0.1.0";
@@ -15,21 +31,7 @@ let
       "daemons/nm"
       "api/nm"
     ];
-    files = pkgs.lib.fileset.unions [
-      ./Cargo.toml
-      ./.cargo/config.toml
-      ./build.rs
-      ./src
-      ./test_support
-      ./config
-      ./data
-      ./packaging/systemd/nm-daemon.service
-      ./tests/arguments.rs
-      ./tests/debug_logs.rs
-      ./tests/lost_bus.rs
-      ./tests/startup_signal.rs
-      ../../api/nm
-    ];
+    files = sources;
     # Cargo reads .cargo/config.toml from the directory it is started in, which
     # here is the workspace root, so the serial test setting is repeated.
     checkFlags = [ "--test-threads=1" ];
@@ -59,6 +61,27 @@ let
       platforms = [ system ];
     };
   };
+  # What the tests in virtual machines ask the daemon with, over its socket.
+  testCaller = buildRustPackage {
+    pname = "nm-test-caller";
+    version = "0.1.0";
+    cargoPackages = [ "nm-daemon" ];
+    members = [
+      "daemons/nm"
+      "api/nm"
+    ];
+    files = sources;
+    # What the daemon is made of is built already.
+    inherit (nmDaemon) cargoArtifacts;
+    cargoBuildFlags = [
+      "--example"
+      "nm-test-caller"
+    ];
+    nativeBuildInputs = with pkgs; [ pkg-config ];
+    nativeCheckInputs = [ pkgs.dbus ];
+    doCheck = false;
+    installPhaseCommand = "install -Dm755 target/release/examples/nm-test-caller -t $out/bin";
+  };
   targets = {
     minimum =
       assert pkgs.lib.assertMsg (
@@ -78,6 +101,7 @@ let
             inherit
               self
               pkgs
+              testCaller
               target
               backend
               ;
@@ -110,7 +134,7 @@ in
       name = "nm-daemon-connect-parity-probe";
       runtimeInputs = [
         pkgs.coreutils
-        pkgs.jq
+        pkgs.gawk
         pkgs.networkmanager
         nmDaemon
       ];
@@ -148,10 +172,10 @@ in
         inherit pkgs;
         nmPackage = targets.${target};
         daemonPackage = self.packages.${system}.default;
+        inherit testCaller;
       };
     }) (builtins.attrNames targets))
     // {
-      compatibilityContract = import ./nix/tests/compatibility-contract.nix { inherit pkgs; };
       networkManagerModule = import ./nix/tests/networkmanager-module.nix { inherit self pkgs nixpkgs; };
       discoveryModule = let
         evaluate = settings: (nixpkgs.lib.nixosSystem {
@@ -173,7 +197,7 @@ in
       assert custom.networking.networkmanager.connectionConfig."connection.mdns" == -1;
       pkgs.runCommand "nm-discovery-module-contract" { } "touch $out";
       castPolicy = import ./nix/tests/cast-policy.nix { inherit self pkgs; };
-      enterprise = import ./nix/tests/enterprise.nix { inherit self pkgs; };
+      enterprise = import ./nix/tests/enterprise.nix { inherit self pkgs testCaller; };
       migration = import ./nix/tests/migration.nix { inherit self pkgs; };
       upgradePreflight = pkgs.runCommand "nm-upgrade-preflight-tests" { } ''
         mkdir -p tools/tests

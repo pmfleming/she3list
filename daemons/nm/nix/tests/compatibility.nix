@@ -4,6 +4,7 @@
   target,
   backend,
   nmPackage,
+  testCaller,
 }:
 let
   package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -38,9 +39,9 @@ pkgs.testers.runNixOSTest {
       package
       pkgs.hostapd
       pkgs.iw
-      pkgs.jq
       pkgs.nftables
       pkgs.python3
+      testCaller
     ];
     environment.etc."nm-test/secret-recovery.py".source = ./secret-recovery.py;
     environment.etc."nm-test/hostapd.conf".text = ''
@@ -57,19 +58,10 @@ pkgs.testers.runNixOSTest {
     systemd.tmpfiles.rules = [ "d /var/lib/iwd 0700 root root -" ];
     systemd.services.compat-test-ap.serviceConfig.ExecStart =
       "${pkgs.hostapd}/bin/hostapd /etc/nm-test/hostapd.conf";
-    # A persistent root test session: never use the host desktop/session bus.
-    systemd.services.compat-test-bus = {
-      wantedBy = [ "multi-user.target" ];
-      serviceConfig.ExecStart = "${pkgs.dbus}/bin/dbus-daemon --session --nofork --address=unix:path=/run/nm-test-session-bus";
-    };
     systemd.services.compat-test-daemon = {
       wantedBy = [ "multi-user.target" ];
-      after = [
-        "compat-test-bus.service"
-        "NetworkManager.service"
-      ];
+      after = [ "NetworkManager.service" ];
       environment = {
-        DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/nm-test-session-bus";
         XDG_RUNTIME_DIR = "/run/nm-compat-test";
         USER = "root";
         LOGNAME = "root";
@@ -83,38 +75,30 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import json, shlex
+    import shlex
 
     start_all()
     machine.wait_for_unit("NetworkManager.service")
     machine.succeed("NetworkManager --print-config | grep -Fx 'connection.mdns=0'")
     machine.wait_for_unit("compat-test-daemon.service")
     assert machine.succeed("stat -c '%u:%a' /run/nm-compat-test").strip() == "0:700"
-    machine.wait_until_succeeds("test -S /run/nm-compat-test/nm-daemon.sock")
+    # The socket is there before the daemon serves, so only an answer says that it does.
+    ask = "XDG_RUNTIME_DIR=/run/nm-compat-test nm-test-caller "
+    machine.wait_until_succeeds(ask + "registered")
     machine.wait_until_succeeds("test -e /sys/class/net/wlan1/phy80211")
     machine.succeed("nmcli radio wifi on; nmcli device set wlan0 managed yes; systemctl start compat-test-ap")
     # Avoid competing nmcli rescans during backend startup. A timed-out initial
     # backend scan may be retried once; the gate still requires strict success.
     for attempt in range(2):
-        code, output = machine.execute("nm-daemon --direct wifi scan --ifname wlan0 --strict --timeout 30", timeout=40)
+        code, output = machine.execute("nm-daemon --direct wifi scan --ifname wlan0 --strict --timeout 30 2>&1", timeout=40)
         if code == 0:
             break
-        assert json.loads(output)["error"]["code"] == "timeout", output
+        assert "It took too long." in output, output
     else:
         raise AssertionError("strict startup scan never completed: " + output)
     machine.wait_until_succeeds("nmcli -t -f SSID device wifi list ifname wlan0 --rescan no | grep -qx CAFE", timeout=30)
 
-    def call_command(method, params={}):
-        return ("busctl --address=unix:path=/run/nm-test-session-bus --json=short call "
-                "org.laufan.NmDaemon /org/laufan/NmDaemon org.laufan.NmDaemon2 Call ss "
-                + shlex.quote(method) + " " + shlex.quote(json.dumps(params)))
-
-    def call(method, params={}):
-        result = json.loads(json.loads(machine.succeed(call_command(method, params)))["data"][0])
-        assert result["ok"], result
-        return result["data"]
-
-    registered = call_command("wifi.secret.capabilities") + " | jq -er '.data[0] | fromjson | .data.secret_agent.registered == true'"
+    registered = ask + "registered | grep -q registered=true"
     machine.wait_until_succeeds(registered)
     daemon_pid = machine.succeed("systemctl show -p MainPID --value compat-test-daemon").strip()
 
@@ -132,16 +116,14 @@ pkgs.testers.runNixOSTest {
     def check_dns(expected6):
         # Real NM IP6Config exposes Nameservers (aay), not NameserverData.
         # Check the direct adapter AND the running daemon's status cache.
-        predicate = (
-            '.ok and .data.status.active and .data.status.device_iface == "wlan0"'
-            + ' and .data.status.ip4.dns == ' + json.dumps(dns4)
-            + ' and .data.status.ip6.dns == ' + json.dumps(expected6)
-        )
-        for command in [
-            "nm-daemon --direct wifi status",
-            call_command("wifi.status") + " | jq -r '.data[0]'",
-        ]:
-            machine.wait_until_succeeds(command + " | jq -e " + shlex.quote(predicate), timeout=15)
+        lines = ["Device: wlan0", "IPv4 DNS: " + ", ".join(dns4)]
+        direct = "nm-daemon --direct wifi status"
+        for line in lines + ["IPv6 DNS: " + ", ".join(expected6)] * bool(expected6):
+            machine.wait_until_succeeds(direct + " | grep -Fx " + shlex.quote(line), timeout=15)
+        if not expected6:
+            machine.wait_until_fails(direct + " | grep -q '^IPv6 DNS:'", timeout=15)
+        line = "ok active=true ip4=" + ",".join(dns4) + " ip6=" + ",".join(expected6)
+        machine.wait_until_succeeds(ask + "dns | grep -Fx " + shlex.quote(line), timeout=15)
         # Independently verify the effective backend data, not just our output.
         # nmcli -g uses tabular output: arrays are joined by " | ", not newlines.
         effective4 = machine.succeed("nmcli --escape no -g IP4.DNS device show wlan0").strip()
@@ -149,31 +131,20 @@ pkgs.testers.runNixOSTest {
         assert effective4 == " | ".join(dns4), (effective4, dns4)
         assert effective6 == " | ".join(expected6), (effective6, expected6)
 
-    request = {
-        "ssid": "CAFE", "ifname": "wlan0",
-        "key_mgmt": "wpa-psk", "connection_name": "compatibility-test",
-        "profile": {
-            "autoconnect": False,
-            "ipv4": {"method": "manual", "addresses": [{"address": "192.0.2.2", "prefix": 24}], "dns": dns4, "ignore_auto_dns": True},
-            "ipv6": {"method": "manual", "addresses": [{"address": "2001:db8:1::2", "prefix": 64}], "dns": dns6, "ignore_auto_dns": True},
-        },
-    }
-    machine.succeed("install -d -m700 /run/nm-test; printf %s " + shlex.quote(json.dumps({"target": request, "password": "ABCD1234"})) + " > /run/nm-test/request.json; chmod 600 /run/nm-test/request.json")
-    machine.succeed("nm-daemon --direct wifi connect-target < /run/nm-test/request.json", timeout=90)
+    # To the network CAFE, with the addresses and the DNS of above.
+    machine.succeed(ask + "connect personal", timeout=90)
     machine.succeed("nmcli -g GENERAL.STATE device show wlan0 | grep -q '^100 '")
     check_dns(dns6)
     profile = machine.succeed("nmcli -g GENERAL.CON-PATH connection show compatibility-test").strip()
-    payload = json.loads(machine.succeed("nm-daemon --direct wifi profile share " + profile))["data"]["payload"]
-    assert payload["qr_payload"] == "WIFI:T:WPA;S:CAFE;P:ABCD1234;;", payload
-    update = {**request["profile"], "metered": "auto", "mac_address_policy": "default", "send_hostname": True, "advanced": {"autoconnect_priority": -7}}
-    call("wifi.profile.operation", {"operation": "update", "path": profile, "settings": update})
+    shared = machine.succeed("nm-daemon --direct wifi profile share " + profile)
+    assert "QR text: WIFI:T:WPA;S:CAFE;P:ABCD1234;;" in shared.splitlines(), shared
+    machine.succeed(ask + "priority " + profile + " -7")
     assert machine.succeed("nmcli -g connection.autoconnect-priority connection show compatibility-test").strip() == "-7"
-    diagnosis = json.loads(machine.succeed("nm-daemon --direct debug diagnose --json"))
-    assert diagnosis["versions"]["running_networkmanager"] == "${nmPackage.version}", diagnosis["versions"]
-    assert diagnosis["versions"]["installed_nmcli"] == "${nmPackage.version}", diagnosis["versions"]
-    assert not diagnosis["versions"]["errors"]
-    capabilities = json.loads(machine.succeed("nm-daemon --direct hotspot capabilities"))
-    assert capabilities["ok"]
+    diagnosis = machine.succeed("nm-daemon --direct debug diagnose")
+    versions = "running NetworkManager: ${nmPackage.version}; installed nmcli: ${nmPackage.version}"
+    assert versions in diagnosis, diagnosis
+    assert "version warning:" not in diagnosis, diagnosis
+    machine.succeed("nm-daemon --direct hotspot capabilities")
 
     machine.wait_until_succeeds("nft list set inet nm_cast_policy wifi | grep -q wlan0")
     machine.fail("nft list set inet nm_cast_policy enabled | grep -q wlan0")
@@ -184,7 +155,7 @@ pkgs.testers.runNixOSTest {
     machine.sleep(3)
     machine.fail("systemctl is-active --quiet NetworkManager")
     machine.fail("nft list set inet nm_cast_policy enabled | grep -q wlan0")
-    assert not call("wifi.secret.capabilities")["secret_agent"]["registered"]
+    machine.succeed(ask + "registered | grep -q registered=false")
     machine.succeed("systemctl start NetworkManager")
     machine.wait_until_succeeds(registered)
     assert machine.succeed("systemctl show -p MainPID --value compat-test-daemon").strip() == daemon_pid
@@ -202,7 +173,7 @@ pkgs.testers.runNixOSTest {
         # Pending generic activation interruption, fresh prompt and deactivation.
         # IWD retains its own known-network secrets: do not pretend this fixture
         # certifies IWD's independent prompting/storage behavior.
-        machine.succeed("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/nm-test-session-bus python3 /etc/nm-test/secret-recovery.py", timeout=180)
+        machine.succeed("XDG_RUNTIME_DIR=/run/nm-compat-test python3 /etc/nm-test/secret-recovery.py", timeout=180)
         assert machine.succeed("systemctl show -p MainPID --value compat-test-daemon").strip() == daemon_pid
     machine.succeed("nmcli connection delete compatibility-test")
     machine.fail("nm-daemon --direct wifi profile share " + profile)

@@ -20,7 +20,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
 rustix = { version = "1", features = ["event", "fs", "process"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time", "process"] }
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
@@ -30,4 +30,10 @@ zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["io-std", "io-util"] }
 zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service", "tracing", "bus-impl", "p2p"] }
+
+# For the tests in virtual machines (nix/tests). It is no part of the package.
+[[example]]
+name = "nm-test-caller"
+path = "tests/support/vm_caller.rs"
