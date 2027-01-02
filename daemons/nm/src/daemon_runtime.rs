@@ -877,13 +877,13 @@ mod tests {
                 let fake = FakeNm::new([], false)?;
                 let runtime = DaemonRuntime::start(fake.nm, tokio::runtime::Handle::current())?;
                 let mut wrong = Vec::new();
-                for (first, second, asked, end) in [
-                    (person, time, (true, false), cancelled(false)),
-                    (person, gone, (true, false), cancelled(false)),
-                    (time, person, (true, true), cancelled(true)),
-                    (time, gone, (true, true), cancelled(true)),
-                    (gone, person, (false, false), ConnectStep::Lost),
-                    (gone, time, (false, false), ConnectStep::Lost),
+                for (first, others, asked, end) in [
+                    (person, [time, gone], (true, false), cancelled(false)),
+                    (person, [gone, time], (true, false), cancelled(false)),
+                    (time, [person, gone], (true, true), cancelled(true)),
+                    (time, [gone, person], (true, true), cancelled(true)),
+                    (gone, [person, time], (false, false), ConnectStep::Lost),
+                    (gone, [time, person], (false, false), ConnectStep::Lost),
                 ] {
                     let (release, wait) = mpsc::channel::<()>();
                     let id = runtime.start_connect(
@@ -900,23 +900,26 @@ mod tests {
                     wait_until(
                         || matches!(status(), RequestStatus::Running { revision, .. } if revision.get() == 2),
                     );
-                    first(&runtime, &id);
-                    second(&runtime, &id);
-                    let RequestStatus::Running {
-                        cancellation_requested,
-                        timed_out,
-                        ..
-                    } = status()
-                    else {
-                        panic!("{:?}", status())
-                    };
+                    let mut flags = Vec::new();
+                    for ask in [first].into_iter().chain(others) {
+                        ask(&runtime, &id);
+                        let RequestStatus::Running {
+                            cancellation_requested,
+                            timed_out,
+                            ..
+                        } = status()
+                        else {
+                            panic!("{:?}", status())
+                        };
+                        flags.push((cancellation_requested, timed_out));
+                    }
                     release.send(())?;
                     wait_until(|| matches!(status(), RequestStatus::Finished { .. }));
                     let RequestStatus::Finished { outcome, .. } = status() else {
                         unreachable!("it was seen just now")
                     };
-                    let told = ((cancellation_requested, timed_out), outcome.step);
-                    if told != (asked, end.clone()) {
+                    let told = (flags, outcome.step);
+                    if told != (vec![asked; 3], end.clone()) {
                         wrong.push(format!("{told:?} instead of {asked:?}, {end:?}"));
                     }
                 }

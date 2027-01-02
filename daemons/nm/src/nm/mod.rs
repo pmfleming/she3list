@@ -359,6 +359,28 @@ impl Nm {
         }
     }
 
+    /// Sets a property. A NetworkManager that stops takes none any more, and does not say why in
+    /// this answer. Its answer to a method does, so that is asked before a caller is told to wait
+    /// for the next one.
+    pub(super) fn set_property<T>(&self, of: &Proxy<'_>, name: &str, value: T) -> zbus::Result<()>
+    where
+        T: serde::Serialize + zbus::Type,
+    {
+        let Err(error) = of.set_property(name, value) else {
+            return Ok(());
+        };
+        if crate::error::takes_no_property(&error) {
+            let root = self.root_proxy();
+            let asked = root.call::<_, _, Vec<OwnedObjectPath>>("GetDevices", &());
+            if let Err(away) = asked.map(drop)
+                && crate::error::networkmanager_is_away(&away)
+            {
+                return Err(away);
+            }
+        }
+        Err(error.into())
+    }
+
     pub(super) fn settings_proxy(&self) -> Proxy<'static> {
         self.settings_proxy.clone()
     }

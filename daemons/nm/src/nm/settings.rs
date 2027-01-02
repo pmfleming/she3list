@@ -113,9 +113,13 @@ impl Nm {
     pub(crate) fn ensure_connection_deleted(&self, path: &str) -> Result<()> {
         let path = OwnedObjectPath::try_from(path).context("parse connection path")?;
         match self.delete_connection(&path) {
-            Err(error) if self.saved_connections()?.contains(&path) => Err(error),
+            Err(error) if self.has_connection(&path)? => Err(error),
             _ => Ok(()),
         }
+    }
+
+    pub(super) fn has_connection(&self, path: &OwnedObjectPath) -> Result<bool> {
+        Ok(self.saved_connections()?.contains(path))
     }
 
     pub(crate) fn set_connection_autoconnect_by_path(

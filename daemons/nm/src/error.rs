@@ -732,13 +732,26 @@ fn dbus_name_is_absence(name: &str) -> bool {
         )
 }
 
-/// Until it has gone, NetworkManager answers everything with this. The name alone is one that it
-/// has for anything else as well.
+/// Until it has gone, NetworkManager answers every method with this. The name alone is one that
+/// it has for anything else as well. What its properties are it still says, and to set one it has
+/// another no, see [`takes_no_property`].
 fn networkmanager_is_stopping(error: &zbus::Error) -> bool {
     let zbus::Error::FDO(error) = error else {
         return false;
     };
     matches!(&**error, zbus::fdo::Error::Failed(text) if text == "NetworkManager is exiting")
+}
+
+/// What NetworkManager answers to every change of a property once it is stopping. By itself this
+/// does not prove it.
+pub(crate) fn takes_no_property(error: &zbus::fdo::Error) -> bool {
+    matches!(error, zbus::fdo::Error::AuthFailed(text)
+        if text.starts_with("Cannot authenticate setting property "))
+}
+
+/// Whether NetworkManager is not there, or says that it is about to go.
+pub(crate) fn networkmanager_is_away(error: &zbus::Error) -> bool {
+    zbus_error_code(error, ErrorOperation::Status) == ErrorCode::NetworkmanagerUnavailable
 }
 
 fn dbus_name_is_absent_service(name: &str) -> bool {
@@ -762,6 +775,7 @@ pub(crate) fn had_ended(error: &zbus::Error) -> bool {
     dbus_error_name(error).as_deref() == Some("org.freedesktop.NetworkManager.ConnectionNotActive")
 }
 
+/// Each of these can only be a thing that has gone, so there is nothing to warn of.
 fn dbus_name_is_not_found(name: &str) -> bool {
     matches!(
         name,

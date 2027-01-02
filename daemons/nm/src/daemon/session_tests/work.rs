@@ -38,6 +38,7 @@ use crate::{
         peer::Watching,
         workflows::{ACTIVE, ACTIVE2, DEVICE, FakeNm, Outcome, PROFILE},
     },
+    variant::{owned_value, value_map},
 };
 
 const NOT_KNOWN: Refused<NoOperation> = Refused::Said(NoOperation::NotKnown);
@@ -143,6 +144,16 @@ fn a_connect_is_told_to_its_end_and_only_to_who_began_it() -> Result<()> {
     )
 }
 
+async fn start_hotspot(peer: &mut Peer) -> Result<()> {
+    let mut asked = peer
+        .ask::<StartHotspot>(&HotspotStartParams::default())
+        .await?;
+    asked.answer().await?.map_err(no)?;
+    let over = |now: &HotspotProgress| matches!(now, HotspotProgress::Started(_));
+    asked.then().until(over).await?;
+    Ok(())
+}
+
 /// It ended by itself in the moment before. That is what the person wanted, so it is no failure.
 #[test]
 fn what_has_just_ended_is_ended_already() -> Result<()> {
@@ -165,17 +176,89 @@ fn what_has_just_ended_is_ended_already() -> Result<()> {
 
             session.state().ends_by_itself = false;
             give::<Disconnect>(&mut peer, &()).await?;
-            let mut asked = peer
-                .ask::<StartHotspot>(&HotspotStartParams::default())
-                .await?;
-            asked.answer().await?.map_err(no)?;
-            let mut steps = asked.then();
-            let over = |now: &HotspotProgress| matches!(now, HotspotProgress::Started(_));
-            steps.until(over).await?;
+            start_hotspot(&mut peer).await?;
             session.state().ends_by_itself = true;
             let stopped = give::<StopHotspot>(&mut peer, &()).await?;
             assert_eq!(stopped.status, HotspotStopStatus::Noop);
             assert_eq!(session.state().deleted, 1, "its passphrase goes with it");
+            Ok(())
+        },
+    )
+}
+
+/// As long as the profile of a hotspot is there, and its passphrase in it, it is not taken away.
+#[test]
+fn a_hotspot_whose_profile_stays_is_not_told_as_stopped() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_hotspot_whose_profile_stays_is_not_told_as_stopped"
+        ),
+        with([Outcome::Connected, Outcome::Connected]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for ends_by_itself in [false, true] {
+                session.state().ends_by_itself = false;
+                start_hotspot(&mut peer).await?;
+                {
+                    let mut state = session.state();
+                    (state.keeps_profiles, state.ends_by_itself) = (true, ends_by_itself);
+                }
+                let told = peer.call::<StopHotspot>(&()).await?;
+                if told != Err(Refused::Said(Problem::NotAllowed)) {
+                    wrong.push(format!("ends by itself: {ends_by_itself}: {told:?}"));
+                }
+                assert_eq!(session.state().deleted, 0);
+                let mut state = session.state();
+                (state.keeps_profiles, state.current) = (false, None);
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
+            Ok(())
+        },
+    )
+}
+
+/// A hotspot that a person saved ends and stays saved. What is no hotspot goes on, also when the
+/// device was one a moment ago.
+#[test]
+fn a_profile_that_a_person_saved_is_not_taken_with_the_hotspot() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_profile_that_a_person_saved_is_not_taken_with_the_hotspot"
+        ),
+        with([]),
+        async |session| {
+            let mut peer = session.peer().await?;
+            let mut wrong = Vec::new();
+            for (mode, persist, status, ended) in [
+                (Some("ap"), None, HotspotStopStatus::Stopped, 1),
+                (Some("infrastructure"), None, HotspotStopStatus::Noop, 0),
+                // It is this where a profile does not say.
+                (None, None, HotspotStopStatus::Noop, 0),
+                // One that is used once.
+                (None, Some("volatile"), HotspotStopStatus::Noop, 0),
+            ] {
+                let mut wireless = value_map([("ssid", b"Example".to_vec().into())])?;
+                if let Some(mode) = mode {
+                    wireless.insert("mode".into(), owned_value(mode)?);
+                }
+                {
+                    let mut state = session.state();
+                    state.settings = [("802-11-wireless".to_owned(), wireless)].into();
+                    state.persist = persist.map(str::to_owned);
+                    (state.hotspot, state.current) = (true, Some(Outcome::Connected));
+                    state.deactivated.clear();
+                }
+                let told = give::<StopHotspot>(&mut peer, &()).await?;
+                let state = session.state();
+                let did = (told.status, state.deactivated.len(), state.deleted);
+                if did != (status, ended, 0) {
+                    wrong.push(format!("{mode:?}, {persist:?}: {did:?}"));
+                }
+            }
+            ensure!(wrong.is_empty(), "{wrong:#?}");
             Ok(())
         },
     )
@@ -236,6 +319,36 @@ fn a_scan_without_a_ready_device_says_so() -> Result<()> {
                 };
                 assert_eq!(why.why, Refused::Said(Problem::WifiUnavailable));
             }
+            Ok(())
+        },
+    )
+}
+
+/// NetworkManager does not scan again at once. The device is ready, so there was not time enough.
+#[test]
+fn a_scan_that_has_to_wait_too_long_has_timed_out() -> Result<()> {
+    session(
+        concat!(
+            module_path!(),
+            "::a_scan_that_has_to_wait_too_long_has_timed_out"
+        ),
+        with([]),
+        async |session| {
+            session.state().has_just_scanned = true;
+            let mut peer = session.peer().await?;
+            let params = ScanParams {
+                strict: true,
+                timeout: Some(1),
+                ..ScanParams::default()
+            };
+            let mut asked = peer.ask::<Scan>(&params).await?;
+            asked.answer().await?.map_err(no)?;
+            let over = |now: &ScanProgress| !matches!(now, ScanProgress::Scanning { .. });
+            let last = asked.then().until(over).await?;
+            let ScanProgress::Failed(why) = last else {
+                anyhow::bail!("{last:?}");
+            };
+            assert_eq!(why.why, Refused::Said(Problem::TimedOut));
             Ok(())
         },
     )

@@ -59,7 +59,8 @@ pub(crate) struct State {
     pub(crate) on_activate: Option<Arc<dyn Fn(ConnectionSettings) + Send + Sync>>,
     ap: String,
     pub(crate) rsn_flags: u32,
-    hotspot: bool,
+    /// The Wi-Fi device is an access point itself.
+    pub(crate) hotspot: bool,
     vpn: bool,
     pub(crate) settings: ConnectionSettings,
     /// Other profiles with the same settings, see [`FakeNm::save_profiles`].
@@ -77,6 +78,8 @@ pub(crate) struct State {
     pub(crate) scans: Option<bool>,
     /// The Wi-Fi device is not ready.
     pub(crate) unavailable: bool,
+    /// Somebody else has just let it scan, so it does not scan again yet.
+    pub(crate) has_just_scanned: bool,
     /// A connection ends by itself in the moment before it is asked to.
     pub(crate) ends_by_itself: bool,
     last_scan: i64,
@@ -93,10 +96,17 @@ pub(crate) struct State {
     pub(crate) cancelled_on_delete: bool,
     /// NetworkManager goes away in the same moment.
     pub(crate) gone_on_delete: bool,
+    /// This user may not delete a profile.
+    pub(crate) keeps_profiles: bool,
     /// How often the counters of the device are read, in milliseconds. 0 is never.
     pub(crate) refresh_rate: u32,
     /// This user may not change a radio.
     pub(crate) denied: bool,
+    /// It takes no change of a property any more, which is the first thing that it does when it
+    /// stops. To read one goes on.
+    pub(crate) no_sets: bool,
+    /// It stops, and has no answer to a method.
+    pub(crate) stopping: bool,
     wireless_enabled: bool,
     wwan_enabled: bool,
     /// Who registered as an agent for secrets.
@@ -123,9 +133,13 @@ impl State {
         path(ACTIVE)
     }
 
-    fn allowed(&self) -> zbus::fdo::Result<()> {
+    fn allowed(&self, property: &str) -> zbus::fdo::Result<()> {
         if self.denied {
             return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+        }
+        if self.no_sets {
+            let why = format!("Cannot authenticate setting property {property}");
+            return Err(zbus::fdo::Error::AuthFailed(why));
         }
         Ok(())
     }
@@ -225,6 +239,7 @@ impl FakeNm {
             connectivity_checks: 0,
             scans: None,
             unavailable: false,
+            has_just_scanned: false,
             ends_by_itself: false,
             last_scan: -1,
             captive: false,
@@ -234,8 +249,11 @@ impl FakeNm {
             unanswered: None,
             cancelled_on_delete: false,
             gone_on_delete: false,
+            keeps_profiles: false,
             refresh_rate: 0,
             denied: false,
+            no_sets: false,
+            stopping: false,
             wireless_enabled: true,
             wwan_enabled: false,
             agent: None,
@@ -298,8 +316,12 @@ impl CommandRunner for FakeCommands {
 struct Manager(Arc<Mutex<State>>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl Manager {
-    fn get_devices(&self) -> Vec<OwnedObjectPath> {
-        vec![path(DEVICE)]
+    fn get_devices(&self) -> zbus::fdo::Result<Vec<OwnedObjectPath>> {
+        if self.0.lock().unwrap().stopping {
+            let why = "NetworkManager is exiting";
+            return Err(zbus::fdo::Error::Failed(why.into()));
+        }
+        Ok(vec![path(DEVICE)])
     }
     fn check_connectivity(&self) -> u32 {
         self.0.lock().unwrap().connectivity_checks += 1;
@@ -345,7 +367,7 @@ impl Manager {
     #[zbus(property)]
     fn set_wireless_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
         let mut state = self.0.lock().unwrap();
-        state.allowed()?;
+        state.allowed("WirelessEnabled")?;
         state.wireless_enabled = enabled;
         Ok(())
     }
@@ -356,7 +378,7 @@ impl Manager {
     #[zbus(property)]
     fn set_wwan_enabled(&self, enabled: bool) -> zbus::fdo::Result<()> {
         let mut state = self.0.lock().unwrap();
-        state.allowed()?;
+        state.allowed("WwanEnabled")?;
         state.wwan_enabled = enabled;
         Ok(())
     }
@@ -503,11 +525,15 @@ impl Profile {
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn unsaved(&self) -> bool {
-        false
+        self.flags() != 0
     }
+    /// Not saved and volatile, as the one who made it wanted, or none.
     #[zbus(property(emits_changed_signal = "false"))]
     fn flags(&self) -> u32 {
-        0
+        match self.0.lock().unwrap().persist.as_deref() {
+            Some("volatile") => 0x1 | 0x4,
+            _ => 0,
+        }
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn filename(&self) -> &str {
@@ -542,9 +568,12 @@ impl Profile {
             "Agent-owned secrets are not visible through profile GetSecrets".into(),
         ))
     }
-    async fn delete(&self, #[zbus(connection)] bus: &zbus::Connection) {
+    async fn delete(&self, #[zbus(connection)] bus: &zbus::Connection) -> zbus::fdo::Result<()> {
         let is_gone = {
             let mut state = self.0.lock().unwrap();
+            if state.keeps_profiles {
+                return Err(zbus::fdo::Error::AccessDenied("not for this user".into()));
+            }
             state.deleted += 1;
             state.settings.clear();
             if state.cancelled_on_delete {
@@ -555,6 +584,7 @@ impl Profile {
         if is_gone {
             bus.release_name(crate::nm::NM_DEST).await.unwrap();
         }
+        Ok(())
     }
 }
 struct Device(Arc<Mutex<State>>);
@@ -623,6 +653,11 @@ impl Wireless {
             if state.unavailable {
                 return Err(No::NotAllowed(
                     "Scanning not allowed while unavailable".into(),
+                ));
+            }
+            if state.has_just_scanned {
+                return Err(No::NotAllowed(
+                    "Scanning not allowed immediately following previous scan".into(),
                 ));
             }
             match state.scans {
