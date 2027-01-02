@@ -119,7 +119,11 @@ fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) 
         if !file.open {
             problems.push(format!("worker {worker} cannot be opened: {}", file.detail));
         }
-        let expect = Expect::Everything { lost: None };
+        // A worker that was killed, or ended, before it had heard of the recovery has not
+        // written down what that may have cost it. The store's own report has it.
+        let report = file.last_recovery.as_ref().filter(|_| hurt);
+        let lost = report.map(|it| (it.restored_from_ms.unwrap_or(i64::MIN), it.at_ms));
+        let expect = Expect::Everything { lost };
         let name = format!("file of worker {worker}");
         judge_file(
             options,
