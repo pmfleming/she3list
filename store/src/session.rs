@@ -520,7 +520,8 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
 ///
 /// It also says which database that was, and which log lay beside it. As long as
 /// that log is there it stays so, whatever takes the place of the database
-/// (`log_of`).
+/// (`log_of`). If the log goes, the database that was there first stays written down: that
+/// another one was copied over it says that the log was not the one of this.
 pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<()> {
     let asked = &layout.asked();
     let log = log_beside(layout);
@@ -528,8 +529,11 @@ pub(crate) fn note_question(layout: &Layout, about: Option<Mark>) -> io::Result<
     if there && files::read_line(asked, "log")? == log {
         return Ok(());
     }
+    let first = files::read_line::<Mark>(asked, "file")?.filter(|first| {
+        log.is_none() && about.is_some_and(|about| about.identity == first.identity)
+    });
     let mut lines = vec![("at_ms", files::now_ms().to_string())];
-    lines.extend(about.map(|about| ("file", about.to_string())));
+    lines.extend((first.or(about)).map(|about| ("file", about.to_string())));
     lines.extend(log.map(|log| ("log", log.to_string())));
     match files::write_record(asked, &lines) {
         // The question itself is written down already.
@@ -1598,6 +1602,36 @@ mod tests {
             copies: Copies::Snapshots,
             with_contents: false,
         }
+    }
+
+    /// A backup is copied over a damaged database, and the log of the old one is removed just
+    /// after the store has looked and before it writes down what it asks. The log is not missing:
+    /// it was that of the old database.
+    #[test]
+    fn a_log_that_goes_before_the_question_is_noted_is_not_missed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = layout(root.path());
+        let now = || Mark::of(&layout.main()).ok_or(io::ErrorKind::NotFound);
+        let write = |path: &Path, text: &str| {
+            std::fs::write(path, text)?;
+            files::private_file(path, Create::IfMissing).map(drop)
+        };
+        write(&layout.main(), "damaged")?;
+        write(&layout.log(), "its log")?;
+        let known = [
+            ("file", now()?.identity.to_string()),
+            ("log", Identity::of(&layout.log())?.to_string()),
+        ];
+        files::write_record(&layout.engine(), &known)?;
+        note_question(&layout, Some(now()?))?;
+
+        write(&layout.main(), "a longer backup")?;
+        let log = log_of(&layout, now()?)?;
+        assert!(matches!(log, LogBeside::Strange { .. }));
+        std::fs::remove_file(layout.log())?;
+        note_question(&layout, Some(now()?))?;
+        assert!(matches!(log_of(&layout, now()?)?, LogBeside::Fits));
+        Ok(())
     }
 
     /// What was chosen and moved is known even if the clock was not.
