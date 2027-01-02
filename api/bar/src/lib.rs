@@ -45,6 +45,20 @@
 //! state is [`Published`](published::Published) with its number. What a method answers has no
 //! number and is never newer than what the stream tells.
 //!
+//! Take every state as all there is, and never work out what changed from two of them. What a
+//! caller that is slower than the changes hears:
+//!
+//! - **Most streams tell only the newest state.** A state between is left out, and nobody says so:
+//!   a gap in the numbers is no loss, because the state after it is whole.
+//! - **Three streams tell every step**, because the steps themselves are shown:
+//!   [`BatteryChanged`](power::battery::BatteryChanged),
+//!   [`PowerSleepChanged`](power::sleep::PowerSleepChanged) and
+//!   [`HardwareChanged`](status::HardwareChanged). There a step is left out only with
+//!   [`Missed`](shelllist_daemon_core::socket::Event::Missed), and only when a caller is more than
+//!   128 steps behind.
+//! - **Any stream says `Missed`** when a caller has too much unread. The whole state as it is now
+//!   comes next, so there is nothing to ask for.
+//!
 //! # Changing a message
 //!
 //! Change the type. The daemons and their callers are always one build, and two builds that meet

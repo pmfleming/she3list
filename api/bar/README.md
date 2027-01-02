@@ -32,6 +32,13 @@ has one `declare_api!` for what one part of its daemon answers, with a number fo
 other one of the crate has. The words of a launch that `app-daemon` also keeps, such as `Lease`, are
 in `workspace_wire` of `shelllist-daemon-core`.
 
+## What a slow caller hears
+
+Of most streams only the newest state: a gap in the `revision` is no loss. `battery.changed`,
+`power-sleep.changed` and `osd-hardware.changed` tell every step, and say `Missed` when one is left
+out. Any stream says `Missed` to a caller with too much unread, and then the whole state comes. The
+rule is in the section "State" of [`src/lib.rs`](src/lib.rs).
+
 ## The tests
 
 Every module has `examples` with a message of every kind and everything optional in it. The

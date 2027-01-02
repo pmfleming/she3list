@@ -150,9 +150,8 @@ the session starts it.
 has a `publication`, an `epoch` and a `revision`: a higher revision of the same epoch is newer, and
 another epoch is another start of the daemon. What a method answers has none, because it is what
 this one call did and not what there is now. A state that is equal to the one before is not told. A
-watch begins with the whole state. Of the battery, of sleep and of the lights of the keyboard every
-step is told, and a caller that is too slow hears how many it has missed; of the others it gets the
-newest.
+watch begins with the whole state. What a caller hears that is slower than the changes is in
+[`api/bar`](../../api/bar/README.md#what-a-slow-caller-hears): a gap in the revision is no loss.
 
 When what observes a state has stopped, the state says so with `available` and `error`, and stays so
 until the daemon is started again.

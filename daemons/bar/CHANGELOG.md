@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Say in `api/bar` what a slow caller hears: of most streams only the newest state, of the battery, of
+  sleep and of the lights of the keyboard every step or `Missed`.
+
 - End `compositor-daemon` when one of its monitors has failed, so that it is started again. It chooses no
   display profile before it knows the power and the lid, says so when it cannot learn them, and
   waits at its end for what becomes of a workspace that is being closed.

@@ -437,6 +437,7 @@ shelllist_daemon_core::declare_api! {
         }
     }
     streams {
+        /// Every step is told to a caller that keeps up: the phases of a charge are shown.
         BatteryChanged {
             name: "battery.changed", state: Published<BatteryState>, handler: battery_changed,
             example: Published::example(examples::battery()),

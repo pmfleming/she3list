@@ -1,7 +1,11 @@
 //! What the callers of a daemon are told, as they read it.
-use bar_api::power::{
-    battery::{BatteryChanged, BatteryState},
-    profile::{PowerProfileChanged, PowerProfileState},
+use bar_api::{
+    power::{
+        battery::{BatteryChanged, BatteryState},
+        profile::{PowerProfileChanged, PowerProfileState},
+        sleep::PowerSleepChanged,
+    },
+    status::HardwareChanged,
 };
 use futures::{FutureExt as _, StreamExt as _};
 use shelllist_daemon_core::{
@@ -97,6 +101,24 @@ async fn a_slow_listener_hears_what_it_has_missed() {
     };
     assert_eq!(&*state.profile, "power-saver");
     assert!(profiles.next().now_or_never().is_none());
+}
+
+/// `bar-api` names these three to those who write a panel. Of all others a state can be left out
+/// without a word.
+#[test]
+fn three_streams_tell_every_step() {
+    let store = StateStore::default();
+    let every = store
+        .feeds
+        .iter()
+        .filter(|(_, feed)| feed.tells_every_step());
+    let every: Vec<_> = every.map(|(name, _)| *name).collect();
+    let named = [
+        BatteryChanged::NAME,
+        HardwareChanged::NAME,
+        PowerSleepChanged::NAME,
+    ];
+    assert_eq!(every, named);
 }
 
 /// What nobody listened to is counted and not told later: who comes now begins with the newest

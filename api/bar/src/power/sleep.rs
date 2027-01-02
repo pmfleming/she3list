@@ -319,6 +319,7 @@ shelllist_daemon_core::declare_api! {
         }
     }
     streams {
+        /// Every step is told to a caller that keeps up: the phases on the way to sleep are shown.
         PowerSleepChanged {
             name: "power-sleep.changed", state: Published<PowerSleepState>,
             handler: power_sleep_changed, example: Published::example(examples::power_sleep()),

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publication {
     pub epoch: String,
-    /// It counts the states of this stream from 1, also those that nobody was told of.
+    /// It counts the states of this stream from 1, also those that nobody was told of. So a gap is
+    /// no loss: see [the crate](crate#state).
     pub revision: u64,
 }
 

@@ -11,7 +11,9 @@ keyboard holds the token of their demand, and lets go of it when it ends.
   caller, because the steps themselves matter: the phases of an operation, a key that was pressed.
   One that is slower than that hears how many it has missed, and then goes on.
 * The other streams are complete states where only the newest counts. A slow caller gets that one,
-  and a state between is no loss.
+  and a state between is no loss. Nobody tells of it, so the numbers have a gap.
+* A connection keeps 16 events of a watch, and 4 MiB of them, for a caller that does not read. Beyond
+  that the caller hears how many it has missed, of whatever stream, and then the whole state.
 * A state is written once for all who watch it, and not at all while nobody does.
 * There is no order between streams. Within one, the first state comes before its changes.
 

@@ -140,6 +140,11 @@ pub(super) struct Feed {
 }
 
 impl Feed {
+    #[cfg(test)]
+    pub(super) const fn tells_every_step(&self) -> bool {
+        matches!(self.channel, Channel::Every(_))
+    }
+
     /// Call it while nobody else can read or change the snapshot.
     pub(super) fn tell(
         &self,
