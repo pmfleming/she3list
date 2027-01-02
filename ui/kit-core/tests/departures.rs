@@ -1257,6 +1257,32 @@ fn a_hand_that_goes_on_after_its_edit_was_saved_is_not_told() {
     }
 }
 
+/// Two states have a field of the same name. A draft waits behind the log, and there
+/// the same field is open with another draft when the first comes back. The second
+/// gives way: the panel hears that it is lost, and Escape gives what the field holds.
+#[test]
+fn a_draft_that_gives_way_to_one_that_waited_is_told() {
+    let draw = |state: StateId| {
+        let mut view = empty();
+        if state.0 < 3 {
+            view.fields = vec![holding(64 + state.0)];
+        }
+        view
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    assert_eq!(e.state(), StateId(2));
+    turn(&mut e, 3, press(), &draw);
+    turn(&mut e, 3, typing(67), &draw);
+    let told = turn(&mut e, 4, key(Key::F(1)), &draw);
+    assert_eq!(e.state(), StateId(1));
+    assert!(told.contains(&Effect::DraftLost(FIELD)), "{told:?}");
+    assert_eq!(shown_and_before(&e), (Some(text(66)), Some(text(65))));
+    turn(&mut e, 5, key(Key::Escape), &draw);
+    assert_eq!((shown(&e), e.edit()), (Some(text(65)), None));
+}
+
 // ---- where nobody else keeps a draft, the panel hears of it ----
 
 /// A question that Escape leads out of, to a state.
