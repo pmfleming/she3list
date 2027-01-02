@@ -22,6 +22,17 @@ mod persistence;
 const REGISTRY_VERSION: u8 = 1;
 const EPHEMERAL_LIMIT: usize = 4096;
 
+/// What the daemon knows of a device and the keyring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyNote {
+    /// The keyring has an account key of it.
+    HasOne,
+    /// It has none: the keyring was open and had none, or the device is new and had no time to
+    /// get one.
+    HasNone,
+    NotKnown,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct RememberedPresentation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,10 +67,13 @@ struct RegistryFile {
     ephemeral: HashMap<String, (String, Instant)>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     presentations: HashMap<String, RememberedPresentation>,
-    /// The opaque keys of the devices that have an account key in the keyring, as far as the
-    /// daemon knows. Of the account key itself nothing is here.
+    /// The opaque keys of the devices that have an account key in the keyring. Of the account
+    /// key itself nothing is here.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     with_account_key: BTreeSet<String>,
+    /// Those that have none. Of a remembered device that is in neither, nothing is known.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    without_account_key: BTreeSet<String>,
 }
 
 /// Stable opaque device identities and remembered presentation metadata.
@@ -161,6 +175,8 @@ impl DeviceIdentityRegistry {
         let key = state.device_key(&identity);
         if state.ephemeral.remove(&identity).is_some() {
             state.devices.insert(identity, key.clone());
+            // The key was made a moment ago, so the keyring has nothing under it.
+            state.note(&key, KeyNote::HasNone);
             self.persist(&state);
         }
         key
@@ -197,32 +213,41 @@ impl DeviceIdentityRegistry {
         state.devices.retain(|_, key| key != device_key);
         state.ephemeral.retain(|_, (key, _)| key != device_key);
         let changed = state.presentations.remove(device_key).is_some()
-            | state.with_account_key.remove(device_key);
+            | state.with_account_key.remove(device_key)
+            | state.without_account_key.remove(device_key);
         self.persist_if(changed || state.devices.len() != known, &state);
     }
 
     /// Whether the keyring has an account key of this device, as far as the daemon knows: also
     /// while the keyring cannot be asked, and also after a restart.
-    pub(crate) fn has_key(&self, device_key: &str) -> bool {
-        self.state().with_account_key.contains(device_key)
+    pub(crate) fn key_note(&self, device_key: &str) -> KeyNote {
+        let state = self.state();
+        if state.with_account_key.contains(device_key) {
+            return KeyNote::HasOne;
+        }
+        // One that is not remembered got its opaque key from this daemon.
+        let old = state.devices.values().any(|it| it == device_key);
+        if old && !state.without_account_key.contains(device_key) {
+            return KeyNote::NotKnown;
+        }
+        KeyNote::HasNone
     }
 
     /// After [`Self::flush`] the next daemon knows it too.
-    pub(crate) fn note_key(&self, device_key: &str, has_one: bool) {
+    pub(crate) fn note_key(&self, device_key: &str, note: KeyNote) {
         let mut state = self.state();
-        let changed = if has_one {
-            state.with_account_key.insert(device_key.to_owned())
-        } else {
-            state.with_account_key.remove(device_key)
-        };
+        let changed = state.note(device_key, note);
         self.persist_if(changed, &state);
     }
 
     /// The same for all at once, as an open keyring has them.
     pub(crate) fn note_keys(&self, devices: BTreeSet<String>) {
         let mut state = self.state();
-        let changed = state.with_account_key != devices;
+        let known = state.devices.values();
+        let without = known.filter(|it| !devices.contains(*it)).cloned().collect();
+        let changed = state.with_account_key != devices || state.without_account_key != without;
         state.with_account_key = devices;
+        state.without_account_key = without;
         self.persist_if(changed, &state);
     }
 
@@ -246,6 +271,7 @@ impl DeviceIdentityRegistry {
                 devices: state.devices.clone(),
                 presentations: state.presentations.clone(),
                 with_account_key: state.with_account_key.clone(),
+                without_account_key: state.without_account_key.clone(),
                 ephemeral: HashMap::new(),
             });
         }
@@ -253,6 +279,21 @@ impl DeviceIdentityRegistry {
 }
 
 impl RegistryFile {
+    /// Whether something is different then.
+    fn note(&mut self, device_key: &str, note: KeyNote) -> bool {
+        let (with, without) = (&mut self.with_account_key, &mut self.without_account_key);
+        let set = |set: &mut BTreeSet<String>, there: bool| {
+            if there {
+                set.insert(device_key.to_owned())
+            } else {
+                set.remove(device_key)
+            }
+        };
+        // Only of a remembered device is it remembered that it has none.
+        let remembered = self.devices.values().any(|it| it == device_key);
+        set(with, note == KeyNote::HasOne) | set(without, note == KeyNote::HasNone && remembered)
+    }
+
     fn device_identity(&self, adapter: &str, address: Address) -> String {
         let stable = self.adapters.get(adapter).map_or(adapter, String::as_str);
         format!("{stable}:{address}")
@@ -389,7 +430,7 @@ mod tests {
 
     use bt_api::model::Battery;
 
-    use super::DeviceIdentityRegistry;
+    use super::{DeviceIdentityRegistry, KeyNote};
 
     fn component_battery(component: &str, percentage: u8) -> Vec<Battery> {
         vec![Battery {
@@ -495,16 +536,17 @@ mod tests {
         let registry = DeviceIdentityRegistry::load(path.clone()).unwrap();
         let address = "AA:BB:CC:DD:EE:FF".parse().unwrap();
         assert_eq!(registry.device_key("hci0", address), "device-lantern");
-        registry.note_key("device-lantern", true);
+        assert_eq!(registry.key_note("device-lantern"), KeyNote::NotKnown);
+        registry.note_key("device-lantern", KeyNote::HasOne);
         registry.keep("device-lantern").unwrap();
         let now = fs::read_to_string(&path).unwrap();
         assert!(!now.contains("owed") && !now.contains("device-gone"));
         // That a device has a key is known to the next daemon, until the device goes.
         drop(registry);
         let registry = DeviceIdentityRegistry::load(path).unwrap();
-        assert!(registry.has_key("device-lantern"));
+        assert_eq!(registry.key_note("device-lantern"), KeyNote::HasOne);
         registry.forget_device("device-lantern");
-        assert!(!registry.has_key("device-lantern"));
+        assert_eq!(registry.key_note("device-lantern"), KeyNote::HasNone);
     }
 
     /// Whoever saves something under a key has it on the disk first.

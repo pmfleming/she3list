@@ -35,15 +35,18 @@ use futures::{Stream, StreamExt, stream};
 use shelllist_daemon_core::socket::{Answer, Refused, Secret, Unknown};
 use shelllist_daemon_tokio::frames::{refusal, say};
 use tokio::{
-    sync::{broadcast, watch},
+    sync::{Notify, broadcast, watch},
     time::Instant,
 };
 use zbus::{
-    Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Variant,
-    message::Type as MessageType,
+    Connection, DBusError, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant,
+    Variant, message::Type as MessageType,
 };
 
-use crate::{identity::DeviceIdentityRegistry, task::Stopping};
+use crate::{
+    identity::{DeviceIdentityRegistry, KeyNote},
+    task::Stopping,
+};
 
 const SERVICE: &str = "org.freedesktop.secrets";
 const ROOT: &str = "/org/freedesktop/secrets";
@@ -131,6 +134,8 @@ pub(crate) struct Keyring {
     between_looks: Duration,
     /// There is one, and it did not answer.
     unanswered: AtomicBool,
+    /// Somebody else than [`Self::watch`] has found that.
+    now_unanswered: Notify,
     changes: broadcast::Sender<()>,
 }
 
@@ -215,6 +220,7 @@ impl Keyring {
             window_limit: WINDOW_LIMIT,
             between_looks: WAIT,
             unanswered: AtomicBool::new(false),
+            now_unanswered: Notify::new(),
             changes,
         }
     }
@@ -275,6 +281,8 @@ impl Keyring {
                     // Whoever went away is not called back: that would start it again.
                     self.look(false).await;
                 }
+                // The wait is shorter from now on.
+                () = self.now_unanswered.notified() => {}
                 () = tokio::time::sleep(again) => {
                     if self.seen() != Seen::Open {
                         self.look(false).await;
@@ -313,6 +321,18 @@ impl Keyring {
             self.identities.note_keys(keys.keys().cloned().collect());
         }
         self.found(found);
+    }
+
+    /// What went wrong may be true for all that is asked, and then the state says so. One that did
+    /// not answer since then is not asked once more now.
+    async fn look_after_a_failure(&self, line: &mut Line, since: Instant) {
+        if since.elapsed() < LIMIT {
+            return self.look_with(line, false).await;
+        }
+        self.unanswered.store(true, Ordering::Relaxed);
+        self.now_unanswered.notify_one();
+        line.session = None;
+        self.found(Found::Away);
     }
 
     fn found(&self, found: Found) {
@@ -495,13 +515,17 @@ impl Keyring {
         );
         let mut line = self.line.lock().await;
         // First: a key that nobody remembers would stay behind when its device goes.
-        self.identities.note_key(device_key, true);
+        let before = self.identities.key_note(device_key);
+        self.identities.note_key(device_key, KeyNote::HasOne);
         if let Err(error) = self.identities.flush().await {
             tracing::warn!(error = %format!("{error:#}"), "cannot save that a device has a key");
         }
-        let saved = within(line.create(device_key, &key)).await;
+        let (since, mut unsure) = (Instant::now(), false);
+        let saved = within(line.create(device_key, &key, &mut unsure)).await;
         if let Err(error) = saved {
-            self.look_with(&mut line, false).await;
+            let note = if unsure { KeyNote::NotKnown } else { before };
+            self.identities.note_key(device_key, note);
+            self.look_after_a_failure(&mut line, since).await;
             return Err(error.context("save a key of Fast Pair in the keyring"));
         }
         let mut held = self.held();
@@ -516,25 +540,26 @@ impl Keyring {
     /// key go together: as long as the key cannot be deleted, the device has to stay.
     ///
     /// This is the one place that says for which devices a keyring is waited for that cannot be
-    /// asked: for those that have a key as far as the daemon knows, and for those that the
-    /// keyring finds something for, as it can also while it is locked. That it finds nothing is
-    /// no proof: some find nothing at all while they are locked. All others can go, whatever the
-    /// keyring does.
+    /// asked: for all but those that are known to have no key, see [`KeyNote`]. If one of those
+    /// has something in the keyring all the same, it waits too. Some keyrings find nothing at all
+    /// while they are locked, so to find nothing then is no proof.
     ///
     /// # Errors
-    /// The device has a key that was not deleted, and why: [`Trouble::KeyringLocked`],
+    /// The device has a key that was not deleted, or may have one, and why: [`Trouble::KeyringLocked`],
     /// [`Trouble::KeyringAway`] or [`Trouble::KeyLocked`].
     pub(crate) async fn forget(&self, device_key: &str) -> Result<()> {
         let mut line = self.line.lock().await;
-        let mut has_one = self.identities.has_key(device_key);
-        let deleted = within(line.delete(device_key, &mut has_one)).await;
+        let mut may_have_one = self.identities.key_note(device_key) != KeyNote::HasNone;
+        let since = Instant::now();
+        let deleted = within(line.delete(device_key, &mut may_have_one)).await;
         if let Err(error) = deleted {
-            if has_one {
+            self.look_after_a_failure(&mut line, since).await;
+            if may_have_one {
                 return Err(error.context("delete the key of a device from the keyring"));
             }
             tracing::debug!(error = %format!("{error:#}"), "the keyring was not asked for a key that nobody knows of");
         }
-        self.identities.note_key(device_key, false);
+        self.identities.note_key(device_key, KeyNote::HasNone);
         let had = self.held().keys.remove(device_key).is_some();
         if had {
             let _ = self.changes.send(());
@@ -569,10 +594,11 @@ async fn owners(bus: &Connection) -> Result<impl Stream<Item = ()> + use<>> {
         .map(drop))
 }
 
+/// # Errors
+/// Also if it takes too long: a keyring that does not answer is as good as none.
 async fn within<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(LIMIT, work)
-        .await
-        .context("the keyring takes too long")?
+    let done = tokio::time::timeout(LIMIT, work).await;
+    done.unwrap_or_else(|_| Err(say(Trouble::KeyringAway, "the keyring takes too long")))
 }
 
 fn attributes(device_key: Option<&str>) -> HashMap<&str, &str> {
@@ -580,20 +606,48 @@ fn attributes(device_key: Option<&str>) -> HashMap<&str, &str> {
     [Some(SCHEMA), device].into_iter().flatten().collect()
 }
 
+/// What D-Bus says for a service that is not there, or that went away before it answered.
+const NOT_THERE: [&str; 3] = [
+    "org.freedesktop.DBus.Error.NoReply",
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+];
+
+/// `None`: it came from no service.
+fn name_of(error: &zbus::Error) -> Option<String> {
+    match error {
+        zbus::Error::MethodError(name, ..) => Some(name.to_string()),
+        // Those that D-Bus itself has.
+        zbus::Error::FDO(error) => Some(error.name().to_string()),
+        _ => None,
+    }
+}
+
+/// Whether the keyring may have done it: nobody answered.
+fn is_unsure(error: &zbus::Error) -> bool {
+    name_of(error).is_none_or(|name| NOT_THERE.contains(&&*name))
+}
+
 /// How it went wrong. What the keyring says itself is not kept, not even the name of its error.
 fn went_wrong(method: &str, error: &zbus::Error) -> anyhow::Error {
-    let how = match error {
-        zbus::Error::MethodError(name, ..) => match name.as_str() {
-            IS_LOCKED => return say(Trouble::KeyringLocked, "the keyring is locked"),
-            "org.freedesktop.DBus.Error.NoReply"
-            | "org.freedesktop.DBus.Error.ServiceUnknown"
-            | "org.freedesktop.DBus.Error.NameHasNoOwner" => "went away",
+    let how = match name_of(error).as_deref() {
+        Some(IS_LOCKED) => return say(Trouble::KeyringLocked, "the keyring is locked"),
+        Some(name) if NOT_THERE.contains(&name) => {
+            return say(
+                Trouble::KeyringAway,
+                format!("{method}: the keyring went away"),
+            );
+        }
+        None => {
+            let why = format!("{method}: the keyring could not be reached");
+            return say(Trouble::KeyringAway, why);
+        }
+        Some(
             "org.freedesktop.DBus.Error.UnknownObject"
             | "org.freedesktop.DBus.Error.UnknownInterface"
-            | "org.freedesktop.DBus.Error.UnknownMethod" => "has no such thing",
-            _ => "refused",
-        },
-        _ => "could not be reached",
+            | "org.freedesktop.DBus.Error.UnknownMethod",
+        ) => "has no such thing",
+        Some(_) => "refused",
     };
     anyhow!("{method}: the keyring {how}")
 }
@@ -663,18 +717,25 @@ impl Line {
         Ok((prompt.as_str() != NONE).then_some((session, prompt)))
     }
 
-    async fn create(&mut self, device_key: &str, key: &AccountKey) -> Result<()> {
-        self.needed().await?.create(device_key, key).await
+    /// `unsure`: it failed, and the keyring may have the key all the same.
+    async fn create(
+        &mut self,
+        device_key: &str,
+        key: &AccountKey,
+        unsure: &mut bool,
+    ) -> Result<()> {
+        let session = self.needed().await?;
+        session.create(device_key, key, unsure).await
     }
 
-    /// Sets `has_one` when the keyring has something for this device.
-    async fn delete(&mut self, device_key: &str, has_one: &mut bool) -> Result<()> {
+    /// Sets `may_have_one` when the keyring has something for this device.
+    async fn delete(&mut self, device_key: &str, may_have_one: &mut bool) -> Result<()> {
         let session = self.needed().await?;
         let collection = session.collection().await?;
         let collection =
             collection.ok_or_else(|| say(Trouble::KeyringAway, "the keyring has no place"))?;
         let places = session.places(&collection, Some(device_key)).await?;
-        *has_one |= !places.is_empty();
+        *may_have_one |= !places.is_empty();
         if session.is_locked(&collection).await? {
             return Err(say(Trouble::KeyringLocked, "the keyring is locked"));
         }
@@ -690,25 +751,37 @@ impl Line {
     }
 }
 
+fn answer<R>(method: &str, reply: &zbus::Message) -> Result<R>
+where
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+{
+    let value = reply.body().deserialize();
+    value.map_err(|_| anyhow!("the answer of the keyring to {method} is not what it should be"))
+}
+
 impl Session {
     async fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B) -> Result<R>
     where
         B: serde::Serialize + zbus::DynamicType + Sync,
         R: for<'d> zbus::wire::DynamicDeserialize<'d>,
     {
-        let called = self
-            .bus
-            .call_method(
-                Some(self.owner.as_str()),
-                path,
-                Some(interface),
-                method,
-                body,
-            )
-            .await;
-        let reply = called.map_err(|error| went_wrong(method, &error))?;
-        let value = reply.body().deserialize();
-        value.map_err(|_| anyhow!("the answer of the keyring to {method} is not what it should be"))
+        let called = self.asked(path, interface, method, body).await;
+        answer(method, &called.map_err(|error| went_wrong(method, &error))?)
+    }
+
+    async fn asked<B>(
+        &self,
+        path: &str,
+        interface: &str,
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<zbus::Message>
+    where
+        B: serde::Serialize + zbus::DynamicType + Sync,
+    {
+        let (owner, interface) = (Some(self.owner.as_str()), Some(interface));
+        let called = self.bus.call_method(owner, path, interface, method, body);
+        called.await
     }
 
     async fn property(&self, path: &str, interface: &str, name: &str) -> Result<OwnedVariant> {
@@ -830,7 +903,7 @@ impl Session {
         Ok(secrets.collect())
     }
 
-    async fn create(&self, device_key: &str, key: &AccountKey) -> Result<()> {
+    async fn create(&self, device_key: &str, key: &AccountKey, unsure: &mut bool) -> Result<()> {
         let collection = self.collection().await?;
         let collection =
             collection.ok_or_else(|| say(Trouble::KeyringAway, "the keyring has no place"))?;
@@ -854,14 +927,12 @@ impl Session {
         );
         // `true`: in place of the one with the same attributes.
         let body = &(properties, secret, true);
-        let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = self
-            .call(
-                collection.as_str(),
-                COLLECTION_INTERFACE,
-                "CreateItem",
-                body,
-            )
-            .await?;
+        let (path, method) = (collection.as_str(), "CreateItem");
+        *unsure = true;
+        let created = self.asked(path, COLLECTION_INTERFACE, method, body).await;
+        *unsure = created.as_ref().is_err_and(is_unsure);
+        let created = created.map_err(|error| went_wrong(method, &error))?;
+        let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = answer(method, &created)?;
         self.unasked(&prompt).await
     }
 

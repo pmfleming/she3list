@@ -90,7 +90,7 @@ not in the database. In memory there is a copy for as long as the keyring is ope
 | The keyring is | What the daemon does |
 |---|---|
 | open | It finds its keys there, saves new ones, and deletes the one of a device that is removed. |
-| locked or away | It says so, in `Snapshot::keyring` and in the journal. Everything that needs no key goes on. A device that has a key is not removed. One that is there and does not answer counts as away, and is asked again after a second. |
+| locked or away | It says so, in `Snapshot::keyring` and in the journal. Everything that needs no key goes on. A device that has a key, or may have one, is not removed. A keyring that is there and does not answer within five seconds counts as away, and is asked again after a second. |
 
 * **Giving a device a key waits for the keyring**, in the stage `WaitingForKeyring`, for as long
   as the minute after the pairing lasts. Until the keyring is open the device gets nothing: it
@@ -100,12 +100,15 @@ not in the database. In memory there is a copy for as long as the keyring is ope
   the device. If the key cannot be deleted, that is refused as `KeyringLocked`, `KeyringAway` or
   `KeyLocked`. Nothing is changed then and nothing is remembered for later: the person opens the
   keyring (`OpenKeyring`) and tries again.
-* **Only a device that has a key waits for the keyring.** All others can be removed whatever the
-  keyring does. A device has one if the daemon knows of it: in `device-identities.json` it notes
-  beside the opaque key of a device *that* it has an account key, and never the key itself. It
-  also has one if the keyring finds something for it, which most can do while they are locked.
-  That a locked one finds nothing is no proof, because some find nothing at all then. The rule is
-  in one place, `Keyring::forget`.
+* **Only a device that is known to have no key can go without the keyring.** In
+  `device-identities.json` the daemon notes beside the opaque key of a device *that* it has an
+  account key, or that it has none, and never the key itself. That it has none is known when the
+  keyring was open and had none, or when the device is new here. If there is neither note, as in
+  a file from before there were two, nothing is known, and the device waits for the keyring as
+  if it had a key. It also does if the keyring finds something for it, which most can do while
+  they are locked. That a locked one finds nothing is no proof, because some find nothing at all
+  then. If a key could not be saved, the note is again what it was, or "not known" if the
+  keyring may have it all the same. The rule is in one place, `Keyring::forget`.
 * **A device can be left without its key:** the key is deleted, and then BlueZ refuses to remove
   the device, or the removal is given up. It is paired as before and works, but for what needs
   the key. `FastPairFeatures::provisioning` says `NotJustPaired` of it, or `NoMetadata` if the
@@ -262,7 +265,7 @@ The others are leftovers of our own, each with the job it goes with.
 | What | Where | Goes with |
 |---|---|---|
 | The policies, and the state from before the last stop (`management-policy.json`, `device-policy.json`, `runtime-state.json`) | `management.rs`, through `state.rs` | job 12, state into the store |
-| The opaque keys of the devices, what is remembered of them, and which of them have an account key in the keyring (`device-identities.json`) | `identity/persistence.rs`, through `state.rs` | job 12, state into the store |
+| The opaque keys of the devices, what is remembered of them, and which of them have an account key in the keyring or are known to have none (`device-identities.json`) | `identity/persistence.rs`, through `state.rs` | job 12, state into the store |
 | The models that whoever runs the machine trusts (`/etc/bluetooth/fast-pair-models.json`) | `fast_pair/metadata.rs` | stays: a person writes it |
 | The default endpoints in the metadata of PipeWire | `audio.rs` | stays: PipeWire has them so |
 

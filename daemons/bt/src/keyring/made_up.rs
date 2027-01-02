@@ -72,6 +72,8 @@ pub struct Kept {
     pub goes: bool,
     /// It finds nothing while it is locked.
     pub blind: bool,
+    /// It saves, and never says so.
+    pub mute: bool,
     /// How long it takes to say which collection is the default.
     pub slow: Duration,
     sessions: Vec<String>,
@@ -358,6 +360,9 @@ impl Collection {
             kept.put(attributes.into_iter().collect(), secret.2, self.1)
         };
         self.0.show(connection, number).await;
+        if self.0.kept().mute {
+            std::future::pending::<()>().await;
+        }
         Ok((self.0.kept().place(number), path("/")))
     }
 

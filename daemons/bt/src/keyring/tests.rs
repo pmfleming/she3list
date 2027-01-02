@@ -2,7 +2,11 @@ use super::{
     AccountKey, KEY_TYPE, Kept, Keyring, LIMIT,
     made_up::{Owner, Store},
 };
-use crate::{identity::DeviceIdentityRegistry, task::Stopping, test_bus::Bus};
+use crate::{
+    identity::{DeviceIdentityRegistry, KeyNote},
+    task::Stopping,
+    test_bus::Bus,
+};
 use bt_api::{
     model::Keyring as Seen,
     refusals::{NotOpened, Trouble},
@@ -324,7 +328,7 @@ async fn only_a_device_with_a_key_waits_for_the_keyring_to_go() {
     rig.keyring.forget("keyboard").await.unwrap();
 
     // A daemon that never saw it open finds it all the same.
-    rig.identities.note_key("lantern", false);
+    rig.identities.note_key("lantern", KeyNote::HasNone);
     rig.store.kept().blind = false;
     let locked = rig.keyring.forget("lantern").await;
     assert_eq!(said(locked), Trouble::KeyringLocked);
@@ -333,11 +337,11 @@ async fn only_a_device_with_a_key_waits_for_the_keyring_to_go() {
     rig.nobody_was_asked();
 
     // What the keyring has lost holds up nobody.
-    rig.identities.note_key("lantern", true);
+    rig.identities.note_key("lantern", KeyNote::HasOne);
     rig.store.kept().items.clear();
     rig.store.kept().locked = false;
     rig.keyring.look(false).await;
-    assert!(!rig.identities.has_key("lantern"));
+    assert_eq!(rig.identities.key_note("lantern"), KeyNote::HasNone);
 }
 
 /// Where it would open a window, it is as good as locked. The window does not come.
@@ -509,4 +513,64 @@ async fn several_keys_or_a_locked_one_are_no_key() {
     rig.store.lock_only("device", "speaker", false);
     rig.keyring.forget("speaker").await.unwrap();
     assert!(rig.kept_for("speaker").is_empty());
+}
+
+/// There is one, and it does not answer: that is as good as none, and the state says so too.
+#[tokio::test]
+async fn a_keyring_that_is_too_slow_is_away() {
+    let mut rig = Rig::new();
+    rig.store.put(&[SCHEMA, ("device", "lantern")], &bytes(1));
+    let _service = rig.serve().await;
+    rig.watch().await;
+    rig.is(Seen::Open).await;
+    rig.store.kept().slow = LIMIT + Duration::from_secs(1);
+    let (forgotten, saved) = tokio::join!(
+        rig.keyring.forget("lantern"),
+        rig.keyring.save("speaker", key(2))
+    );
+    assert_eq!(said(forgotten), Trouble::KeyringAway);
+    assert_eq!(said(saved), Trouble::KeyringAway);
+    assert_eq!(rig.keyring.seen(), Seen::Away);
+    assert_eq!(rig.kept_for("lantern"), [bytes(1)]);
+
+    rig.store.kept().slow = Duration::ZERO;
+    rig.is(Seen::Open).await;
+    rig.keyring.forget("lantern").await.unwrap();
+    assert!(rig.kept_for("lantern").is_empty());
+}
+
+/// That a device is to have a key is noted before the keyring has it. If the keyring does not
+/// take it, the device has none and waits for nobody.
+#[tokio::test]
+async fn a_key_that_was_not_saved_holds_up_nobody() {
+    let mut rig = Rig::new();
+    let service = rig.serve().await;
+    rig.watch().await;
+    rig.is(Seen::Open).await;
+    // It was locked just now, and has not said so yet.
+    rig.store.kept().locked = true;
+    let saved = rig.keyring.save("lantern", key(1)).await;
+    assert_eq!(said(saved), Trouble::KeyringLocked);
+    rig.keyring.forget("lantern").await.unwrap();
+
+    // It has the key, and did not say so. So nobody knows.
+    {
+        let mut kept = rig.store.kept();
+        (kept.locked, kept.mute) = (false, true);
+    }
+    rig.store.say(&service).await;
+    rig.is(Seen::Open).await;
+    let address = "02:00:00:00:00:02".parse().unwrap();
+    let speaker = rig.identities.promote_device("hci0", address);
+    let (keyring, store) = (Arc::clone(&rig.keyring), rig.store.clone());
+    let (device, before) = (speaker.clone(), store.done("CreateItem"));
+    let saving = tokio::spawn(async move { keyring.save(&device, key(2)).await });
+    while store.done("CreateItem") == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    service.close().await.unwrap();
+    saving.await.unwrap().unwrap_err();
+    rig.is(Seen::Away).await;
+    let forgotten = rig.keyring.forget(&speaker).await;
+    assert_eq!(said(forgotten), Trouble::KeyringAway);
 }
