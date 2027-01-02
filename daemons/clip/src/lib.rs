@@ -1,10 +1,10 @@
 //! The clip daemon as a library: [`run`] is the whole daemon, `main.rs` the program around it.
 mod actions;
 mod config;
-#[cfg(test)]
-mod frontend_contract;
 mod history_search;
 mod owned;
+mod program;
+mod refusals;
 mod wayland_io;
 #[cfg(test)]
 mod wayland_test_server;

@@ -86,8 +86,9 @@ develop .#clip` adds the desktop programs for clip's live acceptance runs.
 ## Moving a daemon to the binary socket
 
 `app` was moved first, then `nm`, `storage`, which had no socket before and is smaller, `update`,
-which shows a daemon that also talks to programs of root, and the five daemons of `bar`. [The steps
-and the traps](../framework/docs/move-to-the-socket.md) are with the framework.
+which shows a daemon that also talks to programs of root, `clip`, and the five daemons of the
+session of `bar`. [The steps and the traps](../framework/docs/move-to-the-socket.md) are with the
+framework.
 
 ## When a daemon ends with an error
 
@@ -108,9 +109,9 @@ RestartMaxDelaySec=30
 
 The last two need systemd 254. A service that is stopped, or that ends without an error, stays
 down until it is started, or called over D-Bus if it has a file for that. `app-daemon`,
-`nm-daemon`, `storage-daemon`, `update-daemon` and the daemons of the bar have none, apart from
-`notification-daemon`: only the session starts them. Somebody who calls or starts a service while
-it waits does not wait with it: systemd starts it at once.
+`clip-daemon`, `nm-daemon`, `storage-daemon`, `update-daemon` and the daemons of the bar have none,
+apart from `notification-daemon`: only the session starts them. Somebody who calls or starts a
+service while it waits does not wait with it: systemd starts it at once.
 
 systemd counts the restarts until the service is stopped, started by hand after a stop, or
 `systemctl --user reset-failed` is used. A long healthy run does not set the count back: after

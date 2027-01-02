@@ -247,6 +247,7 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
 | Preferences that another version of the engine wrote | `…::preferences_of_another_engine_wait_for_the_person` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time`, `…::a_history_on_a_bad_disk_is_kept_also_if_an_old_log_is_found_first` |
 | A history that was replaced and is damaged again, within seven days and later | `…::a_history_that_was_replaced_and_is_damaged_again` |
+| A log is deleted, and then the history cannot be opened for a reason that is no question | `…::a_deleted_log_is_told_while_the_history_cannot_be_opened` |
 | The two rates: no gap, no second point, the same energy over the whole time | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_somebody_watches_it` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
@@ -285,6 +286,22 @@ database. Measuring goes on, and nothing is recorded: the history has a gap ther
   graphs. A file that another version of the engine wrote is still given up after ten minutes.
 - **A log that is not the history's own does not hold it up.** The history goes on at once, and the
   daemon says where the log lies. The store keeps it for seven days.
+- **A history whose damage the store itself finds is given up** and begins empty.
+- **A second damage within seven days of a replacement: wait.** The new history is kept, and comes back
+  when the disk can read it.
+
+What the daemon and the store do about a second damage, by who finds it:
+
+| Who finds it | When | Left to show | What happens |
+|---|---|---|---|
+| The store itself, and no question is open | at any time | any | It begins empty in the same look. Only if the new file fails in that look as well, there is a question, and then the daemon waits. |
+| A look after an answer about a log | never replaced, or more than seven days ago | any | The daemon begins empty at once. |
+| A look after an answer about a log | within seven days | the last write is less than seven days old | The history is kept. The daemon has the store look again every ten minutes, until seven days after the last write. |
+| A look after an answer about a log | within seven days | the last write is seven days old or more | The daemon begins empty at once. |
+
+The first row is with the owner (2 January 2027): within seven days of a replacement the first of the
+two decisions says what the row says, and the second says to wait. Until that is decided it stays as
+it is.
 
 ## Decided by the owner (1 January 2027)
 

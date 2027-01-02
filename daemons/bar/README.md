@@ -190,7 +190,6 @@ No message between the daemons and their callers. What they read and write besid
 | The name of a default device | `bar-audio-native` | stays: PipeWire gives it so |
 | What the web says: the forecast, places, the title of a video, where a network is | `activity/weather.rs`, `activity/place_search.rs`, `media/youtube.rs`, `bar-location-daemon` | stays: the services answer so |
 | What SwayNC says of itself | `activity/notifications/swaync.rs` | stays: SwayNC prints it so |
-| The request to the clipboard | `activity/notifications/context_actions.rs` | job 6, when `clip` moves |
 | What the location service says on the system bus, and its public file | `timezone.rs`, `bar-location-daemon` | the move of the system side |
 | The fields of an entry, of a receipt, of a place and of its forecast | `activity/agenda_store`, `activity/location_store.rs` | job 12, state into the store |
 | The fingerprint and the size of an entry, which are those of its JSON in the store | `activity/agenda.rs`, `activity/agenda_adapter.rs`, `activity/agenda_service.rs` | job 12, state into the store |

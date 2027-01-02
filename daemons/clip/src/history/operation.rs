@@ -19,7 +19,7 @@ use tokio::{
 use crate::{
     backend::{BackendResult, operation_error},
     editor::ImageEditorCommand,
-    model::{OperationResult, status},
+    model::{OperationKind, OperationResult, OperationStatus, operation},
 };
 
 pub(super) struct Operations {
@@ -73,7 +73,6 @@ impl OperationState {
 
 struct OperationTask {
     initial: OperationResult,
-    action: &'static str,
     control: Arc<OperationControl>,
     handle: JoinHandle<()>,
     files: Vec<PathBuf>,
@@ -92,7 +91,7 @@ fn remove_files(paths: &[PathBuf]) {
 }
 
 pub(super) struct OperationCompletion {
-    pub status: &'static str,
+    pub status: OperationStatus,
     pub message: String,
     pub warning: Option<String>,
 }
@@ -142,20 +141,20 @@ impl Operations {
         self.events.subscribe()
     }
 
-    pub fn contains(&self, action: &str) -> BackendResult<bool> {
+    pub fn contains(&self, kind: OperationKind) -> BackendResult<bool> {
         let state = self.active()?;
-        Ok(state.active.values().any(|task| task.action == action)
+        Ok(state.active.values().any(|task| task.initial.kind == kind)
             || state
                 .cancelling
                 .values()
-                .any(|(result, _)| result.action == action))
+                .any(|(result, _)| result.kind == kind))
     }
 
     // Callers hold the backend operation gate across staging and launch. The
     // start barrier guarantees registration and the started event precede work.
     pub fn launch<W, A>(
         self: &Arc<Self>,
-        action: &'static str,
+        kind: OperationKind,
         message: &str,
         files: Vec<PathBuf>,
         work: impl FnOnce(Arc<OperationControl>) -> W + Send + 'static,
@@ -166,15 +165,15 @@ impl Operations {
         A: Future<Output = ()> + Send + 'static,
     {
         let mut active = self.active().inspect_err(|_| remove_files(&files))?;
-        let mut operation = crate::model::completed(action, message);
-        operation.status = status::STARTED.into();
+        let mut operation = crate::model::completed(kind, message);
+        operation.status = OperationStatus::Started;
         let id = operation.id.clone();
         let control = Arc::new(OperationControl::default());
         let guard = control.clone();
         let operations = self.clone();
         let (start, ready) = oneshot::channel();
         let handle = tokio::spawn(async move {
-            if let Some(event) = operations.complete((id, action), ready, guard, work).await {
+            if let Some(event) = operations.complete((id, kind), ready, guard, work).await {
                 after(event).await;
             }
         });
@@ -182,7 +181,6 @@ impl Operations {
             operation.id.clone(),
             OperationTask {
                 initial: operation.clone(),
-                action,
                 control,
                 handle,
                 files,
@@ -200,7 +198,7 @@ impl Operations {
     // terminal event and remove staged files. Publish before waking waiters.
     async fn complete<W>(
         &self,
-        (id, action): (String, &'static str),
+        (id, kind): (String, OperationKind),
         ready: oneshot::Receiver<()>,
         control: Arc<OperationControl>,
         work: impl FnOnce(Arc<OperationControl>) -> W,
@@ -216,18 +214,11 @@ impl Operations {
             state.active.remove(&id)?;
             let event = match result {
                 Ok(completion) => {
-                    let mut event = OperationResult::with_id(
-                        id,
-                        action,
-                        completion.status,
-                        &completion.message,
-                    );
+                    let mut event = operation(id, kind, completion.status, completion.message);
                     event.warning = completion.warning;
                     event
                 }
-                Err(error) => {
-                    OperationResult::with_id(id, action, status::FAILED, &error.to_string())
-                }
+                Err(error) => operation(id, kind, OperationStatus::Failed, error.to_string()),
             };
             state.retain(event.clone());
             let _ = self.events.send(event.clone());
@@ -271,12 +262,12 @@ impl Operations {
         task.handle.abort();
         let _ = (&mut task.handle).await;
         let control = task.control.clone();
-        let action = task.action;
+        let kind = task.initial.kind;
         drop(task);
-        let event = OperationResult::with_id(
-            id.to_owned(),
-            action,
-            status::CANCELLED,
+        let event = operation(
+            id.clone(),
+            kind,
+            OperationStatus::Cancelled,
             "Image operation cancelled",
         );
         let mut state = self.active()?;
@@ -387,13 +378,16 @@ impl OperationControl {
 }
 
 #[cfg(test)]
+const ANNOTATE: OperationKind = OperationKind::Entry(crate::model::EntryAction::Annotate);
+
+#[cfg(test)]
 impl super::HistoryBackend {
     pub(crate) fn test_operation(
         &self,
         finish: oneshot::Receiver<bool>,
     ) -> BackendResult<OperationResult> {
         self.operations.launch(
-            "annotate",
+            ANNOTATE,
             "Started",
             vec![],
             move |_| async move {
@@ -401,7 +395,7 @@ impl super::HistoryBackend {
                     return Err(operation_error("Injected failure"));
                 }
                 Ok(OperationCompletion {
-                    status: "completed",
+                    status: OperationStatus::Completed,
                     message: "Done".into(),
                     warning: None,
                 })
@@ -413,7 +407,7 @@ impl super::HistoryBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{OperationCompletion, Operations};
+    use super::{ANNOTATE, OperationCompletion, OperationStatus, Operations};
     use std::{fs, sync::Arc, time::Duration};
 
     #[tokio::test]
@@ -427,7 +421,7 @@ mod tests {
             let (started, running) = tokio::sync::oneshot::channel();
             let operation = operations
                 .launch(
-                    "annotate",
+                    ANNOTATE,
                     "Started",
                     vec![staged.clone()],
                     move |_| async move {
@@ -437,18 +431,18 @@ mod tests {
                     |_| async {},
                 )
                 .unwrap();
-            assert_eq!(events.try_recv().unwrap().status, "started");
+            assert_eq!(events.try_recv().unwrap().status, OperationStatus::Started);
             if start_first {
                 running.await.unwrap();
             }
             assert!(operations.cancel(&operation.id).await.unwrap());
             assert!(!operations.cancel(&operation.id).await.unwrap());
             let event = events.try_recv().unwrap();
-            assert_eq!(event.status, "cancelled");
+            assert_eq!(event.status, OperationStatus::Cancelled);
             assert_eq!(event.id, operation.id);
             assert!(events.try_recv().is_err());
             assert!(!staged.exists());
-            assert!(!operations.contains("annotate").unwrap());
+            assert!(!operations.contains(ANNOTATE).unwrap());
         }
     }
 
@@ -463,7 +457,7 @@ mod tests {
         let (entered, running) = tokio::sync::oneshot::channel();
         let operation = operations
             .launch(
-                "annotate",
+                ANNOTATE,
                 "Started",
                 vec![staged.clone()],
                 move |control| async move {
@@ -475,7 +469,7 @@ mod tests {
                     .await
                     .unwrap();
                     Ok(OperationCompletion {
-                        status: "completed",
+                        status: OperationStatus::Completed,
                         message: "Committed".into(),
                         warning: Some("Publication failed".into()),
                     })
@@ -483,7 +477,7 @@ mod tests {
                 |_| async {},
             )
             .unwrap();
-        assert_eq!(events.try_recv().unwrap().status, "started");
+        assert_eq!(events.try_recv().unwrap().status, OperationStatus::Started);
         running.await.unwrap();
         assert!(!operations.cancel(&operation.id).await.unwrap());
         assert!(operations.active_ids().unwrap().contains(&operation.id));
@@ -496,7 +490,7 @@ mod tests {
         release.send(()).unwrap();
         cleanup.await.unwrap().unwrap();
         let event = events.try_recv().unwrap();
-        assert_eq!(event.status, "completed");
+        assert_eq!(event.status, OperationStatus::Completed);
         assert_eq!(event.warning.as_deref(), Some("Publication failed"));
         assert!(operations.active_ids().unwrap().is_empty());
         assert!(events.try_recv().is_err());

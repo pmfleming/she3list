@@ -6,20 +6,20 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use clip_api::{ClipDaemon, events::Event, methods::HistoryRevision, stream};
+//! use bt_api::{BtDaemon, events::Event, methods::GetSnapshot, stream};
 //! use client::{Client, Options, Update};
 //!
 //! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
-//! let (client, work) = Client::new(Options::session(ClipDaemon)?);
+//! let (client, work) = Client::new(Options::session(BtDaemon)?);
 //! // On any executor. Dropping it ends the client.
 //! spawn(Box::pin(work));
 //!
-//! let mut changes = client.subscribe(&[stream::HISTORY], Event::parse);
+//! let mut changes = client.subscribe(&[stream::CHANGED], Event::parse);
 //! while let Some(update) = changes.next().await {
 //!     match update {
 //!         // Both mean: read the state anew.
 //!         Update::Began | Update::Missed(_) => {
-//!             let asked = client.call::<HistoryRevision>(&serde_json::json!({}), Duration::from_secs(5));
+//!             let asked = client.call::<GetSnapshot>(&serde_json::json!({}), Duration::from_secs(5));
 //!             println!("{:?}", asked.await);
 //!         }
 //!         Update::Event(event) => println!("{:?}", event.data),
@@ -36,23 +36,30 @@
 //!
 //! # Only the daemon's own methods
 //!
-//! A `Client<ClipDaemon>` takes what the clipboard's daemon answers:
+//! A `Client<BtDaemon>` takes what the daemon of Bluetooth answers:
 //!
 //! ```
-//! # use std::time::Duration;
-//! # fn ask(clipboard: &client::Client<clip_api::ClipDaemon>) {
-//! let wait = Duration::from_secs(5);
-//! let _ = clipboard.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
-//! # }
-//! ```
-//!
-//! The same line does not compile for another daemon:
-//!
-//! ```compile_fail,E0277
 //! # use std::time::Duration;
 //! # fn ask(bluetooth: &client::Client<bt_api::BtDaemon>) {
 //! let wait = Duration::from_secs(5);
-//! let _ = bluetooth.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
+//! let _ = bluetooth.call::<bt_api::methods::GetSnapshot>(&serde_json::json!({}), wait);
+//! # }
+//! ```
+//!
+//! A method that is not one of its own does not compile:
+//!
+//! ```compile_fail,E0277
+//! # use std::time::Duration;
+//! # struct OfAnotherDaemon;
+//! # impl shelllist_daemon_core::Call for OfAnotherDaemon {
+//! #     const NAME: &'static str = "another.snapshot";
+//! #     const RESPONSE_KEY: &'static str = "snapshot";
+//! #     type Params = serde_json::Value;
+//! #     type Result = serde_json::Value;
+//! # }
+//! # fn ask(bluetooth: &client::Client<bt_api::BtDaemon>) {
+//! let wait = Duration::from_secs(5);
+//! let _ = bluetooth.call::<OfAnotherDaemon>(&serde_json::json!({}), wait);
 //! # }
 //! ```
 //!
@@ -177,7 +184,7 @@ pub struct Options<T> {
 
 impl<T: Target> Options<T> {
     /// The daemon of this session. `daemon` is its type in its `api` crate, such as
-    /// `clip_api::ClipDaemon`. `None` without `XDG_RUNTIME_DIR`.
+    /// `bt_api::BtDaemon`. `None` without `XDG_RUNTIME_DIR`.
     #[must_use]
     pub fn session(daemon: T) -> Option<Self> {
         Some(Self::in_runtime_dir(daemon, &runtime_dir()?))
@@ -330,7 +337,7 @@ impl<T: Target> Client<T> {
 
     /// Subscribes to `streams`, and again whenever the daemon has come back. `read` is
     /// the function of the `api` crate that reads its events, such as
-    /// `clip_api::events::Event::parse`.
+    /// `bt_api::events::Event::parse`.
     ///
     /// Dropping the subscription ends it.
     pub fn subscribe<E: Send + 'static>(
@@ -477,19 +484,13 @@ impl Drop for Presences {
 mod tests {
     use super::{Options, Path, PathBuf, Target};
     use bt_api::BtDaemon;
-    use clip_api::ClipDaemon;
 
     fn socket(daemon: impl Target) -> PathBuf {
         Options::in_runtime_dir(daemon, Path::new("/runtime")).socket
     }
 
     #[test]
-    fn every_daemon_says_where_its_socket_is() {
-        for (socket, name) in [
-            (socket(ClipDaemon), "clip-daemon"),
-            (socket(BtDaemon), "bt-daemon"),
-        ] {
-            assert_eq!(socket, Path::new(&format!("/runtime/{name}.sock")));
-        }
+    fn the_daemon_says_where_its_socket_is() {
+        assert_eq!(socket(BtDaemon), Path::new("/runtime/bt-daemon.sock"));
     }
 }

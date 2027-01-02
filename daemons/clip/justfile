@@ -35,6 +35,12 @@ live-acceptance:
     cargo build --locked --bin clip-daemon --examples
     cargo run --locked --example turso_acceptance -- {{acceptance_binaries}} --nested
 
+# The same without any display of its own: cut off from the session, and with `--package OUT`
+# for an installed daemon.
+rehearse *arguments:
+    cargo build --locked --bin clip-daemon --examples
+    examples/rehearse.sh {{arguments}}
+
 capture-acceptance: live-acceptance
 
 package-acceptance package:
@@ -48,9 +54,6 @@ benchmark-history:
 benchmark-search folder="../../target/search-benchmark":
     test -e {{quote(folder)}} || cargo run --locked --release --example search_benchmark -- make {{quote(folder)}}
     cargo run --locked --release --example search_benchmark -- run {{quote(folder)}}
-
-contract:
-    cargo run --locked -- debug protocol-registry
 
 probe:
     cargo run --locked -- store-status

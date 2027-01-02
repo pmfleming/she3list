@@ -4,17 +4,20 @@ use std::{
 };
 
 use async_trait::async_trait;
+use shelllist_daemon_core::socket::Secret;
 use tokio::sync::broadcast;
 
+#[cfg(test)]
+use crate::model::{EntryKind, EntrySummary};
 use crate::{
     backend::{
-        BackendError, BackendMutation, BackendResult, ClipboardBackend, EntryTarget, FileSelection,
-        HistoryQuery, ScreenshotRegion,
+        BackendError, BackendMutation, BackendResult, ClipboardBackend, Content, EntryTarget,
+        FileSelection, HistoryQuery, ScreenshotRegion,
     },
     classification::{bounded_preview, classify},
     model::{
-        BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
-        ReplacementResult, paginate,
+        BackendStatus, EntryAction, EntryDetails, EntryThumbnail, HistoryPage, OperationKind,
+        OperationResult, ReplacementResult, acted, completed, paginate,
     },
 };
 
@@ -36,6 +39,7 @@ pub(crate) struct TestHooks {
     pub restless: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub query_gate: Option<Arc<DetailsGate>>,
     pub operation_gate: Option<Arc<DetailsGate>>,
+    pub replace_gate: Option<Arc<DetailsGate>>,
     operations: Option<Arc<TestOperations>>,
 }
 
@@ -151,18 +155,22 @@ impl FakeBackend {
             .position(|item| item.entry.id == opaque_id)
             .ok_or_else(unknown_entry)?;
         entries.remove(position);
-        completed("delete", "Fake entry deleted")
+        Ok(acted(EntryAction::Delete, "Fake entry deleted"))
     }
 
     fn wipe(&self) -> BackendResult<OperationResult> {
         self.entries.write().map_err(fake_unavailable)?.clear();
-        completed("wipe", "Fake history cleared")
+        Ok(completed(OperationKind::Wipe, "Fake history cleared"))
     }
 
     fn favorite(&self, opaque_id: &str, favorite: bool) -> BackendResult<OperationResult> {
         self.mutate_entry(opaque_id, None, |entry| entry.entry.favorite = favorite)?;
-        let action = if favorite { "favorite" } else { "unfavorite" };
-        completed(action, "Fake favorite updated")
+        let action = if favorite {
+            EntryAction::Favorite
+        } else {
+            EntryAction::Unfavorite
+        };
+        Ok(acted(action, "Fake favorite updated"))
     }
 }
 
@@ -268,7 +276,7 @@ impl ClipboardBackend for FakeBackend {
     ) -> BackendResult<EntryDetails> {
         #[cfg(test)]
         DetailsGate::pass(self.hooks.details_gate.as_ref()).await;
-        self.with_entry(opaque_id, Clone::clone)
+        self.with_entry(opaque_id, told)
     }
 
     async fn revision(&self, opaque_id: &str) -> BackendResult<u64> {
@@ -293,31 +301,39 @@ impl ClipboardBackend for FakeBackend {
         _region: ScreenshotRegion,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        completed("screenshot", "Fake screenshot copied")
+        Ok(completed(
+            OperationKind::Screenshot,
+            "Fake screenshot copied",
+        ))
     }
 
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        if mime.is_empty() || bytes.is_empty() {
+        if mime.is_empty() || bytes.reveal_secret().as_ref().is_empty() {
             return Err(BackendError::new(
                 crate::backend::BackendErrorKind::InvalidData,
                 "Published clipboard content must have a MIME type and non-empty bytes",
             ));
         }
-        completed("publish", "Fake clipboard content published")
+        Ok(completed(
+            OperationKind::Publish,
+            "Fake clipboard content published",
+        ))
     }
 
     async fn publish_files(
         &self,
-        selection: FileSelection,
+        _: FileSelection,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        crate::backend::validate_files(&selection).map_err(crate::backend::invalid_data)?;
-        completed("publish-files", "Fake file selection published")
+        Ok(completed(
+            OperationKind::PublishFiles,
+            "Fake file selection published",
+        ))
     }
 
     async fn mutate(
@@ -342,15 +358,19 @@ impl ClipboardBackend for FakeBackend {
             ));
         }
         match mutation {
-            BackendMutation::Restore { .. } => completed("copy", "Fake operation completed"),
-            BackendMutation::ImageAsFile { .. } => {
-                completed("image-as-file", "Fake operation completed")
+            BackendMutation::Restore { .. } => {
+                Ok(acted(EntryAction::Copy, "Fake operation completed"))
             }
-            BackendMutation::Annotate { .. } => completed("annotate", "Fake operation completed"),
+            BackendMutation::ImageAsFile { .. } => {
+                Ok(acted(EntryAction::ImageAsFile, "Fake operation completed"))
+            }
+            BackendMutation::Annotate { .. } => {
+                Ok(acted(EntryAction::Annotate, "Fake operation completed"))
+            }
             BackendMutation::Remove => self.remove(opaque_id),
             BackendMutation::SetFavorite(value) => self.favorite(opaque_id, value),
             BackendMutation::Wipe => self.wipe(),
-            BackendMutation::Cleanup => completed("cleanup", "Fake caches cleared"),
+            BackendMutation::Cleanup => Ok(acted(EntryAction::Cleanup, "Fake caches cleared")),
         }
     }
 
@@ -369,10 +389,10 @@ impl ClipboardBackend for FakeBackend {
             .collect::<HashSet<_>>();
         entries.retain(|entry| !ids.contains(entry.entry.id.as_str()));
         let count = targets.len();
-        completed(
-            "delete-many",
+        Ok(completed(
+            OperationKind::DeleteMany,
             &format!("{count} fake clipboard entries deleted"),
-        )
+        ))
     }
 
     async fn replace(
@@ -380,16 +400,19 @@ impl ClipboardBackend for FakeBackend {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult> {
+        #[cfg(test)]
+        DetailsGate::pass(self.hooks.replace_gate.as_ref()).await;
+        let bytes = value.reveal_secret().as_bytes();
         let entry = self.mutate_entry(opaque_id, Some(expected_revision), |details| {
             details.entry.revision = details.entry.revision.saturating_add(1);
             details.entry.kind = classify(mime, bytes);
             details.entry.mime = mime.into();
             details.entry.byte_size = bytes.len() as u64;
             details.entry.preview = bounded_preview(bytes, bytes.len());
-            details.text = std::str::from_utf8(bytes).ok().map(str::to_owned);
-            details.clone()
+            details.text = Some(Secret::new(value.reveal_secret().clone()));
+            told(details)
         })?;
         #[cfg(test)]
         if self.hooks.fail_publication {
@@ -415,15 +438,24 @@ impl ClipboardBackend for FakeBackend {
     }
 }
 
+/// An answer with the entry. A secret has no clone.
+fn told(details: &EntryDetails) -> EntryDetails {
+    let text = details.text.as_ref();
+    EntryDetails {
+        entry: details.entry.clone(),
+        text: text.map(|it| Secret::new(it.reveal_secret().clone())),
+        files: vec![],
+        files_left_out: 0,
+        image: details.image,
+        preview_truncated: details.preview_truncated,
+    }
+}
+
 fn check_revision(expected: Option<u64>, actual: u64) -> BackendResult<()> {
     if expected.is_some_and(|revision| revision != actual) {
         return Err(BackendError::stale("Clipboard entry revision is stale"));
     }
     Ok(())
-}
-
-fn completed(action: &str, message: &str) -> BackendResult<OperationResult> {
-    Ok(crate::model::completed(action, message))
 }
 
 fn fake_unavailable<T>(_: std::sync::PoisonError<T>) -> BackendError {
@@ -432,6 +464,28 @@ fn fake_unavailable<T>(_: std::sync::PoisonError<T>) -> BackendError {
 
 fn unknown_entry() -> BackendError {
     BackendError::not_found("Unknown clipboard entry ID")
+}
+
+/// A text that is its own name.
+#[cfg(test)]
+pub(crate) fn text_entry(text: &str) -> EntryDetails {
+    EntryDetails {
+        entry: EntrySummary {
+            id: text.into(),
+            revision: 1,
+            kind: EntryKind::Text,
+            mime: "text/plain".into(),
+            byte_size: text.len() as u64,
+            favorite: false,
+            current: false,
+            preview: text.into(),
+        },
+        text: Some(Secret::new(text.into())),
+        files: vec![],
+        files_left_out: 0,
+        image: None,
+        preview_truncated: false,
+    }
 }
 
 /// Wait until `id` is no longer an active operation of `backend`.

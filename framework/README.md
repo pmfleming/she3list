@@ -82,7 +82,7 @@ correctness self-tests from queued serial performance measurements.
 Calls, subscriptions and cancellations accept optional bridge-local metadata:
 
 ```json
-{"op":"call","id":"view::page","method":"clipboard.history.query","params":{"limit":200},"route":{"consumerId":"view","localId":"page","generation":1,"kind":"call"}}
+{"op":"call","id":"view::page","method":"network.inventory","params":{},"route":{"consumerId":"view","localId":"page","generation":1,"kind":"call"}}
 ```
 
 `kind` must match the operation: `call`, `subscription`, `base-subscription` or `control`. Routes are echoed on responses, including errors, without entering domain D-Bus APIs. Subscription events retain routes, including events buffered before acknowledgement. Frontends reject retired generations; unrouted clients retain their wire format.

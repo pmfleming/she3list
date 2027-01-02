@@ -350,8 +350,8 @@ mod tests {
             .iter()
             .map(|entry| {
                 let stored = store.get(&entry.id, Some(entry.revision)).unwrap();
-                assert_eq!(stored.bytes.len() as u64, entry.byte_size);
-                (entry.favorite, stored.mime, stored.bytes)
+                assert_eq!(stored.bytes().len() as u64, entry.byte_size);
+                (entry.favorite, stored.mime.clone(), stored.bytes().to_vec())
             })
             .collect()
     }

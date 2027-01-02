@@ -315,17 +315,18 @@ it checks the file, or while it replaces it. This is what the store does about i
   of the apps answers about the log at once, so the right log may arrive between the judgment and the move. Until
   2 January 2027 that log was set aside, or deleted where nothing may be kept, with what was only there. Now the
   store compares the database and the log with the two that it has judged just before it moves the log, and again
-  when that has its new name and before anything is deleted. If one of them is another, the log stays or gets its
-  name back, and the store looks at both from the beginning. If the process is killed between the two names, the
-  log is set aside: then its changes are missing at the next start, somebody is asked, and the log is there for
-  seven days.
+  when that has another name and before anything is deleted. If one of them is another, the log stays or gets its
+  name back, and the store looks at both from the beginning. That other name is not yet the one of a log that is
+  set aside. It ends in `.parting-wal` and says that nobody has looked at the log there. If the process is killed
+  then, the next start gives the log its name back before it looks at anything, and judges it like any other. So
+  nothing is missing, also if the store never had this database open and could not know that it has a log. (Before,
+  the log stayed set aside, and the store asked about it only if it had had the database open.) If yet another log
+  has the name by then, the one that was taken away is set aside for seven days.
 - **A clock that jumps deletes no log.** There is only the clock of the computer to say how old a log is, and
   the times of files are made with the same one. A computer without a battery begins far in the past until
   the network corrects it. So a log is deleted only if it seems to be between seven and thirty days old. If it
   seems older, or comes from the future, the clock was wrong then or is now: it gets the present time in its
-  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month. It goes
-  early only if the clock jumps ahead by a few days or weeks, so that the log seems to be of an age that can be
-  true. Against that there would have to be a second clock that goes on while the computer is off.
+  name, and the seven days begin again. So a log may stay longer, if the computer was off for a month.
   **A clock that begins in the past at every start**, and is corrected minutes later, neither deletes a log too early
   nor keeps it for ever. Both happened until 2 January 2027. For the first hour of a process, a log that comes
   from the future says that the clock is not right yet, and keeps its name and its time. (Before, its seven days
@@ -334,18 +335,35 @@ it checks the file, or while it replaces it. This is what the store does about i
   again. And if the last change in a log is younger than the time in its name, the clock was behind when it was
   set aside, because nobody writes into it after that: its seven days begin when the clock has passed that
   change. (Before, a clock that was ten days behind had a log deleted minutes after it was set aside.)
-  What stays: a clock that begins where the computer was switched off, which is later than the last change. If
-  the log is set aside before the clock is corrected by seven to thirty days, it goes at the next look. And where
-  the clock is not corrected within the hour, the days begin again at every start, as before.
+  **A correction while the store runs** takes no days from a log. The system also counts how long the computer has
+  been on, without that clock, and the process that has a database open compares the two at every look, before it
+  deletes anything. If the clock has jumped ahead by a minute or more, each log that this process has given its
+  name gets one that is later by as much. So it goes seven days after it was set aside, and not before. It does
+  not matter how old the last change in it is, nor by how much the clock was behind. A log that was there when
+  the process began keeps its time, because nobody knows by which clock it has it. If it were made younger as
+  well, a computer that is ten days behind at every start could keep it for ever.
+  **The rule that is left:** how old a log seems to be is the present time less the time in its name. So it goes
+  too early by as much as the clock is later at the look than it was for the name, beyond the time that has
+  really passed, if the process that looks is not the one that gave the name or did not see the jump. There are
+  two cases. The clock was behind when the log got its name, and is right now: the process had ended by then,
+  another one had the database, or the computer was off. (If the last change in the log is younger than that
+  name, the days begin again, as above.) Or the clock was right then and is ahead now. In both, a log that seems
+  older than thirty days has its seven days again, and under a minute nothing is done. A log can also get such a
+  name if it was set aside with the right clock: where the clock is still behind after the first hour, every log
+  from the future gets its time. If that is so at every start, the days begin again each time. Two tests hold
+  this as it is, `known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log` and
+  `known_left_over_a_clock_that_is_ahead_takes_days_from_an_earlier_log`. Against it there would have to be a
+  second clock that goes on while the computer is off.
   A log cannot be lost by its new name: that never replaces another file, and whoever is killed meanwhile
-  leaves it under one of the two.
+  leaves it under one of its names.
 - **Who deletes, deletes all of it.** Decided by the owner on the same day. If a person chooses to
   delete the database, every log that was set aside for it goes in the same act. If the question was
   about the log itself, that log and the earlier ones are deleted and the database stays if it is sound. A log
   that came after the question is set aside, because nobody has answered for that. A service that wipes
   deletes what `set_aside` lists. And with `Copies::Never` nothing that was set aside outlives its
   database: the logs go when that is deleted, and when another file has taken its place. If the store deletes
-  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`. The store knows
+  one that lay beside the new file, it says so in the journal and in `FileHealth::deleted_log`, as soon as the log
+  is away: also if the disk fails then, and the directory cannot be written. The store knows
   whose log it is by the log that it has written beside each database (`before` in `.engine`); one that it has
   never seen counts as one of the present database, and goes after seven days at the latest.
   `deleted_log` is told as soon as the log is gone, also if the new file turns out to be damaged and that is

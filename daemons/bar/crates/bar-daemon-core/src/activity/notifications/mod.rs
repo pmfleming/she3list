@@ -4,12 +4,6 @@
 //! retained as an optional compatibility backend.
 
 pub(crate) mod center;
-#[expect(
-    clippy::disallowed_types,
-    clippy::disallowed_macros,
-    clippy::disallowed_methods,
-    reason = "the clipboard daemon is asked with lines of JSON, until it has left that (job 6)"
-)]
 mod context_actions;
 mod database;
 mod decks;

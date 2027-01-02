@@ -67,6 +67,7 @@ let
     members = [
       "api/app"
       "api/bar"
+      "api/clip"
       "api/update"
       "daemons/bar"
     ];
@@ -85,6 +86,7 @@ let
       ./docs/activity.example.json
       ../../api/app
       ../../api/bar
+      ../../api/clip
       ../../api/update
     ];
     nativeBuildInputs = [

@@ -15,10 +15,16 @@ use bar_api::notifications::{
     history::{self, *},
     settings::{self, *},
 };
+use clip_api::{
+    ClipDaemon, clipboard::PublishSensitive, examples::operation, model::OperationStatus,
+};
 use futures::StreamExt as _;
 use shelllist_daemon_core::{
-    api::{Call as _, Watch as _},
-    socket::{Answer, Body, Ended, Never, NotDone, Refused},
+    api::{Call as _, Daemon as _, Watch as _},
+    socket::{Answer, Body, Ended, Never, NotDone, Opening, Refused},
+};
+use shelllist_daemon_tokio::frames::{
+    Asker, Caller, FrameLimits, FrameListener, FrameService, ServedMethod, ServedStream, Watched,
 };
 use tokio::{process::Child, time::timeout};
 use zbus::OwnedVariant;
@@ -79,19 +85,30 @@ where
     Ok(message.context("no signal")?.body().deserialize()?)
 }
 
-/// What the text has for the clipboard.
-#[derive(Clone, Default)]
-struct Clipboard(Arc<Mutex<Vec<String>>>);
+/// The clip daemon, which takes what is secret and has it on the clipboard at once.
+#[derive(Default)]
+struct Clipboard(Mutex<Vec<String>>);
 
-#[zbus::interface(name = "org.laufan.ClipDaemon2")]
-impl Clipboard {
-    fn call(&self, method: &str, parameters: &str) -> String {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("{method} {parameters}"));
-        r#"{"ok": true, "data": {"operation": {"status": "completed"}}}"#.into()
+impl FrameService for Clipboard {
+    const OPENING: Opening = ClipDaemon::OPENING;
+
+    fn method(&self, method: u16) -> Option<ServedMethod> {
+        (method == PublishSensitive::NUMBER)
+            .then(|| ServedMethod::new(PublishSensitive::NAME, None, None))
     }
+    fn stream(&self, _: u16) -> Option<ServedStream> {
+        None
+    }
+    async fn call(&self, _: Asker, _: u16, parameters: Body) -> Body {
+        let asked = PublishSensitive::read_params(&parameters).unwrap();
+        let text = asked.text.reveal_secret().clone();
+        self.0.lock().unwrap().push(text);
+        PublishSensitive::write_answer(&Ok(operation(OperationStatus::Completed))).unwrap()
+    }
+    async fn watch(&self, _: &Caller, _: u16, _: &Body) -> Result<Watched, Body> {
+        unreachable!("nothing is watched")
+    }
+    async fn gone(&self, _: &Caller) {}
 }
 
 fn notice(key: &str) -> UpdateNotice {
@@ -117,15 +134,13 @@ fn notice(key: &str) -> UpdateNotice {
 #[tokio::test]
 async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<()> {
     let session = Session::new().await?;
-    let clipboard = Clipboard::default();
-    let server = session.connection.object_server();
-    server
-        .at("/org/laufan/ClipDaemon", clipboard.clone())
-        .await?;
-    session
-        .connection
-        .request_name("org.laufan.ClipDaemon")
-        .await?;
+    let clipboard = Arc::new(Clipboard::default());
+    let socket = session.socket::<ClipDaemon>();
+    let folder = socket.parent().context("no folder")?;
+    let listener = FrameListener::bind(folder, ClipDaemon::SOCKET).await?;
+    let never = std::future::pending();
+    let copying = listener.serve(Arc::clone(&clipboard), FrameLimits::default(), never);
+    let copying = tokio::spawn(copying);
     let mut daemon = start(&session)?;
     let mut peer = session.peer(NotificationDaemon).await?;
     let sender = Sender::of(&session).await?;
@@ -184,8 +199,8 @@ async fn every_declared_method_and_stream_reaches_its_typed_handler() -> Result<
         key: one.context_actions[0].key.clone(),
     };
     assert!(ask!(RunContextAction, copy).map_err(no)?);
-    let asked = clipboard.0.lock().unwrap().concat();
-    assert!(asked.contains("001234"), "{asked}");
+    assert_eq!(*clipboard.0.lock().unwrap(), ["001234"]);
+    copying.abort();
     let reply = ReplyRequest {
         id,
         text: "On my way".into(),

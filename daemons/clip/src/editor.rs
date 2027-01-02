@@ -2,6 +2,8 @@ use std::{ffi::OsStr, io, path::Path};
 
 use tokio::process::Command;
 
+use crate::program;
+
 const INPUT_PLACEHOLDER: &str = "{input}";
 const OUTPUT_PLACEHOLDER: &str = "{output}";
 
@@ -13,19 +15,34 @@ pub struct ImageEditorCommand {
 }
 
 impl ImageEditorCommand {
-    pub fn from_json(value: &str) -> Result<Self, String> {
-        let argv: Vec<String> = serde_json::from_str(value)
-            .map_err(|_| "command must be a JSON array of strings".to_owned())?;
-        Self::new(argv)
-    }
-
-    fn new(argv: Vec<String>) -> Result<Self, String> {
-        if argv.first().is_none_or(String::is_empty) {
-            return Err("command must name an executable".into());
+    /// One argument on each line, the program first. No line is empty, as nobody could tell
+    /// whether an argument without a letter is meant. Why it is refused is for whoever set it.
+    pub fn from_lines(value: &str) -> Result<Self, String> {
+        if value.trim_start().starts_with('[') {
+            return Err("it is one argument a line now, and no list in brackets".into());
+        }
+        let argv: Vec<String> = value.lines().map(str::to_owned).collect();
+        if argv.is_empty() {
+            return Err("it must name a program on its first line".into());
+        }
+        for (argument, line) in argv.iter().zip(1..) {
+            let trimmed = argument.trim();
+            if trimmed.is_empty() {
+                return Err(format!(
+                    "line {line} is empty, and each line is an argument"
+                ));
+            }
+            // Another argument may have them on purpose.
+            let literal = line == 1 || [INPUT_PLACEHOLDER, OUTPUT_PLACEHOLDER].contains(&trimmed);
+            if literal && trimmed != argument {
+                return Err(format!(
+                    "line {line} has blanks before or after {trimmed:?}"
+                ));
+            }
         }
         for required in [INPUT_PLACEHOLDER, OUTPUT_PLACEHOLDER] {
             if !argv.iter().skip(1).any(|argument| argument == required) {
-                return Err(format!("command is missing the {required} argument"));
+                return Err(format!("no line after the first one is {required}"));
             }
         }
         Ok(Self { argv })
@@ -47,7 +64,7 @@ impl ImageEditorCommand {
     }
 
     pub fn command(&self, input: &Path, output: &Path) -> Command {
-        let mut command = Command::new(&self.argv[0]);
+        let mut command = program::command(&self.argv[0]);
         command.kill_on_drop(true);
         command.process_group(0);
         command.args(
@@ -109,28 +126,61 @@ impl Drop for EditorProcessGroup {
 mod tests {
     use super::ImageEditorCommand;
 
+    #[test]
+    fn a_setting_that_is_not_an_argument_a_line_is_refused_by_the_line() {
+        for (setting, said) in [
+            ("editor\n\n{input}\n{output}", "line 2 is empty"),
+            ("editor\n{input}\n{output}\n\n", "line 4 is empty"),
+            ("\neditor\n{input}\n{output}", "line 1 is empty"),
+            ("editor\n{input}\n{output}\n \t", "line 4 is empty"),
+            (" \n{input}\n{output}", "line 1 is empty"),
+            ("editor \n{input}\n{output}", "line 1 has blanks"),
+            ("\teditor\n{input}\n{output}", "line 1 has blanks"),
+            ("editor\n{input} \n{output}", "line 2 has blanks"),
+            (
+                r#"["editor", "{input}", "{output}"]"#,
+                "one argument a line now",
+            ),
+            (" [\n\"editor\"\n]", "one argument a line now"),
+            ("editor\n{output}", "{input}"),
+        ] {
+            let refused = ImageEditorCommand::from_lines(setting).unwrap_err();
+            assert!(refused.contains(said), "{setting:?}: {refused}");
+        }
+        // The line that the last one ends with is none of its own, and an argument may be
+        // anything that says something.
+        for setting in [
+            "editor\n{input}\n{output}\n",
+            "editor\n{input}\n{output}\n-t\n, ",
+        ] {
+            ImageEditorCommand::from_lines(setting).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn editor_requires_placeholders_and_passes_paths_literally_to_the_process() {
         for invalid in [
-            r#"["editor","{input}"]"#,
-            r#"["editor","{output}"]"#,
-            r#""editor --in {input}""#,
+            "editor\n{input}",
+            "editor\n{output}",
+            "editor --in {input} {output}",
+            "",
         ] {
-            assert!(ImageEditorCommand::from_json(invalid).is_err(), "{invalid}");
+            assert!(
+                ImageEditorCommand::from_lines(invalid).is_err(),
+                "{invalid:?}"
+            );
         }
         let directory = tempfile::tempdir().expect("temporary directory");
         let input = directory.path().join("input image; $.png");
         let output = directory.path().join("output image; $.png");
         std::fs::write(&input, b"input").expect("write input");
-        let success = ImageEditorCommand::from_json(
-            r#"["sh","-c","cp \"$1\" \"$2\"","editor","{input}","{output}"]"#,
-        )
-        .expect("success editor");
+        let success =
+            ImageEditorCommand::from_lines("sh\n-c\ncp \"$1\" \"$2\"\neditor\n{input}\n{output}")
+                .expect("success editor");
         success.run(&input, &output).await.expect("editor succeeds");
         assert_eq!(std::fs::read(&output).unwrap(), b"input");
-        let failure =
-            ImageEditorCommand::from_json(r#"["sh","-c","exit 9","editor","{input}","{output}"]"#)
-                .expect("failure editor");
+        let failure = ImageEditorCommand::from_lines("sh\n-c\nexit 9\neditor\n{input}\n{output}")
+            .expect("failure editor");
         assert!(failure.run(&input, &output).await.is_err());
     }
 }

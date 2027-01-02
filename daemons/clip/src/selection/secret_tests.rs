@@ -17,7 +17,7 @@ fn native_expiry_destroys_only_its_source_and_never_clears_a_newer_selection() {
         workers.push(std::thread::spawn(move || {
             super::run_on(
                 connection,
-                b"001234".to_vec(),
+                super::Secret::new("001234".into()),
                 expiry,
                 &send,
                 &AtomicBool::new(false),
