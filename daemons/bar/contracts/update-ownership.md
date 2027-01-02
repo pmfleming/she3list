@@ -7,5 +7,4 @@ Generic desktop notification delivery and transport remain reusable services.
 No bar program reads the files or the store of update-daemon, interprets
 update phases, merges rebuild history or decides which update incidents notify.
 
-Existing method names, stale-cursor errors and updates.changed remain compatible.
 See [the update daemon's contract](../../update/contracts/ownership.md) for the privilege/storage contract.

@@ -43,6 +43,11 @@ const LOG: &str = SIDE_FILES[0];
 const KEPT_ASIDE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// How old such a log can be. If it seems to be older, the clock was wrong, then or now.
 const BELIEVED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// By how much the clock has to be corrected before a log gets another time for it.
+const CORRECTED_MS: i64 = 60 * 1000;
+/// The ending of a log while the store takes it away and has not looked at it there yet. If the
+/// process is killed then, the next start gives the name back (`return_log`).
+const PARTING: &str = ".parting-wal";
 
 /// Beside a database while it is being moved aside: under which name.
 const MOVING: &str = ".moving";
@@ -653,7 +658,7 @@ pub(crate) fn take(
     let stamp = begin_move(main)?;
     let taken = move_one(main, stamp, "")?;
     if taken {
-        interruption(faults);
+        interruption(faults, Fault::RecoveryPanicsBetweenFiles);
     }
     let found = if taken {
         Mark::of(&aside(main, stamp, ""))
@@ -671,16 +676,20 @@ pub(crate) fn take(
 }
 
 fn give_back(main: &Path, stamp: i64) -> io::Result<()> {
-    let taken = aside(main, stamp, "");
-    match rename_new(&taken, main) {
+    give_name_back(&aside(main, stamp, ""), main)?;
+    main.parent().map_or(Ok(()), sync_directory)
+}
+
+fn give_name_back(taken: &Path, place: &Path) -> io::Result<()> {
+    match rename_new(taken, place) {
         // Somebody has put yet another one there, which would have replaced this
         // one if it had not been taken away for a moment.
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             tracing::error!(path = %taken.display(), "another file has its name");
+            Ok(())
         }
-        result => result?,
+        result => result,
     }
-    main.parent().map_or(Ok(()), sync_directory)
 }
 
 /// The process was killed when it had just taken a database out of its place. If
@@ -752,7 +761,7 @@ pub(crate) fn move_aside(
 ) -> io::Result<()> {
     let stamp = begin_move(main)?;
     if move_one(main, stamp, "")? {
-        interruption(faults);
+        interruption(faults, Fault::RecoveryPanicsBetweenFiles);
     }
     move_rest(main, stamp, contents_too, faults, note)
 }
@@ -773,7 +782,7 @@ pub(crate) fn move_rest(
 ) -> io::Result<()> {
     for suffix in side_suffixes(contents_too) {
         if move_one(main, stamp, suffix)? {
-            interruption(faults);
+            interruption(faults, Fault::RecoveryPanicsBetweenFiles);
         }
     }
     if let Some(directory) = main.parent() {
@@ -799,7 +808,7 @@ pub(crate) fn delete_taken(
             sync_directory(directory)?;
         }
         if there {
-            interruption(faults);
+            interruption(faults, Fault::RecoveryPanicsBetweenFiles);
         }
     }
     Ok(())
@@ -810,15 +819,47 @@ pub(crate) fn delete_taken(
 ///
 /// Returns where it is now. If there is another log in its place by then, nobody has judged that
 /// one, and it stays.
-pub(crate) fn part(main: &Path, faults: &Faults) -> io::Result<PathBuf> {
+///
+/// It is moved twice. Under the first name it is looked at (`is_it`), and only under the second
+/// it counts as set aside. `None`: it is not the right one, and has got its old name back.
+pub(crate) fn part(
+    main: &Path,
+    faults: &Faults,
+    is_it: impl FnOnce(&Path) -> io::Result<bool>,
+) -> io::Result<Option<PathBuf>> {
+    let (taken, place) = (beside(main, PARTING), beside(main, LOG));
+    rename_new(&place, &taken)?;
+    faults.replace(Fault::LogWhileParting, &place)?;
+    interruption(faults, Fault::PartingPanics);
+    if !is_it(&taken)? {
+        return_log(main)?;
+        return Ok(None);
+    }
     let log = free_name(main, now_ms())?;
-    rename_new(&beside(main, LOG), &log)?;
-    faults.replace(Fault::LogWhileParting, &beside(main, LOG))?;
+    rename_new(&taken, &log)?;
     for suffix in SIDE_FILES.into_iter().filter(|suffix| *suffix != LOG) {
         remove_member(&beside(main, suffix))?;
     }
     main.parent().map_or(Ok(()), sync_directory)?;
-    Ok(log)
+    Ok(Some(log))
+}
+
+/// Give a log its name back that was taken away and that nobody has looked at since. Only while
+/// nobody has the database open. If another log has the name by now, this one is set aside.
+pub(crate) fn return_log(main: &Path) -> io::Result<()> {
+    let (taken, place) = (beside(main, PARTING), beside(main, LOG));
+    if !present(&taken)? {
+        return Ok(());
+    }
+    match rename_new(&taken, &place) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let log = free_name(main, now_ms())?;
+            rename_new(&taken, &log)?;
+            tracing::error!(path = %log.display(), "another log has the name of this one");
+        }
+        returned => returned?,
+    }
+    main.parent().map_or(Ok(()), sync_directory)
 }
 
 /// What a log is called that is set aside now.
@@ -876,24 +917,95 @@ pub(crate) fn delete_foreign_logs(layout: &Layout) -> io::Result<()> {
     sync_directory(&layout.directory)
 }
 
+/// The clock of the computer, as long as one process runs. If it was behind and is corrected, the
+/// process finds that out: how long the computer has been on is counted without this clock.
+#[derive(Debug, Default)]
+pub(crate) struct Clock {
+    /// When the computer was started, as the clock had it at the last look.
+    started_ms: i64,
+    /// The logs that were there at the first look. Their names are not from this process, and
+    /// nobody knows by which clock they are.
+    earlier: Option<Vec<PathBuf>>,
+}
+
+/// For how long the computer has been on, also asleep.
+pub(crate) fn up_ms() -> i64 {
+    let up = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    up.tv_sec * 1000 + up.tv_nsec / 1_000_000
+}
+
+impl Clock {
+    /// If the clock was behind until now, the logs that this process has set aside have names
+    /// that are too old by as much. Give them the right ones, and say whether there were any.
+    ///
+    /// Not those from before. A computer may be that much behind at every start, and then each
+    /// of them would make such a log younger, so that it is never deleted.
+    pub(crate) fn correct(&mut self, layout: &Layout, now: i64, up: i64) -> io::Result<bool> {
+        let logs = parted(layout)?;
+        let started = now.saturating_sub(up);
+        let behind = started.saturating_sub(self.started_ms);
+        let Some(earlier) = &self.earlier else {
+            self.earlier = Some(logs.into_iter().map(|(path, _)| path).collect());
+            self.started_ms = started;
+            return Ok(false);
+        };
+        if behind.saturating_abs() < CORRECTED_MS {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if behind > 0 {
+            let is_log = |path: &Path| {
+                path.as_os_str()
+                    .as_encoded_bytes()
+                    .ends_with(LOG.as_bytes())
+            };
+            let own = |path: &Path| is_log(path) && !earlier.iter().any(|known| known == path);
+            for (path, since) in logs.iter().filter(|(path, _)| own(path)) {
+                let name = free_name(&layout.main(), since.saturating_add(behind))?;
+                rename_new(path, &name)?;
+                changed = true;
+                tracing::warn!(
+                    path = %name.display(),
+                    "the clock was behind when this log was set aside, and now it has the right time"
+                );
+            }
+        }
+        // If it did not work, the next look tries again. A log that has its new name already
+        // gets a later one then, and stays for longer.
+        self.started_ms = started;
+        Ok(changed)
+    }
+}
+
 /// Delete the logs whose time is over. Say whether anything was changed, and when the time of
 /// the next one is over.
 ///
 /// Only the clock of the computer says how long a log has been there, and that may have been
 /// wrong then or be wrong now: without a battery it begins far in the past, until the network
 /// corrects it. So a log that seems to come from the future, or to be older than
-/// [`BELIEVED_MS`], is not deleted. Its time begins again.
-pub(crate) fn expire_foreign_logs(layout: &Layout, now: i64) -> io::Result<(bool, Option<i64>)> {
+/// [`BELIEVED_MS`], is not deleted. Its time begins again. So it does if its last change is
+/// younger than the time in its name: nobody writes into it any more, so that time is wrong.
+///
+/// `settled`: the clock has had time to be corrected since the computer may have been started.
+/// Before that, a log from the future says that the clock is not right yet, and is left alone.
+/// Otherwise the seven days would begin again at every start, and never be over.
+pub(crate) fn expire_foreign_logs(
+    layout: &Layout,
+    now: i64,
+    settled: bool,
+) -> io::Result<(bool, Option<i64>)> {
     let logs = foreign_logs(layout)?;
     let mut changed = false;
     for (path, since) in parted(layout)? {
         let age = now.saturating_sub(since);
         let is_log = logs.iter().any(|log| log.path == path);
-        if is_log && (0..KEPT_ASIDE_MS).contains(&age) {
+        let written = modified_ms(&path).filter(|written| *written <= now);
+        let wrong = written.is_some_and(|written| written > since);
+        if is_log && !wrong && ((0..KEPT_ASIDE_MS).contains(&age) || (age < 0 && !settled)) {
             continue;
         }
         changed = true;
-        if is_log && !(0..=BELIEVED_MS).contains(&age) {
+        if is_log && (wrong || !(0..=BELIEVED_MS).contains(&age)) {
             let name = free_name(&layout.main(), now)?;
             rename_new(&path, &name)?;
             tracing::warn!(
@@ -915,9 +1027,8 @@ pub(crate) fn half_moved(main: &Path) -> io::Result<Vec<PathBuf>> {
     begun_move(main)?.map_or(Ok(Vec::new()), |stamp| set_aside(main, stamp))
 }
 
-/// Where a process may be killed between two files of a set.
-fn interruption(faults: &Faults) {
-    let fault = Fault::RecoveryPanicsBetweenFiles;
+/// Where a process may be killed between two files.
+fn interruption(faults: &Faults, fault: Fault) {
     assert!(!faults.strikes(fault), "injected fault: {fault:?}");
 }
 
@@ -1211,7 +1322,7 @@ mod tests {
             };
             let log = beside(&layout.main(), &format!("{FOREIGN}{since}{LOG}"));
             fs::write(&log, "a log")?;
-            let (_, next) = expire_foreign_logs(&layout, NOW)?;
+            let (_, next) = expire_foreign_logs(&layout, NOW, true)?;
             let left = foreign_logs(&layout)?;
             assert_eq!(left.is_empty(), deleted, "{since}");
             let Some(left) = left.first() else {
@@ -1225,12 +1336,195 @@ mod tests {
             );
             assert_eq!(next, Some(left.until_ms), "{since}");
             // By then it goes, and not a moment before.
-            expire_foreign_logs(&layout, left.until_ms - 1)?;
+            expire_foreign_logs(&layout, left.until_ms - 1, true)?;
             assert_eq!(foreign_logs(&layout)?.len(), 1, "{since}");
-            assert_eq!(expire_foreign_logs(&layout, left.until_ms)?, (true, None));
+            assert_eq!(
+                expire_foreign_logs(&layout, left.until_ms, true)?,
+                (true, None)
+            );
             assert_eq!(foreign_logs(&layout)?, [], "{since}");
         }
         Ok(())
+    }
+
+    /// A computer whose clock begins in the past at every start, and is right a minute later.
+    /// A log that it has set aside stays for seven days, however long the computer was off and
+    /// whenever the log was set aside, and then it goes.
+    #[test]
+    fn a_clock_that_begins_in_the_past_keeps_to_the_seven_days() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        // So late is the clock at a start, and was it when the log was set aside.
+        for late in [NOW, 400 * DAY, 20 * DAY, 10 * DAY, 2 * DAY] {
+            for wrong_then in [false, true] {
+                let case = format!("{} days late, then {wrong_then}", late / DAY);
+                let (root, layout) = one_directory()?;
+                let set_aside = if wrong_then { NOW - late } else { NOW };
+                let log = beside(&layout.main(), &format!("{FOREIGN}{set_aside}{LOG}"));
+                // The last change was written a moment before, with the right clock.
+                fs::write(&log, "a log")?;
+                date(&log, NOW - 1)?;
+                // Started every day, a little later each time.
+                for day in 0..7 {
+                    let now = NOW + day * (DAY + 1) + 1;
+                    let mut clock = Clock::default();
+                    for (now, up, settled) in [(now - late, 1, false), (now + 60_000, 60_001, true)]
+                    {
+                        clock.correct(&layout, now, up)?;
+                        expire_foreign_logs(&layout, now, settled)?;
+                        assert_eq!(foreign_logs(&layout)?.len(), 1, "{case}: day {day}");
+                    }
+                }
+                // It was set aside on the first day, and the clock was right a minute later.
+                let until = foreign_logs(&layout)?[0].until_ms;
+                assert!((until - NOW - 7 * DAY) < DAY / 2, "{case}: {until}");
+                let end = NOW + 7 * DAY + DAY / 2;
+                expire_foreign_logs(&layout, end - late, false)?;
+                expire_foreign_logs(&layout, end, true)?;
+                assert_eq!(foreign_logs(&layout)?, [], "{case}");
+                drop(root);
+            }
+        }
+        Ok(())
+    }
+
+    /// The clock is behind, is later than the last change of a log, and is corrected while the
+    /// process runs that has given the log its name. The log stays for seven days all the same.
+    /// So does one that came by its name earlier and by the right clock, if this process has
+    /// given it another one because its own clock was behind for so long.
+    #[test]
+    fn a_clock_that_is_corrected_takes_no_days_from_a_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const HOUR: i64 = DAY / 24;
+        const NOW: i64 = 20_000 * DAY;
+        for late in [2, 3, 6, 7, 10, 20, 29, 31, 400].map(|days| days * DAY) {
+            for earlier in [false, true] {
+                let case = format!("{} days late, set aside earlier: {earlier}", late / DAY);
+                let (_root, layout) = one_directory()?;
+                let named = |at: i64| beside(&layout.main(), &format!("{FOREIGN}{at}{LOG}"));
+                // The computer starts at this moment, and its clock is right two hours later.
+                let mut clock = Clock::default();
+                let mut look = |after: i64, late: i64| {
+                    let now = NOW + after - late;
+                    clock.correct(&layout, now, after)?;
+                    expire_foreign_logs(&layout, now, after > HOUR)?;
+                    foreign_logs(&layout)
+                };
+                let set_aside = if earlier { NOW - DAY } else { NOW + HOUR };
+                let put = |at: i64| -> io::Result<()> {
+                    fs::write(named(at), "a log")?;
+                    date(&named(at), NOW - 500 * DAY)
+                };
+                if earlier {
+                    put(set_aside)?;
+                }
+                look(1, late)?;
+                if !earlier {
+                    put(set_aside - late)?;
+                }
+                look(HOUR + 1, late)?;
+                look(2 * HOUR, 0)?;
+                for day in 1..6 {
+                    assert_eq!(look(day * DAY, 0)?.len(), 1, "{case}: after {day} days");
+                }
+                let until = foreign_logs(&layout)?[0].until_ms;
+                if !earlier {
+                    assert_eq!(until, set_aside + 7 * DAY, "{case}");
+                }
+                assert!(until <= NOW + 2 * HOUR + 7 * DAY, "{case}: {until}");
+                assert_eq!(look(until - 1 - NOW, 0)?.len(), 1, "{case}: too early");
+                assert_eq!(look(until - NOW, 0)?, [], "{case}: too late");
+            }
+        }
+        Ok(())
+    }
+
+    /// The same left over for a clock that is right and then jumps ahead, say because somebody
+    /// sets it wrong. A log that this process has set aside keeps its days. One from before seems
+    /// to be older by as much: it goes early, or its days begin again if it seems too old.
+    #[test]
+    fn known_left_over_a_clock_that_is_ahead_takes_days_from_an_earlier_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (earlier, ahead, left) in [
+            (false, 10 * DAY, Some(6 * DAY)),
+            (true, 3 * DAY, Some(3 * DAY)),
+            (true, 10 * DAY, None),
+            (true, 30 * DAY, Some(7 * DAY)),
+        ] {
+            let (_root, layout) = one_directory()?;
+            let log = beside(&layout.main(), &format!("{FOREIGN}{NOW}{LOG}"));
+            let mut clock = Clock::default();
+            if !earlier {
+                clock.correct(&layout, NOW, 1)?;
+            }
+            fs::write(&log, "a log")?;
+            date(&log, NOW - DAY)?;
+            // A day later, before and after the jump.
+            for now in [NOW + DAY, NOW + DAY + ahead] {
+                clock.correct(&layout, now, DAY + 1)?;
+                expire_foreign_logs(&layout, now, true)?;
+            }
+            let end = NOW + DAY + ahead;
+            let found = foreign_logs(&layout)?.first().map(|log| log.until_ms - end);
+            assert_eq!(
+                found,
+                left,
+                "{} days ahead, earlier: {earlier}",
+                ahead / DAY
+            );
+        }
+        Ok(())
+    }
+
+    /// The rule that is left. Nobody sees it if the clock is corrected while the store does not
+    /// run, and then a log loses as many days as the clock was behind, unless it seems to be older
+    /// than thirty. A correction of less than a minute is not made good.
+    #[test]
+    fn known_left_over_a_correction_that_nobody_sees_takes_days_from_a_log() -> io::Result<()> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const NOW: i64 = 20_000 * DAY;
+        for (late, seen, left) in [
+            (3 * DAY, false, Some(4 * DAY)),
+            (10 * DAY, false, None),
+            (30 * DAY, false, None),
+            (30 * DAY + 1, false, Some(7 * DAY)),
+            (59_999, true, Some(7 * DAY - 59_999)),
+            (60_000, true, Some(7 * DAY)),
+        ] {
+            let (_root, layout) = one_directory()?;
+            let mut clock = Clock::default();
+            clock.correct(&layout, NOW - late, 1000)?;
+            let log = beside(&layout.main(), &format!("{FOREIGN}{}{LOG}", NOW - late));
+            fs::write(&log, "a log")?;
+            date(&log, NOW - 500 * DAY)?;
+            if !seen {
+                clock = Clock::default();
+            }
+            clock.correct(&layout, NOW, 1000)?;
+            expire_foreign_logs(&layout, NOW, true)?;
+            let found = foreign_logs(&layout)?.first().map(|log| log.until_ms - NOW);
+            assert_eq!(found, left, "{late} ms late, seen: {seen}");
+        }
+        Ok(())
+    }
+
+    /// When a file was written last, by some clock.
+    fn date(path: &Path, at_ms: i64) -> io::Result<()> {
+        let since = Duration::from_millis(u64::try_from(at_ms).map_err(io::Error::other)?);
+        let file = File::options().write(true).open(path)?;
+        file.set_modified(std::time::UNIX_EPOCH + since)
+    }
+
+    fn one_directory() -> io::Result<(tempfile::TempDir, Layout)> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: store_logic::recovery::Copies::Snapshots,
+            with_contents: false,
+        };
+        Ok((root, layout))
     }
 
     #[test]

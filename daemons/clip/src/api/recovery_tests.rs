@@ -1,14 +1,9 @@
 use super::*;
 use crate::{
     backend::{BackendMutation, ClipboardBackend},
-    fake::{DetailsGate, FakeBackend},
+    fake::{DetailsGate, FakeBackend, text_entry, until_inactive},
     history::HistoryBackend,
 };
-use clip_api::{
-    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
-    params::{PauseParams, QueryParams, WipeParams},
-};
-use serde_json::json;
 
 #[tokio::test]
 async fn quiet_terminal_loss_recovers_by_owned_read_without_restarting_work() {
@@ -16,111 +11,58 @@ async fn quiet_terminal_loss_recovers_by_owned_read_without_restarting_work() {
     let api = ApiService::new(backend.clone());
     let (finish, finished) = tokio::sync::oneshot::channel();
     let operation = backend.test_operation(finished).unwrap();
-    api.track_operation(operation.clone(), Some("a".into()));
-    let params = || json!({"operation_id":operation.id});
-    let first = api
-        .dispatch_owned("clipboard.operation.status", params(), Some("a".into()))
-        .await;
-    assert_eq!(first["data"]["operation"]["status"], "started");
-    for owner in [None, Some("b".into())] {
-        assert_eq!(
-            api.dispatch_owned("clipboard.operation.status", params(), owner)
-                .await["error"]["code"],
-            "operation-unknown"
-        );
-    }
+    api.settle(operation.clone(), "a");
+    let id = operation.id.as_str();
+    let first = api.operation_status(id, "a").unwrap();
+    assert_eq!(first.status, OperationStatus::Started);
+    let not_known = Err(Refused::Said(NoOperation::NotKnown));
+    assert_eq!(api.operation_status(id, "b"), not_known);
     finish.send(true).unwrap();
-    crate::fake::until_inactive(backend.as_ref(), &operation.id).await;
+    until_inactive(backend.as_ref(), id).await;
     // No event observer was running: the retained native result is authoritative.
-    let terminal = api
-        .dispatch_owned("clipboard.operation.status", params(), Some("a".into()))
-        .await;
-    assert_eq!(terminal["data"]["operation"]["status"], "completed");
-    assert!(
-        terminal["data"]["operation"]["_publication"]["revision"]
-            .as_u64()
-            .unwrap()
-            > first["data"]["operation"]["_publication"]["revision"]
-                .as_u64()
-                .unwrap()
-    );
-    assert_eq!(
-        api.dispatch_owned("clipboard.operation.status", params(), Some("a".into()))
-            .await,
-        terminal
-    );
+    let terminal = api.operation_status(id, "a").unwrap();
+    assert_eq!(terminal.status, OperationStatus::Completed);
+    assert!(terminal.revision > first.revision);
+    assert_eq!(api.operation_status(id, "a"), Ok(terminal));
     assert!(backend.active_operations().unwrap().is_empty());
-    api.operations
-        .lock()
-        .unwrap()
-        .records
-        .get_mut(&operation.id)
-        .unwrap()
-        .updated = Instant::now() - operations::RETENTION;
-    assert_eq!(
-        api.dispatch_owned("clipboard.operation.status", params(), Some("a".into()))
-            .await["error"]["code"],
-        "operation-unknown"
-    );
-    assert_eq!(
-        api.dispatch_owned(
-            "clipboard.operation.status",
-            json!({"operation_id":"", "retry":true}),
-            Some("a".into())
-        )
-        .await["error"]["code"],
-        "validation-error"
-    );
+    let mut book = api.book();
+    book.records.get_mut(id).unwrap().updated = Instant::now() - operations::RETENTION;
+    drop(book);
+    assert_eq!(api.operation_status(id, "a"), not_known);
+    let none = api.operation_status("", "a");
+    assert!(matches!(none, Err(Refused::Invalid { .. })), "{none:?}");
 }
 
 #[tokio::test]
 async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
-    let summary =
-        clip_api::fixtures::contract_fixture().unwrap()["history_example"]["entries"][0].clone();
-    let entry = serde_json::from_value(
-        json!({"entry":summary,"text":"test","files":[],"image":null,"preview_truncated":false}),
-    )
-    .unwrap();
     let gate = DetailsGate::new(1);
-    let mut backend = FakeBackend::with_entries(vec![entry]);
+    let mut backend = FakeBackend::with_entries(vec![text_entry("one")]);
     backend.hooks.query_gate = Some(gate.clone());
     let backend = Arc::new(backend);
     let api = Arc::new(ApiService::new(backend.clone()));
-    let old = api.dispatch("clipboard.history.query", json!({})).await;
-    assert_eq!(old["ok"], true);
+    let query = {
+        let api = api.clone();
+        async move || api.history_query(QueryParams::default(), "a").await
+    };
+    let old = query().await.unwrap();
     gate.entered.notified().await;
-    assert_eq!(
-        old["data"]["_history"],
-        json!(api.history_observation().await.unwrap().seal)
-    );
-    let queried = api.clone();
-    let query =
-        tokio::spawn(async move { queried.dispatch("clipboard.history.query", json!({})).await });
-    tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
-        .await
-        .unwrap();
-    backend
-        .mutate("entry-example", Some(1), BackendMutation::Remove)
-        .await
-        .unwrap();
+    assert_eq!(old.seal, api.observe_history().await.unwrap().seal);
+    let queried = tokio::spawn(async move { query().await });
+    gate.entered.notified().await;
+    let removed = backend.mutate("one", Some(1), BackendMutation::Remove);
+    removed.await.unwrap();
     gate.release.add_permits(1);
     // One storage round trip yields one consistent snapshot: the gated query
     // reports the post-mutation catalog instead of failing as stale.
-    let queried = query.await.unwrap();
-    assert_eq!(queried["ok"], true);
-    assert_eq!(queried["data"]["history"]["snapshot_revision"], "0");
-    let current = json!(api.history_observation().await.unwrap());
-    assert_eq!(queried["data"]["_history"], current["_history"]);
-    assert_eq!(current["history_revision"], "0"); // content tokens are not counters
-    assert!(
-        current["_history"]["revision"].as_u64().unwrap()
-            > old["data"]["_history"]["revision"].as_u64().unwrap()
-    );
-    let revision = api.dispatch("clipboard.history.revision", json!({})).await;
-    assert_eq!(revision["data"]["_history"], current["_history"]);
-    assert_eq!(revision["data"]["snapshot_revision"], "0");
+    let queried = queried.await.unwrap().unwrap();
+    assert_eq!(queried.revision, 0);
+    let current = api.observe_history().await.unwrap();
+    assert_eq!(queried.seal, current.seal);
+    assert_eq!(current.revision, 0); // content tokens are not counters
+    assert_eq!(current.seal.epoch, old.seal.epoch);
+    assert!(current.seal.revision > old.seal.revision);
+    assert_eq!(api.history_revision().await, Ok(current));
 }
-
 /// Recording as the settings see it, on a real store.
 struct Switch(
     std::sync::atomic::AtomicBool,
@@ -179,21 +121,20 @@ async fn recording_goes_on_after_a_wipe_that_leaves_something_or_does_not_happen
             paused: false,
             private_mode: false,
         };
-        let resumed = api.ask::<SetPaused>("a", &resume).await.unwrap();
-        assert!(!resumed.capture.paused);
+        assert!(!api.set_paused(resume).await.unwrap().paused);
         store.insert("text/plain", b"made-up").unwrap();
         if let Some(name) = stands_in_the_way {
             let place = directory.path().join(name);
             std::fs::create_dir_all(place.parent().unwrap()).unwrap();
             std::fs::write(place, b"made-up").unwrap();
         }
-        let prepared = api.ask::<WipePrepare>("a", &json!({})).await.unwrap();
+        let prepared = api.wipe_prepare("a").await;
         let commit = WipeParams {
             challenge_id: prepared.id,
             response: clip_api::WIPE.into(),
         };
-        let answer = api.ask::<WipeCommit>("a", &commit).await;
-        let warned = answer.map(|it| it.result.warning.is_some());
+        let answer = api.wipe_commit(commit, "a").await;
+        let warned = answer.map(|it| it.warning.is_some());
         let expected = match case {
             "refused" => None,
             _ => Some(case == "left"),
@@ -204,16 +145,15 @@ async fn recording_goes_on_after_a_wipe_that_leaves_something_or_does_not_happen
             "{case}: {warned:?}"
         );
 
-        let settings = api.ask::<GetSettings>("a", &json!({})).await.unwrap();
-        let capture = settings.capture;
+        let capture = api.get_settings().await.unwrap().capture;
         assert!(capture.verified, "{case}: {capture:?}");
         assert_eq!(capture.paused, Some(false), "{case}: {capture:?}");
         store
             .insert("text/plain", b"copied after the wipe")
             .unwrap();
-        let page = api.ask::<HistoryQuery>("a", &QueryParams::default()).await;
+        let page = api.history_query(QueryParams::default(), "a").await;
         let total = if case == "refused" { 2 } else { 1 };
-        assert_eq!(page.unwrap().history.total, total, "{case}");
+        assert_eq!(page.unwrap().total, total, "{case}");
         backend.shutdown().await.unwrap();
     }
 }

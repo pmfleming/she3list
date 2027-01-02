@@ -55,7 +55,6 @@ The client emits correlated `response` records and asynchronous `event` records.
 - `notifications.snooze`
 - `notifications.invokeAction`
 - `notifications.reply`
-- `updates.refresh`
 
 `activity.queryRange` requires integer `from_unix_ms` and `to_unix_ms` values and is bounded to 370 days. Todo creation accepts `title`, optional `due_unix_ms`, optional local `due_date` (`YYYY-MM-DD`), and priority 0–9. Date-only todos are included when their date overlaps the half-open query interval in the daemon's local timezone; partial days and daylight-saving transitions are supported. Timestamped todos retain instant-based filtering.
 
@@ -129,7 +128,6 @@ additive stream; clients must not fall back to their own compositor-option parse
 - `osd-hardware.changed`
 - `notifications.changed`
 - `notifications.active.changed`
-- `updates.changed`
 - `timezone.changed`
 
 `activity.changed` includes `lunar`: an optional, UTC-instant-based mean-synodic-month estimate with a semantic phase ID, fraction, age, rounded illumination percent, evaluation timestamp, method and `approximate: true`. It is refreshed on activity publication (normally once per minute), independently of weather availability. Null means unavailable; clients must not substitute a local estimate.

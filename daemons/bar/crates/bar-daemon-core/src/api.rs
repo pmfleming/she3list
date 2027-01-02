@@ -39,7 +39,6 @@ mod notifications;
 mod sleep;
 #[cfg(test)]
 mod tests;
-mod updates;
 
 use self::{
     activity::ActivityApi, battery::BatteryApi, effects::DesktopEffects,
@@ -184,8 +183,6 @@ impl ApiService {
         match route {
             Route::Snapshot => self.snapshot(params).await,
             Route::Status => answer!(status, &self.effects, method, params),
-            Route::RefreshUpdates => self.effects.updates_refresh().await,
-            Route::Updates => updates::dispatch(method, params).await,
             Route::Battery => answer!(power::battery, &self.battery, method, params),
             Route::PowerProfile => answer!(power::profile, &self.effects, method, params),
             Route::Sleep => {
@@ -213,8 +210,6 @@ impl ApiService {
 pub(crate) enum Route {
     Snapshot,
     Status,
-    RefreshUpdates,
-    Updates,
     Battery,
     PowerProfile,
     Sleep,
@@ -233,8 +228,6 @@ impl Route {
         Some(match owner {
             _ if method == "bar.snapshot" => Self::Snapshot,
             Component::Bar if is(status::METHODS) => Self::Status,
-            Component::Bar if method == "updates.refresh" => Self::RefreshUpdates,
-            Component::Bar if is(updates::METHODS) => Self::Updates,
             Component::Power if is(power::battery::METHODS) => Self::Battery,
             Component::Power if is(power::profile::METHODS) => Self::PowerProfile,
             Component::Power if is(power::sleep::METHODS) => Self::Sleep,

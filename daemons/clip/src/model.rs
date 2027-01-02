@@ -1,10 +1,29 @@
-//! What storage and actions work with. What goes to a client is in [`clip_api::model`].
-use serde::{Deserialize, Serialize};
+//! What storage and actions work with. What goes to a caller is in [`clip_api::model`].
+use std::fmt;
 
-pub use clip_api::model::{
-    EntryDetails, EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata,
-    OperationResult, status,
+use clip_api::{MOST_BESIDE_FILE_BYTES, MOST_FILES_BYTES};
+
+pub use clip_api::{
+    model::{
+        EntryDetails, EntryKind, EntrySummary, EntryThumbnail, FilePreview, ImageMetadata,
+        OperationKind, OperationResult, OperationStatus,
+    },
+    params::{EntryAction, FileSelectionOperation},
 };
+
+/// The files from the first on, as many as an answer has room for. An edit is done when its
+/// answer is written, so what is in it must fit.
+pub(crate) fn that_fit(files: Vec<FilePreview>) -> Vec<FilePreview> {
+    let mut room = MOST_FILES_BYTES;
+    let fits = |file: &FilePreview| {
+        let text = file.uri.reveal_secret().len() + file.display_name.reveal_secret().len();
+        let bytes = text + MOST_BESIDE_FILE_BYTES;
+        room.checked_sub(bytes)
+            .inspect(|left| room = *left)
+            .is_some()
+    };
+    files.into_iter().take_while(fits).collect()
+}
 
 /// Inverse of [`kind_label`].
 pub(crate) fn kind_from_label(label: &str) -> Option<EntryKind> {
@@ -27,24 +46,57 @@ pub(crate) fn kind_label(kind: EntryKind) -> &'static str {
     }
 }
 
+/// An operation as storage knows it. The api counts its states.
+pub(crate) fn operation(
+    id: String,
+    kind: OperationKind,
+    status: OperationStatus,
+    message: impl Into<String>,
+) -> OperationResult {
+    OperationResult {
+        id,
+        kind,
+        status,
+        message: message.into(),
+        path: None,
+        warning: None,
+        revision: 1,
+    }
+}
+
 /// An operation that is done, under a new id.
-pub(crate) fn completed(action: &str, message: &str) -> OperationResult {
-    OperationResult::with_id(
-        format!("operation-{}", uuid::Uuid::new_v4()),
-        action,
-        status::COMPLETED,
-        message,
-    )
+pub(crate) fn completed(kind: OperationKind, message: &str) -> OperationResult {
+    let id = format!("operation-{}", uuid::Uuid::new_v4());
+    operation(id, kind, OperationStatus::Completed, message)
+}
+
+/// The same for what is done with one entry.
+pub(crate) fn acted(action: EntryAction, message: &str) -> OperationResult {
+    completed(OperationKind::Entry(action), message)
 }
 
 /// Shared history request; storage and native search use the same paging policy.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HistoryQuery {
     pub query: String,
     pub generation: u64,
     pub offset: usize,
     pub limit: usize,
     pub collapse_self_echoes: bool,
+}
+
+impl fmt::Debug for HistoryQuery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // What somebody looks for is content too.
+        formatter
+            .debug_struct("HistoryQuery")
+            .field("query_bytes", &self.query.len())
+            .field("generation", &self.generation)
+            .field("offset", &self.offset)
+            .field("limit", &self.limit)
+            .field("collapse_self_echoes", &self.collapse_self_echoes)
+            .finish()
+    }
 }
 
 /// Retain only the page, but exhaust the input for totals and per-row effects.
@@ -66,8 +118,8 @@ pub(crate) fn paginate<T>(
     (page, matched)
 }
 
-/// A page as storage gives it. A client gets a [`clip_api::replies::History`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A page as storage gives it. A caller gets a [`clip_api::model::History`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
     /// SQL count in the same owner-serialized snapshot as this page.
     pub total: usize,
@@ -132,14 +184,14 @@ impl SearchPage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug)]
 pub struct ReplacementResult {
     pub entry: EntryDetails,
     pub selection_published: bool,
     pub publication_message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendStatus {
     pub available: bool,
     pub engine: String,
@@ -148,7 +200,9 @@ pub struct BackendStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryKind, kind_from_label, kind_label};
+    use shelllist_daemon_core::socket::Secret;
+
+    use super::*;
 
     #[test]
     fn stored_kind_labels_round_trip_and_reject_unknown_values() {
@@ -158,5 +212,38 @@ mod tests {
         for unknown in ["", "text", "Unknown"] {
             assert_eq!(kind_from_label(unknown), None);
         }
+    }
+
+    #[test]
+    fn an_answer_has_as_many_files_as_it_has_room_for() {
+        let file = |bytes: usize| FilePreview {
+            display_name: Secret::new("n".into()),
+            uri: Secret::new("u".repeat(bytes - 1 - MOST_BESIDE_FILE_BYTES)),
+            exists: false,
+            operation: FileSelectionOperation::Copy,
+        };
+        let fit = |sizes: &[usize]| that_fit(sizes.iter().map(|it| file(*it)).collect()).len();
+        let half = MOST_FILES_BYTES / 2;
+        assert_eq!(fit(&[half, MOST_FILES_BYTES - half]), 2);
+        assert_eq!(fit(&[half, MOST_FILES_BYTES - half + 1]), 1);
+        // None after one that is left out, as if it were not there.
+        assert_eq!(fit(&[half, MOST_FILES_BYTES, half]), 1);
+    }
+
+    #[test]
+    fn no_debug_text_has_what_somebody_looks_for() {
+        let query = HistoryQuery {
+            query: "made up".into(),
+            generation: 1,
+            offset: 0,
+            limit: 1,
+            collapse_self_echoes: true,
+        };
+        let request = SearchRequest { owner: None, query };
+        let said = format!("{request:?}");
+        assert!(
+            !said.contains("made up") && said.contains("query_bytes: 7"),
+            "{said}"
+        );
     }
 }

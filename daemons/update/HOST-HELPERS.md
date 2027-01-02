@@ -30,7 +30,7 @@ remains the source graph/snapshot authority.
 | Migration/rollback | No state reset/conversion; do not mix generations with pending journals; recipe relocation may trigger one checked rebuild |
 
 Intentional presentation change: human-readable `ai-tools status` labels timestamps
-as Unix seconds. JSON names and units remain compatible. The historical shell
+as Unix seconds. There is no JSON output any more. The historical shell
 helper stays solely because the external `nixos-capture` checkout still consumes
 it; current host tests no longer do. That separate checkout also still calls the
 old `mkPackage` interface. It is not migrated in this change: before evaluating it

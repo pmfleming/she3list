@@ -315,18 +315,52 @@ fn signal(child: &Child, signal: Signal) {
     }
 }
 
-/// Overwrite a tenth of the live database, in its middle.
-fn damage(options: &Options) {
-    use std::os::unix::fs::FileExt;
-    let file = std::fs::OpenOptions::new()
+/// Overwrite a tenth of the live database, in its middle. It may not be there for a moment,
+/// while it is being replaced because of the last damage.
+///
+/// `only`: the file that was damaged before. If another one has its name, that is the restored
+/// one, which the store has not reported yet, and it stays as it is. Returns which file was
+/// damaged.
+fn damage(options: &Options, only: Option<u64>) -> Option<u64> {
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let opened = std::fs::OpenOptions::new()
         .write(true)
-        .open(options.database(0))
-        .expect("open for damage");
-    let pages = file.metadata().expect("metadata").len() / 4096;
+        .open(options.database(0));
+    let file = match opened {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        opened => opened.expect("open for damage"),
+    };
+    let found = file.metadata().expect("metadata");
+    if only.is_some_and(|only| only != found.ino()) {
+        return None;
+    }
+    let pages = found.len() / 4096;
     let garbage = vec![0xa5; (pages as usize / 10 + 1) * 4096];
     file.write_all_at(&garbage, pages * 45 / 100 * 4096)
         .expect("damage");
     println!("damaged {} of {pages} pages", garbage.len() / 4096);
+    Some(found.ino())
+}
+
+/// Whether there is a snapshot of the file that is to be damaged, made while that was in use.
+/// Before the first one nothing can be restored, and if its first opening was killed, the store
+/// does not even know which engine wrote the file. It asks then, and the workers do not answer.
+fn can_be_restored(options: &Options) -> bool {
+    let begin = match options.files {
+        Files::Shared => "she3list-",
+        Files::PerNamespace => "she3list.w0-",
+    };
+    let found = std::fs::read_dir(options.data().join("snapshots"));
+    let mut names = found
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|it| it.file_name());
+    names.any(|name| {
+        let name = name.to_string_lossy();
+        let whole = name.ends_with(".db") && !name.contains("partial");
+        name.starts_with(begin) && whole && !name.contains("-before-")
+    })
 }
 
 /// Replace a worker, in one of the ways a service manager or a user does it.
@@ -400,8 +434,8 @@ fn drive(options: &Options) -> ExitCode {
     let mut styles = [0_u32; 5];
     let mut left = std::collections::BTreeMap::<String, u32>::new();
     let wal = options.database(0).with_extension("db-wal");
-    // When the first damage was done, and when the last.
-    let mut damaged: Option<(i64, Instant)> = None;
+    // When the first damage was done, to which file, and when the last.
+    let mut damaged: Option<(i64, u64, Instant)> = None;
     let mut asked = false;
     let mut stalled: Option<(usize, Instant)> = None;
     let after = |every: u64, rng: &mut Rng| match every {
@@ -410,7 +444,16 @@ fn drive(options: &Options) -> ExitCode {
     };
     let mut next_kill = after(options.kill_every_ms, &mut rng);
     let mut next_stall = after(options.stall_every_ms, &mut rng);
-    while start.elapsed() < Duration::from_secs(options.seconds) {
+    // On a busy computer the snapshot may be late, and then so are the damage and the recovery.
+    // They get as long as they need, and nobody is killed or stopped in that time.
+    let time = Duration::from_secs(options.seconds);
+    let too_late = time + Duration::from_secs(60);
+    loop {
+        let repaired = options.damage_at == 0 || options.last_recovery().exists();
+        if start.elapsed() >= if repaired { time } else { too_late } {
+            break;
+        }
+        let over = start.elapsed() >= time;
         std::thread::sleep(Duration::from_millis(5));
         wal_peak = wal_peak.max(std::fs::metadata(&wal).map_or(0, |meta| meta.len()));
         for (worker, child) in children.iter_mut().enumerate() {
@@ -419,7 +462,7 @@ fn drive(options: &Options) -> ExitCode {
                 *child = options.spawn(worker, rng.next());
             }
         }
-        if start.elapsed() >= next_kill {
+        if !over && start.elapsed() >= next_kill {
             let victim = rng.below(options.workers as u64) as usize;
             kills += 1;
             let style = match options.restarts {
@@ -438,7 +481,7 @@ fn drive(options: &Options) -> ExitCode {
             }
             next_kill = after(options.kill_every_ms, &mut rng);
         }
-        if stalled.is_none() && start.elapsed() >= next_stall {
+        if !over && stalled.is_none() && start.elapsed() >= next_stall {
             let victim = rng.below(options.workers as u64) as usize;
             signal(&children[victim], Signal::STOP);
             stalls += 1;
@@ -456,12 +499,13 @@ fn drive(options: &Options) -> ExitCode {
         if options.damage_at > 0
             && start.elapsed() >= Duration::from_secs(options.damage_at)
             && !options.last_recovery().exists()
+            && (damaged.is_some() || can_be_restored(options))
         {
             match damaged {
-                Some((_, last)) if last.elapsed() < Duration::from_secs(1) => {}
+                Some((.., last)) if last.elapsed() < Duration::from_secs(1) => {}
                 // Whoever reads a bad page raises the alarm. If nobody has
                 // after a second, do what a user would do.
-                Some((_, last)) if !asked && last.elapsed() < Duration::from_secs(3) => {
+                Some((.., last)) if !asked && last.elapsed() < Duration::from_secs(3) => {
                     asked = true;
                     println!("nobody met the damage; a check is requested");
                     let namespaces = match options.files {
@@ -475,12 +519,14 @@ fn drive(options: &Options) -> ExitCode {
                             .expect("request");
                     });
                 }
-                Some((_, last)) if last.elapsed() < Duration::from_secs(3) => {}
+                Some((.., last)) if last.elapsed() < Duration::from_secs(3) => {}
                 _ => {
-                    damage(options);
-                    asked = false;
-                    let first = damaged.map_or_else(now_ms, |(first, _)| first);
-                    damaged = Some((first, Instant::now()));
+                    let before = damaged.map(|(_, file, _)| file);
+                    if let Some(file) = damage(options, before) {
+                        asked = false;
+                        let first = damaged.map_or_else(now_ms, |(first, ..)| first);
+                        damaged = Some((first, file, Instant::now()));
+                    }
                 }
             }
         }
@@ -515,7 +561,10 @@ fn drive(options: &Options) -> ExitCode {
     if options.aimed {
         println!("aimed kills, by the note and the log that they left: {left:?}");
     }
-    let mut problems = judge::judge(options, damaged.map(|(at, _)| at));
+    let mut problems = judge::judge(options, damaged.map(|(at, ..)| at));
+    if options.damage_at > 0 && damaged.is_none() {
+        problems.push("nothing was damaged: there was no snapshot in time".into());
+    }
     if hung > 0 {
         problems.push(format!("{hung} workers hung"));
     }

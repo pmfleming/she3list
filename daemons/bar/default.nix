@@ -67,13 +67,12 @@ let
       "bar-sharing-native"
       "bar-status"
     ];
-    # The update worker is a test-only dependency for real
-    # publisher/reader checks; bar also links its session and status crates.
     members = [
       "api/app"
       "api/bar"
+      "api/clip"
+      "api/update"
       "daemons/bar"
-      "daemons/update"
     ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
@@ -88,15 +87,10 @@ let
       ./packaging/polkit
       ./packaging/licenses
       ./docs/activity.example.json
-      ../update/Cargo.toml
-      ../update/build.rs
-      ../update/src
-      ../update/crates
-      ../update/tests
-      ../update/scripts
-      ../update/nix
       ../../api/app
       ../../api/bar
+      ../../api/clip
+      ../../api/update
     ];
     nativeBuildInputs = [
       pkgs.makeWrapper

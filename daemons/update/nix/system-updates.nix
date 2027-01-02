@@ -71,6 +71,8 @@ in
           StandardOutput = "inherit";
           StandardError = "journal";
           RuntimeMaxSec = "3s";
+          # A call that is under way has 2.5 seconds and is answered.
+          TimeoutStopSec = "3s";
           StateDirectory = [ "nixos-delayed-updates-v2" "nixos-ai-tools" ];
           NoNewPrivileges = true;
           ProtectSystem = "strict";

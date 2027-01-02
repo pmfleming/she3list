@@ -1,8 +1,8 @@
 //! Bounded local reads only; status never resolves/fetches a remote flake.
-use crate::{config::Config, fs, upstream};
-use anyhow::{Context, Result};
+use crate::{config::Config, upstream};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use shelllist_update_status::inputs::{InputPolicy, InputVersions, LockedInput};
+use update_api::overview::{InputPolicy, Inputs, LockedInput};
 
 fn input_policy(name: &str, original: &Value, manual: &[String]) -> InputPolicy {
     if manual.iter().any(|m| m == name) {
@@ -50,38 +50,44 @@ fn locked_inputs(lock: &Value, manual: &[String]) -> Result<Vec<LockedInput>> {
     Ok(result)
 }
 
-/// The retired input queue is never reported: base-input ages live in the
-/// availability ledger (`upstream`) and `queue` stays empty for old readers.
-pub(super) fn report(config: &Config) -> InputVersions {
-    let mut result = InputVersions::default();
+fn field(value: &Option<String>, most: usize) -> bool {
+    value
+        .as_ref()
+        .is_none_or(|it| !it.is_empty() && it.len() <= most && !it.chars().any(char::is_control))
+}
+fn proper(input: &LockedInput) -> bool {
+    field(&Some(input.name.clone()), 160)
+        && field(&input.reference, 512)
+        && field(&input.revision, 160)
+        && input
+            .revision_at
+            .is_none_or(|at| super::known(at).is_some())
+}
+/// How old a base input is stands in the availability ledger (`upstream`).
+pub(super) fn report(config: &Config) -> Inputs {
     let read = || -> Result<Vec<LockedInput>> {
-        let bytes = fs::read_bounded(
-            &config.flake_directory.join("flake.lock"),
-            1024 * 1024,
-            "Configuration lock too large",
-        )?;
-        locked_inputs(&serde_json::from_slice(&bytes)?, &config.manual_inputs)
+        let inputs = locked_inputs(&upstream::live_lock(config)?, &config.manual_inputs)?;
+        ensure!(
+            inputs.iter().all(proper),
+            "Invalid configuration input evidence"
+        );
+        Ok(inputs)
     };
-    let error_text = |error: anyhow::Error| format!("{error:#}").chars().take(120).collect();
     match read() {
-        Ok(inputs) => {
-            result.available = true;
-            result.inputs = inputs;
-        }
-        Err(error) => result.error = Some(error_text(error)),
+        Ok(inputs) => Inputs::Known(inputs),
+        Err(error) => Inputs::Unknown {
+            why: super::brief(&error),
+        },
     }
-    if !result.valid() {
-        return InputVersions {
-            error: Some("Invalid configuration input evidence".into()),
-            ..Default::default()
-        };
-    }
-    result
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_macros,
+    reason = "flake.lock is JSON, as Nix writes it"
+)]
 mod tests {
-    use super::{InputPolicy, Result, report};
+    use super::{InputPolicy, Inputs, Result, report};
     use serde_json::json;
     #[test]
     fn reports_lock_policy_without_fetching_claiming_deployment_or_a_queue() -> Result<()> {
@@ -105,26 +111,18 @@ mod tests {
             config.state_directory.join("delayed/queue.json"),
             serde_json::to_vec(&json!({"revision":"r", "first_seen":200, "base":bytes}))?,
         )?;
-        let report = report(&config);
-        assert!(report.valid() && report.available);
-        assert!(report.queue.is_none() && report.queue_error.is_none());
-        assert_eq!(report.inputs.len(), 4);
-        let policy = |name| {
-            report
-                .inputs
-                .iter()
-                .find(|i| i.name == name)
-                .unwrap()
-                .policy
+        let Inputs::Known(inputs) = report(&config) else {
+            panic!("the lock is readable");
         };
+        assert_eq!(inputs.len(), 4);
+        let policy = |name| inputs.iter().find(|i| i.name == name).unwrap().policy;
         assert_eq!(policy("fixed"), InputPolicy::FixedRevision);
         assert_eq!(policy("manual"), InputPolicy::Manual);
         // Every remote input now waits; none is refreshed at build time.
         assert_eq!(policy("nixpkgs-unstable"), InputPolicy::Delayed);
         assert_eq!(policy("nixpkgs"), InputPolicy::Delayed);
         std::fs::write(config.flake_directory.join("flake.lock"), "broken")?;
-        let report = super::report(&config);
-        assert!(!report.available && report.error.is_some() && report.inputs.is_empty());
+        assert!(matches!(report(&config), Inputs::Unknown { .. }));
         Ok(())
     }
 }

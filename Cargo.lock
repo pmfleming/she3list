@@ -349,6 +349,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "turso",
+ "update-api",
  "uuid",
  "walkdir",
  "zbus 6.5.0",
@@ -852,6 +853,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "clip-api",
  "futures",
  "iana-time-zone",
  "material-colors",
@@ -868,15 +870,13 @@ dependencies = [
  "shelllist-daemon-tokio",
  "shelllist-hyprland",
  "shelllist-search",
- "shelllist-update-session",
- "shelllist-update-status",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "turso",
  "tzf-rs",
- "update-worker",
+ "update-api",
  "wayland-client",
  "wayland-scanner",
  "wayland-server",
@@ -1596,7 +1596,6 @@ dependencies = [
  "app-api",
  "async-io",
  "bar-api",
- "clip-api",
  "futures",
  "futures-lite",
  "log",
@@ -1628,10 +1627,9 @@ dependencies = [
 name = "clip-api"
 version = "0.1.0"
 dependencies = [
- "schemars",
  "serde",
- "serde_json",
  "shelllist-daemon-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -1640,7 +1638,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
  "clap",
  "clip-api",
  "flate2",
@@ -7361,18 +7358,21 @@ dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
+ "clap",
  "futures",
  "notify",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "shelllist-update-store",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "update-api",
  "update-worker",
  "zbus 6.5.0",
 ]
@@ -7383,6 +7383,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "update-api",
 ]
 
 [[package]]
@@ -7392,11 +7393,15 @@ dependencies = [
  "anyhow",
  "futures",
  "rustix 1.1.6",
- "serde",
  "serde_json",
+ "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "tempfile",
+ "tokio",
+ "tracing",
  "turso",
+ "update-api",
 ]
 
 [[package]]
@@ -8845,6 +8850,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "update-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "update-worker"
 version = "0.3.0"
 dependencies = [
@@ -8858,10 +8871,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shelllist-daemon-core",
+ "shelllist-daemon-tokio",
  "shelllist-update-status",
  "shelllist-update-store",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "update-api",
+ "zbus 6.5.0",
 ]
 
 [[package]]

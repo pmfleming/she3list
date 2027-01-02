@@ -2,6 +2,7 @@
 use super::{
     MAX_ENTRY_BYTES,
     contents::{INLINE_BYTES, Pending},
+    database::path_text,
 };
 use crate::{
     classification::{INSPECTION_LIMIT, bounded_preview},
@@ -9,7 +10,7 @@ use crate::{
     model::kind_label,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 pub(super) struct Prepared {
     pub mime: String,
@@ -64,5 +65,5 @@ fn local_path(line: &str) -> Option<String> {
         return None;
     }
     let path = url::Url::parse(line).ok()?.to_file_path().ok()?;
-    path.to_str().map(str::to_owned)
+    path_text(&path).ok().map(Cow::into_owned)
 }

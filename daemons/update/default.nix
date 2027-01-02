@@ -38,6 +38,9 @@
     fallbacks = { };
   };
 
+  # It boots a virtual machine.
+  checks.units = import ./nix/tests/units.nix { inherit self pkgs; };
+
   nixosModules = {
     generationRetention = import ./nix/generation-retention.nix;
     # Independent unprivileged maintenance; never dispatched by the root worker.

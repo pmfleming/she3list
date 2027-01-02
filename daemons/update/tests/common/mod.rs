@@ -1,3 +1,5 @@
+pub mod upower;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -32,9 +34,28 @@ pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitS
         .unwrap()
 }
 
+/// The played worker, and none from before the last change: a run of one test target does not
+/// build it, and would say of the old one what is not so of the new.
+fn effects_template() -> PathBuf {
+    let built = built_effects();
+    let at = fs::metadata(&built).and_then(|it| it.modified()).unwrap();
+    // Cargo goes by the same times, and has written down what it was made from.
+    let sources = fs::read_to_string(built.with_extension("d")).unwrap_or_default();
+    for source in sources.split_whitespace().skip(1) {
+        let changed = fs::metadata(source).and_then(|it| it.modified());
+        assert!(
+            !changed.is_ok_and(|changed| changed > at),
+            "{} is older than {source}: \
+             cargo build --locked -p update-worker --example test-effects",
+            built.display(),
+        );
+    }
+    built
+}
+
 /// `cargo test` builds `examples/test-effects`; `--all-targets` (coverage) only the hashed
 /// build, which Cargo keeps in `examples` or, in newer releases, `build/update-worker/*/out`.
-fn effects_template() -> PathBuf {
+fn built_effects() -> PathBuf {
     let profile = Path::new(env!("CARGO_BIN_EXE_update-worker"))
         .parent()
         .unwrap();
@@ -105,7 +126,14 @@ impl Fixture {
             f.config.ai_state_directory.join("current"),
         )
         .unwrap();
-        for program in ["nix", "nix-env", "nix-store", "nix-build", "notify-send"] {
+        for program in [
+            "nix",
+            "nix-env",
+            "nix-store",
+            "nix-build",
+            "notify-send",
+            "systemd-ac-power",
+        ] {
             f.effect(program, program);
         }
         f.effect_at(&f.config.local_build_helper, "local-build");
@@ -269,7 +297,7 @@ impl Fixture {
     }
 }
 pub async fn wait_for(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -18,7 +18,15 @@ use crate::{
     files::{self, Create, Layout, Mark},
     live::locked,
 };
-use std::{fmt, fs::File, io, os::unix::fs::FileExt, path::Path, str::FromStr, sync::Mutex};
+use std::{
+    fmt,
+    fs::File,
+    io::{self, Write},
+    os::unix::fs::FileExt,
+    path::Path,
+    str::FromStr,
+    sync::{Mutex, OnceLock},
+};
 
 /// The head of a frame: page, size of the database, two numbers of the log and two sums.
 const HEAD: usize = 24;
@@ -29,6 +37,8 @@ const PAGE_SIZE: u64 = 8;
 /// As long as the note always is. Less than the least that a disk writes at once.
 const NOTE: usize = 512;
 
+const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 /// The last frame of a log, and where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Frame {
@@ -38,8 +48,8 @@ struct Frame {
 
 impl Frame {
     /// The last one that this connection knows, which has just written or read.
-    fn last(connection: &Connection) -> Result<Option<Self>, EngineError> {
-        let Some((number, frame)) = engine::last_frame(connection)? else {
+    fn last(connection: &Connection, page_size: usize) -> Result<Option<Self>, EngineError> {
+        let Some((number, frame)) = engine::last_frame(connection, page_size)? else {
             return Ok(None);
         };
         let mut head = [0; HEAD];
@@ -70,10 +80,14 @@ impl Frame {
 /// As a line of a record has it.
 impl fmt::Display for Frame {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // This is written after every commit, and to format each byte by itself takes longer
+        // than to write the note.
+        let mut digits = [0; 2 * HEAD];
+        for (two, byte) in digits.as_chunks_mut().0.iter_mut().zip(self.head) {
+            *two = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
+        }
         write!(out, "{} ", self.at)?;
-        self.head
-            .iter()
-            .try_for_each(|byte| write!(out, "{byte:02x}"))
+        out.write_str(str::from_utf8(&digits).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -223,6 +237,8 @@ pub(crate) struct LogNote {
     file: File,
     /// `None`: nothing was written yet that this process knows of.
     known: Mutex<Option<Known>>,
+    /// How long a page is, asked once: to ask the engine costs more than all the rest.
+    page_size: OnceLock<usize>,
 }
 
 impl LogNote {
@@ -230,7 +246,19 @@ impl LogNote {
         Ok(Self {
             file: files::private_file(&layout.written(), Create::IfMissing)?,
             known: Mutex::new(None),
+            page_size: OnceLock::new(),
         })
+    }
+
+    fn last_frame(&self, connection: &Connection) -> Result<Option<Frame>, EngineError> {
+        let page_size = match self.page_size.get() {
+            Some(known) => *known,
+            None => {
+                let asked = engine::page_size(connection)?;
+                *self.page_size.get_or_init(|| asked)
+            }
+        };
+        Frame::last(connection, page_size)
     }
 
     fn write(&self, known: Known, wait: bool) -> io::Result<()> {
@@ -242,15 +270,15 @@ impl LogNote {
             State::Begun => ("begun", None),
             State::Ends(frame) => ("ends", Some(frame)),
         };
-        let mut text = format!("log={state}\n");
+        let mut note = [b'\n'; NOTE];
+        let mut rest = &mut note[..];
+        writeln!(rest, "log={state}")?;
         if let Some(frame) = frame {
-            text += &format!("frame={frame}\n");
+            writeln!(rest, "frame={frame}")?;
         }
         if let Some(main) = known.main {
-            text += &format!("database={main}\n");
+            writeln!(rest, "database={main}")?;
         }
-        let mut note = [b'\n'; NOTE];
-        note[..text.len()].copy_from_slice(text.as_bytes());
         // Until this has worked, nobody knows what is there.
         *locked(&self.known) = None;
         self.file.write_all_at(&note, 0)?;
@@ -274,7 +302,7 @@ impl LogNote {
         let frame = match self.known().map(|known| known.state) {
             Some(State::Ends(frame)) => Some(frame),
             Some(State::Emptied(frame)) => frame,
-            Some(State::Begun) | None => Frame::last(connection)?,
+            Some(State::Begun) | None => self.last_frame(connection)?,
         };
         let state = State::Emptied(frame);
         Ok(self.write(Known { state, main: None }, true)?)
@@ -306,7 +334,7 @@ impl LogNote {
     /// The `COMMIT` has succeeded, and nobody has heard of it yet.
     pub(crate) fn ends(&self, connection: &Connection) -> Result<(), EngineError> {
         let first = self.known().map(|known| known.state) == Some(State::Begun);
-        let (frame, main) = (Frame::last(connection)?, self.main());
+        let (frame, main) = (self.last_frame(connection)?, self.main());
         let state = frame.map_or(State::Emptied(None), State::Ends);
         Ok(self.write(Known { state, main }, first)?)
     }
@@ -362,6 +390,48 @@ mod tests {
             std::fs::write(&path, log)?;
             files::private_file(&path, Create::IfMissing)?;
             assert_eq!(no_change_in(&path)?, nothing, "{name}");
+        }
+        Ok(())
+    }
+
+    /// What another version of the store reads, byte for byte.
+    #[test]
+    fn the_note_has_these_bytes() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = Layout {
+            directory: root.path().to_owned(),
+            only: Some("alpha"),
+            copies: store_logic::recovery::Copies::Never,
+            with_contents: false,
+        };
+        let mut head = [0; HEAD];
+        head[..4].copy_from_slice(&[0x01, 0xab, 0xf0, 0x0f]);
+        head[HEAD - 1] = 0xff;
+        let frame = Frame { at: 4152, head };
+        let digits = "01abf00f00000000000000000000000000000000000000ff";
+        let main = "12 34 56 78 90".parse::<Mark>().ok();
+        assert!(main.is_some(), "the mark of a database");
+        let note = LogNote::open(&layout)?;
+        for (state, main, text) in [
+            (
+                State::Ends(frame),
+                main,
+                format!("log=ends\nframe=4152 {digits}\ndatabase=12 34 56 78 90\n"),
+            ),
+            (State::Begun, None, "log=begun\n".into()),
+            (
+                State::Emptied(Some(frame)),
+                None,
+                format!("log=emptied\nframe=4152 {digits}\n"),
+            ),
+            (State::Emptied(None), None, "log=emptied\n".into()),
+        ] {
+            note.write(Known { state, main }, false)?;
+            let bytes = std::fs::read(layout.written())?;
+            assert_eq!(bytes.len(), 512, "{text}");
+            let (begin, rest) = bytes.split_at(text.len());
+            assert_eq!(begin, text.as_bytes());
+            assert!(rest.iter().all(|byte| *byte == b'\n'), "{text}");
         }
         Ok(())
     }

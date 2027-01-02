@@ -1,10 +1,9 @@
 //! Producer-owned observations. This database never authorizes deployment.
 use anyhow::{Context, Result, ensure};
 use futures::executor::block_on;
-use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord};
+use shelllist_update_status::{HISTORY_LIMIT, JobState, JobStatus, RunRecord, Stored, retain};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -23,6 +22,45 @@ pub struct Store {
     _lock: Option<File>,
     path: PathBuf,
     mode: u32,
+}
+
+const ATTEMPTS: u32 = 5;
+const BETWEEN: Duration = Duration::from_millis(30);
+
+/// It has no identity and no schema. Whoever writes it first may be about to give it both.
+#[derive(Debug)]
+struct NotBegun;
+
+impl std::fmt::Display for NotBegun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unsupported update database identity/schema: nobody has begun it")
+    }
+}
+impl std::error::Error for NotBegun {}
+
+/// Another process is opening or closing it now. Nothing that says whose file it is or what is
+/// in it is among these.
+fn is_momentary(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<turso::Error>() {
+        Some(turso::Error::Busy(_)) => true,
+        Some(turso::Error::IoError(kind, _)) => *kind == std::io::ErrorKind::NotFound,
+        _ => error.is::<NotBegun>(),
+    }
+}
+
+/// What `open` gives, tried again where the failure is one that passes.
+fn opened<T>(mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    for attempt in 1..ATTEMPTS {
+        match open() {
+            Err(error) if is_momentary(&error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(attempt, error, "the ledger is opened again in a moment");
+            }
+            done => return done,
+        }
+        std::thread::sleep(BETWEEN);
+    }
+    open()
 }
 
 fn regular(path: &Path, write: bool, create: bool, owner: u32, mode: u32) -> Result<File> {
@@ -51,14 +89,6 @@ fn present(path: &Path) -> Result<bool> {
         Err(error) => Err(error.into()),
     }
 }
-/// A regular `owner` file of at most `limit` bytes; longer input is rejected by its decoder.
-fn read_limited(path: &Path, owner: u32, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    regular(path, false, false, owner, 0)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
 /// One writer; others wait briefly rather than queueing behind a stuck owner.
 fn acquire(lock: &File) -> Result<()> {
     let start = Instant::now();
@@ -71,55 +101,6 @@ fn acquire(lock: &File) -> Result<()> {
             Err(error) => anyhow::bail!("Update database writer unavailable: {error}"),
         }
     }
-}
-
-/// Valid legacy run records, plus up to eight per-file errors.
-fn legacy_runs(directory: &Path, owner: u32) -> Result<(Vec<RunRecord>, Vec<String>)> {
-    let mut records = Vec::new();
-    let mut errors = Vec::new();
-    if !directory.try_exists()? {
-        return Ok((records, errors));
-    }
-    let meta = fs::symlink_metadata(directory)?;
-    ensure!(
-        meta.is_dir() && meta.uid() == owner && meta.mode() & 0o022 == 0,
-        "Untrusted legacy history"
-    );
-    for (index, entry) in fs::read_dir(directory)?.enumerate() {
-        ensure!(index < HISTORY_LIMIT + 128, "Legacy history exceeds limit");
-        let path = entry?.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let record = read_limited(&path, owner, HISTORY_MAX_BYTES)
-            .and_then(|bytes| Ok(RunRecord::decode(&bytes)?))
-            .and_then(|record| {
-                ensure!(
-                    path.file_stem().and_then(|s| s.to_str()) == Some(&record.job.id),
-                    "Legacy identity mismatch"
-                );
-                Ok(record)
-            });
-        match record {
-            Ok(record) => records.push(record),
-            Err(error) if errors.len() < 8 => errors.push(format!("{}: {error:#}", path.display())),
-            Err(_) => {}
-        }
-    }
-    Ok((records, errors))
-}
-/// Present legacy lane projections, re-encoded after validation.
-fn legacy_jobs(directory: &Path, owner: u32) -> Result<Vec<(&'static str, String)>> {
-    let mut jobs = Vec::new();
-    for lane in ["system", "ai-tools", "ai-tools-stale"] {
-        let path = directory.join(format!("{lane}.json"));
-        if fs::symlink_metadata(&path).is_ok() {
-            let bytes = read_limited(&path, owner, shelllist_update_status::JOB_MAX_BYTES)?;
-            let job = shelllist_update_status::JobStatus::decode(&bytes)?;
-            jobs.push((lane, String::from_utf8(job.encode()?)?));
-        }
-    }
-    Ok(jobs)
 }
 
 /// The database directory's owner, after checking that no other user can
@@ -152,14 +133,18 @@ fn check_sidecars(path: &Path, write: bool, owner: u32, mode: u32) -> Result<()>
                 exists,
                 "Orphaned update database sidecar; restore the matched database and WAL"
             );
-            regular(&side, write, false, owner, mode)?;
+            let trusted = regular(&side, write, false, owner, mode);
+            // It can have gone by now, with the last one that had the database open.
+            if present(&side)? {
+                trusted?;
+            }
         }
     }
     Ok(())
 }
 
 impl Store {
-    /// Legacy fallback is allowed only before this namespace is migrated.
+    /// `None`: the worker has not written this kind of observation yet.
     /// Missing storage is not an error; malformed, inaccessible or untrusted storage is.
     pub fn read_namespace(
         path: &Path,
@@ -177,6 +162,9 @@ impl Store {
         }
     }
 
+    /// Opens it. While another process opens it for the first time or closes it last, the files
+    /// beside it come and go, and it can look as if nobody had begun it. So such a failure
+    /// counts only when it is still there a moment later, and every other one at once.
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let mode = if public { 0o644 } else { 0o600 };
         let owner = trusted_directory(path, write)?;
@@ -187,6 +175,14 @@ impl Store {
         } else {
             None
         };
+        let store = opened(|| Self::connect(path, write, mode, owner))?;
+        Ok(Self {
+            _lock: lock,
+            ..store
+        })
+    }
+
+    fn connect(path: &Path, write: bool, mode: u32, owner: u32) -> Result<Self> {
         check_sidecars(path, write, owner, mode)?;
         let file = regular(path, write, write, owner, mode)?;
         let database = block_on(
@@ -206,7 +202,7 @@ impl Store {
             connection: database.connect()?,
             _database: database,
             _file: file,
-            _lock: lock,
+            _lock: None,
             path: path.into(),
             mode,
         };
@@ -215,12 +211,14 @@ impl Store {
             store.initialize()?;
             store.permissions()?;
         }
-        ensure!(
-            store.integer("PRAGMA application_id")? == APPLICATION
-                && store.integer("PRAGMA user_version")? == SCHEMA,
-            "Unsupported update database identity/schema"
-        );
-        Ok(store)
+        match (
+            store.integer("PRAGMA application_id")?,
+            store.integer("PRAGMA user_version")?,
+        ) {
+            (APPLICATION, SCHEMA) => Ok(store),
+            (0, 0) => Err(NotBegun.into()),
+            _ => anyhow::bail!("Unsupported update database identity/schema"),
+        }
     }
 
     fn integer(&self, sql: &str) -> Result<i64> {
@@ -290,7 +288,7 @@ impl Store {
         let payload = String::from_utf8(run.encode()?)?;
         block_on(self.connection.execute(
             "INSERT INTO runs VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET lane=excluded.lane,started=excluded.started,retained=excluded.retained,running=excluded.running,payload=excluded.payload",
-            turso::params![run.job.id.clone(), run.lane.clone(), i64::try_from(run.job.started_at)?,
+            turso::params![run.job.id.clone(), run.lane.as_str(), i64::try_from(run.job.started_at)?,
                 i64::try_from(run.job.finished_at.unwrap_or(run.job.started_at))?,
                 i64::from(run.job.status == JobState::Running), payload]))?;
         Ok(())
@@ -303,7 +301,11 @@ impl Store {
                 "INSERT INTO metadata VALUES ('namespace:history','1') ON CONFLICT(key) DO NOTHING",
                 (),
             ))?;
-            self.put("jobs", &run.lane, &String::from_utf8(run.job.encode()?)?)?;
+            self.put(
+                "jobs",
+                run.lane.as_str(),
+                &String::from_utf8(run.job.encode()?)?,
+            )?;
             block_on(self.connection.execute(
                 "INSERT INTO metadata VALUES ('namespace:jobs','1') ON CONFLICT(key) DO NOTHING",
                 (),
@@ -393,18 +395,14 @@ impl Store {
         })
     }
 
-    pub fn prune(
-        &self,
-        now: u64,
-        alive: impl Fn(&shelllist_update_status::JobStatus) -> bool,
-    ) -> Result<()> {
+    pub fn prune(&self, now: u64, alive: impl Fn(&JobStatus) -> bool) -> Result<()> {
         let mut records = self.runs()?;
         records.retain(|run| run.job.status != JobState::Running || !alive(&run.job));
         records.sort_by(|a, b| {
             (b.job.finished_at.unwrap_or(b.job.started_at), &b.job.id)
                 .cmp(&(a.job.finished_at.unwrap_or(a.job.started_at), &a.job.id))
         });
-        let plan = shelllist_update_status::retain(&records.iter().collect::<Vec<_>>(), now);
+        let plan = retain(&records.iter().collect::<Vec<_>>(), now);
         self.transaction(|| {
             for (run, keep) in records.iter().zip(&plan) {
                 if !keep {
@@ -414,36 +412,6 @@ impl Store {
                     )?;
                 }
             }
-            Ok(())
-        })
-    }
-
-    /// One atomic, repeatable import. Legacy files remain untouched.
-    pub fn import_history(&self, directory: &Path) -> Result<()> {
-        if self.integer("SELECT count(*) FROM metadata WHERE key='history-imported'")? != 0 {
-            return Ok(());
-        }
-        let owner = self._file.metadata()?.uid();
-        let (records, errors) = legacy_runs(directory, owner)?;
-        let jobs = directory
-            .parent()
-            .map(|state| legacy_jobs(&state.join("jobs"), owner))
-            .transpose()?
-            .unwrap_or_default();
-        self.transaction(|| {
-            for record in records {
-                self.put_run(&record)?;
-            }
-            for (lane, payload) in jobs {
-                self.put("jobs", lane, &payload)?;
-            }
-            for (index, error) in errors.iter().enumerate() {
-                self.put("import-errors", &index.to_string(), error)?;
-            }
-            block_on(
-                self.connection
-                    .execute("INSERT INTO metadata VALUES ('history-imported','1'),('namespace:history','1') ON CONFLICT(key) DO NOTHING", ()),
-            )?;
             Ok(())
         })
     }

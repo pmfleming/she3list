@@ -6,16 +6,21 @@ use super::{
 use crate::{
     Config,
     backend::{
-        BackendError, BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
+        BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
         invalid_data as invalid_entry, operation_error,
     },
     classification::classify,
     history_store::StoredEntry,
-    model::{EntryDetails, EntryKind, EntryThumbnail, FilePreview, ImageMetadata},
-    selection::read_path,
+    model::{
+        EntryDetails, EntryKind, EntryThumbnail, FilePreview, FileSelectionOperation,
+        ImageMetadata, that_fit,
+    },
+    selection::{file_word, read_path},
 };
+use clip_api::params::FilePath;
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
+use shelllist_daemon_core::socket::Secret;
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Seek, Write},
@@ -43,14 +48,14 @@ impl HistoryBackend {
             None => {
                 let stored = self.selected(id, Some(summary.revision))?;
                 let content =
-                    ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+                    ResolvedContent::resolve(&stored.mime, stored.bytes(), MAX_THUMBNAIL_BYTES);
                 write_thumbnail(&stored, &content, edge, &path)?
             }
         };
         Ok(EntryThumbnail {
             entry_id: summary.id,
             revision: summary.revision,
-            path: path.to_string_lossy().into_owned(),
+            path: FilePath::new(path),
             width,
             height,
         })
@@ -98,7 +103,7 @@ fn write_thumbnail(
 ) -> BackendResult<(u32, u32)> {
     let image = match content.image() {
         Some(ResolvedImage::Inline { .. }) if stored.summary.byte_size <= MAX_THUMBNAIL_BYTES => {
-            decode_image(io::Cursor::new(&stored.bytes))?
+            decode_image(io::Cursor::new(stored.bytes()))?
         }
         Some(ResolvedImage::LocalFile(source)) => {
             let bytes = read_path(&source.path, MAX_THUMBNAIL_BYTES)?;
@@ -131,31 +136,36 @@ fn write_whole(path: &Path, bytes: &[u8]) -> BackendResult<()> {
     })
 }
 
-pub(super) fn entry_details(
-    stored: StoredEntry,
-    max_text_bytes: usize,
-) -> BackendResult<EntryDetails> {
+/// It cannot fail: an edit is done by the time that its answer is made.
+pub(super) fn entry_details(stored: StoredEntry, max_text_bytes: usize) -> EntryDetails {
+    let content = stored.bytes();
     let limit = max_text_bytes.min(MAX_DETAILS_BYTES);
-    let truncated = stored.bytes.len() > limit;
-    let mut bytes = &stored.bytes[..stored.bytes.len().min(limit)];
+    let truncated = content.len() > limit;
+    let mut bytes = &content[..content.len().min(limit)];
     let text = match std::str::from_utf8(bytes) {
-        Ok(text) => Some(text.to_owned()),
+        Ok(text) => Some(Secret::new(text.to_owned())),
         // A cut inside a multi-byte character leaves only an incomplete final
         // sequence; keep the valid prefix instead of reporting non-UTF-8 text.
         Err(error) if truncated && error.error_len().is_none() => {
             bytes = &bytes[..error.valid_up_to()];
-            std::str::from_utf8(bytes).ok().map(str::to_owned)
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| Secret::new(text.to_owned()))
         }
         Err(_) => None,
     };
     let content = ResolvedContent::resolve(&stored.mime, bytes, MAX_THUMBNAIL_BYTES);
-    Ok(EntryDetails {
+    let image = content.image_metadata();
+    let files = that_fit(content.into_files());
+    let named = files_named(&stored.mime, bytes);
+    EntryDetails {
         text,
-        image: content.image_metadata(),
-        files: content.into_files(),
+        image,
+        files_left_out: u32::try_from(named.saturating_sub(files.len())).unwrap_or(u32::MAX),
+        files,
         preview_truncated: truncated,
         entry: stored.summary,
-    })
+    }
 }
 
 pub(crate) struct LocalImageSource {
@@ -204,12 +214,7 @@ impl<'a> ResolvedContent<'a> {
             };
         }
         let semantic_mime = canonical_mime(stored_mime);
-        let files = match semantic_mime {
-            "text/uri-list" | "x-special/gnome-copied-files" | "text/plain" => {
-                parse_files(semantic_mime, bytes)
-            }
-            _ => Vec::new(),
-        };
+        let files = parse_files(semantic_mime, bytes);
         let local_image = local_image_source_from_files(&files, max_file_bytes);
         let kind = if local_image.is_some() {
             EntryKind::Image
@@ -299,36 +304,56 @@ fn image_reader<R: BufRead + Seek>(reader: ImageReader<R>) -> io::Result<ImageRe
     reader.limits(limits);
     Ok(reader)
 }
-fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return Vec::new();
-    };
+/// The addresses of files in a content of this type, and what is to become of the files.
+fn addresses(mime: &str, bytes: &[u8]) -> (FileSelectionOperation, impl Iterator<Item = Url>) {
+    let names_files = matches!(
+        mime,
+        "text/uri-list" | "x-special/gnome-copied-files" | "text/plain"
+    );
+    let text = std::str::from_utf8(bytes).ok().filter(|_| names_files);
+    let text = text.unwrap_or_default();
     let mut lines = text
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    use FileSelectionOperation::{Copy, Cut};
     let operation = if mime == "x-special/gnome-copied-files" {
         lines
             .next()
-            .filter(|value| matches!(*value, "copy" | "cut"))
-            .unwrap_or("copy")
+            .filter(|word| *word == file_word(Cut))
+            .map_or(Copy, |_| Cut)
     } else {
-        "copy"
+        Copy
     };
-    // Inspect enough valid URIs to distinguish a single-image selection from
-    // a longer file list, even when invalid lines precede later references.
     // Plain text is prose unless a line is explicitly a file URI: any `word:`
     // prefix would otherwise parse as a URL with an arbitrary scheme.
     let file_scheme_only = mime == "text/plain";
-    lines
-        .filter_map(|uri| file_preview(uri, operation, file_scheme_only))
+    let addresses = lines
+        .filter_map(|uri| Url::parse(uri).ok())
+        .filter(move |url| !file_scheme_only || url.scheme() == "file");
+    (operation, addresses)
+}
+fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
+    let (operation, addresses) = addresses(mime, bytes);
+    // Inspect enough valid URIs to distinguish a single-image selection from
+    // a longer file list, even when invalid lines precede later references.
+    addresses
         .take(MAX_FILES + 1)
+        .map(|url| file_preview(url, operation))
         .collect()
 }
-fn file_preview(uri: &str, operation: &str, file_scheme_only: bool) -> Option<FilePreview> {
-    let url = Url::parse(uri).ok()?;
-    if file_scheme_only && url.scheme() != "file" {
-        return None;
+/// How many files there are in it, also beyond those that are looked at.
+fn files_named(stored_mime: &str, bytes: &[u8]) -> usize {
+    if detected_image_mime(bytes).is_some() {
+        return 0;
     }
+    let mime = if stored_mime.is_empty() {
+        "text/plain"
+    } else {
+        stored_mime
+    };
+    addresses(canonical_mime(mime), bytes).1.count()
+}
+fn file_preview(url: Url, operation: FileSelectionOperation) -> FilePreview {
     let local_path = url.to_file_path().ok();
     let display_name = local_path
         .as_deref()
@@ -341,12 +366,12 @@ fn file_preview(uri: &str, operation: &str, file_scheme_only: bool) -> Option<Fi
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| "File".into());
-    Some(FilePreview {
+    FilePreview {
         exists: local_path.is_some_and(|path| path.exists()),
-        uri: url.to_string(),
-        display_name,
-        operation: operation.to_owned(),
-    })
+        uri: Secret::new(url.into()),
+        display_name: Secret::new(display_name),
+        operation,
+    }
 }
 fn canonical_mime(mime: &str) -> &str {
     const ALIASES: [(&str, &str); 6] = [
@@ -379,7 +404,10 @@ fn local_image_source_from_files(
     max_bytes: u64,
 ) -> Option<LocalImageSource> {
     let [file] = files else { return None };
-    let path = Url::parse(&file.uri).ok()?.to_file_path().ok()?;
+    let path = Url::parse(file.uri.reveal_secret())
+        .ok()?
+        .to_file_path()
+        .ok()?;
     let metadata = path.symlink_metadata().ok()?;
     if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
@@ -408,15 +436,13 @@ pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
     match fs::remove_dir_all(cache) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(BackendError::unavailable(
-            "Clipboard cache could not be cleared",
-        )),
+        Err(_) => Err(operation_error("Clipboard cache could not be cleared")),
     }
 }
 fn thumbnail_directory(cache: &Path) -> BackendResult<PathBuf> {
     let directory = cache.join("thumbnails");
     let directory = private_directory(directory)
-        .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))?;
+        .map_err(|_| operation_error("Clipboard thumbnail cache is unavailable"))?;
     prune_thumbnail_cache(&directory);
     Ok(directory)
 }
@@ -456,12 +482,13 @@ fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
 
 fn cache_dir(config: &Config) -> BackendResult<&Path> {
     let directory = config.cache_dir.as_deref();
-    directory.ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
+    directory.ok_or_else(|| operation_error("Clipboard cache directory is unavailable"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shelllist_daemon_core::api::Call as _;
     #[test]
     fn cache_pruning_only_matches_generated_thumbnail_names() {
         let id = "0b8f2c1e-6d4a-4c1b-9a7e-3f5d2e1c0a9b";
@@ -558,7 +585,7 @@ mod tests {
         assert!(content.local_image().is_none());
         let files = content.into_files();
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].operation, "cut");
+        assert_eq!(files[0].operation, FileSelectionOperation::Cut);
         let link = directory.path().join("link.png");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         let link = Url::from_file_path(link).unwrap();
@@ -582,38 +609,72 @@ mod tests {
         let files =
             ResolvedContent::resolve("text/plain", b"note\nfile:///tmp/a.txt\n", 1024).into_files();
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].uri, "file:///tmp/a.txt");
+        assert_eq!(files[0].uri.reveal_secret(), "file:///tmp/a.txt");
         // URI lists may legitimately name remote resources.
         let files =
             ResolvedContent::resolve("text/uri-list", b"https://example.test/a", 1024).into_files();
         assert_eq!(files.len(), 1);
     }
 
-    #[test]
-    fn truncated_details_keep_the_valid_utf8_prefix() {
-        let stored = |bytes: &[u8]| StoredEntry {
+    fn stored(mime: &str, bytes: &[u8]) -> StoredEntry {
+        StoredEntry {
             summary: crate::model::EntrySummary {
                 id: "entry".into(),
                 revision: 1,
                 kind: EntryKind::Text,
-                mime: "text/plain".into(),
+                mime: mime.into(),
                 byte_size: bytes.len() as u64,
                 favorite: false,
                 current: false,
                 preview: String::new(),
             },
-            mime: "text/plain".into(),
-            bytes: bytes.to_vec(),
+            mime: mime.into(),
+            bytes: Secret::new(bytes.to_vec().into()),
+        }
+    }
+
+    /// An address is made longer than what was copied, and the name of a file is in the answer
+    /// beside it.
+    #[test]
+    fn the_answer_fits_whatever_addresses_a_text_has() {
+        let most = |start: &str, rest: &str, lines: usize| {
+            let room = (MAX_DETAILS_BYTES / lines - start.len() - 1) / rest.len();
+            format!("{start}{}\n", rest.repeat(room)).repeat(lines)
         };
+        for lines in [1, 2, MAX_FILES] {
+            for (start, rest) in [
+                ("file:///", "{"),
+                ("file:", "{"),
+                ("file:///", "%ff"),
+                ("file:///", "é"),
+                ("a:/", "{"),
+                // The longest: the last part of the address is the name.
+                ("http://a/", "`"),
+                ("http://", "é."),
+                // One letter for six.
+                ("http://", "㌖."),
+            ] {
+                let text = most(start, rest, lines);
+                let details = entry_details(stored("text/uri-list", text.as_bytes()), usize::MAX);
+                let told = details;
+                assert_eq!(told.files.len(), lines, "{start}{rest}");
+                let written = clip_api::clipboard::Details::write_answer(&Ok(told));
+                assert!(written.is_ok(), "{start}{rest}, {lines} lines");
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_details_keep_the_valid_utf8_prefix() {
         // "日本語" is three 3-byte characters; a 7-byte cut splits the third.
-        let details = entry_details(stored("日本語".as_bytes()), 7).unwrap();
+        let details = entry_details(stored("text/plain", "日本語".as_bytes()), 7);
         assert!(details.preview_truncated);
-        assert_eq!(details.text.as_deref(), Some("日本"));
-        let details = entry_details(stored("日本語".as_bytes()), 9).unwrap();
+        assert_eq!(details.text.unwrap().reveal_secret(), "日本");
+        let details = entry_details(stored("text/plain", "日本語".as_bytes()), 9);
         assert!(!details.preview_truncated);
-        assert_eq!(details.text.as_deref(), Some("日本語"));
+        assert_eq!(details.text.unwrap().reveal_secret(), "日本語");
         // Genuinely invalid bytes inside the window still have no text.
-        let details = entry_details(stored(&[b'a', 0xff, b'b', b'c']), 3).unwrap();
-        assert_eq!(details.text, None);
+        let details = entry_details(stored("text/plain", &[b'a', 0xff, b'b', b'c']), 3);
+        assert!(details.text.is_none());
     }
 }

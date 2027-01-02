@@ -13,9 +13,12 @@ use super::operation::{OperationCompletion, OperationControl, private_file, uniq
 use super::{HistoryBackend, run_blocking};
 use crate::{
     backend::{
-        BackendResult, InteractiveScreenshot, ScreenshotMode, ScreenshotRegion, operation_error,
+        BackendError, BackendErrorKind, BackendResult, InteractiveScreenshot, ScreenshotMode,
+        ScreenshotRegion, operation_error,
     },
-    model::{OperationResult, status},
+    model::{OperationKind, OperationResult, OperationStatus},
+    program,
+    selection::secret,
 };
 
 /// Direct captures have no Operations entry to own their staging file.
@@ -38,7 +41,7 @@ impl HistoryBackend {
         let path = unique_path(&self.runtime_directory("clip-daemon/screenshots")?, "png");
         drop(private_file(&path)?);
         let staged = StagedCapture(path);
-        let mut command = Command::new("grim");
+        let mut command = program::command("grim");
         command
             .args([
                 "-g",
@@ -57,7 +60,7 @@ impl HistoryBackend {
                 .map_err(|_| super::lock_error())?;
             publish_capture(&backend, &staged.0, max_bytes)?;
             Ok(crate::model::completed(
-                "screenshot",
+                OperationKind::Screenshot,
                 "Screenshot published to the Wayland clipboard",
             ))
         })
@@ -68,9 +71,11 @@ impl HistoryBackend {
 fn publish_capture(backend: &HistoryBackend, path: &Path, max_bytes: u64) -> BackendResult<()> {
     let bytes = read_edited_image(path, max_bytes)
         .ok_or_else(|| operation_error("Screenshot is not a valid bounded PNG"))?;
-    backend
-        .selection
-        .publish("image/png", bytes, max_bytes.min(MAX_THUMBNAIL_BYTES))?;
+    backend.selection.publish(
+        "image/png",
+        secret(bytes),
+        max_bytes.min(MAX_THUMBNAIL_BYTES),
+    )?;
     backend.selection_changed()
 }
 
@@ -100,8 +105,11 @@ pub(super) fn launch(
     request: InteractiveScreenshot,
     max_bytes: u64,
 ) -> BackendResult<OperationResult> {
-    if backend.operations.contains("screenshot")? {
-        return Err(operation_error("A screenshot is already in progress"));
+    if backend.operations.contains(OperationKind::Screenshot)? {
+        return Err(BackendError::new(
+            BackendErrorKind::OneRuns,
+            "A screenshot is already in progress",
+        ));
     }
     let directory = backend.runtime_directory("clip-daemon/screenshots")?;
     let input = unique_path(&directory, "png");
@@ -109,7 +117,7 @@ pub(super) fn launch(
     drop(private_file(&input)?);
     let worker = backend.clone();
     backend.operations.launch(
-        "screenshot",
+        OperationKind::Screenshot,
         "Screenshot started",
         vec![input.clone(), output.clone()],
         move |control| async move {
@@ -120,10 +128,10 @@ pub(super) fn launch(
 }
 
 async fn notify(event: OperationResult) {
-    if event.status == status::CANCELLED {
+    if event.status == OperationStatus::Cancelled {
         return;
     }
-    let mut notification = Command::new("notify-send");
+    let mut notification = program::command("notify-send");
     notification
         .args(["-a", "clip-daemon", "Screenshot", &event.message])
         .kill_on_drop(true);
@@ -139,7 +147,7 @@ async fn capture(
     control: &OperationControl,
 ) -> BackendResult<OperationCompletion> {
     let cancelled = OperationCompletion {
-        status: status::CANCELLED,
+        status: OperationStatus::Cancelled,
         message: "Screenshot cancelled".into(),
         warning: None,
     };
@@ -161,7 +169,7 @@ async fn capture(
             .map_err(|_| super::lock_error())?;
         publish_capture(&backend, &chosen, max_bytes)?;
         Ok(OperationCompletion {
-            status: status::COMPLETED,
+            status: OperationStatus::Completed,
             message: "Screenshot copied".into(),
             warning: None,
         })
@@ -170,7 +178,7 @@ async fn capture(
 }
 
 async fn grab(mode: ScreenshotMode, input: &Path) -> BackendResult<bool> {
-    let mut command = Command::new("grim");
+    let mut command = program::command("grim");
     if matches!(mode, ScreenshotMode::Region) {
         let Some(geometry) = select_region("slurp").await? else {
             return Ok(false);
@@ -202,7 +210,7 @@ async fn edit_capture(
 }
 
 async fn select_region(program: &str) -> BackendResult<Option<String>> {
-    let mut child = Command::new(program)
+    let mut child = program::command(program)
         .args(["-f", "%x,%y %wx%h"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

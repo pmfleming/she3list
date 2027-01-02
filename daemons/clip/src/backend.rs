@@ -1,22 +1,22 @@
 use std::{error::Error, fmt};
 
 use async_trait::async_trait;
-use clip_api::{action, replies::ErrorCode};
+use shelllist_daemon_core::socket::Secret;
 use tokio::sync::broadcast;
 
 use crate::model::{
-    BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult, ReplacementResult,
-    SearchPage, SearchRequest,
+    BackendStatus, EntryAction, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
+    ReplacementResult, SearchPage, SearchRequest,
 };
 
-pub const MAX_WAYLAND_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_WAYLAND_SELECTION_BYTES: u64 = clip_api::MAX_CONTENT_BYTES as u64;
 
 pub use crate::model::HistoryQuery;
 pub use clip_api::{
     MAX_FILES, MAX_QUERY_BYTES, MAX_QUERY_LIMIT,
     params::{
-        EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot, ScreenshotMode,
-        ScreenshotRegion,
+        Content, EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot,
+        ScreenshotMode, ScreenshotRegion,
     },
 };
 
@@ -26,40 +26,32 @@ pub(crate) fn valid_dimensions(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= 32 * 1024 * 1024
 }
 
-pub(crate) fn validate_files(selection: &FileSelection) -> Result<(), &'static str> {
-    if !(1..=MAX_FILES).contains(&selection.paths.len()) {
-        return Err("paths must contain between 1 and 100 files");
-    }
-    if selection.paths.iter().any(|path| !path.is_absolute()) {
-        return Err("every file path must be absolute");
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendErrorKind {
+    /// The history cannot be read or written now.
     Unavailable,
     NotFound,
     Stale,
     InvalidData,
     OperationFailed,
     Busy,
+    /// The daemon is going away, and nothing was done.
+    Stopping,
+    TooLarge {
+        most: u64,
+    },
+    /// An entry names a file that is not there any more.
+    FileGone,
+    /// Another interactive screenshot is under way.
+    OneRuns,
+    /// Entries are deleted, but a copy of a content is left.
+    CopyLeft,
+    /// Whether to record could not be stored.
+    NotStored,
+    /// What was asked is stored, but recording does not follow it.
+    NotFollowed,
     /// What is stored is no history, or not a whole one. Nothing was done to it.
     Damaged,
-}
-
-impl BackendErrorKind {
-    pub const fn code(self) -> ErrorCode {
-        match self {
-            Self::Unavailable => ErrorCode::BackendUnavailable,
-            Self::NotFound => ErrorCode::EntryNotFound,
-            Self::Stale => ErrorCode::StaleAction,
-            Self::InvalidData => ErrorCode::InvalidEntry,
-            Self::OperationFailed => ErrorCode::OperationFailed,
-            Self::Busy => ErrorCode::Busy,
-            Self::Damaged => ErrorCode::HistoryUnavailable,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +108,16 @@ impl BackendError {
         Self::new(BackendErrorKind::Damaged, message)
     }
 
+    pub fn stopping(message: impl Into<String>) -> Self {
+        Self::new(BackendErrorKind::Stopping, message)
+    }
+
+    /// The same error, sorted otherwise by whoever knows what was done before it. What nobody
+    /// knows stays so.
+    pub fn of_kind(self, kind: BackendErrorKind) -> Self {
+        Self { kind, ..self }
+    }
+
     pub fn stale(message: impl Into<String>) -> Self {
         Self::new(BackendErrorKind::Stale, message)
     }
@@ -151,16 +153,17 @@ pub enum BackendMutation {
 }
 
 impl BackendMutation {
-    pub fn for_action(action: &str, max_bytes: u64) -> Option<Self> {
+    /// None for what needs nothing of the history but the entry.
+    pub const fn for_action(action: EntryAction, max_bytes: u64) -> Option<Self> {
         match action {
-            action::COPY | action::PASTE => Some(Self::Restore { max_bytes }),
-            action::IMAGE_AS_FILE => Some(Self::ImageAsFile { max_bytes }),
-            action::ANNOTATE => Some(Self::Annotate { max_bytes }),
-            action::DELETE => Some(Self::Remove),
-            action::FAVORITE | action::PIN_CURRENT => Some(Self::SetFavorite(true)),
-            action::UNFAVORITE => Some(Self::SetFavorite(false)),
-            action::CLEANUP => Some(Self::Cleanup),
-            _ => None,
+            EntryAction::Copy | EntryAction::Paste => Some(Self::Restore { max_bytes }),
+            EntryAction::ImageAsFile => Some(Self::ImageAsFile { max_bytes }),
+            EntryAction::Annotate => Some(Self::Annotate { max_bytes }),
+            EntryAction::Delete => Some(Self::Remove),
+            EntryAction::Favorite => Some(Self::SetFavorite(true)),
+            EntryAction::Unfavorite => Some(Self::SetFavorite(false)),
+            EntryAction::Cleanup => Some(Self::Cleanup),
+            EntryAction::OpenUrl | EntryAction::OpenFile | EntryAction::RevealFile => None,
         }
     }
 
@@ -235,12 +238,12 @@ pub trait ClipboardBackend: Send + Sync {
     async fn publish(
         &self,
         mime: &str,
-        bytes: Vec<u8>,
+        bytes: Secret<Content>,
         max_bytes: u64,
     ) -> BackendResult<OperationResult>;
     async fn publish_sensitive(
         &self,
-        _text: String,
+        _text: Secret<String>,
         _seconds: u16,
     ) -> BackendResult<OperationResult> {
         Err(BackendError::unavailable(
@@ -264,7 +267,7 @@ pub trait ClipboardBackend: Send + Sync {
         opaque_id: &str,
         expected_revision: u64,
         mime: &str,
-        bytes: &[u8],
+        value: Secret<String>,
     ) -> BackendResult<ReplacementResult>;
     async fn cancel_operation(&self, operation_id: &str) -> BackendResult<bool>;
 }

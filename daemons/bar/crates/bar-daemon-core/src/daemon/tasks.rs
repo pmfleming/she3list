@@ -13,11 +13,11 @@ use crate::{
     protocol::stream::{
         ACTIVITY, AUDIO, BATTERY, BRIGHTNESS, COMPOSITOR, DISPLAY_POLICY, MEDIA,
         NOTIFICATION_ACTIVE, NOTIFICATIONS, OSD_HARDWARE, POWER_PROFILE, POWER_SLEEP, SLEEP_POLICY,
-        TIMEZONE, UPDATES, WORKAREA, WORKSPACES,
+        TIMEZONE, WORKAREA, WORKSPACES,
     },
     sleep,
     state::StateStore,
-    timezone, updates,
+    timezone,
 };
 
 /// What an owner's monitors may consume; each owner takes only its share.
@@ -118,9 +118,8 @@ impl MonitorTasks {
         tasks.add(
             "osd-hardware",
             &[OSD_HARDWARE],
-            osd_hardware::monitor(state.clone()),
+            osd_hardware::monitor(state),
         );
-        tasks.add("updates", &[UPDATES], updates::monitor(state));
         tasks
     }
     pub(super) fn power(

@@ -451,12 +451,7 @@ impl FrameListener {
         } = self.0;
         let connections = Arc::new(Semaphore::new(limits.connections));
         let stopping = watch::channel(false).0;
-        let daemon = Arc::new(Daemon {
-            service,
-            places: Places::new(limits.calls),
-            abandoned: AbandonedWork::new(limits.abandoned),
-            limits,
-        });
+        let daemon = Arc::new(Daemon::new(service, limits));
         let mut tasks = JoinSet::new();
         let take = |stream: UnixStream, tasks: &mut JoinSet<()>| {
             // Before a byte is read, even in a private folder.
@@ -486,12 +481,53 @@ impl FrameListener {
     }
 }
 
+/// Serves one connection that is there already, until its caller has left or `stop` is ready.
+///
+/// For a program that is started for one caller: by a socket unit with `Accept=yes`, or by
+/// the caller itself with one end of a [`UnixStream::pair`]. Everything in [the
+/// module](self) holds but the first rule: **who the caller is has not been looked at**. A
+/// program that is started by a socket unit asks [`UnixStream::peer_cred`] before it calls
+/// this.
+///
+/// Work that goes on after its caller has left is not waited for. A service that has such work
+/// counts it itself, with `enter` of [`serve_tables!`](crate::serve_tables).
+pub async fn serve_connection<S: FrameService>(
+    stream: UnixStream,
+    service: Arc<S>,
+    limits: FrameLimits,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    limits.validate()?;
+    let daemon = Arc::new(Daemon::new(service, limits));
+    let stopping = watch::channel(false).0;
+    let serving = connection::serve(daemon, stream, stopping.subscribe());
+    tokio::pin!(serving);
+    tokio::select! {
+        () = &mut serving => return Ok(()),
+        () = stop => {}
+    }
+    stopping.send_replace(true);
+    serving.await;
+    Ok(())
+}
+
 /// What all connections of a listener share.
 struct Daemon<S> {
     service: Arc<S>,
     limits: FrameLimits,
     places: Arc<Places>,
     abandoned: Arc<AbandonedWork>,
+}
+
+impl<S> Daemon<S> {
+    fn new(service: Arc<S>, limits: FrameLimits) -> Self {
+        Self {
+            service,
+            places: Places::new(limits.calls),
+            abandoned: AbandonedWork::new(limits.abandoned),
+            limits,
+        }
+    }
 }
 
 #[cfg(test)]
