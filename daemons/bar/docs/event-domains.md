@@ -26,19 +26,29 @@ last observations and adding an error. This overlays events, initial state and
 snapshots and answers, including late action completions; a dead monitor
 cannot silently become healthy again. Other domains remain alive.
 
-Failure is **sticky until daemon restart**. Do not blindly restart a policy
-engine after panic: external effects, notification ownership or inhibitors may
-have unknown outcomes. Normal shutdown cancels and joins tasks without falsely
+Failure is **sticky until daemon restart**, and no monitor is started again alone: what it
+shared with the others may be half done. What its daemon does then is below.
+Normal shutdown cancels and joins tasks without falsely
 reporting failure. Monitor-running telemetry is not proof of fresh hardware data,
 and this is not a heartbeat detector for hung futures or nested/native workers.
 Their existing source-specific availability/reconnect logic remains authoritative.
 The end of the process is something else: its callers are told `Closing` or lose the connection,
 and a new one begins with the whole state. Nothing is done again by itself.
 
-When a monitor has failed and its states say so, `bar-daemon`, `notification-daemon` and
-`activity-daemon` end with an error, so that the user manager starts them again. `power-daemon` and
-`compositor-daemon` go on with the others, because an effect of theirs may have an end that nobody
-knows.
+When a monitor has failed and its states say so, every daemon but `power-daemon` ends with an error,
+so that the user manager starts it again, after waits that grow.
+
+* `compositor-daemon` loses nothing by that. A layout that nobody has confirmed, and every workspace
+  that was made or closed, is written down before it is done, and the next daemon goes on from
+  there. Without the restart the strip of workspaces or the displays would stand still until the
+  next login. When the session of the compositor is over it ends with that as its reason. A daemon
+  that does not manage the displays has no failure: its monitor for them waits and does nothing.
+* `power-daemon` goes on with the other monitors. With it would end the inhibitor of *Keep awake*,
+  and a computer that was told to stay awake would sleep. A write to the battery may also have an
+  end that nobody knows, and a person should look at that first.
+
+A daemon that goes away first ends what it has begun. So it also waits for what becomes of a
+workspace that is being closed.
 
 ## Checks
 

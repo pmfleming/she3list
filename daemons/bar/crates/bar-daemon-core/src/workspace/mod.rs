@@ -35,7 +35,10 @@ use shelllist_hyprland::{Client, workspace as compositor};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::activity::refusal::{Cause, check};
+use crate::{
+    activity::refusal::{Cause, check},
+    daemon::work::Work,
+};
 pub use shortcut::{CommandKind, run_command};
 
 fn enabled() -> bool {
@@ -54,6 +57,8 @@ struct Loaded {
 
 pub(crate) struct Service {
     pub(crate) changed: Arc<tokio::sync::Notify>,
+    /// What the daemon waits for when it goes away.
+    pub(crate) work: Work,
     client: Client,
     loaded: Mutex<Option<Loaded>>,
     writer: String,
@@ -65,6 +70,7 @@ impl Default for Service {
     fn default() -> Self {
         Self {
             changed: Arc::new(tokio::sync::Notify::new()),
+            work: Work::default(),
             client: Client::default(),
             loaded: Mutex::new(None),
             writer: new_epoch(),
@@ -782,7 +788,9 @@ impl Service {
         loaded.save().await.map_err(unconfirmed)?;
         let service = Arc::clone(self);
         let observe_key = key.clone();
+        let going = self.work.go_on();
         tokio::spawn(async move {
+            let _going = going;
             service.observe_close(&observe_key).await;
         });
         Ok(loaded.journal.closes[&key].clone())

@@ -23,8 +23,8 @@ use crate::{
 enum Then {
     /// It ends, and the user manager starts it again.
     Restart,
-    /// The others go on. An effect of this one may have an end that nobody knows, so it is not
-    /// started again without somebody who looks at it.
+    /// The others go on: with the daemon would end what it holds, and a change of the hardware may
+    /// have an end that nobody knows, so nothing begins again without somebody who looks at it.
     GoOn,
 }
 
@@ -129,8 +129,10 @@ impl MonitorTasks {
         );
         tasks
     }
+    /// What it changes is written down before it is done: a layout that nobody has confirmed, and
+    /// every workspace that was made or closed. So the next daemon goes on from there.
     pub(super) fn compositor(state: StateStore) -> Self {
-        let tasks = Self::empty(state.clone(), Then::GoOn);
+        let tasks = Self::empty(state.clone(), Then::Restart);
         tasks.add("hyprland", &[WORKSPACES], hyprland::monitor(state.clone()));
         tasks.add(
             "work-area",
@@ -147,11 +149,11 @@ impl MonitorTasks {
             &[DISPLAY_POLICY],
             crate::display_policy::monitor(state.clone()),
         );
-        // Feeds plugged/lid conditions to profile selection; publishes no stream.
+        // Without it the profiles are chosen by what the power was before.
         if crate::display_policy::enabled() {
             tasks.add(
                 "display-power-context",
-                &[],
+                &[DISPLAY_POLICY],
                 crate::display_policy::profiles::power::monitor(state.clone()),
             );
         }
@@ -207,6 +209,13 @@ impl MonitorTasks {
 
     pub(super) async fn shutdown(&self) {
         self.group.shutdown().await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn one_that_stops(state: StateStore) -> Self {
+        let tasks = Self::empty(state, Then::Restart);
+        tasks.add("display-policy", &[DISPLAY_POLICY], async {});
+        tasks
     }
 }
 

@@ -14,7 +14,7 @@ struct Now {
 
 /// The methods that run, and what goes on after their answer.
 #[derive(Debug, Clone)]
-pub(super) struct Work(watch::Sender<Now>);
+pub(crate) struct Work(watch::Sender<Now>);
 
 impl Default for Work {
     fn default() -> Self {
@@ -24,7 +24,7 @@ impl Default for Work {
 
 /// One piece of it. It is over when this is dropped.
 #[derive(Debug)]
-pub(super) struct Going(watch::Sender<Now>);
+pub(crate) struct Going(watch::Sender<Now>);
 
 impl Drop for Going {
     fn drop(&mut self) {
@@ -40,6 +40,13 @@ impl Work {
             !now.closed
         });
         begun.then(|| Going(self.0.clone()))
+    }
+
+    /// For what goes on after work that has begun and is not over yet. That is no new work, so it
+    /// begins also when the daemon is going away.
+    pub(crate) fn go_on(&self) -> Going {
+        self.0.send_modify(|now| now.going += 1);
+        Going(self.0.clone())
     }
 
     /// Makes a change, and tells the state after it, whether its caller waits for that or not.
@@ -67,7 +74,7 @@ impl Work {
     }
 
     /// Waits for what was begun, and gives up on it after `patience`.
-    pub(super) async fn finish(&self, patience: Duration) {
+    pub(crate) async fn finish(&self, patience: Duration) {
         self.close();
         let mut now = self.0.subscribe();
         let over = now.wait_for(|now| now.going == 0);
@@ -93,7 +100,11 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(work.begin().is_none());
         assert!(!end.is_finished());
+        let more = work.go_on();
         drop(going);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!end.is_finished());
+        drop(more);
         end.await.unwrap();
 
         let work = Work::default();

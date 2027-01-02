@@ -53,10 +53,8 @@ shelllist_daemon_tokio::serve_tables! {
 
 impl CompositorDaemon {
     fn new(state: StateStore) -> Self {
-        Self {
-            state,
-            work: Work::default(),
-        }
+        let work = state.workspace_lifecycle.work.clone();
+        Self { state, work }
     }
 
     async fn entered(&self) -> Option<impl Sized + use<>> {
@@ -241,6 +239,17 @@ impl displays::Handler for CompositorDaemon {
     }
 }
 
+/// Why the daemon ends by itself. The user manager starts it again.
+async fn failed(state: &StateStore, tasks: &MonitorTasks) -> anyhow::Error {
+    tokio::select! {
+        biased;
+        // The next daemon is for the next session. A monitor that ended with the session says
+        // less.
+        error = state.compositor_failure() => error,
+        error = tasks.failure() => error,
+    }
+}
+
 pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let shutdown = Shutdown::register()?;
     // First of all: a second daemon ends here, before it has touched anything.
@@ -254,8 +263,7 @@ pub(crate) async fn run(native: bar_native_api::NativeProviders) -> Result<()> {
     let stop = async {
         tokio::select! {
             () = shutdown.wait() => {}
-            // The next daemon is for the next session.
-            error = state.compositor_failure() => failure = Some(error),
+            error = failed(&state, &tasks) => failure = Some(error),
         }
     };
     let served = listener

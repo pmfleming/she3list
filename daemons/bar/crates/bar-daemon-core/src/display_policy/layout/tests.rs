@@ -146,6 +146,35 @@ async fn profiles_capture_preview_and_automatic_switch_share_recovery() {
 }
 
 #[tokio::test]
+async fn no_profile_is_chosen_before_the_power_was_heard() {
+    use super::super::profiles::Request;
+    let mut f = Fixture::before_the_power_is_known();
+    for request in [
+        Request::Capture {
+            name: "Desk".into(),
+        },
+        Request::Automatic { enabled: true },
+    ] {
+        super::profile_action_at(&f.backend, request, &f.store, &f.path, &mut f.runtime)
+            .await
+            .unwrap();
+    }
+    let now = Instant::now();
+    for seconds in [0, 6, 7] {
+        let then = now + Duration::from_secs(seconds);
+        let (document, _) = f.tick(super::now(), then).await.unwrap();
+        assert!(document.trial.is_none());
+    }
+    assert_eq!(f.document().await.profiles.attempted, None);
+
+    *f.store.display_context.write().await = Some(Default::default());
+    let then = now + Duration::from_secs(8);
+    let (document, _) = f.tick(super::now(), then).await.unwrap();
+    let chosen = document.trial.and_then(|trial| trial.profile);
+    assert_eq!(chosen.as_deref(), Some("Desk"));
+}
+
+#[tokio::test]
 async fn physical_identity_and_relative_geometry_survive_connector_changes() {
     let mut f = Fixture::new();
     let mut external = f.backend.outputs.borrow()[0].clone();
@@ -340,6 +369,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        let fixture = Self::before_the_power_is_known();
+        *fixture.store.display_context.try_write().unwrap() = Some(Default::default());
+        fixture
+    }
+    fn before_the_power_is_known() -> Self {
         let directory = tempfile::tempdir().unwrap();
         Self {
             backend: fake(),

@@ -806,6 +806,24 @@ async fn special_workspace_windows_are_excluded_from_ordinary_close_targets() {
     assert_eq!(target.window.address, "0x123");
 }
 
+/// The daemon goes away while the windows close. It waits for what becomes of them, and writes
+/// that down: otherwise the next one would find a close that nobody looks at.
+#[tokio::test]
+async fn the_end_waits_for_what_becomes_of_a_close() {
+    let fixture = Fixture::new().await;
+    fixture.state.lock().await["windows"] =
+        json!([{"address":"0x123","pid":42,"workspace":{"id":1},"mapped":true}]);
+    let admitted = fixture.service.close(close("close-1", 1)).await.unwrap();
+    assert_eq!(admitted.status, CloseStatus::Waiting);
+    fixture.state.lock().await["windows"] = json!([]);
+    fixture.service.work.finish(Duration::from_secs(60)).await;
+    let result = fixture.service.operation(&lookup("close-1")).await;
+    let Recorded::Close(result) = result.unwrap() else {
+        panic!("it was a close");
+    };
+    assert_eq!(result.status, CloseStatus::Closed);
+}
+
 #[tokio::test]
 async fn lost_close_reply_recovers_without_dispatching_again_or_sweeping_new_arrivals() {
     let fixture = Fixture::new().await;

@@ -73,7 +73,8 @@ pub(crate) struct StateStore {
     pub(crate) work_area_changed: Arc<tokio::sync::Notify>,
     pub(crate) compositor_changed: Arc<tokio::sync::Notify>,
     pub(crate) display_changed: Arc<tokio::sync::Notify>,
-    pub(crate) display_context: Arc<RwLock<crate::display_policy::profiles::Context>>,
+    /// `None` until both facts of the power were heard once: no profile is chosen before that.
+    pub(crate) display_context: Arc<RwLock<Option<crate::display_policy::profiles::Context>>>,
 }
 
 impl Default for StateStore {

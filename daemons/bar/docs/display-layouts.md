@@ -10,6 +10,7 @@ Automatic selection ranks matching profiles by explicit priority, number of
 required monitors, then number of AC/lid conditions. Equal ranks are errors.
 Unknown AC/lid observations never satisfy conditions; the compositor subscribes
 to the power owner's battery/lid projections and invalidates them on disconnect.
+No profile is chosen before both were heard once, or nobody was there to ask.
 Fallback profiles are unconditional and only considered when no regular profile
 matches. Optional/unrecognized connected outputs retain their observed settings.
 Automatic profile changes use durable trials and compositor readback; unsuccessful

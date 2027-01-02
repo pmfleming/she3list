@@ -6,6 +6,10 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- End `compositor-daemon` when one of its monitors has failed, so that it is started again. It chooses no
+  display profile before it knows the power and the lid, says so when it cannot learn them, and
+  waits at its end for what becomes of a workspace that is being closed.
+
 - Save notification changes that wait together in one transaction. When it fails they are saved one by
   one, as before.
 

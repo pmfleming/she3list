@@ -10,4 +10,4 @@ pub(crate) mod notifications;
 pub(crate) mod power;
 pub(crate) mod status;
 mod tasks;
-mod work;
+pub(crate) mod work;

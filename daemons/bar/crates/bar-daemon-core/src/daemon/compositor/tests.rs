@@ -50,3 +50,24 @@ async fn the_work_areas_are_looked_for_while_somebody_watches() -> Result<()> {
     let _ = stop.send(());
     serving.await?
 }
+
+/// A monitor that stops says so on its stream, and ends the daemon. That the session of the
+/// compositor is over says more than the monitor that ended with it.
+#[tokio::test]
+async fn a_monitor_that_stops_ends_the_daemon() {
+    let state = StateStore::default();
+    let tasks = MonitorTasks::one_that_stops(state.clone());
+    let error = timeout(PATIENCE, failed(&state, &tasks)).await.unwrap();
+    assert!(error.to_string().contains("display-policy"), "{error}");
+    let told = state.published::<displays::DisplaysChanged>().await.state;
+    assert!(!told.available);
+    assert!(told.error.unwrap().contains("display-policy"));
+
+    state.compositor_failed(shelllist_hyprland::IpcError::SessionGone {
+        configured: "old".into(),
+        live: "new".into(),
+    });
+    let error = timeout(PATIENCE, failed(&state, &tasks)).await.unwrap();
+    assert!(error.is::<shelllist_hyprland::IpcError>(), "{error}");
+    tasks.shutdown().await;
+}

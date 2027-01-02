@@ -498,7 +498,8 @@ pub(crate) async fn monitor(store: StateStore) {
                 ..Default::default()
             })
             .await;
-        return;
+        // A monitor that ends is a failure, and this is none.
+        return std::future::pending().await;
     }
     let backend = HyprlandClient::default();
     let mut planner = Planner::default();
@@ -529,7 +530,8 @@ pub(crate) async fn monitor(store: StateStore) {
             baseline: String::new(),
             ..store.read(|s| s.display_policy.clone()).await
         };
-        state.profile_context = store.display_context.read().await.clone();
+        let context = store.display_context.read().await.clone();
+        state.profile_context = context.unwrap_or_default();
         state.profile_reason = String::new();
         let result = refresh(&backend, &mut planner, &mut state, &store).await;
         if result.is_err() {

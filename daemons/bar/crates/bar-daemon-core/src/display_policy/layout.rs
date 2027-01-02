@@ -862,6 +862,7 @@ impl<B: Backend> Tick<'_, B> {
         }
         let outputs = self.backend.outputs().await?;
         let context = self.store.display_context.read().await.clone();
+        let context = context.unwrap_or_default();
         let selected = profiles.select(&outputs, &context).ok().flatten();
         if selected.map(|p| p.name.as_str()) != trial.profile.as_deref()
             || topology(&outputs) != runtime.topology
@@ -914,7 +915,9 @@ impl<B: Backend> Tick<'_, B> {
         outputs: &[Output],
         topology: &[(String, i64)],
     ) -> Result<Option<Document>> {
-        let context = self.store.display_context.read().await.clone();
+        let Some(context) = self.store.display_context.read().await.clone() else {
+            return Ok(None);
+        };
         let key = format!(
             "{:?}",
             (doc.profiles.revision, topology, &context, self.generation)
