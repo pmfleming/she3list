@@ -4,7 +4,7 @@ use bt_api::{
         CancelOperation, GetRequests, OperateDevice, OperationProgress, OperationStatus,
         UpdateDevicePolicy,
     },
-    model::{DeviceState, NoiseMode},
+    model::{AudioRoute, DeviceState, NoiseMode},
     params::{
         DeviceOperation, DeviceOperationParams, DevicePolicyChange, DevicePolicyUpdate,
         RequestParams,
@@ -311,4 +311,49 @@ async fn an_operation_belongs_to_whoever_began_it() {
         answer.is_ok()
     })
     .await;
+}
+
+/// What is done before BlueZ connects a device and after it, as its caller hears it.
+#[tokio::test]
+async fn that_an_adapter_is_switched_on_and_that_sound_is_waited_for_is_told() {
+    let mut story = Story::begins().await;
+    let connect = DeviceOperation::Connect {
+        power_on: Some(true),
+        trust: false,
+        wait_for_services: Some(false),
+    };
+    let bell = with(&story.device(BELL).await, connect);
+    story.radio.held.hold("Powered");
+    let mut asked = story.caller.ask::<OperateDevice>(&bell).await.unwrap();
+    asked.answer().await.unwrap().unwrap();
+    let mut told = asked.then();
+    let on = told.until(|it| it.stage == Stage::PoweringOn).await;
+    on.unwrap();
+    story.is_held("Powered").await;
+    story.radio.held.answer("Powered");
+    let last = told.until(|it| it.stage.is_over()).await.unwrap();
+    assert_eq!(last.stage, Stage::Completed);
+
+    // Without PipeWire the sound goes nowhere. The device stays connected all the same.
+    let lantern = story.device(LANTERN).await;
+    let switches = DevicePolicyUpdate {
+        key: lantern.clone(),
+        changes: DevicePolicyChange {
+            audio_route_on_connect: Some(Some(AudioRoute::Switch)),
+            ..DevicePolicyChange::default()
+        },
+    };
+    ask::<UpdateDevicePolicy>(&mut story.caller, &switches).await;
+    let connect = with(&lantern, DeviceOperation::CONNECT);
+    let mut asked = story.caller.ask::<OperateDevice>(&connect).await.unwrap();
+    let request_id = asked.answer().await.unwrap().unwrap().request_id;
+    let mut told = asked.then();
+    let waits = told.until(|it| it.stage == Stage::WaitingForAudio).await;
+    waits.unwrap();
+    let which = RequestParams { request_id };
+    let cancelled = ask::<CancelOperation>(&mut story.caller, &which).await;
+    assert_eq!(cancelled.stage, Stage::Cancelled);
+    story
+        .until_state(|it| device(it, LANTERN).state.connected)
+        .await;
 }

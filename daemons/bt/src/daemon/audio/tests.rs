@@ -1,10 +1,20 @@
-use super::{apply_then_remember, device_snapshot, select_default, select_profile};
+use super::{applied, default_set, device_snapshot, profile_set, select_default, select_profile};
 use crate::{
     audio::{self, AudioDevice, AudioEndpoint, AudioProfile},
     identity::DeviceIdentityRegistry,
     pairing::PairingBroker,
 };
-use bt_api::audio::{EndpointKind, EndpointState, ProfileMode};
+use bt_api::{
+    audio::{
+        DefaultRouteOutcome, DefaultSet, EndpointKind, EndpointState, ProfileMode, ProfileSet,
+    },
+    refusals::NoSound,
+};
+use shelllist_daemon_core::socket::Refused;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 fn device() -> AudioDevice {
     AudioDevice {
@@ -87,34 +97,60 @@ fn snapshots_expose_only_resolvable_opaque_devices_and_endpoint_readiness() {
     assert_eq!(input.active_profile_key, None);
 }
 
-/// What was set stays set, also if it cannot be remembered, and what was not set is not
-/// remembered.
-#[test]
-fn applied_profiles_report_effect_and_persistence_independently() {
-    for (apply_ok, persist) in [
-        (false, Some(true)),
-        (true, Some(false)),
-        (true, Some(true)),
-        (true, None),
-    ] {
-        let mut persisted = false;
-        let remember = persist.map(|persist_ok| {
-            let persisted = &mut persisted;
-            move || {
-                *persisted = true;
-                anyhow::ensure!(persist_ok, "disk full");
-                Ok(())
+/// What was set stays set, also if it cannot be remembered or read again, and what was not set
+/// is not remembered. Each of the three is said by itself.
+#[tokio::test]
+async fn what_was_set_what_is_remembered_and_what_is_read_are_told_apart() {
+    for set in [true, false] {
+        for remember in [None, Some(true), Some(false)] {
+            for read in [true, false] {
+                let persisted = Arc::new(AtomicBool::new(false));
+                let saves = remember.map(|works| {
+                    let persisted = Arc::clone(&persisted);
+                    move || {
+                        persisted.store(true, Ordering::SeqCst);
+                        anyhow::ensure!(works, "disk full");
+                        Ok(())
+                    }
+                });
+                let sets = move || {
+                    anyhow::ensure!(set, "the card has gone");
+                    Ok(())
+                };
+                let done = applied(sets, saves, ()).await;
+                let seen = if read {
+                    Ok(vec![])
+                } else {
+                    Err(anyhow::anyhow!("PipeWire has gone"))
+                };
+                let answer = done.map(|done| profile_set(done, seen));
+                assert_eq!(persisted.load(Ordering::SeqCst), set && remember.is_some());
+                if set {
+                    let expected = ProfileSet {
+                        remembered: remember,
+                        devices: read.then(Vec::new),
+                    };
+                    assert_eq!(answer.unwrap(), expected);
+                } else {
+                    let refused = answer.unwrap_err();
+                    assert!(matches!(refused, Refused::<NoSound>::Failed { .. }));
+                }
             }
-        });
-        let result = apply_then_remember(
-            || {
-                anyhow::ensure!(apply_ok, "unavailable");
-                Ok(())
-            },
-            remember,
-        );
-        assert_eq!(persisted, apply_ok && persist.is_some());
-        let expected = apply_ok.then_some(((), persist));
-        assert_eq!(result.ok(), expected);
+        }
+    }
+}
+
+/// The wish is stored, and the session plays elsewhere: that is no failure and no success.
+#[tokio::test]
+async fn a_default_without_an_effect_says_so() {
+    let route = DefaultRouteOutcome {
+        configured: true,
+        effective: false,
+    };
+    let none = None::<fn() -> anyhow::Result<()>>;
+    let done = applied(move || Ok(route), none, ()).await.unwrap();
+    for seen in [Ok(vec![]), Err(anyhow::anyhow!("PipeWire has gone"))] {
+        let devices = seen.as_ref().ok().cloned();
+        assert_eq!(default_set(done, seen), DefaultSet { route, devices });
     }
 }

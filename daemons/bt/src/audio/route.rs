@@ -67,6 +67,17 @@ struct RouteChange {
 }
 
 impl RouteChange {
+    /// When nothing more is waited for. What is configured and has no effect is a result too:
+    /// the session may want something else.
+    fn came_to(&self) -> Result<DefaultRouteOutcome> {
+        let outcome = *self.outcome.borrow();
+        anyhow::ensure!(
+            self.written.get() && outcome.configured,
+            "PipeWire did not confirm the requested default before the deadline (target may have disappeared)"
+        );
+        Ok(outcome)
+    }
+
     fn confirm(&self) {
         if confirmed(*self.outcome.borrow(), self.written.get()) {
             self.completion.succeed();
@@ -264,12 +275,7 @@ pub fn set_default_node(
         })
         .register();
     completion.wait(OPERATION_TIMEOUT)?;
-    let outcome = *state.outcome.borrow();
-    anyhow::ensure!(
-        state.written.get() && outcome.configured,
-        "PipeWire did not confirm the requested default before the deadline (target may have disappeared)"
-    );
-    Ok(outcome)
+    state.came_to()
 }
 
 fn configured_default_key(kind: EndpointKind) -> &'static str {
@@ -293,13 +299,10 @@ mod tests {
         configured_default_key, confirmed, effective_default_key, observe,
     };
 
-    /// The device may change in another way while its default is set. It says so without its
-    /// properties, for they are as before.
-    #[test]
-    fn a_device_is_another_one_only_if_it_says_so() -> anyhow::Result<()> {
+    fn change() -> anyhow::Result<RouteChange> {
         crate::audio::initialize();
         let main_loop = pipewire::main_loop::MainLoopRc::new(None)?;
-        let change = RouteChange {
+        Ok(RouteChange {
             device: (&crate::audio::tests::audio_device()).into(),
             node_id: 10,
             node_serial: Some(100),
@@ -312,7 +315,44 @@ mod tests {
             written: Cell::new(false),
             metadata_id: Cell::new(None),
             metadata: RefCell::default(),
+        })
+    }
+
+    /// The time is over, and PipeWire has stored the wish without following it.
+    #[test]
+    fn a_default_may_be_configured_and_have_no_effect() -> anyhow::Result<()> {
+        let change = change()?;
+        let (kind, wanted) = (EndpointKind::Sink, Some(r#"{"name":"logical"}"#));
+        let says = |key, value| {
+            let mut outcome = change.outcome.borrow_mut();
+            observe(&mut outcome, kind, "logical", Some(key), value);
         };
+        says(configured_default_key(kind), wanted);
+        // It was so before anything was written.
+        assert!(change.came_to().is_err());
+        change.written.set(true);
+        says(effective_default_key(kind), Some(r#"{"name":"other"}"#));
+        change.confirm();
+        let configured = DefaultRouteOutcome {
+            configured: true,
+            effective: false,
+        };
+        assert!(
+            !change
+                .completion
+                .wait(std::time::Duration::from_millis(1))?
+        );
+        assert_eq!(change.came_to()?, configured);
+        says(configured_default_key(kind), None);
+        assert!(change.came_to().is_err());
+        Ok(())
+    }
+
+    /// The device may change in another way while its default is set. It says so without its
+    /// properties, for they are as before.
+    #[test]
+    fn a_device_is_another_one_only_if_it_says_so() -> anyhow::Result<()> {
+        let change = change()?;
         let unchanged = pipewire::properties::PropertiesBox::new();
         let properties = |adapter: &str| {
             let path = format!("/org/bluez/{adapter}/dev_AA_BB_CC_DD_EE_FF");

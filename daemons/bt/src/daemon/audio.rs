@@ -145,12 +145,15 @@ pub(super) async fn set_profile(
     remember: Option<impl FnOnce() -> Result<()> + Send + 'static>,
 ) -> Answer<ProfileSet, NoSound> {
     let changed = change(pairing, device_key, profile_key, select_profile, remember);
-    let ((), remembered) = changed.await?;
-    let devices = after(pairing).await;
-    Ok(ProfileSet {
+    let changed = changed.await?;
+    Ok(profile_set(changed, snapshot(pairing).await))
+}
+
+fn profile_set(((), remembered): ((), Option<bool>), seen: Result<Vec<Device>>) -> ProfileSet {
+    ProfileSet {
         remembered,
-        devices,
-    })
+        devices: after(seen),
+    }
 }
 
 pub(super) async fn set_default(
@@ -160,9 +163,18 @@ pub(super) async fn set_default(
 ) -> Answer<DefaultSet, NoSound> {
     let remember = None::<fn() -> Result<()>>;
     let changed = change(pairing, device_key, endpoint_key, select_default, remember);
-    let (route, _) = changed.await?;
-    let devices = after(pairing).await;
-    Ok(DefaultSet { route, devices })
+    let changed = changed.await?;
+    Ok(default_set(changed, snapshot(pairing).await))
+}
+
+fn default_set(
+    (route, _): (DefaultRouteOutcome, Option<bool>),
+    seen: Result<Vec<Device>>,
+) -> DefaultSet {
+    DefaultSet {
+        route,
+        devices: after(seen),
+    }
 }
 
 async fn change<T: Send + 'static>(
@@ -183,6 +195,14 @@ async fn change<T: Send + 'static>(
         .filter(|device| resolved_device_key(pairing, device).as_deref() == Some(device_key))
         .find_map(|device| select(device_key, requested_key, device));
     let apply = apply.ok_or(Refused::Said(NoSound::NotAvailable))?;
+    applied(apply, remember, exclusive).await
+}
+
+async fn applied<T: Send + 'static>(
+    apply: impl FnOnce() -> Result<T> + Send + 'static,
+    remember: Option<impl FnOnce() -> Result<()> + Send + 'static>,
+    exclusive: impl Send + 'static,
+) -> Answer<(T, Option<bool>), NoSound> {
     // Keep both effects and the gate inside a non-abortable worker: disconnecting
     // a caller cannot release serialization while PipeWire is still mutating.
     let worker = tokio::task::spawn_blocking(move || {
@@ -200,8 +220,7 @@ async fn change<T: Send + 'static>(
 }
 
 // The change was made: that this cannot be read takes nothing back.
-async fn after(pairing: &PairingBroker) -> Option<Vec<Device>> {
-    let seen = snapshot(pairing).await;
+fn after(seen: Result<Vec<Device>>) -> Option<Vec<Device>> {
     seen.inspect_err(|error| {
         tracing::warn!(error = %format!("{error:#}"), "the sound after a change cannot be read");
     })
